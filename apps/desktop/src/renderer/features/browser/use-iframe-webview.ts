@@ -7,7 +7,7 @@
 // trusted, frame-name-scoped events. Picker postMessages come from the page's
 // own world, so picker-message-guard.ts validates, clamps and rate-limits them.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   isElectron,
   nativeInvoke,
@@ -154,10 +154,9 @@ function isPickerMessage(data: unknown): data is PickerInbound {
   return typeof t === "string" && t.startsWith(MSG_PREFIX);
 }
 
-interface UseIframeWebviewOptions {
+interface UseIframeWebviewOptions extends PagePickerOptions {
   /** Initial URL to load. Empty string = blank iframe. */
   initialUrl?: string;
-  active?: boolean;
   /** Stable iframe `name`, used to route trusted main-process navigation events
    *  to the correct Browser tab when several iframes are mounted. */
   frameName?: string;
@@ -170,6 +169,11 @@ interface UseIframeWebviewOptions {
   /** The page held back an action; the frame's own address and history are
    * already what they were before it. */
   onLeaveAsk?: (ask: BrowserFrameLeaveAsk) => void;
+}
+
+/** What a page's picker tells the surface around it. */
+export interface PagePickerOptions {
+  active?: boolean;
   /** Annotate keeps its note in step with every pick the page makes, so page
    *  pick changes are mirrored even before a selection message opens a
    *  review. Canvas's chip leaves this off. */
@@ -388,20 +392,6 @@ export function useIframeWebview(
   onNavigationRef.current = opts.onNavigation;
   const onLeaveAskRef = useRef(opts.onLeaveAsk);
   onLeaveAskRef.current = opts.onLeaveAsk;
-  const livePicksRef = useRef(opts.livePicks === true);
-  livePicksRef.current = opts.livePicks === true;
-  const onPinEventRef = useRef(opts.onPinEvent);
-  onPinEventRef.current = opts.onPinEvent;
-  const onPinsStatusRef = useRef(opts.onPinsStatus);
-  onPinsStatusRef.current = opts.onPinsStatus;
-  const onRegionDragRef = useRef(opts.onRegionDrag);
-  onRegionDragRef.current = opts.onRegionDrag;
-  const onPageScrollRef = useRef(opts.onPageScroll);
-  onPageScrollRef.current = opts.onPageScroll;
-  const onRegionsEscapeRef = useRef(opts.onRegionsEscape);
-  onRegionsEscapeRef.current = opts.onRegionsEscape;
-  const onRegionKeyRef = useRef(opts.onRegionKey);
-  onRegionKeyRef.current = opts.onRegionKey;
 
   // Typed nullable so the callback ref (setIframeNode) can assign
   // `ref.current` — an object ref initialized with null is otherwise
@@ -1006,225 +996,6 @@ export function useIframeWebview(
   // did-frame-finish-load hook) and activates by postMessage. Only screenshot
   // capture needs IPC, since only main can call capturePage.
 
-  const [designModeActive, setDesignModeActive] = useState(false);
-  // Synchronous mode mirror used to reject late async screenshot completions.
-  const designModeActiveRef = useRef(false);
-  const selectionGenerationRef = useRef(0);
-  const [selectedElements, setSelectedElements] = useState<SelectedElement[]>(
-    [],
-  );
-  const selectedElementsRef = useRef(selectedElements);
-  selectedElementsRef.current = selectedElements;
-  const [picksMeta, setPicksMeta] = useState<PickerPicksMeta>({
-    reason: "reset",
-    activeIndex: -1,
-  });
-  const [pageSpaceHeld, setPageSpaceHeld] = useState(false);
-  const pinsRef = useRef<readonly AnnotatePinSpec[]>([]);
-  const regionsRef = useRef<{ live: number; colors: readonly number[] }>({ live: 0, colors: [] });
-  const pendingCapturesRef = useRef(
-    new Map<string, (elements: PickerRegionElement[] | null) => void>(),
-  );
-  const [altClickedElement, setAltClickedElement] =
-    useState<SelectedElement | null>(null);
-  const [forkPending, setForkPending] = useState(false);
-  const [lastForkError, setLastForkError] = useState<string | null>(null);
-  const forkResolverRef = useRef<
-    ((result: ForkSnapshotRequestResult) => void) | null
-  >(null);
-  const activeForkRequestIdRef = useRef<string | null>(null);
-  // Document generation the active fork request belongs to.
-  const activeForkGenerationRef = useRef<number | null>(null);
-  const forkTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const cancelPendingFork = useCallback((error = "cancelled") => {
-    if (forkTimeoutRef.current) {
-      clearTimeout(forkTimeoutRef.current);
-      forkTimeoutRef.current = null;
-    }
-    const resolve = forkResolverRef.current;
-    forkResolverRef.current = null;
-    activeForkRequestIdRef.current = null;
-    activeForkGenerationRef.current = null;
-    if (resolve) resolve({ snapshot: null, error });
-    setForkPending(false);
-    setLastForkError(error);
-  }, []);
-
-  // A selection belongs to one document. Clear it as soon as navigation starts
-  // (not only after load) so stale chips/fork results cannot cross pages.
-  useEffect(() => {
-    if (!state.isLoading) return;
-    selectionGenerationRef.current += 1;
-    setSelectedElements([]);
-    setPicksMeta({ reason: "reset", activeIndex: -1 });
-    setPageSpaceHeld(false);
-    setAltClickedElement(null);
-    if (forkResolverRef.current) cancelPendingFork();
-  }, [state.isLoading, cancelPendingFork]);
-
-  // Closing a Browser tab while capture is in flight must settle the caller and
-  // clear its timer without scheduling state updates on the unmounted hook.
-  useEffect(
-    () => () => {
-      selectionGenerationRef.current += 1;
-      if (forkTimeoutRef.current) clearTimeout(forkTimeoutRef.current);
-      forkTimeoutRef.current = null;
-      activeForkRequestIdRef.current = null;
-      activeForkGenerationRef.current = null;
-      const resolve = forkResolverRef.current;
-      forkResolverRef.current = null;
-      if (resolve) resolve({ snapshot: null, error: "cancelled" });
-      for (const settle of pendingCapturesRef.current.values()) settle(null);
-      pendingCapturesRef.current.clear();
-    },
-    [],
-  );
-
-  /** Change picker mode as one transaction: every exit path (button, shortcut,
-   *  iframe Escape, external navigation) clears selections and settles a fork. */
-  const setDesignMode = useCallback(
-    (active: boolean) => {
-      designModeActiveRef.current = active;
-      setDesignModeActive(active);
-      if (!active) {
-        documentGenerationRef.current += 1;
-        setSelectedElements([]);
-        setPicksMeta({ reason: "reset", activeIndex: -1 });
-        setPageSpaceHeld(false);
-        setAltClickedElement(null);
-        if (forkResolverRef.current) cancelPendingFork();
-      }
-    },
-    [cancelPendingFork],
-  );
-
-  /** Post a control message to the picker running inside the
-   *  iframe. Fire-and-forget — if the picker isn't loaded yet,
-   *  the message is dropped silently. The 'ready' event + this
-   *  hook's load-event handler re-sync state once it is. */
-  const postToPicker = useCallback(
-    (type: string, extra: Record<string, unknown> = {}) => {
-      const currentUrl = historyRef.current[indexRef.current] ?? "";
-      if (!isPickerPageUrl(currentUrl)) return;
-      const iframe = ref.current;
-      const cw = iframe?.contentWindow;
-      if (!cw) return;
-      try {
-        cw.postMessage({ type: MSG_PREFIX + type, ...extra }, "*");
-      } catch {
-        /* iframe might be cross-origin and contentWindow access
-           throws on some browsers — postMessage itself is safe
-           but reading the proxy can be touchy. Swallow. */
-      }
-    },
-    [],
-  );
-
-  /** Activate the picker and redraw this page's pins: a fresh document's
-   *  picker starts with none, and deactivating clears them. */
-  const activatePicker = useCallback(() => {
-    postToPicker("activate");
-    if (pinsRef.current.length > 0)
-      postToPicker("set-pins", { pins: pinsRef.current });
-    const regions = regionsRef.current;
-    if (regions.live > 0 || regions.colors.length > 0)
-      postToPicker("set-regions", { live: regions.live, colors: regions.colors });
-  }, [postToPicker]);
-
-  /** The page takes the keys of Design Mode itself while it has the keyboard. */
-  const toggleShortcut = useShortcutStates().get("browser-design-mode")!;
-  const sendToggleKeys = useCallback(() => {
-    const { now } = toggleShortcut;
-    postToPicker("toggle-keys", { keys: now?.code ? shortcutPress(now) : now ? undefined : null });
-  }, [postToPicker, toggleShortcut]);
-  useEffect(sendToggleKeys, [sendToggleKeys]);
-
-  // The handler refs are reassigned every render, so the stable listeners below
-  // always see current state without re-attaching.
-  const handleLoadRef = useRef<() => void>(() => {});
-  const handleErrorRef = useRef<() => void>(() => {});
-
-  handleLoadRef.current = () => {
-    const iframe = ref.current;
-    const next: Partial<IframeWebviewState> = {
-      isLoading: false,
-      loadError: null,
-    };
-    if (iframe) {
-      try {
-        // Same-origin happy path — read canonical URL + title. Cross-
-        // origin throws; we keep whatever navigate() set.
-        const url = iframe.contentWindow?.location.href;
-        const title = iframe.contentDocument?.title;
-        if (url) next.currentUrl = url;
-        if (title) next.title = title;
-      } catch {
-        /* cross-origin — keep the URL we navigated to */
-      }
-    }
-    next.loadedUrl = next.currentUrl ?? state.currentUrl;
-    updateState(next);
-    // Fresh document: drop stale picker selection + overlays and re-arm
-    // design mode (the picker re-injects dormant on every load).
-    setSelectedElements([]);
-    setPicksMeta({ reason: "reset", activeIndex: -1 });
-    setPageSpaceHeld(false);
-    setAltClickedElement(null);
-    if (designModeActive) activatePicker();
-  };
-
-  handleErrorRef.current = () => {
-    // A failed load (dev server down / connection refused with no error
-    // document) fires `error`, not `load` — clear the spinner so it
-    // doesn't hang. Most failures still render a Chromium error page
-    // and fire `load`; this just covers the rest.
-    updateState({
-      isLoading: false,
-      loadError: "Preview connection unavailable",
-    });
-  };
-
-  // Stable listeners delegating to the live handlers above.
-  const onFrameLoad = useCallback(() => handleLoadRef.current(), []);
-  const onFrameError = useCallback(() => handleErrorRef.current(), []);
-
-  // Callback ref: attach load/error the instant the iframe mounts —
-  // synchronously during commit, so no async load can slip past before
-  // the listener exists. Detaches on unmount / node swap.
-  const setIframeNode = useCallback(
-    (node: HTMLIFrameElement | null) => {
-      const prev = ref.current;
-      if (prev === node) return;
-      if (prev) {
-        prev.removeEventListener("load", onFrameLoad);
-        prev.removeEventListener("error", onFrameError);
-      }
-      ref.current = node;
-      if (node) {
-        node.addEventListener("load", onFrameLoad);
-        node.addEventListener("error", onFrameError);
-      }
-    },
-    [onFrameLoad, onFrameError],
-  );
-
-  // Failsafe: never spin forever. If neither `load` nor `error` fires
-  // within the window (a hung sub-resource, an unforeseen missed
-  // event), force isLoading off. Re-armed whenever loading starts;
-  // cleared the moment it ends.
-  useEffect(() => {
-    if (!state.isLoading || opts.active === false) return;
-    const id = setTimeout(() => {
-      updateState({ isLoading: false, loadError: "Preview load timed out" });
-      updateLoadFailure({
-        type: "timed-out",
-        url: currentUrlRef.current,
-      });
-    }, 30_000);
-    return () => clearTimeout(id);
-  }, [state.isLoading, updateState, updateLoadFailure, opts.active]);
-
   /** Capture a screenshot of the picked element via main process.
    *  Element rect comes from the picker in iframe-viewport CSS
    *  coords; we translate to main-window CSS coords by adding the
@@ -1293,27 +1064,321 @@ export function useIframeWebview(
     [frameName],
   );
 
-  /** Capture a screenshot of the picked element via main process.
-   *  Element rect comes from the picker in iframe-viewport CSS
-   *  coords; we translate to main-window CSS coords by adding the
-   *  iframe's bounding rect, then clamp to the visible iframe area
-   *  so spillover (element scrolled partly off-screen) doesn't
-   *  blow up capturePage. Main clamps again to the named iframe's
-   *  on-screen bounds, because the rect is page-controlled. */
-  const captureElementScreenshot = useCallback(
-    async (rect: SelectedElement["rect"]): Promise<string | undefined> =>
-      (await captureFrameRect(rect, false)).dataUrl,
-    [captureFrameRect],
+  const trustedOriginRef = useRef(trustedPreviewOrigin);
+  trustedOriginRef.current = trustedPreviewOrigin;
+  const page = useMemo<PickerPage>(
+    () => ({
+      url: () => historyRef.current[indexRef.current] ?? "",
+      viewport: () => ({
+        width: ref.current?.clientWidth ?? 0,
+        height: ref.current?.clientHeight ?? 0,
+      }),
+      keys: () => ({
+        windowFocused: document.hasFocus(),
+        frameFocused: document.activeElement === ref.current,
+      }),
+      post: (message) => {
+        try {
+          ref.current?.contentWindow?.postMessage(message, "*");
+        } catch {
+          /* Reading a cross-origin contentWindow throws on some browsers. */
+        }
+      },
+      listen: (hear) => {
+        const onMessage = (ev: MessageEvent) => {
+          // Another window's or an extension's.
+          if (ref.current && ev.source === ref.current.contentWindow) hear(ev.data, ev.origin);
+        };
+        window.addEventListener("message", onMessage);
+        return () => window.removeEventListener("message", onMessage);
+      },
+      inject: () => {
+        if (isElectron()) void nativeInvoke("browser:reinject-picker", { frameName }).catch(() => {});
+      },
+      capture: captureFrameRect,
+      isOwnApp: (origin) => isLocalDevelopmentPickerOrigin(origin, trustedOriginRef.current),
+    }),
+    [frameName, captureFrameRect],
+  );
+  const { pageLoaded, ...picker } = usePagePicker(page, documentGenerationRef, state.isLoading, opts);
+
+  // The handler refs are reassigned every render, so the stable listeners below
+  // always see current state without re-attaching.
+  const handleLoadRef = useRef<() => void>(() => {});
+  const handleErrorRef = useRef<() => void>(() => {});
+
+  handleLoadRef.current = () => {
+    const iframe = ref.current;
+    const next: Partial<IframeWebviewState> = {
+      isLoading: false,
+      loadError: null,
+    };
+    if (iframe) {
+      try {
+        // Same-origin happy path — read canonical URL + title. Cross-
+        // origin throws; we keep whatever navigate() set.
+        const url = iframe.contentWindow?.location.href;
+        const title = iframe.contentDocument?.title;
+        if (url) next.currentUrl = url;
+        if (title) next.title = title;
+      } catch {
+        /* cross-origin — keep the URL we navigated to */
+      }
+    }
+    next.loadedUrl = next.currentUrl ?? state.currentUrl;
+    updateState(next);
+    pageLoaded();
+  };
+
+  handleErrorRef.current = () => {
+    // A failed load (dev server down / connection refused with no error
+    // document) fires `error`, not `load` — clear the spinner so it
+    // doesn't hang. Most failures still render a Chromium error page
+    // and fire `load`; this just covers the rest.
+    updateState({
+      isLoading: false,
+      loadError: "Preview connection unavailable",
+    });
+  };
+
+  // Stable listeners delegating to the live handlers above.
+  const onFrameLoad = useCallback(() => handleLoadRef.current(), []);
+  const onFrameError = useCallback(() => handleErrorRef.current(), []);
+
+  // Callback ref: attach load/error the instant the iframe mounts —
+  // synchronously during commit, so no async load can slip past before
+  // the listener exists. Detaches on unmount / node swap.
+  const setIframeNode = useCallback(
+    (node: HTMLIFrameElement | null) => {
+      const prev = ref.current;
+      if (prev === node) return;
+      if (prev) {
+        prev.removeEventListener("load", onFrameLoad);
+        prev.removeEventListener("error", onFrameError);
+      }
+      ref.current = node;
+      if (node) {
+        node.addEventListener("load", onFrameLoad);
+        node.addEventListener("error", onFrameError);
+      }
+    },
+    [onFrameLoad, onFrameError],
   );
 
-  /** Unscaled iframe viewport size used to clamp page-reported geometry. */
-  const pickerViewport = useCallback((): PickerViewport => {
-    const iframe = ref.current;
-    return {
-      width: iframe?.clientWidth ?? 0,
-      height: iframe?.clientHeight ?? 0,
-    };
+  // Failsafe: never spin forever. If neither `load` nor `error` fires
+  // within the window (a hung sub-resource, an unforeseen missed
+  // event), force isLoading off. Re-armed whenever loading starts;
+  // cleared the moment it ends.
+  useEffect(() => {
+    if (!state.isLoading || opts.active === false) return;
+    const id = setTimeout(() => {
+      updateState({ isLoading: false, loadError: "Preview load timed out" });
+      updateLoadFailure({
+        type: "timed-out",
+        url: currentUrlRef.current,
+      });
+    }, 30_000);
+    return () => clearTimeout(id);
+  }, [state.isLoading, updateState, updateLoadFailure, opts.active]);
+
+  return {
+    ref: setIframeNode,
+    frameSrc: frameRequest.src,
+    frameNavigationKey: frameRequest.key,
+    state,
+    navigate,
+    leaveAsk,
+    leave,
+    stay,
+    replace,
+    back,
+    forward,
+    reload,
+    reloadAndWait,
+    stop,
+    hardReload,
+    clearCache,
+    clearCookies,
+    ...picker,
+  };
+}
+
+/** The page a picker is in: a frame of this window, or a page that main has. */
+export interface PickerPage {
+  url: () => string;
+  /** Its unscaled size, which clamps the geometry it reports. */
+  viewport: () => PickerViewport;
+  /** Whether what the person types goes to it. */
+  keys: () => { windowFocused: boolean; frameFocused: boolean };
+  post: (message: Record<string, unknown>) => void;
+  /** Everything it hears is page input. */
+  listen: (hear: (message: unknown, origin: string) => void) => () => void;
+  /** Puts the newest picker in. */
+  inject: () => void;
+  /** A picture of that part of it, in its CSS px. */
+  capture: (rect: PickerCaptureRect, fit: boolean) => Promise<FrameCaptureShot<PickerCaptureRect>>;
+  /** The person's own app, whose ⌥+click may write into a chat draft without a review. */
+  isOwnApp: (origin: string) => boolean;
+}
+
+/** Picking on one page: its picks and their pictures, pins, regions and Fork. `documentGenerationRef` counts its documents. */
+export function usePagePicker(
+  page: PickerPage,
+  documentGenerationRef: { current: number },
+  isLoading: boolean,
+  opts: PagePickerOptions,
+) {
+  const livePicksRef = useRef(opts.livePicks === true);
+  livePicksRef.current = opts.livePicks === true;
+  const onPinEventRef = useRef(opts.onPinEvent);
+  onPinEventRef.current = opts.onPinEvent;
+  const onPinsStatusRef = useRef(opts.onPinsStatus);
+  onPinsStatusRef.current = opts.onPinsStatus;
+  const onRegionDragRef = useRef(opts.onRegionDrag);
+  onRegionDragRef.current = opts.onRegionDrag;
+  const onPageScrollRef = useRef(opts.onPageScroll);
+  onPageScrollRef.current = opts.onPageScroll;
+  const onRegionsEscapeRef = useRef(opts.onRegionsEscape);
+  onRegionsEscapeRef.current = opts.onRegionsEscape;
+  const onRegionKeyRef = useRef(opts.onRegionKey);
+  onRegionKeyRef.current = opts.onRegionKey;
+
+  const [designModeActive, setDesignModeActive] = useState(false);
+  // Synchronous mode mirror used to reject late async screenshot completions.
+  const designModeActiveRef = useRef(false);
+  const selectionGenerationRef = useRef(0);
+  const [selectedElements, setSelectedElements] = useState<SelectedElement[]>(
+    [],
+  );
+  const selectedElementsRef = useRef(selectedElements);
+  selectedElementsRef.current = selectedElements;
+  const [picksMeta, setPicksMeta] = useState<PickerPicksMeta>({
+    reason: "reset",
+    activeIndex: -1,
+  });
+  const [pageSpaceHeld, setPageSpaceHeld] = useState(false);
+  const pinsRef = useRef<readonly AnnotatePinSpec[]>([]);
+  const regionsRef = useRef<{ live: number; colors: readonly number[] }>({ live: 0, colors: [] });
+  const pendingCapturesRef = useRef(
+    new Map<string, (elements: PickerRegionElement[] | null) => void>(),
+  );
+  const [altClickedElement, setAltClickedElement] =
+    useState<SelectedElement | null>(null);
+  const [forkPending, setForkPending] = useState(false);
+  const [lastForkError, setLastForkError] = useState<string | null>(null);
+  const forkResolverRef = useRef<
+    ((result: ForkSnapshotRequestResult) => void) | null
+  >(null);
+  const activeForkRequestIdRef = useRef<string | null>(null);
+  // Document generation the active fork request belongs to.
+  const activeForkGenerationRef = useRef<number | null>(null);
+  const forkTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelPendingFork = useCallback((error = "cancelled") => {
+    if (forkTimeoutRef.current) {
+      clearTimeout(forkTimeoutRef.current);
+      forkTimeoutRef.current = null;
+    }
+    const resolve = forkResolverRef.current;
+    forkResolverRef.current = null;
+    activeForkRequestIdRef.current = null;
+    activeForkGenerationRef.current = null;
+    if (resolve) resolve({ snapshot: null, error });
+    setForkPending(false);
+    setLastForkError(error);
   }, []);
+
+  // A selection belongs to one document. Clear it as soon as navigation starts
+  // (not only after load) so stale chips/fork results cannot cross pages.
+  useEffect(() => {
+    if (!isLoading) return;
+    selectionGenerationRef.current += 1;
+    setSelectedElements([]);
+    setPicksMeta({ reason: "reset", activeIndex: -1 });
+    setPageSpaceHeld(false);
+    setAltClickedElement(null);
+    if (forkResolverRef.current) cancelPendingFork();
+  }, [isLoading, cancelPendingFork]);
+
+  // Closing a Browser tab while capture is in flight must settle the caller and
+  // clear its timer without scheduling state updates on the unmounted hook.
+  useEffect(
+    () => () => {
+      selectionGenerationRef.current += 1;
+      if (forkTimeoutRef.current) clearTimeout(forkTimeoutRef.current);
+      forkTimeoutRef.current = null;
+      activeForkRequestIdRef.current = null;
+      activeForkGenerationRef.current = null;
+      const resolve = forkResolverRef.current;
+      forkResolverRef.current = null;
+      if (resolve) resolve({ snapshot: null, error: "cancelled" });
+      for (const settle of pendingCapturesRef.current.values()) settle(null);
+      pendingCapturesRef.current.clear();
+    },
+    [],
+  );
+
+  /** Change picker mode as one transaction: every exit path (button, shortcut,
+   *  iframe Escape, external navigation) clears selections and settles a fork. */
+  const setDesignMode = useCallback(
+    (active: boolean) => {
+      designModeActiveRef.current = active;
+      setDesignModeActive(active);
+      if (!active) {
+        documentGenerationRef.current += 1;
+        setSelectedElements([]);
+        setPicksMeta({ reason: "reset", activeIndex: -1 });
+        setPageSpaceHeld(false);
+        setAltClickedElement(null);
+        if (forkResolverRef.current) cancelPendingFork();
+      }
+    },
+    [cancelPendingFork, documentGenerationRef],
+  );
+
+  /** Post a control message to the picker in the page. Fire-and-forget: a
+   *  picker that isn't loaded yet drops it. The 'ready' event and
+   *  `pageLoaded` re-sync it once it is. */
+  const postToPicker = useCallback(
+    (type: string, extra: Record<string, unknown> = {}) => {
+      if (isPickerPageUrl(page.url())) page.post({ type: MSG_PREFIX + type, ...extra });
+    },
+    [page],
+  );
+
+  /** Activate the picker and redraw this page's pins: a fresh document's
+   *  picker starts with none, and deactivating clears them. */
+  const activatePicker = useCallback(() => {
+    postToPicker("activate");
+    if (pinsRef.current.length > 0)
+      postToPicker("set-pins", { pins: pinsRef.current });
+    const regions = regionsRef.current;
+    if (regions.live > 0 || regions.colors.length > 0)
+      postToPicker("set-regions", { live: regions.live, colors: regions.colors });
+  }, [postToPicker]);
+
+  /** The page takes the keys of Design Mode itself while it has the keyboard. */
+  const toggleShortcut = useShortcutStates().get("browser-design-mode")!;
+  const sendToggleKeys = useCallback(() => {
+    const { now } = toggleShortcut;
+    postToPicker("toggle-keys", { keys: now?.code ? shortcutPress(now) : now ? undefined : null });
+  }, [postToPicker, toggleShortcut]);
+  useEffect(sendToggleKeys, [sendToggleKeys]);
+
+  const captureElementScreenshot = useCallback(
+    async (rect: SelectedElement["rect"]): Promise<string | undefined> =>
+      (await page.capture(rect, false)).dataUrl,
+    [page],
+  );
+  /** A fresh document: drop stale picker selection + overlays and re-arm
+   *  design mode (the picker re-injects dormant on every load). */
+  const pageLoaded = () => {
+    setSelectedElements([]);
+    setPicksMeta({ reason: "reset", activeIndex: -1 });
+    setPageSpaceHeld(false);
+    setAltClickedElement(null);
+    if (designModeActive) activatePicker();
+  };
   const toggleGateRef = useRef(createPickerToggleGate());
   const selectionLimiterRef = useRef(createPickerRateLimiter());
   const picksLimiterRef = useRef(createPickerRateLimiter());
@@ -1326,17 +1391,13 @@ export function useIframeWebview(
       // During navigation the old document may already be gone while the new
       // picker is not injected yet. Re-arm after the committed load; the
       // picker's ready handshake is the complementary race-safe path.
-      if (state.isLoading) return;
-      if (isElectron()) {
-        void nativeInvoke<{ ok: boolean }>("browser:reinject-picker", {
-          frameName,
-        }).catch(() => {});
-      }
+      if (isLoading) return;
+      page.inject();
       activatePicker();
       return;
     }
     postToPicker("deactivate");
-  }, [designModeActive, frameName, state.isLoading, postToPicker, activatePicker]);
+  }, [designModeActive, page, isLoading, postToPicker, activatePicker]);
 
   /** Forward a Shift release to the picker. Keyboard events go to the focused
    *  window: after shift+clicking inside the iframe and moving to the React
@@ -1351,23 +1412,17 @@ export function useIframeWebview(
     return () => window.removeEventListener("keyup", onKeyUp);
   }, [designModeActive, postToPicker]);
 
-  /** Listen for messages FROM the picker. Filter by source so we
-   *  don't pick up postMessage spam from other windows / extensions.
-   *  The picker shares contentWindow and its main world with the untrusted
-   *  visited page, so neither the source check nor any embedded secret can
-   *  tell them apart. Every message is therefore handled as page input:
-   *  picker-message-guard rebuilds selections from known, size-capped fields
-   *  and clamps their geometry to this iframe; toggles need real focus in
-   *  this iframe; selections are rate-limited and ignored outside Design
-   *  Mode. A forged message can only change this frame's selection UI. */
+  /** Listen for messages FROM the picker. It shares its main world with the
+   *  untrusted visited page, so neither where a message comes from nor any
+   *  embedded secret can tell them apart. Every message is therefore handled as
+   *  page input: picker-message-guard rebuilds selections from known,
+   *  size-capped fields and clamps their geometry to the page; toggles need
+   *  real focus in it; selections are rate-limited and ignored outside Design
+   *  Mode. A forged message can only change this page's selection UI. */
   useEffect(() => {
-    const onMessage = async (ev: MessageEvent) => {
-      const iframe = ref.current;
-      if (!iframe) return;
-      if (ev.source !== iframe.contentWindow) return;
-      if (!isPickerSenderOrigin(ev.origin)) return;
-      if (!isPickerMessage(ev.data)) return;
-      const msg = ev.data;
+    const onMessage = async (msg: unknown, origin: string) => {
+      if (!isPickerSenderOrigin(origin)) return;
+      if (!isPickerMessage(msg)) return;
       const op = msg.type.slice(MSG_PREFIX.length);
       if (op === "ready") {
         // Picker booted (initial inject or post-navigation re-inject).
@@ -1391,13 +1446,13 @@ export function useIframeWebview(
         onPinEventRef.current?.({
           type: op === "pin-hover" ? "hover" : "click",
           id,
-          rect: id === null ? null : sanitizePickerPinRect(msg, pickerViewport()),
+          rect: id === null ? null : sanitizePickerPinRect(msg, page.viewport()),
         });
         return;
       }
       if (op === "region-drag") {
         if (!designModeActiveRef.current || !tabActiveRef.current) return;
-        const drag = sanitizePickerRegionDrag(msg, pickerViewport());
+        const drag = sanitizePickerRegionDrag(msg, page.viewport());
         if (!drag) return;
         // An end starts a screenshot, so it is limited like a selection.
         if (drag.phase === "end" && !selectionLimiterRef.current(performance.now())) {
@@ -1428,8 +1483,7 @@ export function useIframeWebview(
           !designModeActiveRef.current ||
           !pickerPageKeyAllowed({
             tabActive: tabActiveRef.current,
-            windowFocused: document.hasFocus(),
-            frameFocused: document.activeElement === iframe,
+            ...page.keys(),
           })
         )
           return;
@@ -1459,8 +1513,7 @@ export function useIframeWebview(
         if (
           !toggleGateRef.current({
             tabActive: tabActiveRef.current,
-            windowFocused: document.hasFocus(),
-            frameFocused: document.activeElement === iframe,
+            ...page.keys(),
             now: performance.now(),
           })
         )
@@ -1473,7 +1526,7 @@ export function useIframeWebview(
         if (!selectionLimiterRef.current(performance.now())) return;
         const sanitized = sanitizePickerSelection(
           (msg as { payload?: unknown }).payload,
-          { origin: ev.origin, viewport: pickerViewport() },
+          { origin, viewport: page.viewport() },
         );
         if (!sanitized) return; // Drop a malformed or forged selection.
         // ⌥+click writes straight into a chat draft without the chip review
@@ -1481,7 +1534,7 @@ export function useIframeWebview(
         // Elsewhere it opens the chip like a plain click.
         const payload =
           sanitized.altKey &&
-          !isLocalDevelopmentPickerOrigin(ev.origin, trustedPreviewOrigin)
+          !page.isOwnApp(origin)
             ? { ...sanitized, altKey: false }
             : sanitized;
         const generation = documentGenerationRef.current;
@@ -1514,7 +1567,7 @@ export function useIframeWebview(
         // Bounded length; malformed entries are skipped.
         const valid = sanitizePickerBatch(
           (msg as { elements?: unknown }).elements,
-          { origin: ev.origin, viewport: pickerViewport() },
+          { origin, viewport: page.viewport() },
         );
         if (!valid || valid.length === 0) return;
         const generation = documentGenerationRef.current;
@@ -1542,8 +1595,8 @@ export function useIframeWebview(
           return;
         if (!picksLimiterRef.current(performance.now())) return;
         const update = sanitizePickerPicks(msg, {
-          origin: ev.origin,
-          viewport: pickerViewport(),
+          origin,
+          viewport: page.viewport(),
         });
         if (!update) return;
         const generation = documentGenerationRef.current;
@@ -1614,18 +1667,17 @@ export function useIframeWebview(
         return;
       }
     };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return page.listen((message, origin) => void onMessage(message, origin));
   }, [
+    page,
+    documentGenerationRef,
     designModeActive,
     setDesignMode,
     postToPicker,
     activatePicker,
     sendToggleKeys,
     captureElementScreenshot,
-    pickerViewport,
     cancelPendingFork,
-    trustedPreviewOrigin,
   ]);
 
   const clearSelectedElements = useCallback(() => {
@@ -1733,7 +1785,7 @@ export function useIframeWebview(
       // A retry hides the page's overlays again: the page shows them by
       // itself a moment after a prepare that is never followed by a done.
       const shot = await captureRegionShot(
-        () => captureFrameRect(rect, true),
+        () => page.capture(rect, true),
         current,
         async (ms) => {
           await new Promise((resolve) => setTimeout(resolve, ms));
@@ -1745,7 +1797,7 @@ export function useIframeWebview(
       if (!current()) return null;
       return { screenshot: shot.dataUrl, box: shot.box, elements };
     },
-    [postToPicker, captureFrameRect],
+    [postToPicker, page, documentGenerationRef],
   );
 
   const clearAltClickedElement = useCallback(() => {
@@ -1783,27 +1835,11 @@ export function useIframeWebview(
         });
       });
     },
-    [cancelPendingFork, postToPicker],
+    [cancelPendingFork, postToPicker, documentGenerationRef],
   );
 
   return {
-    ref: setIframeNode,
-    frameSrc: frameRequest.src,
-    frameNavigationKey: frameRequest.key,
-    state,
-    navigate,
-    leaveAsk,
-    leave,
-    stay,
-    replace,
-    back,
-    forward,
-    reload,
-    reloadAndWait,
-    stop,
-    hardReload,
-    clearCache,
-    clearCookies,
+    pageLoaded,
     designModeActive,
     selectedElements,
     altClickedElement,

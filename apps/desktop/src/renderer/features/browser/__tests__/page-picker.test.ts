@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// What Annotate and Canvas do with what a page's picker says: the same for every page, wherever it lies.
+
+const native = vi.hoisted(() => ({ asked: [] as Array<[string, Record<string, unknown>]>, shot: "data:image/png;base64,AAAA" as string | null }));
+vi.mock("../../../platform/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../platform/runtime")>()),
+  isElectron: () => true,
+  useNativeRuntime: () => ({ ready: true }),
+  nativeInvoke: async (command: string, args: Record<string, unknown> = {}) => {
+    native.asked.push([command, args]);
+    return command === "iframe-picker:capture-region" ? { ok: native.shot !== null, dataUrl: native.shot } : { ok: true };
+  },
+  nativeListen: async () => () => {},
+}));
+
+import { useIframeWebview, type UseIframeWebviewResult } from "../use-iframe-webview";
+
+const PAGE = "http://localhost:3000/cart";
+interface World { page: UseIframeWebviewResult; posts: Array<Record<string, unknown>>; hears: (message: unknown, origin?: string, source?: unknown) => Promise<void>; draw: (change: { live?: boolean; active?: boolean }) => Promise<void> }
+let root: Root, host: HTMLDivElement, world: World;
+const pins: unknown[] = [];
+
+async function frame(url = PAGE): Promise<World> {
+  const made = { posts: [] } as unknown as World;
+  let set: { live?: boolean; active?: boolean } = { live: true, active: true };
+  function Probe() {
+    made.page = useIframeWebview({ initialUrl: url, frameName: "zeros-browser-tab-1", active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
+    return createElement("iframe", { ref: made.page.ref, name: "zeros-browser-tab-1" });
+  }
+  made.draw = async change => { set = { ...set, ...change }; await act(async () => root.render(createElement(Probe))); };
+  await made.draw({});
+  const node = host.querySelector("iframe")!;
+  Object.defineProperties(node, { clientWidth: { value: 800 }, clientHeight: { value: 600 }, offsetWidth: { value: 800 }, offsetHeight: { value: 600 } });
+  node.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }) as DOMRect;
+  node.contentWindow!.postMessage = ((message: Record<string, unknown>) => { made.posts.push(message); }) as never;
+  made.hears = (data, origin = new URL(url).origin, source = node.contentWindow) => act(async () => { window.dispatchEvent(new MessageEvent("message", { data, origin, source: source as Window })); });
+  await act(async () => { node.dispatchEvent(new Event("load")); });
+  return made;
+}
+const pick = (selector: string, change: object = {}) => ({ selector, tag: "h1", componentName: null, rect: { x: 10, y: 20, width: 100, height: 30 }, click: { x: 12, y: 22 }, altKey: false, hasShadowRoot: false, href: PAGE, colorIndex: 0, text: "Your cart", ...change });
+const single = (selector: string, change?: object) => ({ type: "zeros:picker:single-selected", payload: pick(selector, change) });
+const picks = (reason: string, ...selectors: string[]) => ({ type: "zeros:picker:picks-changed", reason, active: selectors.length - 1, picks: selectors.map(selector => pick(selector)) });
+const picked = () => world.page.selectedElements.map(({ selector, screenshot }) => [selector, screenshot]);
+const said = () => world.posts.map(({ type }) => String(type).slice("zeros:picker:".length));
+const on = async () => { await act(async () => world.page.setDesignMode(true)); };
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  Object.assign(native, { asked: [], shot: "data:image/png;base64,AAAA" });
+  pins.length = 0;
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+
+describe.each([["a frame of the window", frame]])("%s", (_name, make) => {
+  beforeEach(async () => { world = await make(); });
+
+  it("shows what is picked with its picture, and only while picking is on", async () => {
+    await world.hears(single("#title"));
+    expect(picked()).toEqual([]);
+    await on();
+    expect(said()).toContain("activate");
+    await world.hears(single("#title"));
+    expect(picked()).toEqual([["#title", native.shot]]);
+    await act(async () => world.page.clearSelectedElements());
+    expect([picked(), said().at(-1)]).toEqual([[], "clear-selections"]);
+    await act(async () => world.page.setDesignMode(false));
+    await world.hears(single("#title"));
+    expect([picked(), said().at(-1)]).toEqual([[], "deactivate"]);
+  });
+
+  it("follows each ⇧ pick, or waits until ⇧ is up", async () => {
+    await on();
+    await world.hears(picks("toggle", "#title"));
+    expect(picked().map(([selector]) => selector)).toEqual(["#title"]);
+    await act(async () => world.page.clearSelectedElements());
+    await world.draw({ live: false });
+    await world.hears(picks("toggle", "#title", "#total"));
+    expect(picked()).toEqual([]);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift" })); });
+    expect(said().at(-1)).toBe("flush-batch");
+    await world.hears({ type: "zeros:picker:batch-selected", elements: [pick("#title"), pick("#total", { colorIndex: 1 })], click: { x: 1, y: 1 } });
+    expect(picked()).toEqual([["#title", native.shot], ["#total", native.shot]]);
+  });
+
+  it("takes nothing that isn't shaped like a pick of that page, and not too many at once", async () => {
+    await on();
+    for (const bad of [null, "zeros:picker:single-selected", { type: "zeros:picker:single-selected" }, single("#a", { href: "https://bank.example/" }), single("a".repeat(9_000)), single("#a", { tag: "<img src=x>" }), single("#a", { rect: { x: 0, y: 0, width: 1e99, height: 1 } })]) await world.hears(bad);
+    await world.hears(single("#a"), "null");
+    expect(picked()).toEqual([]);
+    native.shot = null;
+    for (let count = 0; count < 40; count += 1) await world.hears(single(`#p${count}`));
+    expect(Number(picked()[0]![0]!.slice(2))).toBeLessThan(20);
+  });
+
+  it("lets go of what was picked when its tab is put away or its page changes", async () => {
+    await on();
+    await world.draw({ active: false });
+    await world.hears(single("#title"));
+    expect(picked()).toEqual([]);
+    await world.draw({ active: true });
+    await world.hears(single("#title"));
+    await act(async () => world.page.reload());
+    expect(picked()).toEqual([]);
+  });
+
+  it("knows only the pins it sent, and hands over where they are", async () => {
+    await on();
+    await act(async () => world.page.setPins([{ id: "note-1", number: 1, targets: [] }]));
+    expect(world.posts.at(-1)).toMatchObject({ type: "zeros:picker:set-pins", pins: [{ id: "note-1" }] });
+    await world.hears({ type: "zeros:picker:pin-click", id: "someone-elses", rect: null });
+    await world.hears({ type: "zeros:picker:pin-hover", id: "note-1", rect: { x: 790, y: 5, width: 20, height: 20 } });
+    expect(pins).toEqual([{ type: "hover", id: "note-1", rect: { x: 790, y: 5, width: 10, height: 20 } }]);
+  });
+});
+
+describe("a frame of the window", () => {
+  it("hears nobody but its own page", async () => {
+    world = await frame();
+    await on();
+    await world.hears(single("#title"), undefined, window);
+    expect(picked()).toEqual([]);
+  });
+
+  it("sends an ⌥ click straight to the chat from the person's own app, and opens a public site's like any other", async () => {
+    world = await frame();
+    await on();
+    await world.hears(single("#title", { altKey: true }));
+    expect([picked(), world.page.altClickedElement?.selector]).toEqual([[], "#title"]);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    world = await frame("https://docs.example/");
+    await on();
+    await world.hears(single("#title", { altKey: true, href: "https://docs.example/" }));
+    expect([picked().map(([selector]) => selector), world.page.altClickedElement]).toEqual([["#title"], null]);
+  });
+
+  it("turns picking on from its own keys only while it has the keyboard", async () => {
+    world = await frame();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    await world.hears({ type: "zeros:picker:toggle-request" });
+    expect(world.page.designModeActive).toBe(false);
+    host.querySelector("iframe")!.focus();
+    await world.hears({ type: "zeros:picker:toggle-request" });
+    expect(world.page.designModeActive).toBe(true);
+  });
+});
