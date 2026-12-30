@@ -54,3 +54,42 @@ it("offers no files for an older computer, and while one is away what it said la
   expect((await offers(chatId, computer(RUNS, true, { connected: false }))).now()).toEqual(both);
   expect((await offers(chatId, computer(RUNS, false, { connected: false }))).now()).toEqual(words);
 });
+
+it("asks a computer that gives no answer again, less and less often, until it does or is away", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  let answers = false, asked = 0;
+  const later = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const slow = (connected = true) => ({ ...computer(RUNS, true, { connected, before: false }), readTakesFiles: async () => { asked++; if (answers) return true; throw new Error("no answer"); } });
+  const at = await offers(chatId, slow());
+  expect([at.now(), asked]).toEqual([words, 1]);
+  const seen: number[] = [];
+  for (const wait of [499, 1, 999, 1, 1_999, 1]) { await later(wait); seen.push(asked); }
+  expect(seen).toEqual([1, 2, 2, 3, 3, 4]);
+  await later(10 * 60_000);
+  const often = asked;
+  await later(10 * 60_000);
+  expect(asked - often).toBe(10);
+  // Nobody asks one that isn't there, also when it went during a question. Connected again it is asked at once.
+  let fail = () => {};
+  await at.change({ ...slow(), readTakesFiles: () => { asked++; return new Promise<boolean>((_, no) => { fail = () => no(new Error("no answer")); }); } });
+  await at.change(slow(false));
+  fail();
+  const before = asked;
+  await later(10 * 60_000);
+  expect(asked).toBe(before);
+  await at.change(slow());
+  expect([asked, at.now()]).toEqual([before + 1, words]);
+  answers = true;
+  await later(500);
+  expect([asked, at.now()]).toEqual([before + 2, both]);
+  await later(10 * 60_000);
+  expect(asked).toBe(before + 2);
+});
+
+it("goes by what a computer said last where it was asked and gave no answer", async () => {
+  const at = await offers(chatId, computer(RUNS, true, { before: false }));
+  expect(at.now()).toEqual(both);
+  await at.change({ ...computer(RUNS, false), readTakesFiles: async () => { throw new Error("no answer"); } });
+  expect(at.now()).toEqual(words);
+});
