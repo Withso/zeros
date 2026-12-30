@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
-import { REMOTE_PAGE_EVENT, type RemotePageState } from "../../../../../shared/remote-pages";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type RemotePageState } from "../../../../../shared/remote-pages";
+import { clearPendingFileDeliveriesForTesting, hasPendingFileDelivery, registerLiveChatFileStager } from "../../../features/agent/composer-file-attachment-delivery";
+import { annotateDraftFor, annotateNotesFor, resetAnnotateNotesForTesting, setAnnotateMultiEdit } from "../../../features/browser/annotate-notes-store";
 import { browserFrameName } from "../../../features/browser/browser-frame-name";
+import { browserFloatKey, dockBrowserTab, floatBrowserTab, registerBrowserFloatSlot } from "../../../features/browser/browser-float-store";
 import { publishNativeSurfaceOverlayIntent } from "../../../shared/ui/native-surface-overlay";
 import { BrowserNoticeStack } from "../../../features/browser/browser-notice-stack";
 import { browserNoticeTabHost, resetBrowserNoticesForTests } from "../../../features/browser/browser-notice-store";
@@ -23,7 +26,12 @@ const native = vi.hoisted(() => ({
   others: [] as string[],
   answers: {} as Record<string, unknown>,
   listeners: new Map<string, Set<(payload: unknown) => void>>(),
-  host: {} as { name: string; connected: boolean; recovering?: boolean; state: string | null; paused?: boolean },
+  host: {} as { name: string; connected: boolean; recovering?: boolean; state: string | null; paused?: boolean; grant?: object },
+  takesFiles: true,
+}));
+const bridge = vi.hoisted(() => ({
+  host: () => native.host, connected: () => native.host.connected, takesFiles: () => native.takesFiles, readTakesFiles: async () => native.takesFiles,
+  rows: { subscribe: () => () => {}, view: () => [{ hostId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222", repository: { repositoryId: "web" } }] },
 }));
 vi.mock("../../../platform/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../platform/runtime")>()),
@@ -43,7 +51,7 @@ vi.mock("../../../platform/runtime", async (importOriginal) => ({
 }));
 vi.mock("../../../platform/bridge/remote-host-bridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../platform/bridge/remote-host-bridge")>()),
-  activeRemoteHostBridge: () => ({ host: () => native.host, connected: () => native.host.connected }),
+  activeRemoteHostBridge: () => bridge,
 }));
 vi.mock("../../../features/agent/sessions-hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../features/agent/sessions-hooks")>()),
@@ -52,7 +60,10 @@ vi.mock("../../../features/agent/sessions-hooks", async (importOriginal) => ({
 
 const HOST = "11111111-1111-4111-8111-111111111111", WORKSPACE = "22222222-2222-4222-8222-222222222222";
 const scope = remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE }), CART = "http://localhost:5173/cart";
+const CHAT = remoteScopedId({ hostId: HOST, workspaceId: WORKSPACE }, "33333333-3333-4333-8333-333333333333"), ANNOTATE = "Toggle Annotate Mode", LEAVE = "Leave Annotate mode";
 const place = { x: 400, y: 80, width: 1000, height: 500 };
+
+const PICTURE = "data:image/png;base64,iVBORw0KGgo=";
 
 let host: HTMLDivElement, root: Root, opens: boolean | undefined;
 const flush = () => act(async () => { await new Promise(done => setImmediate(done)); });
@@ -63,7 +74,7 @@ async function mount(...urls: Array<string | undefined>) {
   useWorkspaceStore.setState(state => ({ workbenchByScope: { ...state.workbenchByScope, [scope]: { ...defaultScopeFor(scope), tabs, activeId: tabs[0]!.id } } }) as never);
   function Tabs() {
     const { tabs, activeId } = useWorkspaceStore(state => state.workbenchByScope[scope]!);
-    return tabs.filter(tab => tab.type === "browser").map(tab => createElement("div", { key: tab.id, "data-tab": tab.id },
+    return tabs.filter(tab => tab.type === "browser").map(tab => createElement("div", { key: tab.id, "data-tab": tab.id, "aria-hidden": tab.id !== activeId, className: tab.id === activeId ? undefined : "invisible", ...(tab.id !== activeId && { inert: "" }) },
       createElement(WorkbenchTabContent, { tab, active: tab.id === activeId, scope }),
       createElement(BrowserNoticeStack, { host: browserNoticeTabHost(scope, tab.id), hidden: tab.id !== activeId })));
   }
@@ -74,7 +85,7 @@ async function mount(...urls: Array<string | undefined>) {
 }
 const emit = async (event: string, payload: unknown) => { await act(async () => { for (const listener of [...native.listeners.get(event) ?? []]) listener(payload); }); await flush(); };
 /** What main says of a page, from nothing on. */
-const says = (tab: string, change: Partial<RemotePageState> = {}) => emit(REMOTE_PAGE_EVENT, { tab, url: CART, title: "Your cart", favicon: null, loading: false, arriving: false, stands: true, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, ...change });
+const says = (tab: string, change: Partial<RemotePageState> = {}) => emit(REMOTE_PAGE_EVENT, { tab, url: CART, title: "Your cart", favicon: null, loading: false, arriving: false, stands: true, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, loaded: 1, ...change });
 /** Its computer's connection. */
 const reach = async (change: Partial<typeof native.host>) => { Object.assign(native.host, { recovering: undefined, state: null }, change); await act(async () => notifyRemoteRouter()); await flush(); };
 const away = () => reach({ connected: false, state: "relay-disconnected" });
@@ -89,11 +100,16 @@ const press = async (label: string) => { await act(async () => button(label)!.cl
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperties(Range.prototype, { getClientRects: { configurable: true, value: () => [] }, getBoundingClientRect: { configurable: true, value: () => new DOMRect() } });
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ ...place, left: place.x, top: place.y, right: 1400, bottom: 580, toJSON: () => ({}) });
-  Object.assign(native, { asked: [], others: [], answers: {}, host: { name: "studio-linux", connected: true, state: null } });
+  Object.assign(native, { asked: [], others: [], answers: { part: { dataUrl: PICTURE } }, takesFiles: true, host: { name: "studio-linux", connected: true, state: null, grant: { repositories: {} } } });
   native.listeners.clear();
   opens = true;
   resetBrowserNoticesForTests();
+  resetAnnotateNotesForTesting();
+  clearPendingFileDeliveriesForTesting();
+  useWorkspaceStore.setState({ activeChatId: CHAT, chats: [{ id: CHAT, folder: scope, title: "Free delivery" }] } as never);
+  for (const [name, size] of [["clientWidth", 1_000], ["clientHeight", 500]] as const) vi.spyOn(HTMLElement.prototype, name, "get").mockReturnValue(size);
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -118,8 +134,8 @@ it("opens its page in main for that computer and workspace, and shows what that 
   expect(tabs()[0]!.title).toBe("Pay");
   // Nothing of it is ever loaded in the window itself, where `localhost` is this Mac.
   expect([host.querySelector("iframe, webview"), native.others.filter(command => command.startsWith("browser:"))]).toEqual([null, []]);
-  // Picking and noting don't exist there yet.
-  expect([...host.querySelectorAll("button")].map(node => node.getAttribute("aria-label")).filter(label => /annotate|canvas/i.test(label ?? ""))).toEqual([]);
+  // Canvas doesn't exist there.
+  expect([...host.querySelectorAll("button")].map(node => node.getAttribute("aria-label")).filter(label => /annotate|canvas/i.test(label ?? ""))).toEqual([ANNOTATE]);
   await press("Reload");
   await press("Back");
   expect(did("reload", "back").map(({ do: it }) => it)).toEqual(["reload", "back"]);
@@ -295,4 +311,469 @@ it("is blank while nothing is known of the computer, and keeps today's sentence 
   opens = true;
   await reach({ connected: true });
   expect(did("open")).toHaveLength(1);
+});
+
+// Annotate: the picker is in the page, which lies over the window. Its note is the app's own, so the page stands still under it.
+
+const pick = (selector: string, change: object = {}) => ({ selector, tag: "h1", componentName: null, rect: { x: 40, y: 60, width: 200, height: 30 }, click: { x: 50, y: 70 }, altKey: false, hasShadowRoot: false, href: CART, colorIndex: 0, text: "Your cart", ...change });
+const hears = (tab: string, op: string, more: object = {}, keys = true) => emit(REMOTE_PAGE_PICKER_EVENT, { tab, origin: "http://localhost:5173", keys, said: [JSON.stringify({ type: `zeros:picker:${op}`, ...more })] });
+const picks = (tab: string, selector: string, change?: object) => hears(tab, "single-selected", { payload: pick(selector, change) });
+/** What the app told the picker. */
+const told = () => did("say").map(({ message }) => (message as { type: string }).type.slice("zeros:picker:".length));
+const note = () => host.querySelector<HTMLElement>("[data-annotate-note]:not([aria-hidden])");
+const writes = async (words: string) => { const field = note()!.querySelector<HTMLElement>("[contenteditable]")!; await act(async () => { field.append(document.createTextNode(words)); field.dispatchEvent(new InputEvent("input", { bubbles: true })); }); await flush(); };
+/** ↑ in a note without words: the element around the one that is picked. */
+const steps = async () => { await act(async () => { note()!.querySelector("[contenteditable]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })); }); await flush(); };
+const space = (type: "keydown" | "keyup") => act(async () => { document.body.dispatchEvent(new KeyboardEvent(type, { key: " ", bubbles: true })); });
+const later = (ms: number) => act(async () => { await new Promise(done => setTimeout(done, ms)); });
+/** What reached the box of the chat, in letters. */
+async function staged() {
+  const got: Array<[string, string]> = [], files: File[] = [];
+  registerLiveChatFileStager(CHAT, delivery => { files.push(...delivery.files); return true; })();
+  const words = (file: File) => new Promise<string>(done => { const reader = new FileReader(); reader.onload = () => done(String(reader.result)); reader.readAsText(file); });
+  for (const file of files) got.push([file.name, file.type.startsWith("text/") ? await words(file) : file.type]);
+  return got;
+}
+async function annotates(...urls: string[]) {
+  const at = await mount(CART, ...urls);
+  await says(at.frame);
+  await press(ANNOTATE);
+  /** In its place, over the window. */
+  return { ...at, shown: () => { const last = did("show", "hide").at(-1); return last?.do === "show" && !last.aside; } };
+}
+const pointer = (type: string, x: number, y: number, target: Element = document.body) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })); });
+
+it("puts a note on a picked element into the chat with its picture, while the page stands still", async () => {
+  const { frame, shown } = await annotates();
+  expect([told().includes("activate"), did("inject").length, shown()]).toEqual([true, 1, true]);
+  let give = (_picture: string) => {};
+  native.answers.picture = new Promise(done => { give = done; });
+  await picks(frame, "#title");
+  // Until its picture is there, the page is.
+  expect([note() !== null, shown(), host.querySelector("[data-browser-page-picture]")]).toEqual([true, true, null]);
+  give("data:image/png;base64,STILL");
+  await flush();
+  const still = () => host.querySelector("[data-browser-page-picture]")?.getAttribute("src");
+  expect([shown(), still()]).toEqual([false, "data:image/png;base64,STILL"]);
+  // It only stands aside: out of the window it would draw nothing any more.
+  expect([did("hide"), did("show").at(-1), did("picture").at(-1)]).toEqual([[], { do: "show", tab: frame, bounds: { x: 400, y: 80, width: 1000, height: 500 }, scale: 1, aside: true }, { do: "picture", tab: frame, drawn: true }]);
+  expect(did("part")).toEqual([{ do: "part", tab: frame, rect: { x: 40, y: 60, width: 200, height: 30 }, fit: false }]);
+  await writes("Make it larger");
+  await press("Add to chat");
+  expect([note(), shown()]).toEqual([null, true]);
+  // The picture stays under the page until that is back.
+  expect(still()).toBe("data:image/png;base64,STILL");
+  await act(async () => { await new Promise(done => setTimeout(done, 200)); });
+  expect(still()).toBeUndefined();
+  const [image, words] = await staged();
+  expect(image![1]).toBe("image/png");
+  expect([words![1].includes("Make it larger"), words![1].includes("#title"), words![1].includes(CART)]).toEqual([true, true, true]);
+  // Only what the person sends: agents' tools never read what is picked there.
+  expect(useWorkspaceStore.getState().browserPickerSelection ?? null).toBeNull();
+});
+
+it("collects ⇧ picks in the live page, and opens the note when ⇧ is up", async () => {
+  const { frame, shown } = await annotates();
+  await hears(frame, "picks-changed", { reason: "toggle", active: 0, picks: [pick("#title")] });
+  await hears(frame, "picks-changed", { reason: "toggle", active: 1, picks: [pick("#title"), pick("#total", { colorIndex: 1 })] });
+  expect([note(), shown()]).toEqual([null, true]);
+  await hears(frame, "batch-selected", { elements: [pick("#title"), pick("#total", { colorIndex: 1, rect: { x: 40, y: 200, width: 90, height: 20 } })], click: { x: 1, y: 1 } });
+  expect([note() !== null, shown(), did("part").length]).toEqual([true, false, 2]);
+});
+
+it("shows in the still page what its picker marks, and gives the live one to who holds Space", async () => {
+  const { frame, shown } = await annotates(), still = () => host.querySelector("[data-browser-page-picture]")!.getAttribute("src");
+  await picks(frame, "#title");
+  native.answers.picture = "data:image/png;base64,MOVED";
+  await steps();
+  await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick("#row", { tag: "div" })] });
+  await later(300);
+  expect([note()!.textContent!.includes("div"), still(), shown()]).toEqual([true, "data:image/png;base64,MOVED", false]);
+  // While one is taken the page may change again.
+  const gives: ((picture: string) => void)[] = [];
+  native.answers.picture = undefined;
+  Object.defineProperty(native.answers, "picture", { configurable: true, get: () => new Promise(done => gives.push(done)) });
+  await later(300);
+  for (const selector of ["#a", "#b", "#c"]) await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick(selector)] });
+  expect(gives).toHaveLength(1);
+  gives[0]!("data:image/png;base64,ONE");
+  await flush();
+  expect([gives.length, still()]).toEqual([1, "data:image/png;base64,ONE"]);
+  await later(300);
+  expect(gives).toHaveLength(2);
+  gives[1]!("data:image/png;base64,TWO");
+  await flush();
+  expect([gives.length, still()]).toEqual([2, "data:image/png;base64,TWO"]);
+  await space("keydown");
+  expect([shown(), note() !== null, told().at(-1)]).toEqual([true, true, "space-hold"]);
+  await space("keyup");
+  gives.at(-1)!("data:image/png;base64,THREE");
+  await flush();
+  expect([shown(), still(), note() !== null]).toEqual([false, "data:image/png;base64,THREE", true]);
+});
+
+it("takes few pictures of a page that stands still, and none that nobody sees", async () => {
+  const { tab, tabs, frame, show } = await annotates("http://localhost:6006/"), pictures = () => did("picture").filter(({ drawn }) => drawn).length;
+  await picks(frame, "#title");
+  native.asked.length = 0;
+  const began = performance.now();
+  // Each time it says that its picker is new, it is told what to mark.
+  const marks = async (times: number) => { for (let count = 0; count < times; count += 1) { await hears(frame, "ready"); await later(5); } };
+  await marks(100);
+  const most = 1 + (performance.now() - began) / 250;
+  expect([pictures() > 0, pictures() <= most]).toEqual([true, true]);
+  await later(300);
+  await show(tabs()[1]!.id);
+  native.asked.length = 0;
+  await marks(20);
+  await later(300);
+  expect(pictures()).toBe(0);
+  // Seen again it's shown as it is now.
+  await show(tab.id);
+  await later(300);
+  expect(pictures()).toBe(1);
+  // The same goes for a window that nobody sees.
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  await marks(3);
+  expect(pictures()).toBe(1);
+  hidden.mockReturnValue(false);
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(pictures()).toBe(2);
+});
+
+it("shows the pins as they are once the page has marked them, and nothing it marks unasked", async () => {
+  const { frame } = await changes(""), pictures = () => did("picture").length;
+  await later(300);
+  const marked = pictures();
+  await hears(frame, "pins-status", { pins: [] });
+  await later(50);
+  expect(pictures()).toBe(marked + 1);
+  await later(1_000);
+  await hears(frame, "pins-status", { pins: [] });
+  await later(50);
+  expect(pictures()).toBe(marked + 1);
+});
+
+it("takes few pictures of a page that goes on loading something", async () => {
+  const { frame } = await mount(CART), began = performance.now();
+  for (let count = 0; count < 60; count += 1) { await says(frame, { loading: count % 2 === 0 }); await later(5); }
+  await says(frame, { url: "http://localhost:5173/pay" });
+  const most = 1 + (performance.now() - began) / 250;
+  expect([did("picture").length > 0, did("picture").length <= most]).toEqual([true, true]);
+  // The last one is of what is there now.
+  const taken = did("picture").length;
+  await later(300);
+  expect(did("picture").length).toBe(taken + 1);
+});
+
+it("hears of a page that stands still only what was asked of it", async () => {
+  const { frame, shown } = await changes(""), [saved] = annotateNotesFor(scope), words = note()!.textContent, pictures = did("picture").length;
+  await press("Save note");
+  await picks(frame, "#total", { tag: "b" });
+  const before = note()!.textContent, taken = did("picture").length;
+  expect([before === words, taken > pictures]).toEqual([false, true]);
+  const rect = { x: 100, y: 100, width: 20, height: 20 };
+  for (const [op, more] of [
+    ["single-selected", { payload: pick("#a", { tag: "i" }) }], ["batch-selected", { elements: [pick("#a", { tag: "i" })], click: { x: 1, y: 1 } }],
+    ["picks-changed", { reason: "resolved", active: -1, picks: [] }], ["picks-changed", { reason: "toggle", active: 0, picks: [pick("#a", { tag: "i" })] }],
+    ["pin-hover", { id: saved!.id, rect }], ["pin-click", { id: saved!.id, rect }], ["space-held", { held: true }], ["exited", {}],
+  ] as const) {
+    await hears(frame, op, more);
+    expect([op, note()?.textContent, host.querySelector("[data-annotate-pin-preview]"), button(LEAVE) !== undefined, shown(), did("picture").length]).toEqual([op, before, null, true, false, taken]);
+  }
+  await steps();
+  expect(told().at(-1)).toBe("move-pick");
+  await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick("#row", { tag: "div" })] });
+  expect(note()!.textContent).toContain("div");
+  // An answer that comes much later is none.
+  await later(1_050);
+  await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick("#row", { tag: "span" })] });
+  expect(note()!.textContent).not.toContain("span");
+  // Space gives the page back, and with it its word.
+  await space("keydown");
+  await hears(frame, "exited");
+  expect([note(), button(LEAVE)]).toEqual([null, undefined]);
+  await space("keyup");
+});
+
+it("gives the page back when the person presses beside a new note, whose words stay", async () => {
+  const { frame, shown } = await annotates();
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  expect(shown()).toBe(false);
+  await pointer("pointerdown", 900, 400, host.querySelector("[data-browser-page-picture]")!);
+  await flush();
+  expect([note(), shown(), told().includes("clear-selections")]).toEqual([null, true, false]);
+  await picks(frame, "#total", { colorIndex: 1 });
+  expect([note()!.textContent!.includes("Make it larger"), shown()]).toEqual([true, false]);
+});
+
+it("shows a saved note at its pin for as long as the pointer is there, and opens it with a press", async () => {
+  setAnnotateMultiEdit(true);
+  const { frame, shown } = await annotates();
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  await press("Save note");
+  const [saved] = annotateNotesFor(scope), rect = { x: 100, y: 100, width: 20, height: 20 };
+  expect(did("say").at(-1)).toMatchObject({ message: { type: "zeros:picker:set-pins", pins: [{ id: saved!.id, number: 1 }] } });
+  const preview = () => host.querySelector("[data-annotate-pin-preview]");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await hears(frame, "pin-hover", { id: saved!.id, rect });
+    expect([preview() !== null, shown()]).toEqual([true, false]);
+    // The page went out of sight, so for it the pointer is gone. It isn't.
+    await hears(frame, "pin-hover", { id: null });
+    await pointer("pointermove", 400 + 110, 80 + 110);
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    expect(preview()).not.toBeNull();
+    // Away, but on to the preview.
+    await pointer("pointermove", 400 + 130, 80 + 110);
+    await pointer("pointermove", 400 + 140, 80 + 110, preview()!);
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    expect(preview()).not.toBeNull();
+    await pointer("pointermove", 400 + 600, 80 + 400);
+    await pointer("pointermove", 400 + 610, 80 + 400);
+    await act(async () => { vi.advanceTimersByTime(250); });
+    expect([preview(), shown()]).toEqual([null, true]);
+    // Off the window altogether.
+    await hears(frame, "pin-hover", { id: saved!.id, rect });
+    await pointer("pointermove", 400 + 110, 80 + 110);
+    await pointer("pointerleave", 0, 0, document.documentElement);
+    await act(async () => { vi.advanceTimersByTime(250); });
+    expect([preview(), shown()]).toEqual([null, true]);
+    await hears(frame, "pin-hover", { id: saved!.id, rect });
+    await pointer("pointerdown", 400 + 110, 80 + 110, host.querySelector("[data-browser-page-picture]")!);
+  } finally { vi.useRealTimers(); }
+  await flush();
+  expect([note()!.getAttribute("aria-label"), shown()]).toEqual(["Note 1", false]);
+  // Beside a note that is being changed, a press loses nothing.
+  await pointer("pointerdown", 900, 400, host.querySelector("[data-browser-page-picture]")!);
+  expect(note()).not.toBeNull();
+});
+
+it("keeps a note's words when its page loads anew, goes away, or the person may not open it any more", async () => {
+  const { frame, shown } = await annotates();
+  for (const [index, happens] of [
+    () => says(frame, { loading: true, arriving: true }),
+    // So quickly that nobody saw it go.
+    () => says(frame, { loaded: 7 }),
+    // Its computer is away, and then what stood of it goes.
+    async () => {
+      await away();
+      expect([note()!.textContent!.includes("words"), instead() !== null, shown()]).toEqual([true, true, false]);
+      await says(frame, { stands: false, refused: { why: "offline" }, loaded: 0 });
+    },
+    () => says(frame, { stands: false, refused: { why: "full-terminal-required" }, loaded: 0 }),
+  ].entries()) {
+    await says(frame, { loaded: index + 2 });
+    await picks(frame, "#title");
+    await writes(`words ${index}`);
+    await happens();
+    expect([note(), JSON.stringify(annotateDraftFor(scope, CART)?.segments).includes(`words ${index}`)]).toEqual([null, true]);
+    await reach({ connected: true });
+  }
+  native.asked.length = 0;
+  await says(frame, { loaded: 10 });
+  expect([button(LEAVE) !== undefined, told().includes("activate"), shown()]).toEqual([true, true, true]);
+});
+
+/** A saved note, open and changed. */
+async function changes(words: string, ...urls: string[]) {
+  setAnnotateMultiEdit(true);
+  const at = await annotates(...urls);
+  await picks(at.frame, "#title");
+  await writes("Make it larger");
+  await press("Save note");
+  const [saved] = annotateNotesFor(scope);
+  await hears(at.frame, "pin-click", { id: saved!.id, rect: { x: 100, y: 100, width: 20, height: 20 } });
+  await writes(words);
+  return at;
+}
+const saves = () => annotateNotesFor(scope).map(({ segments }) => segments.map(part => part.type === "text" ? part.text : "").join("").replace(/\s+/g, " ").trim());
+
+it("leaves a saved note that is being changed open while its page is away, as in this Mac's own tabs", async () => {
+  const { frame, shown } = await changes(" and blue");
+  for (const [index, goes] of [
+    () => away(),
+    () => says(frame, { stands: false, refused: { why: "full-terminal-required" }, loaded: 0 }),
+    () => says(frame, { stands: false, failed: -102, loaded: 0 }),
+    () => says(frame, { arriving: true, loading: true, stands: false, loaded: 0 }),
+  ].entries()) {
+    await goes();
+    expect([note()!.textContent!.includes("and blue"), shown()]).toEqual([true, false]);
+    // What stands under the note is the page that came, and not the one that went.
+    native.answers.picture = `data:image/png;base64,ANEW${index}`;
+    await reach({ connected: true });
+    await says(frame, { loaded: index + 2 });
+    expect(host.querySelector("[data-browser-page-picture]")!.getAttribute("src")).toBe(native.answers.picture);
+    expect([note()!.textContent!.includes("Make it larger and blue"), saves(), shown()]).toEqual([true, ["Make it larger"], false]);
+  }
+  await press("Save note");
+  expect([note(), saves(), shown()]).toEqual([null, ["Make it larger and blue"], true]);
+});
+
+it("puts a pin's preview away with its page", async () => {
+  const { frame } = await changes("");
+  await press("Save note");
+  const [saved] = annotateNotesFor(scope), preview = () => host.querySelector("[data-annotate-pin-preview]");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await hears(frame, "pin-hover", { id: saved!.id, rect: { x: 100, y: 100, width: 20, height: 20 } });
+    expect(preview()).not.toBeNull();
+    await away();
+    await act(async () => { vi.advanceTimersByTime(250); });
+    expect([preview(), button(LEAVE) !== undefined]).toEqual([null, true]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("has the changed words of a saved note again after Annotate went off by itself", async () => {
+  const { tab, frame } = await changes(" and blue"), key = browserFloatKey(scope, tab.id), slot = document.body.appendChild(document.createElement("div"));
+  const rights = (web: string[]) => reach({ connected: true, grant: { repositories: { web } } });
+  for (const [ends, again] of [
+    [async () => { await act(async () => { floatBrowserTab({ scope, tabId: tab.id, viewport: null }); registerBrowserFloatSlot(key, slot); }); await flush(); }, async () => { await act(async () => { dockBrowserTab(key); registerBrowserFloatSlot(key, null); }); await flush(); }],
+    [() => rights(["read", "terminal"]), () => rights(["read", "terminal", "run-agent"])],
+    // The page itself says so, while Space gives it back.
+    [async () => { await space("keydown"); await hears(frame, "exited"); await space("keyup"); }, async () => {}],
+  ] as const) {
+    native.asked.length = 0;
+    await ends();
+    expect([note(), button(LEAVE), told().filter(op => op === "activate" || op === "deactivate").at(-1), saves()]).toEqual([null, undefined, "deactivate", ["Make it larger"]]);
+    await again();
+    // It doesn't begin again without the person.
+    expect(button(LEAVE)).toBeUndefined();
+    await press(ANNOTATE);
+    expect(note()!.textContent).toContain("Make it larger and blue");
+  }
+  // Its tab was put away meanwhile, with the workspace for one.
+  await act(async () => root.render(null));
+  const { frame: other } = await mount(CART);
+  await says(other);
+  await press(ANNOTATE);
+  expect(note()!.textContent).toContain("Make it larger and blue");
+  // Put aside by the person they are gone, as today.
+  await act(async () => { note()!.querySelector("[contenteditable]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await flush();
+  await press(LEAVE);
+  await press(ANNOTATE);
+  expect([note(), saves()]).toEqual([null, ["Make it larger"]]);
+  slot.remove();
+});
+
+it("doesn't open a saved note again that wasn't changed", async () => {
+  await changes("");
+  await press(LEAVE);
+  await press(ANNOTATE);
+  expect([note(), saves()]).toEqual([null, ["Make it larger"]]);
+});
+
+it("does nothing with a pick while another tab is in front, and still has the note afterwards", async () => {
+  const { tab, tabs, frame, show, shown } = await annotates("http://localhost:6006/");
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  await show(tabs()[1]!.id);
+  await picks(frame, "#total");
+  await show(tab.id);
+  expect([note()!.textContent!.includes("Make it larger"), did("part").length, shown()]).toEqual([true, 1, false]);
+});
+
+it("shows another tab's page while a note stays open in the tab that was left", async () => {
+  const sheet = document.head.appendChild(document.createElement("style"));
+  sheet.textContent = ".invisible { visibility: hidden }";
+  Object.defineProperty(Element.prototype, "checkVisibility", { configurable: true, value(this: Element, options?: { visibilityProperty?: boolean }) { return !options?.visibilityProperty || getComputedStyle(this).visibility !== "hidden"; } });
+  onTestFinished(() => { sheet.remove(); delete (Element.prototype as { checkVisibility?: unknown }).checkVisibility; });
+  const { tab, tabs, frame, show } = await annotates("http://localhost:6006/"), other = browserFrameName(tabs()[1]!.id, scope);
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  native.asked.length = 0;
+  await show(tabs()[1]!.id);
+  await says(other, { url: "http://localhost:6006/" });
+  const live = () => [did("show", "cover", "hide").filter(({ tab }) => tab === other).at(-1)?.do, host.querySelectorAll("[data-tab]:not([inert]) img").length];
+  expect(live()).toEqual(["show", 0]);
+  // One that lies over the window goes out of sight on its own.
+  const menu = document.createElement("div");
+  menu.innerHTML = '<div role="menu"></div>';
+  await act(async () => { document.body.append(menu); });
+  await flush();
+  expect(live()).toEqual(["cover", 1]);
+  await act(async () => { menu.className = "invisible"; menu.setAttribute("aria-hidden", "true"); });
+  await flush();
+  expect(live()).toEqual(["show", 0]);
+  menu.remove();
+  await show(tab.id);
+  expect(note()!.textContent).toContain("Make it larger");
+});
+
+it("sends the changed words of a saved note also from another tab, and after its page was put aside", async () => {
+  const { tab, tabs, frame, show } = await changes(" and blue", "http://localhost:6006/"), other = tabs()[1]!.id;
+  await show(other);
+  await says(browserFrameName(other, scope), { url: "http://localhost:6006/" });
+  await press(ANNOTATE);
+  await press("1Send");
+  const sent = async () => (await staged()).at(-1)![1].replace(/\s+/g, " ");
+  expect([await sent(), saves()]).toEqual([expect.stringContaining("Make it larger and blue"), []]);
+  // It is gone from the tab it was open in too: nothing is left to save there.
+  expect(note()).toBeNull();
+  await press("Undo");
+  expect(saves()).toEqual(["Make it larger and blue"]);
+
+  await show(tab.id);
+  await hears(frame, "pin-click", { id: annotateNotesFor(scope)[0]!.id, rect: { x: 100, y: 100, width: 20, height: 20 } });
+  await writes(" today");
+  await press(LEAVE);
+  await show(other);
+  await press("1Send");
+  expect([await sent(), saves()]).toEqual([expect.stringContaining("and blue today"), []]);
+});
+
+it("adds a note to the chat while its computer is offline, where it waits like any other file", async () => {
+  const { frame } = await annotates();
+  await says(frame, { url: "https://docs.example/", title: "Docs", loaded: 2 });
+  await emit(REMOTE_PAGE_PICKER_EVENT, { tab: frame, origin: "https://docs.example", keys: true, said: [JSON.stringify({ type: "zeros:picker:single-selected", payload: pick("#title", { href: "https://docs.example/" }) })] });
+  await writes("Like this one");
+  await away();
+  await press("Add to chat");
+  expect([note(), hasPendingFileDelivery(CHAT)]).toEqual([null, true]);
+  expect((await staged()).at(-1)).toEqual([expect.stringMatching(/\.txt$/), expect.stringContaining("Like this one")]);
+});
+
+it("takes a page's word for nothing: no ⌥ click into the chat, no keys it doesn't have, no letters that aren't a pick", async () => {
+  const { frame } = await mount(CART);
+  await says(frame);
+  await picks(frame, "#title");
+  await hears(frame, "toggle-request", {}, false);
+  // A page that is closed off, or none of the web's, isn't one that has a picker.
+  for (const origin of ["null", "file://", "chrome-error://chromewebdata"]) await emit(REMOTE_PAGE_PICKER_EVENT, { tab: frame, origin, keys: true, said: ['{"type":"zeros:picker:toggle-request"}'] });
+  expect([note(), button(LEAVE)]).toEqual([null, undefined]);
+  await hears(frame, "toggle-request");
+  expect(button(LEAVE)).toBeDefined();
+  await emit(REMOTE_PAGE_PICKER_EVENT, { tab: frame, origin: "http://localhost:5173", keys: true, said: ["{", "null", '"zeros:picker:exited"'] });
+  await emit(REMOTE_PAGE_PICKER_EVENT, { tab: "zeros-browser-elsewhere:other", origin: "http://localhost:5173", keys: true, said: ['{"type":"zeros:picker:exited"}'] });
+  await picks(frame, "#a", { href: "https://bank.example/" });
+  expect([note(), button(LEAVE) !== undefined]).toEqual([null, true]);
+  await picks(frame, "#title", { altKey: true });
+  expect([note() !== null, hasPendingFileDelivery(CHAT)]).toEqual([true, false]);
+});
+
+it("tells its picker nothing while no page is there, and has the note also without a picture", async () => {
+  const { frame } = await annotates();
+  // Main has no answer for a page that goes.
+  native.answers.part = null;
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  await press("Add to chat");
+  expect([note(), (await staged()).map(([name]) => name.endsWith(".png"))]).toEqual([null, [false]]);
+  native.asked.length = 0;
+  await says(frame, { loaded: 0, loading: true, arriving: true });
+  await press(LEAVE);
+  expect(told()).toEqual([]);
+});
+
+it("offers it only where a page is, and not to somebody who can't write in the chat", async () => {
+  const off = () => button(ANNOTATE)?.getAttribute("aria-disabled") === "true", { frame } = await mount(undefined, CART);
+  expect(off()).toBe(true);
+  await act(async () => root.render(null));
+  native.host.grant = { repositories: { web: ["read", "terminal"] } };
+  await mount(CART);
+  await says(frame);
+  expect(button(ANNOTATE)).toBeUndefined();
 });

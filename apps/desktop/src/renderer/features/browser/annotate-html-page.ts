@@ -4,6 +4,8 @@
 // in the fields a web page's address has, so the rest of Annotate treats both
 // alike. Only Zeros writes these names: a page can't report one.
 
+import type { AnnotatePages } from "./annotate-model";
+
 export type HtmlPage =
   | { kind: "file"; path: string }
   /** An artifact without a file: the message that shows it. */
@@ -40,6 +42,16 @@ export function parseHtmlPage(url: string): HtmlPage | null {
 /** What a person and the agent call the page. */
 export const htmlPageLabel = (page: HtmlPage): string => line(page.kind === "file" ? page.path : page.title);
 
+/** What Annotate asks of the page it is on. */
+export const HTML_PAGES: AnnotatePages = {
+  key: (url) => (parseHtmlPage(url) ? url : null),
+  label: (url) => {
+    const page = parseHtmlPage(url);
+    return page ? htmlPageLabel(page) : url;
+  },
+  from: "HTML pages",
+};
+
 /** Where a note was made, as the agent reads it. */
 export function annotatePageLine(pageUrl: string, href = ""): string {
   const page = parseHtmlPage(pageUrl);
@@ -52,5 +64,3 @@ export const htmlFileNotesScope = (workspace: string): string => `${SCHEME}files
 /** The notes on an artifact in a chat: one list for its file, or for the card when it has none. */
 export const htmlCardNotesScope = (chatId: string, page: HtmlPage): string =>
   `${SCHEME}chat/${encodeURIComponent(chatId)}/${page.kind}/${page.kind === "file" ? page.path : page.id}`;
-
-export const isHtmlNotesScope = (scope: string): boolean => scope.startsWith(SCHEME);

@@ -28,7 +28,7 @@ import { withImageDownloadFilename, type FileMediaDescriptor } from "@zeros/prot
 import { openMediaInDefaultApp, openWorkspaceMedia, type FileMediaLease } from "@/renderer/platform/file-media";
 import { isNativeRuntime } from "@/renderer/platform/runtime";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
-import { isAwayFromChat, useAddsToChat } from "@/renderer/features/remote-hosts/adds-to-chat";
+import { useAddsToChat } from "@/renderer/features/remote-hosts/adds-to-chat";
 import { useWorkspaceStore } from "@/renderer/state/store";
 import { workspaceFileAccessKey } from "@/renderer/platform/workspace-file-scope";
 import { deliverFilesToChat } from "@/renderer/features/agent/composer-file-attachment-delivery";
@@ -107,7 +107,7 @@ export function FileMediaPreview({
   }, [visible, identity, workspaceCwd, targetChatId]);
   const takesFrames = useAddsToChat(targetChatId, "file", visible);
   const attachFrames = async () => {
-    if (!visible || !ready || !displayedSource || !workspaceCwd || !targetChatId || extraction.current || isAwayFromChat(targetChatId)) return;
+    if (!visible || !ready || !displayedSource || !workspaceCwd || !targetChatId || extraction.current) return;
     const controller = new AbortController(); extraction.current = controller; setExtracting(true);
     const access = workspaceFileAccessKey(workspaceCwd), name = path.split("/").pop() ?? path;
     try {
@@ -118,7 +118,6 @@ export function FileMediaPreview({
       if ((state.activeChatByFolder[workspaceCwd] ?? state.activeChatId) !== targetChatId ||
           !state.chats.some(chat => chat.id === targetChatId && chat.folder === workspaceCwd && !chat.archived)) return;
       if (!files.length) { toast.error("No frames could be extracted from this video."); return; }
-      if (isAwayFromChat(targetChatId)) return;
       deliverFilesToChat(targetChatId, { id: `video-frames:${crypto.randomUUID()}`, files, groupName: `${name} frames` }, { focus: false });
       toast.success("Frames and timeline attached");
     } catch { if (!controller.signal.aborted) toast.error("Couldn't attach video frames."); }

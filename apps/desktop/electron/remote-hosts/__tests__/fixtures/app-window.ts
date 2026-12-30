@@ -32,6 +32,7 @@ export async function appWindow({ main, preview, lease, personal, api, as = "a" 
     remote_hosts_read: args => service.read(caller, args.hostId!, args.operation!, args.destination, args.params!),
     remote_hosts_open_workspace: args => service.openWorkspace(caller, args.hostId!, args.workspaceId!),
     remote_hosts_prompts: args => { const { action, ...chat } = args; return service.devicePrompts(caller, chat as never, action!); },
+    remote_hosts_files: args => { const { action, ...place } = args; return service.deviceFiles(caller, place as never, action!); },
     remote_hosts_history: args => {
       const { do: kind, ...chat } = args as unknown as { do: string; on: boolean; hostId: string; workspaces: never; page: never; names: never };
       return kind === "keep" ? service.keepHistory(caller, chat.on) : kind === "clear" ? service.clearHistory(caller) : kind === "state" ? service.historyState(caller)

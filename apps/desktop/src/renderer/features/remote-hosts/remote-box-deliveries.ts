@@ -5,8 +5,7 @@ import { stageChatText } from "../agent/chat-selection-popup";
 import { registerLiveChatFileStager } from "../agent/composer-file-attachment-delivery";
 import { registerLiveChatTextAttachmentStager } from "../agent/composer-text-attachment-delivery";
 import type { ComposerEditorApi } from "../agent/composer-editor";
-import { isAwayFromChat } from "./adds-to-chat";
-import { nameSource } from "./remote-box-files";
+import { nameSource } from "./remote-file-sources";
 
 /** What the words over a selection in the chat do with its message box. */
 export interface RemoteBox {
@@ -33,19 +32,19 @@ export const useRemoteBox = (chatId: string | null): RemoteBox | undefined => us
  * Local chat's box does. `open`: it shows, and this person may write there.
  * What comes for a chat that isn't open waits for that one.
  */
-export function useRemoteBoxDeliveries({ chatId, composer, open, takesFiles, connected, reply }: {
-  chatId: string; composer: ComposerEditorApi; open: boolean; takesFiles: boolean; connected: boolean; reply: RemoteBox["reply"];
+export function useRemoteBoxDeliveries({ chatId, composer, open, takesFiles, reply }: {
+  chatId: string; composer: ComposerEditorApi; open: boolean; takesFiles: boolean; reply: RemoteBox["reply"];
 }): void {
   const { editor, focus, insertFiles } = composer;
   const stage = useLatestCallback((...[input, options]: Parameters<ComposerEditorApi["insertTextAttachment"]>) => {
     if (input.label) nameSource(input.sourceKey, input.label);
     return composer.insertTextAttachment(input, options);
   });
-  const add = useLatestCallback((...[kind, text, label]: Parameters<RemoteBox["add"]>) => !isAwayFromChat(chatId) && stageChatText(stage, kind, text, label));
+  const add = useLatestCallback((...[kind, text, label]: Parameters<RemoteBox["add"]>) => stageChatText(stage, kind, text, label));
   const send = useLatestCallback(reply);
   useEffect(() => open && takesFiles ? openBox(chatId, { add, reply: send }) : undefined, [add, chatId, open, send, takesFiles]);
 
-  const takesNow = open && takesFiles && connected && !!editor;
+  const takesNow = open && takesFiles && !!editor;
   useEffect(() => {
     if (!takesNow) return;
     const stops = [

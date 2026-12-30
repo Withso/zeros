@@ -132,12 +132,14 @@ interface Chat {
  */
 export class RemoteChatQueues {
   private readonly chats = new Map<string, Chat>();
-  readonly drafts = new RemoteChatDrafts((chatKey, action) => this.deps.prompts(chatKey, action));
+  readonly drafts = new RemoteChatDrafts((chatKey, action) => this.deps.prompts(chatKey, action), async (chatKey, files) => this.deps.lookUp?.(chatKey, files));
 
   constructor(private readonly deps: {
     hostOf(chatKey: string): string;
     connected(hostId: string): boolean;
     prompts(chatKey: string, action: RemotePromptAction | RemoteDraftAction): Promise<unknown>;
+    /** Before the box shows an earlier start's files. */
+    lookUp?(chatKey: string, files: readonly MessageFile[]): Promise<void>;
     /** Null from a host that keeps no queue. */
     waiting(chatKey: string): Promise<HostQueue | null>;
     /** Which files waiting messages came with. This device keeps those of its own. */

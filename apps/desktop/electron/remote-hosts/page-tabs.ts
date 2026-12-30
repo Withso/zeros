@@ -3,16 +3,24 @@
 import { randomUUID } from "node:crypto";
 import type { WebContents, WebContentsView } from "electron";
 import { isLoopbackUrl, leadsToThisComputer } from "../../shared/loopback-url";
-import { REMOTE_PAGE_EVENT, type PageReason, type RemotePageState } from "../../shared/remote-pages";
+import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type PageReason, type RemotePagePart, type RemotePagePicks, type RemotePageState } from "../../shared/remote-pages";
 import { frameLeaveWatchScript, parseFrameLeaveReport } from "../browser/frame-leave-asks";
 import { FramePermissionAsks, FrameSitePermissions, classifyFramePermission, type FrameMediaSystemAccess } from "../browser/frame-permissions";
 import { LocalCertificateAllowance, NoticeThrottle, SignInGate, httpOrigin, popupNoticeUrl } from "../browser/page-notices";
+import { clampCaptureRegion, type CaptureRect } from "../iframe-picker-policy";
+import type { CapturedPart } from "../page-part-capture";
 import { PageRefused } from "./page-line";
+import { PagePicker } from "./page-picker";
 import type { PageTab, RemotePage, RemotePages } from "./remote-pages";
 
 /** The window's document that asked. Nobody else hears of its pages. */
 export interface PageOwner { account: string; contents: number; document: number }
-export interface PagePlace { bounds: { x: number; y: number; width: number; height: number }; scale: number }
+export interface PagePlace {
+  bounds: { x: number; y: number; width: number; height: number };
+  scale: number;
+  /** The app shows a picture of it there. The page is as large as ever and goes on drawing. */
+  aside?: boolean;
+}
 export type PageAppearance = "light" | "dark" | null;
 /** The part of the app's window in which pages lie. */
 export interface PageWindow {
@@ -35,6 +43,7 @@ export interface PageTabsDeps {
   window: () => PageWindow | null;
   icon: (contents: WebContents, url: string, named: readonly string[]) => Promise<string | null>;
   picture: (contents: WebContents) => Promise<string | null>;
+  part: (contents: WebContents, region: CaptureRect, fit: boolean) => Promise<CapturedPart>;
   /** The keys that the window keeps for itself, the menu of a right click, what the page may ask the person, and how its colors
    * are set. `openHere`: a link of that computer. */
   dress: (contents: WebContents, openHere: (url: string) => void, onScreen: () => boolean) => { appearance: (to: PageAppearance) => Promise<boolean>; outOfSight: () => void };
@@ -183,6 +192,10 @@ export class Tab {
   /** Something of the app lies over it, and its tab is still in front. */
   private covered = false;
   private scaled = false;
+  /** How large it was when it was last laid over the window. */
+  private laid: { width: number; height: number; scale: number } | null = null;
+  private picker: PagePicker | null = null;
+  private pages = 0;
   private dressed: ReturnType<PageTabsDeps["dress"]> | null = null;
   private appearance: PageAppearance = null;
   private waits: NodeJS.Timeout | null = null;
@@ -190,6 +203,8 @@ export class Tab {
   private asked = 0;
   private asks: NodeJS.Timeout | null = null;
   private late: NodeJS.Timeout | null = null;
+  /** Until its page counts as loaded even though it isn't, as in this Mac's own tabs. */
+  private loads: NodeJS.Timeout | null = null;
   private telling = false;
   private icons = 0;
   /** What the toolbar did last and hasn't begun, and what the page held back. `to`: the address it asks for. */
@@ -205,11 +220,18 @@ export class Tab {
   private state: RemotePageState;
 
   constructor(private readonly tabs: PageTabs, private readonly owner: PageOwner, private readonly name: string, readonly hostId: string, readonly workspaceId: string) {
-    this.state = { tab: name, url: "", title: "", favicon: null, loading: false, arriving: false, stands: false, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null };
+    this.state = { tab: name, url: "", title: "", favicon: null, loading: false, arriving: false, stands: false, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, loaded: 0 };
   }
 
   private get stands(): boolean { return this.state.stands; }
-  private set stands(stands: boolean) { this.set({ stands }); }
+  /** Said of each page that comes, and of one that goes. Its picker goes with it. */
+  private set stands(stands: boolean) {
+    this.picker?.left();
+    if (this.loads) clearTimeout(this.loads);
+    this.loads = stands && !this.over ? setTimeout(() => this.settles(!this.state.arriving), LATE_MS) : null;
+    this.loads?.unref();
+    this.set({ stands, loaded: 0 });
+  }
 
   /** Null once it is gone. Its view then no longer names it. */
   private contents: WebContents | null = null;
@@ -245,6 +267,9 @@ export class Tab {
     if (this.over) return void page.close();
     this.page = page;
     const contents = this.contents = page.view.webContents;
+    this.picker = new PagePicker(contents, said => {
+      try { deps.tell(this.owner, REMOTE_PAGE_PICKER_EVENT, { tab: this.name, origin: contents.mainFrame.origin, keys: contents.isFocused(), said } satisfies RemotePagePicks); } catch { /* It went in this moment. */ }
+    });
     this.listen(contents);
     this.dressed = deps.dress(contents, url => {
       const to = there(url);
@@ -258,7 +283,7 @@ export class Tab {
     const { page } = this;
     this.lift();
     this.leavesFull();
-    this.page = this.contents = null;
+    this.page = this.contents = this.laid = null;
     this.stands = false;
     await page?.close();
   }
@@ -359,6 +384,7 @@ export class Tab {
       // It asked for something that isn't a page, a file to save for one, and shows what it showed before.
       this.set({ loading: false, ...(this.state.arriving && this.stays()), arriving: false, ...history() });
       if (this.stands && !this.state.favicon) this.icon(contents, []);
+      this.settles();
     });
     contents.on("page-title-updated", (_event, title, own) => {
       if (!own || !mine()) return;
@@ -497,7 +523,8 @@ export class Tab {
     this.doing = null;
     this.contents?.stop();
     this.before = null;
-    this.set({ loading: false, arriving: false, stands: false, title: "", favicon: null, failed: TOO_LATE, refused: null });
+    this.stands = false;
+    this.set({ loading: false, arriving: false, title: "", favicon: null, failed: TOO_LATE, refused: null });
   }
 
   private does(run: () => void, what: "page" | "tab" = "page", to?: string): void {
@@ -570,7 +597,31 @@ export class Tab {
   }
   inspect(): boolean { this.contents?.openDevTools({ mode: "detach" }); return !!this.contents; }
   color(to: PageAppearance): Promise<boolean> { this.appearance = to; return this.dressed?.appearance(to) ?? Promise.resolve(true); }
-  picture(): Promise<string | null> { return this.contents ? this.tabs.deps.picture(this.contents) : Promise.resolve(null); }
+  private settles(over = false): void {
+    if (!this.stands || this.state.loaded) return;
+    this.set({ loaded: this.pages += 1, ...(over && { loading: false }) });
+    this.inject();
+  }
+
+  /** Its picker, also when it lost it. */
+  inject(): void { if (this.state.loaded) this.picker?.load(); }
+  say(message: object): void { this.picker?.say(message); }
+  /** What it shows there. `rect` is in its own pixels, as its picker has it. */
+  async part(rect: CaptureRect, fit: boolean): Promise<RemotePagePart> {
+    const { contents, laid } = this;
+    if (!contents || !laid) return {};
+    const { width, height, scale } = laid, sized = ({ x, y, width, height }: CaptureRect, by: number) => ({ x: x * by, y: y * by, width: width * by, height: height * by });
+    const region = clampCaptureRegion(sized(rect, scale), { left: 0, top: 0, right: width, bottom: height }, { width, height });
+    if (!region) return {};
+    const taken = await this.tabs.deps.part(contents, region, fit);
+    return taken.ok ? { dataUrl: taken.dataUrl, box: sized(region, 1 / scale) } : { error: taken.error };
+  }
+  /** `drawn`: with everything its picker was told to mark. */
+  async picture(drawn = false): Promise<string | null> {
+    const { contents } = this;
+    if (drawn) await this.picker?.drawn();
+    return contents && contents === this.contents ? this.tabs.deps.picture(contents) : null;
+  }
 
   show(place: PagePlace): void {
     this.place = place;
@@ -618,9 +669,13 @@ export class Tab {
       window.on("resize", this.lay);
       page.use();
     }
-    const [width = 0, height = 0] = window.getContentSize();
-    page.view.setBounds(this.full || !place ? { x: 0, y: 0, width, height } : place.bounds);
-    const { bounds, scale } = place ?? { bounds: { width, height }, scale: 1 }, scales = scale !== 1 && !this.full;
+    const [width = 0, height = 0] = window.getContentSize(), { bounds, scale } = place ?? { bounds: { x: 0, y: 0, width, height }, scale: 1 };
+    const lies = this.full ? { x: 0, y: 0, width, height } : bounds, scales = scale !== 1 && !this.full;
+    // A page that is out of the window's sight draws nothing any more, so one pixel stays.
+    const aside = !!place?.aside && !this.full;
+    page.view.setBounds(aside ? { ...lies, x: width - 1, y: height - 1 } : lies);
+    if (aside && contents.isFocused()) window.webContents.focus();
+    this.laid = { width: lies.width, height: lies.height, scale: scales ? scale : 1 };
     if (scales) {
       // It keeps the width it had, so that it looks the same when it is small.
       const size = { width: Math.round(bounds.width / scale), height: Math.round(bounds.height / scale) };
@@ -653,6 +708,7 @@ export class Tab {
     this.turn += 1;
     if (this.waits) clearTimeout(this.waits);
     if (this.asks) clearTimeout(this.asks);
+    if (this.loads) clearTimeout(this.loads);
     this.waitFor(false);
     this.lift();
     this.leavesFull();

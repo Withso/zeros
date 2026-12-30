@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { WebContentsView } from "electron";
 import { expect, it, vi } from "vitest";
-import { REMOTE_PAGE_EVENT, type RemotePageState } from "../../../shared/remote-pages";
+import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type RemotePageState } from "../../../shared/remote-pages";
 import { PageRefused } from "../page-line";
 import { PageTabs, type PageTabsDeps } from "../page-tabs";
 import type { PageHome, PageTab } from "../remote-pages";
@@ -18,7 +18,10 @@ class Contents extends EventEmitter {
   url = "";
   emulated: number | null = null;
   popup: ((details: { url: string }) => { action: string }) | null = null;
-  readonly mainFrame = { framesInSubtree: [] as { origin: string }[], executeJavaScript: (code: string) => code.startsWith("new Promise") ? new Promise(done => { this.report = done; }) : Promise.resolve(void this.calls.push("script")) };
+  says: ((said: string[]) => void) | null = null;
+  /** Its picker's world. */
+  executeJavaScriptInIsolatedWorld(_world: number, [{ code }]: [{ code: string }]) { return code.startsWith("new Promise") ? new Promise(done => { this.says = done; }) : Promise.resolve(); }
+  readonly mainFrame = { get origin() { return this.framesInSubtree[0]?.origin ?? "null"; }, framesInSubtree: [] as { origin: string }[], executeJavaScript: (code: string) => code.startsWith("new Promise") ? new Promise(done => { this.report = done; }) : Promise.resolve(void this.calls.push("script")) };
   report: ((said: unknown) => void) | null = null;
   readonly navigationHistory = { canGoBack: () => true, canGoForward: () => false, goBack: () => { this.calls.push("back"); }, goForward: () => { this.calls.push("forward"); } };
   setWindowOpenHandler(open: Contents["popup"]) { this.popup = open; }
@@ -49,7 +52,7 @@ class Contents extends EventEmitter {
 }
 
 function world(change: Partial<PageTabsDeps> = {}) {
-  const told: Array<[string, unknown]> = [], views: Contents[] = [], opened: Array<{ home: PageHome; tab: PageTab; used: number }> = [], shown = new Set<unknown>();
+  const told: Array<[string, unknown]> = [], views: Contents[] = [], opened: Array<{ home: PageHome; tab: PageTab; used: number; bounds: unknown[] }> = [], shown = new Set<unknown>();
   const window = Object.assign(new EventEmitter(), {
     contentView: { addChildView: (view: unknown) => { shown.add(view); }, removeChildView: (view: unknown) => { shown.delete(view); } },
     webContents: { focus: vi.fn() }, getContentSize: () => [1200, 800], isDestroyed: () => false, full: false,
@@ -62,15 +65,14 @@ function world(change: Partial<PageTabsDeps> = {}) {
     pages: {
       leave: () => {},
       open: async (home, _workspace, tab = {}) => {
-        const contents = new Contents(), entry = { home, tab, used: 0 };
+        const contents = new Contents(), bounds: unknown[] = [], entry = { home, tab, used: 0, bounds };
         views.push(contents);
         opened.push(entry);
-        const bounds: unknown[] = [];
         return { view: { get webContents() { return contents.gone ? undefined : contents; }, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async () => contents.close() };
       },
     },
     allowed: async () => {}, closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
-    window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture",
+    window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture", part: async () => ({ ok: false, error: "none" }),
     dress: (contents, openHere, onScreen) => { const sight = { now: onScreen, gone: 0 }; seen.push(sight); links.push(openHere); (contents as unknown as Contents).calls.push("dressed"); return { outOfSight: () => { sight.gone += 1; }, appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
     media: null, ...change,
   });
@@ -578,4 +580,120 @@ it("ends every page with the window or the person, and tells nobody of it", asyn
   w.tabs.leave();
   await w.state();
   expect([page.gone, w.shown.size, w.tabs.get(at.tab), w.told.length]).toEqual([true, 0, undefined, before]);
+});
+
+it("puts the picker into each page once it has loaded, and passes on what that says with whose page it is", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/cart"), picks = () => w.told.filter(([name]) => name === REMOTE_PAGE_PICKER_EVENT).map(([, payload]) => payload), scripts = () => page.calls.filter(call => call === "script").length;
+  page.starts("http://localhost:5173/cart");
+  page.comes("http://localhost:5173/cart");
+  expect(await w.state()).toMatchObject({ loaded: 0 });
+  expect(scripts()).toBe(0);
+  page.settles();
+  expect([(await w.state()).loaded, scripts()]).toEqual([1, 1]);
+  page.says!(['{"type":"zeros:picker:ready"}']);
+  await vi.waitFor(() => expect(picks()).toEqual([{ tab: at.tab, origin: "http://localhost:5173", keys: true, said: ['{"type":"zeros:picker:ready"}'] }]));
+  // A frame in it that loads again leaves what was picked alone.
+  page.settles();
+  expect([(await w.state()).loaded, scripts()]).toEqual([1, 1]);
+  // Asked for a file to save, the page stays, and with it its picker.
+  page.starts("http://localhost:5173/big.zip");
+  page.settles();
+  expect((await w.state()).loaded).toBe(1);
+  page.starts("http://localhost:5173/pay");
+  page.comes("http://localhost:5173/pay");
+  expect((await w.state()).loaded).toBe(0);
+  page.settles();
+  expect([(await w.state()).loaded, scripts()]).toEqual([2, 2]);
+  // Said as it was closed.
+  w.tabs.close(at.tab);
+  page.says?.(['{"type":"zeros:picker:exited"}']);
+  await new Promise(done => setTimeout(done, 40));
+  expect(picks()).toHaveLength(1);
+});
+
+it("stops waiting for a page that never finishes loading, as this Mac's own tabs do", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/slow"), scripts = () => page.calls.filter(call => call === "script").length;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    page.starts("http://localhost:5173/slow");
+    page.comes("http://localhost:5173/slow");
+    vi.advanceTimersByTime(29_000);
+    expect([await w.state(), scripts()]).toMatchObject([{ loading: true, loaded: 0 }, 0]);
+    vi.advanceTimersByTime(1_000);
+    expect([await w.state(), scripts()]).toMatchObject([{ loading: false, stands: true, loaded: 1 }, 1]);
+    // It finishes after all: what was picked in it stays.
+    page.settles();
+    expect([(await w.state()).loaded, scripts()]).toEqual([1, 1]);
+    // Each page has its own time, and one that is gone has none.
+    page.starts("http://localhost:5173/");
+    page.comes("http://localhost:5173/");
+    vi.advanceTimersByTime(20_000);
+    page.starts("http://localhost:5173/slow");
+    page.comes("http://localhost:5173/slow");
+    vi.advanceTimersByTime(20_000);
+    expect((await w.state()).loaded).toBe(0);
+    page.starts("http://localhost:5173/next");
+    vi.advanceTimersByTime(10_000);
+    // The next one is asked for meanwhile, and still on its way.
+    expect(await w.state()).toMatchObject({ loading: true, arriving: true, loaded: 2 });
+    page.misses("http://localhost:5173/next");
+    vi.advanceTimersByTime(60_000);
+    expect(await w.state()).toMatchObject({ stands: false, loaded: 0 });
+  } finally { vi.useRealTimers(); }
+});
+
+it("gives a picture of a part of the page and of nothing beside it, however small the page is drawn", async () => {
+  const parts: unknown[] = [], w = world({ part: async (_contents, region, fit) => { parts.push([region, fit]); return { ok: true, dataUrl: "data:part" }; } });
+  const { page } = await w.open("http://localhost:5173/cart");
+  page.comes("http://localhost:5173/cart");
+  expect(await w.tab().part({ x: 0, y: 0, width: 10, height: 10 }, false)).toEqual({});
+  w.tab().show(place);
+  expect(await w.tab().part({ x: 780, y: 10, width: 100, height: 40 }, false)).toEqual({ dataUrl: "data:part", box: { x: 780, y: 10, width: 20, height: 40 } });
+  // It floats at half its size. The page's own pixels are the ones it says.
+  w.tab().show({ bounds: { x: 0, y: 0, width: 400, height: 250 }, scale: 0.5 });
+  expect(await w.tab().part({ x: 100, y: 100, width: 200, height: 1_000 }, true)).toEqual({ dataUrl: "data:part", box: { x: 100, y: 100, width: 200, height: 400 } });
+  // Something of the app lies over it: it's the same page.
+  w.tab().hide(true);
+  expect(await w.tab().part({ x: 0, y: 0, width: 50, height: 50 }, false)).toMatchObject({ dataUrl: "data:part" });
+  expect(parts).toEqual([[{ x: 780, y: 10, width: 20, height: 40 }, false], [{ x: 50, y: 50, width: 100, height: 200 }, true], [{ x: 0, y: 0, width: 25, height: 25 }, false]]);
+  expect(await w.tab().part({ x: 900, y: 0, width: 50, height: 50 }, false)).toEqual({});
+  page.gone = true;
+  page.emit("destroyed");
+  expect(await w.tab().part({ x: 0, y: 0, width: 50, height: 50 }, false)).toEqual({});
+});
+
+it("keeps a page that stands aside in the window, laid out as it was, and gives the app the keyboard", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/");
+  const lies = () => w.opened.at(-1)!.bounds.at(-1), bounds = { x: 400, y: 80, width: 800, height: 700 };
+  w.tab().show({ bounds, scale: 1 });
+  expect(w.window.webContents.focus).not.toHaveBeenCalled();
+  w.tab().show({ bounds, scale: 1, aside: true });
+  // One pixel of it, so that it goes on drawing: a page that is out of the window doesn't.
+  expect([lies(), w.shown.size, w.window.webContents.focus.mock.calls.length, page.calls.filter(call => call.startsWith("load")).length]).toEqual([{ x: 1199, y: 799, width: 800, height: 700 }, 1, 1, 1]);
+  w.window.emit("resize");
+  expect(lies()).toMatchObject({ x: 1199, y: 799 });
+  // It fills the window, whatever the app shows in its place.
+  page.emit("enter-html-full-screen");
+  expect(lies()).toEqual({ x: 0, y: 0, width: 1200, height: 800 });
+  page.emit("leave-html-full-screen");
+  w.tab().show({ bounds, scale: 1 });
+  expect(lies()).toEqual(bounds);
+  w.tab().hide(true);
+  expect(w.shown.size).toBe(0);
+});
+
+it("puts no picker where no page is, and has no picture of one that goes while it's drawn", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/"), scripts = () => page.calls.filter(call => call === "script").length;
+  page.starts("http://localhost:5173/");
+  page.url = "http://localhost:5173/";
+  w.tab().inject();
+  expect(scripts()).toBe(0);
+  page.comes("http://localhost:5173/");
+  page.settles();
+  w.tab().inject();
+  expect([scripts(), await w.tab().picture(true)]).toEqual([2, "data:picture"]);
+  const picture = w.tab().picture(true);
+  page.gone = true;
+  page.emit("destroyed");
+  expect(await picture).toBeNull();
 });

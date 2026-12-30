@@ -6,6 +6,7 @@ import { createBrowserAppearanceController } from "../browser/appearance";
 import { captureBrowserSurface } from "../browser/surface";
 import { setupContextMenu } from "../context-menu";
 import { resolveIframeFaviconDataUrl } from "../iframe-favicon";
+import { capturePart, withCaptureBudget } from "../page-part-capture";
 import { leadsHere } from "../this-computer";
 import { guardKeys } from "../window-keys";
 import { askInWindow } from "./page-questions";
@@ -31,10 +32,12 @@ export const pageViews: Omit<RemotePagesDeps<WebContentsView>, "line"> = {
 };
 
 /** What such a page looks like in the app's window. */
-export const pageLooks = (window: () => BrowserWindow | null): Pick<PageTabsDeps, "window" | "icon" | "picture" | "dress"> => ({
+export const pageLooks = (window: () => BrowserWindow | null): Pick<PageTabsDeps, "window" | "icon" | "picture" | "part" | "dress"> => ({
   window,
   icon: (contents, pageUrl, advertised) => resolveIframeFaviconDataUrl({ browserSession: contents.session, pageUrl, advertised }),
   picture: contents => captureBrowserSurface(contents, PICTURE_BYTES),
+  // Also while something of the app lies over it.
+  part: (contents, region, fit) => withCaptureBudget(contents, budget => capturePart({ region, fit, zoom: 1, take: part => contents.capturePage(part, { stayHidden: true, stayAwake: true }) }, budget)),
   dress: (contents, openHere, onScreen) => {
     const win = window();
     if (win) {

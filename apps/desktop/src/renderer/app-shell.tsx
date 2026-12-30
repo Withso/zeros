@@ -105,6 +105,7 @@ import { SimulatorController } from "./features/simulators/simulator-controller"
 import { SimulatorAgentController } from "./features/simulators/simulator-agent-controller";
 import { BrowserSessionController } from "./features/browser/browser-session-controller";
 import { BrowserSessionNoticeController } from "./features/browser/browser-session-notices";
+import { TabDownloadController } from "./features/browser/tab-downloads";
 import { KeepAwakeController } from "./features/settings/keep-awake-controller";
 import { QuitConfirmController } from "./features/settings/quit-confirm-setting";
 import { AppSidebar } from "./shell/app-sidebar";
@@ -833,6 +834,7 @@ function ShellRouter() {
         workbenchCollapsed={workbenchCollapsed}
       />
       <BrowserSessionNoticeController />
+      <TabDownloadController />
       <SimulatorAgentController onRevealWorkbench={revealWorkbench} />
       {/* AddProjectProvider wraps the shell so File → Open Folder and its
           dialogs stay available from every Home sub-page as well as the

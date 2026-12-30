@@ -30,4 +30,24 @@ export interface RemotePageState {
   holds: false | "page" | "tab";
   /** Its site wants a name and a password. */
   signIn: string | null;
+  /** Counts the pages that have loaded: what was picked belongs to one of them. 0 while none is there. */
+  loaded: number;
+}
+
+export const REMOTE_PAGE_PICKER_EVENT = "remote-page-picker";
+/** What the picker in a page said, each as JSON. The page can say the same: nothing in it is more than its own word. */
+export interface RemotePagePicks {
+  tab: string;
+  /** Of the page, as Chromium has it. */
+  origin: string;
+  /** Whether what the person types goes to the page. */
+  keys: boolean;
+  said: string[];
+}
+
+/** A picture of a part of the page, and which part that is, in the page's own pixels. */
+export interface RemotePagePart {
+  dataUrl?: string;
+  box?: { x: number; y: number; width: number; height: number };
+  error?: string;
 }

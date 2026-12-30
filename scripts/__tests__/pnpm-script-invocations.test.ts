@@ -63,7 +63,7 @@ describe("package scripts named like pnpm commands", () => {
 
   it("are always invoked with pnpm run", () => {
     expect(shadowed.length).toBeGreaterThan(0);
-    const files = execFileSync("git", ["ls-files"], { encoding: "utf8" })
+    const files = execFileSync("git", ["ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
       .split("\n")
       .filter((file) => GUIDANCE.test(file) && TEXT.test(file));
     const offenders = files.flatMap((file) => {

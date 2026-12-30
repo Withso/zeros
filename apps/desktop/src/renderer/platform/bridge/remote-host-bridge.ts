@@ -12,7 +12,7 @@ import {
   type RemoteActivity, type RemoteHostContent, type RemoteTranscriptEntry,
 } from "./remote-host-stream";
 import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
-import { ATTACHMENT_READS, type AttachmentProgress, type MessageFile } from "../../../../shared/remote-attachment-contract";
+import { ATTACHMENT_READS, type DeviceFileAction, type MessageFile } from "../../../../shared/remote-attachment-contract";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
 import { REMOTE_CHAT_AGENT_READ, RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
 import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
@@ -49,7 +49,8 @@ import { RemoteChatAgents, withCompaction } from "./remote-chat-agents";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
 import { withoutSettings, type RemoteMenus } from "./remote-menus";
 import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
-import { RemoteAttachments } from "./remote-attachments";
+import { RemoteAttachments, type FileMoved } from "./remote-attachments";
+import { recallSources } from "../../features/remote-hosts/remote-file-sources";
 import { RemoteMessageFiles } from "./remote-message-files";
 import { RemoteStoredHistory, storesHistory } from "./remote-stored-history";
 import { RemoteTranscripts, chatPrefix, transcriptPrefix, type RemoteChatEvent } from "./remote-transcripts";
@@ -128,6 +129,8 @@ export type RemoteHostsMessage =
   | { kind: "access-back"; hostId: string }
   /** What this device keeps for one chat, for {@link RemoteChatQueues}. */
   | { kind: "prompts"; hostId: string; workspaceId: string; chatId: string; prompts: readonly unknown[]; failed: readonly unknown[]; problem?: string; deviceId: string }
+  /** How far a file of a message box is on its way, for {@link RemoteAttachments}. */
+  | { kind: "file" } & FileMoved
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
   | { kind: "pairing"; pairingId: string; progress: unknown };
 
@@ -186,6 +189,8 @@ export interface RemoteHostCommands {
   operate(hostId: string, operation: string, destination: RemoteDestination, params: Record<string, unknown>): Promise<CallResult>;
   /** This device's own messages for a chat. Connected or not. */
   prompts(chat: { hostId: string; workspaceId: string; chatId: string }, action: RemotePromptAction | RemoteDraftAction): Promise<CallResult>;
+  /** The files of the message boxes, which main keeps and sends. Connected or not. */
+  files(place: RemoteWorkspaceTarget, action: DeviceFileAction): Promise<CallResult>;
   history(action: RemoteHistoryAction): Promise<CallResult>;
   answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult>;
   handout(askId: string, yes: boolean, always?: boolean): Promise<CallResult>;
@@ -539,18 +544,16 @@ export class RemoteHostBridge implements RemoteRouter {
   readonly terminals = new RemoteTerminals(this);
   /** Which files a message came with. */
   private readonly messageFiles = new RemoteMessageFiles();
-  /** The files that go to a computer before the message that names them. */
+  /** The files of the message boxes. */
   readonly attachments = new RemoteAttachments({
     connected: hostId => this.connectedHost(hostId),
     name: hostId => this.hosts.get(hostId)?.name,
-    attach: async (target, piece) => {
-      const answer = await this.operate({ kind: "workspace", ...target }, "chats.attach", piece);
-      if (!answer.ok) throw refusedBy(answer);
-      // Access changed meanwhile: what it returned was dropped.
-      if (answer.result === undefined) throw new RemoteRefusedError("host-changed");
-      return answer.result as AttachmentProgress;
+    // A box's folder says more than its workspace, and main takes nothing else.
+    files: async ({ hostId, workspaceId }, action) => {
+      const { epoch } = this, answer = await this.deps.commands.files({ hostId, workspaceId }, action);
+      if (!answer.ok || !this.live() || this.epoch !== epoch) throw new RemoteRefusedError(answer.ok ? "feature-off" : answer.reason ?? "refused");
+      return answer.result;
     },
-    detach: (target, attachmentId) => this.operate({ kind: "workspace", ...target }, "chats.detach", { attachmentId }),
     has: async (target, attachmentId) => {
       try {
         (await this.prepareRead("chats.attachment", target.hostId, { kind: "workspace", ...target }, { attachmentId, offset: 0, maxBytes: 1 }))();
@@ -566,7 +569,7 @@ export class RemoteHostBridge implements RemoteRouter {
     hidden: (hostId, key) => this.focused.get(hostId)?.has(key) === false,
     now: () => this.deps.now?.() ?? Date.now(), files: this.messageFiles,
   });
-  private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId) });
+  private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId), files: this.messageFiles });
   /** What was taken back here, by the number that undoes it. */
   private readonly rewound = new Map<string, { chatKey: string; messages: number }>();
   private readonly saved = new RemoteSavedChats(async (chatKey, page) => {
@@ -620,8 +623,10 @@ export class RemoteHostBridge implements RemoteRouter {
   }
   /** Whether that computer takes files with a message, as it said last. */
   takesFiles(hostId: string): boolean { return !!this.deps.menus?.files(this.hosts.get(hostId)?.pairing ?? ""); }
+  /** As it says now. Throws where it gave no answer, which isn't a no. */
   async readTakesFiles(hostId: string): Promise<boolean> {
     const pairing = this.hosts.get(hostId)?.pairing, listed = await this.deps.commands.operations(hostId);
+    if (!listed.ok && listed.reason !== "not-available") throw new RemoteRefusedError(listed.reason ?? "refused");
     if (pairing === undefined || !listed.ok) return this.takesFiles(hostId);
     const files = takesRevision(listed, "chats.attach", 1);
     this.deps.menus?.keepFiles(pairing, files);
@@ -638,6 +643,7 @@ export class RemoteHostBridge implements RemoteRouter {
       if (!answer.ok || !this.live() || this.epoch !== epoch) throw new RemoteRefusedError(answer.ok ? "feature-off" : answer.reason ?? "refused");
       return answer.result;
     },
+    lookUp: (chatKey, files) => recallSources(this.attachments, chatTarget(chatKey).target, files),
     files: async (chatKey, operationIds) => {
       const { target } = chatTarget(chatKey);
       return this.messageFiles.of(this.panelHost(remoteWorkspaceKey(target)), operationIds);
@@ -1114,6 +1120,10 @@ export class RemoteHostBridge implements RemoteRouter {
       if (this.live() && this.hosts.has(hostId)) this.queues.device(remoteScopedId({ hostId, workspaceId }, chatId), device);
       return;
     }
+    if (message.kind === "file") {
+      if (this.live() && this.hosts.has(message.hostId)) this.attachments.told(message);
+      return;
+    }
     if (message.kind === "focus") {
       const { hostId, stream, chats } = message;
       if (!this.live() || this.streams.get(hostId)?.stream !== stream) return;
@@ -1208,7 +1218,10 @@ export class RemoteHostBridge implements RemoteRouter {
       else { this.agentLists.forget(hostId); this.chatAgents.forget(hostId); }
     }
     this.watchBackgroundFiles();
-    for (const hostId of back) this.reread(hostId);
+    for (const hostId of back) {
+      this.reread(hostId);
+      this.attachments.connected(hostId);
+    }
     if (changed.length || rowsMoved) this.rows.hostsChanged(changed);
   }
 
@@ -1433,6 +1446,7 @@ export class RemoteHostBridge implements RemoteRouter {
       },
       withFiles: messages => this.messageFiles.on(panel, messages),
       sentFile: attachmentId => this.attachments.source(attachmentId),
+      keptFile: (attachmentId, offset, maxBytes) => this.attachments.read(target, attachmentId, offset, maxBytes),
       supports: async (operation, revision) => {
         current();
         const answer = await connection.supports(operation, revision);

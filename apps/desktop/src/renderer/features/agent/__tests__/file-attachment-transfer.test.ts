@@ -1,11 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ATTACHMENT_CHUNK_BYTES } from "@zeros/protocol/attachment-policy";
 const write = vi.hoisted(() => vi.fn());
 const nativeSource = vi.hoisted(() => vi.fn(async () => null as string | null));
-const computer = vi.hoisted(() => ({ bridge: null as { attachments: { send: ReturnType<typeof vi.fn> } } | null }));
+const computer = vi.hoisted(() => ({ bridge: null as object | null }));
 vi.mock("../../../platform/bridge/remote-host-bridge", async (original) => ({ ...await original<object>(), activeRemoteHostBridge: () => computer.bridge }));
 vi.mock("../agent-history-client", () => ({ writeContextAttachment: write, createContextAttachmentWriter: () => write }));
 vi.mock("../../../platform/runtime", async (original) => ({ ...await original<object>(), prepareNativeAttachmentFile: nativeSource }));
+import { toast } from "../../../shared/ui/primitives/elements";
 import {
   ensureFileAttachment,
   getFileAttachmentProgress,
@@ -319,20 +320,34 @@ describe("reference attachment staging", () => {
 describe("a file for another computer", () => {
   const cwd = "remote://33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444", [hostId, workspaceId] = cwd.slice(9).split("/");
 
-  it("goes over that computer's connection, says how far it is, and leaves no copy on this device", async () => {
+  it("is handed to main once, and shows how far main is with it from then on", async () => {
     let arrive = () => {};
-    const send = vi.fn(async (_target: object, _file: object, _bytes: Blob, onPercent: (percent: number) => void) => { onPercent(40); await new Promise<void>(resolve => { arrive = resolve; }); });
-    computer.bridge = { attachments: { send } };
+    let show: (standing: object) => void = () => {};
+    const send = vi.fn(async (_target: object, _file: object, _bytes: Blob, shown: typeof show) => { show = shown; await new Promise<void>(resolve => { arrive = resolve; }); }), at = { standing: {}, boxed: true };
+    computer.bridge = { attachments: { send, standing: () => at.standing }, queues: { drafts: { names: () => at.boxed } } };
     const [picked] = await filesToAttachments([new File(["abc"], "plan (1).png", { type: "image/png" })], { agentName: null, agentSupportsImage: undefined, modelId: null, computer: true });
     const id = picked!.contextAttachmentId!, sent = ensureFileAttachment(cwd, picked!);
     expect(id).toMatch(/^[0-9a-f-]{36}$/);
-    // Send waits for the one that is on its way.
+    // Send waits for the one that main still takes.
     const again = ensureFileAttachment(cwd, picked!);
-    await vi.waitFor(() => expect(getFileAttachmentProgress(cwd, id)).toMatchObject({ phase: "saving", percent: 40 }));
+    await vi.waitFor(() => expect(send).toHaveBeenCalled());
+    expect(getFileAttachmentProgress(cwd, id)).toMatchObject({ phase: "saving", percent: 0 });
+    // Main brings it there already.
+    at.standing = { percent: 40 };
     arrive();
     await Promise.all([sent, again]);
-    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ hostId, workspaceId }), { attachmentId: id, name: "plan (1).png", mimeType: "image/png", size: 3 }, picked!.sourceFile, expect.any(Function));
-    expect(getFileAttachmentProgress(cwd, id)).toMatchObject({ phase: "ready", diskPath: `.context/attachments/${id}/plan_1_.png` });
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ hostId, workspaceId }), { attachmentId: id, name: "plan (1).png", mimeType: "image/png", size: 3 }, picked!.sourceFile, expect.any(Function), undefined);
+    const progress = () => getFileAttachmentProgress(cwd, id);
+    expect(progress()).toMatchObject({ phase: "saving", percent: 40, diskPath: `.context/attachments/${id}/plan_1_.png` });
+    show({});
+    expect(progress()).toMatchObject({ phase: "ready" });
+    // Once for the box that holds it. Beside a message that waits, its card says so.
+    const said = vi.spyOn(toast, "error").mockImplementation(() => "");
+    onTestFinished(() => said.mockRestore());
+    show({ problem: "No room" });
+    at.boxed = false;
+    show({ problem: "No room" });
+    expect([progress(), said.mock.calls]).toMatchObject([{ phase: "error", error: "No room" }, [["“plan (1).png” isn’t attached", { description: "No room" }]]]);
     expect(picked).toMatchObject({ diskPath: `.context/attachments/${id}/plan_1_.png`, owner: attachmentOwner(cwd) });
     expect([picked!.sourceRecoveryId, write.mock.calls, nativeSource.mock.calls]).toEqual([undefined, [], []]);
   });

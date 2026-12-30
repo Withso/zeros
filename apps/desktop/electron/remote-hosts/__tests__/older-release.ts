@@ -23,7 +23,8 @@ export async function olderRelease(checkout: string) {
         export { runInternalHost } from "./apps/desktop/src/engine/host/internal-launch";
         export { runRelayHost } from "./apps/desktop/src/engine/host/relay-host";
         export { openHostStateDb } from "./apps/desktop/src/engine/host/host-db";` },
-      outfile, bundle: true, platform: "node", format: "esm", logLevel: "silent", external: ["better-sqlite3", "vitest", "electron", "node-pty"],
+      outfile, bundle: true, platform: "node", format: "esm", logLevel: "silent", external: ["better-sqlite3", "vitest", "electron", "node-pty", "@cursor/sdk", "jsonc-parser"],
+      define: { "import.meta.env": "{}" },
       nodePaths: [path.join(here, "node_modules"), path.join(here, "packages/protocol/node_modules")],
       banner: { js: `import { createRequire as __older } from "node:module"; const require = __older(import.meta.url);` },
       plugins: [{ name: "older-protocol", setup(on) {

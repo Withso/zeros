@@ -44,6 +44,9 @@ export interface BrowserBottomCardProps {
   title: string;
   /** One line under the title. */
   description?: string;
+  /** The words end with what matters, such as a site: they wrap as far as they
+   * have to, and nothing is cut. */
+  whole?: boolean;
   /** In place of the description, for a card that asks for input. */
   body?: React.ReactNode;
   /** At most two; the first sits on the left. */
@@ -98,6 +101,7 @@ export function BrowserBottomCard({
   icon,
   title,
   description,
+  whole = false,
   body,
   actions,
   onClose,
@@ -138,18 +142,18 @@ export function BrowserBottomCard({
       />
       <div className={cn("flex min-w-0 flex-1 flex-col gap-0.5", question && "basis-45")}>
         {/* A long title wraps to a second line (frame 4, certificate card). */}
-        <span id={titleId} dir="auto" className="text-fg1 line-clamp-2 font-medium break-words">
+        <span id={titleId} dir="auto" className={cn("text-fg1 font-medium", whole ? "wrap-anywhere" : "line-clamp-2 break-words")}>
           {title}
         </span>
         {body ??
           (description ? (
-            <span id={descriptionId} dir="auto" className="text-fg2 truncate">
+            <span id={descriptionId} dir="auto" className={cn("text-fg2", whole ? "wrap-anywhere" : "truncate")}>
               {description}
             </span>
           ) : null)}
       </div>
       {actions?.length || onClose ? (
-        <div className={cn("flex shrink-0 items-center gap-1.5 self-center", question && "ml-auto")}>
+        <div className={cn("flex shrink-0 items-center gap-1.5 self-center", question && "ml-auto max-w-full flex-wrap justify-end")}>
           {actions?.map((action) => (
             <Button
               key={action.label}

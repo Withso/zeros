@@ -183,7 +183,7 @@ it("counts an upload whose note can't be read towards those that fit", async () 
   const c = await sender();
   for (let i = 0; i < UPLOAD_LIMITS.total; i++) expect(await c.send(randomUUID(), 1000, randomUUID())).toMatchObject({ state: "receiving" });
   disk.reading = "EIO";
-  expect(await c.send(randomUUID())).toBeNull();
+  await expect(c.send(randomUUID())).rejects.toMatchObject({ code: "uploads-full" });
   disk.reading = undefined;
   expect(c.staged()).toHaveLength(2 * UPLOAD_LIMITS.total);
 });

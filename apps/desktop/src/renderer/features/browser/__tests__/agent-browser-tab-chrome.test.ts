@@ -60,6 +60,17 @@ describe("agent browser tab approval card (3A)", () => {
     ).toEqual({
       title: "Agent is waiting for your approval",
       description: "Downloading a file from this site",
+      whole: true,
+    });
+  });
+
+  it("shows a download's question whole, with the end of its site", () => {
+    const origin = "https://accounts.google.com.signin.security.check.evil.example";
+    const label = "Download “report.csv” from …signin.security.check.evil.example";
+    expect(browserApprovalCardCopy({ label, category: "download", origin }, "Claude")).toEqual({
+      title: "Claude wants to download “report.csv” from …signin.security.check.evil.example",
+      description: "Downloading a file from …\u2060signin.security.check.evil.example",
+      whole: true,
     });
   });
 

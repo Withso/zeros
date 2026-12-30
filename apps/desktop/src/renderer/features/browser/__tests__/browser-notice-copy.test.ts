@@ -88,6 +88,23 @@ describe("Browser card copy", () => {
     }
   });
 
+  it("describes several files, the chosen folder, and downloads that never start", () => {
+    const base = {
+      kind: "download", downloadId: "download-1", fileName: "a.csv", count: 3, folder: "exports", site: "http://localhost:3000",
+      receivedBytes: 2_400, totalBytes: 2_400,
+    } as const;
+    const words = (notice: Partial<Parameters<typeof describeBrowserSessionNotice>[0]>) => {
+      const copy = describeBrowserSessionNotice({ ...base, ...notice } as never, page);
+      return copy?.description ? [copy.title, copy.description] : [copy?.title];
+    };
+    expect(words({ state: "progress" })).toEqual(["Downloading 3 files", "2.4 KB of 2.4 KB"]);
+    expect(words({ state: "done" })).toEqual(["Downloaded 3 files", "2.4 KB · saved to exports"]);
+    expect(words({ state: "failed", failure: "not-saved" })).toEqual(["Didn’t download 3 files", "They couldn’t be saved to exports."]);
+    expect(words({ state: "failed", failure: "not-saved", count: 1 })).toEqual(["Didn’t download a.csv", "It couldn’t be saved to exports."]);
+    expect(words({ state: "off" })).toEqual(["Downloads are turned off"]);
+    expect(words({ state: "limit" })).toEqual(["Stopped more downloads from localhost:3000"]);
+  });
+
   it("describes popups, dialogs, sign-in and timed-out approvals", () => {
     expect(describeBrowserSessionNotice({ kind: "popup", url: "https://pay.example/checkout" }, page)).toEqual({
       tone: "neutral",
