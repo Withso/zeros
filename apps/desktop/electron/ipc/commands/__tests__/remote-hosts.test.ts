@@ -181,12 +181,13 @@ it("lets only the admitted window's own document drive a page, and only as the l
   expect(await asks({ do: "closing", tab })).toBe(false);
   await remoteHostsFeature({ enabled: true }, from(app));
   expect(await asks({ do: "closing", tab })).toBe(true);
-  expect([await asks({ do: "reload", tab }), await asks({ do: "picture", tab }), await asks({ do: "trust", tab })]).toEqual([false, null, false]);
+  expect([await asks({ do: "reload", tab }), await asks({ do: "picture", tab, drawn: true }), await asks({ do: "trust", tab }), await asks({ do: "say", tab, message: { type: "zeros:picker:activate" } }), await asks({ do: "part", tab, rect: show.bounds, fit: false })]).toEqual([false, null, false, false, {}]);
   // A page in the window, another window, and the same window after it loaded anew.
   expect([await asks({ do: "closing", tab }, from(app, {})), await asks({ do: "closing", tab }, from(contents()))]).toEqual([false, false]);
   for (const args of [
     { do: "open", tab, hostId: HOST, workspaceId: WORKSPACE }, { do: "open", tab, hostId: "studio", workspaceId: WORKSPACE, url: "http://localhost/" },
     { ...show, scale: 0 }, { ...show, more: true }, { do: "script", tab }, { do: "reload" }, { do: "color", tab, to: "red" },
+    { do: "say", tab }, { do: "say", tab, message: { type: "other" } }, { do: "part", tab, rect: { x: 0, y: 0, width: 1 }, fit: false }, { do: "part", tab, rect: show.bounds },
   ]) await expect(asks(args)).rejects.toThrow("Invalid remote host request");
   reload(app);
   expect(await asks({ do: "closing", tab })).toBe(false);

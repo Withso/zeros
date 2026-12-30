@@ -6,13 +6,14 @@ import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 
 const there = vi.hoisted(() => ({ looks: 0, servers: async (): Promise<unknown> => [], host: { name: "studio-linux", connected: true, recovering: undefined as true | undefined, state: null as string | null }, others: [] as string[] }));
+const bridge = vi.hoisted(() => ({ host: () => there.host, connected: () => there.host.connected, takesFiles: () => true, rows: { subscribe: () => () => {}, view: () => [] }, previewServers: () => { there.looks++; return there.servers(); } }));
 vi.mock("../../../../platform/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../../platform/runtime")>()),
   nativeInvoke: async (command: string) => { there.others.push(command); return true; }, nativeListen: async () => () => {}, isElectron: () => true, useNativeRuntime: () => ({ ready: true }),
 }));
 vi.mock("../../../../platform/bridge/remote-host-bridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../../platform/bridge/remote-host-bridge")>()),
-  activeRemoteHostBridge: () => ({ host: () => there.host, connected: () => there.host.connected, previewServers: () => { there.looks++; return there.servers(); } }),
+  activeRemoteHostBridge: () => bridge,
 }));
 vi.mock("../../../../features/agent/sessions-hooks", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../../../features/agent/sessions-hooks")>()), useAgentSessions: () => ({}) }));
 

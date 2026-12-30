@@ -17,7 +17,8 @@ export function useOverlayCover(enabled: boolean, hostRef: RefObject<HTMLElement
       const host = hostRef.current;
       return host
         ? nativeBrowserOverlayCoversSurface(
-            document,
+            // What stands in the host itself knows of the page.
+            { querySelectorAll: (selector) => [...document.querySelectorAll(selector)].filter((overlay) => !host.contains(overlay)) },
             () => host.getBoundingClientRect(),
             { width: window.innerWidth, height: window.innerHeight },
           )
@@ -26,12 +27,12 @@ export function useOverlayCover(enabled: boolean, hostRef: RefObject<HTMLElement
     const refresh = () => setCovered(measure());
     refresh();
     const observer = new MutationObserver(refresh);
-    // `style`: a popper places its menu after mounting it.
+    // `style`: a popper places its menu after mounting it. `aria-hidden`: a tab goes out of sight with what is open in it.
     observer.observe(document.body, {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["data-state", "role", "style"],
+      attributeFilter: ["data-state", "role", "style", "aria-hidden"],
     });
     window.addEventListener("resize", refresh);
     const unlisten = listenForNativeSurfaceOverlayIntent((open) => {
