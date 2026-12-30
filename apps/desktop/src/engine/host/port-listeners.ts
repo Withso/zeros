@@ -32,9 +32,9 @@ const isZeros = (command: string) => APP.test(command) || ZEROS_HOST.test(comman
 const LISTENS = "0A", MAPPED = "0000000000000000FFFF0000";
 type Address = Pick<Listener, "families" | "wide">;
 const ONE: Address = { families: [4] }, ONE_6: Address = { families: [6] }, EVERY: Address = { families: [4], wide: 1 }, EVERY_6: Address = { families: [4, 6], wide: 2 };
-/** The addresses at which a connection to 127.0.0.1 or ::1 is taken. `::` takes both, unless it was told not to. */
+/** The addresses at which a connection to 127.0.0.1 or ::1 is taken. `::` takes both, unless it was told not to. `::ffff:0.0.0.0` is no nearer to 127.0.0.1 than `::`. */
 const REACHED = new Map<string, Address>([
-  ["0100007F", ONE], ["00000000", EVERY], [`${MAPPED}0100007F`, ONE], [`${MAPPED}00000000`, EVERY],
+  ["0100007F", ONE], ["00000000", EVERY], [`${MAPPED}0100007F`, ONE], [`${MAPPED}00000000`, { families: [4], wide: 2 }],
   ["00000000000000000000000001000000", ONE_6], ["0".repeat(32), EVERY_6],
 ]);
 const readable = (file: string) => { try { return readFileSync(file, "latin1"); } catch { return ""; } };

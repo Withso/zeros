@@ -9,11 +9,11 @@ import { listensOnMac, PortListeners, type PortSystem } from "../port-listeners"
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 const folder = () => { const made = realpathSync(mkdtempSync(join(tmpdir(), "zpl-"))); cleanups.push(() => rmSync(made, { recursive: true, force: true })); return made; };
-const SERVER = "const s=require('net').createServer().listen({port:+process.env.AT||0,host:process.env.ON},()=>console.log(s.address().port))";
+const SERVER = "const s=require('net').createServer().listen({port:+process.env.AT||0,host:process.env.ON,reusePort:!!process.env.SHARED},()=>console.log(s.address().port))";
 
 /** A server of its own, as somebody's `pnpm dev` is. */
-async function serve(on: string, { program = process.execPath, args = ["-e", SERVER], at = 0 } = {}): Promise<{ port: number; end(): Promise<void> }> {
-  const child: ChildProcess = spawn(program, args, { env: { PATH: process.env.PATH, ON: on, AT: String(at) }, stdio: ["ignore", "pipe", "inherit"] });
+async function serve(on: string, { program = process.execPath, args = ["-e", SERVER], at = 0, shared = false } = {}): Promise<{ port: number; end(): Promise<void> }> {
+  const child: ChildProcess = spawn(program, args, { env: { PATH: process.env.PATH, ON: on, AT: String(at), ...(shared && { SHARED: "1" }) }, stdio: ["ignore", "pipe", "inherit"] });
   const over = new Promise<void>(resolve => child.once("exit", () => resolve()));
   const end = async () => { child.kill("SIGKILL"); await over; };
   cleanups.push(end);
@@ -136,6 +136,17 @@ it("says which of several takes a connection: one with that address before one w
   listening = [...listening.slice(1), { ...listening[1]!, id: "other" }];
   expect([await takers(4), await takers(6)]).toEqual([["200:3:2", "other"], undefined]);
 });
+
+// Linux gives all of them to whichever began first.
+it.runIf(process.platform === "linux")("names both of `::` and `::ffff:0.0.0.0` as taking a connection to 127.0.0.1", async () => {
+  for (const [first, second] of [["::", "::ffff:0.0.0.0"], ["::ffff:0.0.0.0", "::"]] as const) {
+    const { port, end } = await serve(first, { shared: true });
+    await serve(second, { shared: true, at: port });
+    expect([(await new PortListeners().look(port, 4))?.takers.length, (await new PortListeners().look(port, 6))?.takers.length], first).toEqual([2, 1]);
+    await end();
+    expect((await new PortListeners().look(port, 4))?.takers.length, `without ${first}`).toBe(1);
+  }
+}, 30_000);
 
 it("lets nobody wait for a guess it made before", async () => {
   let asked = 0, owner: "guess" | "zeros" = "guess";
