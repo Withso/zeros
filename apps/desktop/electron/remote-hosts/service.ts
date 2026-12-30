@@ -32,6 +32,8 @@ import type { ComputerHandoutCard, HandoutCard, HandoutElsewhere, HandoutGoOn } 
 import type { CloudQuestions, CloudSeat } from "./cloud-questions";
 import type { HandoutCarrier, HandoutCarrierDeps } from "./handout-carrier";
 import type { RemoteNoticeReader, RemoteNotices } from "./notices";
+import { PageRefused, type PageLine } from "./page-line";
+import type { PageView, RemotePages } from "./remote-pages";
 import type { PairedHost } from "./paired-hosts";
 import { computerName, pairingName } from "../local-commands/device-identity";
 import { WorkspaceStorageError, type SavedNames, type SavedPage, type SavedWorkspace, type StoredPromptQueue } from "./workspace-storage";
@@ -309,6 +311,8 @@ export interface RemoteHostsServiceDeps {
   signedIn?: (account: string) => boolean;
   /** Removes what this app saved of the account's chats and workspace names on other computers. Needs no keychain. */
   forgetSaved?: (account: string) => void;
+  /** What pages that run on the person's computers kept on this one. */
+  pages?: Pick<RemotePages<PageView>, "clear" | "keep">;
   /** Main → the owner's window document only. */
   emit: (owner: RemoteHostsOwner, event: RemoteHostsEvent) => void;
   now?: () => number;
@@ -1521,8 +1525,24 @@ export class RemoteHostsService {
 
   private current(): RemoteHostController | null {
     if (!this.owner) return null;
-    this.controller ??= this.deps.controller(this.owner.account);
+    this.controller ??= this.withPages(this.owner.account, this.deps.controller(this.owner.account));
     return this.controller;
+  }
+
+  private withPages(account: string, controller: RemoteHostController | null): RemoteHostController | null {
+    const { pages } = this.deps;
+    if (!controller || !pages) return controller;
+    controller.clearPages = hostId => pages.clear(account, hostId);
+    // A list of computers that can't be read says nothing about which ones are left.
+    try { pages.keep(account, controller.paired().map(host => host.hostId)); } catch { /* Tried again at the next start. */ }
+    return controller;
+  }
+
+  /** The line for pages on a computer that this account is connected to now. */
+  async pageLine(account: string, hostId: string): Promise<PageLine> {
+    const session = this.owner?.account === account ? this.sessions.get(hostId) : undefined;
+    if (!session || session.closed) throw new PageRefused("offline");
+    return session.pages();
   }
 
   private reader(hostId: string): RemoteNoticeReader {
@@ -2184,6 +2204,8 @@ export class RemoteHostsService {
       this.shown.set(key, accessRevision);
     }
     if (!access.changed.length && !removed.length) return;
+    // A closed-off workspace had ports of its own, so its pages kept things apart from every other's.
+    if (removed.length && this.owner) try { this.deps.pages?.clear(this.owner.account, hostId, removed); } catch { /* It goes with the computer. */ }
     for (const workspaceId of [...changed, ...removed]) {
       const key = `${hostId}/${workspaceId}`;
       this.moves.set(key, (this.moves.get(key) ?? 0) + 1);

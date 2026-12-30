@@ -38,6 +38,7 @@ import {
   browserAgentDisplayName,
   useBrowserTakeOver,
 } from "./agent-browser-tab-chrome";
+import { browserFrameName } from "./browser-frame-name";
 import { browserStopFailedCopy } from "./browser-notice-copy";
 import {
   browserPictureInPictureShouldResetHidden,
@@ -827,7 +828,7 @@ function BrowserFloatBox({
   );
   const title = browserFloatTitle(tab?.title, tab?.url);
   const windowInput = {
-    frameName: `zeros-browser-${entry.tabId}`,
+    frameName: browserFrameName(entry.tabId, entry.scope),
     url: tab?.url ?? "",
     scope: entry.scope,
     agentPreview: Boolean(tab?.previewSource),

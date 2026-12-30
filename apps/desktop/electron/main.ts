@@ -79,6 +79,7 @@ import { attachIframeFrameAsks } from "./ipc/iframe-frame-asks";
 import { registerIframePickerCommands } from "./ipc/iframe-picker";
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
+import { cameFromHere } from "./elsewhere-frames";
 import { installIframeHeaderStripping } from "./iframe-headers";
 import { installLocalClones } from "./ipc/commands/local-clones";
 import { registerAllCommands } from "./ipc/commands";
@@ -163,7 +164,7 @@ import {
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
-import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices, tidyMessageFiles } from "./ipc/commands/remote-hosts";
+import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices, sweepRemotePages, tidyMessageFiles } from "./ipc/commands/remote-hosts";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
@@ -1003,7 +1004,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
     ].join("; ");
   // Electron retains only the last response listener: compose both policies.
   installIframeHeaderStripping(win.webContents.session, IS_PACKAGED
-    ? { url: APP_DOCUMENT_URL, webContentsId: win.webContents.id, csp: CSP } : undefined);
+    ? { url: APP_DOCUMENT_URL, webContentsId: win.webContents.id, csp: CSP } : undefined, cameFromHere);
 
   // DevTools policy. Packaged builds USED to force-close DevTools on the same
   // tick it opened, which is why ⌥⌘I flickered and did nothing in Alpha
@@ -1219,6 +1220,7 @@ app.whenReady().then(async () => {
     }
   }
   setupDockBrand();
+  sweepRemotePages();
 
   setGithubTokenStore(githubSelectedTokenStore);
 

@@ -1,0 +1,57 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, expect, it } from "vitest";
+import { HOST, startHarness, tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { HostPreviews } from "../../../src/engine/host/previews";
+import { RemoteHostsService, type RemoteHostsIdentity } from "../service";
+import { pairWithHarness, socketCarrier, testController } from "./controller-fixtures";
+
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
+const OWNER = { contents: 1, document: 0, appWindow: true }, ARUN = { account: "arun", session: "one" };
+
+/** The app's service, with an account that has one computer. */
+async function world() {
+  const h = await startHarness(tempDir(), { device: {} }), previews = new HostPreviews(), calls: unknown[][] = [];
+  cleanups.push(async () => { previews.close(); await h.transport.stop(); h.pairings?.close(); h.db.close(); });
+  (h.adapter as unknown as { deps: { previews: HostPreviews } }).deps.previews = previews;
+  h.adapter.openPreviews = () => ({ take() {}, close() {}, read: () => ({ ok: true, result: { version: 1 } }) });
+  const c = await testController(socketCarrier(() => h.socketPath), { account: ARUN.account });
+  await pairWithHarness(h, c, { web: ["read"] });
+  let identity: RemoteHostsIdentity | null = ARUN;
+  const service = new RemoteHostsService({
+    controller: account => account === ARUN.account ? c.controller : null, authorizer: { entitled: () => true }, identity: () => identity, emit: () => {},
+    pages: { clear: (...asked) => { calls.push(["clear", ...asked]); }, keep: (...asked) => { calls.push(["keep", ...asked]); } },
+  });
+  cleanups.push(() => service.signingOut());
+  return { c, service, calls, signOut: () => { service.signingOut(); identity = null; } };
+}
+const why = (line: Promise<unknown>) => line.then(() => null, error => (error as { reason: string }).reason);
+
+it("finds the line of a computer that this very account is connected to, and of no other", async () => {
+  const { service, signOut } = await world(), line = (account = "arun", hostId = HOST) => service.pageLine(account, hostId);
+  expect(await why(line())).toBe("offline");
+  service.setEnabled(OWNER, true);
+  expect(await why(line())).toBe("offline");
+  expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+  const open = await line();
+  expect([open.closed, await line() === open]).toEqual([false, true]);
+  expect(await Promise.all([why(line("priya")), why(line("arun", randomUUID()))])).toEqual(["offline", "offline"]);
+  signOut();
+  expect(await why(line())).toBe("offline");
+  await expect.poll(() => open.closed).toBe(true);
+});
+
+it("keeps what pages kept while a computer is only away, and clears it when it or a closed-off workspace is gone", async () => {
+  const { c, service, calls } = await world();
+  service.setEnabled(OWNER, true);
+  // Whatever an earlier run left of other computers.
+  expect(calls).toEqual([["keep", "arun", [HOST]]]);
+  await service.connect(OWNER, HOST);
+  await service.disconnect(OWNER, HOST);
+  expect(calls).toHaveLength(1);
+  const workspace = randomUUID();
+  (service as unknown as { accessMoved(hostId: string, access: { changed: []; removed: string[] }): void }).accessMoved(HOST, { changed: [], removed: [workspace] });
+  expect(calls[1]).toEqual(["clear", "arun", HOST, [workspace]]);
+  c.controller.forget(HOST);
+  expect(calls.at(-1)).toEqual(["clear", "arun", HOST]);
+});
