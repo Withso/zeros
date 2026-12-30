@@ -7,6 +7,8 @@ import { TooltipProvider } from "../../shared/ui/primitives/tooltip";
 const native = vi.hoisted(() => ({
   invoke: vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => undefined),
   listeners: new Map<string, (payload: unknown) => void>(),
+  open: vi.fn(),
+  read: vi.fn(),
   download: vi.fn(async (_name: string): Promise<string | null> => "/Users/fixture/Downloads/shot.png"),
   reveal: vi.fn(async (_path: string) => {}),
   toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
@@ -20,9 +22,17 @@ vi.mock("@/renderer/platform/runtime", async (original) => ({
     return () => native.listeners.delete(name);
   },
 }));
+vi.mock("@/renderer/platform/files", async (original) => ({
+  ...await original<typeof import("@/renderer/platform/files")>(),
+  readWorkspaceFile: native.read,
+}));
+vi.mock("@/renderer/features/agent/file-attachment-transfer", async (original) => ({
+  ...await original<typeof import("@/renderer/features/agent/file-attachment-transfer")>(),
+  ensureFileAttachment: async () => ({ relativePath: "attachments/stored.mp4" }),
+}));
 vi.mock("@/renderer/platform/file-media", async (original) => ({
   ...await original<typeof import("@/renderer/platform/file-media")>(),
-  openWorkspaceMedia: async () => ({ url: "zeros-media://file/shot", release: vi.fn(), download: native.download }),
+  openWorkspaceMedia: native.open,
 }));
 vi.mock("@/renderer/platform/app", async (original) => ({
   ...await original<typeof import("@/renderer/platform/app")>(),
@@ -33,6 +43,7 @@ vi.mock("@/renderer/shared/ui/primitives/elements", async (original) => ({
   toast: native.toast,
 }));
 
+import { downloadAttachment } from "../../features/agent/attachment-download";
 import { FileMediaPreview } from "../workbench/tabs/file-media-preview";
 import { listenForMediaSaves } from "../media-saved-toast";
 
@@ -40,6 +51,7 @@ const local = "/Users/fixture/project";
 const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 
 beforeEach(() => {
+  native.open.mockImplementation(async () => ({ url: "zeros-media://file/shot", release: vi.fn(), download: native.download }));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -94,7 +106,8 @@ describe("open in default app", () => {
         if (command === "open_media_default" && (args as { item?: boolean }).item) throw new Error("This workspace is not synced on this Mac.");
       });
       await act(async () => view.button()!.click());
-      expect(native.download).toHaveBeenCalledExactlyOnceWith("shot.png");
+      expect(native.open).toHaveBeenCalledTimes(2);
+      expect(native.download).toHaveBeenCalledExactlyOnceWith("shot.png", expect.objectContaining({ onProgress: expect.any(Function) }));
       expect(native.invoke).toHaveBeenLastCalledWith("open_media_default", { saved: "/Users/fixture/Downloads/shot.png" });
       expect(native.toast.error).not.toHaveBeenCalled();
     } finally {
@@ -110,6 +123,34 @@ describe("open in default app", () => {
     } finally {
       await view.unmount();
     }
+  });
+});
+
+describe("chat video saves", () => {
+  const video = () => ({
+    id: "clip", name: "original.mp4", mimeType: "video/mp4", kind: "file" as const,
+    size: 4, data: "", delivery: "reference" as const, validation: { ok: true as const },
+  });
+  const media = { mimeType: "video/mp4", version: "v1" };
+
+  it("streams the stored path with the original name and its own progress", async () => {
+    native.read.mockResolvedValue({ bytes: 4, media });
+    await downloadAttachment(video(), cloud, new AbortController().signal);
+    expect(native.open).toHaveBeenCalledWith({ cwd: cloud, path: "attachments/stored.mp4", bytes: 4, media });
+    expect(native.download).toHaveBeenCalledWith("original.mp4", expect.objectContaining({ onProgress: expect.any(Function) }));
+  });
+
+  it("releases a source opened after the attachment was retired without starting a save", async () => {
+    const controller = new AbortController(), release = vi.fn();
+    native.read.mockResolvedValue({ bytes: 4, media });
+    native.open.mockImplementationOnce(async () => {
+      controller.abort();
+      return { release, download: native.download };
+    });
+    await downloadAttachment(video(), cloud, controller.signal);
+    expect(release).toHaveBeenCalledOnce();
+    expect(native.download).not.toHaveBeenCalled();
+    expect(native.toast.error).not.toHaveBeenCalled();
   });
 });
 

@@ -527,19 +527,16 @@ export function sendAdmissionPark(input: {
   return null;
 }
 
-/** What becomes of a parked queue once what it waited on finished; every park
- *  site needs a release site. "drop", announced, for an unhealthy chat:
- *  draining into it makes every queued send force a rebuild and spawn-storms. */
+/** A failed admission must not start another agent for each follow-up. */
 export function queueReleaseAction(input: {
   status: SessionStatus;
   queueHeld: boolean;
   hasBackgroundWork?: boolean;
-}): "hold" | "drain" | "drop" {
-  // Parked mid-edit: releaseQueue() owns it — the edit target must not be sent
-  // out from under the user, and a held queue survives an unhealthy settle.
+}): "hold" | "drain" | "pause" {
+  // A restart owns its own release, including on failure.
   if (input.queueHeld) return "hold";
   if (input.status === "ready" && input.hasBackgroundWork) return "hold";
-  return input.status === "ready" ? "drain" : "drop";
+  return input.status === "ready" ? "drain" : "pause";
 }
 
 /** A send that arrived while the transcript could not be read. A bubble cannot

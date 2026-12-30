@@ -10,6 +10,7 @@ import type {
   ProviderSubscriptionStatus,
 } from "@zeros/protocol/provider-auth";
 import { QueueFixture } from "./queue-fixture";
+import { subscriptionChatId } from "./subscription-chat-id";
 import { CloudAgentConnection } from "../features/settings/cloud-provider-connections";
 import { cloudOrganizationConnectionsCache } from "../features/settings/cloud-provider-connection";
 import { settingsOwnerKey } from "../features/settings/settings-scope";
@@ -53,6 +54,7 @@ import { useWorkspaceStore } from "../state/workspace-store";
 
 const ids = ["claude", "codex", "cursor"] as const;
 const params = new URLSearchParams(location.search);
+const chatIdFor = (provider: string) => subscriptionChatId(provider, params);
 // Each navigation supplies a new fake engine; revalidate any registry snapshot
 // persisted by the preceding fixture rather than reusing its credentials.
 invalidateAgentsCache();
@@ -126,7 +128,7 @@ const accounts = {
 };
 useWorkspaceStore.setState({
   chats: ids.map((id) => ({
-    id: `chat-${id}`,
+    id: chatIdFor(id),
     folder: "/fixture/repository",
     agentId: id,
     agentName: names[id],
@@ -545,6 +547,14 @@ RuntimeClient.prototype.request = async function <
     }));
   }
   if (queueFixture && request.type === "AGENT_STEER") {
+    // Navigation can leave the last Codex receipt in the queue journal. Like
+    // the engine, answer a lookup without asking for another delivery.
+    const steer = message as Partial<Extract<BridgeMessage, { type: "AGENT_STEER" }>>;
+    const receipt = `fixture:steer:${request.sessionId}:${steer.attemptId}`;
+    if (steer.receiptOnly) {
+      const outcome = sessionStorage.getItem(receipt) ?? "queued";
+      return { type: "AGENT_STEERED", sessionId: request.sessionId, outcome } as unknown as T;
+    }
     return new Promise<T>((resolve, reject) => {
       const timeoutMs = typeof options === "number" ? options : options?.timeoutMs ?? 5_000;
       const timer = timeoutMs > 0
@@ -553,6 +563,7 @@ RuntimeClient.prototype.request = async function <
       queueSteers.set(request.sessionId, (outcome) => {
         window.clearTimeout(timer);
         queueSteers.delete(request.sessionId);
+        if (request.agentId === "codex" && steer.attemptId) sessionStorage.setItem(receipt, outcome);
         resolve({ type: "AGENT_STEERED", sessionId: request.sessionId, outcome } as unknown as T);
       });
     });
@@ -586,7 +597,7 @@ RuntimeClient.prototype.request = async function <
     request.type === "AGENT_LOAD_SESSION"
   ) {
     counts.savedDuringReconnection = (
-      rows.get(`chat-${request.agentId}`) ?? []
+      rows.get(chatIdFor(request.agentId)) ?? []
     ).some((message) => message.id === initialTurnId);
     showCounts();
   }
@@ -746,7 +757,7 @@ function Harness() {
   const [readOnly, setReadOnly] = useState(false);
   const [draft, setDraft] = useState("Original message");
   const actions = useAgentSessions();
-  const chatId = `chat-${provider}`;
+  const chatId = chatIdFor(provider);
   const session = useChatSession(chatId);
   const prompt = lastUserPrompt(session.messages);
   const turns = groupMessagesIntoTurns(session.messages);
@@ -777,7 +788,7 @@ function Harness() {
             }
           : {}),
       });
-    actions.setRetainedChatIds(ids.map((id) => `chat-${id}`));
+    actions.setRetainedChatIds(ids.map(chatIdFor));
     void loadAgents(actions.listAgents);
   }, [actions, chatId, provider]);
   return (
@@ -912,7 +923,7 @@ createRoot(document.getElementById("root")!).render(
   <TooltipProvider>
     <BridgeProvider>
       <AgentSessionsProvider>
-        {queueFixture ? <QueueFixture provider={queueFixture} prompts={queuePrompts}
+        {queueFixture ? <QueueFixture chatId={chatIdFor(queueFixture)} provider={queueFixture} prompts={queuePrompts}
           finish={(sessionId) => queueTurns.get(sessionId)?.("end_turn")}
           background={(sessionId, active) => {
             queueBackgroundActive = active;

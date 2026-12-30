@@ -66,6 +66,41 @@ suite("durable cloud prompt delivery", () => {
       headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId: "native-chat", throughEpoch }),
     });
   }
+  const takeBack = (input: ReturnType<typeof prompt>, userId = creator) =>
+    app(userId).request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts/take-back`, { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId: input.chatId, userMessageId: input.userMessageId }) });
+
+  it("takes back only the sender's waiting message, even after inbox and a lost reply", async () => {
+    const input = prompt(), next = prompt();
+    await submit(input);
+    const item = await inbox();
+    await submit(next);
+    const page = async () => (await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts?chatId=native-chat`,
+      { headers: { "X-Zeros-Client-Features": "prompt-take-back-v1" } })).json();
+    expect((await page()).items[0].takeBack).toBe("available");
+    expect((await takeBack({ ...input, chatId: "elsewhere" })).status).toBe(404);
+    expect((await takeBack(input, randomUUID())).status).toBe(404);
+    for (let attempt = 0; attempt < 2; attempt++) expect(await (await takeBack(input)).json()).toEqual({ takenBack: true });
+    expect(await (await worker("begin", { userMessageId: input.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() })).json())
+      .toMatchObject({ dispatch: false, state: "cancelled" });
+    expect(await page()).toMatchObject({ epoch: "0", items: [{ state: "cancelled", takeBack: "withdrawn" }, { state: "queued" }] });
+    expect((await (await status()).json()).items[0]).not.toHaveProperty("takeBack");
+    expect((await pull()).prompts.map(row => row.receipt.userMessageId)).toEqual([next.userMessageId]);
+  });
+
+  it("cannot take back a begun message or a steer, and queues a revision last", async () => {
+    const head = prompt(), waiting = prompt(), steer = prompt(randomUUID(), { mode: "steer" }), revised = prompt();
+    await submit(head);
+    const item = await inbox();
+    expect(await (await worker("begin", { userMessageId: head.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() })).json())
+      .toMatchObject({ dispatch: true });
+    await submit(waiting); await submit(steer);
+    for (const input of [head, steer]) expect(await (await takeBack(input)).json()).toEqual({ takenBack: false });
+    expect(await (await takeBack(waiting)).json()).toEqual({ takenBack: true });
+    expect(await (await submit(revised)).json()).toMatchObject({ receipt: { sequence: "4", epoch: "0" } });
+    expect((await pull()).prompts.map(row => row.receipt.userMessageId)).toEqual([steer.userMessageId]);
+  });
+
   async function pull() {
     const response = await worker("pull", { waitMs: 0 }); expect(response.status).toBe(200);
     return await response.json() as { prompts: { receipt: { userMessageId: string; sequence: string; epoch: string }; payload: ReturnType<typeof prompt>; deliveryId: string }[]; stops: { chatId: string; epoch: string }[] };
@@ -420,6 +455,7 @@ suite("durable cloud prompt delivery", () => {
     expect((await submit(prompt(), creator, false)).status).toBe(404);
     const document = await (await app().request(`/v1/cloud-v2/workspaces/${workspace.id}`)).json();
     expect(document.workspace.capabilities.promptOutbox).toBe(1);
+    expect(document.workspace.promptTakeBack).toBe(1);
     const legacy = await (await app(creator, false).request(`/v1/cloud-v2/workspaces/${workspace.id}`)).json();
     expect(legacy.workspace.capabilities.promptOutbox).toBeUndefined();
     const personal = randomUUID();
@@ -445,6 +481,16 @@ suite("durable cloud prompt delivery", () => {
     expect((await submit(prompt(randomUUID(), { chatId: "other-chat" }))).status).toBe(201);
     await store.revoke(workspace.id, true);
     expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rowCount).toBe(0);
+  });
+
+  it("does not wake a sleeping workspace after the last waiting message is taken back", async () => {
+    await store.transition(workspace.id, ["running"], "stopping");
+    const input = prompt();
+    expect((await submit(input)).status).toBe(201);
+    await store.transition(workspace.id, ["stopping"], "stopped");
+    expect(await (await takeBack(input)).json()).toEqual({ takenBack: true });
+    await store.prompts.wakePending();
+    expect((await store.get(workspace.id, creator)).state).toBe("stopped");
   });
 
   it("resumes a send racing Stop only after Stop completes, and spends that wake once", async () => {

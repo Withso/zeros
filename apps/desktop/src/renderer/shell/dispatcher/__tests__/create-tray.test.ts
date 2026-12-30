@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cloudComputerV2BuildRequired, cloudComputerV2CheckFailed } from "../../../features/settings/cloud-computer-v2-create-gate";
-import { ADD_CLOUD_REPOSITORY_REASON, connectCloudAgentMessage, GITHUB_CONNECTION_STATES, READY_COPY_BUILDING, SIGN_IN_FOR_CLOUD, createTrayState } from "../create-tray";
+import { ADD_CLOUD_REPOSITORY_REASON, connectCloudAgentMessage, GITHUB_CONNECTION_STATES, READY_COPY_BUILDING, SIGN_IN_FOR_CLOUD, createTrayState, gitSetupNotice } from "../create-tray";
 
 const base = {
   notice: null,
@@ -12,6 +12,20 @@ const base = {
 };
 
 describe("Create tray", () => {
+  it("explains the first commit only for the current local folder that needs it", () => {
+    const plain = { isGitRepository: false, originUrl: null };
+    const empty = { ...plain, isGitRepository: true, hasCommits: false };
+    const message = "Create sets up Git in this folder and commits its files.";
+    expect(gitSetupNotice("local", plain)).toBe(message);
+    expect(gitSetupNotice("local", empty)).toBe(message);
+    expect(gitSetupNotice("local", { ...empty, hasCommits: true })).toBeNull();
+    expect(gitSetupNotice("local", { ...empty, originUrl: "https://github.com/example/app" })).toBeNull();
+    expect(gitSetupNotice("local", { isGitRepository: true, originUrl: null })).toBeNull();
+    expect(gitSetupNotice("local", null)).toBeNull();
+    expect(gitSetupNotice("cloud", plain)).toBeNull();
+    expect(gitSetupNotice("remote", plain)).toBeNull();
+  });
+
   it("asks to connect the selected cloud agent before any GitHub or ready-copy note, below a blocking reason", () => {
     const missingAgent = { agent: "Claude", organization: "Acme" };
     expect(createTrayState({ ...base, missingAgent, connectionState: "suspended", readyCopyBuilding: true }))

@@ -48,7 +48,7 @@ it.each([
     localBackgroundOverride: true,
     promptAbortRef: { current: new Map() }, promptActivityRef: { current: new Map() },
     promptBackgroundIdleRef: { current: new Map() }, AbortController, DOMException,
-    ownsPromptTurn: () => true, stoppedByUser: () => false, awaitComposerMode: () => null,
+    promptRetryCount: 0, ownsPromptTurn: () => true, stoppedByUser: () => false, awaitComposerMode: () => null,
     requestLocalPrompt: async (_bridge: unknown, message: unknown) => request(message),
     performance, setTimeout, clearTimeout, PROMPT_INACTIVITY_TIMEOUT_MS: 1000, PROMPT_ABSOLUTE_TIMEOUT_MS: 2000,
   };
@@ -85,7 +85,7 @@ function longRun(route: "local" | "cloud" | "remote" = "local", status = "connec
     useSessionsStore: { subscribe(listener: () => void) { update = listener; return () => { update = () => {}; }; } },
     localBackgroundOverride: false, promptAbortRef: { current: new Map() }, promptActivityRef: { current: activity },
     promptBackgroundIdleRef: { current: new Map() }, AbortController, DOMException, Date, performance, requestLocalPrompt, checkPromptTurn,
-    ownsPromptTurn: () => true, stoppedByUser: () => false, awaitComposerMode: () => null,
+    promptRetryCount: 0, ownsPromptTurn: () => true, stoppedByUser: () => false, awaitComposerMode: () => null,
     promptInactivityError: () => new Error("timeout"), setTimeout, clearTimeout,
     PROMPT_INACTIVITY_TIMEOUT_MS: 30 * minute, PROMPT_ABSOLUTE_TIMEOUT_MS: 360 * minute,
   };

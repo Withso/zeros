@@ -26,6 +26,7 @@ function fixture(journal = new Journal(), key = owner) {
   let current = true, epoch = "0", sequence = 0;
   const rows = new Map<string, CloudV2PromptStatus>(), order: string[] = [], changed = vi.fn();
   const api = {
+    takeBack: vi.fn(async (_id: string) => true),
     enqueue: vi.fn(async (body: CloudV2Prompt): Promise<CloudV2PromptReceipt> => {
       let row = rows.get(body.userMessageId);
       if (!row) {
@@ -437,4 +438,79 @@ describe("durable cloud prompt channel", () => {
     await expect(f.channel.enqueue(async () => prompt("one"))).rejects.toThrow("storage");
     await f.channel.enqueue(async () => prompt("one")); await f.channel.flush(); expect(f.order).toEqual(["one"]);
   });
+});
+
+it("drops a private send offline and never withdraws a steer", async () => {
+  const f = fixture();
+  await f.channel.enqueue(async () => prompt("first"));
+  await f.channel.enqueue(async () => ({ ...prompt("steer"), mode: "steer" }));
+  expect(await f.channel.takeBack("first")).toBe(true);
+  expect(await f.channel.takeBack("steer")).toBe(false);
+  await f.channel.flush();
+  expect(f.order).toEqual(["steer"]);
+  expect(f.api.takeBack).not.toHaveBeenCalled();
+});
+
+it("keeps an unconfirmed send until the server agrees and never revives a withdrawal", async () => {
+  const f = fixture();
+  await f.channel.enqueue(async () => prompt("saved"));
+  await f.channel.flush();
+  f.api.takeBack.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(false);
+  await expect(f.channel.takeBack("saved")).rejects.toThrow("offline");
+  expect(await f.channel.takeBack("saved")).toBe(false);
+  expect(f.channel.snapshot.entries[0].state).toBe("queued");
+  expect(await f.channel.takeBack("saved")).toBe(true);
+  await f.channel.refresh(true);
+  expect(f.channel.snapshot.entries[0]).toMatchObject({ state: "cancelled", takeBack: "withdrawn" });
+  expect(f.api.stop).not.toHaveBeenCalled();
+});
+
+it("does not enqueue a private send that was removed before a second window claimed delivery", async () => {
+  const f = fixture(), other = f.make();
+  await f.channel.enqueue(async () => prompt("held"));
+  expect(await other.takeBack("held")).toBe(true);
+  await f.channel.flush();
+  expect(f.api.enqueue).not.toHaveBeenCalled();
+});
+
+it("requires a reply for an uncertain send and hides a withdrawal made on another device", async () => {
+  const f = fixture();
+  await f.channel.enqueue(async () => prompt("uncertain"));
+  f.api.enqueue.mockRejectedValueOnce(new Error("lost"));
+  await f.channel.flush();
+  await f.channel.takeBack("uncertain");
+  expect(f.api.takeBack).toHaveBeenCalledWith("uncertain");
+  await f.channel.enqueue(async () => prompt("second"));
+  await f.channel.flush();
+  const row = f.rows.get("second")!;
+  Object.assign(row, { state: "cancelled", cancelRequested: true, cancelCause: "user", takeBack: "withdrawn", payload: null });
+  await f.channel.refresh();
+  expect(f.channel.snapshot.entries[1].takeBack).toBe("withdrawn");
+});
+
+it("keeps a confirmed withdrawal when the original send times out afterwards", async () => {
+  const f = fixture(), started = defer<void>(), reply = defer<void>();
+  f.api.enqueue.mockImplementationOnce(async () => {
+    started.resolve();
+    await reply.promise;
+    throw new Error("timeout");
+  });
+  await f.channel.enqueue(async () => prompt("held"));
+  const delivery = f.channel.flush();
+  await started.promise;
+  expect(await f.channel.takeBack("held")).toBe(true);
+  reply.resolve();
+  await delivery;
+  expect(f.channel.snapshot.entries[0]).toMatchObject({ phase: "saved", takeBack: "withdrawn" });
+  expect(f.channel.needsDelivery).toBe(false);
+});
+
+it("hands an offline Edit to one window and removes the unsent entry", async () => {
+  const f = fixture(), other = f.make();
+  await f.channel.enqueue(async () => prompt("private"));
+  expect(await f.channel.takeBack("private", true)).toBe(true);
+  expect(await other.claimEdit("private")).toMatchObject({ userMessageId: "private" });
+  expect(await f.channel.claimEdit("private")).toBeUndefined();
+  expect(f.channel.snapshot.entries).toEqual([]);
+  expect(f.api.takeBack).not.toHaveBeenCalled();
 });

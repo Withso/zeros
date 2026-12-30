@@ -120,7 +120,7 @@ describe("sidebar workspace rows", () => {
   });
 
   it("show the agent loader in the leading slot while an agent works", () => {
-    expect(confirmed).toMatch(/lead === "working" \? <AgentActivityIndicator activity=\{activity\} \/>/);
+    expect(confirmed).toMatch(/lead === "working" \? <AgentActivityIndicator activity=\{displayedActivity\} \/>/);
     expect(confirmed).toMatch(/lead === "archiving" \? <ZerosSpinner size=\{16\} label="Archiving workspace" \/>/);
   });
 

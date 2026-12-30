@@ -202,6 +202,8 @@ export interface AgentSessionState {
   lastStopReason: StopReason | null;
   /** The engine said that the last turn failed. A turn that this window didn't send tells it in no other way. */
   turnFailed?: boolean;
+  agentStarted?: boolean;
+  reportsToAgent?: boolean;
   /** Only the result survives a background update to an evicted transcript. */
   coldTurnOutcome?: { turnId: string; executionId: string; outcome: "failed" | "recovered" };
   /** Latest foreground turn for this exact execution. Retained after it settles
@@ -350,6 +352,7 @@ export interface AgentSessionControls {
   removeQueued?(messageId: string): boolean;
   /** Move a waiting QUEUED send before `beforeId` (null = last). */
   reorderQueued?(messageId: string, beforeId: string | null): boolean;
+  takeBackQueued?(messageId: string, edit: boolean): void;
   getQueuedDraft?(messageId: string): import("./sessions-context").CloudQueuedDraft | undefined;
   /** Replace a still-pending QUEUED send's full payload in place (by its
    *  placeholder message id) before it flushes. The payload rides the same
