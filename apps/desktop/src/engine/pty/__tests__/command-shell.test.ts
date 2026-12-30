@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { stopTerminalCommand, TerminalCommand } from "@zeros/protocol/terminal-command";
 import { TERMINAL_PROMPT_MARK_COMMAND } from "@zeros/protocol/terminal-keyboard";
-import { commandShellLaunch, shellQuote, TERMINAL_COMMAND_STOP_KEY, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
+import { commandShellLaunch, endCommandPrograms, shellQuote, TERMINAL_COMMAND_STOP_KEY, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
 import { spawnPty } from "../../host/host-pty";
 import { configureInteractiveShell } from "../shell-setup";
 import { endTerminalPrograms } from "../terminal-programs";
@@ -26,10 +26,17 @@ function home(files: Record<string, string> = {}): string {
 
 const token = "0f".repeat(16);
 
+const alive = (id: string | number) => { try { process.kill(Number(id), 0); return true; } catch { return false; } };
+/** The numbers that programs said after `name`. */
+const numbers = (text: string, name: string) => [...text.matchAll(new RegExp(`(?:${name}) (\\d+)\\s`, "g"))].map(found => found[1]!);
+/** Nothing is read, and no timer comes, for so long. */
+const busyFor = async (ms: number) => { await new Promise(resolve => setImmediate(resolve)); for (const until = Date.now() + ms; Date.now() < until;); };
+
 const inBytes = (text: string) => [...Buffer.from(text)].map(byte => `\\x${byte.toString(16)}`).join("");
 
-/** `limited`: a bash without files. On Linux nothing outside can signal it. `closed`: our own words can't open /dev/tty. */
-function terminal(shell: string, options: { command?: string; home?: string; limited?: boolean; closed?: boolean; env?: Record<string, string> } = {}) {
+/** `limited`: a bash without files. On Linux nothing outside can signal it. `closed`: our own words can't open /dev/tty.
+ * `blind`: nor see which programs run there. */
+function terminal(shell: string, options: { command?: string; home?: string; limited?: boolean; closed?: boolean; blind?: boolean; env?: Record<string, string> } = {}) {
   const folder = options.home ?? home();
   const env: Record<string, string> = { HOME: folder, PATH: "/usr/bin:/bin", TERM: "xterm-256color", LANG: mac ? "en_US.UTF-8" : "C.UTF-8", USER: "person", SHELL: shell, ...options.env };
   const args = options.limited ? ["--noprofile", "--norc", "-i"] : ["-l"];
@@ -37,7 +44,11 @@ function terminal(shell: string, options: { command?: string; home?: string; lim
   const command = new TerminalCommand(token);
   let killed = false;
   const launch = options.command === undefined ? { file: shell, args } : commandShellLaunch(shell, args, options.command, token, { stopKey: options.limited && linux })!;
-  const pty = spawnPty(launch.file, options.closed ? launch.args.map(arg => arg.replaceAll(inBytes("/dev/tty"), () => inBytes("/dev/no/tty"))) : launch.args,
+  for (const [from, to] of [...options.closed ? [["/dev/tty", "/dev/no/tty"]] : [], ...options.blind ? [["/proc/$$/stat", "/proc/$$/none"], ["ps -o tty=", "ps -o none="]] : []].map(pair => pair.map(inBytes))) {
+    if (!launch.args.some(arg => arg.includes(from!))) throw new Error("our own words are others");
+    launch.args = launch.args.map(arg => arg.replaceAll(from!, () => to!));
+  }
+  const pty = spawnPty(launch.file, launch.args,
     { cwd: folder, env, cols: 100, rows: 30, name: "xterm-256color" });
   let shown = "", output = "", closed: number | undefined;
   const waiting = new Set<() => void>();
@@ -69,7 +80,7 @@ function terminal(shell: string, options: { command?: string; home?: string; lim
     ended: () => until("the end of the command", () => !!command.end),
     prints: (text: string) => until(`"${text}"`, () => shown.includes(text)),
     /** As the owner of the shell does it. */
-    stop() { stopTerminalCommand(command, { signal: () => { if (options.limited && linux) pty.write(TERMINAL_COMMAND_STOP_KEY); else try { process.kill(pty.pid, TERMINAL_COMMAND_STOP_SIGNAL); } catch { /* it is over */ } }, write: data => pty.write(data), kill: () => { killed = true; endTerminalPrograms(pty.pid); } }); },
+    stop() { stopTerminalCommand(command, { signal: () => { if (options.limited && linux) pty.write(TERMINAL_COMMAND_STOP_KEY); else try { process.kill(pty.pid, TERMINAL_COMMAND_STOP_SIGNAL); } catch { /* it is over */ } }, write: data => pty.write(data), rest: before => endCommandPrograms(pty.pid, before), kill: () => { killed = true; endTerminalPrograms(pty.pid); } }); },
     async close() { if (closed !== undefined) return;
       // What was typed last is still on its way, and must not reach a terminal that opens next.
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -347,7 +358,6 @@ for (const shell of shells) {
     });
 
     it("ends everything that a stopped command started, wherever it was started from", async ({ expect }) => {
-      const alive = (id: string) => { try { process.kill(Number(id), 0); return true; } catch { return false; } };
       const wait = fish ? "&; wait" : "& wait";
       for (const command of [
         `sh -c 'echo one $$; exec sleep 300' ${fish ? "&;" : "&"} sh -c 'echo two $$; exec sleep 300' ${wait}`,
@@ -358,8 +368,8 @@ for (const shell of shells) {
       ]) {
         const it = terminal(shell, { command });
         try {
-          await it.until("both programs", () => /one \d+\s/.test(it.output) && /two \d+\s/.test(it.output));
-          const programs = [...it.output.matchAll(/(?:one|two) (\d+)/g)].map(found => found[1]!);
+          await it.until("both programs", () => numbers(it.output, "one|two").length === 2);
+          const programs = numbers(it.output, "one|two");
           it.stop();
           await it.ended();
           expect(it.command.end).toMatchObject({ stopped: true });
@@ -370,6 +380,88 @@ for (const shell of shells) {
           it.pty.write("echo still-here-$PWD\r");
           await it.prints(`still-here-${it.folder}`);
         } finally { await it.close(); }
+      }
+    });
+
+    it("ends what runs in the background however long the program in front takes, and however busy the app is", async ({ expect }) => {
+      for (const [tidies, busy] of [[0.3, 0], [0, 700], [0.3, 700]] as const) {
+        const it = terminal(shell, { command: `cd /usr; sh -c 'echo one $$; exec sleep 300' &\nsh -c 'trap "sleep ${tidies}; trap - INT; kill -INT $$" INT; echo two $$; while :; do sleep 0.05; done'\necho after` });
+        try {
+          await it.until("both programs", () => numbers(it.output, "one|two").length === 2);
+          it.stop();
+          await busyFor(busy);
+          await it.ended();
+          await expect.poll(() => numbers(it.output, "one|two").filter(alive), { timeout: 5_000, message: `${tidies} s, busy for ${busy} ms` }).toEqual([]);
+          expect({ tidies, busy, end: it.command.end, killed: it.killed, heard: it.command.stops }).toMatchObject({ tidies, busy, end: { exitCode: 130, stopped: true }, killed: false });
+          expect(it.output).not.toContain("after");
+          it.pty.write("trap; echo still-$PWD\r");
+          await it.prints("still-/usr");
+          expect(it.shown).not.toContain("programs()");
+        } finally { await it.close(); }
+      }
+    });
+
+    it("leaves what ran in the terminal before the command, with what that starts later", async ({ expect }) => {
+      // The second one starts while the command runs already.
+      const file = `sh -c 'echo early $$; sleep 1.5; sh -c "echo early \\$\\$; exec sleep 300"; echo it went on' &\n`;
+      const files = home({ ".bash_profile": file, ".zshrc": file, ".config/fish/config.fish": file });
+      const command = (then: string) => `sh -c 'echo one $$; exec sleep 300' &\nsh -c '${then}'`;
+      for (const [text, busy] of [
+        [command('echo two $$; exec sleep 300'), 0],
+        // The shell takes the key for the person's own.
+        [command('trap "sleep 0.3; trap - INT; kill -INT $$" INT; echo two $$; while :; do sleep 0.05; done'), 700],
+      ] as const) {
+        const it = terminal(shell, { command: text, home: files });
+        try {
+          await it.until("all programs", () => numbers(it.output, "one|two").length === 2 && numbers(it.shown, "early").length === 2);
+          it.stop();
+          await busyFor(busy);
+          await it.ended();
+          await expect.poll(() => numbers(it.output, "one|two").filter(alive), { timeout: 5_000, message: text }).toEqual([]);
+          expect(numbers(it.shown, "early").filter(alive)).toHaveLength(2);
+          expect(it.command.end).toEqual({ exitCode: 130, stopped: true });
+          it.pty.write("echo still-$PWD\r");
+          await it.prints(`still-${it.folder}`);
+          expect(it.shown).not.toContain("it went on");
+        } finally { await it.close(); }
+      }
+    });
+
+    it("ends what a command left that was over just as it was stopped, and nothing that comes after it", async ({ expect }) => {
+      const it = terminal(shell, { command: `sh -c 'trap "" TERM; echo one $$; exec sleep 300' &\nsh -c 'echo two $$; sleep 0.3'` });
+      try {
+        await it.until("both programs", () => numbers(it.output, "one|two").length === 2);
+        await busyFor(700);
+        expect(it.command.end).toBeUndefined();
+        it.stop();
+        await it.ended();
+        expect(it.command.end).toEqual({ exitCode: 0, stopped: true });
+        it.pty.write("sh -c 'echo next $$; exec sleep 300'\r");
+        await expect.poll(() => numbers(it.output, "one").filter(alive), { timeout: 5_000 }).toEqual([]);
+        await it.until("the next program", () => numbers(it.shown, "next").length === 1);
+        expect(numbers(it.shown, "next").filter(alive)).toHaveLength(1);
+      } finally { await it.close(); }
+    });
+
+    it("hears of a stop once, and is deaf to it from there on", async ({ expect }) => {
+      // They take a second to end. Where the shell can't see what runs there, it waits for what it started itself.
+      const slow = (name: string) => `sh -c 'trap "sleep 1; exit" TERM; echo ${name} $$; while :; do sleep 0.05; done'`;
+      for (const blind of [false, true]) {
+        const it = terminal(shell, { command: `cd /usr; ${slow("one")} &\nsh -c 'echo two $$; exec sleep 300'\necho after`, blind });
+        let again: ReturnType<typeof setInterval> | undefined;
+        try {
+          await it.until("both programs", () => numbers(it.output, "one|two").length === 2);
+          it.stop();
+          again = setInterval(() => { if (!it.command.end) process.kill(it.pty.pid, TERMINAL_COMMAND_STOP_SIGNAL); }, 5);
+          await it.ended();
+          expect({ blind, left: numbers(it.output, "one|two").filter(alive), end: it.command.end, killed: it.killed, heard: it.command.stops })
+            .toEqual({ blind, left: [], end: { exitCode: 130, stopped: true }, killed: false, heard: true });
+          expect(it.output).not.toContain("after");
+          // A program that it starts now has its own way with the signal.
+          it.pty.write("sh -c 'kill -USR2 $$; echo not this'; echo still-$PWD\r");
+          await it.prints("still-/usr");
+          expect(it.shown).not.toMatch(/^not this/m);
+        } finally { clearInterval(again); await it.close(); }
       }
     });
 
@@ -492,6 +584,19 @@ for (const bash of shells.filter(shell => shell.endsWith("bash"))) describe.conc
     }
   });
 
+  it("hears the key again where the program in front took the first one", async ({ expect }) => {
+    const it = terminal(bash, { command: `sh -c 'echo one $$; exec sleep 300' &\nsh -c 'trap "" TSTP; trap "trap - INT; kill -INT $$" INT; echo two $$; while :; do sleep 0.05; done'\necho after`, limited: true });
+    try {
+      await it.until("both programs", () => numbers(it.output, "one|two").length === 2);
+      it.stop();
+      await it.ended();
+      expect({ left: numbers(it.output, "one|two").filter(alive), end: it.command.end, killed: it.killed }).toEqual({ left: [], end: { exitCode: 130, stopped: true }, killed: false });
+      it.pty.write("jobs; echo still''-here\r");
+      await it.prints("still-here");
+      expect(it.shown).not.toMatch(/after|trap ""|Stopped/);
+    } finally { await it.close(); }
+  });
+
   it("is that terminal itself, with what it was given and nothing of ours", async ({ expect }) => {
     const it = terminal(bash, { command: "cd /usr; export LEFT=there; sh -c 'exit 5'", limited: true });
     try {
@@ -522,6 +627,24 @@ it("takes the longest command that a terminal takes, also quoted once more", () 
     expect(Buffer.byteLength([launch.file, ...launch.args].map(shellQuote).join(" "))).toBeLessThan(shell === "/bin/zsh" ? 262_144 : 131_072);
     for (const argument of launch.args) { expect(Buffer.byteLength(argument)).toBeLessThan(131_072); expect(argument).not.toContain(letter.repeat(20)); }
   }
+});
+
+it("knows what ran before a command also where the numbers of programs start again", async () => {
+  const it = terminal(shells[0]!);
+  try {
+    it.pty.write("sh -c 'echo one $$; exec sleep 300' & sh -c 'echo two $$; exec sleep 300' &\r");
+    await it.until("both programs", () => numbers(it.shown, "one|two").length === 2);
+    const [one, two] = numbers(it.shown, "one|two").map(Number) as [number, number], sleeps = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    // From a shell with a high number to a program with a low one, both ran before.
+    endCommandPrograms(it.pty.pid, 1);
+    await sleeps(700);
+    expect([one, two].filter(alive)).toEqual([one, two]);
+    endCommandPrograms(it.pty.pid, Math.min(one, two));
+    await expect.poll(() => [one, two].filter(alive)).toEqual([Math.min(one, two)]);
+    endCommandPrograms(it.pty.pid);
+    await expect.poll(() => [one, two].filter(alive)).toEqual([]);
+    expect(alive(it.pty.pid)).toBe(true);
+  } finally { await it.close(); }
 });
 
 it("has a shell to try", () => { expect(shells.length > 0 || process.platform === "win32").toBe(true); });

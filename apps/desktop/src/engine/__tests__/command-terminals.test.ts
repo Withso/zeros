@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { TERMINAL_COMMANDS_CAPABILITY } from "@zeros/protocol/terminal-command";
+import { endCommandPrograms } from "@zeros/protocol/terminal-command-shell";
 import { ZerosEngine } from "../zeros-engine";
 import { TerminalMirror } from "../pty/mirror";
 import { PtyService, type PtyHandle, type PtySpawnRequest } from "../pty/service";
 import type { EngineMessage } from "../types";
 import type { TransportClient } from "../transport/types";
+
+vi.mock("@zeros/protocol/terminal-command-shell", async original => ({ ...await original<object>(), endCommandPrograms: vi.fn() }));
 
 let root: string;
 const shellBefore = process.env.SHELL;
@@ -38,7 +41,7 @@ class Shell implements PtyHandle {
   resize(cols: number, rows: number) { this.size = [cols, rows]; }
   kill() { this.killed = true; this.exit(0, 9); }
   get token() { return this.request.startCommand!.token; }
-  start() { this.data(`Last login\r\n\x1b]7717;${this.token};start\x07`); }
+  start() { this.data(`Last login\r\n\x1b]7717;${this.token};start4711\x07`); }
   print(data: string) { this.data(data); }
   end(code: number) { this.data(`\x1b]7717;${this.token};${code}\x07$ `); }
   leave(code: number) { this.exit(code, null); }
@@ -210,6 +213,8 @@ describe("a Local terminal that starts with a command", () => {
     shells[0]!.end(130);
     vi.advanceTimersByTime(3_000);
     expect(shells.map(shell => shell.killed)).toEqual([false, true]);
+    // The first one ended without a word of the stop, so what it left is ended from outside.
+    expect(vi.mocked(endCommandPrograms).mock.calls).toEqual([[shells[0]!.pid, 4711]]);
     expect(one.end("a")).toEqual({ exitCode: 130, stopped: true });
     expect(one.end("b")).toEqual({ exitCode: null, stopped: true });
   });

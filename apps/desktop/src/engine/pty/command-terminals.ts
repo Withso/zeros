@@ -4,7 +4,7 @@ import path from "node:path";
 import {
   dueCommandTerminals, stopTerminalCommand, TerminalCommand, type HiddenCommandTerminal, type TerminalCommandPart,
 } from "@zeros/protocol/terminal-command";
-import { commandShell, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
+import { commandShell, endCommandPrograms, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
 import type { PtyExitReason } from "@zeros/protocol/messages";
 import { worktreesRoot } from "../git/state";
 import type { TransportClient } from "../transport/types";
@@ -128,6 +128,7 @@ export class CommandTerminals {
         try { if (pid) process.kill(pid, TERMINAL_COMMAND_STOP_SIGNAL); } catch { /* it is over */ }
       },
       write: data => this.shells.write(sessionId, data),
+      rest: before => { const pid = this.shells.pid(sessionId); if (pid) endCommandPrograms(pid, before); },
       kill: () => this.end(terminal),
     }, why);
   }

@@ -69,12 +69,18 @@ describe("what a command printed", () => {
         command.read(start);
         stopTerminalCommand(command, shell);
         stopTerminalCommand(command, shell);
-        vi.advanceTimersByTime(TERMINAL_COMMAND_STOP_MS);
+        vi.advanceTimersByTime(TERMINAL_COMMAND_STOP_MS + 50);
         stopTerminalCommand(command, shell);
+        const over = calls.length;
+        vi.advanceTimersByTime(20_000);
+        expect(calls).toHaveLength(over);
         return { calls, end: command.end };
       };
       expect(stop(command => command.read(end(130)))).toEqual({ calls: ["signal", "\x03"], end: { exitCode: 130, stopped: true } });
-      expect(stop(() => {})).toEqual({ calls: ["signal", "\x03", "signal", "kill"], end: { exitCode: null, stopped: true } });
+      const { calls, end: last } = stop(() => {});
+      expect(last).toEqual({ exitCode: null, stopped: true });
+      // The signal can get lost, so it is said until the end.
+      expect(calls.filter((call, index) => call !== calls[index - 1])).toEqual(["signal", "\x03", "signal", "kill"]);
     } finally { vi.useRealTimers(); }
   });
 
@@ -87,11 +93,26 @@ describe("what a command printed", () => {
         stopTerminalCommand(command, { signal: () => { calls.push("signal"); }, write: data => { calls.push(data); }, kill: () => { calls.push("kill"); } });
         vi.advanceTimersToNextTimer();
         expect(printed([...command.read(stops.slice(0, cut)), ...command.read(`${stops.slice(cut)}ne`)])).toBe("ne");
-        vi.advanceTimersByTime(100);
-        expect(calls).toEqual(["signal", "signal"]);
+        vi.advanceTimersByTime(1_000);
+        expect(calls).toEqual(["signal"]);
         command.read(end(130));
         expect(command.state).toEqual({ output: "gone", end: { exitCode: 130, stopped: true } });
       }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("is asked again until its shell says that it heard it", () => {
+    vi.useFakeTimers();
+    try {
+      const command = new TerminalCommand(token), signal = vi.fn();
+      command.read(start);
+      stopTerminalCommand(command, { signal, write: () => {}, kill: () => {} });
+      vi.advanceTimersByTime(700);
+      const asked = signal.mock.calls.length;
+      expect(asked).toBeGreaterThan(2);
+      command.read(`\x1b]7717;${token};stop\x07`);
+      vi.advanceTimersByTime(5_000);
+      expect(signal).toHaveBeenCalledTimes(asked);
     } finally { vi.useRealTimers(); }
   });
 
@@ -104,9 +125,53 @@ describe("what a command printed", () => {
       command.read(`\x1b]7717;${token};stop\x07`);
       vi.advanceTimersByTime(9_000);
       expect(kill).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1_000);
+      vi.advanceTimersByTime(1_050);
       expect(kill).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
+  });
+
+  it("has what it left ended from outside when its shell said the end without a word of the stop", () => {
+    const stops = `\x1b]7717;${token};stop\x07`, noted = `\x1b]7717;${token};start4711\x07`;
+    const rest = (begin: string, then: (command: TerminalCommand) => void) => {
+      const command = new TerminalCommand(token), ends = vi.fn();
+      // Wherever the mark is split.
+      for (const letter of begin) expect(shown(command.read(letter))).toBe("");
+      stopTerminalCommand(command, { write: () => {}, rest: ends, kill: () => {} });
+      then(command);
+      return ends.mock.calls;
+    };
+    // The key was taken for the person's own, or the command was over by itself just then.
+    for (const code of [130, 0]) expect(rest(noted, command => command.read(end(code)))).toEqual([[4711]]);
+    expect(rest(start, command => command.read(end(130)))).toEqual([[undefined]]);
+    expect(rest(noted, command => command.read(stops + end(130)))).toEqual([]);
+    expect(rest(noted, command => command.closed(0))).toEqual([]);
+    const over = new TerminalCommand(token), ends = vi.fn();
+    over.read(noted + end(0));
+    stopTerminalCommand(over, { write: () => {}, rest: ends, kill: () => {} });
+    expect(ends).not.toHaveBeenCalled();
+  });
+
+  it("is ended for good only after what its shell said was read", async () => {
+    const waits = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    const stopped = (left: (command: TerminalCommand) => { read?(): Promise<unknown> }) => {
+      const command = new TerminalCommand(token), kill = vi.fn();
+      command.read(start);
+      stopTerminalCommand(command, { write: () => {}, kill, ...left(command) });
+      return { kill, end: () => command.end };
+    };
+    // Its turn comes late, or the app is busy when it is time.
+    const waiting = stopped(command => ({ read: async () => { command.read(end(130)); } }));
+    const busy = stopped(command => {
+      setTimeout(() => {
+        setImmediate(() => command.read(end(130)));
+        for (const until = Date.now() + 300; Date.now() < until;);
+      }, TERMINAL_COMMAND_STOP_MS - 150);
+      return {};
+    });
+    const deaf = stopped(() => ({ read: () => Promise.reject(new Error("no answer")) }));
+    await waits(TERMINAL_COMMAND_STOP_MS + 400);
+    expect(deaf.kill).toHaveBeenCalledOnce();
+    for (const { kill, end: over } of [waiting, busy]) { expect(kill).not.toHaveBeenCalled(); expect(over()).toEqual({ exitCode: 130, stopped: true }); }
   });
 
   it("never runs once it was stopped, while its shell still starts", () => {

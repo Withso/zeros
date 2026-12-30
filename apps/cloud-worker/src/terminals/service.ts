@@ -4,7 +4,7 @@ import { mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, writeFi
 import { join } from "node:path";
 import { createMessage, type BridgeMessage, type PtyCreateMessage, type PtySpawnFailure, type PtyTerminalInfo } from "@zeros/protocol/messages";
 import { dueCommandTerminals, stopTerminalCommand, TerminalCommand, type HiddenCommandTerminal, type TerminalCommandPart } from "@zeros/protocol/terminal-command";
-import { commandShellLaunch, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
+import { commandShellLaunch, endCommandPrograms, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
 import type { AppClient } from "../agents";
 import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/agent-environment";
 import { CheckedFiles, descriptorPath } from "../workspace/checked-files";
@@ -65,6 +65,8 @@ interface Options {
   people?: TerminalPeople;
   /** Asks a shell to end its command. */
   terminate?(pid: number): void;
+  /** Ends what a command left, for a shell that said the command's end without that. */
+  rest?(pid: number, before: number | undefined): void;
   /** Ends a shell and everything that runs in its terminal. */
   end?(pid: number): void;
   /** Worker journal: closed classes and codes only. */
@@ -285,6 +287,8 @@ export class Terminals {
     if (session.started) stopTerminalCommand(session.started.command, {
       signal: () => { try { (this.options.terminate ?? (pid => process.kill(pid, TERMINAL_COMMAND_STOP_SIGNAL)))(session.native.pid); } catch { /* It is over. */ } },
       write: data => { try { session.native.write(data); } catch { /* It is over. */ } },
+      read: () => session.tail,
+      rest: before => (this.options.rest ?? endCommandPrograms)(session.native.pid, before),
       kill: () => this.end(session),
     }, why);
   }

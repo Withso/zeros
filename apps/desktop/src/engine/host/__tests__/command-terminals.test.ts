@@ -13,17 +13,18 @@ const size = { cols: 80, rows: 24 }, HOUR = 60 * 60_000;
 const scope = (): HostTerminalScope => ({ controllerId: randomUUID(), grantEpoch: 1, workspaceId: randomUUID(), bindingGeneration: 1 });
 
 class Shell implements IsolatedPty {
-  written: string[] = []; size: number[] = []; killed = 0; terminated = 0;
+  written: string[] = []; size: number[] = []; killed = 0; terminated = 0; rested: (number | undefined)[] = [];
   private hear: (data: string) => void = () => {};
   private exit: (code?: number | null) => void = () => {};
   constructor(readonly command?: ShellCommand, private readonly signals = true) { if (!signals) this.terminate = undefined; }
   terminate? = () => { this.terminated++; };
+  rest(before?: number) { this.rested.push(before); }
   write(data: string) { this.written.push(data); }
   resize(cols: number, rows: number) { this.size = [cols, rows]; }
   kill() { this.killed++; this.exit(null); }
   onData(hear: (data: string) => void) { this.hear = hear; }
   onExit(hear: (code?: number | null) => void) { this.exit = hear; }
-  start() { this.hear(`Welcome\r\n\x1b]7717;${this.command!.token};start\x07`); }
+  start() { this.hear(`Welcome\r\n\x1b]7717;${this.command!.token};start4711\x07`); }
   print(data: string) { this.hear(data); }
   end(code: number) { this.hear(`\x1b]7717;${this.command!.token};${code}\x07$ `); }
   leave(code: number) { this.exit(code); }
@@ -95,7 +96,11 @@ it("stops the command alone, by a key where nothing can signal its shell, and en
       one.shell.end(130);
       vi.advanceTimersByTime(3_000);
     } finally { vi.useRealTimers(); }
-    expect(two.shell.written).toEqual(one.shell.written);
+    // Asked until it hears it. The one that ended without a word of the stop has what it left ended from outside.
+    expect(two.shell.written.slice(0, 2)).toEqual(signals ? ["\x03"] : ["\x1a", "\x03"]);
+    if (signals) expect(two.shell.terminated).toBeGreaterThan(2);
+    else expect(new Set(two.shell.written.slice(2))).toEqual(new Set(["\x1a"]));
+    expect([one.shell.rested, two.shell.rested]).toEqual([[4711], []]);
     expect([one.shell.killed, two.shell.killed]).toEqual([0, 1]);
     expect(printed(one.terminalId)).toMatchObject({ ended: { exitCode: 130, stopped: true } });
     expect(printed(two.terminalId)).toEqual({ terminalId: two.terminalId, output: "", next: 0, gap: false, ended: { exitCode: null, stopped: true }, closed: true });
@@ -177,7 +182,7 @@ it("ends the shells of old runs before newer ones and says nobody was there for 
   expect(left.shell.terminated).toBe(0);
   now += 2 * HOUR; vi.advanceTimersByTime(5 * 60_000);
   expect([left.shell.terminated, stays.shell.terminated]).toEqual([1, 1]);
-  vi.advanceTimersByTime(3_000);
+  vi.advanceTimersByTime(3_050);
   pool.connectionChanged(user.controllerId, true);
   expect(printed(left.terminalId)).toMatchObject({ ended: { exitCode: null, stopped: "unattended" } });
   expect(() => printed(done[8]!.terminalId)).toThrow("terminal-unavailable");
@@ -241,7 +246,8 @@ it.skipIf(process.platform !== "linux").each(shells)("leaves nothing running whe
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const pool = new HostTerminals(accountShell(null)), user = scope();
   onTestFinished(() => pool.stop());
-  const alive = (id: number) => { try { process.kill(id, 0); return true; } catch { return false; } };
+  // Not one that only its shell has yet to take note of.
+  const alive = (id: number) => { try { return !/\) Z /.test(readFileSync(`/proc/${id}/stat`, "latin1")); } catch { return false; } };
   const server = async (rest: string) => {
     const { terminalId } = await pool.open(user, folder, size, () => true, { command: `sh -c 'trap "" HUP; echo $$ >server; exec sleep 300' &\nsh -c 'while [ ! -s server ]; do sleep 0.1; done'\n${rest}` });
     const view = () => pool.list(user, { terminalId, command: true }) as { output: string; ended?: object; closed?: true };
@@ -254,6 +260,17 @@ it.skipIf(process.platform !== "linux").each(shells)("leaves nothing running whe
   const left = await server("exec sh -c 'exit 4'");
   expect(left.view()).toMatchObject({ ended: { exitCode: 4 }, closed: true });
   await until(() => !alive(left.id));
+  // Over by itself just as it is stopped.
+  const { terminalId } = await pool.open(user, folder, size, () => true, { command: `sh -c 'echo $$ >server; exec sleep 300' &\nsh -c 'while [ ! -s server ]; do sleep 0.1; done; echo up; sleep 0.3'` });
+  const view = () => pool.list(user, { terminalId, command: true }) as { output: string; ended?: object; closed?: true };
+  await until(() => view().output.includes("up"));
+  for (const waits = Date.now() + 700; Date.now() < waits;);
+  pool.control(user, { operation: "PTY_KILL", params: { terminalId, stop: true } });
+  await until(() => !!view().ended);
+  expect(view()).toMatchObject({ ended: { exitCode: 0, stopped: true } });
+  await until(() => !alive(Number(readFileSync(join(folder, "server"), "utf8"))));
+  expect(view().closed).toBeUndefined();
+  rmSync(join(folder, "server"));
   // Over, and in the person's hands: like any other terminal from then on.
   const own = await server("true");
   pool.show(user, { terminalId: own.terminalId, ...size });
