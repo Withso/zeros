@@ -102,3 +102,45 @@ it("keeps the files beside the text, also without a word, and drops both togethe
   await vi.advanceTimersByTimeAsync(500);
   expect([again.drafts.get(CHAT), again.kept]).toEqual([undefined, { text: null, files: undefined }]);
 });
+
+it("counts a draft as read only once its files were looked up, and leaves out one whose reader is gone", async () => {
+  const file = { attachmentId: "00000000-0000-4000-8000-000000000001", name: "1.png", mimeType: "image/png", size: 1 }, asked: string[] = [];
+  const start = () => {
+    let found!: () => void;
+    const kept: RemoteDraft[] = [], wait = new Promise<void>(resolve => { found = resolve; });
+    const drafts = new RemoteChatDrafts(async (_chat, action) => { if (action.do === "keep-draft") kept.push({ text: action.text }); return { text: "from yesterday", files: [file] }; },
+      async (chat, files) => { asked.push(`${chat} ${files.map(({ name }) => name).join()}`); await wait; });
+    return { kept, drafts, found };
+  };
+  const { kept, drafts, found } = start(), load = drafts.load(CHAT);
+  drafts.set(CHAT, "typed meanwhile");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect([drafts.get(CHAT), kept, asked]).toEqual([{ text: "typed meanwhile" }, [], [`${CHAT} 1.png`]]);
+  found();
+  await load;
+  expect(drafts.get(CHAT)).toEqual({ text: "from yesterday\n\ntyped meanwhile", files: [file] });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(kept).toEqual([{ text: "from yesterday\n\ntyped meanwhile" }]);
+
+  for (const ends of ["clear", "forget"] as const) {
+    const at = start(), reading = at.drafts.load(CHAT);
+    await vi.advanceTimersByTimeAsync(0);
+    at.drafts[ends](CHAT);
+    at.found();
+    await reading;
+    expect([ends, at.drafts.get(CHAT)]).toEqual([ends, undefined]);
+  }
+});
+
+it("still reads for the next one when the one before couldn't be read", async () => {
+  const answers: Array<{ resolve(answer: unknown): void; reject(error: Error): void }> = [];
+  const drafts = new RemoteChatDrafts(() => new Promise((resolve, reject) => { answers.push({ resolve, reject }); }));
+  const before = drafts.load(CHAT);
+  drafts.clear();
+  const next = drafts.load(CHAT);
+  answers[0]!.reject(new RemoteRefusedError("storage-locked"));
+  await expect(before).rejects.toMatchObject({ reason: "storage-locked" });
+  answers[1]!.resolve({ text: "mine" });
+  await next;
+  expect([drafts.get(CHAT), answers.length]).toEqual([{ text: "mine" }, 2]);
+});

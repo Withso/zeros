@@ -50,6 +50,7 @@ import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues"
 import { withoutSettings, type RemoteMenus } from "./remote-menus";
 import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
 import { RemoteAttachments, type FileMoved } from "./remote-attachments";
+import { recallSources } from "../../features/remote-hosts/remote-file-sources";
 import { RemoteMessageFiles } from "./remote-message-files";
 import { RemoteStoredHistory, storesHistory } from "./remote-stored-history";
 import { RemoteTranscripts, chatPrefix, transcriptPrefix, type RemoteChatEvent } from "./remote-transcripts";
@@ -640,6 +641,7 @@ export class RemoteHostBridge implements RemoteRouter {
       if (!answer.ok || !this.live() || this.epoch !== epoch) throw new RemoteRefusedError(answer.ok ? "feature-off" : answer.reason ?? "refused");
       return answer.result;
     },
+    lookUp: (chatKey, files) => recallSources(this.attachments, chatTarget(chatKey).target, files),
     files: async (chatKey, operationIds) => {
       const { target } = chatTarget(chatKey);
       return this.messageFiles.of(this.panelHost(remoteWorkspaceKey(target)), operationIds);

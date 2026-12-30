@@ -34,7 +34,7 @@ import { setSendKey } from "../../settings/send-key";
 import { RemoteChatDock } from "../remote-chat-dock";
 import { sendFromBox } from "../box-sends";
 import { useRemoteBox, type RemoteBox } from "../remote-box-deliveries";
-import { forgetSources } from "../remote-file-sources";
+import { forgetSources, recallSources } from "../remote-file-sources";
 import { createDrafts } from "../remote-create-drafts";
 import { storeBytes } from "./stored-bytes";
 
@@ -68,7 +68,7 @@ async function open(w: World, chat: object = { id: chatId, folder, agentId: "cla
     if (action.do === "draft") { await w.locked; return w.disk[chatKey] ?? { text: null }; }
     w.disk[chatKey] = { text: action.text, ...(action.files && { files: action.files }) };
     return null;
-  });
+  }, (_chatKey, files) => recallSources(attachments, target, files));
   // The window starts anew. What main keeps stays.
   const main = w.main ??= mainFiles({
     connected: () => w.connected, tell: moved => { w.tell(moved); },
@@ -796,9 +796,9 @@ it("keeps new words whole that begin as the ones that are still going", async ()
 /** A message of words alone, which is on its way until `arrive`. `write`: takes all of it out, and types letter by letter. */
 async function words(w: World, text: string) {
   const at = await open(w), { queues } = h.bridge as { queues: { act: unknown } };
-  let arrive!: () => void;
-  queues.act = async (_chat: string, action: RemotePromptAction) => { await new Promise<void>(resolve => { arrive = resolve; }); w.acted.push(action); };
-  const go = async () => { arrive(); await at.settle(); };
+  let arrive!: (goes: boolean) => void;
+  queues.act = async (_chat: string, action: RemotePromptAction) => { if (!await new Promise<boolean>(resolve => { arrive = resolve; })) throw new RemoteRefusedError("unavailable"); w.acted.push(action); };
+  const go = async (goes = true) => { arrive(goes); await at.settle(); };
   await at.type(text);
   await at.send();
   return { at, go, drafts: at.drafts };
@@ -903,15 +903,43 @@ it("keeps all of the draft that somebody else changed after the chat was left", 
   }
 });
 
+const escape = async (at: Awaited<ReturnType<typeof open>>) => {
+  await act(async () => { at.box().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await at.settle();
+};
+
+it.each(["types on", "leaves a waiting message"])("loses nothing of an earlier start's draft when the person %s while its file is looked up", async does => {
+  for (const kind of [Element, Range, Text]) Object.assign(kind.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
+  forgetSources();
+  let unlock!: () => void, found!: () => void;
+  const w: World = { ...world(), locked: new Promise<void>(resolve => { unlock = resolve; }), disk: { [chatId]: { text: "Earlier words", files: [kept(1)] } }, view: { ...EMPTY, messages: [{ operationId: CHAT, text: "One plan", cut: false, sender: null, state: "unsent" }] } };
+  w.there.set(kept(1).attachmentId, "plan.png");
+  const at = await open(w), changes = does !== "types on";
+  await at.type("H");
+  if (changes) await act(async () => at.named("Edit")!.click());
+  await at.settle();
+  w.taking = new Promise(resolve => { found = resolve; });
+  unlock();
+  await at.settle();
+  if (changes) await escape(at);
+  await at.type("i");
+  found();
+  await at.settle();
+  await at.settle();
+  expect([at.box().getText({ blockSeparator: "\n" }), at.pills()]).toEqual([expect.stringMatching(/^Earlier words\s+Hi$/), ["plan.png"]]);
+  await at.quit();
+  expect(w.disk[chatId]).toEqual({ text: expect.stringMatching(/^Earlier words\s+Hi$/), files: [kept(1)] });
+});
+
 describe("a draft of an earlier start that comes late, while a waiting message is changed", () => {
   /** "First" is on its way, "One plan" in the box, and "Earlier" comes just now. `since`: written before that, and "First" is out by then. */
-  async function late(since = "") {
+  async function late(since = "", typed = since) {
     for (const kind of [Element, Range, Text]) Object.assign(kind.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
     let unlock!: () => void;
     const w = { ...world(), locked: new Promise<void>(resolve => { unlock = resolve; }), disk: { [chatId]: { text: "Earlier", files: [kept(1)] } }, view: { ...EMPTY, messages: [{ operationId: CHAT, text: "One plan", cut: false, sender: null, state: "unsent" as const }] } };
     w.there.set(kept(1).attachmentId, "plan.png");
     const { at, go, drafts } = await words(w, "First");
-    if (since) await letters(at, since);
+    if (typed) await letters(at, typed);
     if (since) await act(async () => { deliverTextAttachmentToChat(chatId, log()); });
     await act(async () => at.named("Edit")!.click());
     await at.settle();
@@ -920,22 +948,40 @@ describe("a draft of an earlier start that comes late, while a waiting message i
     unlock();
     await at.settle();
     const draft = () => { const { text = "", files } = drafts.get(chatId) ?? {}; return [text.trim(), files?.map(({ name }) => name)]; };
-    expect([at.box().getText(), draft()]).toEqual(["One plan", [`Earlier\n\n${since.trim() || "First"}`, ["plan.png", ...since ? ["terminal-output.txt"] : []]]]);
+    expect([at.box().getText(), draft()]).toEqual(["One plan", [`Earlier\n\n${since.trim() || `First${typed}`}`, ["plan.png", ...since ? ["terminal-output.txt"] : []]]]);
     return { w, at, go, draft, shows: (box = at) => [box.box().getText({ blockSeparator: "\n" }).trim(), box.pills()] };
   }
 
-  it("stays when the person leaves the chat before the message is out", async () => {
+  it("stays when the person leaves the chat before the message is out, and only what was sent goes", async () => {
     const { w, at, go, draft, shows } = await late();
     await at.leave();
     await go();
-    expect([said(w), draft()]).toEqual([[["First"]], ["Earlier\n\nFirst", ["plan.png"]]]);
-    expect(shows(await at.again())).toEqual(["Earlier\n\nFirst", ["plan.png"]]);
+    expect([said(w), draft()]).toEqual([[["First"]], ["Earlier", ["plan.png"]]]);
+    expect(shows(await at.again())).toEqual(["Earlier", ["plan.png"]]);
+  });
+
+  it.each([["", ""], [" and why?", "\n\nand why?"]])("doesn't bring back what was sent once that message is left, with %j written since", async (since, left) => {
+    const { w, at, go, draft, shows } = await late("", since);
+    await go();
+    // Also when the app ends now.
+    expect([said(w), draft()]).toEqual([[["First"]], [`Earlier${left}`, ["plan.png"]]]);
+    await escape(at);
+    expect([shows(), draft()]).toEqual([[`Earlier${left}`, ["plan.png"]], [`Earlier${left}`, ["plan.png"]]]);
+    await behind(at, " Now");
+    expect(draft()[0]).toMatch(/^Earlier[^]*\sNow$/);
+  });
+
+  it("keeps all of it when that message doesn't go", async () => {
+    const { w, at, go, draft, shows } = await late();
+    await go(false);
+    expect([said(w), draft()]).toEqual([[], ["Earlier\n\nFirst", ["plan.png"]]]);
+    await escape(at);
+    expect(shows()).toEqual(["Earlier\n\nFirst", ["plan.png"]]);
   });
 
   it("comes into the box when that message is left, and only what was sent goes", async () => {
     const { w, at, go, draft, shows } = await late();
-    await act(async () => { at.box().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
-    await at.settle();
+    await escape(at);
     expect([shows(), draft()]).toEqual([["Earlier\n\nFirst", ["plan.png"]], ["Earlier\n\nFirst", ["plan.png"]]]);
     await go();
     expect([said(w), shows(), draft()]).toEqual([[["First"]], ["Earlier", ["plan.png"]], ["Earlier", ["plan.png"]]]);
@@ -943,8 +989,7 @@ describe("a draft of an earlier start that comes late, while a waiting message i
 
   it("stands in front of what was written since, when the message was out by then", async () => {
     const { w, at, draft, shows } = await late(" and why?");
-    await act(async () => { at.box().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
-    await at.settle();
+    await escape(at);
     expect([said(w), shows(), draft()]).toEqual([[["First"]], ["Earlier\n\nand why?", ["plan.png", "npm test"]], ["Earlier\n\nand why?", ["plan.png", "terminal-output.txt"]]]);
     await behind(at, " Now");
     expect(draft()[0]).toMatch(/^Earlier\n\nand why\?\s+Now$/);

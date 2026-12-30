@@ -212,9 +212,18 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const mine = useRef<RemoteDraft | undefined>(undefined);
   /** What an earlier start left came while a waiting message is in the box. */
   const late = useRef(false);
-  const keep = (typed: ComposerSerialized | null) => {
-    queues?.drafts.set(chatId, !typed || typed.isEmpty ? "" : typed.displayText, boxFiles(typed?.attachments ?? []).slice(0, ATTACHMENT_LIMITS.perMessage));
-    mine.current = queues?.drafts.get(chatId);
+  /** `front`: what stands in the draft before the box's own, and isn't in the box yet. */
+  const keep = (typed: ComposerSerialized | null, front?: Required<RemoteDraft>) => {
+    const text = !typed || typed.isEmpty ? "" : typed.displayText, files = boxFiles(typed?.attachments ?? []).slice(0, ATTACHMENT_LIMITS.perMessage);
+    queues?.drafts.set(chatId, [front?.text, text].filter(Boolean).join("\n\n"), [...front?.files ?? [], ...files]);
+    mine.current = front ? { text, files } : queues?.drafts.get(chatId);
+  };
+  /** What came late, without the box's own behind it. */
+  const cameLate = (): Required<RemoteDraft> | undefined => {
+    const draft = queues?.drafts.get(chatId), { text = "", files = [] } = mine.current ?? {};
+    if (!late.current || !draft) return undefined;
+    const came = draft.text.slice(0, draft.text.length - text.length);
+    return { text: text ? came.replace(/\n\n$/, "") : came, files: draft.files?.slice(0, draft.files.length - files.length) ?? [] };
   };
   // What is typed is kept while this chat isn't shown. A waiting message in the box is no draft, nor is an old one that only shows there.
   draftRef.current = () => {
@@ -231,17 +240,14 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const holdsDraft = () => !recallRef.current?.shown() && queues?.drafts.get(chatId) === mine.current;
   const hands = useLatestCallback(() => holdsDraft() ? composer.sentBox() : undefined);
   const ends = useLatestCallback((went: boolean) => {
-    const out = went && holdsDraft() ? composer.takeOutSent() : undefined;
-    if (out) keep(out.left);
+    const front = cameLate(), out = went && (front || holdsDraft()) ? composer.takeOutSent() : undefined;
+    if (out) keep(out.left, front);
     composer.unfollowSent();
   });
   /** The box holds the person's draft again. What came late stands in front of it. */
   const draftBack = () => {
-    const draft = queues?.drafts.get(chatId), had = mine.current, typed = composer.serialize();
-    if (late.current && draft && typed) {
-      const text = draft.text.slice(0, draft.text.length - (had?.text.length ?? 0)), files = draft.files?.slice(0, draft.files.length - (had?.files?.length ?? 0));
-      composer.setContent(appendComposerContent(boxContent(had?.text ? text.replace(/\n\n$/, "") : text, files), typed.isEmpty ? [] : [typed]));
-    }
+    const front = cameLate(), typed = composer.serialize();
+    if (front && typed) composer.setContent(appendComposerContent(boxContent(front.text, front.files), typed.isEmpty ? [] : [typed]));
     late.current = false;
     draftRef.current();
   };
@@ -252,11 +258,11 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   useEffect(() => {
     let shown = true;
     // What was left in the box when the app was last quit.
-    void queues?.drafts.load(chatId).then(() => recallSources(parseRemoteWorkspaceKey(chat.folder), queues.drafts.get(chatId)?.files)).then(() => { if (shown) showEarlier(); }, NOTHING);
+    void queues?.drafts.load(chatId).then(() => { if (shown) showEarlier(); }, NOTHING);
     return () => { shown = false; };
-  }, [chat.folder, chatId, composer.editor, queues, showEarlier]);
+  }, [chatId, composer.editor, queues, showEarlier]);
   // Edit puts these into the box at once.
-  useEffect(() => { void recallSources(parseRemoteWorkspaceKey(chat.folder), [...messages, ...failed].flatMap(message => message.files ?? [])); }, [chat.folder, failed, messages]);
+  useEffect(() => { void recallSources(bridge?.attachments, parseRemoteWorkspaceKey(chat.folder), [...messages, ...failed].flatMap(message => message.files ?? [])); }, [bridge, chat.folder, failed, messages]);
 
   const ask = useRemoteAsk(chatId), plan = useAskedPlan(chat, ask.prompt);
   const clear = () => { composer.clear(); draftRef.current(); };
