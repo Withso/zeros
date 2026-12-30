@@ -164,12 +164,12 @@ it("draws a page that floats over the chat smaller, not narrower", async () => {
 });
 
 it("keeps the page while the connection comes back, and loads it again after its computer was offline", async () => {
-  const { frame } = await mount(CART);
+  const { frame } = await mount(CART), end = () => { const chip = host.querySelector("[data-browser-computer]")!; return [chip.textContent, chip.classList.contains("text-yellow-text"), chip.classList.contains("text-fg3")]; };
   await says(frame);
   await reach({ connected: false, recovering: true });
-  expect([host.querySelector("[data-browser-computer]")!.textContent, instead(), did("hide")]).toEqual(["Reconnecting…", null, []]);
+  expect([end(), instead(), did("hide")]).toEqual([["Reconnecting", true, false], null, []]);
   await reach({ connected: true });
-  expect([host.querySelector("[data-browser-computer]")!.textContent, did("reload")]).toEqual(["studio-linux", []]);
+  expect([end(), did("reload")]).toEqual([["studio-linux", false, true], []]);
   await away();
   expect([instead(), did("hide").length > 0]).toEqual(["studio-linux is offline. The page loads again when it’s back.", true]);
   // Nothing is tried on this Mac instead.

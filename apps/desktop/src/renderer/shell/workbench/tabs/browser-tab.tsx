@@ -430,7 +430,7 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
             back: () => void tell("back"), forward: () => void tell("forward"), reload, stop: () => void tell("stop"), hardReload: () => void tell("hard-reload"),
             designModeActive: false, setDesignMode: () => {},
           }}
-          elsewhere={{ name: url ? (computer.reach === "soon" ? "Reconnecting…" : computer.name) : null }}
+          elsewhere={{ name: url ? computer.name : null, reconnecting: computer.reach === "soon" }}
           displayUrl={url}
           onNavigate={navigate}
           electron={electron}
@@ -2984,7 +2984,7 @@ type BrowserChromePage = Pick<ReturnType<typeof useIframeWebview>, "back" | "for
 interface BrowserChromeProps {
   webview: BrowserChromePage;
   /** The page is another computer's: its name stands in the address field, and what this Mac alone can do is left out. */
-  elsewhere?: { name: string | null };
+  elsewhere?: { name: string | null; reconnecting: boolean };
   displayUrl: string;
   onNavigate: (url: string) => void;
   electron: boolean;
@@ -3188,8 +3188,15 @@ function BrowserChrome({
             {addressAtRest && <BrowserAddressAtRest parts={addressAtRest} />}
           </span>
           {elsewhere?.name ? (
-            <span role="status" data-browser-computer="" className="bg-selected-bg text-fg3 -mr-1 ml-2 max-w-40 shrink-0 truncate rounded-sm px-1.5 text-3xxs leading-5">
-              {elsewhere.name}
+            <span
+              role="status"
+              data-browser-computer=""
+              className={cn(
+                "bg-selected-bg -mr-1 ml-2 max-w-40 shrink-0 truncate rounded-sm px-1.5 text-3xxs leading-5",
+                elsewhere.reconnecting ? "text-yellow-text" : "text-fg3",
+              )}
+            >
+              {elsewhere.reconnecting ? "Reconnecting" : elsewhere.name}
             </span>
           ) : null}
         </div>
