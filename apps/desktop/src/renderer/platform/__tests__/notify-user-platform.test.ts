@@ -34,7 +34,7 @@ import { cloudScopedId } from "../bridge/cloud-workspace-key";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { isNamedChatTitle } from "../../shared/lib/workspace-name";
 import { notifyUserBody } from "../../../../shared/notify-user";
-import { backgroundChatToast, noteAttention, openNotifiedChat, registerReadableChat, startNotifyUser } from "../notify-user";
+import { backgroundChatToast, noteAttention, openNotifiedChat, registerReadableChat, setWorkspaceInView, startNotifyUser } from "../notify-user";
 
 const update = { sessionUpdate: "attention", notificationId: "0f0e0d0c-0b0a-4908-8706-050403020100", kind: "review", title: "Ready for review", message: "Done." };
 const scoped = (chatId: string) => cloudScopedId({ organizationId: org, workspaceId: ws }, chatId);
@@ -239,6 +239,24 @@ describe("NotifyUser in the renderer", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
+  it("tells main which Local workspace is on screen, next to its chats", () => {
+    const stop = startNotifyUser();
+    try {
+      const views = () => state.invokes.filter(call => call.cmd === "notify_user_view").map(call => (call.args as { chats: string[] }).chats);
+      setWorkspaceInView("ws_a");
+      setChatsInView(["chat-1"]);
+      setWorkspaceInView("ws_a");
+      setWorkspaceInView(null);
+      expect(views()).toEqual([[], ["workspace:ws_a"], ["workspace:ws_a", "local:chat-1"], ["local:chat-1"]]);
+    } finally { stop(); setWorkspaceInView(null); setChatsInView([]); }
+  });
+
+  it("opens the workspace of a clicked notice about failed checks", async () => {
+    const open = vi.fn();
+    await openNotifiedChat({ localWorkspaceId: "ws_a" }, open);
+    expect(open.mock.calls).toEqual([[{ scheme: "zeros", kind: "workspace", id: "ws_a", source: "notification" }]]);
+  });
+
   it("sends one alert per turn even after duplicate requests, later questions and completion", async () => {
     const store = useSessionsStore.getState();
     const local = "local-notification-chat";
@@ -390,6 +408,33 @@ it("reports selection immediately but only counts mounted readable transcripts t
     expect(views().at(-1)).toEqual({ ...base, ready: [] });
   } finally {
     stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("on a Mac, a workspace in front of the person is in view but isn't a chat that was read", () => {
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  vi.stubGlobal("document", page);
+  setChatsInView(["local"]);
+  setWorkspaceInView("ws_a");
+  const stop = startNotifyUser("account-a");
+  const views = () => state.invokes.filter(call => call.cmd === "notify_user_view").map(call => call.args);
+  try {
+    const leave = registerReadableChat("local");
+    expect(views().at(-1)).toEqual({ accountId: "account-a", chats: ["workspace:ws_a", "local:local"], ready: ["local:local"] });
+    page.visibilityState = "hidden";
+    page.dispatchEvent(new Event("visibilitychange"));
+    expect(views().at(-1)).toEqual({ accountId: "account-a", chats: [], ready: [] });
+    page.visibilityState = "visible";
+    page.dispatchEvent(new Event("visibilitychange"));
+    expect(views().at(-1)).toMatchObject({ chats: ["workspace:ws_a", "local:local"] });
+    leave();
+    stop();
+    expect(views().at(-1)).toEqual({ accountId: "account-a", chats: [], ready: [] });
+  } finally {
+    stop();
+    setWorkspaceInView(null);
     vi.unstubAllGlobals();
   }
 });

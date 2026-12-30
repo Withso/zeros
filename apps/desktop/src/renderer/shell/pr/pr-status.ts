@@ -17,7 +17,7 @@
 // Every branch is pure + data-in/data-out so the whole matrix is unit tested.
 // ──────────────────────────────────────────────────────────
 
-import type { PR, PrCheck, PrChecksPartial, PrState } from "../../platform/git";
+import type { ChangeCounts, PR, PrCheck, PrChecksPartial, PrState, StatusResult } from "../../platform/git";
 import { checkCounts, checkOutcome, hasUnseenCheckTrouble } from "../workbench/tabs/review-model";
 import { parsePrUrl } from "./pr-url-match";
 
@@ -156,6 +156,24 @@ export interface PrStatusInputs {
     expected?: readonly { name: string }[];
     partial?: Pick<PrChecksPartial, "unseen">;
   } | null;
+}
+
+/** The checkout's own part of the state, from its two Git reads. */
+export function prLocalStatus(
+  status: Pick<StatusResult, "conflicted" | "conflictState" | "ahead" | "behind"> | null,
+  counts: Pick<ChangeCounts, "uncommitted"> | null,
+): PrStatusInputs["status"] {
+  return {
+    // This MUST be the HEAD-vs-worktree net comparison. Porcelain bucket
+    // addition double-counts paths and falsely reports a staged-add then
+    // disk-delete (`AD`) as pending work even though its net diff is empty.
+    uncommitted: counts?.uncommitted ?? 0,
+    conflicts: status
+      ? status.conflicted.length > 0 || status.conflictState != null
+      : false,
+    ahead: status?.ahead ?? null,
+    behind: status?.behind ?? null,
+  };
 }
 
 const commits = (n: number) => (n === 1 ? "commit" : "commits");

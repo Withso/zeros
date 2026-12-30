@@ -30,7 +30,7 @@ import { createStoppedPage } from "./main-window-stopped-page";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
 import { DESIGN_CAPTURE_RENDERER } from "./design-capture-batch";
 import { createDesignRecorder, designRecorderEnabled, designRecorderIdentity } from "./design-recorder";
-import { setDesignCaptureEnvironment } from "./sidecar";
+import { onFailedChecks, setDesignCaptureEnvironment } from "./sidecar";
 import type { DesignCaptureService } from "../src/engine/design/capture-service";
 
 import {
@@ -1244,6 +1244,7 @@ app.whenReady().then(async () => {
   installQuitConfirm(profileOwnerStop(), () => engineAgents()?.count ?? 0);
   const notifyUser = installNotifyUser();
   showRemoteNotices(notifyUser.remote);
+  onFailedChecks(notifyUser.failedChecks);
   tidyMessageFiles();
   const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event), approvals: remoteQuestionsHeard });
   // Running commands end with their process groups; the journal reports them as interrupted next start.

@@ -18,6 +18,7 @@ import { isDeepStrictEqual } from "node:util";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
 import { handoverQuestion } from "../../shared/agent-handover";
+import { ENGINE_DEBUG_MESSAGE, FAILED_CHECKS_MESSAGE } from "../../shared/failed-checks";
 import { HandoverLine } from "./local-orchestration/handover-line";
 import { checkoutOriginRepository, OrganizationMcpRuntime, organizationLocalServers } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
@@ -242,7 +243,9 @@ import {
   runActionOneShot,
   runSessionId,
 } from "@zeros/protocol/run-actions";
-import { getAuthStatus, setTokenStore } from "./git/github";
+import { getAuthStatus, setPullRequestReadObserver, setTokenStore } from "./git/github";
+import { PullRequestWatch } from "./git/pull-request-watch";
+import { pullRequestWatchPorts } from "./git/pull-request-watch-ports";
 import { clearDesktopCredentials, seedProviderCredentials } from "./agents/provider-credentials";
 import {
   agentGitCredentialsMode,
@@ -865,6 +868,8 @@ export class ZerosEngine {
   private stopSettingsCommits: (() => void) | null = null;
   private pendingSettingsCommit: SettingsLayerRef[] | null = null;
   private readonly driveRuntime = new DriveRuntime();
+  /** Reads open pull requests also with no window, and only while the desktop is there to be told. */
+  private readonly pullRequests = this.createPullRequestWatch();
   private gitWatcher: GitWatcher | null = null;
   /** Native worktree watching for a packaged Local engine (watch-host.cjs). */
   private watchHost: WatchHostClient | null = null;
@@ -2764,8 +2769,10 @@ export class ZerosEngine {
           clearDesktopCredentials();
           detachGithubCredential();
           setAgentControlAvailability({ zerosBrowser: false, computerUse: false, simulators: false, localOrchestration: false });
+          this.pullRequests?.watch.stop();
           this.reportState();
         };
+        this.pullRequests?.watch.start();
         this.reportState();
         try { write(engineLocalAuthorityControlLine(this.localToken)); }
         catch (error) { detach(); throw error; }
@@ -2813,6 +2820,25 @@ export class ZerosEngine {
     const fd = Number(process.env.ZEROS_CONTROL_FD);
     if (!Number.isInteger(fd) || fd <= 2) throw new Error("Desktop host is unavailable.");
     fs.writeSync(fd, line);
+  }
+
+  private createPullRequestWatch() {
+    let organizations: ReadonlySet<string> = new Set();
+    const host: Parameters<typeof pullRequestWatchPorts>[0] = {
+      notify: (notice) => this.publishPrivateHostControl(`${JSON.stringify({ type: FAILED_CHECKS_MESSAGE, ...notice })}\n`),
+      changed: (workspaceIds) => this.router.broadcastLocal(
+        createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["pullRequests"], workspaceIds })),
+      rowsChanged: () => this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["workspaces"] })),
+      // Not printed: an engine that outlives the desktop has no output anyone keeps.
+      log: (text) => this.publishPrivateHostControl(`${JSON.stringify({ type: ENGINE_DEBUG_MESSAGE, text })}\n`),
+      hasOrganization: (id) => organizations.has(id),
+    };
+    const watch = new PullRequestWatch(pullRequestWatchPorts(host));
+    const setOrganizations = (ids: readonly string[]) => {
+      organizations = new Set(ids);
+      watch.connectionChanged();
+    };
+    return { host, watch, setOrganizations };
   }
 
   private publishPrivateHostControl(line: string): void {
@@ -3372,6 +3398,7 @@ export class ZerosEngine {
             targets,
             change.gitRefsChanged ? "git-refs" : "recognition",
           );
+          if (change.gitRefsChanged) this.pullRequests?.watch.branchMoved(targets.map((workspace) => workspace.id));
         }
       },
       // Bun's macOS --compile runtime deadlocks its main event loop after
@@ -3398,6 +3425,8 @@ export class ZerosEngine {
     // disabled; we no longer write MCP config into the user's repo.)
 
     this.running = true;
+    setPullRequestReadObserver((read) => this.pullRequests?.watch.observeWindowRead(read));
+    if (!this.independent) this.pullRequests?.watch.start();
     const elapsed = Date.now() - startTime;
     console.log(
       `[Zeros] Engine ready on port ${this.actualPort} (${elapsed}ms)`,
@@ -3489,6 +3518,8 @@ export class ZerosEngine {
     try { flushStreamingChatMessages(); } catch { /* best effort, like persist-on-emit */ }
     const failures: unknown[] = [];
     this.activityHeartbeat?.stop();
+    setPullRequestReadObserver(null);
+    this.pullRequests?.watch.stop();
     const settle = async (operation: () => unknown) => {
       try {
         await operation();
@@ -8779,6 +8810,12 @@ export class ZerosEngine {
           ? JSON.stringify([client.kind, client.accountUserId ?? this.clientAccount.get(client.id) ?? (client.kind === "local" ? this.ownerAccountSub : undefined), client.authorityEpoch, client.kind === "local" ? this.localCatalogBindingEpoch ?? 0 : undefined]) : "";
         if (pinned) assertPageScope();
         return this.workspace.handle(op,params,{hostLocalResources:client.kind==="local",remote:hostRelay,
+          ...(op === "gh.prObserved" && client.kind === "local" && !hostRelay
+            ? { pullRequestReadings: () => this.pullRequests.watch.observations() }
+            : {}),
+          ...(op === "gh.prOrganizations" && client.kind === "local" && !hostRelay
+            ? { setPullRequestOrganizations: this.pullRequests.setOrganizations }
+            : {}),
           ...(metadata ? { transcriptWriter: writer } : {}),
           ...(STOPS_AGENTS_OF_CHATS.has(op)
             ? { withConversationMutation: this.withConversationMutation.bind(this) }
@@ -9405,6 +9442,9 @@ export class ZerosEngine {
     if (state !== "running") void this.designFrameChanges?.verifyAll();
     this.routeSessionScoped(prompt.sessionId, this.turnStateMessage(prompt, state, stopReason));
     this.localTurnState(prompt, state);
+    if (state === "running" || !this.pullRequests) return;
+    const workspaceId = this.sessionWorkspace.get(prompt.sessionId);
+    if (workspaceId) this.pullRequests.watch.turnEnded(workspaceId);
   }
 
   private turnStateMessage(prompt: ActivePromptContext, state: "running" | "completed" | "failed" | "cancelled", stopReason: StopReason | null = null) {
@@ -10837,6 +10877,7 @@ export class ZerosEngine {
     if (msg.type === "host.githubToken") {
       seedGithubToken(typeof msg.token === "string" ? msg.token : null);
       this.primeGithubLogin();
+      this.pullRequests?.watch.connectionChanged();
       return;
     }
     if (msg.type === "host.providerCredentials") {
@@ -10874,6 +10915,7 @@ export class ZerosEngine {
       // A host that predates the field keeps agents on the Zeros method.
       setAgentGitCredentials(msg.agentCredentials === "own" ? "own" : "zeros");
       this.primeGithubLogin();
+      this.pullRequests?.watch.connectionChanged();
       return;
     }
     if (msg.type === MCP_VAULT_SEED_TYPE) {

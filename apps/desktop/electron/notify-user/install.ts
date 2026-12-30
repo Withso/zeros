@@ -7,7 +7,8 @@ import { emitEvent, getMainWindow, openMainWindowForNavigation } from "../ipc/ev
 import { setCommand } from "../ipc/router";
 import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { NotifyUserCenter } from "./center";
-import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserBody, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat } from "../../shared/notify-user";
+import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserBody, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat, type NotifyUserTarget } from "../../shared/notify-user";
+import { failedChecksText, parseFailedChecks } from "../../shared/failed-checks";
 import type { RemoteNoticeSink } from "../remote-hosts/notices";
 import { macNotificationPermission } from "./mac-permission";
 import { agentNotificationsEnabled, onAgentNotificationsDisabled, setAgentNotificationsEnabled } from "./preference";
@@ -27,7 +28,13 @@ const agentMessages = {
 /** macOS answers only when the person does, which may be never. */
 const askMac = () => macNotificationPermission(true).catch(() => {});
 
-export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): void; remote: RemoteNoticeSink; dispose(): void } {
+export function installNotifyUser(): {
+  receiveDevice(event: NotifyUserEvent): void;
+  /** The engine's own word that a pull request's checks failed. */
+  failedChecks(message: unknown): void;
+  remote: RemoteNoticeSink;
+  dispose(): void;
+} {
   const mac = process.platform === "darwin";
   const profile = mac ? app.getPath("userData") : null;
   let account = getSessionUserForMain()?.accountId ?? null;
@@ -48,8 +55,8 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   let badgeCount = 0;
   const applyBadge = () => { app.setBadgeCount(agentNotificationsEnabled() ? badgeCount : 0); };
   const stopNotificationWatch = onAgentNotificationsDisabled(closeShown);
-  let pendingOpen: { target: NotifyUserChat; turnKey?: string } | null = null;
-  const open = (target: NotifyUserChat, turnKey?: string) => {
+  let pendingOpen: { target: NotifyUserTarget; turnKey?: string } | null = null;
+  const open = (target: NotifyUserTarget, turnKey?: string) => {
     pendingOpen = { target, turnKey };
     const window = getMainWindow();
     // A window whose page is gone is brought back first; its new page takes the pending click.
@@ -58,7 +65,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     window.show(); window.focus();
     emitEvent(NOTIFY_USER_OPEN_EVENT, null);
   };
-  const show = async (target: NotifyUserChat, workspaceName: string, body: string, turnKey?: string): Promise<boolean> => {
+  const show = async (target: NotifyUserTarget, workspaceName: string, body: string, turnKey?: string): Promise<boolean> => {
     if (!agentNotificationsEnabled() || center.isInFocusedView(target)) return false;
     const key = notifyUserViewKey(target);
     const turn = turnKey ? JSON.stringify([key, turnKey]) : null;
@@ -306,6 +313,12 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
       const createdAt = Date.parse(event.createdAt);
       center.receive("device", { notificationId: event.notificationId, workspaceId: event.workspace.id, chatId: event.chat.id,
         workspaceName: cloudWorkspaceDocumentTitle(event.workspace), chatTitle: event.chat.title, kind: event.kind, turnKey: event.turnKey, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
+    },
+    failedChecks: message => {
+      const failed = parseFailedChecks(message);
+      if (!failed || failed.workspaces.some(({ id }) => center.isInFocusedView({ localWorkspaceId: id }))) return;
+      const { id, name } = failed.workspaces[0]!;
+      void show({ localWorkspaceId: id }, name.slice(0, 120), failedChecksText(failed), hash(failed.commit)).catch(() => {});
     },
     remote,
     dispose: () => {

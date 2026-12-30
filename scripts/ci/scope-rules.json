@@ -216,6 +216,11 @@
       "lanes": ["desktop-engine", "electron", "cloud-runtime"]
     },
     {
+      "id": "desktop-failed-checks",
+      "include": ["apps/desktop/shared/failed-checks.ts"],
+      "lanes": ["desktop-engine", "electron"]
+    },
+    {
       "id": "desktop-base-url",
       "include": ["apps/desktop/shared/base-url.ts"],
       "lanes": ["desktop-renderer", "desktop-engine", "cloud-runtime"]

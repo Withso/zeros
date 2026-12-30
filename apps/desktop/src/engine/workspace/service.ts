@@ -12,6 +12,7 @@ import {
 } from "../db/chat-deletion";
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
 import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
+import type { WorkspacePullRequest } from "../git/pull-request-watch";
 import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
@@ -2944,6 +2945,9 @@ export class WorkspaceService {
        * decides whether history changes; the engine retires its live context. */
       withConversationMutation?: ConversationBarrier;
       previewAdmission?: DesignCatalogAdmission;
+      /** What the engine last read about each open pull request; this Mac's window only. */
+      pullRequestReadings?: () => WorkspacePullRequest[];
+      setPullRequestOrganizations?: (organizationIds: readonly string[]) => void;
     } = {},
   ): Promise<unknown> {
     if (designReplyCarriesFrames(op) && !opts.designReplyShaped) {
@@ -5776,6 +5780,16 @@ export class WorkspaceService {
         // Detect + backfill the workspace's PR from GitHub. Returns the PR (or
         // null) and stamps the row when a not-yet-recorded PR is found.
         return syncWorkspacePr(reqStr(params, "workspaceId"));
+      case "gh.prObserved":
+        if (remote || !opts.pullRequestReadings)
+          throw new GitError({ code: "REMOTE_RESTRICTED", message: "Pull request readings stay on their own computer." });
+        return opts.pullRequestReadings().filter((reading) =>
+          !Array.isArray(params.workspaceIds) || params.workspaceIds.includes(reading.workspaceId));
+      case "gh.prOrganizations":
+        if (remote || !opts.setPullRequestOrganizations)
+          throw new GitError({ code: "REMOTE_RESTRICTED", message: "Pull request readings stay on their own computer." });
+        opts.setPullRequestOrganizations(strArr(params, "organizationIds"));
+        return null;
 
       // ── The remaining database-touching operations moved off
       //    in-process Electron IPC onto the bridge. Their DB-touching handlers

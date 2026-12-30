@@ -417,6 +417,67 @@ it.each([
   notify.dispose();
 });
 
+const failedChecks = (extra: Record<string, unknown> = {}) => ({
+  type: "pr.checksFailed", commit: "o/r#42@abc", prNumber: 42, checks: ["test (ubuntu-latest)"], workspaces: [{ id: "ws_a", name: "Fix the login" }], ...extra,
+});
+
+it("says once for a commit that a check failed, and a click opens the workspace", async () => {
+  const notify = installNotifyUser();
+  notify.failedChecks(failedChecks());
+  await vi.waitFor(() => expect(h.open).toHaveLength(1));
+  expect(h.open[0]).toMatchObject({ title: "Zeros · Fix the login", body: "Check failed on #42: test (ubuntu-latest)", closed: false });
+  notify.failedChecks(failedChecks());
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(h.open).toHaveLength(1);
+  notify.failedChecks(failedChecks({ commit: "o/r#42@def", checks: ["test", "lint", "e2e"] }));
+  await vi.waitFor(() => expect(h.open).toHaveLength(2));
+  expect(h.open.map(row => [row.body, row.closed])).toEqual([["Check failed on #42: test (ubuntu-latest)", true], ["3 checks failed on #42", false]]);
+  h.open[1]!.click?.();
+  expect(takeOpen()).toEqual({ localWorkspaceId: "ws_a" });
+  notify.dispose();
+});
+
+it("stays quiet about failed checks while the focused window shows any workspace with that pull request", async () => {
+  const notify = installNotifyUser();
+  const two = failedChecks({ workspaces: [{ id: "ws_a", name: "A" }, { id: "ws_b", name: "B" }] });
+  invoke("notify_user_view", { chats: ["workspace:ws_b", "local:chat"] });
+  h.focused = true;
+  notify.failedChecks(two);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(h.open).toEqual([]);
+  // In the background, or on another workspace, the same screen doesn't show it to anyone.
+  h.focused = false;
+  notify.failedChecks(two);
+  await vi.waitFor(() => expect(h.open).toHaveLength(1));
+  h.focused = true;
+  invoke("notify_user_view", { chats: ["workspace:ws_c"] });
+  notify.failedChecks(failedChecks({ commit: "o/r#42@def" }));
+  await vi.waitFor(() => expect(h.open).toHaveLength(2));
+  notify.dispose();
+});
+
+it("keeps failed checks under the Agent notifications setting and ignores a malformed message", async () => {
+  const notify = installNotifyUser();
+  for (const wrong of [null, {}, failedChecks({ checks: [] }), failedChecks({ workspaces: [] }), failedChecks({ prNumber: "42" }), failedChecks({ workspaces: [{ id: 1, name: "A" }] })])
+    notify.failedChecks(wrong);
+  invoke("notify_user_enabled", { enabled: false });
+  notify.failedChecks(failedChecks());
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(h.open).toEqual([]);
+  notify.dispose();
+});
+
+it("shows a check's name as one plain line of bounded length", async () => {
+  const notify = installNotifyUser();
+  notify.failedChecks(failedChecks({ checks: [`build\n\u202Etxt.exe ${"x".repeat(200)}`] }));
+  await vi.waitFor(() => expect(h.open).toHaveLength(1));
+  const body = h.open[0]!.body!;
+  expect(body.startsWith("Check failed on #42: build txt.exe xxx")).toBe(true);
+  expect(body.endsWith("…")).toBe(true);
+  expect([...body].length).toBeLessThanOrEqual("Check failed on #42: ".length + 80);
+  notify.dispose();
+});
+
 it("uses the general interruption sentence only for a remote interruption", async () => {
   const notify = installNotifyUser();
   notify.remote.show({ chatId: "remote:a:b:c", workspaceName: "Project", kind: "interrupted", about: "turn" });

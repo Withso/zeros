@@ -1,5 +1,5 @@
 import { NOTIFY_USER_LIMITS, type NotifyUserKind } from "@zeros/protocol/notify-user";
-import { notifyUserBody, notifyUserViewKey, type NotifyUserChat } from "../../shared/notify-user";
+import { notifyUserBody, notifyUserViewKey, type NotifyUserChat, type NotifyUserTarget } from "../../shared/notify-user";
 
 /** One NotifyUser, from the device channel or an attached app's bridge. */
 export interface NotifyUserArrival {
@@ -68,7 +68,7 @@ export class NotifyUserCenter {
     }
   }
 
-  isInFocusedView(target: NotifyUserChat): boolean {
+  isInFocusedView(target: NotifyUserTarget): boolean {
     return this.deps.focused() && this.inView.has(notifyUserViewKey(target));
   }
 

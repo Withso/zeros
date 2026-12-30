@@ -2452,6 +2452,18 @@ export interface PrChecksPartial {
   unseen: string[];
 }
 
+/** One look at a pull request, as this Mac's engine keeps the newest of each. */
+export interface PullRequestReading {
+  workspaceId: string;
+  prNumber: number;
+  /** When the look began. */
+  readAt: number;
+  source: "engine" | "window";
+  pr: Pick<PR, "number" | "url" | "title" | "state" | "headSha" | "baseBranch" | "mergeableState" | "isMergeable" | "mergedAt" |
+    "reviewDecision" | "mergeQueue" | "autoMerge" | "canEnableAutoMerge" | "canDisableAutoMerge">;
+  checks: PrChecksResult | null;
+}
+
 export interface PrChecksResult {
   checks: PrCheck[];
   deployments: PrDeployment[];
