@@ -501,6 +501,20 @@ describe("the note again, after Retry or Resume", () => {
     expect(h.row()).toMatchObject({ tries: 1 });
   });
 
+  it.each([1, 40, 400, 1_900])("goes out once when it is pressed again %i ms later, while the agent still starts", async (gap) => {
+    const h = await fixing();
+    await h.turnEnds({ kind: "provider-error" });
+    h.answer = async (note) => { await new Promise((resolve) => setTimeout(resolve, 2_000)); return note.wanted() ? "told" : "later"; };
+    h.fix.again("chat");
+    await vi.advanceTimersByTimeAsync(gap);
+    h.fix.again("chat");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.sent).toHaveLength(2);
+    expect(h.row()).toMatchObject({ tries: 1, toldState: "told" });
+    await minutes(10);
+    expect(h.sent).toHaveLength(2);
+  });
+
   it("isn't sent while it is paused", async () => {
     const h = await fixing();
     for (const head of ["b", "c", "d"]) { await h.turnEnds({ push: sha(head) }); h.fail(); await minutes(3); }

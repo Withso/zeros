@@ -164,6 +164,8 @@ export class AutoFix {
   again(chatId: string): void {
     this.quietly(() => {
       for (const row of this.rowsOf(chatId)) {
+        // Pressed again while its agent still starts: that start goes on.
+        if (this.telling.has(row.pullRequest)) continue;
         if (row.pausedAt !== null || (row.toldTurnId !== null && this.deps.chat(chatId).turnId === row.toldTurnId)) continue;
         const newest = this.seen.get(row.pullRequest)?.headSha ?? row.toldHead;
         if (row.toldHead !== null && row.toldHead === newest && !changeAutoFix(row, {
