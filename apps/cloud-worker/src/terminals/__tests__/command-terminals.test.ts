@@ -146,6 +146,23 @@ it("stops the command alone, and everything in its terminal when that doesn't he
   expect([one.end("a"), one.end("b")]).toEqual([{ exitCode: 130, stopped: true }, { exitCode: null, stopped: true }]);
 });
 
+it("never runs a command that is stopped before its shell got to it", async () => {
+  let preparing = () => {};
+  const { service, shells, ended, terminated, window } = await setup({ currentGitEnvironment: () => { preparing(); return {}; } }), one = window("one");
+  await one.run("a"); shells[0]!.print("Update now? "); await service.flush();
+  await one.send("PTY_KILL", { sessionId: "a", stop: true }); await service.flush();
+  expect([ended, terminated, shells[0]!.written]).toEqual([[shells[0]!.pid], [], []]);
+  expect(one.end("a")).toEqual({ exitCode: null, stopped: true });
+  // While its environment is prepared: no shell opens.
+  let stopping: Promise<void> | undefined;
+  preparing = () => { stopping = one.send("PTY_KILL", { sessionId: "b", stop: true }); };
+  await one.run("b"); await stopping;
+  expect(shells).toHaveLength(1);
+  expect(one.last("PTY_CREATED")).toMatchObject({ sessionId: "b", command: { output: "", end: { exitCode: null, stopped: true } } });
+  expect(one.last("PTY_EXIT")).toMatchObject({ sessionId: "a" });
+  expect(service.runtimeBusy).toBe(false);
+});
+
 it("ends one that is closed with all it started, and keeps what a command printed whose shell is gone", async () => {
   const { service, shells, ended, window } = await setup(), one = window("one");
   await one.run("a"); await one.run("b", "exec true");
@@ -190,6 +207,21 @@ it("goes on without an app for a day, then ends and says so", async () => {
   expect(ended).toEqual([shells[1]!.pid]);
   await back.send("PTY_CREATE", { sessionId: "b", command: { attach: true } });
   expect(back.last("PTY_CREATED")).toMatchObject({ command: { end: { exitCode: null, stopped: "unattended" } } });
+});
+
+it("also ends one whose app was gone before it had the answer", async () => {
+  const { service, shells, hold, ended, window } = await setup(), one = window("one"), open = hold();
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "Date"] });
+  const opening = one.run("a");
+  await vi.waitFor(() => expect(shells).toHaveLength(1));
+  service.detach(one.client);
+  open(); await opening;
+  shells[0]!.start(); await service.flush();
+  expect(one.last("PTY_CREATED")).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(23 * 60 * 60_000);
+  expect(ended).toEqual([]);
+  await vi.advanceTimersByTimeAsync(61 * 60_000 + 5 * 60_000);
+  expect(ended).toEqual([shells[0]!.pid]);
 });
 
 it("says in the command's own output why the computer ended a program", async () => {

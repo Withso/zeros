@@ -177,6 +177,7 @@ describe("a Local terminal that starts with a command", () => {
     for (const shell of shells) shell.start();
     await one.send("PTY_KILL", { sessionId: "a", stop: true }); await one.send("PTY_KILL", { sessionId: "b", stop: true });
     expect(signal.mock.calls).toEqual(shells.map(shell => [shell.pid, "SIGTERM"]));
+    expect(shells.map(shell => shell.killed)).toEqual([false, false]);
     vi.advanceTimersByTime(100);
     expect(shells.map(shell => shell.written)).toEqual([["\x03"], ["\x03"]]);
     shells[0]!.end(130);
@@ -184,6 +185,25 @@ describe("a Local terminal that starts with a command", () => {
     expect(shells.map(shell => shell.killed)).toEqual([false, true]);
     expect(one.end("a")).toEqual({ exitCode: 130, stopped: true });
     expect(one.end("b")).toEqual({ exitCode: null, stopped: true });
+  });
+
+  it("never runs a command that is stopped before its shell got to it", async () => {
+    const { pty, shells, window } = setup(), one = window("one"), late = window("late");
+    // Its shell still reads the person's own files.
+    await one.run("a");
+    shells[0]!.print("Update now? ");
+    await one.send("PTY_KILL", { sessionId: "a", stop: true });
+    expect(shells[0]).toMatchObject({ killed: true, written: [] });
+    expect(one.end("a")).toEqual({ exitCode: null, stopped: true });
+    // Its environment is still being prepared.
+    const opening = one.run("b");
+    await one.send("PTY_KILL", { sessionId: "b", stop: true });
+    await opening;
+    expect([shells.length, pty.list()]).toEqual([1, []]);
+    expect(one.of("PTY_CREATED", "b")).toMatchObject([{ command: { output: "", end: { exitCode: null, stopped: true } } }]);
+    expect(one.of("PTY_EXIT", "b")).toEqual([]);
+    await late.send("PTY_CREATE", { sessionId: "b", command: { attach: true } });
+    expect(late.of("PTY_CREATED", "b")).toMatchObject([{ command: { end: { exitCode: null, stopped: true } } }]);
   });
 
   it("ends one that is closed, also while its shell still opens", async () => {

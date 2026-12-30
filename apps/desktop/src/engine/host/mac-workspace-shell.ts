@@ -54,7 +54,7 @@ export function macWorkspaceShell(): IsolatedShell {
     if (!authorized()) throw new Error("terminal-access-changed");
     const base = options(root), mark = terminalMark();
     const pty = spawnPty(executable, args, { ...base, env: { ...base.env, ...mark }, cols, rows });
-    return { ...readyShell(pty), terminate: () => pty.kill("SIGTERM"), idle: shellIdle(pty.pid, "/bin/bash", mark.ZEROS_TERMINAL) };
+    return { ...readyShell(pty), terminate: () => pty.kill("SIGTERM"), force: () => { process.kill(-pty.pid, "SIGKILL"); }, idle: shellIdle(pty.pid, "/bin/bash", mark.ZEROS_TERMINAL) };
   };
 }
 

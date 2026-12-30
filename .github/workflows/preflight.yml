@@ -546,6 +546,9 @@ jobs:
       - name: Name who listens on a port of a Mac
         run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/port-listeners.test.ts apps/desktop/src/engine/host/__tests__/preview-servers.test.ts
 
+      - name: Start a Mac's own shells with a command
+        run: pnpm exec vitest run apps/desktop/src/engine/pty/__tests__/command-shell.test.ts apps/desktop/src/engine/host/__tests__/command-terminals.test.ts
+
       - name: Check installed fixed-width fonts with AppKit
         run: pnpm exec vitest run apps/desktop/electron/ipc/commands/__tests__/code-fonts.test.ts
 

@@ -13,6 +13,8 @@ export interface IsolatedPty {
   onData(cb: (data: string) => void): void;
   /** Asks the shell itself to end its command. Absent: only a key reaches it. */
   terminate?(): void;
+  /** Ends it with everything it started, at once. Absent: `kill` does. */
+  force?(): void;
   onExit(cb: (code?: number | null) => void): void;
 }
 /** Runs first (`commandShellArgs`). A shell that can't throws. */
@@ -33,6 +35,8 @@ export interface HostTerminalScope {
 const unavailable = () => new Error("terminal-unavailable");
 const owner = (s: HostTerminalScope) => JSON.stringify([s.controllerId, s.grantEpoch, s.workspaceId, s.bindingGeneration]);
 const HOST_TERMINALS = 32;
+/** Commands at work that no list shows. They have places of their own, in a workspace and on this computer. */
+const WORKSPACE_RUNS = 16, HOST_RUNS = 64;
 // Keep work over nights and weekends, but a lost device must eventually free its slots and let the computer update.
 const DEVICE_AWAY_MS = 7 * 24 * 60 * 60_000;
 const QUIET = 10 * 60_000;
@@ -109,12 +113,13 @@ interface Active {
   next: number;
   live(): boolean;
   close(idle?: boolean): void;
-  /** The command it was opened for. `hidden`: in no list, and it takes no place once that command is over. */
+  /** The command it was opened for. `hidden`: in no list, and it takes no terminal's place. */
   started?: HiddenCommandTerminal & { hidden: boolean };
   /** Its process ended. Only what its command printed is left. */
   gone: boolean;
 }
 const over = (session: Active) => !!session.started?.hidden && !!session.started.command.end;
+interface Running { directory: string; space: boolean; controllerId: string; owner: string; hidden(): boolean; over(): boolean }
 const SWEEP_MS = 5 * 60_000;
 
 function forgetBefore(session: Active, position: number) {
@@ -145,7 +150,7 @@ export class HostTerminals {
   private readonly sessions = new Map<string, Active | Closed>();
   private readonly replacing = new Map<string, Promise<void> | undefined>();
   /** Each shell's folder until its process exits, closed or not. */
-  private readonly running = new Map<Promise<void>, { directory: string; space: boolean; controllerId: string; owner: string; over(): boolean }>();
+  private readonly running = new Map<Promise<void>, Running>();
   private stopped = false;
   private sweeper?: NodeJS.Timeout;
   constructor(private readonly spawn?: IsolatedShell) {}
@@ -161,7 +166,6 @@ export class HostTerminals {
       if (!connected) session.readers.release();
       if (now >= session.awayUntil) session.close();
       else session.awayUntil = connected ? Infinity : now + DEVICE_AWAY_MS;
-      if (session.started) session.started.unattendedSince = connected ? undefined : now;
     }
   }
 
@@ -182,14 +186,19 @@ export class HostTerminals {
 
   private workspaceFull(scope: HostTerminalScope) {
     const key = owner(scope);
-    return [...this.running.values()].filter(shell => shell.owner === key && !shell.over()).length >= WORKSPACE_TERMINALS;
+    return [...this.running.values()].filter(shell => shell.owner === key && !shell.hidden()).length >= WORKSPACE_TERMINALS;
   }
 
   private hostFull() {
     // A synchronous exit can free a slot before the waiting open resumes.
-    let used = [...this.running.values()].filter(shell => !shell.over()).length;
+    let used = [...this.running.values()].filter(shell => !shell.hidden()).length;
     for (const exit of this.replacing.values()) if (exit && !this.running.has(exit)) used++;
     return used >= HOST_TERMINALS;
+  }
+
+  private runsFull(scope: HostTerminalScope) {
+    const key = owner(scope), runs = [...this.running.values()].filter(shell => shell.hidden() && !shell.over());
+    return runs.length >= HOST_RUNS || runs.filter(shell => shell.owner === key).length >= WORKSPACE_RUNS;
   }
 
   private async makeRoom(scope: HostTerminalScope, allowed: () => boolean) {
@@ -227,14 +236,15 @@ export class HostTerminals {
     // Count even shells still starting or exiting. Reserve the slot before awaiting readiness.
     const key = owner(scope);
     const who = person(scope);
-    if (options.lifetimeMs === undefined && !this.replacing.has(who) && (this.workspaceFull(scope) || this.hostFull())) {
+    if (options.command !== undefined && this.runsFull(scope)) throw unavailable();
+    if (options.command === undefined && options.lifetimeMs === undefined && !this.replacing.has(who) && (this.workspaceFull(scope) || this.hostFull())) {
       this.replacing.set(who, undefined);
       try { await this.makeRoom(scope, authorized); }
       finally { this.replacing.delete(who); }
       if (this.stopped || !authorized()) throw unavailable();
     }
     const full = this.workspaceFull(scope);
-    if (full || this.hostFull()) {
+    if (options.command === undefined && (full || this.hostFull())) {
       options.exited?.();
       throw new TerminalLimitError(full ? "workspace-terminal-limit" : "host-terminal-limit");
     }
@@ -250,7 +260,7 @@ export class HostTerminals {
     }
     let finish!: () => void;
     const ended = new Promise<void>(resolve => { finish = resolve; });
-    this.running.set(ended, { directory, owner: key, space: scope.space !== undefined, controllerId: scope.controllerId, over: () => over(session) });
+    this.running.set(ended, { directory, owner: key, space: scope.space !== undefined, controllerId: scope.controllerId, hidden: () => !!session.started?.hidden, over: () => over(session) });
     const deadline = options.lifetimeMs === undefined ? Infinity : performance.now() + options.lifetimeMs;
     const monitor = setInterval(() => {
       if (!session.live() || !session.pty.idle || !session.ready || session.gone || session.started?.hidden) return;
@@ -275,8 +285,7 @@ export class HostTerminals {
       person: who, ended, activity: performance.now(), checked: -Infinity,
       readers: new Readers(pty, () => session.next),
       ready: false, pty, owner: key, output: "", next: 0, gone: false,
-      ...(options.command === undefined ? {} : { started: { command: new TerminalCommand(token), hidden: true, open: true,
-        ...(this.connected.has(scope.controllerId) ? {} : { unattendedSince: performance.now() }) } }),
+      ...(options.command === undefined ? {} : { started: { command: new TerminalCommand(token), hidden: true, open: true, unattendedSince: performance.now() } }),
       live: () => {
         if (this.sessions.get(terminalId) !== session) return false;
         try {
@@ -364,9 +373,16 @@ export class HostTerminals {
   private stopCommand(session: Active, why: true | "unattended" = true) {
     if (!session.started || session.gone) return;
     const { pty } = session, write = (data: string) => { try { pty.write(data); } catch { /* it is over */ } };
+    let pressed = false;
+    // The terminal shows the key, so it is pressed once.
+    const press = () => { if (!pressed) write(TERMINAL_COMMAND_STOP_KEY); pressed = true; };
     stopTerminalCommand(session.started.command, {
-      signal: () => { try { if (pty.terminate) pty.terminate(); else write(TERMINAL_COMMAND_STOP_KEY); } catch { /* it is over */ } },
-      write, kill: () => { if (!session.gone) this.end(session); },
+      signal: () => { try { if (pty.terminate) pty.terminate(); else press(); } catch { /* it is over */ } },
+      write, kill: () => {
+        if (session.gone) return;
+        if (!pty.force) this.end(session);
+        else try { pty.force(); } catch { /* only onExit confirms shutdown */ }
+      },
     }, why);
   }
 
@@ -384,9 +400,9 @@ export class HostTerminals {
   show(scope: HostTerminalScope, { terminalId, cols, rows }: { terminalId: string; cols: number; rows: number }) {
     const session = this.get(scope, terminalId);
     if (session.started?.hidden) {
-      // One whose command is over took no place until now.
-      const full = over(session) && this.workspaceFull(scope);
-      if (full || over(session) && this.hostFull()) throw new TerminalLimitError(full ? "workspace-terminal-limit" : "host-terminal-limit");
+      // It took no place until now.
+      const full = this.workspaceFull(scope);
+      if (full || this.hostFull()) throw new TerminalLimitError(full ? "workspace-terminal-limit" : "host-terminal-limit");
       session.started.hidden = false;
       session.activity = performance.now();
     }
@@ -423,6 +439,8 @@ export class HostTerminals {
     if (query.command) {
       const session = this.get(scope, terminalId, true), page = session.started?.command.page(after, TERMINAL_PAGE);
       if (!page) throw unavailable();
+      // An app that has it on screen asks again and again. A connection alone says nothing: the app may have forgotten it.
+      session.started!.unattendedSince = performance.now();
       const { output, next, gap, end } = page;
       return { terminalId, output, next, gap, ended: end, closed: session.gone ? true as const : undefined };
     }

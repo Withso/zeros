@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -95,6 +95,7 @@ it("stops the command alone, by a key where nothing can signal its shell, and en
       one.shell.end(130);
       vi.advanceTimersByTime(3_000);
     } finally { vi.useRealTimers(); }
+    expect(two.shell.written).toEqual(one.shell.written);
     expect([one.shell.killed, two.shell.killed]).toEqual([0, 1]);
     expect(printed(one.terminalId)).toMatchObject({ ended: { exitCode: 130, stopped: true } });
     expect(printed(two.terminalId)).toEqual({ terminalId: two.terminalId, output: "", next: 0, gap: false, ended: { exitCode: null, stopped: true }, closed: true });
@@ -112,18 +113,51 @@ it("keeps what a command printed whose shell is gone until it is closed", async 
   expect(() => printed(terminalId)).toThrow("terminal-unavailable");
 });
 
-it("counts like a terminal while its command runs, and takes no place after it", async () => {
-  const { pool, user, open, run } = setup(), first = await run();
+it("never takes the place of a terminal, also while its command runs", async () => {
+  const { pool, user, open, run } = setup(), first = await run(), runs = [first];
   first.shell.start();
-  await Promise.all([open(), open(), open()]);
-  await expect(run()).rejects.toMatchObject({ code: "workspace-terminal-limit" });
-  expect(pool.updateCount).toBe(4);
+  for (let i = 0; i < 4; i++) runs.push(await run("pnpm dev"));
+  await Promise.all([open(), open(), open(), open()]);
+  await expect(open()).rejects.toMatchObject({ code: "workspace-terminal-limit" });
+  // The person's four terminals don't keep a command from running either. Work still counts for an update.
+  runs.push(await run());
+  expect(pool.updateCount).toBe(10);
   first.shell.end(0);
-  expect(pool.updateCount).toBe(3);
-  await open();
+  expect(pool.updateCount).toBe(9);
   // Shown, it would be the fifth.
-  expect(() => pool.show(user, { terminalId: first.terminalId, ...size })).toThrow(expect.objectContaining({ code: "workspace-terminal-limit" }));
+  for (const { terminalId } of runs) expect(() => pool.show(user, { terminalId, ...size })).toThrow(expect.objectContaining({ code: "workspace-terminal-limit" }));
   expect(pool.list(user, {})).toHaveProperty("terminals.length", 4);
+  // They have a limit of their own.
+  while (runs.length < 17) runs.push(await run());
+  await expect(run()).rejects.toThrow("terminal-unavailable");
+  for (const { shell } of runs) { shell.start(); shell.end(0); }
+  await run();
+});
+
+it("counts the day from the last look at a run, not from the last connection", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "performance"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const { pool, user, run, printed } = setup(), forgotten = await run("pnpm dev"), watched = await run("pnpm dev");
+  for (const { shell } of [forgotten, watched]) shell.start();
+  for (let hours = 0; hours < 30; hours += 2) {
+    pool.connectionChanged(user.controllerId, false);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    pool.connectionChanged(user.controllerId, true);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    if (hours === 0) printed(forgotten.terminalId);
+    printed(watched.terminalId);
+    if (hours < 22) expect(forgotten.shell.terminated).toBe(0);
+  }
+  expect([forgotten.shell.killed, watched.shell.killed]).toEqual([1, 0]);
+  expect(printed(forgotten.terminalId)).toMatchObject({ ended: { exitCode: null, stopped: "unattended" } });
+});
+
+it("never runs a command that is stopped before its shell got to it", async () => {
+  const { pool, user, run, printed } = setup(), { terminalId, shell } = await run();
+  shell.print("Update now? ");
+  pool.control(user, { operation: "PTY_KILL", params: { terminalId, stop: true } });
+  expect(shell).toMatchObject({ killed: 1, terminated: 0, written: [] });
+  expect(printed(terminalId)).toMatchObject({ output: "", ended: { exitCode: null, stopped: true }, closed: true });
 });
 
 it("ends the shells of old runs before newer ones and says nobody was there for a day", async () => {
@@ -138,7 +172,7 @@ it("ends the shells of old runs before newer ones and says nobody was there for 
   expect(printed(done[0]!.terminalId)).toMatchObject({ output: "kept", ended: { exitCode: 0 }, closed: true });
   const left = await run(), stays = await run("sleep", { ...user, controllerId: randomUUID() });
   pool.connectionChanged(user.controllerId, false);
-  left.shell.start();
+  for (const { shell } of [left, stays]) shell.start();
   now += 23 * HOUR; vi.advanceTimersByTime(5 * 60_000);
   expect(left.shell.terminated).toBe(0);
   now += 2 * HOUR; vi.advanceTimersByTime(5 * 60_000);
@@ -182,6 +216,16 @@ it.skipIf(windows)("runs in the account's real shell and ends everything it star
   const left = await run("exec sh -c 'exit 7'");
   await until(() => !!left.view().ended);
   expect(left.view()).toMatchObject({ ended: { exitCode: 7 }, closed: true });
+  // Bash keeps a hangup for later while a file of its own waits.
+  writeFileSync(join(folder, ".bash_profile"), "sleep 1\n");
+  const early = await run("echo ran >ran.txt; sleep 9");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  pool.control(user, { operation: "PTY_KILL", params: { terminalId: early.terminalId, stop: true } });
+  await until(() => !!early.view().ended);
+  expect(early.view()).toMatchObject({ output: "", ended: { exitCode: null, stopped: true }, closed: true });
+  rmSync(join(folder, ".bash_profile"));
+  await new Promise(resolve => setTimeout(resolve, 1_000));
+  expect(existsSync(join(folder, "ran.txt"))).toBe(false);
   const deaf = await run("trap '' HUP INT TERM\n(echo up; exec sleep 300) &\necho pid $!\nwait");
   await until(() => /pid \d+[\s\S]*up|up[\s\S]*pid \d+/.test(deaf.view().output));
   const child = Number(/pid (\d+)/.exec(deaf.view().output)![1]);
@@ -211,6 +255,12 @@ it.skipIf(windows || process.getuid?.() === 0)("passes the command into the sepa
   const quotes = await open(`printf '%s\\n' "it's" 'a "b"' \\$HOME '$(x)'\nexit 5`);
   await until(() => !!quotes.view().ended);
   expect(quotes.view()).toMatchObject({ output: "it's\r\na \"b\"\r\n$HOME\r\n$(x)\r\n", ended: { exitCode: 5 } });
+  const servers = await open("sh -c 'echo one $$; exec sleep 300' & sh -c 'echo two $$; exec sleep 300' & wait");
+  await until(() => /one \d+\s/.test(servers.view().output) && /two \d+\s/.test(servers.view().output));
+  pool.control(user, { operation: "PTY_KILL", params: { terminalId: servers.terminalId, stop: true } });
+  await until(() => !!servers.view().ended);
+  expect(servers.view()).toMatchObject({ ended: { stopped: true } });
+  await until(() => [...servers.view().output.matchAll(/(?:one|two) (\d+)/g)].every(([, id]) => { try { process.kill(Number(id), 0); return false; } catch { return true; } }));
   // A program that takes Ctrl+C for itself and ends well must not let the next line run.
   const kept = await open(`/bin/bash -c 'trap "exit 0" INT; echo up; while :; do sleep 0.1; done'\necho next`);
   await until(() => kept.view().output.includes("up"));

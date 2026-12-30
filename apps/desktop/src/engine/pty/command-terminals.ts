@@ -27,7 +27,7 @@ export interface CommandTerminal extends HiddenCommandTerminal {
   workspaceId: string | null;
   /** In no list, and only its viewers hear it. */
   hidden: boolean;
-  /** Settles once its shell runs, false when it couldn't start. */
+  /** Settles once its shell runs or was stopped before that, false when it couldn't start. */
   opening: Promise<boolean>;
   token: string;
   viewers: Map<string, TransportClient>;

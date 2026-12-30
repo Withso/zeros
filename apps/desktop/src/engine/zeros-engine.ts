@@ -10582,6 +10582,8 @@ export class ZerosEngine {
       terminal = this.commands.begin(sessionId, cwd, workspaceId, client, async (starting) => {
         const env = await this.humanTerminalEnvironment(cwd, workspaceId);
         if (starting.gone || !this.workspaceAllowsProcessStart(workspaceId)) return false;
+        // Stopped in the meantime, which its viewers know already.
+        if (starting.command.end) return true;
         this.pty.create({
           sessionId, resolvedCwd: cwd, cols: msg.cols, rows: msg.rows, env,
           ...(msg.scrollbackBytes === undefined ? {} : { scrollbackBytes: msg.scrollbackBytes }),

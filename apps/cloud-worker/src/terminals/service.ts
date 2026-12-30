@@ -108,7 +108,9 @@ const isRecord = (value: unknown): value is TerminalRecord => {
   return record.version === 1 && typeof record.sessionId === "string" && typeof record.cwd === "string" && typeof record.screen === "string"
     && [record.cols, record.rows, record.savedAt].every(number => typeof number === "number" && Number.isFinite(number));
 };
-interface Pending { owner?: AppClient; userId?: string; cancelled: boolean; promise: Promise<Session> }
+interface Pending { owner?: AppClient; userId?: string; cancelled: boolean; stopped?: true; promise: Promise<Session> }
+/** The command was stopped before a shell opened for it. */
+class StoppedCommand extends Error {}
 
 /** The workspace computer's name in its shells, as the owner chose it:
  * zeros@<number>-<the workspace's own repository names>. The number is stable
@@ -169,6 +171,11 @@ export class Terminals {
           await this.create(client, frame);
         }
         catch (error) {
+          if (error instanceof StoppedCommand) {
+            if (!this.retiredClients.has(client)) await client.send(createMessage({ type: "PTY_CREATED", source: "engine", requestId: frame.id, sessionId: frame.sessionId,
+              pid: 0, cwd: this.scope.root, cols: dim(frame.cols, 80), rows: dim(frame.rows, 24), reattached: false, replay: "", command: { output: "", end: { exitCode: null, stopped: true } } }));
+            return;
+          }
           const failure = closedFailure<PtySpawnFailure>("io_error", error);
           this.options.log?.(failureLine("terminal spawn", failure));
           if (!this.retiredClients.has(client)) await client.send(createMessage({ type: "PTY_EXIT", source: "engine", sessionId: frame.sessionId, exitCode: 1, signal: null, reason: "spawn-failed", failure: failure.failure, ...(frame.command ? { requestId: frame.id } : {}) }));
@@ -185,13 +192,14 @@ export class Terminals {
         await client.send(createMessage({ type: "PTY_LIST_RESULT", source: "engine", requestId: frame.id, terminals })); return;
       }
       case "PTY_KILL": {
+        const pending = this.pending.get(frame.sessionId), opens = !!pending && (!pending.owner || pending.owner === client) && (!this.options.people || pending.userId === this.options.people.of(client));
         if (frame.stop) {
+          if (opens) pending.stopped = true;
           const session = await this.commandSession(client, frame.sessionId);
           if (session) this.stop(session);
           return;
         }
-        const pending = this.pending.get(frame.sessionId);
-        if (pending && (!pending.owner || pending.owner === client) && (!this.options.people || pending.userId === this.options.people.of(client))) {
+        if (opens) {
           pending.cancelled = true; await pending.promise.catch(() => {});
         }
         const session = this.access(client, frame.sessionId);
@@ -451,6 +459,7 @@ export class Terminals {
         : workerChildEnvironment(this.options.environment, git, application, this.options.zerosEnvironment?.()));
       const token = randomUUID().replaceAll("-", ""), prompt = setupPrompt(terminalName(this.scope.workspace.id, [this.scope.workspace.repository]));
       const args = this.options.shellArgs ?? ["-l"];
+      if (run && pending.stopped) throw new StoppedCommand();
       native = await as("pty_unavailable", () => (this.options.spawn ?? nativeSpawn)({ shell: "/bin/bash",
         args: action ? ["-lc", action.command] : run ? commandShellArgs("/bin/bash", args, run, token, { prompt })! : args,
         // Keep the descriptor owned by the worker while the native fork chdirs.
@@ -469,7 +478,7 @@ export class Terminals {
         stream: randomUUID(), outputEnd: 0, history: [], historyLength: 0,
         ...(lease ? { userId: lease.userId, contextId: lease.contextId } : {}) };
       if (run) {
-        session.started = { session, command: new TerminalCommand(token), hidden: true, get open() { return !session.exit; } };
+        session.started = { session, command: new TerminalCommand(token), hidden: true, unattendedSince: Date.now(), get open() { return !session.exit; } };
         this.commandSweep ??= setInterval(() => this.sweepCommands(), COMMAND_SWEEP_MS);
         this.commandSweep.unref?.();
       }

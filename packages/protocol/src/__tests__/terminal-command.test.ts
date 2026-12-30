@@ -65,8 +65,16 @@ describe("what a command printed", () => {
         return { calls, end: command.end };
       };
       expect(stop(command => command.read(end(130)))).toEqual({ calls: ["signal", "\x03"], end: { exitCode: 130, stopped: true } });
-      expect(stop(() => {})).toEqual({ calls: ["signal", "\x03", "kill"], end: { exitCode: null, stopped: true } });
+      expect(stop(() => {})).toEqual({ calls: ["signal", "\x03", "signal", "kill"], end: { exitCode: null, stopped: true } });
     } finally { vi.useRealTimers(); }
+  });
+
+  it("never runs once it was stopped, while its shell still starts", () => {
+    const command = new TerminalCommand(token), calls: string[] = [];
+    command.read("Update now? ");
+    stopTerminalCommand(command, { signal: () => { calls.push("signal"); }, write: data => { calls.push(data); }, kill: () => { calls.push("kill"); command.closed(null); } });
+    expect(calls).toEqual(["kill"]);
+    expect(command.state).toEqual({ output: "", end: { exitCode: null, stopped: true } });
   });
 
   it("keeps the latest part of output without end, from the start of a line", () => {
@@ -124,6 +132,12 @@ describe("terminals nobody opened", () => {
     expect(due.stop).toEqual([]);
     expect(due.close).toEqual(finished.slice(shells, kept));
     expect(due.forget).toEqual([finished[kept]]);
+  });
+
+  it("closes those that ended in the same moment in their order", () => {
+    const finished = Array.from({ length: shells + 2 }, () => terminal({ endedAt: now }));
+    expect(dueCommandTerminals(finished, now).close).toEqual([finished[1], finished[0]]);
+    expect(dueCommandTerminals(finished, now).close[0]).toBe(finished[1]);
   });
 
   it("forgets a finished one after half a day", () => {

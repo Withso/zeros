@@ -46,7 +46,7 @@ export const accountShell = (github: Pick<HostGithubCommands, "terminal"> | null
       force = setTimeout(() => { everything(); pty.kill(signal); }, 2_000).unref();
       pty.kill("SIGHUP");
     },
-    terminate: () => pty.kill("SIGTERM"),
+    terminate: () => pty.kill("SIGTERM"), force: everything,
     onData: receive => pty.onData(receive), onExit: end => pty.onExit(({ exitCode, signal }) => end(signal ? null : exitCode)),
   };
 };
