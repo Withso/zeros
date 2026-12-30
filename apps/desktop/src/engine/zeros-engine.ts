@@ -20,6 +20,7 @@ import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
 import { handoverQuestion } from "../../shared/agent-handover";
 import { ENGINE_DEBUG_MESSAGE, FAILED_CHECKS_MESSAGE } from "../../shared/failed-checks";
+import { withFiles } from "../../shared/remote-attachment-contract";
 import { HandoverLine } from "./local-orchestration/handover-line";
 import { checkoutOriginRepository, OrganizationMcpRuntime, organizationLocalServers } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
@@ -8172,7 +8173,7 @@ export class ZerosEngine {
     const presentation = this.localPresentations.get(messageId);
     this.localPresentations.delete(messageId);
     if (!chatId) return;
-    const message: AgentTextMessage = {
+    const message = withFiles<AgentTextMessage>({
       id: messageId,
       kind: "text",
       role: "user",
@@ -8181,7 +8182,7 @@ export class ZerosEngine {
       ...(steeredTurnId ? { steeredTurnId } : {}),
       ...(presentation?.localFrom ? { localFrom: presentation.localFrom } : {}),
       ...(presentation?.localNote ? { localNote: presentation.localNote } : {}),
-    };
+    }, presentation?.files);
     const notification = {
       sessionId,
       update: { sessionUpdate: "user_message_recorded", message },

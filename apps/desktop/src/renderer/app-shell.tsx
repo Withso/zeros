@@ -84,7 +84,6 @@ import { onAppPaletteRequest, requestTextSearch } from "./shell/palette-requests
 import { FileSearch } from "./shell/file-search/file-search";
 import { selectedWords } from "./shell/file-search/selected-words";
 import { useFileSearchRequest } from "./shell/file-search/use-file-search-request";
-import { openChangelog } from "./features/update/changelog";
 import {
   nextWorkbenchColumnState,
   onWorkbenchCollapseRequest,
@@ -106,6 +105,7 @@ import { SimulatorController } from "./features/simulators/simulator-controller"
 import { SimulatorAgentController } from "./features/simulators/simulator-agent-controller";
 import { BrowserSessionController } from "./features/browser/browser-session-controller";
 import { BrowserSessionNoticeController } from "./features/browser/browser-session-notices";
+import { TabDownloadController } from "./features/browser/tab-downloads";
 import { KeepAwakeController } from "./features/settings/keep-awake-controller";
 import { QuitConfirmController } from "./features/settings/quit-confirm-setting";
 import { AppSidebar } from "./shell/app-sidebar";
@@ -807,8 +807,7 @@ function ShellRouter() {
     let unlisten: (() => void) | null = null;
     void onMenuHelp((item) => {
       if (item === "shortcuts") setPalette("shortcuts");
-      else if (item === "feedback") { if (isFeedbackConfigured()) setFeedbackOpen(true); }
-      else openChangelog();
+      else if (isFeedbackConfigured()) setFeedbackOpen(true);
     }).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
@@ -835,6 +834,7 @@ function ShellRouter() {
         workbenchCollapsed={workbenchCollapsed}
       />
       <BrowserSessionNoticeController />
+      <TabDownloadController />
       <SimulatorAgentController onRevealWorkbench={revealWorkbench} />
       {/* AddProjectProvider wraps the shell so File → Open Folder and its
           dialogs stay available from every Home sub-page as well as the

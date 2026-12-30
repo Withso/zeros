@@ -3,7 +3,7 @@ import { constants, lstatSync, readdirSync, realpathSync, renameSync, unlinkSync
 import { open, statfs, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { ATTACHMENT_LIMITS, MessageFileSchema, type MessageFile } from "../../shared/remote-attachment-contract";
+import { ATTACHMENT_LIMITS, FileSourceSchema, MessageFileSchema, type FileSource, type MessageFile } from "../../shared/remote-attachment-contract";
 import { noSpaceLeft } from "../../src/engine/host/file-problem";
 import { accountControllerRoot, accountControllerRoots, changeDirectory, CONTROLLER_FILE_LIMIT, ensurePrivateDirectory, readPrivateFile, writeNewPrivateFile, type DeviceKeySealing } from "./controller-identity";
 import { createWorkspaceStorage, WorkspaceStorageError } from "./workspace-storage";
@@ -15,12 +15,16 @@ export const PROMPT_FILE_LIMITS = Object.freeze({
   reserveBytes: 256 * 1024 * 1024,
   /** Days on which this app itself saw one wait. A clock that is wrong once must not end them all. */
   days: 30,
-  /** How long one stays that no message names. The message that will name it may still be on its way here. */
+  /** How long one stays that no message names. The message that will name it may still be on its way here, or a box puts it back. */
   unnamedMs: 60_000,
+  /** How long one counts that no message names yet. A box or its message does that at once. */
+  arrivingMs: 5_000,
 });
 const FOLDER = "message-files", PIECE = 1024 * 1024, TAG = 16;
 const fileName = /^[a-f0-9]{24}-([0-9a-f-]{36})\.sealed$/;
-const headerSchema = z.strictObject({ file: MessageFileSchema, digest: z.string().regex(/^[0-9a-f]{64}$/), key: z.base64().length(44) });
+/** Undefined for what isn't a whole file. */
+const idOf = (file: string) => fileName.exec(path.basename(file))?.[1];
+const headerSchema = z.strictObject({ file: MessageFileSchema, digest: z.string().regex(/^[0-9a-f]{64}$/), key: z.base64().length(44), source: FileSourceSchema.optional() });
 
 /** One file on its way here. After an error nothing of it is left. */
 export interface PromptFileWriter {
@@ -32,6 +36,7 @@ export interface PromptFileWriter {
 }
 export interface KeptPromptFile {
   file: MessageFile;
+  source?: FileSource;
   /** SHA-256 of what is in it. */
   digest: string;
   /** Null once the file is gone, or isn't what was written. */
@@ -42,8 +47,9 @@ export interface KeptPromptFile {
 const writing = new Map<string, { size: number; left: number }>();
 /** How often everything in a folder was cleared. A store that was opened before that writes nothing any more. */
 const clearings = new Map<string, number>();
-/** When a window last heard that a file is here, by the time since this app's start, which no clock changes. */
-const heard = new Map<string, number>();
+/** Since when no message is known to name a file: a window just heard that it is here, or a look found none. By the time since
+ * this app's start, which no clock changes. */
+const unnamed = new Map<string, number>();
 
 const unavailable = () => new WorkspaceStorageError("unavailable");
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code ?? "";
@@ -129,7 +135,8 @@ export function tidyPromptFiles(dir: string, now = Date.now()): void {
   if (!folder) return;
   const note = readNote(folder), day = new Date(now).toISOString().slice(0, 10), files = filesIn(folder).filter(file => !writing.has(file));
   const names = files.map(file => path.basename(file)).filter(name => fileName.test(name));
-  const seen = day === note.day ? note.seen : Object.fromEntries(names.map(name => [name, (note.seen[name] ?? 0) + 1]));
+  // A clock that jumps back begins no day, so one that is reset again and again counts none twice.
+  const seen = day <= note.day ? note.seen : Object.fromEntries(names.map(name => [name, (note.seen[name] ?? 0) + 1]));
   removeAll(folder, files.filter(file => {
     const name = path.basename(file);
     return !fileName.test(name) || note.left.includes(name) || (seen[name] ?? 0) > PROMPT_FILE_LIMITS.days;
@@ -194,11 +201,18 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
     header: vault.sealed(vault.keyOf("file", JSON.stringify([hostId, attachmentId]))),
   });
   const opened = clearings.get(folder);
-  /** But for a damaged one that is replaced. */
-  const used = (except: string) => {
-    const folders = new Set([folder, ...accounts().map(folderOf)]);
-    const lying = [...folders].flatMap(filesIn).filter(file => file !== except && !writing.has(file)).reduce((sum, file) => sum + (statOf(file)?.size ?? 0), 0);
-    return [...writing.values()].reduce((sum, { size }) => sum + size, lying);
+  /** Those that wait, but for a damaged one that is replaced. One whose message is gone lies here for a moment more, in nobody's way. */
+  const used = async (except: string) => {
+    const others = accounts().filter(at => folderOf(at) !== folder), sizeOf = (files: readonly string[]) => files.reduce((sum, file) => sum + (statOf(file)?.size ?? 0), 0);
+    let sum = [...writing.values()].reduce((all, { size }) => all + size, 0);
+    for (const [at, names] of [[folder, () => queue], ...others.map(dir => [folderOf(dir), () => createWorkspaceStorage(dir, sealing, now).queue] as const)] as const) {
+      const lying = filesIn(at).filter(file => file !== except && !writing.has(file));
+      if (!lying.length) continue;
+      // While a message can't be read, every file may be one of its own.
+      const ids = await names().fileIds().then(found => found.ids, () => null);
+      sum += sizeOf(lying.filter(file => !ids || ids.has(idOf(file) ?? "") || performance.now() - (unnamed.get(file) ?? -Infinity) < PROMPT_FILE_LIMITS.arrivingMs));
+    }
+    return sum;
   };
   /** With what the others still have to write. A disk that doesn't answer says it itself, once it is full. */
   const isCrowded = async () => {
@@ -207,7 +221,7 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
   };
 
   /** Null: it is here already. */
-  const begin = (hostId: string, input: MessageFile): Promise<PromptFileWriter | null> => guarded(async () => {
+  const begin = (hostId: string, input: MessageFile, source?: FileSource): Promise<PromptFileWriter | null> => guarded(async () => {
     const file = MessageFileSchema.parse(input), { file: target, header } = place(hostId, file.attachmentId);
     // A window that was loaded again begins again.
     for (const other of [...writing.keys()]) if (other.startsWith(target)) { writing.delete(other); remove(other); }
@@ -238,8 +252,9 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
       here = !!statOf(target) && await isWhole(hostId, file.attachmentId);
       live();
       if (here) return;
-      if (used(target) + file.size > PROMPT_FILE_LIMITS.totalBytes) throw new WorkspaceStorageError("files-full");
       room.size = room.left = file.size;
+      if (await used(target) > PROMPT_FILE_LIMITS.totalBytes) throw new WorkspaceStorageError("files-full");
+      live();
       if (await isCrowded()) throw new WorkspaceStorageError("no-space");
       handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
       // As for every file here: the umask can take the owner's own right to read it.
@@ -248,7 +263,7 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
     });
     if (here) {
       writing.delete(temp);
-      heard.set(target, performance.now());
+      unnamed.set(target, performance.now());
       return null;
     }
 
@@ -281,7 +296,7 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
       finish: () => step(async () => {
         if (taken !== file.size) throw unavailable();
         if (filled) await save(seal(piece.subarray(0, filled)));
-        const sealed = Buffer.from(await header.encode({ file, digest: hash.digest("hex"), key: key.toString("base64") }), "latin1"), length = Buffer.alloc(4);
+        const sealed = Buffer.from(await header.encode({ file, digest: hash.digest("hex"), key: key.toString("base64"), ...(source && { source }) }), "latin1"), length = Buffer.alloc(4);
         length.writeUInt32BE(sealed.length);
         await writeWhole(handle!, Buffer.concat([sealed, length]), sealedSize(file.size));
         await handle!.sync();
@@ -298,7 +313,7 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
           throw error;
         }
         writing.delete(temp);
-        heard.set(target, performance.now());
+        unnamed.set(target, performance.now());
       }),
       abandon: () => guarded(abandon),
     };
@@ -319,9 +334,9 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
       return opened && opened.file.attachmentId === attachmentId && sealedSize(opened.file.size) === end - length ? opened : null;
     });
     if (!found) return null;
-    const { file, digest } = found, key = Buffer.from(found.key, "base64");
+    const { file, digest, source } = found, key = Buffer.from(found.key, "base64");
     return {
-      file, digest,
+      file, digest, ...(source && { source }),
       read: (offset, length) => guarded(() => withFile(target, async handle => {
         const end = Math.min(offset + length, file.size), first = Math.floor(offset / PIECE), parts: Buffer[] = [];
         for (let index = first; index * PIECE < end; index++) {
@@ -344,16 +359,31 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
     return true;
   };
 
-  /** Removes the files that nothing written here names any more. None, while a record can't be read or changes meanwhile. */
-  const sweep = (): Promise<void> => guarded(async () => {
-    const isOld = (file: string) => performance.now() - (heard.get(file) ?? -Infinity) > PROMPT_FILE_LIMITS.unnamedMs;
-    for (const file of heard.keys()) if (isOld(file)) heard.delete(file);
-    const old = filesIn(folder).filter(file => fileName.test(path.basename(file)) && isOld(file));
-    if (!old.length) return;
+  /**
+   * Removes the files that nothing written here has named for a minute. One look isn't enough: a box can save a moment later
+   * what was cut out of another one. None, while a record can't be read or changes meanwhile. True: some may go at a next look.
+   */
+  const sweep = (): Promise<boolean> => guarded(async () => {
+    const lying = filesIn(folder).filter(idOf);
+    for (const file of unnamed.keys()) if (path.dirname(file) === folder && !lying.includes(file)) unnamed.delete(file);
+    if (!lying.length) return false;
     const { ids, unchanged } = await queue.fileIds();
-    if (unchanged()) removeAll(folder, old.filter(file => isOld(file) && !ids.has(fileName.exec(path.basename(file))![1]!)));
+    if (!unchanged()) return true;
+    const loose = lying.filter(file => !ids.has(idOf(file)!)), at = performance.now();
+    for (const file of lying) if (!loose.includes(file)) unnamed.delete(file);
+    for (const file of loose) if (!unnamed.has(file)) unnamed.set(file, at);
+    const gone = loose.filter(file => at - unnamed.get(file)! >= PROMPT_FILE_LIMITS.unnamedMs);
+    removeAll(folder, gone);
+    for (const file of gone) unnamed.delete(file);
+    return loose.length > gone.length;
   });
 
-  return { begin, open: read, sweep };
+  /** Without the keychain, so a damaged one counts. */
+  const has = (hostId: string, attachmentId: string): boolean => {
+    const { file } = place(hostId, attachmentId);
+    return !!statOf(file) && !isLeft(file);
+  };
+
+  return { begin, open: read, has, sweep };
 }
 export type StoredPromptFiles = ReturnType<typeof createPromptFiles>;

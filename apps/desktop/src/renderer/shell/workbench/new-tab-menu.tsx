@@ -14,7 +14,7 @@ import { warmSimulatorTab } from "../../features/simulators/simulator-tab";
 import { reusableSimulatorTab } from "../../features/simulators/simulator-tab-model";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
+import { workspaceOnThisComputer, workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
 import { useAgentControlFeatureActive } from "../../features/settings/agent-control-rollout";
 import {
   NEW_TAB_MENU_CHROME,
@@ -227,9 +227,9 @@ export function WorkbenchNewTabMenu({
     close();
   };
 
-  // Simulators run on this Mac, and only its own workspaces have a browser for now.
   const browserAvailable = workspacePreviewAvailable(scope);
-  const simulatorsAvailable = simulatorsActive && browserAvailable;
+  // Simulators run on this Mac.
+  const simulatorsAvailable = simulatorsActive && workspaceOnThisComputer(scope);
   const sideChatAvailable = !isRemoteDestinationValue(scope);
   /** Open a Simulator tab, reusing one that has no device yet. */
   const addSimulator = (platform: SimulatorPlatform) => {

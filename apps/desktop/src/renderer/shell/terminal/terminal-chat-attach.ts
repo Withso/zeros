@@ -2,12 +2,12 @@ import type { Terminal } from "@xterm/xterm";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { useWorkspaceStore } from "@/renderer/state/store";
 import { deliverTextAttachmentToChat } from "../../features/agent/composer-text-attachment-delivery";
-import { isAwayFromChat } from "../../features/remote-hosts/adds-to-chat";
 import { useTerminalStore } from "./terminal-store";
-import { TERMINAL_OUTPUT_SOURCE, terminalOutputText, terminalSelectionText } from "./terminal-chat-output";
+import { TERMINAL_OUTPUT_SOURCE, terminalOutputText, terminalRunName, terminalSelectionText } from "./terminal-chat-output";
 
+/** A run on another computer has no session here, and one that came back with the app is called "Run" there. */
 export function terminalTitle(sessionId: string): string {
-  return useTerminalStore.getState().sessions.find((session) => session.id === sessionId)?.title || "Terminal";
+  return terminalRunName(sessionId) || useTerminalStore.getState().sessions.find((session) => session.id === sessionId)?.title || "Terminal";
 }
 
 /** A pill's file: the terminal's name, safe as a file name. */
@@ -23,7 +23,6 @@ function addToActiveChat(title: string, label: string, text: string): boolean {
     toast.error("No active chat to add this to.", { description: "Open or create a chat first." });
     return false;
   }
-  if (isAwayFromChat(chatId)) return false;
   deliverTextAttachmentToChat(chatId, {
     sourceKey: `${TERMINAL_OUTPUT_SOURCE}${crypto.randomUUID()}`,
     name: terminalAttachmentName(title),

@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,13 +13,13 @@ const folder = () => { const made = realpathSync(mkdtempSync(join(tmpdir(), "zpl
 const SERVER = "const s=require('net').createServer().listen({port:+process.env.AT||0,host:process.env.ON,reusePort:!!process.env.SHARED},()=>console.log(s.address().port))";
 
 /** A server of its own, as somebody's `pnpm dev` is. */
-async function serve(on: string, { program = process.execPath, args = ["-e", SERVER], at = 0, shared = false } = {}): Promise<{ port: number; end(): Promise<void> }> {
+async function serve(on: string, { program = process.execPath, args = ["-e", SERVER], at = 0, shared = false } = {}): Promise<{ port: number; pid: number; end(): Promise<void> }> {
   const child: ChildProcess = spawn(program, args, { env: { PATH: process.env.PATH, ON: on, AT: String(at), ...(shared && { SHARED: "1" }) }, stdio: ["ignore", "pipe", "inherit"] });
   const over = new Promise<void>(resolve => child.once("exit", () => resolve()));
   const end = async () => { child.kill("SIGKILL"); await over; };
   cleanups.push(end);
   const port = await new Promise<number>((resolve, reject) => { child.stdout!.once("data", (line: Buffer) => resolve(Number(line))); child.once("error", reject); child.once("exit", () => reject(new Error("the server ended"))); });
-  return { port, end };
+  return { port, pid: child.pid!, end };
 }
 
 /** The longest that nothing else had a turn while something went on, in the time that this thread really worked: a busy computer doesn't count. */
@@ -139,6 +140,131 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("w
     // A container's port is held by one of root's many programs, and Zeros may be another.
     await other([script, "host", "run"]);
     expect(await owner((await other(["-e", mine])).port)).toBe("theirs");
+  }, 30_000);
+});
+
+/** In this folder, something ends while Node lists it, right before this name. Node looks at it again, which throws, and what else it had read with it is lost. */
+function endsWhileListed(where: string, before: string) {
+  const real = fs.opendirSync, GONE = "999999999";
+  fs.opendirSync = ((path: string, options: { bufferSize: number }) => {
+    if (path !== where) return real(path, options);
+    const names = readdirSync(path);
+    names.splice(names.indexOf(before), 0, GONE);
+    let ready: string[] = [];
+    return {
+      readSync() {
+        if (!ready.length) {
+          const piece = names.splice(0, options.bufferSize), gone = piece.indexOf(GONE);
+          ready = gone < 0 ? piece : piece.slice(0, gone);
+          if (gone >= 0) throw Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT", syscall: "lstat", path: join(path, GONE) });
+        }
+        return ready.length ? { name: ready.shift()! } : null;
+      },
+      closeSync() {},
+    };
+  }) as unknown as typeof real;
+  syncBuiltinESMExports();
+  const over = () => { fs.opendirSync = real; syncBuiltinESMExports(); };
+  cleanups.push(over);
+  return over;
+}
+
+describe.runIf(process.platform === "linux")("a program that ends, or a file that closes, while they are listed", () => {
+  it("doesn't hide whose a port is, nor what a workspace runs", async () => {
+    const cwd = folder(), child = spawn(process.execPath, ["-e", SERVER], { cwd, env: { ON: "127.0.0.1" }, stdio: ["ignore", "pipe", "inherit"] }), pid = String(child.pid);
+    cleanups.push(() => child.kill("SIGKILL"));
+    const port = await new Promise<number>(resolve => child.stdout.once("data", (line: Buffer) => resolve(Number(line))));
+    const own = createServer();
+    cleanups.push(() => own.close());
+    await new Promise<void>(resolve => own.listen(0, "127.0.0.1", resolve));
+    for (const [where, before] of [["/proc", pid], [`/proc/${pid}/fd`, "0"], ["/proc", String(process.pid)], [`/proc/${process.pid}/fd`, "0"]] as const) {
+      const over = endsWhileListed(where, before);
+      expect([where, (await new PortListeners().look(port, 4))?.owner, (await new PortListeners().look((own.address() as AddressInfo).port, 4))?.owner, (await portSystem()!.inside(cwd)).map(row => row.port)]).toEqual([where, "theirs", "zeros", [port]]);
+      over();
+    }
+  }, 30_000);
+
+  it("still says no when a folder can't be listed at all", async () => {
+    const { port } = await serve("127.0.0.1"), real = fs.opendirSync;
+    cleanups.push(() => { fs.opendirSync = real; syncBuiltinESMExports(); });
+    fs.opendirSync = (() => { throw Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE", syscall: "opendir" }); }) as unknown as typeof real;
+    syncBuiltinESMExports();
+    expect((await new PortListeners().look(port, 4))?.owner).toBe("unknown");
+  }, 30_000);
+});
+
+/** What the system answers for some of what is read, until it's over. `listed`: the programs it shows, if not all. */
+function answers(error: (what: string, path: string) => string | false | undefined, listed?: readonly number[]) {
+  const { opendirSync, openSync, readSync, readFileSync, readlinkSync } = fs, real = { opendirSync, openSync, readSync, readFileSync, readlinkSync }, opened = new Map<number, string>(), asks = <T extends unknown[], R>(what: keyof typeof real, now: (...args: T) => R) => {
+    (fs as unknown as Record<string, unknown>)[what] = (...args: T) => {
+      const path = what === "readSync" ? opened.get(args[0] as number) ?? "" : String(args[0]), code = path.startsWith("/proc") && error(what, path);
+      if (code) throw Object.assign(new Error(code), { code, syscall: what, path });
+      return now(...args);
+    };
+  };
+  asks("opendirSync", (path: string, options: { bufferSize: number }) => {
+    if (path !== "/proc" || !listed) return real.opendirSync(path, options);
+    const names = listed.map(String);
+    return { readSync: () => { const name = names.shift(); return name ? { name } : null; }, closeSync() {} };
+  });
+  asks("openSync", (path: string, flags: string) => { const file = real.openSync(path, flags); opened.set(file, path); return file; });
+  for (const what of ["readSync", "readFileSync", "readlinkSync"] as const) asks(what, real[what] as (...args: unknown[]) => unknown);
+  syncBuiltinESMExports();
+  const over = () => { Object.assign(fs, real); syncBuiltinESMExports(); };
+  cleanups.push(over);
+  return over;
+}
+
+describe.runIf(process.platform === "linux")("a look at which something goes wrong, as without a file handle left", () => {
+  it("never takes Zeros for somebody else, and remembers nothing of it", async () => {
+    const engine = join(folder(), "zeros-engine-linux-x64"), own = createServer();
+    symlinkSync(process.execPath, engine);
+    cleanups.push(() => own.close());
+    await new Promise<void>(resolve => own.listen(0, "127.0.0.1", resolve));
+    // Whoever hides would be the only one left who may hold the port.
+    const stranger = await serve("127.0.0.1"), zeros = await serve("127.0.0.1", { program: engine });
+    const beside = await serve("0.0.0.0", { shared: true }), wide = await serve("::", { program: engine, at: beside.port, shared: true });
+    const hides = (what: string, path: string) => path.startsWith(`/proc/${stranger.pid}/`) && /^(?:opendir|readlink)Sync$/.test(what) && "EACCES";
+    const port = (own.address() as AddressInfo).port, me = `/proc/${process.pid}`, engines = `/proc/${zeros.pid}`;
+    for (const [at, no, fails] of [
+      [port, "unknown", [`opendirSync ${me}/fd`, `readFileSync ${me}/status`]], [port, "unknown", [`readlinkSync ${me}/fd/`]], [port, "unknown", [`readlinkSync ${me}/ns/net`, `readFileSync ${me}/status`]],
+      [zeros.port, "unknown", [`opendirSync ${engines}/fd`, `readFileSync ${engines}/status`]], [zeros.port, "unknown", [`readlinkSync ${engines}/fd/`]], [zeros.port, "unknown", [`readFileSync ${engines}/cmdline`]],
+      [wide.port, "failed", ["openSync /proc/self/net/tcp6"]], [wide.port, "failed", ["readSync /proc/self/net/tcp6"]],
+    ] as const) for (const code of ["EMFILE", "ENFILE", "ENOMEM"]) {
+      const ports = new PortListeners(), owner = () => ports.look(at, 4).then(look => look?.owner, () => "failed");
+      const over = answers((what, path) => fails.some(one => `${what} ${path}`.startsWith(one)) ? code : hides(what, path));
+      expect.soft([fails, code, await owner(), ports.known(at, 4)?.owner === "theirs"]).toEqual([fails, code, no, false]);
+      over();
+      expect.soft([fails, code, await owner()]).toEqual([fails, code, "zeros"]);
+    }
+  }, 60_000);
+
+  it("doesn't list a workspace as if its servers weren't there", async () => {
+    const cwd = folder(), child = spawn(process.execPath, ["-e", SERVER], { cwd, env: { ON: "127.0.0.1" }, stdio: ["ignore", "pipe", "inherit"] });
+    cleanups.push(() => child.kill("SIGKILL"));
+    const port = await new Promise<number>(resolve => child.stdout.once("data", (line: Buffer) => resolve(Number(line))));
+    const over = answers((what, path) => what === "opendirSync" && path === `/proc/${child.pid}/fd` && "EMFILE");
+    await expect(portSystem()!.inside(cwd)).rejects.toThrow("EMFILE");
+    over();
+    expect((await portSystem()!.inside(cwd)).map(row => row.port)).toEqual([port]);
+  }, 30_000);
+
+  it("takes only a program that refuses for one that hides, not one that has ended", async () => {
+    const own = createServer(), { pid } = await serve("127.0.0.1"), owner = async (code: string) => {
+      const over = answers((what, path) => path.startsWith(`/proc/${pid}/ns`) ? code : what === "readlinkSync" && path.startsWith(`/proc/${process.pid}/fd/`) && "ENOENT", [process.pid, pid]);
+      try { return (await new PortListeners().look((own.address() as AddressInfo).port, 4))?.owner; } finally { over(); }
+    };
+    cleanups.push(() => own.close());
+    await new Promise<void>(resolve => own.listen(0, "127.0.0.1", resolve));
+    // Its parent hasn't heard of its end yet, so it is still listed, with its account.
+    expect([await owner("EACCES"), await owner("ENOENT")]).toEqual(["theirs", "unknown"]);
+  }, 30_000);
+
+  it("isn't stopped by a path that is longer than the system says, nor by what ends beside it", async () => {
+    const { port, pid } = await serve("127.0.0.1"), said: Record<string, string> = { cwd: "ENAMETOOLONG", "fd/0": "ENAMETOOLONG", "fd/1": "ESRCH", "fd/2": "ENOENT" };
+    answers((what, path) => what === "readlinkSync" && said[path.replace(`/proc/${pid}/`, "")]);
+    expect((await new PortListeners().look(port, 4))?.owner).toBe("theirs");
+    expect(await portSystem()!.inside(folder())).toEqual([]);
   }, 30_000);
 });
 

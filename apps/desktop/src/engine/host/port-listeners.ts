@@ -43,9 +43,20 @@ const REACHED = new Map<string, Address>([
   ["0100007F", ONE], ["00000000", EVERY], [`${MAPPED}0100007F`, ONE], [`${MAPPED}00000000`, { families: [4], wide: 2 }],
   ["00000000000000000000000001000000", ONE_6], ["0".repeat(32), EVERY_6],
 ]);
-const readable = (file: string) => { try { return readFileSync(file, "latin1"); } catch { return ""; } };
+/** What has ended by now, or has a longer path than the system says: no answer, and no socket. */
+const NOTHING_THERE = new Set(["ENOENT", "ESRCH", "ENAMETOOLONG"]), REFUSED = new Set(["EACCES", "EPERM"]);
+/**
+ * Whether it shows itself to nobody. Any other error, as when no file handle is left, says nothing of a program, and the look
+ * fails: one that went on without it would take Zeros for somebody else.
+ */
+function hides(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code ?? "";
+  if (!REFUSED.has(code) && !NOTHING_THERE.has(code)) throw error;
+  return REFUSED.has(code);
+}
+const readable = (file: string) => { try { return readFileSync(file, "latin1"); } catch (error) { hides(error); return ""; } };
 /** Null for what is gone by now, or shows itself to nobody. */
-const linked = (file: string) => { try { return readlinkSync(file); } catch { return null; } };
+const linked = (file: string, refused = () => {}) => { try { return readlinkSync(file); } catch (error) { if (hides(error)) refused(); return null; } };
 
 /** A look takes this long at a time, and after a while it leaves half of the time to everything else. */
 const TURN_MS = 2, QUICK_MS = 100;
@@ -71,7 +82,7 @@ async function listens(program: number | "self", hear: (listener: Listener & { u
   for (const name of ["tcp", "tcp6"]) {
     let file: number;
     // A computer without IPv6 has no second table.
-    try { file = openSync(`/proc/${program}/net/${name}`, "r"); } catch { continue; }
+    try { file = openSync(`/proc/${program}/net/${name}`, "r"); } catch (error) { hides(error); continue; }
     try {
       let rest = "";
       for (let all = 0, size = 0; all < TABLE_BYTES && (size = readSync(file, piece)) > 0; all += size) {
@@ -83,15 +94,24 @@ async function listens(program: number | "self", hear: (listener: Listener & { u
         }
         if (turn.over) await turn.next();
       }
-    } catch { /* The program ended, and its network with it. */ } finally { closeSync(file); }
+      // The program ended, and its network with it.
+    } catch (error) { hides(error); } finally { closeSync(file); }
   }
 }
 
 /** So many files are looked at of one program, and of all of them together. A server opens its port long before these. */
 const FILES_EACH = 10_000, FILES_ALL = 200_000;
+/** One name at a time: Node looks again at what ended while it was listed, and when that throws, all that it had read with it is lost. */
 const files = function* (path: string) {
-  const folder = opendirSync(path, { bufferSize: 256 });
-  try { for (let file; (file = folder.readSync());) yield file.name; } finally { folder.closeSync(); }
+  const folder = opendirSync(path, { bufferSize: 1 });
+  const next = () => {
+    try { return folder.readSync()?.name; } catch (error) {
+      const { syscall, path: gone } = error as NodeJS.ErrnoException;
+      if (syscall === "lstat" && gone) return basename(gone);
+      throw error;
+    }
+  };
+  try { for (let name; (name = next());) yield name; } finally { folder.closeSync(); }
 };
 interface Walk {
   /** Programs that show nobody what they hold, such as a Node that may use port 80, or anything of another account. */
@@ -112,8 +132,7 @@ async function walk(program: number | "self", look: (pid: string) => ((link: str
   for (const pid of files("/proc")) {
     if (!/^\d+$/.test(pid)) continue;
     if (turn.over) await turn.next();
-    const its = linked(`/proc/${pid}/ns/net`);
-    if (network && !its) hide(pid);
+    const its = linked(`/proc/${pid}/ns/net`, () => { if (network) hide(pid); });
     const hit = its === network ? look(pid) : null;
     if (!hit) continue;
     let most = pid === own ? Infinity : Math.min(left, FILES_EACH);
@@ -125,7 +144,7 @@ async function walk(program: number | "self", look: (pid: string) => ((link: str
         if (link) hit(link);
         if (turn.over) await turn.next();
       }
-    } catch { hide(pid); }
+    } catch (error) { if (hides(error)) hide(pid); }
   }
   let zerosLeft = false;
   for (const pid of more) { if (turn.over) await turn.next(); zerosLeft ||= runsZeros(pid); }

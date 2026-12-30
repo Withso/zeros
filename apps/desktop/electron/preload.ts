@@ -9,6 +9,7 @@
 // Channel conventions:
 //   zeros:invoke   — renderer → main request/response (ipcRenderer.invoke)
 //   zeros:event    — main → renderer fan-out ({name, payload} envelope)
+//   zeros:event-listening — renderer → main: which events the page listens for
 // ──────────────────────────────────────────────────────────
 
 import { contextBridge, ipcRenderer, webFrame, webUtils, type IpcRendererEvent } from "electron";
@@ -17,6 +18,7 @@ import type { RendererNativeMemory, RendererProcessMemory } from "../shared/rend
 
 const INVOKE_CHANNEL = "zeros:invoke";
 const EVENT_CHANNEL = "zeros:event";
+const LISTENING_CHANNEL = "zeros:event-listening";
 
 // The bridge used to forward any command string to main's full command
 // table, so a single renderer XSS could reach every privileged command (token
@@ -208,7 +210,9 @@ const ALLOWED_COMMANDS = new Set<string>([
   "remote_hosts_operate",
   "remote_hosts_read",
   "remote_hosts_open_workspace",
+  "remote_hosts_page",
   "remote_hosts_prompts",
+  "remote_hosts_files",
   "remote_hosts_history",
   "remote_hosts_answer",
   "remote_hosts_handout",
@@ -256,6 +260,15 @@ const ALLOWED_COMMANDS = new Set<string>([
   "browser:frame-sign-in",
   "browser:frame-continue-certificate",
   "browser:frame-permission-answer",
+  // Downloads from the built-in browser; see electron/ipc/tab-downloads.ts.
+  "browser:downloads",
+  "browser:download-answer",
+  "browser:download-stop",
+  "browser:download-reveal",
+  "browser:download-tabs-closed",
+  "browser:download-settings",
+  "browser:download-permission",
+  "browser:download-folder",
   "browser_confirmation_respond",
   "browser_confirmation_requests",
   "browser_session_appearance",
@@ -319,6 +332,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "simulator_view_start",
   "simulator_view_stop",
   "iframe-picker:capture-region",
+  "html-frame:place-picker",
   "iframe:clear-cache",
   "iframe:clear-cookies",
 ]);
@@ -332,6 +346,24 @@ interface ZerosEventEnvelope {
  *  duplicate subscribes deliver once per handler (matches the legacy
  *  native `listen()` behavior — each subscription is independent). */
 const subscribers = new Map<string, Set<(payload: unknown) => void>>();
+
+// Main sends some events only to a page that listens for them (ipc/window-requests.ts). One word per turn, so that a
+// listener that is replaced at once never counts as gone.
+const PAGE = Math.random();
+const told = new Set<string>();
+const changed = new Set<string>();
+function listeningChanged(name: string): void {
+  changed.add(name);
+  if (changed.size > 1) return;
+  queueMicrotask(() => {
+    const on = [...changed].filter((event) => subscribers.has(event) && !told.has(event));
+    const off = [...changed].filter((event) => !subscribers.has(event) && told.has(event));
+    changed.clear();
+    for (const event of on) told.add(event);
+    for (const event of off) told.delete(event);
+    if (on.length || off.length) ipcRenderer.send(LISTENING_CHANNEL, { page: PAGE, on, off });
+  });
+}
 
 // ONE ipcRenderer listener fans out to name-specific subscribers. We
 // never remove this (lifetime = preload), so no leaks; individual
@@ -448,12 +480,15 @@ const bridge = {
     if (!set) {
       set = new Set();
       subscribers.set(eventName, set);
+      listeningChanged(eventName);
     }
     const wrapped = (p: unknown) => handler(p as T);
     set.add(wrapped);
     return () => {
       set!.delete(wrapped);
-      if (set!.size === 0) subscribers.delete(eventName);
+      if (set!.size > 0 || subscribers.get(eventName) !== set) return;
+      subscribers.delete(eventName);
+      listeningChanged(eventName);
     };
   },
 };

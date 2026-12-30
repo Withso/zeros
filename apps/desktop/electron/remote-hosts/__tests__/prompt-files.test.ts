@@ -62,6 +62,17 @@ describe("the files of messages that wait on this Mac", () => {
     expect(of(file.attachmentId).subarray(0, words.length).equals(of(again.attachmentId).subarray(0, words.length))).toBe(false);
   });
 
+  it("keep what the box calls them, sealed with them", async () => {
+    const { files, open, paths } = fixture(), file = picture(1), source = { key: "terminal:1", label: "npm test --private" };
+    const writer = (await files.begin(HOST, file, source))!;
+    await writer.write(Buffer.from("x"));
+    await writer.finish();
+    expect(await open().open(HOST, file.attachmentId)).toMatchObject({ file, source });
+    expect(paths().map(path => readFileSync(path, "latin1")).join()).not.toContain("npm test");
+    // Most have no such name.
+    expect(await files.open(HOST, (await put(files, Buffer.from("x"))).attachmentId)).not.toHaveProperty("source");
+  });
+
   it("are there only once they are whole, and only for the computer they wait for", async () => {
     const { files, names } = fixture(), file = picture(10), writer = (await files.begin(HOST, file))!;
     await writer.write(Buffer.from("half "));
@@ -203,7 +214,8 @@ describe("the files of messages that wait on this Mac", () => {
 
   it("take one gigabyte at most, over all accounts of this Mac and with those still being written", async () => {
     const other = fixture(), mine = fixture({ accounts: () => [other.dir] }), gigabyte = PROMPT_FILE_LIMITS.totalBytes;
-    await put(other.files, Buffer.alloc(1000));
+    await other.storage.queue.putUnsent(chat, { operationId: randomUUID(), text: "with a file", files: [await put(other.files, Buffer.alloc(1000))] });
+    later(10_000);
     // A damaged one makes room for itself.
     const damaged = await put(mine.files, Buffer.alloc(1000));
     writeFileSync(mine.paths()[0]!, Buffer.alloc(statSync(mine.paths()[0]!).size));
@@ -215,6 +227,32 @@ describe("the files of messages that wait on this Mac", () => {
     await begun[0]!.abandon();
     await (await mine.files.begin(HOST, picture(1)))!.abandon();
     for (const writer of begun) await writer.abandon();
+  });
+
+  it("count only while they wait, or before anything could name them, and all of them while nobody can say", async () => {
+    const other = fixture(), mine = fixture({ accounts: () => [other.dir] }), large = PROMPT_FILE_LIMITS.totalBytes - 2000;
+    /** Whether so much more fits here. */
+    const fits = async (size = large) => mine.files.begin(HOST, picture(Math.min(size, 100_000_000))).then(writer => writer!.abandon().then(() => true), (error: { code: string }) => error.code);
+    const rest: { abandon(): Promise<void> }[] = [];
+    for (let left = large; left > 0; left -= 100_000_000) rest.push((await mine.files.begin(HOST, picture(Math.min(left, 100_000_000))))!);
+    for (const at of [mine, other]) {
+      const file = await put(at.files, Buffer.alloc(1900)), id = randomUUID();
+      // It just came. Its message is saved a moment later.
+      expect(await fits(1000)).toBe("files-full");
+      await at.storage.queue.putUnsent(chat, { operationId: id, text: "with a file", files: [file] });
+      later(10_000);
+      expect(await fits(1000)).toBe("files-full");
+      // While the keychain is locked it can't be opened either. A message that can't be read says nothing about its files.
+      const saved = join(at.dir, readdirSync(at.dir).find(name => name.startsWith("workspace-queue-"))!), good = readFileSync(saved);
+      writeFileSync(saved, "damaged", { mode: 0o600 });
+      expect(await fits(1000)).toBe("files-full");
+      writeFileSync(saved, good, { mode: 0o600 });
+      // It went out. Its file still lies here, and is in nobody's way.
+      await at.storage.queue.claimUnsent(chat, id);
+      await at.storage.queue.settle(chat, id);
+      expect([await fits(1000), at.names().filter(name => name.endsWith(".sealed")).length]).toEqual([true, 1]);
+    }
+    for (const writer of rest) await writer.abandon();
   });
 });
 
@@ -289,8 +327,19 @@ describe("clearing the files of waiting messages", () => {
     tidyPromptFiles(dir);
     expect(names()).toHaveLength(1);
     // Nor while the message that will name it is still on its way.
-    await files.sweep();
+    expect(await files.sweep()).toBe(true);
     expect(names()).toHaveLength(1);
+  });
+
+  it("counts a day once on a Mac whose clock is reset at every start", async () => {
+    const { dir, files, names } = fixture(), start = Date.UTC(2026, 11, 29);
+    await put(files, Buffer.from("a"));
+    const starts = (day: number) => { for (const at of [Date.UTC(2001, 0, 1), start + day * DAY]) tidyPromptFiles(dir, at); };
+    for (let day = 0; day < 29; day++) starts(day);
+    expect(names()).toHaveLength(1);
+    // The first start of all, in 2001, was a day of its own.
+    starts(29);
+    expect(names()).toEqual([]);
   });
 
   it("goes on past one that can't be removed, which counts as gone and is tried again at the next start", async () => {
@@ -344,9 +393,10 @@ describe("clearing the files of waiting messages", () => {
     await queue.claimUnsent(chat, ids[1]!);
     await queue.keepDraft({ ...chat, chatId: "chat-two" }, { text: "", files: [written] });
     // Just added: the message that will name it is still being saved.
-    await files.sweep();
+    expect(await files.sweep()).toBe(true);
     expect(names()).toHaveLength(5);
-    const swept = async () => { later(2 * 60_000); await files.sweep(); return [waits, sent, failed, written, alone].map(file => names().some(name => name.includes(file.attachmentId))); };
+    /** It goes at the second look that finds no name. Until then there is something to look after. */
+    const swept = async () => { for (const _ of [1, 2]) { later(2 * 60_000); await files.sweep(); } expect(await files.sweep()).toBe(false); return [waits, sent, failed, written, alone].map(file => names().some(name => name.includes(file.attachmentId))); };
     expect(await swept()).toEqual([true, true, true, true, false]);
     await queue.settle(chat, ids[1]!);
     expect(await swept()).toEqual([true, false, true, true, false]);
@@ -363,6 +413,19 @@ describe("clearing the files of waiting messages", () => {
     expect(names()).toHaveLength(1);
   });
 
+  it("leaves a file that was without a name only for a moment, as when it is cut out of one box and put into another", async () => {
+    const { files, open, storage: { queue }, names } = fixture(), file = await put(files, Buffer.from("1")), box = { ...chat, chatId: "chat-two" };
+    const look = async (store = files) => { later(2 * 60_000); await store.sweep(); return names().length; };
+    for (let n = 0; n < 3; n++) {
+      await queue.keepDraft(box, { text: "", files: [file] });
+      expect(await look()).toBe(1);
+      await queue.keepDraft(box, null);
+      expect(await look()).toBe(1);
+    }
+    // Also one that lies here since before the app's start.
+    expect(await look(open())).toBe(0);
+  });
+
   it("deletes nothing while a message can't be read, or changes at the same moment", async () => {
     const { dir, files, storage: { queue }, sealing, names } = fixture(), file = await put(files, Buffer.from("1")), id = randomUUID();
     await queue.putUnsent(chat, { operationId: id, text: "with a file", files: [file] });
@@ -377,8 +440,8 @@ describe("clearing the files of waiting messages", () => {
     expect(names()).toHaveLength(1);
     // While the sweep reads one chat, a message of the other one is taken back into the box.
     const second = await put(files, Buffer.from("2")), other = { ...chat, chatId: "chat-two" }, secondId = randomUUID();
-    await queue.putUnsent(other, { operationId: secondId, text: "with a file", files: [second] });
     later(2 * 60_000);
+    await queue.putUnsent(other, { operationId: secondId, text: "with a file", files: [second] });
     const unseal = sealing.unseal.bind(sealing);
     vi.spyOn(sealing, "unseal").mockImplementationOnce(async value => {
       const read = await unseal(value), [from, taken, left] = read.plainText.includes(file.attachmentId) ? [other, secondId, second] : [chat, id, file];

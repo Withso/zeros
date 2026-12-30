@@ -8,6 +8,8 @@ const m = vi.hoisted(() => ({
   relays: [] as Array<{ store?: unknown; register: ReturnType<typeof vi.fn>; deliver: ReturnType<typeof vi.fn> }>,
   localStore: { kind: "callback-only mailbox" },
   localStoreCalls: 0,
+  showMainWindow: vi.fn(() => true),
+  tellWindow: vi.fn(),
 }));
 
 vi.mock("../../../../src/engine/runtime", () => ({ channel: () => "dev", schemeForChannel: () => "zeros-dev" }));
@@ -20,7 +22,7 @@ vi.mock("../../../workos-desktop-account", () => ({
 }));
 vi.mock("../../../workos-desktop-runtime", () => ({ workOSDesktopClientForMain: () => ({ exchangeCode: vi.fn() }) }));
 vi.mock("../../../workos-desktop-revocation", () => ({ requestWorkOSDesktopRevocation: vi.fn() }));
-vi.mock("../../events", () => ({ emitEvent: vi.fn() }));
+vi.mock("../../events", () => ({ emitEvent: vi.fn(), showMainWindow: m.showMainWindow, tellWindow: m.tellWindow }));
 vi.mock("../auth-session", () => ({ persistWorkOSSession: vi.fn() }));
 vi.mock("../../../deep-link", () => ({ openDesktopAuthBrowser: async (url: string) => { m.opened.push(url); } }));
 vi.mock("../../../local-dev-callback-store", () => ({
@@ -62,6 +64,7 @@ async function start() {
 beforeEach(() => {
   vi.resetModules();
   m.opened = []; m.relays = []; m.localStoreCalls = 0;
+  m.showMainWindow.mockClear(); m.tellWindow.mockClear();
 });
 afterEach(() => {
   if (priorShared === undefined) delete process.env.ZEROS_SHARED_SECRETS_DIR;
@@ -115,5 +118,44 @@ describe("Dev WorkOS sign-in against Alpha is unchanged", () => {
     expect(m.opened[0]).toMatch(/^https:\/\/app-alpha\.zeros\.build\/auth\/desktop\?state=zeros-dev\./);
     expect(m.relays).toHaveLength(0);
     expect(m.localStoreCalls).toBe(0);
+  });
+});
+
+describe("back from the browser while the window is closed", () => {
+  beforeEach(() => {
+    m.controlPlane = "https://api-alpha.zeros.build"; m.appOrigin = "https://app-alpha.zeros.build"; m.auth = alphaAuth;
+  });
+  const begin = async () => {
+    const auth = await import("../workos-auth");
+    await auth.authStartSignIn({} as never, undefined as never);
+    return { auth, state: new URL(m.opened[0]!).searchParams.get("state")! };
+  };
+
+  it("opens the window for this app's own sign-in, once, and tells it how that went", async () => {
+    delete process.env.ZEROS_SHARED_SECRETS_DIR;
+    const { auth, state } = await begin();
+    expect(auth.acceptWorkOSDesktopCallback({ state: `zeros-dev.${"x".repeat(43)}`, code: "synthetic-code", error: null })).toBe(false);
+    expect(m.showMainWindow).not.toHaveBeenCalled();
+    const callback = { state, code: "synthetic-code", error: null };
+    expect(auth.acceptWorkOSDesktopCallback(callback)).toBe(true);
+    expect(m.showMainWindow).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(m.tellWindow).toHaveBeenCalled());
+    // The exchange fails here: its result comes without opening a window that was closed meanwhile.
+    expect(m.tellWindow).toHaveBeenCalledExactlyOnceWith("auth-signin-error", expect.anything(), { open: false });
+    expect(auth.acceptWorkOSDesktopCallback(callback)).toBe(false);
+    expect(m.showMainWindow).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the window alone when another copy of Zeros gets it", async () => {
+    process.env.ZEROS_SHARED_SECRETS_DIR = "/fixture/shared";
+    const { auth, state } = await begin();
+    auth.acceptWorkOSDesktopCallback({ state, code: "synthetic-code", error: null });
+    expect(m.relays[0]!.deliver).toHaveBeenCalledOnce();
+    expect(m.showMainWindow).not.toHaveBeenCalled();
+    // The one that asked hears of it through the relay.
+    const accept = m.relays[0]!.register.mock.calls[0]![2] as (callback: unknown) => boolean;
+    expect(accept({ state, code: "synthetic-code", error: null })).toBe(true);
+    expect(m.showMainWindow).toHaveBeenCalledOnce();
+    auth.authCancelSignIn({} as never, undefined as never);
   });
 });

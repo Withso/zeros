@@ -93,7 +93,7 @@ import {
   checkoutReads, checkoutWrites, checkoutSwitches, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain, unsignedFetch,
   type CheckoutRead, type CheckoutWrite,
 } from "../../../shared/remote-checkout-contract";
-import { ATTACHMENT_CHANGES, ATTACHMENT_FAILURES, ATTACHMENT_READS, AttachmentRefused } from "../../../shared/remote-attachment-contract";
+import { ATTACHMENT_CHANGES, ATTACHMENT_FAILURES, ATTACHMENT_READS, AttachmentRefused, type MessageFile } from "../../../shared/remote-attachment-contract";
 import type { OperationCatalog } from "@zeros/protocol/remote-operation-catalog";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import { WorkspaceLimitReached } from "./host-directory";
@@ -298,7 +298,7 @@ export interface HostEnginePort {
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
-  startTurn(input: { streamView?: HostSessionStart["streamView"]; /** What was said in the chat before this turn. */ said?: HostSessionStart["said"]; canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; /** Whether one more turn may start here now. */ room?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; /** It fails rather than run on another model than `choice` names. */ exactModel?: boolean; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean; mayActFreely?: () => boolean; approvals?: TurnApprovals }): Promise<boolean>;
+  startTurn(input: { streamView?: HostSessionStart["streamView"]; /** What was said in the chat before this turn. */ said?: HostSessionStart["said"]; canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; /** Whether one more turn may start here now. */ room?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; /** It fails rather than run on another model than `choice` names. */ exactModel?: boolean; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; /** What the person sent, where `prompt` also says where its files lie. */ sent?: { text: string; files: readonly MessageFile[] }; authorize: () => boolean; mayRunCommand?: () => boolean; mayActFreely?: () => boolean; approvals?: TurnApprovals }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   /** At the start: locks the workspaces' worktrees that aren't yet, so that Git keeps them. */
   keepCheckouts?(): Promise<void>;
@@ -730,6 +730,7 @@ const refuse = (reason: HostRefusal): HostResult => ({ ok: false, reason });
 const MAC_OPERATIONS = new Set<string>([
   "workspace.list", "workspace.get", "workspace.access", "chats.list", "chats.queue", "chats.history", "chats.historyChanges",
   "chats.upsert", "AGENT_PROMPT", "AGENT_CANCEL", "AGENT_UNQUEUE", "AGENT_RESUME_QUEUE",
+  "chats.attach", "chats.detach", "chats.attachment", "chats.attachments",
   "chats.rename", "checkout.list", "checkout.read", "git.diff", "git.status", "git.hasChanges", "git.changeCounts", "git.changeLineCounts",
 ]);
 
@@ -4073,10 +4074,11 @@ export class HostAdapter {
       // same Git-free check runs again last, just before the provider starts.
       const last: { check: Allowed } = { check: reading };
       let started: boolean;
+      const files = this.deps.attachments?.sent(operationId) ?? [];
       try {
         started = await this.deps.port.startTurn({
           scope: { ...session, repositoryId: target.repositoryId },
-          nativeWorkspaceId: native, chatId, turnId, prompt: this.deps.attachments?.told(prompt, { operationId }) ?? prompt, choice: admitted?.choice, exactModel: !!admitted && this.origins(admitted.sender.operationId).some(id => this.deps.handovers?.sentTo(chatId, id)), sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
+          nativeWorkspaceId: native, chatId, turnId, prompt: files.length ? this.deps.attachments!.told(prompt, { operationId }) : prompt, ...(files.length && { sent: { text: prompt, files } }), choice: admitted?.choice, exactModel: !!admitted && this.origins(admitted.sender.operationId).some(id => this.deps.handovers?.sentTo(chatId, id)), sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
           streamView: count => this.deps.streamView?.({
             hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: target.repositoryId, kind: "transcript",
           }, workspaceId, chatId, count) ?? "standard",

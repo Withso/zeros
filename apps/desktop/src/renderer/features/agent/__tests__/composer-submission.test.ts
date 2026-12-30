@@ -37,11 +37,11 @@ describe("composer edits during attachment transfer", () => {
 describe("the saved draft after a send", () => {
   // Local and cloud sends both decide through this one rule.
   it("survives a reply sent beside the composer", () => {
-    expect(sendClearsChatDraft({ override: true, keepDraft: true, submittedUnchanged: false })).toBe(false);
+    expect(sendClearsChatDraft({ override: true, keepDraft: true, emptied: false })).toBe(false);
   });
   it("is retired by the composer's own unchanged send and by another surface's send", () => {
-    expect(sendClearsChatDraft({ override: false, keepDraft: false, submittedUnchanged: true })).toBe(true);
-    expect(sendClearsChatDraft({ override: true, keepDraft: false, submittedUnchanged: false })).toBe(true);
-    expect(sendClearsChatDraft({ override: false, keepDraft: false, submittedUnchanged: false })).toBe(false);
+    expect(sendClearsChatDraft({ override: false, keepDraft: false, emptied: true })).toBe(true);
+    expect(sendClearsChatDraft({ override: true, keepDraft: false, emptied: false })).toBe(true);
+    expect(sendClearsChatDraft({ override: false, keepDraft: false, emptied: false })).toBe(false);
   });
 });

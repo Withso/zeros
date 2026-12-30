@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { RemoteAgentsListResultSchema, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
-import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { RemoteAgentLists } from "../remote-agent-lists";
+import { onRemoteRouterChange } from "../remote-router";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
 import { REMOTE_MENUS_KEY, RemoteMenus } from "../remote-menus";
 
@@ -136,12 +137,12 @@ it("gives a chat its menus while its computer connects, and keeps none once the 
 });
 
 it("knows from a computer's own list whether it takes files, also at the next start before it is connected", async () => {
-  const storage = disk(), hostId = "11111111-1111-4111-8111-111111111111", offers = { list: ["agents.list", "chats.attach"], ok: true };
+  const storage = disk(), hostId = "11111111-1111-4111-8111-111111111111", offers = { list: ["agents.list", "chats.attach"], ok: true, reason: "failed" };
   const host = (connected: boolean): RemoteHostView => ({ hostId, name: "Studio", hostKeyFingerprint: "", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected,
     state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "pairing", reconnects: true });
   const start = (connected: boolean) => {
     const bridge = new RemoteHostBridge({ active: () => true, menus: new RemoteMenus(storage), commands: {
-      operations: async () => offers.ok ? { ok: true, result: { operations: offers.list.map(operation => ({ operation, revision: 1, state: "available" })) } } : { ok: false, reason: "not-connected" },
+      operations: async () => offers.ok ? { ok: true, result: { operations: offers.list.map(operation => ({ operation, revision: 1, state: "available" })) } } : { ok: false, reason: offers.reason },
       pending: async () => ({ ok: false }),
     } as unknown as RemoteHostCommands });
     bridge.apply({ kind: "hosts", enabled: true, hosts: [host(connected)] });
@@ -149,12 +150,49 @@ it("knows from a computer's own list whether it takes files, also at the next st
   };
   expect(start(false).takesFiles(hostId)).toBe(false);
   const bridge = start(true);
+  // Without an answer it hasn't said no.
+  offers.ok = false;
+  await expect(bridge.readTakesFiles(hostId)).rejects.toThrow();
+  offers.ok = true;
   expect(await bridge.readTakesFiles(hostId)).toBe(true);
   expect([bridge.takesFiles(hostId), start(false).takesFiles(hostId), bridge.takesFiles("another")]).toEqual([true, true, false]);
-  // Without an answer nothing is known anew.
   offers.ok = false;
+  await expect(bridge.readTakesFiles(hostId)).rejects.toThrow();
+  expect(bridge.takesFiles(hostId)).toBe(true);
+  // One that keeps no such list has answered.
+  offers.reason = "not-available";
   expect(await bridge.readTakesFiles(hostId)).toBe(true);
   Object.assign(offers, { ok: true, list: ["agents.list"] });
   expect(await bridge.readTakesFiles(hostId)).toBe(false);
   expect([bridge.takesFiles(hostId), start(false).takesFiles(hostId)]).toEqual([false, false]);
+});
+
+it("hears with each connection whether that computer opens its pages here, and knows it before the next one", async () => {
+  const storage = disk(), hostId = "11111111-1111-4111-8111-111111111111", folder = remoteWorkspaceKey({ hostId, workspaceId: "22222222-2222-4222-8222-222222222222" });
+  const offers = { list: ["agents.list", "previews.open"] }, told = vi.fn(), bridges: RemoteHostBridge[] = [];
+  const host = (connected: boolean, pairing = "pairing"): RemoteHostView => ({ hostId, name: "Studio", hostKeyFingerprint: "", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected,
+    state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing, reconnects: true });
+  const start = (view: RemoteHostView) => {
+    const bridge = new RemoteHostBridge({ active: () => true, menus: new RemoteMenus(storage), commands: {
+      operations: async () => ({ ok: true, result: { operations: offers.list.map(operation => ({ operation, revision: 1, state: "available" })) } }), pending: async () => ({ ok: false }), read: async () => ({ ok: false }), history: async () => ({ ok: false }),
+    } as unknown as RemoteHostCommands });
+    bridges.push(bridge);
+    // As the sidebar does all the time.
+    bridge.rows.subscribe(() => {});
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view] });
+    return bridge;
+  };
+  // An earlier Zeros there says nothing of it, and without a connection nobody does.
+  expect(start(host(false)).opensPages(folder)).toBe(false);
+  const bridge = start(host(true)), stop = onRemoteRouterChange(told);
+  told.mockClear();
+  await vi.waitFor(() => expect(bridge.opensPages(folder)).toBe(true));
+  expect(told).toHaveBeenCalled();
+  stop();
+  expect([bridge.opensPages(`${folder}/src`), bridge.opensPages("/Users/dev/app"), bridge.opensPages("remote://broken")]).toEqual([true, false, false]);
+  expect([start(host(false)).opensPages(folder), start(host(false, "anew")).opensPages(folder)]).toEqual([true, false]);
+  offers.list = ["agents.list"];
+  const older = start(host(true));
+  await vi.waitFor(() => expect(older.opensPages(folder)).toBe(false));
+  for (const each of bridges) each.close();
 });

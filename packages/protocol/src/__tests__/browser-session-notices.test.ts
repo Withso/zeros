@@ -35,6 +35,9 @@ describe("browser session notice events", () => {
     expect(parse({ ...progress, state: "cancelled" })?.notice).toMatchObject({
       state: "cancelled",
     });
+    const several = { ...progress, state: "limit", count: 3, folder: "exports", site: "http://localhost:3000" };
+    expect(parse(several)?.notice).toEqual(several);
+    expect(parse({ ...several, state: "off", count: 0, folder: 4, site: "file:///etc" })?.notice).toEqual({ ...progress, state: "off" });
     expect(parse({ kind: "popup", url: "https://example.com/a" })?.notice).toEqual({
       kind: "popup",
       url: "https://example.com/a",

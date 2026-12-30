@@ -83,7 +83,9 @@ import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS } from "@zeros/protocol/remo
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS, type HostUpdate } from "@zeros/protocol/remote-host-update";
-import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
+import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ, type OperationCatalog } from "@zeros/protocol/remote-operation-catalog";
+import { PREVIEW_READS, PREVIEW_SERVER_READS, PreviewHostFrameSchema, type PreviewAppFrame } from "@zeros/protocol/remote-previews";
+import { PageLine, PageRefused } from "./page-line";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
 import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
@@ -133,6 +135,8 @@ export type OpenCarrier = (target: SshCarrierTarget) =>
 
 export interface AdmittedChannel {
   readonly slow?: boolean;
+  /** Bytes that were sent and may not have arrived yet. */
+  readonly onTheWay?: number;
   readonly ended: Promise<RemoteHostEvidence>;
   send(bytes: Buffer): void;
   listen(receive: (bytes: Buffer) => void): void;
@@ -604,6 +608,7 @@ const READ_RESULTS = {
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
   "hostGithub.projects": HOST_GITHUB_READS["hostGithub.projects"].result,
   "hostGithub.show": HOST_GITHUB_READS["hostGithub.show"].result,
+  "previews.servers": PREVIEW_SERVER_READS["previews.servers"].result,
   "handout.open": HANDOUT_READS["handout.open"].result,
   "handout.press": HANDOUT_READS["handout.press"].result,
   "handout.answer": HANDOUT_READS["handout.answer"].result,
@@ -720,6 +725,10 @@ class FrameLink {
   private hangUp(reason: HungUp): void {
     if (!this.closed) logHungUp(this.hostId, reason);
     this.close();
+  }
+
+  get onTheWay(): number {
+    return "stream" in this.connection ? this.connection.stream.writableLength : this.connection.onTheWay ?? 0;
   }
 
   /**
@@ -1221,14 +1230,15 @@ export class RemoteHostController {
     }
   }
 
-  /** Also what this device saved of its workspaces' names. */
+  /** Set by whoever opens pages that run there. */
+  clearPages?: (hostId: string) => void;
+
+  /** Also what this device saved of its workspaces' names, and what its pages kept here. */
   clearHistory(hostId: string): void {
-    try {
-      this.deps.clearHistory?.(hostId);
-      this.unclearedHistory.delete(hostId);
-    } catch {
-      this.unclearedHistory.add(hostId);
-    }
+    let failed = false;
+    for (const clear of [this.clearPages, this.deps.clearHistory]) try { clear?.(hostId); } catch { failed = true; }
+    if (failed) this.unclearedHistory.add(hostId);
+    else this.unclearedHistory.delete(hostId);
   }
 
   /** Zeros said so where the host itself no longer can. A try under way would write "unreachable" over it. */
@@ -2361,6 +2371,8 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
 
 /** The host ends a connection with more than 32 requests open. What is left is for the requests that never wait. */
 const MAX_OPEN = 24;
+/** A page sends on once less than this waits, so that a chat's next word isn't behind a page's upload. */
+const PAGE_BACKLOG = 128 * 1024;
 
 /** One admitted connection to a host. */
 export class RemoteHostSession {
@@ -2468,7 +2480,7 @@ export class RemoteHostSession {
     this.granted = deepFreeze(grant);
     this.ended = link.done.then(async () => this.accessEnded ??
       (this.deliveryFailed ? { state: "unreachable" as const, cause: "delivery-failed" } : remoteHostStateOf(await link.connection.ended, { paired: true })));
-    void link.done.then(() => this.watch(false));
+    void link.done.then(() => { this.watch(false); this.line?.close(); });
     link.attach(frame => this.claim(frame));
   }
 
@@ -2637,6 +2649,12 @@ export class RemoteHostSession {
           this.options.onAccess?.(update.data);
         }
       }
+      return true;
+    }
+    if (kind === "preview") {
+      const pages = PreviewHostFrameSchema.safeParse(frame);
+      if (!pages.success || !this.line) this.hangUp("bad-preview");
+      else this.line.take(pages.data.parts);
       return true;
     }
     // Doesn't compile once the list has a kind that nothing here takes.
@@ -3022,9 +3040,10 @@ export class RemoteHostSession {
    * Main process only. The current scope comes from the active attachment.
    * An uncertain prompt blocks later drafts until a terminal receipt. A retry
    * names that exact prompt and performs a fresh status check before sending.
+   * `there`: the files its computer has. One with another file is `files-first`.
    */
   async deliverQueuedPrompt(
-    queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined, retryId?: string,
+    queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined, retryId?: string, there?: ReadonlySet<string>,
   ): Promise<RemoteCallResult> {
     const { operation, destination, check } = this.queuedPrompts(scope, current);
     const chat = promptQueueKey(scope);
@@ -3039,7 +3058,9 @@ export class RemoteHostSession {
       if (!head || (retryId !== undefined && (head.state !== "uncertain" || retryId !== head.operationId)))
         return refuse("unknown-operation");
       if (head.held) return refuse(head.held === "pairing-changed" ? "identity-changed" : "binding-changed");
-      const { operationId, text } = head;
+      const { operationId, text, files = [] } = head;
+      // Changed since its files were brought there.
+      if (there && head.state === "unsent" && files.some(file => !there.has(file.attachmentId))) return refuse("files-first");
       const { request, params } = this.promptRequest(scope, head);
       if (!uuid.safeParse(operationId).success || !paramsAdmitted(operation, params)) return refuse("invalid-params");
       if (head.state === "uncertain") {
@@ -3053,7 +3074,7 @@ export class RemoteHostSession {
       const confirmed = await this.read("workspace.get", destination, { promptTarget: { bindingGeneration, chatId } });
       const changedTarget = check();
       if (changedTarget || !confirmed.ok) return changedTarget ?? confirmed;
-      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text, () => !check())) return refuse("superseded");
+      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text, () => !check(), files)) return refuse("superseded");
       const before = check();
       if (before) return before;
       // Keep the original payload digest for receipts created before generation checks.
@@ -3469,6 +3490,38 @@ export class RemoteHostSession {
     if (!result.ok) return result;
     const catalog = OperationCatalogSchema.safeParse(result.result);
     return catalog.success ? { ok: true, result: catalog.data } : this.malformed(REMOTE_OPERATION_CATALOG_READ) ?? refuse("invalid-response");
+  }
+
+  /** For pages that run there, from the first one on. */
+  private line: PageLine | null = null;
+  private opening: Promise<PageLine> | null = null;
+
+  /** The line for pages that run there. It fails with a {@link PageRefused}, and the next one who asks starts anew. */
+  pages(): Promise<PageLine> {
+    return this.opening ??= this.openLine().catch(error => { this.opening = null; throw error; });
+  }
+
+  private async openLine(): Promise<PageLine> {
+    const gone = (reply: RemoteCallResult | null) => new PageRefused(reply?.reason === "not-available" ? "unavailable" : "offline");
+    if (this.refusal()) throw gone(null);
+    // A computer that doesn't know it would end the connection at a page's frame, so it is asked first.
+    const catalog = await this.readCatalog(undefined, {});
+    if (!catalog.ok) throw gone(catalog);
+    if (!(catalog.result as OperationCatalog).operations.some(({ operation, state }) => operation === "previews.open" && state === "available")) throw new PageRefused("unavailable");
+    const { link } = this;
+    const line = this.line = new PageLine({
+      relayed: this.host.carrier === "relay",
+      // Nothing goes out while the account is being checked again.
+      room: () => !this.refusal() && link.onTheWay < PAGE_BACKLOG,
+      send: parts => link.send({ type: "preview", parts } satisfies PreviewAppFrame),
+    });
+    const { params, result } = PREVIEW_READS["previews.open"];
+    const reply = await this.call("read", { request: { principal: this.principal, operation: "previews.open", destination: { kind: "host", hostId: this.host.hostId }, params: params.parse({ version: 1 }) } });
+    if (reply?.ok && result.safeParse(reply.result).success && !line.closed) return line;
+    line.close();
+    this.line = null;
+    if (reply?.ok) this.malformed("previews.open");
+    throw gone(reply);
   }
 
   /**

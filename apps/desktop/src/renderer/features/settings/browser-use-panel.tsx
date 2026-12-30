@@ -14,6 +14,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { shellOpenUrl } from "../../platform/app";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
+import { BrowserDownloadsSetting } from "./browser-downloads-setting";
 import { SettingsGroup, SettingsRow } from "./settings-ui";
 import { useResolvedSettings, useSettingsLayer } from "./use-settings";
 import { getActiveOrganizationIdSnapshot, useActiveOrganization } from "../team/team-store";
@@ -93,6 +94,15 @@ function openClaudeChromeUrl(url: string): void {
 
 /** `unified`: a device page, so this Mac's controls show under every owner. */
 export function BrowserUsePanel({ unified = false }: { unified?: boolean }) {
+  return (
+    <>
+      <BrowserUseGroup unified={unified} />
+      <BrowserDownloadsSetting />
+    </>
+  );
+}
+
+function BrowserUseGroup({ unified }: { unified: boolean }) {
   const organization = useActiveOrganization();
   if (unified || !isFeatureEnabled("cloud-workspaces")) return <LocalBrowserUsePanel />;
   if (!organization && getActiveOrganizationIdSnapshot())

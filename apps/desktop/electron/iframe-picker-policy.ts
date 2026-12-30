@@ -8,6 +8,8 @@
 // decisions pure and testable: which frames receive the picker, and how a
 // renderer-requested element screenshot is bounded to the requesting iframe.
 
+import { htmlFrameKind } from "../shared/html-frame-name";
+
 export const BROWSER_FRAME_NAME_PREFIX = "zeros-browser-";
 export const BROWSER_FRAME_NAME_MAX = 320;
 
@@ -98,8 +100,8 @@ export function parseCaptureRegionArgs(
 ): { frameName: string; rect: CaptureRect; fit?: true } | null {
   if (!args || typeof args !== "object") return null;
   const raw = args as Record<string, unknown>;
-  if (!isBrowserFrameName(raw.frameName)) return null;
-  const { x, y, width, height } = raw;
+  const { frameName, x, y, width, height } = raw;
+  if (typeof frameName !== "string" || !(isBrowserFrameName(frameName) || htmlFrameKind(frameName))) return null;
   if (
     !isBoundedNumber(x) ||
     !isBoundedNumber(y) ||
@@ -112,7 +114,7 @@ export function parseCaptureRegionArgs(
   )
     return null;
   return {
-    frameName: raw.frameName,
+    frameName,
     rect: { x, y, width, height },
     ...(raw.fit === true ? { fit: true as const } : {}),
   };

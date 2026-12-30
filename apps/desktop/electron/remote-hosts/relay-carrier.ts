@@ -100,6 +100,8 @@ export interface RelayConnection {
   readonly ended: Promise<RelayEvidence>;
   readonly closed: boolean;
   readonly slow?: boolean;
+  /** Bytes that were sent and may not have arrived yet. */
+  readonly onTheWay?: number;
   /** After verifying a signed session welcome only. */
   admit(): void;
   send(frame: Buffer): void;
@@ -195,6 +197,7 @@ export async function openDevRelay(
           channel, ended, close,
           get closed() { return closed; },
           get slow() { return slow; },
+          get onTheWay() { return wire!.onTheWay; },
           admit() {
             check(sessionPass && !closed && mayAct());
             wire!.stream.admit();
