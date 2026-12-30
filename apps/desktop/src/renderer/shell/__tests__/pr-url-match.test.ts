@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isActivePrUrl, parsePrUrl } from "../pr/pr-url-match";
+import { isActivePrUrl, parsePrSearch, parsePrUrl } from "../pr/pr-url-match";
 
 const PR_URL = "https://github.com/Acme/Widgets/pull/13";
 
@@ -35,6 +35,23 @@ describe("parsePrUrl", () => {
     ]) {
       expect(parsePrUrl(url)).toBeNull();
     }
+  });
+});
+
+describe("parsePrSearch", () => {
+  it("reads a whole GitHub address or shorthand, ignoring case and surrounding spaces", () => {
+    for (const query of [PR_URL + "/files?diff=split", PR_URL + "#issuecomment-1", "  ACME/widgets#13  "])
+      expect(parsePrSearch(query)).toEqual({ owner: "acme", repo: "widgets", number: 13 });
+  });
+
+  it("accepts the same managed account name in a link and shorthand", () => {
+    expect(parsePrSearch("team_org/widgets#13")).toEqual(parsePrUrl("https://github.com/team_org/widgets/pull/13"));
+  });
+
+  it("leaves other hosts, bare numbers and prose to text search", () => {
+    for (const query of ["#13", "13", "see acme/widgets#13", "acme/widgets#13x", "a/b/c#13",
+      PR_URL + "/files please", "https://git.example.com/acme/widgets/pull/13"])
+      expect(parsePrSearch(query)).toBeNull();
   });
 });
 

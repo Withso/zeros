@@ -5494,6 +5494,10 @@ export function AgentSessionsProvider({
   }, [cloudPrompts, drainNextQueued, handOverToCloud, isLocalQueueChat, removeQueued]);
   useEffect(() => useWorkspaceStore.subscribe(queuedEditsChanged), [queuedEditsChanged]);
 
+  const takeBackQueued = useCallback<SessionsActions["takeBackQueued"]>((chatId, messageId, edit) => {
+    void cloudPrompts.takeBack(chatId, messageId, edit);
+  }, [cloudPrompts]);
+
   const getQueuedDraft = useCallback<SessionsActions["getQueuedDraft"]>((chatId, messageId) =>
     sendQueueRef.current.get(chatId)?.find(entry => entry.bubbleId === messageId)?.cloudQueue?.draft, []);
 
@@ -7509,6 +7513,7 @@ export function AgentSessionsProvider({
       readProviderQuota,
       removeQueued,
       reorderQueued,
+      takeBackQueued,
       getQueuedDraft,
       editQueued,
       steerQueued,
@@ -7557,6 +7562,7 @@ export function AgentSessionsProvider({
       readProviderQuota,
       removeQueued,
       reorderQueued,
+      takeBackQueued,
       getQueuedDraft,
       editQueued,
       steerQueued,

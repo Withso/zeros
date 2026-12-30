@@ -352,6 +352,7 @@ export interface AgentSessionControls {
   removeQueued?(messageId: string): boolean;
   /** Move a waiting QUEUED send before `beforeId` (null = last). */
   reorderQueued?(messageId: string, beforeId: string | null): boolean;
+  takeBackQueued?(messageId: string, edit: boolean): void;
   getQueuedDraft?(messageId: string): import("./sessions-context").CloudQueuedDraft | undefined;
   /** Replace a still-pending QUEUED send's full payload in place (by its
    *  placeholder message id) before it flushes. The payload rides the same

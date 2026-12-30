@@ -76,6 +76,7 @@ export const CloudWorkspaceDocumentSchema = z.object({
   status: z.string().min(1).max(64),
   capabilities: z.object({
     promptOutbox: z.literal(1).optional(),
+    promptTakeBack: z.literal(1).optional(),
     githubPullRequests: z.literal(1).optional(),
     /** gh.prMerge accepts `deleteBranch`. */
     githubDeleteBranch: z.literal(1).optional(),
