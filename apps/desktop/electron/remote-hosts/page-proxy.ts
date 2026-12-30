@@ -2,7 +2,7 @@
 // each request needs a password that only that session was given. Neither it nor an address is ever written down.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { Agent, createServer, request as ask, type ClientRequest, type IncomingMessage, type RequestOptions, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { Socket, type AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { connectPublic, pageTarget, type PageTarget } from "./page-address";
 import { PageRefused, type PageConnection } from "./page-line";
@@ -104,6 +104,8 @@ export async function openPageProxy(routes: PageRoutes): Promise<PageProxy> {
       answered = true;
       // A page that streams hears each piece at once. `flushHeaders` would write other letters.
       response.write("", "latin1");
+      // Right after this error Node calls an answer without a length a whole one, however little of it came.
+      onward.once("error", () => { if (!answer.complete) response.destroy(); });
       answer.on("error", () => {}).once("close", () => { if (!answer.complete) response.destroy(); });
       answer.pipe(response);
     });
@@ -142,7 +144,8 @@ export async function openPageProxy(routes: PageRoutes): Promise<PageProxy> {
       if (client.destroyed) return void there.destroy();
       tunnels.add(client);
       client.once("close", () => { tunnels.delete(client); there.destroy(); });
-      there.on("error", () => {}).once("close", () => client.destroy());
+      // A connection that broke is no end that the page may take for the end of a file.
+      there.on("error", () => {}).once("close", () => { if (there.errored && client instanceof Socket) client.resetAndDestroy(); else client.destroy(); });
       client.write("HTTP/1.1 200 Connection established\r\n\r\n");
       if (head.length) there.write(head);
       client.pipe(there).pipe(client);
