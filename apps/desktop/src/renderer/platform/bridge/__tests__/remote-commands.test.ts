@@ -15,7 +15,7 @@ const size = { cols: 90, rows: 18 };
 const PAGE = 32_768;
 
 /** One terminal that started with a command, as the host answers for it. */
-let output: string, dropped: number, end: TerminalCommandEnd | undefined, gone: boolean, denied: string | undefined, online: boolean;
+let output: string, waits: "pending" | "silent" | undefined, dropped: number, end: TerminalCommandEnd | undefined, gone: boolean, denied: string | undefined, online: boolean;
 let changes: [string, Record<string, unknown>][], limit: string | undefined;
 /** What the computer says of a start whose answer got lost. */
 let lost: (() => { ok: boolean; reason?: string; result?: unknown }) | undefined, paired: boolean, asks: number;
@@ -24,7 +24,7 @@ const refusal = (reason: string) => import("../remote-unavailable").then(({ Remo
 
 beforeEach(() => {
   vi.useFakeTimers();
-  output = ""; dropped = 0; end = undefined; gone = false; denied = undefined; online = true; changes = []; limit = undefined; lost = undefined; paired = true; asks = 0; seen = []; ends = []; reads = 0;
+  output = ""; waits = undefined; dropped = 0; end = undefined; gone = false; denied = undefined; online = true; changes = []; limit = undefined; lost = undefined; paired = true; asks = 0; seen = []; ends = []; reads = 0;
   terminals = new RemoteTerminals({
     host: () => paired ? { name: "studio" } : undefined,
     checkStatus: async () => { asks++; return lost!(); },
@@ -37,7 +37,7 @@ beforeEach(() => {
       if (!("command" in params)) return { terminalId: ID, output: params.after ? "" : `${output}$ `, next: output.length + 2, gap: false };
       reads++;
       const after = params.after ?? 0, from = Math.max(after, dropped), page = output.slice(from - dropped, from - dropped + PAGE), next = from + page.length;
-      return { terminalId: ID, output: page, next, gap: after < dropped, ...(end && next === dropped + output.length && { ended: end }) };
+      return { terminalId: ID, output: page, next, gap: after < dropped, ...(waits && { start: waits }), ...(end && next === dropped + output.length && { ended: end }) };
     },
     operate: async (_destination, operation, params) => {
       changes.push([operation, params]);
@@ -68,7 +68,7 @@ const pass = (ms = 1_500) => vi.advanceTimersByTimeAsync(ms);
 
 describe("a command on a paired computer", () => {
   it("starts under the computer's own name for the terminal, and is read only while somebody looks", async () => {
-    expect(await run()).toEqual({ sessionId, state: { output: "" } });
+    expect(await run()).toEqual({ sessionId, state: { output: "", start: "pending" } });
     expect(changes).toEqual([["PTY_CREATE", { ...size, command: "pnpm test" }]]);
     print("one\r\n");
     await pass();
@@ -138,7 +138,7 @@ describe("a command on a paired computer", () => {
     await pass(10_000);
     state = { state: "succeeded", result: { terminalId: ID } };
     await pass(10_000);
-    expect(await start).toEqual({ sessionId, state: { output: "" } });
+    expect(await start).toEqual({ sessionId, state: { output: "", start: "pending" } });
     expect(changes).toHaveLength(1);
   });
 
@@ -158,6 +158,18 @@ describe("a command on a paired computer", () => {
     const before = asks;
     await pass(60_000);
     expect(asks).toBe(before);
+  });
+
+  it("says that the shell hasn't run it yet, and that it starts, also without a word", async () => {
+    waits = "silent";
+    expect(await find()).toEqual({ sessionId, state: { output: "", start: "silent" } });
+    const stop = watchRemoteCommand(sessionId, true);
+    await pass();
+    expect(seen).toEqual([]);
+    waits = undefined;
+    await pass(3_000);
+    expect(seen).toEqual([{ sessionId, data: "", command: true, aside: true }]);
+    stop();
   });
 
   it("says how it ended after everything it printed, then stops asking", async () => {

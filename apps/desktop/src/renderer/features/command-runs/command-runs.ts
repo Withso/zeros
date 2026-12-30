@@ -39,6 +39,9 @@ export interface CommandRun extends CommandPlace {
 }
 export type SavedCommandRun = Pick<CommandRun, "folder" | "cwd" | "here" | "block" | "at" | "id" | "sessionId" | "size" | "end" | "opened"> & { sessionId: string; started?: true };
 
+/** Its shell said nothing for long and never got to it, but may still. */
+export const isUnstartedRun = ({ phase, sessionId, closed }: Pick<CommandRun, "phase" | "sessionId" | "closed">): boolean => phase === "failed" && !!sessionId && !closed;
+
 export const isActiveRun = ({ phase }: Pick<CommandRun, "phase">): boolean => phase === "waiting" || phase === "starting" || phase === "running" || phase === "stopping";
 
 export interface CommandPorts {
@@ -63,6 +66,9 @@ export interface CommandPorts {
 const KEPT_RUNS = 50;
 const STOP_CHECK_MS = 8_000;
 const ASK_AGAIN_MS = 3_000;
+const START_CHECK_MS = 5_000;
+const ended = (end: TerminalCommandEnd): Pick<CommandRun, "phase" | "end" | "message"> => end.unstarted ? UNSTARTED : { phase: "ended", end };
+const UNSTARTED = { phase: "failed", message: "The command didn't start" } as const;
 
 /** What a command printed, for a view that draws it. */
 export class CommandRunOutput {
@@ -180,12 +186,16 @@ export class CommandRuns {
 
   data({ sessionId, data, command, commandEnd, clear }: PtyDataEvent): void {
     const run = command || commandEnd ? this.of(sessionId) : undefined;
+    if (run && isUnstartedRun(run)) {
+      if (!this.asked.has(run.key)) void this.attach(run.key);
+      return;
+    }
     // Until its computer has answered, the answer brings everything printed so far.
     if (!run || run.away || (run.phase !== "running" && run.phase !== "stopping")) return;
     const output = this.outputs.get(run.key)!;
     if (command && clear) output.replace({ output: data, truncated: true });
     else if (command) output.add(data);
-    if (commandEnd) this.settle(run, { phase: "ended", end: commandEnd });
+    if (commandEnd) this.settle(run, ended(commandEnd));
     else if (data && !run.printed) this.set({ ...run, printed: true });
   }
 
@@ -232,7 +242,7 @@ export class CommandRuns {
   }
 
   private changed(key: string): void {
-    const needed = new Set([...this.runs.values()].filter(run => isActiveRun(run) || run.away).map(run => run.cwd));
+    const needed = new Set([...this.runs.values()].filter(run => isActiveRun(run) || isUnstartedRun(run) || run.away).map(run => run.cwd));
     for (const [cwd, off] of this.places) if (!needed.has(cwd)) { this.places.delete(cwd); off(); }
     for (const cwd of needed) if (!this.places.has(cwd)) {
       this.places.set(cwd, () => {});
@@ -342,12 +352,14 @@ export class CommandRuns {
 
   private found(run: CommandRun, { sessionId, state }: { sessionId: string; state: TerminalCommandState }): void {
     this.outputs.get(run.key)!.replace(state);
-    const { away: _away, restored: _restored, ...rest } = run;
+    const { away: _away, restored: _restored, message: _message, ...rest } = run;
     const next: CommandRun = { ...rest, sessionId, ...(state.output && { printed: true }) };
-    if (state.end) return this.settle(next, { phase: "ended", end: state.end });
+    if (state.end) return this.settle(next, ended(state.end));
     const stopping = run.phase === "stopping";
+    if (state.start === "silent" && !stopping) return this.settle(next, UNSTARTED);
     this.set({ ...next, phase: stopping ? "stopping" : "running" });
     if (stopping) this.askToStop(run.key);
+    else if (state.start) this.later(run.key, START_CHECK_MS, () => void this.attach(run.key));
   }
 
   private askToStop(key: string): void {
@@ -361,7 +373,7 @@ export class CommandRuns {
   /** The connection to a computer changed. */
   private check(cwd: string, resumed: boolean): void {
     for (const run of [...this.runs.values()]) {
-      if (run.cwd !== cwd || run.phase === "waiting" || (!isActiveRun(run) && !run.away)) continue;
+      if (run.cwd !== cwd || run.phase === "waiting" || !(isActiveRun(run) || isUnstartedRun(run) || run.away)) continue;
       if (this.ports.gone(cwd) && run.sessionId) this.missing(run);
       else if (!this.ports.online(cwd)) { if (!run.away) this.set({ ...run, away: true }); }
       else if (run.sessionId ? run.away || (resumed && run.phase !== "starting") : false) void this.attach(run.key);

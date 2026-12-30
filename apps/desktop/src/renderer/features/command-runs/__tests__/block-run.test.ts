@@ -106,6 +106,14 @@ describe("a run", () => {
     expect(box()!.textContent).toBe("Exited with code 1");
   });
 
+  it("says that a command didn't start whose shell never got to it, with Run back and its terminal to look at", async () => {
+    await show();
+    await click("Run");
+    await answer({ start: "silent" });
+    expect(box()!.textContent).toBe("The command didn't start");
+    expect(buttons()).toEqual(["Run", expect.stringMatching(/copy/i), "Open terminal", "Close"]);
+  });
+
   it("says that it was stopped because nobody asked for it", async () => {
     await show();
     await click("Run");

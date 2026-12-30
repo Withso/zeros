@@ -9,7 +9,7 @@ import { watchCloudTerminalView } from "../../platform/bridge/direct-terminals";
 import { watchRemoteCommand } from "../../platform/bridge/pty-bridge";
 import { BLOCK_RESIZED_EVENT } from "../agent/renderers/use-text-reveal";
 import { commandOf } from "./command-block";
-import { commandBlockKey, isActiveRun, type CommandPlace, type CommandRun } from "./command-runs";
+import { commandBlockKey, isActiveRun, isUnstartedRun, type CommandPlace, type CommandRun } from "./command-runs";
 import { openRunTerminal } from "./open-run";
 import { RunOutput, WaitingForOutput } from "./run-output";
 import { runSize } from "./run-size";
@@ -122,10 +122,10 @@ function RunBox({ run, onScreen }: { run: CommandRun; onScreen: boolean }) {
     grown.observe(at);
     return () => { seen.disconnect(); grown.disconnect(); };
   }, []);
-  const { key, sessionId, cwd, printed, phase } = run, active = isActiveRun(run), shown = near && onScreen;
-  useEffect(() => sessionId && active ? watchRemoteCommand(sessionId, shown) : undefined, [sessionId, active, shown]);
+  const { key, sessionId, cwd, printed, phase } = run, active = isActiveRun(run), heard = active || isUnstartedRun(run), shown = near && onScreen;
+  useEffect(() => sessionId && heard ? watchRemoteCommand(sessionId, shown) : undefined, [sessionId, heard, shown]);
   // Main renews a cloud workspace's direct terminal grant only while a view of it is shown.
-  useEffect(() => active ? watchCloudTerminalView(cwd, shown) : undefined, [cwd, active, shown]);
+  useEffect(() => heard ? watchCloudTerminalView(cwd, shown) : undefined, [cwd, heard, shown]);
   const { words, mark } = status(run), output = commandRuns.output(key), started = !!sessionId && phase !== "starting";
   return (
     <div ref={box} data-command-run={phase} data-find-skip="" className="zeros-md-command-run border-border2 bg-bg1 overflow-hidden rounded-lg border select-none">

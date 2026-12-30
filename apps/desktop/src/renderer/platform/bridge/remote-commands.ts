@@ -1,11 +1,11 @@
 import { parseRemoteScopedId, remoteScopedId, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
-import type { TerminalCommandEnd, TerminalCommandState } from "@zeros/protocol/terminal-command";
+import type { TerminalCommandEnd, TerminalCommandStart, TerminalCommandState } from "@zeros/protocol/terminal-command";
 import { TERMINAL_BUFFER, TERMINAL_PAGE, terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import { notifyRemoteRouter } from "./remote-router";
 import { RemoteRefusedError } from "./remote-unavailable";
 
 type Size = { cols: number; rows: number };
-type Page = { output: string; next: number; gap: boolean; ended?: TerminalCommandEnd };
+type Page = { output: string; next: number; gap: boolean; start?: TerminalCommandStart; ended?: TerminalCommandEnd };
 interface Host {
   terminal(key: string, params: TerminalQuery): Promise<object>;
   start(target: RemoteWorkspaceTarget, params: Size & { command: string }): Promise<unknown>;
@@ -25,6 +25,8 @@ interface Command {
   readonly target: RemoteWorkspaceTarget;
   readonly terminalId: string;
   next: number;
+  /** Its shell hasn't run it yet. */
+  start?: TerminalCommandStart;
   ended: boolean;
   reading: boolean;
   delay: number;
@@ -44,14 +46,14 @@ export class RemoteCommands {
   async start(target: RemoteWorkspaceTarget, size: Size, command: string): Promise<{ sessionId: string; state: TerminalCommandState }> {
     const { terminalId } = terminalResults.PTY_CREATE.parse(await this.host.start(target, { ...size, command })), held = this.hold(target, terminalId);
     this.schedule(held, UNSEEN_MS);
-    return { sessionId: held.id, state: { output: "" } };
+    return { sessionId: held.id, state: { output: "", start: "pending" } };
   }
 
   /** Everything the host still has of it, or null once it is gone. */
   async find(sessionId: string): Promise<{ sessionId: string; state: TerminalCommandState } | null> {
     const { hostId, workspaceId, id } = parseRemoteScopedId(sessionId)!;
     const command = this.commands.get(sessionId) ?? this.hold({ hostId, workspaceId }, id);
-    let output = "", after = 0, truncated = false, end: TerminalCommandEnd | undefined;
+    let output = "", after = 0, truncated = false, start: TerminalCommandStart | undefined, end: TerminalCommandEnd | undefined;
     try {
       // One buffer at most: a command may never stop printing, and the rest follows as it comes.
       for (let i = 0; i <= TERMINAL_BUFFER / TERMINAL_PAGE; i++) {
@@ -59,7 +61,7 @@ export class RemoteCommands {
         truncated ||= page.gap;
         output = page.gap ? page.output : output + page.output;
         after = page.next;
-        end = page.ended;
+        ({ start, ended: end } = page);
         if (end || !page.output) break;
       }
     } catch (error) {
@@ -67,9 +69,9 @@ export class RemoteCommands {
       this.forget(command);
       return null;
     }
-    Object.assign(command, { next: after, ended: !!end, refused: 0 });
+    Object.assign(command, { next: after, start, ended: !!end, refused: 0 });
     this.schedule(command, this.shown.has(command.id) ? FAST_MS : UNSEEN_MS);
-    return { sessionId, state: { output, ...(truncated && { truncated }), ...(end && { end }) } };
+    return { sessionId, state: { output, ...(truncated && { truncated }), ...(start && { start }), ...(end && { end }) } };
   }
 
   stop(sessionId: string): void {
@@ -157,9 +159,10 @@ export class RemoteCommands {
       const page = await this.page(command, from);
       // Found again meanwhile, with everything up to a later position.
       if (this.commands.get(command.id) !== command || command.next !== from) return;
-      Object.assign(command, { next: page.next, refused: 0 });
+      const started = !!command.start && !page.start;
+      Object.assign(command, { next: page.next, start: page.start, refused: 0 });
       full = page.output.length === TERMINAL_PAGE;
-      if (page.output) {
+      if (page.output || started) {
         command.delay = FAST_MS;
         notifyRemoteRouter({ type: "PTY_DATA", sessionId: command.id, data: page.output, command: true, aside: true, ...(page.gap && { clear: true }) });
       }

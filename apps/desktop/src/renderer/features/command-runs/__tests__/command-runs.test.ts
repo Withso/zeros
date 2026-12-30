@@ -59,6 +59,93 @@ async function running(output = "") {
   await world.last.answer(answered(world.last.sessionId, { output }));
 }
 
+describe("a run whose shell never gets to it", () => {
+  const passes = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const waiting = async (start: TerminalCommandState["start"]) => {
+    const asked = world.asked.length;
+    await passes(5_000);
+    expect(world.asked).toHaveLength(asked + 1);
+    expect(world.last.command).toEqual({ attach: true });
+    await world.last.answer(answered(run()!.sessionId!, { start }));
+  };
+  beforeEach(async () => {
+    world.runs.start(block, place, size);
+    await tick();
+    await world.last.answer(answered(world.last.sessionId, { start: "pending" }));
+  });
+
+  it("says that it didn't start once the shell is silent, and leaves its terminal to open, close or run again", async () => {
+    await waiting("pending");
+    expect(run()).toMatchObject({ phase: "running" });
+    await waiting("silent");
+    expect(run()).toMatchObject({ phase: "failed", message: "The command didn't start" });
+    expect(run()!.closed).toBeUndefined();
+    const asked = world.asked.length, sessionId = run()!.sessionId!;
+    await passes(60_000);
+    expect(world.asked).toHaveLength(asked);
+    expect([...world.hidden.keys()]).toEqual([sessionId]);
+    world.runs.start(block, place, size);
+    expect(world.ended).toEqual([sessionId]);
+    expect(run()).toMatchObject({ phase: "starting" });
+    expect(run()!.message).toBeUndefined();
+  });
+
+  it("shows it when it starts after all, such as after an answer in its terminal", async () => {
+    await waiting("silent");
+    const { sessionId } = world.runs.open(key)!;
+    world.runs.data({ sessionId: sessionId!, data: "a word of the shell" });
+    expect(run()).toMatchObject({ phase: "failed" });
+    const asked = world.asked.length;
+    data("");
+    await tick();
+    data("one\r\n");
+    await tick();
+    expect(world.asked).toHaveLength(asked + 1);
+    await world.last.answer(answered(sessionId!, { output: "one\r\n" }));
+    expect(run()).toMatchObject({ phase: "running", printed: true, opened: true });
+    expect(run()!.message).toBeUndefined();
+    data("two\r\n");
+    end(0);
+    expect(printed()).toBe("one\r\ntwo\r\n");
+    expect(run()).toMatchObject({ phase: "ended", end: { exitCode: 0 } });
+  });
+
+  it("says so as well when the shell left before it, whichever way that is heard", async () => {
+    const unstarted = { end: { exitCode: null, unstarted: true as const } };
+    world.runs.data({ sessionId: run()!.sessionId!, data: "", commandEnd: unstarted.end });
+    expect(run()).toMatchObject({ phase: "failed", message: "The command didn't start" });
+    world.runs.start(block, place, size);
+    await tick();
+    await world.last.answer(answered(world.last.sessionId, unstarted));
+    expect(run()).toMatchObject({ phase: "failed", message: "The command didn't start" });
+  });
+
+  it("hears of a start that came while its computer was away", async () => {
+    await waiting("silent");
+    await world.connection(false);
+    expect(run()).toMatchObject({ phase: "failed", message: "The command didn't start" });
+    await world.connection(true);
+    await world.last.answer(answered(run()!.sessionId!, { output: "one\r\n", end: { exitCode: 0 } }));
+    expect(run()).toMatchObject({ phase: "ended", end: { exitCode: 0 } });
+    expect(printed()).toBe("one\r\n");
+    expect(world.followers.size).toBe(0);
+  });
+
+  it("asks no more once it has started, was stopped, or its terminal is gone", async () => {
+    await waiting(undefined);
+    const asked = world.asked.length;
+    await passes(60_000);
+    expect(world.asked).toHaveLength(asked);
+    world.runs.stop(key);
+    end(null, true);
+    world.runs.start(block, place, size);
+    await tick();
+    await world.last.answer(answered(world.last.sessionId, { start: "silent" }));
+    world.runs.exit({ sessionId: run()!.sessionId!, exitCode: 0, signal: null });
+    expect(run()).toMatchObject({ phase: "failed", closed: true });
+  });
+});
+
 describe("a run", () => {
   it("shows what the command prints and how it ended, and nothing of the shell", async () => {
     world.runs.start(block, place, size, { at: 5 });

@@ -444,8 +444,8 @@ export class HostTerminals {
       if (!page) throw unavailable();
       // An app that has it on screen asks again and again. A connection alone says nothing: the app may have forgotten it.
       session.started!.unattendedSince = performance.now();
-      const { output, next, gap, end } = page;
-      return { terminalId, output, next, gap, ended: end, closed: session.gone ? true as const : undefined };
+      const { output, next, gap, start, end } = page;
+      return { terminalId, output, next, gap, start, ended: end, closed: session.gone ? true as const : undefined };
     }
     const closed = this.sessions.get(terminalId);
     if (closed && "until" in closed) {

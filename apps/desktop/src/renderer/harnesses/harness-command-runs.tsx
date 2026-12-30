@@ -1,5 +1,5 @@
 // Commands in a chat's replies: the real chat page and terminal panel over an engine in memory that runs nothing. Each command has a
-// script of what it prints. ?in=cloud or studio (another computer; else this Mac), ?asleep, ?more, ?light, ?writing (the reply is still being written).
+// script of what it prints. ?in=cloud or studio (another computer; else this Mac), ?asleep, ?stuck (the shell waits for an answer before it runs anything), ?more, ?light, ?writing (the reply is still being written).
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
@@ -48,10 +48,11 @@ if (cloud) cloudState(query.has("asleep") ? "stopped" : "ready");
 upsertProject({ repoRoot: "/Users/arun/code/web", name: "web", isGitRepository: true, originUrl: "https://github.com/acme/web.git" });
 
 // ── The engine ──────────────────────────────────────────
-interface Shell { sessionId: string; cwd: string; command: boolean; output: string; end?: TerminalCommandEnd; shown: boolean; timers: ReturnType<typeof setTimeout>[]; createdAt: number }
+interface Shell { sessionId: string; cwd: string; command: boolean; output: string; end?: TerminalCommandEnd; shown: boolean; answered?: true; timers: ReturnType<typeof setTimeout>[]; createdAt: number }
 const listeners = new Map<string, Set<(message: never) => void>>(), shells = new Map<string, Shell>(), sent: Record<string, unknown>[] = [];
 const emit = (type: string, payload: Record<string, unknown> = {}) => { for (const listener of listeners.get(type) ?? []) listener({ type, ...payload } as never); };
 let answers = true;
+const QUESTION = "[oh-my-zsh] Would you like to update? [Y/n] ", stuck = query.has("stuck"), waits = (shell: Shell) => stuck && !shell.answered && { start: "silent" as const };
 const print = (shell: Shell, data: string) => { shell.output += data; if (answers) emit("PTY_DATA", { sessionId: shell.sessionId, data, command: true }); };
 const finish = (shell: Shell, end: TerminalCommandEnd) => {
   if (shell.end) return;
@@ -92,12 +93,12 @@ const request = async (message: Record<string, unknown>) => {
     const found = !!shell;
     if (!shell) {
       shells.set(sessionId, shell = { sessionId, cwd: String(message.cwd), command: !!command, output: "", shown: !command, timers: [], createdAt: Date.now() });
-      if (command?.run) run(shell, command.run);
+      if (command?.run && !stuck) run(shell, command.run);
     }
     if (command?.show) { shell.shown = true; queueMicrotask(() => emit("PTY_TERMINALS_CHANGED")); }
     await new Promise(resolve => setTimeout(resolve, 40));
     return { type: "PTY_CREATED", sessionId, cwd: shell.cwd, pid: 1, cols: message.cols, rows: message.rows, shell: "zsh", reattached: found,
-      replay: shell.command ? shell.output + (shell.end ? PROMPT : "") : PROMPT, ...(command && { command: { output: shell.output, ...(shell.end && { end: shell.end }) } }) };
+      replay: stuck ? QUESTION : shell.command ? shell.output + (shell.end ? PROMPT : "") : PROMPT, ...(command && { command: { output: shell.output, ...waits(shell), ...(shell.end && { end: shell.end }) } }) };
   }
   if (message.op === "settings.resolve") return { type: "WORKSPACE_RESPONSE", result: { effective: {}, sources: {}, warnings: [] } };
   if (message.op === "workspace.list") return { type: "WORKSPACE_RESPONSE", result: { workspaces: [] } };
@@ -107,7 +108,7 @@ const send = (message: Record<string, unknown>) => {
   sent.push(message);
   const shell = shells.get(String(message.sessionId));
   if (!shell) return;
-  if (message.type === "PTY_WRITE") { shell.output += String(message.data); emit("PTY_DATA", { sessionId: shell.sessionId, data: message.data }); }
+  if (message.type === "PTY_WRITE" && waits(shell)) { shell.answered = true; print(shell, ""); run(shell, "true"); } else if (message.type === "PTY_WRITE") { shell.output += String(message.data); emit("PTY_DATA", { sessionId: shell.sessionId, data: message.data }); }
   if (message.type === "PTY_KILL") {
     if (!message.stop) return lose(shell);
     setTimeout(() => { print(shell, "^C\r\n"); finish(shell, { exitCode: 130, stopped: true }); }, 400);
@@ -140,7 +141,7 @@ const elsewhere = studio ? new RemoteHostBridge({ active: () => true, commands: 
     if (!asked.terminalId) return ok({ terminals: [...shells.values()].filter(({ shown }) => shown).map(({ sessionId }) => ({ terminalId: sessionId })) });
     const shell = shells.get(asked.terminalId);
     if (!shell) return refused("failed");
-    return ok({ terminalId: shell.sessionId, ...page(shell.output + (asked.command || !shell.end && shell.command ? "" : PROMPT), asked.after), ...(asked.command && shell.end && { ended: shell.end }) });
+    return ok({ terminalId: shell.sessionId, ...page(stuck && !asked.command ? QUESTION : shell.output + (asked.command || !shell.end && shell.command ? "" : PROMPT), asked.after), ...(asked.command && waits(shell)), ...(asked.command && shell.end && { ended: shell.end }) });
   },
   operate: async (_host: string, operation: string, _to: unknown, params: { terminalId?: string; command?: string; stop?: true }) => {
     const terminalId = params.terminalId ?? crypto.randomUUID();
@@ -148,7 +149,7 @@ const elsewhere = studio ? new RemoteHostBridge({ active: () => true, commands: 
     if (operation === "PTY_CREATE" && !params.terminalId) {
       const shell: Shell = { sessionId: terminalId, cwd: folder, command: !!params.command, output: "", shown: !params.command, timers: [], createdAt: Date.now() };
       shells.set(terminalId, shell);
-      if (params.command) run(shell, params.command);
+      if (params.command && !stuck) run(shell, params.command);
     } else if (operation === "PTY_CREATE" && shells.has(terminalId)) shells.get(terminalId)!.shown = true;
     else if (operation === "PTY_KILL") send({ type: operation, sessionId: terminalId, stop: params.stop });
     return ok({ terminalId });

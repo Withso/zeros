@@ -11,14 +11,19 @@ export const TERMINAL_COMMANDS_CAPABILITY = "terminal-commands-v1";
 export const TERMINAL_COMMAND_MAX = 8_192;
 /** What Ctrl+C didn't end by then is ended for good, with everything it started. */
 export const TERMINAL_COMMAND_STOP_MS = 3_000;
+/** A shell that says nothing for this long and hasn't run its command doesn't seem busy with the person's files any more. */
+export const TERMINAL_COMMAND_START_MS = 10_000;
 /** Kept of what a command printed, its latest part. */
 export const TERMINAL_COMMAND_OUTPUT = 256 * 1024;
 
-/** `unattended`: nobody's app had been there for a day. */
-export interface TerminalCommandEnd { exitCode: number | null; stopped?: true | "unattended" }
+/** `unattended`: nobody's app had been there for a day. `unstarted`: its shell left before it ran it. */
+export interface TerminalCommandEnd { exitCode: number | null; stopped?: true | "unattended"; unstarted?: true }
+/** Its shell has yet to run it. `silent`: and has said nothing for long, such as one that waits for an answer. */
+export type TerminalCommandStart = "pending" | "silent";
 /** Where a command stands, for a view that attaches to it. `end` is absent while it runs. */
-export interface TerminalCommandState { output: string; truncated?: true; end?: TerminalCommandEnd }
-/** Output of the terminal in its order. `command`: printed by the command, not by the shell before or after it. */
+export interface TerminalCommandState { output: string; truncated?: true; start?: TerminalCommandStart; end?: TerminalCommandEnd }
+/** Output of the terminal in its order. `command`: printed by the command, not by the shell before or after it. Its first one is
+ * empty when it starts without a word. */
 export type TerminalCommandPart = { data: string; command?: true; end?: undefined } | { end: TerminalCommandEnd };
 /** `run` starts a terminal that no list shows until `show`; on an id in use it only attaches. `attach` never starts one. */
 export type TerminalCommandRequest = { run: string } | { attach: true } | { show: true };
@@ -85,6 +90,8 @@ export class TerminalCommand {
   private phase: "starting" | "running" | "after" = "starting";
   private held = "";
   private stopping: true | "unattended" | undefined;
+  /** When its shell last said something. */
+  private heard = Date.now();
   private readonly kept = new TerminalCommandOutput();
   end: TerminalCommandEnd | undefined;
 
@@ -103,11 +110,13 @@ export class TerminalCommand {
     let text = this.held + data;
     this.held = "";
     if (this.phase === "starting") {
+      this.heard = Date.now();
       const at = text.indexOf(this.startMark);
       if (at < 0) { this.hold(text, this.startMark, parts); return parts; }
       if (at) parts.push({ data: text.slice(0, at) });
       text = text.slice(at + this.startMark.length);
       this.phase = "running";
+      if (!text) parts.push({ data: "", command: true });
     }
     for (let from = 0; ;) {
       const at = text.indexOf(this.endMark, from);
@@ -142,7 +151,8 @@ export class TerminalCommand {
     if (this.phase === "running") this.print(this.held, parts);
     else if (this.held) parts.push({ data: this.held });
     this.held = "";
-    this.finish(exitCode, parts);
+    // The code of a shell that never ran it says nothing of it.
+    this.finish(this.starting ? null : exitCode, parts);
     return parts;
   }
 
@@ -155,16 +165,20 @@ export class TerminalCommand {
 
   get state(): TerminalCommandState {
     const { data, start } = this.kept.read();
-    return { output: start ? this.kept.prefix + data : data, ...(start ? { truncated: true as const } : {}), ...(this.end ? { end: this.end } : {}) };
+    return { output: start ? this.kept.prefix + data : data, ...(start ? { truncated: true as const } : {}), ...this.waits, ...(this.end ? { end: this.end } : {}) };
+  }
+
+  private get waits(): Pick<TerminalCommandState, "start"> {
+    return this.starting ? { start: Date.now() - this.heard < TERMINAL_COMMAND_START_MS ? "pending" : "silent" } : {};
   }
 
   /** The command's output from `after` on, at most `length` of it, for a view that asks in pages. */
-  page(after: number, length: number): { output: string; next: number; gap: boolean; end?: TerminalCommandEnd } | null {
+  page(after: number, length: number): { output: string; next: number; gap: boolean; start?: TerminalCommandStart; end?: TerminalCommandEnd } | null {
     if (after > this.kept.end) return null;
     const { data, start } = this.kept.read();
     const gap = after < start, at = Math.max(after, start), prefix = gap ? this.kept.prefix : "";
     const output = data.slice(at - start, at - start + length - prefix.length), next = at + output.length;
-    return { output: prefix + output, next, gap, ...(this.end && next === this.kept.end ? { end: this.end } : {}) };
+    return { output: prefix + output, next, gap, ...this.waits, ...(this.end && next === this.kept.end ? { end: this.end } : {}) };
   }
 
   private hold(text: string, mark: string, parts: TerminalCommandPart[]): void {
@@ -183,8 +197,8 @@ export class TerminalCommand {
   }
 
   private finish(exitCode: number | null, parts: TerminalCommandPart[]): void {
+    this.end = { exitCode, ...(this.stopping ? { stopped: this.stopping } : this.starting ? { unstarted: true } : {}) };
     this.phase = "after";
-    this.end = { exitCode, ...(this.stopping ? { stopped: this.stopping } : {}) };
     parts.push({ end: this.end });
   }
 }

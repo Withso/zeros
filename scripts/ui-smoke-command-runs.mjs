@@ -73,6 +73,16 @@ export async function runCommandRunsSmoke({ page, check, harnessBase }) {
   await expect(page.locator("[data-command-run]")).toHaveCount(1);
   await expect(terminal).toContainText("1 failed");
 
+  await open("?stuck");
+  await bar(0).getByRole("button", { name: "Run" }).click();
+  await expect(status).toHaveText("The command didn't start");
+  await expect(bar(0).getByRole("button", { name: "Run" })).toHaveCount(1);
+  await box.getByRole("button", { name: "Open terminal" }).click();
+  await expect(page.getByRole("region", { name: "Terminal" }).or(page.locator("[data-terminal-session]")).first()).toContainText("Would you like to update?");
+  await page.keyboard.type("n");
+  await expect(status).toHaveText("Exited with code 0");
+  check("a command whose shell waits says so, and runs once its terminal got the answer", true);
+
   await open("?in=cloud&more&light");
   const last = bar(2).getByRole("button", { name: "Run in cloud" });
   await last.focus();
