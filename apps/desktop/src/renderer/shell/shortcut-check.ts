@@ -37,8 +37,13 @@ export const keysTexts = (slots: readonly ShortcutState[], states: ShortcutState
 
 /** The shortcut that has these keys in the same place. */
 export function shortcutOwner(id: string, keys: ShortcutKeys, states: ShortcutStates): ShortcutState | null {
-  const { row } = states.get(id)!;
-  return [...states.values()].find((other) => other.id !== id && sharePlace(other.row, row) && other.now && sameShortcutKeys(keys, other, other.now)) ?? null;
+  const slot = states.get(id)!;
+  const restoring = sameShortcutKeys(keys, slot);
+  return [...states.values()].find((other) => {
+    // A selection action and its fallback intentionally share their standard keys.
+    if (restoring && other.standard === slot.standard && !other.now?.code) return false;
+    return other.id !== id && sharePlace(other.row, slot.row) && other.now && sameShortcutKeys(keys, other, other.now);
+  }) ?? null;
 }
 
 export function takenText(owner: ShortcutState): string {

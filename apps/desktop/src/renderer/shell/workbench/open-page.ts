@@ -1,5 +1,7 @@
 import { useWorkspaceStore, workbenchScopeForFolder, type Action } from "../../state/workspace-store";
-import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
+import { pagesOfAnotherComputer, workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
+import { browserFrameName } from "../../features/browser/browser-frame-name";
+import { askRemotePage } from "../../features/browser/use-remote-page";
 import { canonicalBrowsableHttpUrl, createBrowserTab, defaultScopeFor, type BrowserPreviewSource, type WorkbenchTab } from "./tab-model";
 
 export interface BrowserOpenOptions {
@@ -48,5 +50,7 @@ export function openPage(folder: string, options: BrowserOpenOptions): boolean {
   const scope = workbenchScopeForFolder(folder), { workbenchByScope, dispatch } = useWorkspaceStore.getState();
   const { tabs, activeId } = workbenchByScope[scope] ?? defaultScopeFor(scope), action = planBrowserOpen(tabs, activeId, options);
   if (action) dispatch({ ...action, scope });
+  // Its tab is there. If the person stopped its page, this asks for it.
+  if (action?.type === "ACTIVATE_WORKBENCH_TAB" && options.url && pagesOfAnotherComputer(folder)) void askRemotePage({ do: "visit", tab: browserFrameName(action.id, scope) });
   return !!action;
 }

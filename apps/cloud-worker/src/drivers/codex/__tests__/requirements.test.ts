@@ -61,6 +61,33 @@ describe("cloud Codex managed requirements", () => {
     expect(params("turn/start")).toMatchObject({ approvalsReviewer: "user" });
   });
 
+  it.each([managed(null, null, ["auto_review"]), managed(null, null, null, ["gpt-6.1-sol"])])(
+    "keeps never in Full access under mandatory automatic review (%j)", async policy => {
+      native.requirements = policy;
+      const { driver } = await open("full-access");
+      await driver.prompt([{ type: "text", text: "Work" }]);
+      for (const method of ["thread/start", "turn/start"])
+        expect(params(method)).toMatchObject({ approvalPolicy: "never", approvalsReviewer: "auto_review" });
+    });
+
+  it("keeps the child's Full access decisions after the parent ends, until the next dispatch", async () => {
+    const { driver } = await open("full-access");
+    await driver.prompt([{ type: "text", text: "Work" }]);
+    await driver.setMode("read-only");
+    const ask = native.options!.onRequest;
+    const child = { threadId: "child", turnId: "child-turn" };
+    const tool = { ...child, mode: "form", message: "Use tool?", requestedSchema: { type: "object", properties: {} },
+      _meta: { codex_approval_kind: "mcp_tool_call" } };
+    expect(await ask("mcpServer/elicitation/request", tool, 1)).toMatchObject({ action: "accept" });
+    expect(await ask("item/commandExecution/requestApproval", child, 2)).toEqual({ decision: "decline" });
+    expect(await ask("mcpServer/elicitation/request", { ...tool, threadId: "thread-managed" }, 3)).toMatchObject({ action: "cancel" });
+    expect(await ask("mcpServer/elicitation/request", { ...child, mode: "form", requestedSchema: {
+      type: "object", properties: { target: { type: "string" } },
+    } }, 4)).toMatchObject({ action: "cancel" });
+    await driver.prompt([{ type: "text", text: "Plan" }]);
+    expect(await ask("mcpServer/elicitation/request", tool, 5)).toMatchObject({ action: "cancel" });
+  });
+
   it("sends the reviewer managed policy allows when it excludes the person", async () => {
     native.requirements = managed(null, null, ["auto_review"]);
     const { driver } = await open("read-only");
@@ -102,11 +129,18 @@ describe("cloud Codex managed requirements", () => {
     expect(params("thread/start")).toBeUndefined();
   });
 
+  it("keeps never on thread and turn when managed policy excludes granular approvals", async () => {
+    native.requirements = managed(["never"], null);
+    const { driver } = await open("full-access");
+    await driver.prompt([{ type: "text", text: "Work" }]);
+    for (const method of ["thread/start", "turn/start"]) expect(params(method).approvalPolicy).toBe("never");
+  });
+
   it("keeps Full access unrestricted when the method is unavailable", async () => {
     native.requirements = new Error("Invalid request: unknown variant `configRequirements/read`");
     const { events } = await open("full-access");
 
-    expect(params("thread/start")).toMatchObject({ approvalPolicy: "never", sandbox: "danger-full-access" });
+    expect(params("thread/start")).toMatchObject({ approvalPolicy: { granular: { mcp_elicitations: true } }, sandbox: "danger-full-access" });
     expect(events.some(event => event.update.sessionUpdate === "current_mode_update")).toBe(false);
   });
 

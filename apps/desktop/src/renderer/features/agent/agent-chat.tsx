@@ -186,7 +186,8 @@ import {
   registerLiveChatTextAttachmentStager,
   waitForPendingTextAttachmentDeliveries,
 } from "./composer-text-attachment-delivery";
-import { registerLiveChatFileStager } from "./composer-file-attachment-delivery";
+import { listenForMessageBoxKeys } from "./message-box-keys";
+import { focusLiveChatComposer, registerLiveChatFileStager } from "./composer-file-attachment-delivery";
 import { createForkedChat } from "./fork-chat";
 import { forkIntoNewTab } from "./fork-chat-tab";
 import { markSideChatSeedSent, openSideChat as openSideChatFrom, publishReplacementChat, publishSideChat, sideChatHandoffFor, useSideChatSeed, warmSideChat as warmSideChatFrom, type SideChatSource } from "./side-chat";
@@ -342,7 +343,7 @@ import { tailTurnInFlight } from "./tail-indicators";
 import { cloudPresentationRunning } from "./cloud-turn-presentation";
 import { pickActiveWorkflow } from "./workflow-activity";
 import { stabilizeTurns } from "./stable-turns";
-import { turnFailureForCard } from "./turn-failure";
+import { turnFailureForCard, WORKSPACE_START_FAILED } from "./turn-failure";
 import { watchChatScrollbarReveal } from "./chat-scrollbar-reveal";
 import { JumpToLatestButton } from "./jump-pills";
 import {
@@ -1200,7 +1201,8 @@ function AgentChatBody({
   );
   const retryTurn = useCallback(
     (prompt: AgentTextMessage, events: AgentMessage[], newChat: boolean) => {
-      if (!chatId || !interactive) return Promise.resolve();
+      // A retry already requested can outlast the visible chat while its workspace starts.
+      if (!chatId || readOnly) return Promise.resolve();
       return retryAgentTurn({ chatId, prompt, events, newChat }, {
         sessions: agentSessions,
         getChat: (id) => useWorkspaceStore.getState().chats.find((chat) => chat.id === id),
@@ -1212,7 +1214,7 @@ function AgentChatBody({
         throw error;
       });
     },
-    [agentSessions, chatId, dispatch, interactive],
+    [agentSessions, chatId, dispatch, readOnly],
   );
   const compactAndRetryTurn = useCallback(
     (prompt: AgentTextMessage, events: AgentMessage[]) => {
@@ -3892,6 +3894,16 @@ function AgentChatBody({
       dispatch({ type: "SET_ACTIVE_CHAT", id: chatId });
     }
   }, [chatId, dispatch]);
+  const ownsComposerKeys = interactive && !askCollapsed && editingMessageId === null &&
+    composerOwnsFocus({ chatId, activeChatId, composerConcealed, cardHoldsKeyboard });
+  useEffect(() => {
+    if (!ownsComposerKeys || !chatId || !composerEditor || canvasComposerSlot) return;
+    return listenForMessageBoxKeys(composerEditor.view.dom, () => {
+      const state = useWorkspaceStore.getState();
+      return state.activePage === "workspace" && state.activeChatId === chatId;
+    }, () => focusLiveChatComposer(chatId));
+  }, [ownsComposerKeys, chatId, composerEditor, canvasComposerSlot]);
+
   useComposerKeyboard({
     chatId,
     activeChatId,
@@ -5007,8 +5019,7 @@ function AgentChatBody({
   );
   useAttachFilesShortcut(
     composerCardRef,
-    interactive && !askCollapsed && editingMessageId === null &&
-      composerOwnsFocus({ chatId, activeChatId, composerConcealed, cardHoldsKeyboard }),
+    ownsComposerKeys,
     handleAttachFiles,
   );
   const openTranscriptPicker = useCallback(
@@ -5636,6 +5647,7 @@ function AgentChatBody({
             },
             // A waiting message says it on its own card.
             wake: queueWaits && dockQueue.length > 0 ? null : <CloudWakeRow folder={chatThread?.folder} onWake={focusComposer}
+              startFailureCard={turns.at(-1)?.userPrompt?.recoveryFailure?.kind === WORKSPACE_START_FAILED}
               reasonShown={session.cloudSendWait?.state === "failed" && dockQueue.length > 0} />,
             asks: (
               <>

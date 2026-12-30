@@ -2,6 +2,9 @@ import type { DriverOpen } from "../driver";
 import { redactDriverValue } from "../driver";
 
 export const CLOUD_INPUT_TIMEOUT_MS = 15 * 60_000;
+// Both the gateway and the native client have fixed outer deadlines. Allow
+// successive questions, but cap their combined wait at four full card windows.
+export const MCP_INPUT_BUDGET_MS = 4 * CLOUD_INPUT_TIMEOUT_MS;
 
 export function cleanInteraction<T>(value: T, input: DriverOpen): T {
   return redactDriverValue(value, input);

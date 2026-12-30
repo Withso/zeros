@@ -19,6 +19,7 @@ import type { ResumedMessage } from "./limit-resume";
 
 // Shared across retained surfaces/remounts; entries live only during a retry.
 const pending = new Set<string>();
+const pendingCloudPrompts = new Set<string>();
 
 function readRetryTranscript(
   source: ChatThread,
@@ -117,7 +118,6 @@ export async function retryAgentTurn(
   deps: RetryDependencies,
 ): Promise<void> {
   const { chatId, prompt } = request;
-  if (pending.has(chatId)) return;
   const source = deps.getChat(chatId);
   const sourceSession = deps.sessions.getSession(chatId);
   if (!source?.agentId || !sourceSession) return;
@@ -125,11 +125,14 @@ export async function retryAgentTurn(
     // Durable failures stay retryable even when a later message is pending.
     // Recovery reads the original receipt first and uses the saved bytes; it
     // neither starts a bridge request nor reconstructs files from an idle VM.
-    pending.add(chatId);
+    const key = JSON.stringify([chatId, prompt.id]);
+    if (pendingCloudPrompts.has(key)) return;
+    pendingCloudPrompts.add(key);
     try { await deps.sessions.recoverCloudPrompt(chatId, prompt.id, true, ...(request.resumeAs ? [request.resumeAs] : [])); }
-    finally { pending.delete(chatId); }
+    finally { pendingCloudPrompts.delete(key); }
     return;
   }
+  if (pending.has(chatId)) return;
   if (request.resumeAs && isCloudWorkspace(source.folder)) return;
   const sourceGeneration = deps.sessions.getSendGeneration(chatId);
   const ownsSource = () => ownsRetrySource(deps, source, prompt, sourceGeneration) === "idle";

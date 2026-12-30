@@ -82,6 +82,46 @@ function thread(
   };
 }
 
+describe("closing a thread composer with Escape", () => {
+  const author = { id: "human:viewer", name: "Viewer", kind: "human" as const };
+  const item = thread("workspace", author, { canResolve: true });
+
+  it.each([
+    ["Reply", "A reply"],
+    ["Edit comment", "Changed wording"],
+    ["Edit comment", null],
+  ] as const)("restores %s only with unsent changes (%s)", async (action, body) => {
+    const drafts = new ReviewDraftStore();
+    const show = () => render(item, author.id, undefined, {
+      drafts, operations: { ...operations, editComment: vi.fn() },
+    });
+    const section = await show();
+    const open = () => act(async () => section.querySelector<HTMLButtonElement>(`button[aria-label="${action}"]`)!.click());
+    const input = () => host.querySelector("textarea");
+    await open();
+    const textarea = input()!;
+    expect(textarea.value).toBe(action === "Reply" ? "" : "Check the role.");
+    if (body) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, body);
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(input()).toBeNull();
+    expect(section.textContent).toContain("Check the role.");
+    if (body) {
+      await open();
+      expect(input()?.value).toBe(body);
+    }
+    await act(async () => root.render(null));
+    await show();
+    expect(input()?.value ?? null).toBe(body);
+  });
+});
+
 describe("comment authors", () => {
   it("shows You with the original initials for this Mac's signed-out author only", async () => {
     const localAuthor = { id: "human:local:device", name: "Local reviewer 1A2B3C4D", kind: "human" as const };
