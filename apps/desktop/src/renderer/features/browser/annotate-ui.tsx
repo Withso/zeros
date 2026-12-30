@@ -638,7 +638,7 @@ function PinPreview({ session, size }: { session: AnnotateSession; size: { width
 
 /** Inside the page frame (iframe-viewport coordinates): the mode's ring, the
  * note and a pin's preview. */
-export function AnnotateFrameLayer({ session }: { session: AnnotateSession }) {
+export function AnnotateFrameLayer({ session, around = false }: { session: AnnotateSession; /** A native page would cover the ring, so it goes around it. */ around?: boolean }) {
   const ref = React.useRef<HTMLDivElement>(null);
   const size = useLayerSize(ref);
   return (
@@ -653,7 +653,8 @@ export function AnnotateFrameLayer({ session }: { session: AnnotateSession }) {
       <div
         aria-hidden="true"
         className={cn(
-          "border-accent absolute inset-0 border-2 transition-opacity duration-fast ease-out",
+          "border-accent absolute border-2 transition-opacity duration-fast ease-out",
+          around ? "-inset-0.5" : "inset-0",
           session.spaceHeld && "opacity-35",
         )}
       />

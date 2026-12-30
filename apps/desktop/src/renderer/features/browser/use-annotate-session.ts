@@ -18,6 +18,7 @@ import { useStore } from "zustand";
 import { MessageSquare } from "lucide-react";
 
 import { useWorkspaceStore, type Action } from "../../state/workspace-store";
+import { isAwayFromChat } from "../remote-hosts/adds-to-chat";
 import { annotateKeyDownAction, annotateKeyUpAction } from "./annotate-keys";
 import { browserChatTitle, openChatFromBrowserCard } from "./browser-element-chat-notice";
 import { CHAT_UNAVAILABLE_COPY } from "./browser-notice-copy";
@@ -892,6 +893,7 @@ export function useAnnotateSession({
       return;
     }
     const activeChatId = useWorkspaceStore.getState().activeChatId;
+    if (activeChatId && isAwayFromChat(activeChatId)) return;
     const staged = stageAnnotateNotesInComposer({
       notes: [{ pageUrl: current.pageUrl, segments, items }],
       activeChatId,
@@ -1015,6 +1017,7 @@ export function useAnnotateSession({
       showCard({ tone: "neutral", title: "Open a chat to send these notes" });
       return;
     }
+    if (isAwayFromChat(activeChatId)) return;
     const forChat: AnnotateNoteForChat[] = saved.map((entry) => ({
       pageUrl: entry.pageUrl,
       segments: entry.segments,

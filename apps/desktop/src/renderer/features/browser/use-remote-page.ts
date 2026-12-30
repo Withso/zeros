@@ -150,6 +150,38 @@ export function useRemotePagePlace({ tab, shown: wanted, hostRef, width }: { tab
   return shown;
 }
 
+/** A page whose picture doesn't come stands still without a new one. */
+const STILL_MS = 400;
+const LIVE = { still: false, picture: null as string | null };
+
+/** Stands the page still for as long as `wanted`: it shows until a picture of how it looks now can take its place. */
+export function useRemotePageStill(tab: string, wanted: boolean): typeof LIVE {
+  const [now, setNow] = useState(LIVE);
+  useEffect(() => {
+    if (!wanted) return;
+    let over = false;
+    const stand = (picture: string | null) => { if (!over) setNow({ still: true, picture }); };
+    const late = setTimeout(stand, STILL_MS, null);
+    void askRemotePage<string | null>({ do: "picture", tab }).then(async taken => {
+      if (taken) await decoded(taken);
+      clearTimeout(late);
+      stand(taken || null);
+    });
+    return () => {
+      over = true;
+      clearTimeout(late);
+      setNow(LIVE);
+    };
+  }, [tab, wanted]);
+  return now;
+}
+
+async function decoded(picture: string): Promise<void> {
+  const image = new Image();
+  image.src = picture;
+  await image.decode?.().catch(() => {});
+}
+
 /** What the page looks like, for the moments something of the app lies over it. */
 export function useRemotePagePicture({ tab, page, shown }: { tab: string; page: string | null; shown: boolean }): string | null {
   const [picture, setPicture] = useState<string | null>(null), of = useRef<string | null>(null);

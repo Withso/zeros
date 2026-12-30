@@ -120,11 +120,8 @@ import {
   useBrowserLeaveAsk,
   useIframeFrameAsks,
 } from "../../../features/browser/browser-frame-asks";
-import {
-  browserEscapeExitsDesignMode,
-  browserShortcutAllowed,
-} from "../../../features/browser/browser-shortcuts";
-import { askRemotePage, usePageComputer, useRemotePage, useRemotePagePicture, useRemotePagePlace } from "../../../features/browser/use-remote-page";
+import { browserShortcutAllowed } from "../../../features/browser/browser-shortcuts";
+import { askRemotePage, usePageComputer, useRemotePage, useRemotePagePicture, useRemotePagePlace, useRemotePageStill } from "../../../features/browser/use-remote-page";
 import { insteadOfPage, type InsteadOfPage, type PageComputer } from "../../../features/browser/remote-page-words";
 import { openPage } from "../open-page";
 import { forgetBrowserTabFavicon, showBrowserTabFavicon } from "../../../features/browser/browser-tab-favicon-store";
@@ -136,6 +133,9 @@ import {
   AnnotateToolbar,
   useAnnotateCardNotice,
 } from "../../../features/browser/annotate-ui";
+import { useDesignModeKeys } from "../../../features/browser/use-design-mode-keys";
+import { useRemotePicker, useStillPin } from "../../../features/browser/use-remote-picker";
+import { useAddsToChat } from "../../../features/remote-hosts/adds-to-chat";
 import {
   useAnnotateSession,
   type AnnotateRegionHandlers,
@@ -147,7 +147,7 @@ import {
   useWorkspaceDispatch,
   type PendingComposerAppend,
 } from "../../../state/store";
-import { isShortcut, shortcutText, useShortcut, useShortcutText } from "../../../state/shortcuts";
+import { isShortcut, shortcutText, useShortcutText } from "../../../state/shortcuts";
 import {
   isExpectedElectron,
   nativeInvoke,
@@ -346,11 +346,35 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   const instead = url ? insteadOfPage(state, computer) : null;
   const failure = instead && instead !== "nothing" && "failure" in instead ? instead.failure : null;
 
-  // The page lies above everything the window draws, so it steps aside for whatever of the app is in its place.
-  const pageRef = useRef<HTMLDivElement>(null);
+  // Annotate works on a page that is there, and for somebody who may write in the chat its notes go to.
+  const pageRef = useRef<HTMLDivElement>(null), rootRef = useRef<HTMLDivElement>(null);
+  const activeChatId = useWorkspaceStore((state) => state.activeChatId);
+  const annotates = useAddsToChat(activeChatId, "file", active);
+  const annotatable = isPickerPageUrl(url) && stands && instead === null, pickable = annotates && annotatable && !floating;
+  const pins = useRef({ event: (_event: AnnotatePinEvent) => {}, status: (_pins: Array<{ id: string; found: boolean }>) => {} });
+  const picker = useRemotePicker(frameName, pageRef, state, { active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found) => pins.current.status(found) });
+  const annotating = pickable && picker.designModeActive;
+  const annotate = useAnnotateSession({
+    scope, active, annotating, pageUrl: url, webview: picker, dispatch, onNavigate: navigate,
+    tabFrame: () => rootRef.current?.closest("[data-workbench-frame]") ?? rootRef.current,
+  });
+  useAnnotateCardNotice(annotate);
+  useDesignModeKeys({ enabled: active && pickable, on: picker.designModeActive, toggle: () => picker.setDesignMode(!picker.designModeActive), root: () => rootRef.current, escape: annotate.escape });
+
+  // The page lies above everything the window draws, so it steps aside for whatever of the app is in its place, and stands
+  // still under a note.
+  const { note, pinPreview } = annotate, noted = annotating && (note?.open === true || pinPreview !== null);
+  const { still, picture: stillPicture } = useRemotePageStill(frameName, noted);
   const visible = !!url && instead === null && (floating ? floatResting : active);
-  const shown = useRemotePagePlace({ tab: frameName, shown: visible && (floating || !noticeLayout.spread), hostRef: pageRef, width: floating ? floatViewport.width : undefined });
-  const picture = useRemotePagePicture({ tab: frameName, page: stands && !arriving ? `${url}\u0000${loading}` : null, shown });
+  const shown = useRemotePagePlace({ tab: frameName, shown: visible && !still && (floating || !noticeLayout.spread), hostRef: pageRef, width: floating ? floatViewport.width : undefined });
+  const lastPicture = useRemotePagePicture({ tab: frameName, page: stands && !arriving ? `${url}\u0000${loading}` : null, shown: shown || still });
+  const picture = stillPicture ?? lastPicture;
+  const onPin = useStillPin({ hostRef: pageRef, rect: pinPreview?.rect ?? null, still: still && pinPreview !== null, stay: annotate.keepPinPreview, leave: annotate.closePinPreviewSoon });
+  pins.current = {
+    // Out of sight it says that the pointer left it, wherever that is.
+    event: (event) => { if (!still || event.id !== null) annotate.onPinEvent(event); },
+    status: annotate.onPinsStatus,
+  };
 
   const reload = useCallback(() => void tell("reload"), [tell]);
   useRemoteBrowserTabNotices({
@@ -401,37 +425,63 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
     requestWorkbenchCollapse();
   };
   const startPageNavRef = useRef<BrowserStartPageNav | null>(null);
-  const covered = () => { if (visible && !shown) dismissNativeBrowserOverlay(); };
+  const covered = () => { if (visible && !shown && !still) dismissNativeBrowserOverlay(); };
+  const pressed = (at: React.PointerEvent) => {
+    if (!still) return covered();
+    if (pinPreview && onPin(at)) annotate.startEdit(pinPreview.note, pinPreview.rect);
+    // A new note's words stay. What was changed in an old one would be lost.
+    else if (note?.open && note.mode === "new") annotate.escape();
+  };
   const page = (
     <div
       ref={pageRef}
-      className={floating ? "bg-bg1 absolute top-0 left-0" : "bg-bg1 absolute inset-0"}
+      className={cn("bg-bg1 absolute", floating ? "top-0 left-0" : annotating ? "inset-0.5" : "inset-0")}
       style={floating ? { ...floatViewport, transform: "scale(var(--zeros-browser-float-scale, 1))", transformOrigin: "top left" } : undefined}
       aria-label={tab.title}
-      onPointerDown={covered}
+      onPointerDown={pressed}
       onWheel={covered}
     >
-      {!shown && picture && instead === null ? <img src={picture} alt="" className="absolute inset-0 size-full object-fill" draggable={false} /> : null}
+      {!shown && picture && instead === null ? <img data-browser-page-picture="" src={picture} alt="" className="absolute inset-0 size-full object-fill" draggable={false} /> : null}
+      {annotating ? <AnnotateFrameLayer session={annotate} around /> : null}
       {instead ? <InsteadOfRemotePage instead={instead} computer={computer} slow={arriving && computer.reach === "here" && isLoopbackUrl(url)} retrying={arriving} onRetry={reload} /> : null}
     </div>
   );
   const cardBand = visible && !floating ? noticeLayout.height : 0;
 
   return (
-    <div className="bg-bg1 flex h-full min-h-0 flex-col">
+    <div ref={rootRef} className="bg-bg1 flex h-full min-h-0 flex-col">
       <WorkbenchTabToolbar>
+        {annotating ? (
+          <AnnotateToolbar
+            session={annotate}
+            pageUrl={url}
+            electron={electron}
+            onLeave={() => picker.setDesignMode(false)}
+            canvasUnavailable="Canvas works on local pages"
+            onCanvas={() => {}}
+            canFloat={electron}
+            floating={false}
+            onFloat={toggleFloat}
+            onReload={reload}
+            deviceToolbar={false}
+            deviceToolbarUnavailable={BROWSER_WINDOW_PREVIEW_UNSUPPORTED}
+            onToggleDeviceToolbar={() => {}}
+            appearance={tab.appearance}
+            onAppearanceChange={(appearance) => updateTab({ appearance })}
+          />
+        ) : (
         <BrowserChrome
           webview={{
             state: { currentUrl: url, canGoBack: state.back, canGoForward: state.forward, isLoading: loading, faviconDataUrl: favicon },
             back: () => void tell("back"), forward: () => void tell("forward"), reload, stop: () => void tell("stop"), hardReload: () => void tell("hard-reload"),
-            designModeActive: false, setDesignMode: () => {},
+            designModeActive: picker.designModeActive, setDesignMode: picker.setDesignMode,
           }}
-          elsewhere={{ name: url ? computer.name : null, reconnecting: computer.reach === "soon" }}
+          elsewhere={{ name: url ? computer.name : null, reconnecting: computer.reach === "soon", annotates }}
           displayUrl={url}
           onNavigate={navigate}
           electron={electron}
-          designModeAvailable={false}
-          annotateNoteCount={0}
+          designModeAvailable={annotatable}
+          annotateNoteCount={annotate.notes.length}
           localToolsEnabled={false}
           canvasMode={false}
           onToggleCanvasMode={() => {}}
@@ -450,6 +500,7 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
           startPageNav={url ? undefined : startPageNavRef}
           onRequestClear={() => {}}
         />
+        )}
       </WorkbenchTabToolbar>
       <div ref={bodyRef} className="relative min-h-0 flex-1 overflow-hidden">
         {url ? null : <BrowserStartPage scope={scope} active={active} onOpen={navigate} navRef={startPageNavRef} />}
@@ -1824,37 +1875,20 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     webview.state.title,
   ]);
 
-  // The Design Mode key toggles it here for the active tab. With focus inside the
-  // iframe, the picker forwards the chord as `zeros:picker:toggle-request` to
-  // that tab's own listener (use-iframe-webview.ts).
-  useShortcut("browser-design-mode", () => webview.setDesignMode(!webview.designModeActive), {
-    enabled: active && designModeEnabled,
-    // Text fields keep the chord.
-    when: browserShortcutAllowed,
-  });
-
   const annotateEscapeRef = useRef<() => void>(() => {});
-  // The first Escape dismisses the chip (ElementChip stops propagation); the next
-  // exits Design Mode. The picker handles Escape inside the iframe; this covers
-  // focus left in the React shell, but only on this tab: Esc in a text field,
-  // another pane, or one that closed a menu leaves Design Mode on.
-  useEffect(() => {
-    if (!active || !designModeEnabled || !webview.designModeActive) return;
-    const handler = (e: KeyboardEvent) => {
-      const root = tabRootRef.current;
-      const tabFrame = root?.closest("[data-workbench-frame]") ?? root;
-      if (browserEscapeExitsDesignMode(e, tabFrame ?? null)) {
-        // ElementChip stops propagation on its own Escape, so if
-        // this fires the chip is already gone (or was never up).
-        e.preventDefault();
-        // Annotate steps back one layer at a time: note, picks, mode.
-        if (annotateLiveRef.current) annotateEscapeRef.current();
-        else webview.setDesignMode(false);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [active, designModeEnabled, webview.designModeActive, webview]);
+  useDesignModeKeys({
+    enabled: active && designModeEnabled,
+    on: webview.designModeActive,
+    toggle: () => webview.setDesignMode(!webview.designModeActive),
+    root: () => tabRootRef.current,
+    escape: () => {
+      // ElementChip stops propagation on its own Escape, so if
+      // this fires the chip is already gone (or was never up).
+      // Annotate steps back one layer at a time: note, picks, mode.
+      if (annotateLiveRef.current) annotateEscapeRef.current();
+      else webview.setDesignMode(false);
+    },
+  });
 
   const hasUrl = Boolean(webview.state.currentUrl || safeTabUrl);
   const frameSrc = hasUrl
@@ -2980,7 +3014,7 @@ type BrowserChromePage = Pick<ReturnType<typeof useIframeWebview>, "back" | "for
 interface BrowserChromeProps {
   webview: BrowserChromePage;
   /** The page is another computer's: its name stands in the address field, and what this Mac alone can do is left out. */
-  elsewhere?: { name: string | null; reconnecting: boolean };
+  elsewhere?: { name: string | null; reconnecting: boolean; annotates: boolean };
   displayUrl: string;
   onNavigate: (url: string) => void;
   electron: boolean;
@@ -3228,7 +3262,7 @@ export function BrowserChrome({
           button does not shift. */}
       {/* Annotate (Design mode outside Canvas): unavailable without a web page,
           with the reason as its tooltip. */}
-      {elsewhere ? null : (
+      {elsewhere?.annotates === false ? null : (
         <AnnotateToggleButton
           active={designModeActive}
           available={designModeAvailable}

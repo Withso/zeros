@@ -2,8 +2,10 @@
 import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
-import { REMOTE_PAGE_EVENT, type RemotePageState } from "../../../../../shared/remote-pages";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type RemotePageState } from "../../../../../shared/remote-pages";
+import { clearPendingFileDeliveriesForTesting, hasPendingFileDelivery, registerLiveChatFileStager } from "../../../features/agent/composer-file-attachment-delivery";
+import { annotateDraftFor, annotateNotesFor, resetAnnotateNotesForTesting, setAnnotateMultiEdit } from "../../../features/browser/annotate-notes-store";
 import { browserFrameName } from "../../../features/browser/browser-frame-name";
 import { publishNativeSurfaceOverlayIntent } from "../../../shared/ui/native-surface-overlay";
 import { BrowserNoticeStack } from "../../../features/browser/browser-notice-stack";
@@ -23,7 +25,12 @@ const native = vi.hoisted(() => ({
   others: [] as string[],
   answers: {} as Record<string, unknown>,
   listeners: new Map<string, Set<(payload: unknown) => void>>(),
-  host: {} as { name: string; connected: boolean; recovering?: boolean; state: string | null; paused?: boolean },
+  host: {} as { name: string; connected: boolean; recovering?: boolean; state: string | null; paused?: boolean; grant?: object },
+  takesFiles: true,
+}));
+const bridge = vi.hoisted(() => ({
+  host: () => native.host, connected: () => native.host.connected, takesFiles: () => native.takesFiles, readTakesFiles: async () => native.takesFiles,
+  rows: { subscribe: () => () => {}, view: () => [{ hostId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222", repository: { repositoryId: "web" } }] },
 }));
 vi.mock("../../../platform/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../platform/runtime")>()),
@@ -43,7 +50,7 @@ vi.mock("../../../platform/runtime", async (importOriginal) => ({
 }));
 vi.mock("../../../platform/bridge/remote-host-bridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../platform/bridge/remote-host-bridge")>()),
-  activeRemoteHostBridge: () => ({ host: () => native.host, connected: () => native.host.connected }),
+  activeRemoteHostBridge: () => bridge,
 }));
 vi.mock("../../../features/agent/sessions-hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../features/agent/sessions-hooks")>()),
@@ -52,7 +59,10 @@ vi.mock("../../../features/agent/sessions-hooks", async (importOriginal) => ({
 
 const HOST = "11111111-1111-4111-8111-111111111111", WORKSPACE = "22222222-2222-4222-8222-222222222222";
 const scope = remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE }), CART = "http://localhost:5173/cart";
+const CHAT = remoteScopedId({ hostId: HOST, workspaceId: WORKSPACE }, "33333333-3333-4333-8333-333333333333"), ANNOTATE = "Toggle Annotate Mode", LEAVE = "Leave Annotate mode";
 const place = { x: 400, y: 80, width: 1000, height: 500 };
+
+const PICTURE = "data:image/png;base64,iVBORw0KGgo=";
 
 let host: HTMLDivElement, root: Root, opens: boolean | undefined;
 const flush = () => act(async () => { await new Promise(done => setImmediate(done)); });
@@ -89,11 +99,16 @@ const press = async (label: string) => { await act(async () => button(label)!.cl
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperties(Range.prototype, { getClientRects: { configurable: true, value: () => [] }, getBoundingClientRect: { configurable: true, value: () => new DOMRect() } });
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ ...place, left: place.x, top: place.y, right: 1400, bottom: 580, toJSON: () => ({}) });
-  Object.assign(native, { asked: [], others: [], answers: {}, host: { name: "studio-linux", connected: true, state: null } });
+  Object.assign(native, { asked: [], others: [], answers: { part: { dataUrl: PICTURE } }, takesFiles: true, host: { name: "studio-linux", connected: true, state: null, grant: { repositories: {} } } });
   native.listeners.clear();
   opens = true;
   resetBrowserNoticesForTests();
+  resetAnnotateNotesForTesting();
+  clearPendingFileDeliveriesForTesting();
+  useWorkspaceStore.setState({ activeChatId: CHAT, chats: [{ id: CHAT, folder: scope, title: "Free delivery" }] } as never);
+  for (const [name, size] of [["clientWidth", 1_000], ["clientHeight", 500]] as const) vi.spyOn(HTMLElement.prototype, name, "get").mockReturnValue(size);
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -118,8 +133,8 @@ it("opens its page in main for that computer and workspace, and shows what that 
   expect(tabs()[0]!.title).toBe("Pay");
   // Nothing of it is ever loaded in the window itself, where `localhost` is this Mac.
   expect([host.querySelector("iframe, webview"), native.others.filter(command => command.startsWith("browser:"))]).toEqual([null, []]);
-  // Picking and noting don't exist there yet.
-  expect([...host.querySelectorAll("button")].map(node => node.getAttribute("aria-label")).filter(label => /annotate|canvas/i.test(label ?? ""))).toEqual([]);
+  // Canvas doesn't exist there.
+  expect([...host.querySelectorAll("button")].map(node => node.getAttribute("aria-label")).filter(label => /annotate|canvas/i.test(label ?? ""))).toEqual([ANNOTATE]);
   await press("Reload");
   await press("Back");
   expect(did("reload", "back").map(({ do: it }) => it)).toEqual(["reload", "back"]);
@@ -295,4 +310,179 @@ it("is blank while nothing is known of the computer, and keeps today's sentence 
   opens = true;
   await reach({ connected: true });
   expect(did("open")).toHaveLength(1);
+});
+
+// Annotate: the picker is in the page, which lies over the window. Its note is the app's own, so the page stands still under it.
+
+const pick = (selector: string, change: object = {}) => ({ selector, tag: "h1", componentName: null, rect: { x: 40, y: 60, width: 200, height: 30 }, click: { x: 50, y: 70 }, altKey: false, hasShadowRoot: false, href: CART, colorIndex: 0, text: "Your cart", ...change });
+const hears = (tab: string, op: string, more: object = {}, keys = true) => emit(REMOTE_PAGE_PICKER_EVENT, { tab, origin: "http://localhost:5173", keys, said: [JSON.stringify({ type: `zeros:picker:${op}`, ...more })] });
+const picks = (tab: string, selector: string, change?: object) => hears(tab, "single-selected", { payload: pick(selector, change) });
+/** What the app told the picker. */
+const told = () => did("say").map(({ message }) => (message as { type: string }).type.slice("zeros:picker:".length));
+const note = () => host.querySelector<HTMLElement>("[data-annotate-note]:not([aria-hidden])");
+const writes = async (words: string) => { const field = note()!.querySelector<HTMLElement>("[contenteditable]")!; await act(async () => { field.append(document.createTextNode(words)); field.dispatchEvent(new InputEvent("input", { bubbles: true })); }); await flush(); };
+/** What reached the box of the chat, in letters. */
+async function staged() {
+  const got: Array<[string, string]> = [], files: File[] = [];
+  registerLiveChatFileStager(CHAT, delivery => { files.push(...delivery.files); return true; })();
+  const words = (file: File) => new Promise<string>(done => { const reader = new FileReader(); reader.onload = () => done(String(reader.result)); reader.readAsText(file); });
+  for (const file of files) got.push([file.name, file.type.startsWith("text/") ? await words(file) : file.type]);
+  return got;
+}
+async function annotates(...urls: string[]) {
+  const at = await mount(CART, ...urls);
+  await says(at.frame);
+  await press(ANNOTATE);
+  return { ...at, shown: () => { const last = did("show", "hide").at(-1); return last?.do === "show"; } };
+}
+const pointer = (type: string, x: number, y: number, target: Element = document.body) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })); });
+
+it("puts a note on a picked element into the chat with its picture, while the page stands still", async () => {
+  const { frame, shown } = await annotates();
+  expect([told().includes("activate"), did("inject").length, shown()]).toEqual([true, 1, true]);
+  let give = (_picture: string) => {};
+  native.answers.picture = new Promise(done => { give = done; });
+  await picks(frame, "#title");
+  // Until its picture is there, the page is.
+  expect([note() !== null, shown(), host.querySelector("[data-browser-page-picture]")]).toEqual([true, true, null]);
+  give("data:image/png;base64,STILL");
+  await flush();
+  expect([shown(), host.querySelector("[data-browser-page-picture]")!.getAttribute("src")]).toEqual([false, "data:image/png;base64,STILL"]);
+  expect(did("part")).toEqual([{ do: "part", tab: frame, rect: { x: 40, y: 60, width: 200, height: 30 }, fit: false }]);
+  await writes("Make it larger");
+  await press("Add to chat");
+  expect([note(), shown()]).toEqual([null, true]);
+  const [image, words] = await staged();
+  expect(image![1]).toBe("image/png");
+  expect([words![1].includes("Make it larger"), words![1].includes("#title"), words![1].includes(CART)]).toEqual([true, true, true]);
+  // Only what the person sends: agents' tools never read what is picked there.
+  expect(useWorkspaceStore.getState().browserPickerSelection ?? null).toBeNull();
+});
+
+it("collects ⇧ picks in the live page, and opens the note when ⇧ is up", async () => {
+  const { frame, shown } = await annotates();
+  await hears(frame, "picks-changed", { reason: "toggle", active: 0, picks: [pick("#title")] });
+  await hears(frame, "picks-changed", { reason: "toggle", active: 1, picks: [pick("#title"), pick("#total", { colorIndex: 1 })] });
+  expect([note(), shown()]).toEqual([null, true]);
+  await hears(frame, "batch-selected", { elements: [pick("#title"), pick("#total", { colorIndex: 1, rect: { x: 40, y: 200, width: 90, height: 20 } })], click: { x: 1, y: 1 } });
+  expect([note() !== null, shown(), did("part").length]).toEqual([true, false, 2]);
+});
+
+it("gives the page back when the person presses beside a new note, whose words stay", async () => {
+  const { frame, shown } = await annotates();
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  expect(shown()).toBe(false);
+  await pointer("pointerdown", 900, 400, host.querySelector("[data-browser-page-picture]")!);
+  await flush();
+  expect([note(), shown(), told().includes("clear-selections")]).toEqual([null, true, false]);
+  await picks(frame, "#total", { colorIndex: 1 });
+  expect([note()!.textContent!.includes("Make it larger"), shown()]).toEqual([true, false]);
+});
+
+it("shows a saved note at its pin for as long as the pointer is there, and opens it with a press", async () => {
+  setAnnotateMultiEdit(true);
+  const { frame, shown } = await annotates();
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  await press("Save note");
+  const [saved] = annotateNotesFor(scope), rect = { x: 100, y: 100, width: 20, height: 20 };
+  expect(did("say").at(-1)).toMatchObject({ message: { type: "zeros:picker:set-pins", pins: [{ id: saved!.id, number: 1 }] } });
+  const preview = () => host.querySelector("[data-annotate-pin-preview]");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await hears(frame, "pin-hover", { id: saved!.id, rect });
+    expect([preview() !== null, shown()]).toEqual([true, false]);
+    // The page went out of sight, so for it the pointer is gone. It isn't.
+    await hears(frame, "pin-hover", { id: null });
+    await pointer("pointermove", 400 + 110, 80 + 110);
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    expect(preview()).not.toBeNull();
+    // Away, but on to the preview.
+    await pointer("pointermove", 400 + 130, 80 + 110);
+    await pointer("pointermove", 400 + 140, 80 + 110, preview()!);
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    expect(preview()).not.toBeNull();
+    await pointer("pointermove", 400 + 600, 80 + 400);
+    await pointer("pointermove", 400 + 610, 80 + 400);
+    await act(async () => { vi.advanceTimersByTime(250); });
+    expect([preview(), shown()]).toEqual([null, true]);
+    await hears(frame, "pin-hover", { id: saved!.id, rect });
+    await pointer("pointerdown", 400 + 110, 80 + 110, host.querySelector("[data-browser-page-picture]")!);
+  } finally { vi.useRealTimers(); }
+  await flush();
+  expect([note()!.getAttribute("aria-label"), shown()]).toEqual(["Note 1", false]);
+  // Beside a note that is being changed, a press loses nothing.
+  await pointer("pointerdown", 900, 400, host.querySelector("[data-browser-page-picture]")!);
+  expect(note()).not.toBeNull();
+});
+
+it("keeps a note's words when its page loads anew, goes away, or the person may not open it any more", async () => {
+  const { frame, shown } = await annotates();
+  for (const [index, happens] of [
+    () => says(frame, { loading: true, arriving: true }),
+    // So quickly that nobody saw it go.
+    () => says(frame, { loaded: 7 }),
+    () => away(),
+    () => says(frame, { refused: { why: "full-terminal-required" }, loaded: 9 }),
+  ].entries()) {
+    await says(frame, { loaded: index + 2 });
+    await picks(frame, "#title");
+    await writes(`words ${index}`);
+    await happens();
+    expect([note(), JSON.stringify(annotateDraftFor(scope, CART)?.segments).includes(`words ${index}`)]).toEqual([null, true]);
+    await reach({ connected: true });
+  }
+  expect(button(LEAVE)).toBeUndefined();
+  await says(frame, { loaded: 10 });
+  expect([button(LEAVE) !== undefined, told().at(-1) === "activate" || told().includes("activate"), shown()]).toEqual([true, true, note() === null]);
+});
+
+it("does nothing with a pick while another tab is in front, and still has the note afterwards", async () => {
+  const { tab, tabs, frame, show, shown } = await annotates("http://localhost:6006/");
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  await show(tabs()[1]!.id);
+  await picks(frame, "#total");
+  await show(tab.id);
+  expect([note()!.textContent!.includes("Make it larger"), did("part").length, shown()]).toEqual([true, 1, false]);
+});
+
+it("keeps the note where its chat's computer is offline, and says so in today's words", async () => {
+  const { frame } = await annotates();
+  await says(frame, { url: "https://docs.example/", title: "Docs", loaded: 2 });
+  await emit(REMOTE_PAGE_PICKER_EVENT, { tab: frame, origin: "https://docs.example", keys: true, said: [JSON.stringify({ type: "zeros:picker:single-selected", payload: pick("#title", { href: "https://docs.example/" }) })] });
+  await writes("Like this one");
+  await away();
+  await press("Add to chat");
+  expect([note()!.textContent!.includes("Like this one"), hasPendingFileDelivery(CHAT)]).toEqual([true, false]);
+  await reach({ connected: true });
+  await press("Add to chat");
+  expect([note(), hasPendingFileDelivery(CHAT)]).toEqual([null, true]);
+});
+
+it("takes a page's word for nothing: no ⌥ click into the chat, no keys it doesn't have, no letters that aren't a pick", async () => {
+  const { frame } = await mount(CART);
+  await says(frame);
+  await picks(frame, "#title");
+  await hears(frame, "toggle-request", {}, false);
+  expect([note(), button(LEAVE)]).toEqual([null, undefined]);
+  await hears(frame, "toggle-request");
+  expect(button(LEAVE)).toBeDefined();
+  await emit(REMOTE_PAGE_PICKER_EVENT, { tab: frame, origin: "http://localhost:5173", keys: true, said: ["{", "null", '"zeros:picker:exited"'] });
+  await emit(REMOTE_PAGE_PICKER_EVENT, { tab: "zeros-browser-elsewhere:other", origin: "http://localhost:5173", keys: true, said: ['{"type":"zeros:picker:exited"}'] });
+  await picks(frame, "#a", { href: "https://bank.example/" });
+  expect([note(), button(LEAVE) !== undefined]).toEqual([null, true]);
+  await picks(frame, "#title", { altKey: true });
+  expect([note() !== null, hasPendingFileDelivery(CHAT)]).toEqual([true, false]);
+});
+
+it("offers it only where a page is, and not to somebody who can't write in the chat", async () => {
+  const off = () => button(ANNOTATE)?.getAttribute("aria-disabled") === "true", { frame } = await mount(undefined, CART);
+  expect(off()).toBe(true);
+  await act(async () => root.render(null));
+  native.host.grant = { repositories: { web: ["read", "terminal"] } };
+  await mount(CART);
+  await says(frame);
+  expect(button(ANNOTATE)).toBeUndefined();
 });

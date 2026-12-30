@@ -17,7 +17,8 @@ export function useOverlayCover(enabled: boolean, hostRef: RefObject<HTMLElement
       const host = hostRef.current;
       return host
         ? nativeBrowserOverlayCoversSurface(
-            document,
+            // What stands in the host itself knows of the page.
+            { querySelectorAll: (selector) => [...document.querySelectorAll(selector)].filter((overlay) => !host.contains(overlay)) },
             () => host.getBoundingClientRect(),
             { width: window.innerWidth, height: window.innerHeight },
           )
