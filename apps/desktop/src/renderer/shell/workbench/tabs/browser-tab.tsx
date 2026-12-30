@@ -188,6 +188,7 @@ import {
   clearPreviewRuntimeForTab,
   consumePreviewNavigation,
   isPreviewRuntimeUrlForTab,
+  previewLogicalUrlForTab,
   previewNavigationForTab,
   previewNavigationDescriptor,
   previewRuntimeStateForTab,
@@ -1484,7 +1485,8 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     trustedPreviewOrigin: previewRuntime?.origin,
     livePicks: annotateLiveRef.current,
     onPinEvent: (event) => annotatePinRef.current(event),
-    onPinsStatus: (pins, page) => annotatePinsStatusRef.current(pins, page),
+    // A preview says its runtime's address. The notes know the tab's.
+    onPinsStatus: (pins, page) => annotatePinsStatusRef.current(pins, page && (previewLogicalUrlForTab(tab.id, page) ?? page)),
     onRegionDrag: (drag) => annotateRegionRef.current?.onRegionDrag(drag),
     onPageScroll: (scroll) => annotateRegionRef.current?.onPageScroll(scroll),
     onRegionsEscape: () => annotateRegionRef.current?.onRegionsEscape(),
