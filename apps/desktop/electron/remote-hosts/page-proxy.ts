@@ -12,6 +12,11 @@ const IDLE_MS = 4_000, IDLE = 6, HEAD = 256 * 1024;
 /** Of one hop only. */
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade", "host"]);
 const REPEATS = new Set(["GET", "HEAD"]);
+/**
+ * To the page, a request that got no answer has failed, as one of this Mac's own pages would. Only an answer that nobody can
+ * read says that: after a connection that just ends, the browser asks again by itself, also for what may change something.
+ */
+const UNANSWERED = "HTTP/1.1 502 Not Opened\r\nContent-Length: 1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
 
 export interface PageRoutes {
   /** A connection to that computer. It fails with a {@link PageRefused}, now or later. */
@@ -52,7 +57,17 @@ const leads = (routes: PageRoutes, target: PageTarget): Promise<Duplex> => targe
 const headers = (raw: readonly string[]) => {
   // It may name more of its own.
   const own = new Set(raw.flatMap((name, at) => at % 2 === 0 && name.toLowerCase() === "connection" ? raw[at + 1]!.toLowerCase().split(",").map(one => one.trim()) : []));
-  return raw.flatMap((name, at) => at % 2 === 0 && !HOP.has(name.toLowerCase()) && !own.has(name.toLowerCase()) ? [name, raw[at + 1]!] : []);
+  return raw.flatMap((name, at) => at % 2 === 0 && WORD.test(name) && !HOP.has(name.toLowerCase()) && !own.has(name.toLowerCase()) ? [name, sayable(raw[at + 1]!)] : []);
+};
+const WORD = /^[\w!#$%&'*+.^`|~-]+$/;
+/** Node says no others, and hears them. */
+const sayable = (text: string) => text.replace(/[^\t -~\x80-\xff]/g, "");
+/** What the browser still sends has nowhere to go. It reads nothing before it has sent everything. */
+const unanswered = (request: IncomingMessage) => {
+  const { socket } = request;
+  socket.write(UNANSWERED);
+  if (request.complete) socket.end();
+  else request.on("error", () => {}).once("end", () => socket.end()).resume();
 };
 
 export async function openPageProxy(routes: PageRoutes): Promise<PageProxy> {
@@ -62,7 +77,7 @@ export async function openPageProxy(routes: PageRoutes): Promise<PageProxy> {
   const allowed = (request: IncomingMessage) => { const said = Buffer.from(request.headers["proxy-authorization"] ?? ""); return said.length === right.length && timingSafeEqual(said, right); };
   const connections = new Connections(routes), tunnels = new Set<Duplex>();
   const tell = (target: PageTarget | null, error: unknown) => {
-    const why = error instanceof PageRefused ? error : new PageRefused("failed");
+    const why = error instanceof PageRefused ? error : new PageRefused((error as NodeJS.ErrnoException)?.code?.startsWith("HPE_") ? "unreadable" : "failed");
     routes.refused?.(target?.kind === "computer" ? target.port : null, why);
   };
 
@@ -70,20 +85,21 @@ export async function openPageProxy(routes: PageRoutes): Promise<PageProxy> {
     if (!allowed(request)) return void response.writeHead(407, { "proxy-authenticate": 'Basic realm="Zeros"', "content-length": 0 }).end();
     if (request.url === probe) return void response.writeHead(204).end();
     const [, host = "", path = ""] = /^http:\/\/([^/?#@]+)(.*)$/i.exec(request.url ?? "") ?? [], target = split(host, 80);
-    if (!target) { tell(null, new PageRefused("address")); return void response.writeHead(403, { "content-length": 0 }).end(); }
+    if (!target) { tell(null, new PageRefused("address")); return void unanswered(request); }
     pass(request, response, { ...target, host }, path.startsWith("/") ? path : `/${path}`);
   });
 
   function pass(request: IncomingMessage, response: ServerResponse, via: Via, path: string, again = false): void {
     // Without a length and unless it says so, a request has no body.
     const bare = request.headers["content-length"] === undefined && request.headers["transfer-encoding"] === undefined;
-    const onward = ask({ agent: connections, via, method: request.method, path, maxHeaderSize: HEAD, headers: ["Host", via.host, ...headers(request.rawHeaders)] } as RequestOptions);
+    const onward = ask({ agent: connections, via, method: request.method, path, maxHeaderSize: HEAD, insecureHTTPParser: true, headers: ["Host", via.host, ...headers(request.rawHeaders)] } as RequestOptions);
     let answered = false, over = false;
-    const gone = () => { onward.destroy(); };
+    // Also said once it has everything, while its server may still take the rest of an upload.
+    const gone = () => { if (!response.writableFinished) onward.destroy(); };
     response.once("close", gone);
     onward.on("response", answer => {
       // Node hears a status or words that it doesn't say itself.
-      try { response.writeHead(answer.statusCode!, answer.statusMessage!.replace(/[^\t -~\x80-\xff]/g, ""), headers(answer.rawHeaders)); }
+      try { response.writeHead(answer.statusCode!, sayable(answer.statusMessage!), headers(answer.rawHeaders)); }
       catch (error) { answer.on("error", () => {}); fail(error); return void onward.destroy(); }
       answered = true;
       // A page that streams hears each piece at once. `flushHeaders` would write other letters.
@@ -92,18 +108,26 @@ export async function openPageProxy(routes: PageRoutes): Promise<PageProxy> {
       answer.pipe(response);
     });
     const fail = (error: unknown) => {
-      if (over || response.destroyed) return;
+      if (over) return;
       over = true;
+      // It came before the upload was through. How it goes on, `answer` says.
+      if (answered) return void request.resume();
+      if (response.destroyed) return;
       response.off("close", gone);
-      if (answered || response.headersSent) return void response.destroy();
       // The server ended it while it was idle, and hears this request for the first time.
       if (onward.reusedSocket && bare && !again && REPEATS.has(request.method!) && !isRight(error)) return pass(request, response, via, path, true);
       tell(via, error);
-      response.writeHead(502, { "content-length": 0 }).end();
+      unanswered(request);
     };
     // An upgrade that nobody asked for ends it without an error.
-    onward.on("error", fail).once("close", () => { if (!answered) fail(new PageRefused("failed")); });
-    if (bare) onward.end(); else request.on("error", () => onward.destroy()).pipe(onward);
+    onward.on("error", fail).once("close", () => fail(new PageRefused("failed")));
+    if (bare) return void onward.end();
+    // By hand: once the answer is through, `onward` doesn't say any more that it takes the next piece.
+    request.once("error", () => onward.destroy()).on("data", (piece: Buffer) => {
+      if (over) return;
+      request.pause();
+      onward.write(piece, () => request.resume());
+    }).once("end", () => { if (!over) onward.end(); });
   }
 
   server.on("connect", (request: IncomingMessage, client: Duplex, head: Buffer) => {

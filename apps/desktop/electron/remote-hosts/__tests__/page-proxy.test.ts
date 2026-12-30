@@ -36,7 +36,9 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
       after(() => socket.destroy());
       return { status: answer.statusCode, socket };
     };
-    return { there, proxy, refused, go, raw, tunnel, word };
+    /** The page's request fails, as one of this Mac's own pages would: this is no answer that anybody could read. */
+    const fails = async (...asks: Parameters<typeof go>) => { await expect(go(...asks), asks[0]).rejects.toMatchObject({ code: "HPE_UNEXPECTED_CONTENT_LENGTH" }); };
+    return { there, proxy, refused, go, fails, raw, tunnel, word };
   }
 
   it("lets nobody through without the password, and tells them nothing", async () => {
@@ -86,6 +88,44 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     expect([head.headers["content-length"], await body(head), none.statusCode, none.headers.etag, await body(none)]).toEqual(["5000000", "", 304, "x", ""]);
   }, 30_000);
 
+  /** As a browser: it sends everything, and reads only then. */
+  const uploads = async (w: Awaited<ReturnType<typeof world>>, url: string, size: number) => {
+    const socket = connect(w.proxy.port, "127.0.0.1");
+    after(() => socket.destroy());
+    socket.pause().on("error", () => {});
+    await new Promise<void>((done, fail) => {
+      socket.once("close", () => fail(new Error("It was closed before everything was sent.")));
+      const late = setTimeout(() => fail(new Error("Nobody takes the rest.")), 5_000);
+      after(() => clearTimeout(late));
+      socket.write(`POST ${url} HTTP/1.1\r\nHost: localhost\r\nProxy-Authorization: ${w.word}\r\nContent-Length: ${size}\r\n\r\n`);
+      const piece = Buffer.alloc(64 * 1024, 97);
+      for (let left = size; left > 0; left -= piece.length) socket.write(piece.subarray(0, Math.min(left, piece.length)));
+      socket.write("", () => done());
+    });
+    let text = "";
+    socket.on("data", data => { text += String(data); }).resume();
+    await vi.waitFor(() => expect(text).toMatch(/\r\n\r\n.+/s), 5_000);
+    return text;
+  };
+
+  it.each([5, 30])("lets a page hear why its upload of %i MB was refused before it was through", async size => {
+    for (const ends of ["r.setHeader('connection','close');r.end('too large')", "r.end('too large',()=>q.socket.destroy())", "q.socket.end('HTTP/1.1 413 Payload Too Large\\r\\nContent-Length: 9\\r\\n\\r\\ntoo large',()=>q.socket.resetAndDestroy())"]) {
+      const w = await world(), port = await web(`r.statusCode=413;${ends}`);
+      expect(await uploads(w, `http://localhost:${port}/up`, size * 1_000_000)).toMatch(/^HTTP\/1\.1 413 [^]*too large$/);
+      expect(w.refused).toEqual([]);
+      await vi.waitFor(() => expect(w.there.previews.connections.size).toBe(0));
+    }
+  }, 60_000);
+
+  it("carries an upload to its end whose server answered at once, and tells of one that nobody took", async () => {
+    const w = await world(), port = await web("const g=globalThis;if(q.url==='/got')return r.end(String(g.got));if(q.url==='/gone')return q.socket.destroy();g.got=0;q.on('data',b=>{g.got+=b.length});r.statusCode=202;r.end('thanks')");
+    expect(await uploads(w, `http://localhost:${port}/up`, 5_000_000)).toMatch(/ 202 [^]*thanks$/);
+    await vi.waitFor(async () => expect(await body(await w.go(`http://localhost:${port}/got`))).toBe("5000000"));
+    const said = uploads(w, `http://localhost:${port}/gone`, 30_000_000).catch((error: Error) => error.message);
+    await vi.waitFor(() => expect(w.refused).toEqual([`${port} server`]), 5_000);
+    expect(await said).toBeDefined();
+  }, 30_000);
+
   it("passes on each piece of an answer that never ends, and ends it there when the page leaves", async () => {
     const w = await world(), port = await web("const g=globalThis;g.open??=0;if(q.url==='/open')return r.end(String(g.open));g.open++;r.on('close',()=>g.open--);r.setHeader('content-type','text/event-stream');r.flushHeaders();setTimeout(()=>r.write('data: one\\n\\n'),20)");
     const answer = await w.go(`http://localhost:${port}/events`);
@@ -101,7 +141,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     const w = await world(), port = await web("const used=q.socket.used;q.socket.used=1;if(q.url==='/drop'&&used)return q.socket.destroy();if(q.url==='/break')return q.socket.destroy();r.end(q.method+n)"), at = `http://localhost:${port}`;
     expect([await body(await w.go(`${at}/`)), await body(await w.go(`${at}/`))]).toEqual(["GET1", "GET1"]);
     // Unanswered on a fresh connection: that is the server's word.
-    expect((await w.go(`${at}/break`)).statusCode).toBe(502);
+    await w.fails(`${at}/break`);
     expect(w.refused).toEqual([`${port} failed`]);
     const opens = () => w.there.sent.flat().filter(part => part.kind === "open").length;
     expect(await body(await w.go(`${at}/`))).toMatch(/^GET/);
@@ -115,7 +155,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     // Ended before it answered, on a connection that was idle: asked again on a fresh one, but not what may change something.
     expect(await body(await w.go(`${at}/drop`))).toMatch(/^GET/);
     expect(opens()).toBe(before + 1);
-    for (const method of ["POST", "DELETE"]) { expect((await w.go(`${at}/drop`, { method })).statusCode, method).toBe(502); await body(await w.go(`${at}/`)); }
+    for (const method of ["POST", "DELETE"]) { await w.fails(`${at}/drop`, { method }); await body(await w.go(`${at}/`)); }
     expect(w.refused).toHaveLength(3);
   });
 
@@ -136,13 +176,13 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
   it("reaches one loopback when the page says which", async () => {
     const w = await world(), port = await web("r.end('four')");
     expect(await body(await w.go(`http://127.0.0.1:${port}/`))).toBe("four");
-    expect((await w.go(`http://[::1]:${port}/`)).statusCode).toBe(502);
+    await w.fails(`http://[::1]:${port}/`);
     expect(w.there.sent.flat().flatMap(part => part.kind === "open" ? [part.family] : [])).toEqual([4, 6]);
   });
 
   it.each(["0.0.0.0", "[::]", "127.0.0.2", "192.168.1.1", "169.254.169.254", "[::ffff:7f00:1]", "168.63.129.16"])("leads nowhere for %s", async host => {
     const w = await world({ public: async () => { throw new Error("dialed"); } });
-    expect((await w.go(`http://${host}:5173/secret?code=1`)).statusCode).toBe(403);
+    await w.fails(`http://${host}:5173/secret?code=1`);
     expect((await w.tunnel(`${host}:443`)).status).toBe(403);
     expect([w.refused, w.there.sent]).toEqual([["null address", "null address"], []]);
   });
@@ -162,7 +202,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     const { status, socket } = await w.tunnel("api.example:443");
     socket.write("GET / HTTP/1.1\r\nHost: api.example\r\nConnection: close\r\n\r\n");
     expect([status, String((await once(socket, "data"))[0])]).toEqual([200, expect.stringContaining("public api.example")]);
-    expect((await w.go("http://inside.example/")).statusCode).toBe(502);
+    await w.fails("http://inside.example/");
     expect([asked, w.refused, w.there.sent]).toEqual([["fonts.example:80", "api.example:443", "inside.example:80"], ["null address"], []]);
   });
 
@@ -170,10 +210,10 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     const w = await world(), port = await web("r.end('x')");
     expect(await body(await w.go(`http://localhost:${port}/`))).toBe("x");
     w.there.refuse("full-terminal-required");
-    expect((await w.go(`http://localhost:${port}/`)).statusCode).toBe(502);
+    await w.fails(`http://localhost:${port}/`);
     expect((await w.tunnel(`localhost:${port}`)).status).toBe(502);
     w.there.refuse(null);
-    expect((await w.go("http://localhost:1/")).statusCode).toBe(502);
+    await w.fails("http://localhost:1/");
     expect(w.refused).toEqual([`${port} full-terminal-required`, `${port} full-terminal-required`, "1 closed"]);
   });
 
@@ -185,18 +225,19 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
   });
 
   /** Answers with exactly these bytes, by the path's number, and ends its side `after` that many milliseconds. */
-  const bytes = (answers: string[], ends: number) => serveThere(`let n=0;const s=require('net').createServer(c=>{n++;c.on('error',()=>{});c.once('data',d=>{c.write(Buffer.from(${JSON.stringify(answers)}[Number(/^\\S+ \\/(\\d+)/.exec(d)[1])].replace('#',n),'latin1'));setTimeout(()=>c.end(),${ends})})}).listen(0,'127.0.0.1',()=>console.log(s.address().port))`, after);
+  const bytes = (answers: string[], ends: number) => serveThere(`let n=0;const s=require('net').createServer(c=>{n++;c.on('error',()=>{});c.once('data',d=>{c.write(Buffer.from(${JSON.stringify(answers)}[Number(/^\\S+ \\/(\\d+)/.exec(d)[1])].replace('#',n).replace('~','a'.repeat(3e5)),'latin1'));setTimeout(()=>c.end(),${ends})})}).listen(0,'127.0.0.1',()=>console.log(s.address().port))`, after);
 
   it("answers for a server whose answer can't be passed on, and nothing breaks", async () => {
     const uncaught: unknown[] = [], had = process.listeners("uncaughtException"), hear = (error: unknown) => { uncaught.push(error); };
     process.removeAllListeners("uncaughtException").on("uncaughtException", hear);
     after(() => { process.off("uncaughtException", hear); for (const one of had) process.on("uncaughtException", one); });
-    const heads = ["200 O\x01K", "200 O\x7fK", "000 OK", "099 OK", "200 OK\r\nTrailer: X-Sum", "101 Up\r\nUpgrade: x\r\nConnection: Upgrade", "200 OK\r\nX A: b", "200 OK\r\nX-A: a\x01b"];
-    const w = await world(), port = await bytes(heads.map(head => `HTTP/1.1 ${head}\r\nContent-Length: 2\r\n\r\nhi`), 0), got: Array<[number | undefined, string]> = [];
-    for (const at of heads.keys()) { const answer = await w.go(`http://localhost:${port}/${at}`); got.push([answer.statusCode, await body(answer)]); }
+    const good = ["200 O\x01K", "200 O\x7fK", "200 OK\r\nTrailer: X-Sum", "200 OK\r\nX-A: a\x01b", "200 OK\r\nTransfer-Encoding: identity"], bad = ["200 OK\r\nX A: b", "000 OK", "099 OK", "101 Up\r\nUpgrade: x\r\nConnection: Upgrade", "200 OK\r\nX-A: ~"];
+    const w = await world(), port = await bytes([...good, ...bad].map(head => `HTTP/1.1 ${head}\r\nContent-Length: 2\r\n\r\nhi`).concat("\x15\x03\x01\x00\x02\x02\x46", "220 mail.example\r\n", ""), 0);
     // What can be left out is: letters nobody can say, and what an answer's last piece would add.
-    expect(got).toEqual(heads.map((_, at) => [0, 1, 4].includes(at) ? [200, "hi"] : [502, ""]));
-    expect(w.refused).toEqual(Array(5).fill(`${port} failed`));
+    for (const at of good.keys()) { const answer = await w.go(`http://localhost:${port}/${at}`); expect([answer.statusCode, answer.headers["x-a"], await body(answer)]).toEqual([200, at === 3 ? "ab" : undefined, "hi"]); }
+    // Neither is a server that speaks something else, one that expects HTTPS, or one that says nothing.
+    for (let at = good.length; at < good.length + 8; at++) await w.fails(`http://localhost:${port}/${at}`);
+    expect(w.refused).toEqual(["unreadable", "failed", "failed", "failed", "unreadable", "unreadable", "unreadable", "failed"].map(why => `${port} ${why}`));
     expect(uncaught).toEqual([]);
   });
 

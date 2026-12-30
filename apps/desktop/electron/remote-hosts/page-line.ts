@@ -4,8 +4,11 @@ import { inflateRawSync } from "node:zlib";
 import { PREVIEW_CUTS, PREVIEW_LIMITS, type PreviewAppPart, type PreviewHostPart, type PreviewUnreadable } from "@zeros/protocol/remote-previews";
 import { RelayPace } from "../../src/engine/transport/relay-wire";
 
-/** Why there is no connection. `offline`: the computer isn't connected. `unavailable`: it offers no pages. `address`: this Mac refused where it leads. */
-export type PageReason = (typeof PREVIEW_CUTS)[number] | "offline" | "unavailable" | "address";
+/**
+ * Why there is no connection. `offline`: the computer isn't connected. `unavailable`: it offers no pages. `address`: this Mac refused where it leads.
+ * `unreadable`: something answered there, and that was no answer.
+ */
+export type PageReason = (typeof PREVIEW_CUTS)[number] | "offline" | "unavailable" | "address" | "unreadable";
 export class PageRefused extends Error {
   constructor(readonly reason: PageReason, readonly resetIn?: number) { super(reason); }
 }
@@ -57,7 +60,7 @@ export class PageLine {
       else if (part.kind === "end") connection.hearsEnd();
       else if (part.kind === "took") connection.took(part.bytes);
       else if (part.kind === "unreadable") connection.destroy(new PageRefused("failed"));
-      else { this.over(part.id); connection.destroy(said(part)); }
+      else { this.over(part.id); if (part.reason === "server") connection.breaks(said(part)); else connection.destroy(said(part)); }
     }
   }
 
@@ -131,6 +134,7 @@ export class PageConnection extends Duplex {
   private rest: { bytes: Buffer; done: (error?: Error | null) => void } | null = null;
   private window = PREVIEW_LIMITS.window;
   private last = false;
+  private broken: PageRefused | null = null;
 
   constructor(private readonly line: PageLine, readonly id: number) { super({ allowHalfOpen: true }); }
 
@@ -149,6 +153,19 @@ export class PageConnection extends Duplex {
     if (this.last) return void this.destroy(new PageRefused("failed"));
     this.last = true;
     if (!this.heard.length) this.push(null);
+  }
+
+  /** Its server broke it off. What that said before is read first, as from a socket: often it is why. */
+  breaks(why: PageRefused): void {
+    this.broken = why;
+    this.rest = null;
+    this.breakOff();
+  }
+  private breakOff(): void { if (this.broken && !this.heard.length && !this.readableLength) this.destroy(this.broken); }
+  override read(size?: number): unknown {
+    const bytes: unknown = super.read(size);
+    this.breakOff();
+    return bytes;
   }
 
   took(bytes: number): void {
@@ -178,10 +195,13 @@ export class PageConnection extends Duplex {
       this.unsaid = 0;
     }
     if (this.last && !this.heard.length) this.push(null);
+    this.breakOff();
   }
 
   override _write(chunk: Buffer, _: BufferEncoding, done: (error?: Error | null) => void): void {
     if (!chunk.length) return done();
+    // It hears why when everything is read.
+    if (this.broken) return;
     this.rest = { bytes: chunk, done };
     this.line.speaks(this, this.window > 0);
   }
