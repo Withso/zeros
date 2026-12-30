@@ -843,6 +843,28 @@ describe("Annotate regions", () => {
       await stand(2);
       await press(outer, { still: 2 });
       expect(lastPicks().map(({ tag }) => tag)).toEqual(["i"]);
+      // And what the page puts into such a part.
+      const slotted = outer.appendChild(document.createElement("em"));
+      inner.replaceWith(document.createElement("slot"));
+      setRect(slotted, 40, 190, 90, 50);
+      await stand(3);
+      await press(slotted, { still: 3 });
+      expect(lastPicks().map(({ tag }) => tag)).toEqual(["em"]);
+    });
+
+    it("notes first what is in sight, and stops when it takes too long", async () => {
+      document.body.insertAdjacentHTML("afterbegin", `<section>${"<p></p>".repeat(50)}</section>`.repeat(40));
+      for (const part of document.querySelectorAll("section, p")) setRect(part, 0, 5_000, 800, 20);
+      let ms = 0;
+      const now = vi.spyOn(performance, "now").mockImplementation(() => ms += 1), rect = Element.prototype.getBoundingClientRect;
+      const reads = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return rect.call(this); });
+      fromParent("stand", { still: 1, bare: true });
+      await flush();
+      expect(reads.mock.calls.length).toBeLessThan(1_500);
+      reads.mockRestore();
+      now.mockRestore();
+      fromParent("stand-kept", { still: 1 });
+      expect(await press($("button"))).toBe(true);
     });
 
     it("picks what goes on inside, turns or grows, and says where it was on the picture", async () => {
@@ -918,7 +940,7 @@ describe("Annotate regions", () => {
       await flush();
       setRect($("button"), 50, 215, 120, 32);
       fromParent("stand-kept", { still: 1 });
-      expect([await press($("button"), { y: 205 }), await press($("form"), { y: 205 }), await press($("button"), { y: 225 })]).toEqual([false, false, true]);
+      expect([await press($("button"), { y: 205 }), await press($("form"), { y: 205 }), await press($("button"), { y: 240 }), await press($("button"), { y: 225 })]).toEqual([false, false, false, true]);
       // Its number is told only for one that the parent has.
       fromParent("stand", { still: 2, bare: true });
       await flush();
@@ -950,6 +972,9 @@ describe("Annotate regions", () => {
     });
 
     it("takes its marks off the page while the parent shows them, and tells what they are", async () => {
+      // While they are in the picture nothing may be cut from that, and its number isn't told.
+      await stand(9, false);
+      expect([await press($("button"), { still: 9 }), lastSent("single-selected").still]).toEqual([true, undefined]);
       fromParent("set-pins", { pins: [{ id: "note-1", number: 1, targets: [{ selector: "button", tag: "button", text: "" }] }] });
       click($("input"));
       await flush();
@@ -957,6 +982,10 @@ describe("Annotate regions", () => {
       const box = visibleLayers("2")[0]!, pin = layers().find((layer) => layer.textContent === "1")!;
       setRect(box, 47, 137, 306, 38);
       setRect(pin, 35, 185, 20, 20);
+      const frame = document.body.appendChild(document.createElement("iframe"));
+      setRect(frame, 100, 320, 300, 150);
+      await flush();
+      setRect(visibleLayers("1")[0]!, 100, 320, 300, 150);
       await stand(1, false);
       expect([shows(), lastSent("stood").still]).toEqual(["1", 1]);
       Object.defineProperty(window, "scrollY", { value: 40, configurable: true });

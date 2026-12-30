@@ -751,10 +751,10 @@ it("has no picture for certain without a word of the picker, and none that belon
   expect(await w.tab().still()).toEqual({ number: 1, picture: bytes("page........"), scroll: undefined });
   await w.tab().show({ bounds, scale: 1, aside: true });
   expect(await w.tab().still(1)).toBeNull();
-  let answer = (_said: string) => {};
-  page.executeJavaScriptInIsolatedWorld = () => new Promise(done => { answer = done as typeof answer; });
+  const answers: Array<(said: string) => void> = [];
+  page.executeJavaScriptInIsolatedWorld = () => new Promise(done => { answers.push(done as (said: string) => void); });
   const picture = w.tab().still(1), back = w.tab().show({ bounds, scale: 1 });
-  answer("[]");
+  for (const answer of answers) answer('[{"x":0,"y":0},[]]');
   expect([await picture, await back]).toEqual([null, true]);
 });
 
