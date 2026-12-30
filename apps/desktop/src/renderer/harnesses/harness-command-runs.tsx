@@ -1,5 +1,6 @@
 // Commands in a chat's replies: the real chat page and terminal panel over an engine in memory that runs nothing. Each command has a
-// script of what it prints. ?in=cloud or studio (another computer; else this Mac), ?asleep, ?stuck (the shell waits for an answer before it runs anything), ?more, ?light, ?writing (the reply is still being written).
+// script of what it prints. ?in=cloud or studio (another computer; else this Mac), ?asleep, ?stuck (the shell waits for an answer before it runs anything), ?more, ?light, ?writing (the reply is still being
+// written), ?file (with the workspace's README in Files).
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
@@ -15,17 +16,24 @@ import { closeActivityForSession } from "../features/agent/session-close-lifecyc
 import { ActionsCtx, type SessionsActions } from "../features/agent/sessions-context";
 import { useChatSession } from "../features/agent/sessions-hooks";
 import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
+import { startFileRuns } from "../features/command-runs/file-runs";
 import { commandRuns, startCommandRuns } from "../features/command-runs/runs";
 import { setActiveBridge } from "../platform/bridge/active-bridge";
 import { cloudWorkspaceKey, isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange, setRemoteRouter } from "../platform/bridge/remote-router";
+import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 import { setPrefs } from "../shared/theme/store";
 import { TooltipProvider } from "../shared/ui/primitives";
 import { Toaster } from "../shared/ui/primitives/elements/toast";
 import { useTerminalStore } from "../shell/terminal/terminal-store";
+import { DiffWorkerPoolProvider } from "../shell/workbench/diff-worker-pool";
+import { defaultScopeFor } from "../shell/workbench/tab-model";
+import { WorkbenchTabFrame } from "../shell/workbench/tab-status";
+import { FilesTab } from "../shell/workbench/tabs/files-tab";
 import { TerminalPanel } from "../shell/workbench/tabs/terminal-tab";
+import { triggerGitRefresh } from "../shell/use-git-refresh-key";
 import { acceptCloudWorkspaceDocument, cloudWorkspaceDocument } from "../state/cloud-workspace-catalog";
 import { upsertProject } from "../state/projects-store";
 import { useWorkspaceStore } from "../state/workspace-store";
@@ -46,6 +54,12 @@ const cloudState = (status: "ready" | "stopped", canStart = true) => {
 };
 if (cloud) cloudState(query.has("asleep") ? "stopped" : "ready");
 upsertProject({ repoRoot: "/Users/arun/code/web", name: "web", isGitRepository: true, originUrl: "https://github.com/acme/web.git" });
+
+let readme: string | null = [
+  "# Web", "The site, and the sign-in that goes with it.", "## Start", "```bash\npnpm install\n```", "```bash\npnpm dev --filter web\n```", "## Test", "Run the tests of one part:",
+  "```sh\n$ pnpm vitest run auth\n```", "Sessions last 30 days:", "```ts\nexport const SESSION_DAYS = 30;\n```",
+].join("\n\n");
+const fileRead = () => readme === null ? { kind: "error", path: "README.md", bytes: 0, error: "file no longer exists on disk" } : { kind: "text", path: "README.md", bytes: readme.length, content: readme };
 
 // ── The engine ──────────────────────────────────────────
 interface Shell { sessionId: string; cwd: string; command: boolean; output: string; end?: TerminalCommandEnd; shown: boolean; answered?: true; timers: ReturnType<typeof setTimeout>[]; createdAt: number }
@@ -84,6 +98,7 @@ const run = (shell: Shell, text: string) => {
 const lose = (shell: Shell) => { for (const timer of shell.timers.splice(0)) clearTimeout(timer); shells.delete(shell.sessionId); emit("PTY_EXIT", { sessionId: shell.sessionId, exitCode: 0, signal: null }); };
 const request = async (message: Record<string, unknown>) => {
   sent.push(message);
+  if (elsewhere?.claims(message as never)) return elsewhere.request(message as never);
   if (!answers) throw new Error("Offline fixture");
   if (message.type === "PTY_LIST") return { type: "PTY_LIST_RESULT", terminals: [...shells.values()].filter(({ shown, cwd }) => shown && (message.workspaceId ? cwd === message.workspaceId : !isCloudWorkspace(cwd))) };
   if (message.type === "PTY_CREATE") {
@@ -100,6 +115,9 @@ const request = async (message: Record<string, unknown>) => {
     return { type: "PTY_CREATED", sessionId, cwd: shell.cwd, pid: 1, cols: message.cols, rows: message.rows, shell: "zsh", reattached: found,
       replay: stuck ? QUESTION : shell.command ? shell.output + (shell.end ? PROMPT : "") : PROMPT, ...(command && { command: { output: shell.output, ...waits(shell), ...(shell.end && { end: shell.end }) } }) };
   }
+  if (message.op === "file.read") return { type: "WORKSPACE_RESPONSE", result: fileRead() };
+  if (message.op === "file.tree") return { type: "WORKSPACE_RESPONSE", result: { files: ["README.md"], designDirectories: [] } };
+  if (message.op === "git.status") return { type: "WORKSPACE_RESPONSE", result: { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null } };
   if (message.op === "settings.resolve") return { type: "WORKSPACE_RESPONSE", result: { effective: {}, sources: {}, warnings: [] } };
   if (message.op === "workspace.list") return { type: "WORKSPACE_RESPONSE", result: { workspaces: [] } };
   return { type: "WORKSPACE_RESPONSE", result: {} };
@@ -120,6 +138,8 @@ const bridge = {
   on: (type: string, listener: (message: never) => void) => { listeners.set(type, (listeners.get(type) ?? new Set()).add(listener)); return () => { listeners.get(type)?.delete(listener); }; },
   onStatusChange: (listener: () => void) => { status.add(listener); return () => { status.delete(listener); }; },
 } as unknown as RuntimeClient;
+// Files of another computer are only asked for through the app's own client.
+if (studio && query.has("file")) Object.setPrototypeOf(Object.assign(bridge, { statusForWorkspace: () => bridge.status, onWorkspaceStatusChange: (_folder: string, listener: () => void) => bridge.onStatusChange!(listener) }), WorkspaceRuntimeClient.prototype);
 // ── Another computer, which names its terminals itself and is asked for what they print ──
 const computer = (): RemoteHostView => ({
   hostId: HOST, name: "studio", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected: answers, organizationId: null, reconnects: true, state: null,
@@ -133,10 +153,12 @@ const elsewhere = studio ? new RemoteHostBridge({ active: () => true, commands: 
     placement: "remote", accountId: "acct", owner: "personal", ownerId: "acct", projectId: "web", repositoryId: "web", workspaceId: there.workspaceId, chatId: there.workspaceId,
     hostId: HOST, profileId: target.organizationId, deviceId: target.organizationId, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1",
   } }),
-  operations: async () => ok({ operations: ["workspace.list", "workspace.access", "PTY_LIST", "PTY_CREATE", "PTY_WRITE", "PTY_RESIZE", "PTY_KILL"].map(operation => ({ operation, revision: operation === "PTY_CREATE" ? 2 : 1, state: "available" })) }),
+  operations: async () => ok({ operations: ["workspace.list", "workspace.access", "PTY_LIST", "PTY_CREATE", "PTY_WRITE", "PTY_RESIZE", "PTY_KILL", "checkout.read", "checkout.list"].map(operation => ({ operation, revision: operation === "PTY_CREATE" ? 2 : 1, state: "available" })) }),
   read: async (_host: string, operation: string, _to: unknown, asked: { terminalId?: string; after?: number; command?: true }) => {
     if (operation === "workspace.list") return ok({ workspaces: [{ workspaceId: there.workspaceId, branch: "zeros/lisbon", title: "lisbon", status: "in-progress", repository: { repositoryId: "web", name: "web" } }] });
     if (operation === "workspace.access") return ok({ workspaceId: there.workspaceId, accessRevision: "revision-1", github: "acme/web", sharing: null, may: { capabilities: ["read", "terminal"], share: false, agents: false, terminal: "full", untrackedFiles: false } });
+    if (operation === "checkout.list") return ok({ paths: ["README.md"], truncated: false });
+    if (operation === "checkout.read") return readme === null ? refused("failed") : ok({ path: "README.md", digest: "a".repeat(64), encoding: "base64", base64: btoa(readme) });
     if (operation !== "PTY_LIST") return refused("not-available");
     if (!asked.terminalId) return ok({ terminals: [...shells.values()].filter(({ shown }) => shown).map(({ sessionId }) => ({ terminalId: sessionId })) });
     const shell = shells.get(asked.terminalId);
@@ -159,7 +181,7 @@ elsewhere?.apply({ kind: "hosts", enabled: true, hosts: [computer()] });
 setRemoteRouter(elsewhere);
 elsewhere?.rows.subscribe(() => {});
 onRemoteRouterChange(frame => { if (typeof frame?.type === "string") emit(frame.type, frame); });
-window.__ZEROS_NATIVE__ = { on: () => () => {}, invoke: async <T,>() => null as T };
+window.__ZEROS_NATIVE__ = { on: () => () => {}, invoke: async <T,>(command: string) => (command === "read_file" ? fileRead() : null) as T };
 setActiveBridge(bridge);
 
 // ── The chat ────────────────────────────────────────────
@@ -182,6 +204,10 @@ if (query.has("writing")) {
     if (shown >= text.length) clearInterval(timer);
   }, 40);
 }
+if (query.has("file")) {
+  const scope = defaultScopeFor(folder), files = scope.tabs.find(({ type }) => type === "files")!;
+  useWorkspaceStore.setState({ workbenchByScope: { [folder]: { ...scope, activeId: files.id, tabs: scope.tabs.map(tab => tab === files ? { ...tab, filePath: "README.md", title: "README.md" } : tab) } } });
+}
 const agents = [{ id: "claude", name: "Claude", installed: true, authenticated: true, version: "1", description: "" }];
 const actions = {
   listAgents: async () => agents, getSession: id => store().sessions[id], getSendGeneration: () => 0,
@@ -190,8 +216,10 @@ const actions = {
 } satisfies Partial<SessionsActions>;
 await loadAgents(actions.listAgents);
 startCommandRuns();
+startFileRuns();
 Object.assign(window, { commandRunsFixture: {
   sent, print: (data: string) => { for (const shell of shells.values()) if (!shell.end) print(shell, data); }, runs: commandRuns, terminals: () => useTerminalStore.getState().sessions, shells: () => [...shells.values()].map(({ sessionId, cwd, shown, end }) => ({ sessionId, cwd, shown, end })),
+  file: (content: string | null) => { readme = content; triggerGitRefresh(folder); },
   online: (value: boolean) => { answers = value; for (const listener of status) listener(); elsewhere?.apply({ kind: "hosts", enabled: true, hosts: [computer()] }); }, die: () => { for (const shell of [...shells.values()]) lose(shell); }, cloudState,
   messages: (next: (now: AgentMessage[]) => AgentMessage[]) => store().patchSession(chatId, { messages: next(store().sessions[chatId]!.messages) }),
 } });
@@ -199,18 +227,22 @@ Object.assign(window, { commandRunsFixture: {
 function Chat() {
   return <AgentChat chatId={chatId} session={useChatSession(chatId)} onBack={() => {}} surfaceActive headerActions={<></>} />;
 }
+function Files() {
+  const tab = useWorkspaceStore(state => state.workbenchByScope[folder]?.tabs.find(({ type }) => type === "files"));
+  return tab ? <WorkbenchTabFrame tab={tab} folder={folder} active><FilesTab tab={tab} active scope={folder} /></WorkbenchTabFrame> : null;
+}
 function Page() {
   const container = useRef<HTMLDivElement>(null), [open, setOpen] = useState(true);
-  return <main className="bg-bg1 text-fg1 flex h-screen">
+  return <main data-zeros-root className="bg-bg1 text-fg1 flex h-screen">
     <section aria-label="Chat" className="border-border1 flex min-w-0 flex-1 flex-col border-r">
       <button type="button" className="text-fg3 h-10 shrink-0 px-4 text-left text-xs" onClick={() => setOpen(value => !value)}>Fix the login redirect loop</button>
       {open && <Chat />}
     </section>
     <section aria-label="Workbench" ref={container} className="relative flex w-140 flex-col overflow-hidden">
-      <div className="min-h-0 flex-1" />
+      <div className="min-h-0 flex-1">{query.has("file") && <Files />}</div>
       <TerminalPanel folderKey={folder} chatCwd={folder} surfaceActive containerRef={container} workbenchHost={null} />
     </section>
   </main>;
 }
 setPrefs({ mode: query.has("light") ? "light" : "dark" });
-createRoot(document.getElementById("root")!).render(<ActionsCtx.Provider value={actions as unknown as SessionsActions}><TooltipProvider><Toaster /><Page /></TooltipProvider></ActionsCtx.Provider>);
+createRoot(document.getElementById("root")!).render(<ActionsCtx.Provider value={actions as unknown as SessionsActions}><TooltipProvider><Toaster /><DiffWorkerPoolProvider><Page /></DiffWorkerPoolProvider></TooltipProvider></ActionsCtx.Provider>);

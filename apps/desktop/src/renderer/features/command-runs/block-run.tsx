@@ -16,12 +16,12 @@ import { runSize } from "./run-size";
 import { commandRuns } from "./runs";
 import { useRunOffer, type RunOffer } from "./use-run-offer";
 
-/** The text whose code blocks can run: a reply in a chat. `active`: it is on the screen. */
-export interface RunnableText { source: string; part: string; folder: string; at?: number; active: boolean }
+/** The text whose code blocks can run: a reply in a chat, or a file's preview. `active`: it is on the screen. */
+export interface RunnableText { source: string; part: string; folder: string; at?: number; active: boolean; /** When it last changed, for one that can. */ changedAt?: () => number }
 export interface BlockRun { button: ReactNode; box: ReactNode; /** Its bar stays while the command runs. */ active: boolean }
 
 const noRun = () => undefined;
-/** A press this soon after a command ended was meant for Stop. */
+/** A press this soon after a command ended was meant for Stop, and one this soon after its text changed for what stood there. */
 const LATE_MS = 500;
 
 /** Run for one code block. Null for a block that isn't a command, and where this person can't run one. */
@@ -40,13 +40,13 @@ export function useBlockRun(text: RunnableText | undefined, { code, lang, open, 
   const active = !!run && isActiveRun(run);
   return {
     active,
-    button: (offer || active) && <RunButton offer={offer} run={active ? run : undefined} command={block.text} onRun={start} />,
+    button: (offer || active) && <RunButton offer={offer} run={active ? run : undefined} command={block.text} changedAt={text.changedAt} onRun={start} />,
     box: run && <RunBox key={run.id} run={run} onScreen={text.active} />,
   };
 }
 
 /** Run, and Stop while it runs: one button, so that it keeps the focus. */
-function RunButton({ offer, run, command, onRun }: { offer: RunOffer | null; run?: CommandRun; command: string; onRun: (place: CommandPlace, from: HTMLElement, asleep?: true) => void }) {
+function RunButton({ offer, run, command, changedAt, onRun }: { offer: RunOffer | null; run?: CommandRun; command: string; changedAt?: () => number; onRun: (place: CommandPlace, from: HTMLElement, asleep?: true) => void }) {
   const here = run ? undefined : offer?.here, label = run ? "Stop" : offer!.label, off = run ? undefined : offer!.off;
   const button = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState<MenuAnchor | null>(null), [cut, setCut] = useState(false);
@@ -54,11 +54,12 @@ function RunButton({ offer, run, command, onRun }: { offer: RunOffer | null; run
     if (!here) return;
     event.preventDefault();
     event.stopPropagation();
-    setMenu(createMenuAnchor(button.current!, point));
+    if (meaning() !== "nothing") setMenu(createMenuAnchor(button.current!, point));
   };
-  // A command can end by itself under the pointer. What the button was when it went down counts.
+  useLayoutEffect(() => () => setMenu(null), [command]);
+  // A command can end by itself under the pointer, and a file can change. What the button was when it went down counts.
   const runId = run?.id, ended = useRef(-Infinity), pressed = useRef<{ pointer?: string; key?: string }>({});
-  const meaning = () => runId ?? (performance.now() - ended.current < LATE_MS ? "nothing" : "start");
+  const meaning = () => runId ?? (performance.now() - Math.max(ended.current, changedAt?.() ?? -Infinity) < LATE_MS ? "nothing" : `start ${command}`);
   useLayoutEffect(() => runId ? () => { ended.current = performance.now(); } : undefined, [runId]);
   const click = (event: MouseEvent<HTMLButtonElement>) => {
     const by = event.detail ? "pointer" : "key", now = meaning(), meant = pressed.current[by] ?? now;
