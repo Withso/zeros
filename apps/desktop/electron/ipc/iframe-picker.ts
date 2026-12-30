@@ -29,20 +29,13 @@
 // browsers cannot update one another's address/title/artwork state.
 
 import { onWindowClosed } from "../window-closed";
-import { screen, webFrameMain, type BrowserWindow, type WebFrameMain } from "electron";
+import { webFrameMain, type BrowserWindow, type WebFrameMain } from "electron";
 import { setCommand } from "./router";
 import { emitEvent } from "./events";
 import { PICKER_SCRIPT } from "../iframe-picker-script";
+import { capturePart, withCaptureBudget, type CaptureBudget, type CapturedPart } from "../page-part-capture";
 import {
-  CAPTURE_ABANDONED_MAX,
-  CapturePageTimeoutError,
-  captureWithin,
-} from "../capture-page-timeout";
-import {
-  CAPTURE_FIT_PIXELS_MAX,
   browserFrameBoundsScript,
-  captureFitScale,
-  captureFitSize,
   clampCaptureRegion,
   isBrowserFrameName,
   parseCaptureRegionArgs,
@@ -573,29 +566,11 @@ function attachAutoInject(win: BrowserWindow): void {
 // Capture region — renderer-driven, for picker chip thumbnails
 // ──────────────────────────────────────────────────────────
 
-const CAPTURE_OUTPUT_BYTES_MAX = 2 * 1024 * 1024;
-interface CaptureBudget { busy: boolean; windowStart: number; captures: number; pixels: number; abandoned: number }
-const captureBudgets = new WeakMap<BrowserWindow, CaptureBudget>();
-
-async function handleCaptureRegion(win: BrowserWindow, args: unknown): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
-  let budget = captureBudgets.get(win);
-  const now = performance.now();
-  if (!budget) { budget = { busy: false, windowStart: now, captures: 0, pixels: 0, abandoned: 0 }; captureBudgets.set(win, budget); }
-  if (budget.busy) return { ok: false, error: "capture already in progress" };
-  if (budget.abandoned >= CAPTURE_ABANDONED_MAX) return { ok: false, error: "capture unavailable" };
-  if (now - budget.windowStart >= 1000) { budget.windowStart = now; budget.captures = 0; budget.pixels = 0; }
-  if (budget.captures >= 8) return { ok: false, error: "capture budget exceeded" };
-  budget.busy = true;
-  budget.captures++;
-  try { return await performCaptureRegion(win, args, budget); }
-  finally { budget.busy = false; }
-}
-
 async function performCaptureRegion(
   win: BrowserWindow,
   args: unknown,
   budget: CaptureBudget,
-): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
+): Promise<CapturedPart> {
   if (win.isDestroyed()) {
     return { ok: false, error: "main window not available" };
   }
@@ -634,47 +609,7 @@ async function performCaptureRegion(
   if (!region) {
     return { ok: false, error: "clamped to empty rect" };
   }
-  const scale = Math.max(1, ...(screen?.getAllDisplays() ?? []).map(display => display.scaleFactor)) * Math.max(1, win.webContents.getZoomFactor?.() ?? 1);
-  const pixels = Math.ceil(region.width * scale) * Math.ceil(region.height * scale);
-  const fitScale = captureFitScale(pixels, request.fit === true);
-  if (fitScale === null || budget.pixels + pixels > CAPTURE_FIT_PIXELS_MAX)
-    return { ok: false, error: "capture pixel budget exceeded" };
-  budget.pixels += pixels;
-  const capture = win.webContents.capturePage(region);
-  try {
-    let img = await captureWithin(capture);
-    if (request.fit !== true) {
-      const dataUrl = img.toDataURL();
-      if (dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX) return { ok: false, error: "capture output budget exceeded" };
-      return { ok: true, dataUrl };
-    }
-    // A region: scaled to the output budget, then JPEG and smaller steps
-    // when a busy page's PNG is still too large.
-    const size = img.getSize();
-    let { width, height } = captureFitSize(size);
-    if (width < size.width) img = img.resize({ width, height, quality: "good" });
-    let dataUrl = img.toDataURL();
-    for (let step = 0; dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX && step < 4; step += 1) {
-      if (step > 0) {
-        width = Math.max(1, Math.floor(width * 0.75));
-        height = Math.max(1, Math.floor(height * 0.75));
-        img = img.resize({ width, height, quality: "good" });
-      }
-      dataUrl = `data:image/jpeg;base64,${img.toJPEG(85).toString("base64")}`;
-    }
-    if (dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX) return { ok: false, error: "capture output budget exceeded" };
-    return { ok: true, dataUrl };
-  } catch (err) {
-    if (err instanceof CapturePageTimeoutError) {
-      budget.abandoned += 1;
-      const settle = () => { budget.abandoned -= 1; };
-      capture.then(settle, settle);
-    }
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
+  return capturePart({ region, fit: request.fit === true, zoom: win.webContents.getZoomFactor?.() ?? 1, take: (part) => win.webContents.capturePage(part) }, budget);
 }
 
 export function registerIframePickerCommands(opts: {
@@ -710,7 +645,7 @@ export function registerIframePickerCommands(opts: {
       ownerWebContents: opts.mainWindow.webContents, senderFrame: event.senderFrame,
       ownerMainFrame: opts.mainWindow.webContents.mainFrame,
     })) return { ok: false, error: "capture renderer authority is unavailable" };
-    return handleCaptureRegion(opts.mainWindow, args);
+    return withCaptureBudget(opts.mainWindow, (budget) => performCaptureRegion(opts.mainWindow, args, budget));
   });
   setCommand("browser:reinject-picker", async (args) => {
     const frameName = isBrowserFrameName(args.frameName)
