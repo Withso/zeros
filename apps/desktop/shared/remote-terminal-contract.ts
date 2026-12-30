@@ -42,8 +42,10 @@ export const WORKSPACE_TERMINALS = 4;
 export const terminalView = z.union([
   z.strictObject({ terminals: z.array(selected).max(WORKSPACE_TERMINALS) }),
   selected.extend({ output: z.string().max(TERMINAL_PAGE), next: z.int().nonnegative(), gap: z.boolean(),
+    /** Its shell has yet to run the command. */
+    start: z.enum(["pending", "silent"]).optional(),
     /** With the command's last output. */
-    ended: z.strictObject({ exitCode: z.int().nullable(), stopped: z.union([z.literal(true), z.literal("unattended")]).optional() }).optional(),
+    ended: z.strictObject({ exitCode: z.int().nullable(), stopped: z.union([z.literal(true), z.literal("unattended")]).optional(), unstarted: z.literal(true).optional() }).optional(),
     /** Its shell is gone too, so there is no terminal to show. */
     closed: z.literal(true).optional() }),
 ]);

@@ -535,3 +535,33 @@ describe("terminal-store renameSession", () => {
     ).toBe("Terminal 2");
   });
 });
+
+describe("a terminal that started with a command", () => {
+  const all = () => useTerminalStore.getState().sessions, adopt = (id: string, more: { cwd?: string } = {}) =>
+    useTerminalStore.getState().adoptSession("/repo", { id, adopting: { output: "ready" }, ...more });
+  beforeEach(() => useTerminalStore.setState({ sessions: [], activeTerminalTabByFolder: {} }));
+
+  it("is one more terminal of its folder, once", () => {
+    useTerminalStore.getState().createSession("/repo", null);
+    adopt("pty-run"); adopt("pty-run");
+    expect(all().map(({ id, title }) => [id === "pty-run", title])).toEqual([[false, "Terminal 1"], [true, "Terminal 2"]]);
+    useTerminalStore.getState().adopted("pty-run");
+    expect(all()[1]).not.toHaveProperty("adopting", expect.anything());
+  });
+
+  it("is the first one for a person who has seen none, also where one waits unseen", () => {
+    useTerminalStore.getState().createSession("/repo", null, undefined, undefined, false);
+    expect(all()[0]?.unopened).toBe(true);
+    expect(adopt("pty-run").title).toBe("Terminal 1");
+    useTerminalStore.getState().createSession("/repo", null);
+    expect(all().map(({ title }) => title)).toEqual(["Terminal 2", "Terminal 1", "Terminal 3"]);
+  });
+
+  it("stays while the terminals of its workspace are read, which don't include one on this Mac", () => {
+    const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    useTerminalStore.getState().adoptSession(cloud, { id: "here", cwd: "/Users/arun/code/web", adopting: { output: "" } });
+    useTerminalStore.getState().syncEngineTerminals(cloud, [], [], "engine-1");
+    useTerminalStore.getState().syncEngineTerminals(cloud, [], [], "engine-2");
+    expect(all().map(({ id, cwd }) => [id, cwd])).toEqual([["here", "/Users/arun/code/web"]]);
+  });
+});

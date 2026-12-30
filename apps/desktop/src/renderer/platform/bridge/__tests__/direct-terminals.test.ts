@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_TERMINAL_FRAME_EVENT, CLOUD_TERMINAL_RECONNECTED_EVENT } from "../../../../../shared/cloud-terminal";
 import { cloudScopedId, cloudWorkspaceKey } from "../cloud-workspace-key";
 import { isDirectPty, onDirectPtyReconnected, resetDirectTerminalsForTests, watchCloudTerminalView } from "../direct-terminals";
-import { bridgePtyClear, bridgePtyCreate, bridgePtyKill, bridgePtyResize, bridgePtyWrite } from "../pty-bridge";
+import { bridgePtyClear, bridgePtyCommand, bridgePtyCreate, bridgePtyKill, bridgePtyResize, bridgePtyStopCommand, bridgePtyWrite } from "../pty-bridge";
 import { onPtyData, onPtyExit } from "../../pty";
 import type { RuntimeClient } from "../ws-client";
 
@@ -231,6 +231,53 @@ describe("a direct terminal's output", () => {
     listeners.get(CLOUD_TERMINAL_RECONNECTED_EVENT)?.({ workspaceId: WS });
     expect(seen).toEqual(["reattach"]);
     off();
+  });
+});
+
+describe("a cloud terminal that starts with a command", () => {
+  const command = (client: ReturnType<typeof bridge>, id: string, request: { run: string } | { attach: true }) =>
+    bridgePtyCommand(client as unknown as RuntimeClient, { sessionId: session(id), cwd: folder, cols: 80, rows: 18, command: request });
+  const answer = (reply: (frame: Record<string, unknown>) => Record<string, unknown>) => invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+    if (cmd === "cloud_terminal_open") return openReply;
+    const frame = args.frame as Record<string, unknown>;
+    if (cmd === "cloud_terminal_send" && frame.type === "PTY_CREATE") queueMicrotask(() => emit({ workspaceId: WS, frame: { requestId: frame.id, sessionId: frame.sessionId, ...reply(frame) } }));
+    return true;
+  });
+
+  it("starts and stops on the direct socket, and tells its output from the shell's", async () => {
+    const client = bridge(), seen: unknown[] = [];
+    const off = await onPtyData(event => seen.push(event));
+    answer(() => ({ type: "PTY_CREATED", pid: 7, cwd: scope.root, cols: 80, rows: 18, command: { output: "" } }));
+    expect(await command(client, "t1", { run: "pnpm test" })).toEqual({ sessionId: session("t1"), state: { output: "" } });
+    expect(calls("cloud_terminal_send")[0]!.frame).toMatchObject({ type: "PTY_CREATE", sessionId: "t1", cwd: scope.root, command: { run: "pnpm test" } });
+    emit({ workspaceId: WS, frame: { type: "PTY_DATA", sessionId: "t1", data: "ok", command: true, outputOffset: 2 } });
+    emit({ workspaceId: WS, frame: { type: "PTY_DATA", sessionId: "t1", data: "", commandEnd: { exitCode: 0 } } });
+    expect(seen).toEqual([{ sessionId: session("t1"), data: "ok", command: true, outputOffset: 2 }, { sessionId: session("t1"), data: "", commandEnd: { exitCode: 0 } }]);
+    bridgePtyStopCommand(client as unknown as RuntimeClient, { sessionId: session("t1") });
+    expect(calls("cloud_terminal_send").at(-1)!.frame).toMatchObject({ type: "PTY_KILL", sessionId: "t1", stop: true });
+    expect(client.send).not.toHaveBeenCalled();
+    off();
+  });
+
+  it("answers only the create that was refused, and ends no terminal", async () => {
+    const client = bridge(), ends: unknown[] = [];
+    const off = await onPtyExit(event => ends.push(event));
+    answer(() => ({ type: "PTY_EXIT", exitCode: null, signal: null, reason: "not-found" }));
+    expect(await command(client, "t1", { attach: true })).toEqual({ refused: "not-found" });
+    expect(await create(client, "t1", { show: true })).toMatchObject({ missing: true });
+    answer(() => ({ type: "PTY_EXIT", exitCode: null, signal: null, reason: "spawn-failed", failure: "limit" }));
+    expect(await command(client, "t2", { run: "x" })).toEqual({ refused: "failed" });
+    expect(ends).toEqual([]);
+    off();
+  });
+
+  it("goes over the relay where the direct socket isn't to be had", async () => {
+    const client = bridge();
+    client.request.mockImplementation(async message => ({ type: "PTY_CREATED", sessionId: message.sessionId, command: { output: "" } }) as never);
+    openReply = { direct: false, reason: "rate_limited" };
+    expect(await command(client, "t1", { run: "x" })).toEqual({ sessionId: session("t1"), state: { output: "" } });
+    bridgePtyStopCommand(client as unknown as RuntimeClient, { sessionId: session("t1") });
+    expect(client.send).toHaveBeenCalledWith({ type: "PTY_KILL", sessionId: session("t1"), stop: true });
   });
 });
 

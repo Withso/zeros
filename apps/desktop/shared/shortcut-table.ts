@@ -164,10 +164,10 @@ const CATEGORIES = [
       },
       {
         id: "browser-design-mode",
-        label: "Toggle Design Mode (in Browser)",
+        label: "Toggle Design Mode (in Browser and HTML previews)",
         keys: ["⇧⌘D"],
         control: "everywhere",
-        keywords: ["browser", "annotate", "pick", "element", "inspect"],
+        keywords: ["browser", "annotate", "pick", "element", "inspect", "html", "artifact"],
       },
       {
         id: "focus-terminal",
