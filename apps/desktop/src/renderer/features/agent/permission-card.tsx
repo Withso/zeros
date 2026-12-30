@@ -615,7 +615,6 @@ function providerOptionHint(
   }
 }
 
-/** The whole command, never truncated: it is what the person approves. The last lines fade while more follow. */
 export function CommandText({ command }: { command: string }) {
   const ref = useRef<HTMLPreElement>(null), [more, setMore] = useState(false);
   const look = () => { const box = ref.current; if (box) setMore(box.scrollTop + box.clientHeight < box.scrollHeight - 1); };
@@ -625,8 +624,10 @@ export function CommandText({ command }: { command: string }) {
     resized.observe(ref.current!);
     return () => resized.disconnect();
   }, [command]);
+  // The overflow fade is invisible across blank lines and can hide a later command.
+  const display = command.replace(/\n(?:\s*\n){2,}/g, "\n\n");
   return <pre ref={ref} onScroll={look} data-more-below={more ? "" : undefined}
-    className={cn("text-fg2 max-h-40 min-w-0 overflow-auto font-code text-3xxs leading-4 break-all whitespace-pre-wrap select-text", more && "mask-b-from-85%")}>{command}</pre>;
+    className={cn("text-fg2 max-h-40 min-w-0 overflow-auto font-code text-3xxs leading-4 wrap-anywhere whitespace-pre-wrap select-text", more && "mask-b-from-85%")}>{display}</pre>;
 }
 
 /** One decision row of an approval card. Shared by agent permissions and

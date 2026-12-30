@@ -427,7 +427,7 @@ it.each([
     expect(request.options).toEqual([
       { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
       { optionId: "allow_always", name: "Allow for this chat", kind: "allow_always" },
-      { optionId: "allow_project", name: "Allow for this workspace: domain:example.com", kind: "allow_always_project" },
+      { optionId: "allow_project", name: "Allow for this workspace: WebFetch domain:example.com", kind: "allow_always_project" },
       { optionId: "reject_once", name: "Deny", kind: "reject_once" },
     ]);
     expect(decision).toEqual({ behavior: "allow", updatedInput: { url: "https://example.com" }, ...(updatedPermissions ? { updatedPermissions } : {}) });

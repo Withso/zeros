@@ -64,6 +64,29 @@ describe("what a remembered approval covers", () => {
     expect(html).not.toContain("truncate");
   });
 
+  it("keeps later commands visible across blank lines without changing the request", () => {
+    const command = "echo done" + "\n".repeat(61) + "echo next\n \n\t\n  echo last";
+    const request = req("other", "Bash", { command });
+    expect(show(request)).toContain("echo done\n\necho next\n\n  echo last</pre>");
+    expect(request.toolCall.rawInput).toEqual({ command });
+  });
+
+  it("wraps at word boundaries before breaking a long argument", () => {
+    const html = show(req("other", "Bash", { command: "pnpm vitest --bail=1" }));
+    expect(html).toMatch(/<pre[^>]*\bwrap-anywhere\b/);
+    expect(html).not.toContain("break-all");
+  });
+
+  it.each(["Bash", "PowerShell", "Shell"])("names the all-command scope for %s", title => {
+    expect(show(req("other", title, { command: "echo done" }))).toContain(">Allow all commands in this chat</span>");
+  });
+
+  it("does not promise all commands for a connected tool with a command argument", () => {
+    const html = show(req("other", "mcp__ssh__exec", { command: "echo done" }));
+    expect(html).toContain(">Allow for this chat</span>");
+    expect(html).not.toContain("Allow all commands");
+  });
+
   it("keeps the chat wording for non-command tools", () => {
     expect(show(req("other", "WebFetch", { url: "https://example.com" }))).toContain(">Allow for this chat</span>");
   });

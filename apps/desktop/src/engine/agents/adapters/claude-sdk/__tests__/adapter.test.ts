@@ -4787,7 +4787,11 @@ describe("ClaudeSdkAdapter", () => {
     const suggestions = [
       {
         type: "addRules",
-        rules: [{ toolName: "Bash", ruleContent: "npm run build:*" }, { toolName: "Bash", ruleContent: "pnpm vitest *" }],
+        rules: [
+          { toolName: "Bash", ruleContent: "npm run build:*" },
+          { toolName: "Bash", ruleContent: "pnpm vitest *" },
+          { toolName: "Read", ruleContent: "//etc/**" },
+        ],
         behavior: "allow",
         destination: "session",
       },
@@ -4803,7 +4807,7 @@ describe("ClaudeSdkAdapter", () => {
       perms[0].request as { options: Array<{ kind: string; optionId: string }> }
     ).options;
     const projectOpt = offered.find((o) => o.kind === "allow_always_project")!;
-    expect(projectOpt).toMatchObject({ name: "Allow for this project: npm run build:*, pnpm vitest *" });
+    expect(projectOpt).toMatchObject({ name: "Allow for this project: npm run build:*, pnpm vitest *, Read //etc/**" });
 
     adapter.respondToPermission({
       permissionId: perms[0].id,
@@ -4819,7 +4823,11 @@ describe("ClaudeSdkAdapter", () => {
     expect(result.updatedPermissions).toEqual([
       {
         type: "addRules",
-        rules: [{ toolName: "Bash", ruleContent: "npm run build:*" }, { toolName: "Bash", ruleContent: "pnpm vitest *" }],
+        rules: [
+          { toolName: "Bash", ruleContent: "npm run build:*" },
+          { toolName: "Bash", ruleContent: "pnpm vitest *" },
+          { toolName: "Read", ruleContent: "//etc/**" },
+        ],
         behavior: "allow",
         destination: "localSettings",
       },
