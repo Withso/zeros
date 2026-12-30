@@ -40,7 +40,7 @@ import type { HostAgentCommand, HostAgentQuery, HostAgentRefusal, HostAgents } f
 import { decideLaunch, mayActFreely, type LaunchDecision, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
 import type { HostKeptApprovals, TurnApprovals } from "./kept-approvals";
 import type { HostPersonModes } from "./person-modes";
-import { hostMode, publishesUnasked } from "./session-modes";
+import { hostMode, hostModes, publishesUnasked } from "./session-modes";
 import type { HostTerminalScope } from "./terminals";
 import type { HostArchives } from "./archives";
 import type { HostAttachments } from "./attachments";
@@ -1472,12 +1472,19 @@ export class HostAdapter {
     const turn = this.turns.get(turnId), { port, handovers } = this.deps, accountId = turn?.sender.accountId;
     if (!turn || !accountId || !handovers) return { isError: true, content: [{ type: "text", text: "This turn is over." }] };
     const { chatId, workspaceId, repositoryId, nativeWorkspaceId, bindingGeneration, operationId } = turn, target = { kind: "workspace", repositoryId, nativeWorkspaceId, bindingGeneration } as const;
-    return workspaceToolReply(await executeWorkspaceTool(elsewhere.backend({
-      chatId, workspaceId, accountId, mode: sendingLevel(port.chatProvider?.(chatId) ?? null, port.runningMode?.(chatId) ?? null),
+    const provider = port.chatProvider?.(chatId) ?? null;
+    const mode = sendingLevel(provider, port.runningMode?.(chatId) ?? null);
+    const result = await executeWorkspaceTool(elsewhere.backend({
+      chatId, workspaceId, accountId, mode: mode ?? "plan",
       title: async () => (await port.listChats(nativeWorkspaceId)).find(chat => chat.chatId === chatId)?.title ?? null,
       operationId, handOns: () => handovers.handOns(chatId, operationId, accountId, this.now()),
       runs: () => this.turns.get(turnId) === turn && this.finalCheck(this.turnOwner(turn), "run-agent", target, workspaceId).ok,
-    }), name === "ListWorkspaceTools" ? { operation: "catalog", input: raw ?? {} } : raw, signal));
+    }), name === "ListWorkspaceTools" ? { operation: "catalog", input: raw ?? {} } : raw, signal);
+    if (!mode && !result.ok && result.error.code === "MODE_FORBIDS") {
+      const valid = isHostSessionProvider(provider) ? hostModes(provider, true).map(m => m.id) : [];
+      result.error.message = valid.length ? `This chat's permission mode is unknown. Valid modes: ${valid.join(", ")}.` : "This agent has no known permission modes.";
+    }
+    return workspaceToolReply(result);
   }
 
   /** Shows the turn's person what would be on GitHub, in the words that would be there. */
@@ -3316,6 +3323,8 @@ export class HostAdapter {
     if (to.kind === "new-chat" && there !== null && !known) throw new HostFailure("chat-unavailable");
     const saved = port.chatChoice?.(chatId), chain = agentChainId(first);
     const works = (id: string) => prompts.works(id) || [...this.turns.values()].some(turn => turn.chatId === id);
+    const level = own ? handoverLevel(port.chatProvider?.(chatId) ?? null, saved?.modeId ?? null) : null;
+    if (own && !level) return { state: "refused", reason: "not-possible" };
     const answer = decideAgentHandover(handover, {
       place: { at: "computer", computerId: this.deps.hostId }, accountId: sender.accountId ?? "", now: this.now(),
       // A project is named by this host's own id for the repository, which the person's app has from it.
@@ -3324,7 +3333,7 @@ export class HostAdapter {
       arrived: handovers.arrived(handover, this.now()),
       // A new chat works from the moment it is decided, not only once it is made.
       chainWorking: handovers.chats(handover).filter(works).length + [...this.handing].filter(([id, other]) => id !== handoverId && other === chain).length,
-      chat: own ? { mode: handoverLevel(port.chatProvider?.(chatId) ?? null, saved?.modeId ?? null), working: works(chatId), stoppedByPerson: handovers.stopped(chatId),
+      chat: level ? { mode: level, working: works(chatId), stoppedByPerson: handovers.stopped(chatId),
         answers: first.at === "computer" && first.computerId === this.deps.hostId && first.chatId === chatId } : null,
     });
     if (answer.decision === "no") return { state: "refused", reason: answer.reason };

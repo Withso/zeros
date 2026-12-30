@@ -143,21 +143,25 @@ describe("a host's record of handed over work", () => {
     expect(handoverMode("claude", "plan")).toBe("plan");
   });
 
-  it("sends in the mode the turn really runs in: one that isn't offered here runs asking", () => {
+  it("sends in the mode the turn really runs in and refuses unknown modes", () => {
     const levels = (provider: string | null, ...modes: (string | null)[]) => modes.map(mode => sendingLevel(provider, mode));
-    expect(levels("claude", null, "default", "plan", "bypass", "accept-edits", "yolo")).toEqual(["ask", "ask", "plan", "full", "auto", "ask"]);
-    expect(levels("codex", "ask", "read-only", "full-access")).toEqual(["ask", "ask", "full"]);
-    expect([...levels("opencode", null, "build", "plan"), ...levels(null, "auto", null)]).toEqual(["ask", "ask", "plan", "ask", "ask"]);
+    expect(levels("claude", null, "default", "plan", "bypass", "accept-edits", "yolo")).toEqual(["ask", "ask", "plan", "full", "auto", null]);
+    expect(levels("codex", "ask", "read-only", "full-access")).toEqual(["ask", "plan", "full"]);
+    expect([...levels("opencode", null, "build", "plan"), ...levels(null, "auto", null)]).toEqual(["ask", "ask", "plan", null, "ask"]);
+    expect(levels("antigravity", "default", "bypass", "future")).toEqual(["ask", "full", null]);
   });
 
-  it("knows how much a chat's mode lets its agent do without asking, and takes one it doesn't know for full access", () => {
+  it("knows how much a chat's mode lets its agent do without asking, and refuses a mode it does not know", () => {
     const levels = (provider: string | null, ...modes: (string | null)[]) => modes.map(mode => handoverLevel(provider, mode));
     expect(levels("claude", null, "default", "plan", "accept-edits", "auto", "bypass")).toEqual(["ask", "ask", "plan", "auto", "auto", "full"]);
     expect(levels("codex", "ask", "read-only", "auto-edit", "full-access")).toEqual(["ask", "plan", "auto", "full"]);
     expect(levels("cursor", "ask", "plan", "auto", "agent")).toEqual(["ask", "plan", "auto", "full"]);
     expect(levels("opencode", null, "plan")).toEqual(["ask", "plan"]);
     expect(levels("antigravity", null, "default")).toEqual(["ask", "ask"]);
+    for (const provider of ["opencode", "antigravity"]) {
+      expect(levels(provider, "bypass", "future", "constructor")).toEqual(["full", null, null]);
+    }
     // One that a newer version saved, one of another agent, and a chat whose agent isn't known.
-    expect([handoverLevel("claude", "yolo"), handoverLevel("claude", "full-access"), handoverLevel(null, "auto"), handoverLevel(null, null)]).toEqual(["full", "full", "full", "ask"]);
+    expect([handoverLevel("claude", "yolo"), handoverLevel("claude", "full-access"), handoverLevel(null, "auto"), handoverLevel(null, null)]).toEqual([null, null, null, "ask"]);
   });
 });
