@@ -68,7 +68,7 @@ async function start(page, harnessBase) {
 }
 
 export async function runHtmlNotesSmoke({ page, check, harnessBase }) {
-  const { files, filePage, bar, note, save, sent, pick } = await start(page, harnessBase);
+  const { main, files, filePage, bar, note, save, sent, pick } = await start(page, harnessBase);
   const toggle = files.getByRole("button", { name: TOGGLE });
   const before = await page.locator('[data-testid="html-preview"] iframe').boundingBox();
   await filePage.locator("button").click();
@@ -85,11 +85,14 @@ export async function runHtmlNotesSmoke({ page, check, harnessBase }) {
   await pick(filePage.locator("button"));
   check("a click on the page's button makes a note and runs nothing of the page", await filePage.locator("html").evaluate(() => document.title) === "");
   await page.keyboard.type("Half a note");
+  const pictures = main.taken();
 
-  // The agent changes the file meanwhile: the words wait, and the notes find their places again, or say that they can't.
+  // The agent changes the file meanwhile: the note stays, and every note finds its place again, or says that it can't.
   await page.evaluate(([path, html]) => window.htmlNotes.write(path, html), [REPORT, await page.evaluate(() => window.htmlNotes.page.replace("Bakery sales", "Bakery sales, week 12").replace(/<table>.*<\/table>/s, ""))]);
   await expect(filePage.locator("h1")).toHaveText("Bakery sales, week 12");
-  await expect(bar).toBeVisible();
+  await expect.poll(main.taken).toBeGreaterThan(pictures);
+  await page.keyboard.type(" and the rest");
+  check("the note a person is writing stays open with the keyboard in it, and its part has a new picture", (await note.innerText()).includes("Half a note and the rest"), await note.innerText());
   await bar.getByRole("button", { name: "Notes" }).click();
   const list = page.getByRole("menu");
   const lost = list.getByRole("menuitem").filter({ has: page.getByRole("img", { name: "Not found on this page" }) });

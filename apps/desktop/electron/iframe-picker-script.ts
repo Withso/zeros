@@ -41,6 +41,8 @@
 // Parent → picker:
 //   activate, deactivate, clear-selections, remove-selection-at {index},
 //   flush-batch, fork-request        (unchanged; removals are not echoed)
+//   set-picks {picks}               the parent's picks from before this page
+//                                   loaded again; answered by picks-changed
 //   move-pick {direction: "up"|"down", add, index?}
 //   space-hold {held}               Space forwarded from the app chrome
 //   toggle-keys {keys}              the person's own keys for toggle-request
@@ -81,7 +83,7 @@ export const PICKER_SCRIPT = `
   var MSG_PREFIX = ${JSON.stringify(MSG_PREFIX)};
   var PICK_COLORS = ${JSON.stringify(ANNOTATE_PICK_COLORS)};
   var SENTINEL = "__zerosPickerInstalled__";
-  var PICKER_VERSION = 19;
+  var PICKER_VERSION = 20;
   // Upgrade path: tear down older picker installs so fork handlers
   // stay in sync after hot reload / electron restart without
   // requiring a full page navigation. The page can define or replace the
@@ -1043,6 +1045,34 @@ export const PICKER_SCRIPT = `
     if (p.missing) return false;
     p.missing = true;
     return true;
+  }
+
+  // The page loaded again: what was picked before is found like a re-rendered
+  // element. In any case the parent hears which are here.
+  function setPicks(list) {
+    clearPicks();
+    var now = Date.now();
+    for (var i = 0; Array.isArray(list) && i < list.length && picks.length < MAX_PICKS; i++) {
+      var raw = list[i];
+      if (!raw || typeof raw.selector !== "string" || raw.selector.length > 8192 || !raw.click) continue;
+      picks.push({
+        el: null,
+        click: { x: Number(raw.click.x) || 0, y: Number(raw.click.y) || 0 },
+        colorIndex: Math.floor(Number(raw.colorIndex)) || 0,
+        payload: raw,
+        selector: raw.selector,
+        tag: typeof raw.tag === "string" ? raw.tag : "",
+        text: typeof raw.text === "string" ? raw.text.slice(0, FINGERPRINT_MAX) : "",
+        missing: true,
+        lastTry: 0,
+        misses: 0,
+        box: null
+      });
+      refreshPick(picks[picks.length - 1], now);
+    }
+    activePick = picks.length - 1;
+    postPicks("resolved");
+    scheduleRender();
   }
 
   // ── Frame shields ───────────────────────────────────────
@@ -2863,6 +2893,9 @@ export const PICKER_SCRIPT = `
       // Picks mirror the parent's selectedElements order.
       removePickAt(Math.floor(d.index));
       scheduleRender();
+    }
+    else if (op === "set-picks") {
+      if (active) setPicks(d.picks);
     }
     else if (op === "flush-batch") {
       // Parent forwarded a Shift release that landed outside the

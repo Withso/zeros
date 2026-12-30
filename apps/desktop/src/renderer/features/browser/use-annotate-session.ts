@@ -4,8 +4,9 @@
 // picks into the note's pills and answers its pin messages.
 //
 // The note follows the user, not the page: picks cleared on the page, a
-// reload, a navigation, leaving Annotate or closing the tab keep its words as
-// the page's draft (A2), and the draft comes back on that page.
+// navigation, leaving Annotate or closing the tab keep its words as the page's
+// draft (A2), and the draft comes back on that page. An open note stays while
+// its page loads again, and its picks are looked for there.
 //
 // A drag on the page makes a region (A1): this hook keeps the regions drawn on
 // the current document ("live"), screenshots them, and puts each in the note
@@ -103,6 +104,7 @@ export interface AnnotateWebview {
   setDesignMode: (active: boolean) => void;
   clearSelectedElements: () => void;
   removeSelectedElementAt: (index: number) => void;
+  findPicks: (picks: readonly SelectedElement[]) => void;
   movePick: (direction: "up" | "down", add: boolean) => void;
   holdSpace: (held: boolean) => void;
   lightPick: (index: number | null) => void;
@@ -323,6 +325,8 @@ export function useAnnotateSession({
   // ── Picks → pills ────────────────────────────────────────
   const pickIdsRef = useRef<string[]>([]);
   const prevPicksRef = useRef<SelectedElement[]>([]);
+  // The picks of the open note `key`, while its page loads again.
+  const awayRef = useRef<{ key: number; picks: SelectedElement[]; ids: string[] } | null>(null);
   const [pickIds, setPickIds] = useState<string[]>([]);
   const picks = webview.selectedElements;
   const pickItems = useMemo(
@@ -431,6 +435,11 @@ export function useAnnotateSession({
     // (a click starting over, Esc, a reload) keeps pills the words already
     // name, as items of the note.
     const explicit = reason === "toggle" || reason === "remove";
+    if (current?.open && reason === "reset") {
+      if (awayRef.current?.key !== current.key) awayRef.current = { key: current.key, picks: previous, ids: previousIds };
+      commitNote({ ...current, baseItems: mergeItems(current.baseItems, removed) });
+      return;
+    }
     if (current) {
       const segments = segmentsOf(current);
       const hasText = segmentsHaveText(segments);
@@ -469,6 +478,27 @@ export function useAnnotateSession({
     // picksMeta changes with every picks change; the picks are the trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [annotating, picks, openNewNote, stashNote]);
+
+  useEffect(() => {
+    const away = awayRef.current, current = noteRef.current;
+    if (!away) return;
+    const waits = annotating && current?.key === away.key, back = waits && pages.key(current.pageUrl) === pageKey;
+    if (back && pageLoading) return;
+    awayRef.current = null;
+    if (!waits) return;
+    if (!back) {
+      if (current.mode === "new") stashNote(current, []);
+      return;
+    }
+    const pilled = new Set(segmentItemIds(segmentsOf(current)));
+    const ids = away.ids.filter((id) => pilled.has(id));
+    if (ids.length === 0) return;
+    prevPicksRef.current = away.picks.filter((_, index) => pilled.has(away.ids[index]));
+    pickIdsRef.current = ids;
+    setPickIds(ids);
+    commitNote({ ...current, baseItems: current.baseItems.filter((item) => !ids.includes(item.id)) });
+    webviewRef.current.findPicks(prevPicksRef.current);
+  }, [annotating, picks, pageLoading, pageKey, pages, stashNote, segmentsOf, commitNote]);
 
   // ── Drafts follow their page ─────────────────────────────
   useEffect(() => {

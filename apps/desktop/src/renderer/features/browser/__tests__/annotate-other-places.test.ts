@@ -165,9 +165,10 @@ it("goes back to a page of its own, and shows only its rows in the menu", async 
   await draw();
   expect(words(session.note!.segments)).toBe("half a note");
   // Its page goes, and the next one comes.
-  webview = { ...webview, selectedElements: [] };
+  webview = { ...webview, selectedElements: [], state: { isLoading: true } };
   await draw();
   page = "docs/end.html";
+  webview = { ...webview, state: { isLoading: false } };
   await draw();
   expect(cards().map(({ title }) => title)).toEqual(["Draft note kept on intro.html"]);
   await act(async () => session.openListedNote({ ...noted("x"), id: "n", number: 1, createdAt: 0, updatedAt: 0 }));

@@ -207,15 +207,22 @@ it("keeps one list per chat and file, or per card without one", async () => {
   expect(count()).toBe("none");
 });
 
-it("keeps the large view and Annotate when the agent changes the file, and never shows the loading box in between", async () => {
+it("keeps the large view, Annotate and an open note when the agent changes the file, and never shows the loading box in between", async () => {
   await show({ path: "map.html" });
   await start();
-  const before = frame();
+  // And the note a person is writing.
+  Object.defineProperties(frame(), { clientWidth: { value: 300 }, clientHeight: { value: 200 } });
+  await says({ type: "zeros:picker:picks-changed", reason: "click", active: 0, picks: [{ selector: "h1", tag: "h1", componentName: null, rect: { x: 1, y: 2, width: 30, height: 9 }, click: { x: 5, y: 5 }, altKey: false, hasShadowRoot: false, href: "about:srcdoc", colorIndex: 0, text: "Map" }] });
+  await vi.waitFor(() => expect(editor()?.editor).toBeDefined());
+  const before = frame(), box = editor();
+  await act(async () => box!.editor.commands.insertContentAt(1, "Bigger"));
+  const said = vi.spyOn(before.contentWindow!, "postMessage").mockImplementation(() => {});
   files.set("map.html", "<h1>Map, better</h1>");
   await act(async () => { await loadWorkspaceFileRead({ cwd: CWD, path: "map.html" }, { force: true }); });
   expect([frame() === before, frame().srcdoc.includes("better"), placed().length, document.querySelector('[aria-label="Loading artifact"]')]).toEqual([true, true, 1, null]);
   await loads();
-  expect([bar() !== null, placed().length]).toEqual([true, 2]);
+  expect([bar() !== null, placed().length, editor() === box, box!.textContent]).toEqual([true, 2, true, expect.stringContaining("Bigger")]);
+  expect(said).toHaveBeenCalledWith(expect.objectContaining({ type: "zeros:picker:set-picks", picks: [expect.objectContaining({ selector: "h1" })] }), "*");
 });
 
 it("starts the page again on Reload, and goes on there", async () => {

@@ -551,8 +551,10 @@ it("shows a saved note at its pin for as long as the pointer is there, and opens
   expect(note()).not.toBeNull();
 });
 
-it("keeps a note's words when its page loads anew, goes away, or the person may not open it any more", async () => {
+it("leaves a note open when its page loads anew, goes away, or the person may not open it any more, and looks for its element", async () => {
   const { frame, shown } = await annotates();
+  await picks(frame, "#title");
+  await writes("words");
   for (const [index, happens] of [
     () => says(frame, { loading: true, arriving: true }),
     // So quickly that nobody saw it go.
@@ -565,16 +567,20 @@ it("keeps a note's words when its page loads anew, goes away, or the person may 
     },
     () => says(frame, { stands: false, refused: { why: "full-terminal-required" }, loaded: 0 }),
   ].entries()) {
-    await says(frame, { loaded: index + 2 });
-    await picks(frame, "#title");
-    await writes(`words ${index}`);
+    native.asked.length = 0;
     await happens();
-    expect([note(), JSON.stringify(annotateDraftFor(scope, CART)?.segments).includes(`words ${index}`)]).toEqual([null, true]);
+    await writes(` and ${index}`);
     await reach({ connected: true });
+    await says(frame, { loaded: index + 20 });
+    expect([told().filter(op => op === "activate" || op === "set-picks").slice(-2), button(LEAVE) !== undefined, shown()]).toEqual([["activate", "set-picks"], true, false]);
+    // The page stands still under the note. It is heard on what it was asked.
+    await hears(frame, "picks-changed", { reason: "resolved", active: 0, picks: [pick("#title", { missing: index === 3 })] });
+    expect(note()!.textContent).toContain(`and ${index}`);
   }
-  native.asked.length = 0;
-  await says(frame, { loaded: 10 });
-  expect([button(LEAVE) !== undefined, told().includes("activate"), shown()]).toEqual([true, true, true]);
+  // The last time it wasn't there any more, and its pill says so.
+  expect([note()!.querySelectorAll("[data-annotate-pill]").length, note()!.querySelectorAll("[data-annotate-pill] svg").length, note()!.textContent]).toEqual([1, 1, expect.stringContaining("words and 0 and 1 and 2 and 3")]);
+  await press(LEAVE);
+  expect(JSON.stringify(annotateDraftFor(scope, CART)?.segments)).toContain("and 3");
 });
 
 /** A saved note, open and changed. */

@@ -456,6 +456,43 @@ describe("Annotate Space and Escape", () => {
 });
 
 describe("Annotate page changes", () => {
+  it("marks what the app still holds from before the page loaded again, in its order and colours, and says what is gone", async () => {
+    const held = (selector: string, tag: string, text: string, colorIndex: number) =>
+      ({ selector, tag, text, colorIndex, click: { x: 51, y: 141 }, rect: { x: 1, y: 2, width: 3, height: 4 }, componentName: null, altKey: false, hasShadowRoot: false, href: "https://shop.example.test/login" });
+    click($("ul"));
+    fromParent("set-picks", { picks: [held("#gone", "h1", "Welcome", 3), held(".bz-in", "input", "", 1), held("#moved", "button", "Continue", 0)] });
+    await flush();
+    expect(lastSent("picks-changed")).toMatchObject({ reason: "resolved", active: 2 });
+    expect(lastPicks().map((p) => [p.tag, p.colorIndex, p.missing])).toEqual([["h1", 3, true], ["input", 1, false], ["button", 0, false]]);
+    // The one that is there says where it is now; the one that is gone, where it was.
+    expect((lastPicks() as unknown as Array<{ rect: object }>).map(({ rect }) => rect)).toEqual([{ x: 1, y: 2, width: 3, height: 4 }, { x: 50, y: 140, width: 300, height: 32 }, { x: 50, y: 200, width: 120, height: 32 }]);
+    expect(visibleLayers("2")).toHaveLength(2);
+    // It comes later, for example with the page's own script.
+    const late = document.createElement("h1");
+    late.id = "gone";
+    setRect(late, 40, 20, 200, 40);
+    document.body.append(late);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(lastPicks().map((p) => p.missing)).toEqual([false, false, false]);
+    // The app knows what it takes back.
+    fromParent("remove-selection-at", { index: 0 });
+    click($("button"), { shiftKey: true });
+    await flush();
+    expect(lastPicks().map((p) => p.tag)).toEqual(["input"]);
+  });
+
+  it("marks nothing that it is given while it sleeps, or that names nothing", async () => {
+    fromParent("set-picks", { picks: [null, {}, { selector: 7 }] });
+    await flush();
+    expect([lastPicks(), visibleLayers("2")]).toEqual([[], []]);
+    fromParent("deactivate");
+    parent.postMessage.mockClear();
+    fromParent("set-picks", { picks: [{ selector: ".bz-in", tag: "input", click: { x: 1, y: 1 } }] });
+    fromParent("activate");
+    await flush();
+    expect([sent("picks-changed"), visibleLayers("2")]).toEqual([[], []]);
+  });
+
   it("follows a re-rendered element by selector and reports a gone one as missing", async () => {
     click($("button"));
     await flush();

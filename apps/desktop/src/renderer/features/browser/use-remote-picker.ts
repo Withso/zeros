@@ -12,7 +12,7 @@ const MARKS = /^zeros:picker:(picks-changed|pins-status)$/;
 /** What it says when the person did something in the page, or left Annotate there. */
 const DONE = /^zeros:picker:(single-selected|batch-selected|picks-changed|pin-hover|pin-click|pins-status|space-held|exited)$/;
 /** What it says to what this window asks of it, and for how long that may take. */
-const ANSWERS: Record<string, string | undefined> = { "zeros:picker:move-pick": "zeros:picker:picks-changed", "zeros:picker:set-pins": "zeros:picker:pins-status" }, ANSWER_MS = 1_000;
+const ANSWERS: Record<string, string | undefined> = { "zeros:picker:move-pick": "zeros:picker:picks-changed", "zeros:picker:set-picks": "zeros:picker:picks-changed", "zeros:picker:set-pins": "zeros:picker:pins-status" }, ANSWER_MS = 1_000;
 const parsed = (text: string): { type?: unknown } | null => { try { return JSON.parse(text) as { type?: unknown } | null; } catch { return null; } };
 
 /** `hostRef`: where the page lies, as wide as what it is laid out for. `still`: a picture stands there instead. Nobody can do

@@ -288,6 +288,8 @@ export interface UseIframeWebviewResult {
   setDesignMode: (active: boolean) => void;
   clearSelectedElements: () => void;
   removeSelectedElementAt: (index: number) => void;
+  /** Look for picks from before the page loaded again. */
+  findPicks: (picks: readonly SelectedElement[]) => void;
   clearAltClickedElement: () => void;
   /** Why `selectedElements` last changed. */
   picksMeta: PickerPicksMeta;
@@ -1265,6 +1267,8 @@ export function usePagePicker(
   const [pageSpaceHeld, setPageSpaceHeld] = useState(false);
   const pinsRef = useRef<readonly AnnotatePinSpec[]>([]);
   const regionsRef = useRef<{ live: number; colors: readonly number[] }>({ live: 0, colors: [] });
+  // The picks this page was asked for and hasn't answered yet: its picker may still be on its way.
+  const soughtRef = useRef<readonly SelectedElement[] | null>(null);
   const pendingCapturesRef = useRef(
     new Map<string, (elements: PickerRegionElement[] | null) => void>(),
   );
@@ -1299,6 +1303,7 @@ export function usePagePicker(
   useEffect(() => {
     if (!isLoading) return;
     selectionGenerationRef.current += 1;
+    soughtRef.current = null;
     setSelectedElements([]);
     setPicksMeta({ reason: "reset", activeIndex: -1 });
     setPageSpaceHeld(false);
@@ -1332,6 +1337,7 @@ export function usePagePicker(
       setDesignModeActive(active);
       if (!active) {
         documentGenerationRef.current += 1;
+        soughtRef.current = null;
         setSelectedElements([]);
         setPicksMeta({ reason: "reset", activeIndex: -1 });
         setPageSpaceHeld(false);
@@ -1358,9 +1364,22 @@ export function usePagePicker(
     postToPicker("activate");
     if (pinsRef.current.length > 0)
       postToPicker("set-pins", { pins: pinsRef.current });
+    if (soughtRef.current) postToPicker("set-picks", { picks: soughtRef.current });
     const regions = regionsRef.current;
     if (regions.live > 0 || regions.colors.length > 0)
       postToPicker("set-regions", { live: regions.live, colors: regions.colors });
+  }, [postToPicker]);
+
+  /** Picks from before the page loaded again. It looks for them, and says which of them are gone. */
+  const findPicks = useCallback((picks: readonly SelectedElement[]) => {
+    if (!designModeActiveRef.current) return;
+    // Its pictures are of the page that went.
+    const sought = picks.map(({ screenshot: _old, ...pick }) => pick);
+    selectionGenerationRef.current += 1;
+    soughtRef.current = sought;
+    setSelectedElements(sought);
+    setPicksMeta({ reason: "resolved", activeIndex: sought.length - 1 });
+    postToPicker("set-picks", { picks: sought });
   }, [postToPicker]);
 
   /** The page takes the keys of Design Mode itself while it has the keyboard. */
@@ -1394,6 +1413,7 @@ export function usePagePicker(
   /** A fresh document: drop stale picker selection + overlays and re-arm
    *  design mode (the picker re-injects dormant on every load). */
   const pageLoaded = () => {
+    soughtRef.current = null;
     setSelectedElements([]);
     setPicksMeta({ reason: "reset", activeIndex: -1 });
     setPageSpaceHeld(false);
@@ -1620,6 +1640,7 @@ export function usePagePicker(
           closedOff: page.closedOff,
         });
         if (!update) return;
+        soughtRef.current = null;
         const generation = documentGenerationRef.current;
         const selectionGeneration = ++selectionGenerationRef.current;
         const current = () =>
@@ -1703,6 +1724,7 @@ export function usePagePicker(
 
   const clearSelectedElements = useCallback(() => {
     selectionGenerationRef.current += 1;
+    soughtRef.current = null;
     setSelectedElements([]);
     setPicksMeta({ reason: "clear", activeIndex: -1 });
     postToPicker("clear-selections");
@@ -1711,6 +1733,7 @@ export function usePagePicker(
   const removeSelectedElementAt = useCallback(
     (index: number) => {
       selectionGenerationRef.current += 1;
+      soughtRef.current = soughtRef.current?.filter((_, i) => i !== index) ?? null;
       // If this was the last pill, send clear-selections instead so
       // the picker fully unfreezes (vs. just removing one overlay
       // and leaving the picker frozen with no chip and nothing to
@@ -1867,6 +1890,7 @@ export function usePagePicker(
     setDesignMode,
     clearSelectedElements,
     removeSelectedElementAt,
+    findPicks,
     clearAltClickedElement,
     requestForkSnapshot,
     forkPending,

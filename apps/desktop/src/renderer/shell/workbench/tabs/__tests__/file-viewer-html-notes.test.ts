@@ -60,6 +60,8 @@ const menu = async (name: string, row: string) => {
 };
 const editor = () => document.querySelector<HTMLElement & { editor: { commands: { insertContentAt: (at: number, text: string) => void } } }>("[data-annotate-note] .ProseMirror");
 const writes = (text: string) => act(async () => editor()!.editor.commands.insertContentAt(1, text));
+const picker = (op: string, more: object) => act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { type: `zeros:picker:${op}`, ...more }, origin: "null", source: frame().contentWindow })); });
+const picked = (reason: string, more: object = {}) => picker("picks-changed", { reason, active: 0, picks: [{ selector: "h1", tag: "h1", componentName: null, rect: { x: 1, y: 2, width: 30, height: 9 }, click: { x: 5, y: 5 }, altKey: false, hasShadowRoot: false, href: "about:srcdoc", colorIndex: 0, text: "Bakery", ...more }] });
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
@@ -151,6 +153,26 @@ describe("while Annotate is on", () => {
     expect([frame() === before, frame().srcdoc.includes("better"), placed().length]).toEqual([true, true, 1]);
     await loads();
     expect([bar() !== null, placed().length]).toEqual([true, 2]);
+  });
+
+  it("leaves the note a person writes open over an edit of the file, and looks for its part in the changed page", async () => {
+    await start();
+    Object.defineProperties(frame(), { clientWidth: { value: 300 }, clientHeight: { value: 200 } });
+    await picked("click");
+    await vi.waitFor(() => expect(editor()?.editor).toBeDefined());
+    const box = editor();
+    await writes("Bigger");
+    const said = vi.spyOn(frame().contentWindow!, "postMessage").mockImplementation(() => {});
+    files.texts.set(REPORT, "<h2>Bakery, better</h2>");
+    await show();
+    await writes("Much ");
+    await loads();
+    await vi.waitFor(() => expect(said).toHaveBeenCalledWith(expect.objectContaining({ type: "zeros:picker:set-picks", picks: [expect.objectContaining({ selector: "h1" })] }), "*"));
+    const gone = () => editor()!.querySelectorAll("[data-annotate-pill] svg").length;
+    expect([editor() === box, editor()!.textContent, gone()]).toEqual([true, expect.stringContaining("Much Bigger"), 0]);
+    await picked("resolved", { missing: true });
+    await vi.waitFor(() => expect(gone()).toBe(1));
+    expect([editor() === box, editor()!.textContent]).toEqual([true, expect.stringContaining("Much Bigger")]);
   });
 
   it("keeps what was changed in a saved note, over an edit of the file, as code and in another file", async () => {

@@ -110,6 +110,27 @@ describe.each([["a frame of the window", frame], ["a page of another computer", 
     expect(picked()).toEqual([["#title", native.shot], ["#total", native.shot]]);
   });
 
+  it("asks the page that loaded again for what was picked, until it answers, and takes new pictures", async () => {
+    const asks = () => world.posts.filter(({ type }) => type === "zeros:picker:set-picks").map(({ picks: held }) => (held as Array<{ selector: string }>).map(({ selector }) => selector));
+    await on();
+    await world.hears(picks("toggle", "#title", "#total"));
+    const held = world.page.selectedElements;
+    await world.anew();
+    if (world.page.selectedElements.length) throw new Error("still picked");
+    await act(async () => world.page.findPicks(held));
+    expect([world.page.selectedElements.map(({ selector }) => selector), world.page.picksMeta.reason, asks()]).toEqual([["#title", "#total"], "resolved", [["#title", "#total"]]]);
+    expect(JSON.stringify(world.posts)).not.toContain("data:image");
+    // Its picker is there only now.
+    await world.hears({ type: "zeros:picker:ready" });
+    expect(asks()).toEqual([["#title", "#total"], ["#title", "#total"]]);
+    native.shot = "data:image/png;base64,ANEW";
+    const answer = picks("resolved", "#title", "#total");
+    await world.hears({ ...answer, picks: [answer.picks[0], { ...answer.picks[1], missing: true }] });
+    expect(world.page.selectedElements.map(({ selector, screenshot, missing }) => [selector, screenshot, missing])).toEqual([["#title", "data:image/png;base64,ANEW", undefined], ["#total", undefined, true]]);
+    await world.hears({ type: "zeros:picker:ready" });
+    expect(asks()).toHaveLength(2);
+  });
+
   it("has the picture of what is picked last, though main takes only one at a time", async () => {
     const gives: Array<() => void> = [];
     let busy = false;
