@@ -373,7 +373,9 @@ for (const shell of shells) {
     });
 
     it("ends with the code of a program that took the shell's place", async ({ expect }) => {
-      expect(await run(shell, "exec sh -c 'echo replaced; exit 4'")).toMatchObject({ output: "replaced\n", exitCode: 4 });
+      // Node 22 can lose what is unread when the last program of a terminal ends, so this one waits until it was read.
+      const during = async (it: ReturnType<typeof terminal>) => { await it.prints("replaced\r\n"); it.pty.write("\r"); };
+      expect(await run(shell, "exec sh -c 'echo replaced; read go; exit 4'", { during })).toMatchObject({ output: expect.stringMatching(/^replaced\n+$/), exitCode: 4 });
     });
 
     it("leaves what the person's own files print, change and wait for out of the output", async ({ expect }) => {
