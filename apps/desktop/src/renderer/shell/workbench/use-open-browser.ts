@@ -8,9 +8,8 @@ import {
 } from "@/renderer/state/store";
 import { workbenchScopeKey } from "@/renderer/state/workspace-store";
 import { openPage, planBrowserOpen, type BrowserOpenOptions } from "./open-page";
-import { isLoopbackUrl } from "./tabs/localhost-url";
 import { handleWorkspaceLoopback } from "../../platform/workspace-links";
-import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
+import { isWorkspacePage, workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { hasCloudWorkspaceAccountAccess, useCloudWorkspaceAccountAccess } from "../../features/team/cloud-workspace-account-access";
 import type { BrowserPreviewSource } from "./tab-model";
@@ -42,7 +41,7 @@ export function useOpenBrowserInWorkbench(
 export function useOpenChatPreviewInWorkbench(): (cwd: string | undefined, url: string, agent?: { chatId: string; executionId?: string; ports?: ExecutionBoundaryPortsSnapshot }) => boolean {
   const cloudPreviews = useCloudWorkspaceAccountAccess();
   return useCallback((cwd, url, agent) => {
-    if (!cwd || !isLoopbackUrl(url)) return false;
+    if (!cwd || !isWorkspacePage(cwd, url)) return false;
     if (!workspacePreviewAvailable(cwd)) return handleWorkspaceLoopback(cwd, url);
     const cloud = isCloudWorkspace(cwd);
     // Consume cloud-local URLs even when unavailable; the OS must never open

@@ -8,6 +8,7 @@ import type { PageHome, PageTab } from "../remote-pages";
 
 const owner = { account: "arun", contents: 1, document: 1 };
 const at = { tab: "zeros-browser-a", hostId: "studio", workspaceId: "shop" };
+const at_ = (nth: number) => ({ ...at, tab: `${at.tab}${nth}` });
 const place = { bounds: { x: 10, y: 20, width: 800, height: 500 }, scale: 1 };
 
 /** Contents that say what Electron's do, and only when they are told to. */
@@ -171,6 +172,10 @@ it("takes no address that isn't a page's, and `0.0.0.0` for that computer", asyn
   for (const url of ["file:///etc/passwd", "javascript:alert(1)", "zeros://open", "nonsense"]) expect(w.tabs.open(owner, { ...at, url })).toBe(false);
   const { page } = await w.open("http://0.0.0.0:8000/");
   expect(page.calls).toContain("load http://localhost:8000/");
+  for (const [at, host] of ["[::]", "[::ffff:127.0.0.1]", "[::ffff:0.0.0.0]"].entries()) {
+    w.tabs.open(owner, { ...at_(at), url: `http://${host}:8000/` });
+    await vi.waitFor(() => expect(w.views[at + 1]?.calls).toContain("load http://localhost:8000/"));
+  }
   const prevented = vi.fn();
   for (const url of ["file:///etc/passwd", "zeros://open", "about:srcdoc"]) page.emit("will-frame-navigate", { url, isMainFrame: true, preventDefault: () => prevented(url) });
   expect(prevented.mock.calls.flat()).toEqual(["file:///etc/passwd", "zeros://open"]);

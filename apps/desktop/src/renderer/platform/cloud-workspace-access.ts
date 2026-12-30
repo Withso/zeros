@@ -2,9 +2,13 @@ import { useSyncExternalStore } from "react";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
 import { onRemoteRouterChange, remoteRouter } from "./bridge/remote-router";
+import { isLoopbackUrl, leadsToThisComputer } from "../../../shared/loopback-url";
 
 /** Whether `localhost` means this very computer in that workspace. */
 export const workspaceOnThisComputer = (folder: string): boolean => !isCloudWorkspace(folder) && !isRemoteDestinationValue(folder);
+
+/** Whether this address is a page of the workspace's own computer. Of any but this one, every way to write it counts: opened here, it would be this one's. */
+export const isWorkspacePage = (folder: string, url: string): boolean => (workspaceOnThisComputer(folder) ? isLoopbackUrl : leadsToThisComputer)(url);
 
 /** Whether that workspace's own pages come from another computer that offers them. */
 export const pagesOfAnotherComputer = (folder: string): boolean => isRemoteDestinationValue(folder) && !!remoteRouter()?.opensPages(folder);

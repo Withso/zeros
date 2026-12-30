@@ -76,7 +76,7 @@ import { installWorkspaceSync } from "./workspace-sync/install";
 import { registerIframeSessionCommands } from "./ipc/iframe-session";
 import { attachIframePageAsks } from "./ipc/iframe-page-asks";
 import { attachIframeFrameAsks } from "./ipc/iframe-frame-asks";
-import { registerIframePickerCommands } from "./ipc/iframe-picker";
+import { openLinkElsewhere, registerIframePickerCommands } from "./ipc/iframe-picker";
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
 import { cameFromHere } from "./elsewhere-frames";
@@ -1138,7 +1138,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
 
   // Right-click menu; links that resolve back into the app document get no
   // link actions. Identical in dev and prod.
-  setupContextMenu(win, { isAppUrl: isAppDocumentUrl });
+  setupContextMenu(win, { isAppUrl: isAppDocumentUrl, openElsewhere: openLinkElsewhere });
   installMediaSaveNotices(win);
 
   return win;

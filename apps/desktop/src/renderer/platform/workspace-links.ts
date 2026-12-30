@@ -2,15 +2,14 @@ import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { isRemoteDestinationValue, parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { activeRemoteHostBridge } from "./bridge/remote-host-bridge";
 import { openPage } from "../shell/workbench/open-page";
-import { pagesOfAnotherComputer, previewUnavailable } from "./cloud-workspace-access";
-import { isLoopbackUrl } from "../../../shared/loopback-url";
+import { isWorkspacePage, pagesOfAnotherComputer, previewUnavailable } from "./cloud-workspace-access";
 import { toast } from "../shared/ui/primitives/elements/toast";
 
 let noticeId: string | number | undefined;
 
 /** True: it was dealt with here, in that workspace's Browser or with the reason why not. It never leads to this Mac's own port. */
 export function handleWorkspaceLoopback(folder: string | null | undefined, url: string): boolean {
-  if (!folder || !isLoopbackUrl(url) || !normalizeExternalHttpUrl(url)) return false;
+  if (!folder || !isWorkspacePage(folder, url) || !normalizeExternalHttpUrl(url)) return false;
   if (pagesOfAnotherComputer(folder)) return openPage(folder, { url });
   const description = previewUnavailable(folder);
   if (!description) return false;

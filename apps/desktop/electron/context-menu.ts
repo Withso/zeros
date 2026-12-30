@@ -20,10 +20,10 @@
 // browser behaviour exactly when it's wanted and keeps it invisible otherwise.
 // ──────────────────────────────────────────────────────────
 
-import { Menu, clipboard, shell, type BrowserWindow, type DownloadItem, type MenuItemConstructorOptions, type WebContents } from "electron";
+import { Menu, clipboard, shell, type BrowserWindow, type DownloadItem, type MenuItemConstructorOptions, type WebContents, type WebFrameMain } from "electron";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { FILE_MEDIA_SCHEME, fileMediaType } from "@zeros/protocol/file-media";
-import { isLoopbackUrl } from "../shared/loopback-url";
+import { leadsToThisComputer } from "../shared/loopback-url";
 import { editHistoryItem } from "./edit-history";
 import { downloadWindowFileMedia } from "./file-media-protocol";
 
@@ -53,10 +53,12 @@ function linkTarget(linkURL: string, isAppUrl: (url: string) => boolean): { copy
 
 export function setupContextMenu(
   win: BrowserWindow,
-  { isAppUrl = () => false, page }: {
+  { isAppUrl = () => false, page, openElsewhere }: {
     isAppUrl?: (url: string) => boolean;
     /** A page that lies over the window with contents of its own, and how its links open. */
     page?: { contents: WebContents; openLink: (url: string) => void };
+    /** True: the link is of a page whose workspace runs elsewhere, and was dealt with as such. */
+    openElsewhere?: (frame: WebFrameMain, url: string) => boolean;
   } = {},
 ): void {
   let cancelDownloadListener: (() => void) | undefined;
@@ -84,7 +86,7 @@ export function setupContextMenu(
       if (items.length > 0) items.push({ type: "separator" });
       if (link.open) {
         const frame = params.frame;
-        const appLoopback = frame === win.webContents.mainFrame && isLoopbackUrl(link.copy);
+        const appLoopback = frame === win.webContents.mainFrame && leadsToThisComputer(link.copy);
         items.push({
           label: "Open link",
           click: () => {
@@ -95,6 +97,7 @@ export function setupContextMenu(
                 win.webContents.send("zeros:event", { name: "open-loopback-link", payload: link.copy });
               return;
             }
+            if (frame && openElsewhere?.(frame, link.copy)) return;
             void shell.openExternal(link.copy);
           },
         });

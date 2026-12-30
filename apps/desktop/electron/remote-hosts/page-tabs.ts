@@ -2,6 +2,7 @@
 // tab is, and driven from the tab's toolbar.
 import { randomUUID } from "node:crypto";
 import type { WebContents, WebContentsView } from "electron";
+import { isLoopbackUrl, leadsToThisComputer } from "../../shared/loopback-url";
 import { REMOTE_PAGE_EVENT, type PageReason, type RemotePageState } from "../../shared/remote-pages";
 import { frameLeaveWatchScript, parseFrameLeaveReport } from "../browser/frame-leave-asks";
 import { FramePermissionAsks, FrameSitePermissions, classifyFramePermission, type FrameMediaSystemAccess } from "../browser/frame-permissions";
@@ -54,12 +55,12 @@ const LATE_MS = 30_000, TOO_LATE = -7;
 /** What several tabs of one computer share: nobody answers a site twice, and nothing here is shared with this Mac's own pages. */
 interface Site { signIn: SignInGate; certificates: LocalCertificateAllowance; asks: FramePermissionAsks }
 
-/** Every address means another computer, so `0.0.0.0` as its servers print it is that one. Null: it is no page. */
+/** Every address means another computer, so `0.0.0.0` or `[::]` as its servers print it is that one. Null: it is no page. */
 function there(value: string): string | null {
   try {
     const url = new URL(value);
     if (!/^https?:$/.test(url.protocol)) return null;
-    if (url.hostname === "0.0.0.0" || url.hostname === "[::]") url.hostname = "localhost";
+    if (url.hostname === "0.0.0.0" || (leadsToThisComputer(url.href) && !isLoopbackUrl(url.href))) url.hostname = "localhost";
     return url.href;
   } catch { return null; }
 }
