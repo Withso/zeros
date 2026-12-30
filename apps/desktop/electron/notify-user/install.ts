@@ -7,7 +7,7 @@ import { emitEvent, getMainWindow, openMainWindowForNavigation } from "../ipc/ev
 import { setCommand } from "../ipc/router";
 import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { NotifyUserCenter } from "./center";
-import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserBody, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat, type NotifyUserTarget } from "../../shared/notify-user";
+import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, NOTIFY_USER_TOAST_EVENT, notifyUserBody, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat, type NotifyUserTarget } from "../../shared/notify-user";
 import { AUTO_FIX_WORDS } from "../../shared/auto-fix";
 import { failedChecksText, parseFailedChecks } from "../../shared/failed-checks";
 import type { RemoteNoticeSink } from "../remote-hosts/notices";
@@ -66,8 +66,13 @@ export function installNotifyUser(): {
     window.show(); window.focus();
     emitEvent(NOTIFY_USER_OPEN_EVENT, null);
   };
-  const show = async (target: NotifyUserTarget, workspaceName: string, body: string, turnKey?: string): Promise<boolean> => {
-    if (!agentNotificationsEnabled() || center.isInFocusedView(target)) return false;
+  const rememberTurn = (turn: string) => {
+    shownTurns.add(turn);
+    if (shownTurns.size > SHOWN_TURNS_LIMIT) shownTurns.delete(shownTurns.keys().next().value!);
+  };
+  const show = async (target: NotifyUserTarget, workspaceName: string, body: string, turnKey?: string,
+    needless = () => center.isInFocusedView(target)): Promise<boolean> => {
+    if (!agentNotificationsEnabled() || needless()) return false;
     const key = notifyUserViewKey(target);
     const turn = turnKey ? JSON.stringify([key, turnKey]) : null;
     if (turn && shownTurns.has(turn)) return false;
@@ -76,7 +81,7 @@ export function installNotifyUser(): {
     const permission = await macNotificationPermission().catch(() => "unknown");
     if (pending.get(key) !== attempt) return false;
     pending.delete(key);
-    if (permission === "denied" || permission === "not-determined" || center.isInFocusedView(target) || !Notification.isSupported()) return false;
+    if (permission === "denied" || permission === "not-determined" || needless() || !Notification.isSupported()) return false;
     const title = `Zeros · ${workspaceName.trim() || "Workspace"}`;
     const id = notificationId(key);
     const notification = new Notification({ id, groupId: id, title, body });
@@ -90,11 +95,19 @@ export function installNotifyUser(): {
       shown.delete(oldest);
     }
     notification.show();
-    if (turn) {
-      shownTurns.add(turn);
-      if (shownTurns.size > SHOWN_TURNS_LIMIT) shownTurns.delete(shownTurns.keys().next().value!);
-    }
+    if (turn) rememberTurn(turn);
     return true;
+  };
+  /** Handed to the window when Zeros is in front, and only once. */
+  const toasts: string[] = [];
+  const offerToasts = () => { if (toasts.length > 0 && inFront()) emitEvent(NOTIFY_USER_TOAST_EVENT, null); };
+  /** Either a notification or, when Zeros is in front or may not show one, a toast. Never both, and never again. */
+  const sayOnce = async (target: NotifyUserTarget, workspaceName: string, text: string, about: string): Promise<void> => {
+    if (shownTurns.has(about)) return;
+    rememberTurn(about);
+    if (await show(target, workspaceName, text, undefined, inFront).catch(() => false)) return;
+    toasts.push(text);
+    offerToasts();
   };
   const windowFocused = () => {
     const window = getMainWindow();
@@ -104,9 +117,10 @@ export function installNotifyUser(): {
   let locked = mac && powerMonitor.getSystemIdleState(1) === "locked";
   let suspended = false;
   const inFront = () => {
+    if (!mac) return windowFocused();
     const win = getMainWindow();
-    return !!win && win.webContents === page && BrowserWindow.getFocusedWindow() === win && win.isVisible() && !win.isMinimized() &&
-      !locked && !suspended && !page.isCrashed();
+    return !!win && BrowserWindow.getFocusedWindow() === win && win.isVisible() && !win.isMinimized() &&
+      !locked && !suspended && !win.webContents.isCrashed();
   };
   const dismiss = (key: string) => {
     pending.delete(key);
@@ -120,7 +134,7 @@ export function installNotifyUser(): {
   let asked = false;
   const center = new NotifyUserCenter({
     now: () => Date.now(),
-    focused: mac ? inFront : windowFocused,
+    focused: () => inFront() && (!mac || getMainWindow()?.webContents === page),
     dismiss: mac ? dismiss : undefined,
     show: (target, workspaceName, body, turnKey) => { void show(target, workspaceName, body, turnKey).catch(() => {}); },
     attention: arrival => emitEvent(NOTIFY_USER_ATTENTION_EVENT, { workspaceId: arrival.workspaceId, chatId: arrival.chatId } satisfies NotifyUserChat),
@@ -221,7 +235,7 @@ export function installNotifyUser(): {
       ...(organizationId ? { organizationId } : {}),
       workspaceName: text(args.workspaceName, 120, true), chatTitle: chatTitle(args.chatTitle), kind: args.kind, turnKey: turnKey(args.turnId) });
   });
-  const refresh = () => center.refreshFocus();
+  const refresh = () => { center.refreshFocus(); offerToasts(); };
   const interrupt = () => center.refreshFocus(false);
   const lock = () => { locked = true; interrupt(); };
   const unlock = () => { locked = false; refresh(); };
@@ -307,6 +321,10 @@ export function installNotifyUser(): {
     const target = pendingOpen?.target ?? null; pendingOpen = null;
     return target;
   });
+  setCommand("notify_user_take_toasts", (_args, event) => {
+    requireMainFrame(event);
+    return inFront() ? toasts.splice(0) : [];
+  });
   return {
     receiveDevice: event => {
       // Ids and the kind only: never the title or the message.
@@ -317,10 +335,14 @@ export function installNotifyUser(): {
     },
     failedChecks: message => {
       const failed = parseFailedChecks(message);
-      if (!failed || failed.workspaces.some(({ id }) => center.isInFocusedView({ localWorkspaceId: id }))) return;
-      const { id, name } = failed.workspaces[0]!;
-      const [text, once] = failed.paused ? [AUTO_FIX_WORDS.pausedNotification(failed.prNumber), `${failed.commit} paused`] : [failedChecksText(failed), failed.commit];
-      void show({ localWorkspaceId: id }, name.slice(0, 120), text, hash(once)).catch(() => {});
+      if (!failed) return;
+      const { id, name } = failed.workspaces[0]!, target = { localWorkspaceId: id }, workspaceName = name.slice(0, 120);
+      if (failed.paused) {
+        void sayOnce(target, workspaceName, AUTO_FIX_WORDS.paused(failed.prNumber), hash(`${failed.commit} paused`));
+        return;
+      }
+      if (failed.workspaces.some((workspace) => center.isInFocusedView({ localWorkspaceId: workspace.id }))) return;
+      void show(target, workspaceName, failedChecksText(failed), hash(failed.commit)).catch(() => {});
     },
     remote,
     dispose: () => {

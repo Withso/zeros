@@ -263,12 +263,12 @@ function ReviewTitle({ title, onSave }: { title: string; onSave: ((title: string
   );
 }
 
-interface ReviewAutoFix { state: "on" | "off" | "paused"; onChange: (on: boolean) => void }
+interface ReviewAutoFix { state: "on" | "off"; onChange: (on: boolean) => void }
 
 function AutoFixSwitch({ state, onChange }: ReviewAutoFix) {
   return (
     <label data-review-auto-fix={state} className="text-fg2 inline-flex h-7 min-w-0 cursor-pointer items-center text-xs whitespace-nowrap">
-      {state === "paused" ? AUTO_FIX_WORDS.paused : AUTO_FIX_WORDS.label}
+      {AUTO_FIX_WORDS.label}
       <Switch checked={state === "on"} onCheckedChange={onChange} className="ml-2" />
       <span aria-hidden className="w-3 min-w-0" />
     </label>

@@ -9,7 +9,6 @@ export const AUTO_FIX_TRIES = 3;
 /** Every word a person reads about Auto-fix. */
 export const AUTO_FIX_WORDS = {
   label: "Auto-fix",
-  paused: "Auto-fix paused",
   turnOn: "Turn on Auto-fix",
   turnOff: "Turn off Auto-fix",
   couldNotTurnOn: "Couldn't turn on Auto-fix",
@@ -18,7 +17,8 @@ export const AUTO_FIX_WORDS = {
   note: "Check failed",
   noteDetail: (checks: readonly string[], prNumber: number): string =>
     `${oneLine(checks[0] ?? "", NAME_CHARS)}${checks.length > 1 ? ` and ${checks.length - 1} more` : ""} on #${prNumber}`,
-  pausedNotification: (prNumber: number): string => `Auto-fix paused on #${prNumber}`,
+  /** The toast, or the notification in its place. */
+  paused: (prNumber: number): string => `Auto-fix paused on #${prNumber}`,
 } as const;
 
 /** The check's name, and what stays readable behind it where there is little room. */

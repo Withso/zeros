@@ -257,10 +257,11 @@ export class PullRequestWatch {
 
   /** Whether GitHub still has this as the newest commit of an open pull request. */
   async isNewest(key: string, headSha: string): Promise<boolean> {
-    const target = this.targets().get(key), connection = this.connection;
+    const target = this.targets().get(key), connection = this.connection, session = this.session;
     if (!target || !this.mayAskFor(connection)) return false;
     const head = await this.headNow(target, connection);
-    return head?.headSha === headSha && isOpen(head);
+    // Stopped meanwhile: nobody would hear what follows from it.
+    return session === this.session && head?.headSha === headSha && isOpen(head);
   }
 
   private mayAskFor(connection: string | number | null): boolean {

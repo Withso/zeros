@@ -152,7 +152,7 @@ export function paletteCapabilities(input: {
   /** Git steps the side panel's PR row and Changes can take (git-shortcuts.ts). */
   gitShortcuts?: ReadonlySet<GitShortcut>;
   /** Auto-fix for the workspace's open pull request; absent where it doesn't exist. */
-  autoFix?: "on" | "off" | "paused" | null;
+  autoFix?: "on" | "off" | null;
   /** The workspace's own manage right (cloud Team sharing); absent counts as yes. */
   canManage?: boolean;
   /** Another computer can archive its workspace now, and this person may. */
@@ -204,7 +204,7 @@ export function paletteCapabilities(input: {
     gitPull: git("pull"),
     gitMerge: git("merge"),
     gitFixChecks: git("fix-checks"),
-    turnOnAutoFix: codeWorkspace && (input.autoFix === "off" || input.autoFix === "paused"),
+    turnOnAutoFix: codeWorkspace && input.autoFix === "off",
     turnOffAutoFix: codeWorkspace && input.autoFix === "on",
     gitOpenOnGithub: git("open-on-github"),
     gitShowUncommitted: git("show-uncommitted"),

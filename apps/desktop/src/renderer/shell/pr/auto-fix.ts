@@ -29,12 +29,12 @@ const keyOf = (workspaceId: string, prNumber: number) => `${workspaceId}#${prNum
 const stateOf = (workspaceId: string, prNumber: number) => states?.find((state) => state.workspaceId === workspaceId && state.prNumber === prNumber);
 
 /** Null where there is no switch: Cloud, other computers, and an engine that doesn't know Auto-fix. */
-export function getAutoFix(workspaceId: string, prNumber: number | null): "on" | "off" | "paused" | null {
+export function getAutoFix(workspaceId: string, prNumber: number | null): "on" | "off" | null {
   if (!states || prNumber === null || isCloudWorkspace(workspaceId) || isRemoteDestinationValue(workspaceId)) return null;
   const press = pressed.get(keyOf(workspaceId, prNumber));
   if (press) return press.on ? "on" : "off";
   const state = stateOf(workspaceId, prNumber);
-  return !state ? "off" : state.paused ? "paused" : "on";
+  return state && !state.paused ? "on" : "off";
 }
 
 const subscribe = (listener: () => void) => {

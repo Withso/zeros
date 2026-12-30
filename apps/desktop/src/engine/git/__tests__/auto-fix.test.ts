@@ -38,7 +38,7 @@ function harness(workspaces = [workspace("ws")]) {
     own: new Set<string>(),
     sent: [] as AutoFixNote[], notices: [] as FailedChecksNotice[], changed: vi.fn(),
     answer: (() => "told") as (note: AutoFixNote) => AutoFixSent | Promise<AutoFixSent>,
-    whileReading: null as null | (() => void), turns: 0,
+    whileReading: null as null | (() => void), whileAsking: null as null | (() => void | Promise<void>), turns: 0,
     fix: null as unknown as AutoFix, watch: null as unknown as PullRequestWatch,
   };
   const make = () => {
@@ -73,7 +73,7 @@ function harness(workspaces = [workspace("ws")]) {
       autoFix: fix,
       workspaces: () => h.workspaces, connection: () => h.connection,
       readLimits: async () => {}, githubNow: () => Date.now(),
-      readHead: async () => ({ headSha: h.head, state: h.prState, othersFork: false }),
+      readHead: async () => { await h.whileAsking?.(); return { headSha: h.head, state: h.prState, othersFork: false }; },
       read: async function* ({ numbers }) {
         h.reads += 1;
         if (h.down) throw new GitError({ code: "NETWORK_ERROR", message: "offline" });
@@ -388,6 +388,23 @@ describe("three tries", () => {
     await minutes(3);
     expect(h.row()).toMatchObject({ pausedAt: expect.any(Number) });
     expect(h.notices).toEqual([expect.objectContaining({ paused: true })]);
+  });
+
+  it("says a pause once, also when the engine ends in the middle of it", async () => {
+    const h = await fixing();
+    for (const head of ["b", "c"]) { await h.turnEnds({ push: sha(head) }); h.fail(); await minutes(3); }
+    await h.turnEnds({ push: sha("d") });
+    h.notices.length = 0;
+    h.fail();
+    // Its last question to GitHub is still open.
+    h.whileAsking = () => { h.whileAsking = null; h.restart(); };
+    await minutes(10);
+    expect(h.whileAsking).toBeNull();
+    expect(h.row()).toMatchObject({ pausedAt: expect.any(Number) });
+    expect(h.notices.filter((notice) => notice.paused)).toHaveLength(1);
+    h.restart();
+    await minutes(10);
+    expect(h.notices).toHaveLength(1);
   });
 
   it("goes on with three new tries after a pass, also one of the same commit", async () => {

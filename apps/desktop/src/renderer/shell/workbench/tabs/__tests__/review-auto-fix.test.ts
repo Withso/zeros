@@ -52,7 +52,7 @@ const pr = (state = "ready") => ({
   authorLogin: "contributor", authorAvatarUrl: null, url: "https://github.com/fixture/repository/pull/42",
 }) as unknown as PR;
 
-async function render(autoFix: { state: "on" | "off" | "paused"; onChange: (on: boolean) => void } | null, state?: string) {
+async function render(autoFix: { state: "on" | "off"; onChange: (on: boolean) => void } | null, state?: string) {
   await act(async () => root.render(createElement(ReviewHeader, {
     pr: pr(state), repoSlug: null, hostLabel: "GitHub", prUrl: null, changes: null, onRefresh: () => {}, autoFix,
     deployments: [{ environment: "Preview", state: "success", description: null, url: "https://preview.example.test" }],
@@ -75,20 +75,12 @@ it("has the switch left of View deployment, named by its words", async () => {
 });
 
 it("leaves the two icon buttons in the first row, whatever wraps beside them", async () => {
-  await render({ state: "paused", onChange: () => {} });
+  await render({ state: "off", onChange: () => {} });
   const row = host.querySelector("[data-review-header]")!.firstElementChild!, more = row.querySelector('[aria-label^="More"]')!;
   const icons = [...row.children].find((part) => part.contains(more))!;
   expect(icons.querySelectorAll("a,button")).toHaveLength(2);
   expect(icons.className).toContain("shrink-0");
   expect(icons.className).not.toContain("flex-wrap");
-});
-
-it("is off and says so while paused, and a press turns it on again", async () => {
-  const onChange = vi.fn(), paused = await render({ state: "paused", onChange });
-  expect(paused!.closest("label")!.textContent).toBe("Auto-fix paused");
-  expect(paused!.getAttribute("aria-checked")).toBe("false");
-  await act(async () => paused!.click());
-  expect(onChange.mock.calls).toEqual([[true]]);
 });
 
 it("isn't there without Auto-fix, or for a merged or closed pull request", async () => {
@@ -114,6 +106,36 @@ async function review(workspaceId: string, state?: string) {
   })));
   return host.querySelector<HTMLButtonElement>("[role=switch]");
 }
+
+it("says only Auto-fix, whether it is on, off or paused, and a press turns a paused one on again", async () => {
+  const set = vi.fn(async () => [{ workspaceId: "ws", prNumber: 42, chatId: "chat", paused: false }]);
+  for (const rows of [[], [false], [true]]) {
+    const stop = startAutoFix({ executionIdentity: { kind: "local" }, status: "connected", on: () => () => {}, onStatusChange: () => () => {} } as never,
+      { list: async () => rows.map((paused) => ({ workspaceId: "ws", prNumber: 42, chatId: "chat", paused })), set, again: async () => {} });
+    try {
+      const button = await review("ws"), [label] = button!.labels;
+      expect(button!.getAttribute("aria-checked")).toBe(String(rows[0] === false));
+      expect(label!.textContent).toBe("Auto-fix");
+      // Neither another name for a screen reader nor a tooltip.
+      for (const part of [label!, ...label!.querySelectorAll("*")])
+        for (const name of ["title", "aria-label", "aria-labelledby", "aria-describedby", "aria-description"]) expect(part.hasAttribute(name)).toBe(false);
+      await act(async () => button!.focus());
+      expect(document.querySelector("[role=tooltip]")).toBeNull();
+      expect(document.body.innerHTML).not.toMatch(/paused/i);
+      if (!rows[0]) continue;
+      await act(async () => button!.click());
+      expect(set).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: "ws", prNumber: 42, on: true }));
+      expect(button!.getAttribute("aria-checked")).toBe("true");
+    } finally {
+      stop();
+      resetAutoFixForTesting();
+      forgetPrCachesForWorkspace("ws");
+      git.inspected.length = 0;
+      await act(async () => root.render(null));
+    }
+  }
+});
+
 const CLOUD = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 
 it("is there for this Mac's open pull requests only, and hands the open chat over", async () => {

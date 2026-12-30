@@ -3,11 +3,12 @@ import type { Project } from "../../state/projects-store";
 
 const ws = "11111111-1111-4111-8111-111111111111", org = "22222222-2222-4222-8222-222222222222";
 const state = vi.hoisted(() => ({ invokes: [] as Array<{ cmd: string; args?: unknown }>, listeners: new Map<string, (value: unknown) => void>(),
-  docs: [] as Array<{ id: string; organizationId: string; name?: string; title?: string | null; number?: number }>, workspaces: [] as unknown[], projects: [] as Project[], refreshed: 0, toasts: [] as string[], pendingOpen: null as unknown, open: vi.fn(), agentShown: true as boolean | Promise<boolean> }));
+  docs: [] as Array<{ id: string; organizationId: string; name?: string; title?: string | null; number?: number }>, workspaces: [] as unknown[], projects: [] as Project[], refreshed: 0, toasts: [] as string[], said: [] as string[], waiting: [] as string[], pendingOpen: null as unknown, open: vi.fn(), agentShown: true as boolean | Promise<boolean> }));
 vi.mock("../runtime", async original => ({ ...await original<typeof import("../runtime")>(), isElectron: () => true,
   nativeInvoke: async (cmd: string, args?: unknown) => {
     state.invokes.push({ cmd, args });
     if (cmd === "notify_user_take_open") return state.pendingOpen;
+    if (cmd === "notify_user_take_toasts") return state.waiting.splice(0);
     return cmd !== "notify_user_agent" || state.agentShown;
   },
   nativeListen: async (name: string, listener: (value: unknown) => void) => { state.listeners.set(name, listener); return () => { state.listeners.delete(name); }; } }));
@@ -17,7 +18,7 @@ vi.mock("../../state/cloud-workspace-catalog", async (original) => ({
   getCloudWorkspaceRows: () => state.workspaces,
   refreshCloudWorkspaceCatalog: async () => { state.refreshed++; },
 }));
-vi.mock("../../shared/ui/primitives/elements", () => ({ toast: { error: (text: string) => { state.toasts.push(text); } } }));
+vi.mock("../../shared/ui/primitives/elements", () => ({ toast: Object.assign((text: string) => { state.said.push(text); }, { error: (text: string) => { state.toasts.push(text); } }) }));
 vi.mock("../../state/use-projects", async original => ({
   ...await original<typeof import("../../state/use-projects")>(),
   peekLiveWorkspaceUnion: () => state.workspaces,
@@ -38,7 +39,7 @@ import { backgroundChatToast, noteAttention, openNotifiedChat, registerReadableC
 
 const update = { sessionUpdate: "attention", notificationId: "0f0e0d0c-0b0a-4908-8706-050403020100", kind: "review", title: "Ready for review", message: "Done." };
 const scoped = (chatId: string) => cloudScopedId({ organizationId: org, workspaceId: ws }, chatId);
-beforeEach(() => { state.invokes = []; state.listeners.clear(); state.docs = []; state.workspaces = []; state.projects = []; state.refreshed = 0; state.toasts = []; state.pendingOpen = null; state.agentShown = true; state.open.mockClear(); resetChatUnreadForTests(); });
+beforeEach(() => { state.invokes = []; state.listeners.clear(); state.docs = []; state.workspaces = []; state.projects = []; state.refreshed = 0; state.toasts = []; state.said = []; state.waiting = []; state.pendingOpen = null; state.agentShown = true; state.open.mockClear(); resetChatUnreadForTests(); });
 
 describe("NotifyUser in the renderer", () => {
   it.each([
@@ -249,6 +250,24 @@ describe("NotifyUser in the renderer", () => {
       setWorkspaceInView(null);
       expect(views()).toEqual([[], ["workspace:ws_a"], ["workspace:ws_a", "local:chat-1"], ["local:chat-1"]]);
     } finally { stop(); setWorkspaceInView(null); setChatsInView([]); }
+  });
+
+  it("shows a toast that main hands out once, whichever window or page takes it", async () => {
+    state.waiting = ["Auto-fix paused on #42"];
+    const stops = [startNotifyUser(), startNotifyUser()];
+    try {
+      await vi.waitFor(() => expect(state.said).toEqual(["Auto-fix paused on #42"]));
+      const tell = state.listeners.get("notify-user:toast")!;
+      state.waiting = ["Auto-fix paused on #7"];
+      tell(null);
+      tell(null);
+      await vi.waitFor(() => expect(state.said).toEqual(["Auto-fix paused on #42", "Auto-fix paused on #7"]));
+      stops.push(startNotifyUser());
+      setWorkspaceInView("ws_a");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(state.said).toHaveLength(2);
+      expect(state.toasts).toEqual([]);
+    } finally { for (const stop of stops) stop(); setWorkspaceInView(null); }
   });
 
   it("opens the workspace of a clicked notice about failed checks", async () => {

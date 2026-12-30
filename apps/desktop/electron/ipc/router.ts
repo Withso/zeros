@@ -93,6 +93,7 @@ const commandTable: Record<string, CommandHandler> = {
   notify_user_view: notImpl("notify_user_view", 1),
   notify_user_badge: notImpl("notify_user_badge", 1),
   notify_user_take_open: notImpl("notify_user_take_open", 1),
+  notify_user_take_toasts: notImpl("notify_user_take_toasts", 1),
   workspace_sync_statuses: notImpl("workspace_sync_statuses", 1),
   workspace_sync_archived_cleanups: notImpl("workspace_sync_archived_cleanups", 1),
   workspace_sync_remove_archived_files: notImpl("workspace_sync_remove_archived_files", 1),

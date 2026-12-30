@@ -2,6 +2,8 @@
 export const NOTIFY_USER_ATTENTION_EVENT = "notify-user:attention";
 /** Main -> renderer: consume the latest notification click. */
 export const NOTIFY_USER_OPEN_EVENT = "notify-user:open";
+/** Main -> renderer: take the toasts that wait. */
+export const NOTIFY_USER_TOAST_EVENT = "notify-user:toast";
 
 export type NotifyUserChat = { chatId: string } & (
   | { workspaceId?: undefined; organizationId?: undefined }

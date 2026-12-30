@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AutoFixState } from "../../../../../shared/auto-fix";
 import { askAutoFix, chatForAutoFix, getAutoFix, resetAutoFixForTesting, setAutoFix, startAutoFix } from "../auto-fix";
 
-const toast = vi.hoisted(() => ({ error: vi.fn() }));
+const toast = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn() }));
 vi.mock("../../../shared/ui/primitives/elements", () => ({ toast }));
 
 function fakeBridge(kind = "local") {
@@ -36,7 +36,7 @@ const flush = async () => { for (let turn = 0; turn < 20; turn++) await Promise.
 let stop: (() => void) | undefined;
 const start = async (to: ReturnType<typeof engine>, bridge = fakeBridge()) => { stop = startAutoFix(bridge as never, to.calls); await flush(); return bridge; };
 
-beforeEach(() => { resetAutoFixForTesting(); toast.error.mockReset(); });
+beforeEach(() => { resetAutoFixForTesting(); toast.mockReset(); toast.error.mockReset(); });
 afterEach(() => { stop?.(); stop = undefined; });
 
 describe("what the switch shows", () => {
@@ -65,14 +65,29 @@ describe("what the switch shows", () => {
     expect(to.calls.list).not.toHaveBeenCalled();
   });
 
-  it("follows the engine: paused by a last failed try, on again, ended by another window", async () => {
+  it("follows the engine: off after a last failed try, on again, ended by another window", async () => {
     const to = engine([row()]), bridge = await start(to);
-    for (const [rows, shown] of [[[row(true)], "paused"], [[row()], "on"], [[], "off"]] as const) {
+    for (const [rows, shown] of [[[row(true)], "off"], [[row()], "on"], [[], "off"]] as const) {
       to.become([...rows]);
       bridge.changed("autoFix");
       await flush();
       expect(getAutoFix("ws", 42)).toBe(shown);
     }
+  });
+
+  it("never says a pause itself: not when it hears of it, in a second window, after a restart or on a new connection", async () => {
+    const to = engine([row()]), bridge = await start(to);
+    to.become([row(true)]);
+    bridge.changed("autoFix");
+    await flush();
+    bridge.reconnect();
+    await flush();
+    stop!();
+    resetAutoFixForTesting();
+    await start(engine([row(true)]));
+    expect(getAutoFix("ws", 42)).toBe("off");
+    expect(toast).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it("looks again after a chat or workspace went, but only while something is on", async () => {

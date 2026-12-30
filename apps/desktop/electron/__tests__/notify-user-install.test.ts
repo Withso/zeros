@@ -62,6 +62,7 @@ vi.mock("../ipc/commands/auth-session", () => ({
 }));
 
 import { getSessionUserForMain } from "../ipc/commands/auth-session";
+import { emitEvent } from "../ipc/events";
 import { RemoteNotices } from "../remote-hosts/notices";
 import { installNotifyUser } from "../notify-user/install";
 import { installLocalCommands } from "../local-commands/install";
@@ -437,24 +438,15 @@ it("says once for a commit that a check failed, and a click opens the workspace"
   notify.dispose();
 });
 
-it("says once that Auto-fix paused, also when the same commit's failure was already said", async () => {
+it("says that Auto-fix paused also when the same commit's failure was already said, and a click opens the workspace", async () => {
   const notify = installNotifyUser();
   notify.failedChecks(failedChecks());
   await vi.waitFor(() => expect(h.open).toHaveLength(1));
   notify.failedChecks(failedChecks({ paused: true }));
   await vi.waitFor(() => expect(h.open).toHaveLength(2));
   expect(h.open[1]).toMatchObject({ title: "Zeros · Fix the login", body: "Auto-fix paused on #42" });
-  notify.failedChecks(failedChecks({ paused: true }));
-  await new Promise(resolve => setTimeout(resolve, 0));
-  expect(h.open).toHaveLength(2);
   h.open[1]!.click?.();
   expect(takeOpen()).toEqual({ localWorkspaceId: "ws_a" });
-  // In front of the person it stays quiet, as a failed check does.
-  invoke("notify_user_view", { chats: ["workspace:ws_a"] });
-  h.focused = true;
-  notify.failedChecks(failedChecks({ commit: "o/r#42@def", paused: true }));
-  await new Promise(resolve => setTimeout(resolve, 0));
-  expect(h.open).toHaveLength(2);
   notify.dispose();
 });
 
@@ -777,5 +769,138 @@ describe("Mac alerts for seen chats", () => {
     win.webContents.emit("render-process-gone");
     vi.advanceTimersByTime(500);
     expect(h.open[0]!.closed).toBe(true);
+  });
+});
+
+describe("Auto-fix paused, said exactly once", () => {
+  const WORDS = "Auto-fix paused on #42";
+  const makeWindow = () => {
+    const win = Object.assign(new EventEmitter(), {
+      visible: true, minimized: false, isDestroyed: () => false, isVisible: () => win.visible, isMinimized: () => win.minimized,
+      webContents: Object.assign(new EventEmitter(), { mainFrame: {}, isCrashed: () => false }),
+    });
+    return win;
+  };
+  type Window = ReturnType<typeof makeWindow>;
+  let win: Window, notify: ReturnType<typeof installNotifyUser>;
+  const pause = (extra: Record<string, unknown> = {}) => notify.failedChecks(failedChecks({ paused: true, ...extra }));
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const view = (...chats: string[]) => invoke("notify_user_view", { chats, accountId: h.account });
+  /** What the window shows: it takes when main tells it to, and once when its page starts. */
+  const take = () => invoke("notify_user_take_toasts") as string[];
+  const told = () => vi.mocked(emitEvent).mock.calls.filter(([name]) => name === "notify-user:toast").length;
+  const bodies = () => h.open.map(({ body }) => body);
+  const comesToFront = () => { h.focused = true; win.visible = true; win.minimized = false; h.power.emit("unlock-screen"); h.power.emit("resume"); win.emit("focus"); };
+  beforeEach(() => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    h.profile = "installed";
+    h.power = Object.assign(new EventEmitter(), { getSystemIdleState: () => "active" });
+    h.window = win = makeWindow();
+    vi.mocked(emitEvent).mockClear();
+    notify = installNotifyUser();
+    view("workspace:ws_other");
+  });
+  afterEach(() => { notify.dispose(); });
+
+  it.each(["workspace:ws_a", "workspace:ws_other"])("is one toast while Zeros is in front and shows %s", async (shown) => {
+    h.focused = true;
+    view(shown);
+    pause();
+    await settle();
+    expect(told()).toBe(1);
+    expect(take()).toEqual([WORDS]);
+    // A second window, a page that starts again, the same news again, and the person who opens the workspace or comes back later.
+    expect(take()).toEqual([]);
+    pause();
+    view("workspace:ws_a");
+    h.focused = false;
+    win.emit("blur");
+    pause();
+    comesToFront();
+    await settle();
+    expect(told()).toBe(1);
+    expect(take()).toEqual([]);
+    expect(h.open).toEqual([]);
+  });
+
+  it.each<[string, () => void]>([
+    ["another app is in front", () => { h.focused = false; }],
+    ["it is minimized", () => { win.minimized = true; }],
+    ["it is hidden", () => { win.visible = false; }],
+    ["the screen is locked", () => { h.power.emit("lock-screen"); }],
+    ["the Mac sleeps", () => { h.power.emit("suspend"); }],
+    ["its page is gone", () => { win.webContents.isCrashed = () => true; }],
+  ])("is one notification and no toast while %s", async (_name, away) => {
+    h.focused = true;
+    view("workspace:ws_a");
+    away();
+    pause();
+    await settle();
+    expect(bodies()).toEqual([WORDS]);
+    pause();
+    expect(take()).toEqual([]);
+    win.webContents.isCrashed = () => false;
+    comesToFront();
+    view("workspace:ws_a");
+    pause();
+    await settle();
+    expect(take()).toEqual([]);
+    expect(told()).toBe(0);
+    expect(bodies()).toEqual([WORDS]);
+  });
+
+  it("is one notification without a window, and the next window says nothing", async () => {
+    h.window = null;
+    pause();
+    await settle();
+    expect(bodies()).toEqual([WORDS]);
+    h.window = win = makeWindow();
+    h.focused = true;
+    view("workspace:ws_a");
+    expect(take()).toEqual([]);
+  });
+
+  it("is a toast alone when Zeros comes to the front while macOS still answers", async () => {
+    let answer = (_permission: string) => {};
+    h.permission.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    pause();
+    expect(take()).toEqual([]);
+    comesToFront();
+    answer("authorized");
+    await settle();
+    expect(take()).toEqual([WORDS]);
+    expect(told()).toBe(1);
+    expect(h.open).toEqual([]);
+  });
+
+  it.each<[string, () => void]>([
+    ["agent notifications are off", () => { invoke("notify_user_enabled", { enabled: false }); }],
+    ["macOS doesn't allow them", () => { h.permission.mockImplementationOnce(async () => "denied"); }],
+  ])("waits as the one toast until Zeros is in front again when %s", async (_name, refuse) => {
+    refuse();
+    pause();
+    await settle();
+    expect(told()).toBe(0);
+    expect(take()).toEqual([]);
+    comesToFront();
+    expect(told()).toBeGreaterThan(0);
+    expect(take()).toEqual([WORDS]);
+    const before = told();
+    win.emit("blur");
+    comesToFront();
+    expect(told()).toBe(before);
+    expect(take()).toEqual([]);
+    expect(h.open).toEqual([]);
+  });
+
+  it("is said again for the next pause", async () => {
+    h.focused = true;
+    pause();
+    pause({ commit: "o/r#7@def", prNumber: 7 });
+    await settle();
+    expect(take()).toEqual([WORDS, "Auto-fix paused on #7"]);
+    pause({ commit: "o/r#42@def" });
+    await settle();
+    expect(take()).toEqual([WORDS]);
   });
 });
