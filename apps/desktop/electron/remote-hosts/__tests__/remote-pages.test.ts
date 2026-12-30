@@ -58,20 +58,23 @@ function world(change: Partial<RemotePagesDeps<View>> = {}, root = mkdtempSync(p
     ...change,
   };
   const pages = new RemotePages(deps), list = () => JSON.parse(readFileSync(path.join(root, "pages.json"), "utf8")) as (PageHome & { name: string; gone?: true })[];
-  cleanups.push(() => Promise.all(views.map(view => view.webContents.close())));
+  cleanups.push(() => Promise.all(views.map(view => view.webContents?.close())));
   return { root, pages, log, views, sessions, proxies, list, reached: () => { const was = reached; reached = []; return was; }, folders: () => readdirSync(partitions), get routes() { return routes; } };
 }
 class View implements PageView {
-  readonly webContents: PageView["webContents"];
+  /** As Electron's: a view whose page is gone doesn't name it any more. */
+  get webContents(): PageView["webContents"] { return (this.gone ? undefined : this.contents) as unknown as PageView["webContents"]; }
   readonly policies: string[] = [];
+  private gone = false;
+  private readonly contents: EventEmitter;
   constructor(closed: () => void) {
     let over = false;
-    this.webContents = Object.assign(new EventEmitter(), {
-      close: () => { if (over) return; over = true; setImmediate(() => { closed(); (this.webContents as unknown as EventEmitter).emit("destroyed"); }); }, isDestroyed: () => over,
+    this.contents = Object.assign(new EventEmitter(), {
+      close: () => { if (over) return; over = true; setImmediate(() => { closed(); this.gone = true; this.contents.emit("destroyed"); }); }, isDestroyed: () => over,
       setWebRTCIPHandlingPolicy: (policy: string) => { this.policies.push(policy); }, setWindowOpenHandler: () => {},
-    }) as unknown as PageView["webContents"];
+    });
   }
-  asks(proxy: { isProxy: boolean; host: string; port: number }) { let word: string[] | null = null; (this.webContents as unknown as EventEmitter).emit("login", { preventDefault() {} }, {}, proxy, (...said: string[]) => { word = said; }); return word; }
+  asks(proxy: { isProxy: boolean; host: string; port: number }) { let word: string[] | null = null; this.contents.emit("login", { preventDefault() {} }, {}, proxy, (...said: string[]) => { word = said; }); return word; }
 }
 
 describe.runIf(process.platform !== "win32")("the session of another computer's pages", () => {
@@ -190,7 +193,7 @@ describe.runIf(process.platform !== "win32")("the session of another computer's 
     w.pages.clear("arun", "studio", ["one", "three"]);
     expect(w.list().map(({ closedOff, gone }) => [closedOff, gone])).toEqual([[undefined, undefined], ["one", true], ["two", undefined]]);
     await vi.waitFor(() => expect(w.log.filter(step => step === "cleared")).toHaveLength(1));
-    expect(w.views.map(view => view.webContents.isDestroyed())).toEqual([false, true, false]);
+    expect(w.views.map(view => !view.webContents)).toEqual([false, true, false]);
   });
 
   it("clears what a computer left that isn't this person's any more, when the app ended before it could", async () => {
@@ -200,6 +203,20 @@ describe.runIf(process.platform !== "win32")("the session of another computer's 
     later.pages.sweep();
     later.pages.keep("arun", ["mini", "new"]);
     expect([later.list().map(({ account, hostId }) => [account, hostId]), later.folders().length]).toEqual([[["arun", "mini"], ["priya", "studio"]], 2]);
+  });
+
+  it("clears it also when other tabs of that computer close in the same moment", async () => {
+    const said = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // Before, between and after the ones that it closes itself.
+    for (const closing of [[0], [1], [2], [0, 1, 2]]) {
+      const w = world();
+      for (let at = 0; at < 3; at++) await w.pages.open(studio, "one");
+      for (const at of closing) w.views[at]!.webContents.close();
+      w.pages.clear("arun", "studio");
+      await vi.waitFor(() => expect(w.log).toContain("cleared"));
+      expect([w.log.filter(step => step === "page closed").length, w.log.lastIndexOf("page closed") < w.log.indexOf("cleared"), w.log.includes("port free")]).toEqual([3, true, true]);
+    }
+    expect(said).not.toHaveBeenCalled();
   });
 
   it("clears at once even if it can't be written down, and says so to who asked", async () => {
@@ -240,6 +257,6 @@ describe.runIf(process.platform !== "win32")("the session of another computer's 
     await opening;
     expect(await late).toBe("offline");
     await vi.waitFor(() => expect(w.log).toContain("cleared"));
-    expect(w.views.every(view => view.webContents.isDestroyed())).toBe(true);
+    expect(w.views.every(view => !view.webContents)).toBe(true);
   });
 });

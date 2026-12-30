@@ -131,8 +131,8 @@ class Site<View extends PageView> {
   private proxy: PageProxy | null = null;
   /** The session was led to this proxy, and that was proven. */
   private ready = false;
-  /** In the order in which they were looked at last. */
-  private readonly pages = new Map<View, { workspaceId: string; refused: Told }>();
+  /** In the order in which they were looked at last. A view doesn't name its page any more once that is gone. */
+  private readonly pages = new Map<View, { workspaceId: string; refused: Told; webContents: PageView["webContents"]; gone: Promise<void> }>();
   private turn: Promise<unknown> = Promise.resolve();
   private over = false;
 
@@ -150,7 +150,9 @@ class Site<View extends PageView> {
       if (this.over) throw new PageRefused("offline");
       if (!this.ready) try { await this.start(); } catch (error) { await this.stop().catch(() => {}); throw error; }
       const view = this.deps.view(this.session!), { webContents } = view;
-      this.pages.set(view, { workspaceId, refused });
+      // However it goes.
+      const gone = new Promise<void>(done => webContents.once("destroyed", () => { this.pages.delete(view); done(); void this.next(async () => { if (!this.pages.size) await this.stop(); }).catch(() => {}); }));
+      this.pages.set(view, { workspaceId, refused, webContents, gone });
       // Nothing of a page goes past the proxy, a call between browsers included.
       webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
       webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -160,8 +162,6 @@ class Site<View extends PageView> {
         event.preventDefault();
         answer(...word);
       });
-      // However it goes.
-      const gone = new Promise<void>(done => webContents.once("destroyed", () => { this.pages.delete(view); done(); void this.next(async () => { if (!this.pages.size) await this.stop(); }).catch(() => {}); }));
       return {
         view,
         use: () => { const page = this.pages.get(view); if (page) { this.pages.delete(view); this.pages.set(view, page); } },
@@ -219,7 +219,7 @@ class Site<View extends PageView> {
   private async stop(): Promise<void> {
     const { session, proxy } = this;
     this.ready = false;
-    for (const { webContents } of this.pages.keys()) if (!webContents.isDestroyed()) webContents.close();
+    for (const { webContents } of this.pages.values()) if (!webContents.isDestroyed()) webContents.close();
     if (!session || !proxy) return;
     await this.lead(session, NOWHERE);
     await session.closeAllConnections();
@@ -230,7 +230,7 @@ class Site<View extends PageView> {
   clear(): Promise<void> {
     this.over = true;
     return this.next(async () => {
-      for (const { webContents } of [...this.pages.keys()]) if (!webContents.isDestroyed()) { const gone = new Promise(done => webContents.once("destroyed", () => done(null))); webContents.close(); await gone; }
+      for (const { webContents, gone } of [...this.pages.values()]) { if (!webContents.isDestroyed()) webContents.close(); await gone; }
       await this.stop();
       const { session } = this;
       if (!session) return;
