@@ -238,25 +238,41 @@ describe("Files", () => {
       expect(await bridgeFileRead(runtime, key, at("notes.md"))).toMatchObject({ kind: "text", content: "there" });
     });
 
-    it("goes there piece by piece before its message, for the folder that the box is in", async () => {
-      const { bridge, commands, reads } = setup((_operation, params) => params.attachmentId === ID ? having(Buffer.from("x"))("chats.attachment", params) : { ok: false, reason: "failed" }, undefined, TAKES);
-      const sent: unknown[] = [], file = { attachmentId: ID, name: "notes.md", mimeType: "text/markdown", size: 5 }, at = parseRemoteWorkspaceKey(key)!;
-      commands.operate = async (_host, operation, destination, { attachmentId, offset, base64 }) => {
-        sent.push([operation, destination, offset, base64]);
-        return ok(operation === "chats.detach" ? { detached: true } : base64 ? { attachmentId, state: "attached" } : { attachmentId, state: "receiving", received: 0 });
-      };
-      bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ grant: { repositories: { web: ["read", "run-agent"] } } })] });
-      await bridge.attachments.send(at, file, new Blob(["notes"]), () => {});
-      const destination = { kind: "workspace", ...target };
-      expect(sent).toEqual([["chats.attach", destination, 0, ""], ["chats.attach", destination, 0, "bm90ZXM="]]);
-      // Without its bytes, as after the app's start: whether it is there.
-      const next = setup((_operation, params) => params.attachmentId === ID ? having(Buffer.from("x"))("chats.attachment", params) : { ok: false, reason: "failed" }, undefined, TAKES);
-      await next.bridge.attachments.send(at, file, undefined, () => {});
-      expect(next.reads.mock.calls.map(call => call.slice(1))).toEqual([["chats.attachment", destination, { attachmentId: ID, offset: 0, maxBytes: 1 }]]);
-      await expect(next.bridge.attachments.send(at, { ...file, attachmentId: TERMINAL }, undefined, () => {})).rejects.toThrow("Attach it again");
+    it("is read from this Mac while it waits here, however large it is", async () => {
+      const { commands, reads } = setup(having(Buffer.from("there")), undefined, TAKES), bytes = Buffer.from("line\n".repeat(300_000));
+      commands.files = vi.fn(async (_place, action) => action.do === "read" && action.attachmentId === ID
+        ? ok({ base64: bytes.subarray(action.offset, action.offset + action.maxBytes).toString("base64"), size: bytes.length }) : { ok: false, reason: "unavailable" });
+      expect(await bridgeFileRead(runtime, key, at("notes.md"))).toMatchObject({ kind: "text", content: bytes.toString() });
+      expect(vi.mocked(commands.files).mock.calls.map(([place, action]) => [place, "offset" in action && action.offset])).toEqual([[target, 0], [target, 1_048_575]]);
+      commands.files = async () => ok({ base64: "eA==", size: 25_000_001 });
+      expect(await bridgeFileRead(runtime, key, at("film.mov"))).toMatchObject({ kind: "too-large", bytes: 25_000_001 });
       expect(reads).not.toHaveBeenCalled();
-      commands.operate = async () => ({ ok: false, reason: "failed", error: { code: "attachments-full", message: "" } });
-      await expect(bridge.attachments.send(at, { ...file, attachmentId: CHAT }, new Blob(["notes"]), () => {})).rejects.toThrow("1 GB");
+      commands.files = async () => ({ ok: false, reason: "storage-locked" });
+      expect(await bridgeFileRead(runtime, key, at("notes.md"))).toMatchObject({ kind: "text", content: "there" });
+    });
+
+    it("is handed to main for the folder that the box is in, whether or not its computer is there, and main says how far it is", async () => {
+      const { bridge, commands, reads } = setup((_operation, params) => params.attachmentId === ID ? having(Buffer.from("x"))("chats.attachment", params) : { ok: false, reason: "failed" }, undefined, TAKES);
+      const file = { attachmentId: ID, name: "notes.md", mimeType: "text/markdown", size: 5 }, at = parseRemoteWorkspaceKey(key)!, shown: object[] = [], hosts = (connected: boolean) =>
+        bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected, grant: { repositories: { web: ["read", "run-agent"] } } })] });
+      const files = commands.files = vi.fn(async () => ok({ here: false }));
+      hosts(false);
+      await bridge.attachments.send(at, file, new Blob(["notes"]), standing => { shown.push(standing); });
+      expect(files.mock.calls).toEqual([{ do: "begin", file }, { do: "write", attachmentId: ID, base64: "bm90ZXM=" }, { do: "finish", attachmentId: ID }].map(action => [target, action]));
+      for (const standing of [{ percent: 40 }, { problem: "attachments-full" }, {}]) bridge.apply({ kind: "file", ...at, attachmentId: ID, ...standing });
+      expect(shown).toEqual([{ percent: 40 }, { problem: "This workspace already holds 1 GB of sent files. Start a new workspace to send more." }, {}]);
+      // Without its bytes, as after the app's start, and not here: whether it is there, as soon as somebody can say.
+      const [other, nowhere] = [{ ...file, attachmentId: TERMINAL }, { ...file, attachmentId: CHAT }], words: object[] = [];
+      for (const each of [other, nowhere]) await expect(bridge.attachments.send(at, each, undefined, standing => { words.push(standing); })).rejects.toThrow("Connect to that computer first.");
+      reads.mockImplementation(async (_host, _operation, _to, params) => params.attachmentId === TERMINAL ? having(Buffer.from("x"))("chats.attachment", { ...params, attachmentId: ID }) : { ok: false, reason: "failed" });
+      hosts(true);
+      await vi.waitFor(() => expect(words).toContainEqual({ problem: "This file isn’t on that computer. Attach it again." }));
+      files.mockResolvedValue({ ok: false, reason: "files-full" } as never);
+      await expect(bridge.attachments.send(at, { ...file, attachmentId: CHAT }, new Blob(["notes"]), () => {})).rejects.toThrow("1 GB of files already waits on this Mac.");
+      // The feature ended: nothing it says counts.
+      bridge.apply({ kind: "hosts", enabled: false, hosts: [] });
+      bridge.apply({ kind: "file", ...at, attachmentId: ID, percent: 1 });
+      expect(shown).toHaveLength(3);
     });
 
     it("is asked for as any other file where its computer knows none by id, or where it only lies in such a folder", async () => {

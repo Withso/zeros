@@ -224,6 +224,7 @@ const commandTable: Record<string, CommandHandler> = {
   remote_hosts_open_workspace: notImpl("remote_hosts_open_workspace", 1),
   remote_hosts_page: notImpl("remote_hosts_page", 1),
   remote_hosts_prompts: notImpl("remote_hosts_prompts", 1),
+  remote_hosts_files: notImpl("remote_hosts_files", 1),
   remote_hosts_history: notImpl("remote_hosts_history", 1),
   remote_hosts_answer: notImpl("remote_hosts_answer", 1),
   remote_hosts_handout: notImpl("remote_hosts_handout", 1),

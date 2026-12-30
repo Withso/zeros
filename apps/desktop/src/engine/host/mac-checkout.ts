@@ -2,11 +2,13 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import type { CheckoutRead } from "../../../shared/remote-checkout-contract";
 import { allChangesFloor } from "../git/diff";
+import { commonGitDirectory } from "../git/mutation-lock";
 import type { Workspace } from "../git/types";
 import { workspaceOwnsManagedCheckout } from "../git/worktree";
 import type { CheckoutLists } from "./checkout-lists";
 import { openedAt, readCheckout, readDiff } from "./checkout";
-import { directoryIdentity, gitFileIdentity, managedGitIdentity } from "./checkout-identity";
+import type { ProvenCheckout } from "./checkout-attachments";
+import { directoryIdentity, gitFileIdentity, managedGitIdentity, smallFile } from "./checkout-identity";
 
 function identity(ws: Workspace) {
   if (realpathSync(ws.path) !== ws.path || realpathSync(ws.repoRoot) !== ws.repoRoot) return null;
@@ -58,6 +60,32 @@ async function withCheckout<T>(selected: Selected, read: (ws: Workspace, current
     return null;
   }
   return null;
+}
+
+/** The very folder a workspace has, whoever made it and whatever is checked out in it, with what ties it to its repository. */
+function placeOf(ws: Workspace) {
+  const root = realpathSync(ws.path), folder = directoryIdentity(root), link = path.join(root, ".git");
+  const file = smallFile(link), named = file && /^gitdir:\s*(.+?)\s*$/im.exec(file.text)?.[1];
+  const git = file ? named && directoryIdentity(realpathSync(path.resolve(root, named))) : directoryIdentity(link);
+  return folder && git ? { root, stamp: JSON.stringify([ws.canonicalId, root, ws.repoRoot, folder, file, git]) } : null;
+}
+
+/** For a file beside the tracked ones, in every workspace whose own chat attaches files here: also a worktree that Zeros only opened,
+ * and one that is reached through a link. An agent may commit and switch branches while it arrives. */
+export async function provenMacCheckout(selected: Selected): Promise<ProvenCheckout | null> {
+  try {
+    const ws = selected(), place = ws && placeOf(ws), repository = place && await commonGitDirectory(place.root);
+    if (!repository || repository !== await commonGitDirectory(ws.repoRoot)) return null;
+    const current = () => {
+      try {
+        const next = selected();
+        return !!next && placeOf(next)?.stamp === place.stamp;
+      } catch { return false; }
+    };
+    return current() ? { root: place.root, owned: current, current } : null;
+  } catch {
+    return null;
+  }
 }
 
 export function readMacDiff(selected: Selected, limits: { maxBytes: number; maxFiles: number }, file?: string) {

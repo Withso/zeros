@@ -29,7 +29,7 @@ import { OwnComputerAdding } from "../../remote-hosts/adding-client";
 import { OwnMachines } from "../../remote-hosts/own-machines";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import {
-  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, GithubArgs, HandoutArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PageArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
+  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, FilesArgs, ForgetArgs, GithubArgs, HandoutArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PageArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
 } from "./remote-hosts-args";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
@@ -641,6 +641,10 @@ export const remoteHostsPage: CommandHandler = async (args, event) => {
 export const remoteHostsPrompts: CommandHandler = (args, event) => {
   const { action, ...chat } = parsed(PromptsArgs, args);
   return service.devicePrompts(callerOf(event), chat, action);
+};
+export const remoteHostsFiles: CommandHandler = (args, event) => {
+  const { action, ...place } = parsed(FilesArgs, args);
+  return service.deviceFiles(callerOf(event), place, action);
 };
 export const remoteHostsHistory: CommandHandler = (args, event) => {
   const action = parsed(HistoryArgs, args), caller = callerOf(event);

@@ -275,7 +275,8 @@ export interface StoredPromptQueue extends DevicePromptQueue {
   list(scope: RemoteScope): Promise<readonly StoredPrompt[]>;
   putUnsent(scope: RemoteScope, draft: Prompt, writable?: () => boolean): Promise<void>;
   cancelUnsent(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
-  claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string, writable?: () => boolean): Promise<Prompt | null>;
+  /** `files`: those it had when they were brought to its computer. */
+  claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string, writable?: () => boolean, files?: readonly MessageFile[]): Promise<Prompt | null>;
   restoreUnsent(scope: RemoteScope, operationId: string): Promise<void>;
   noteReceipt(scope: RemoteScope, operationId: string): Promise<void>;
   /** Its computer took other words for one that waits there. They stand in its place, or behind the others where it isn't kept here. */
@@ -287,6 +288,8 @@ export interface StoredPromptQueue extends DevicePromptQueue {
   removed(scope: RemoteScope): Promise<readonly string[]>;
   settleRemoved(scope: RemoteScope, operationId: string): Promise<void>;
   retainFailedDraft(scope: RemoteScope, operationId: string): Promise<void>;
+  /** The same for one that never left, as its files can't. */
+  returnUnsent(scope: RemoteScope, operationId: string): Promise<void>;
   failedDrafts(scope: RemoteScope): Promise<readonly Draft[]>;
   dismissFailedDraft(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
 }
@@ -410,6 +413,16 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
     return { file: path.join(root, `workspace-draft-${key}.sealed`), ...sealed(key) };
   };
 
+  // Persist first. An interrupted move leaves the message where it was and can safely finish again.
+  async function comesBack(scope: RemoteScope, items: Row[], { operationId, text, files }: Row): Promise<void> {
+    await editList(scope, "failed", failed, drafts => {
+      const existing = drafts.find(item => item.operationId === operationId);
+      if (existing && existing.text !== text) throw unavailable();
+      if (!existing) drafts.push({ operationId, text, ...(files && { files }) });
+    });
+    items.splice(items.findIndex(item => item.operationId === operationId), 1);
+  }
+
   // Prompts leave in order. A durable uncertain one blocks later deliveries
   // until the caller reconciles that exact operation ID.
   const queue: StoredPromptQueue = {
@@ -518,10 +531,11 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       items.splice(index, 1);
       return true;
     }, writable)),
-    claimUnsent: (scope, id, expectedText, writable) => protect(() => update(scope, items => {
+    claimUnsent: (scope, id, expectedText, writable, files) => protect(() => update(scope, items => {
       const head = nextOf(items);
       if (!head || head.operationId !== id || head.state !== "unsent" || heldFor(head, scope)) return null;
       if (expectedText !== undefined && head.text !== expectedText) return null;
+      if (files && String(files.map(file => file.attachmentId)) !== String((head.files ?? []).map(file => file.attachmentId))) return null;
       head.state = "uncertain";
       const { state: _, target: _target, receiptHeld: _held, ...claimed } = head;
       return Object.freeze(claimed);
@@ -571,14 +585,11 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
     })),
     retainFailedDraft: (scope, id) => protect(() => update(scope, async items => {
       const sent = items.find(item => item.operationId === id);
-      if (!sent?.receiptHeld) return;
-      // Persist first. An interrupted move leaves the original receipt held and can safely finish again.
-      await editList(scope, "failed", failed, drafts => {
-        const existing = drafts.find(item => item.operationId === id);
-        if (existing && existing.text !== sent.text) throw unavailable();
-        if (!existing) drafts.push({ operationId: id, text: sent.text, ...(sent.files && { files: sent.files }) });
-      });
-      items.splice(items.indexOf(sent), 1);
+      if (sent?.receiptHeld) await comesBack(scope, items, sent);
+    })),
+    returnUnsent: (scope, id) => protect(() => update(scope, async items => {
+      const unsent = items.find(item => item.operationId === id && item.state === "unsent");
+      if (unsent) await comesBack(scope, items, unsent);
     })),
     failedDrafts: scope => protect(() => editList(scope, "failed", failed, drafts => drafts)),
     dismissFailedDraft: (scope, id, writable) => protect(() => editList(scope, "failed", failed, drafts => {

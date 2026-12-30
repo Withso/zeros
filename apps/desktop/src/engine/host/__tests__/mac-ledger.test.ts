@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -87,6 +87,27 @@ it.skipIf(process.platform === "win32")("enrolls only for the owner, waits for t
     lock.verify();
   }
   expect(posts).toEqual(["/v1/remote-hosts/machines"]);
+});
+
+it.skipIf(process.platform === "win32")("clears what devices only half sent once remote access is switched off, and nothing else", async () => {
+  const { releaseMacRoom } = await import("../mac-serving");
+  const data = realpathSync(mkdtempSync(join(tmpdir(), "mac-profile-"))), key = randomBytes(32), accountId = randomUUID(), lock = claimProfile(data, "service");
+  onTestFinished(() => { key.fill(0); lock.release(); rmSync(data, { recursive: true, force: true }); });
+  const request = vi.fn(), off = () => releaseMacRoom({ data, profileKey: key, accountId, request, signal: new AbortController().signal, removed: false });
+  // It never had remote access on.
+  await off();
+  expect(readdirSync(data)).not.toContain("remote");
+  const { layout, identity, close } = openMacLedger(data, accountId, key), before = readdirSync(layout.root);
+  close();
+  mkdirSync(join(layout.root, "uploads"));
+  for (const name of [".json", ".part"]) writeFileSync(join(layout.root, "uploads", randomUUID() + name), "half a file");
+  await off();
+  expect(readdirSync(layout.root)).toEqual(before);
+  const again = openMacLedger(data, accountId, key);
+  expect(again.identity).toEqual(identity);
+  again.close();
+  await off();
+  expect(request).not.toHaveBeenCalled();
 });
 
 it.skipIf(process.platform === "win32")("counts as not online yet from the start, and tells the switch after 30 seconds without any answer", async () => {

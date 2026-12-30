@@ -6,8 +6,8 @@ import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { z } from "zod";
 import { PREVIEW_READS } from "@zeros/protocol/remote-previews";
 import { HANDED_WORK_READS, HANDOUT_READS } from "../../../shared/agent-handout";
-import { MessageFilesSchema, saysSomething } from "../../../shared/remote-attachment-contract";
-import { unsignedFetch } from "../../../shared/remote-checkout-contract";
+import { ATTACHMENT_READS, AttachmentIdSchema, FileSourceSchema, MessageFileSchema, MessageFilesSchema, saysSomething } from "../../../shared/remote-attachment-contract";
+import { base64, unsignedFetch } from "../../../shared/remote-checkout-contract";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS } from "../../../src/engine/host/operation-params";
 import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
 import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "../../remote-hosts/ssh-carrier";
@@ -67,6 +67,13 @@ export const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid
   z.strictObject({ do: z.literal("steer"), operationId: uuid, turnId: uuid }),
   z.strictObject({ do: z.literal("draft") }),
   z.strictObject({ do: z.literal("keep-draft"), text: z.string().max(DRAFT_LENGTH), files }),
+]) });
+export const FilesArgs = z.strictObject({ ...WorkspaceArgs.shape, action: z.discriminatedUnion("do", [
+  z.strictObject({ do: z.literal("begin"), file: MessageFileSchema, source: FileSourceSchema.optional() }),
+  z.strictObject({ do: z.literal("write"), attachmentId: AttachmentIdSchema, base64 }),
+  z.strictObject({ do: z.enum(["finish", "have", "remove"]), attachmentId: AttachmentIdSchema }),
+  ATTACHMENT_READS["chats.attachment"].params.extend({ do: z.literal("read") }),
+  z.strictObject({ do: z.literal("bring"), files: MessageFilesSchema }),
 ]) });
 export const HistoryArgs = z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("keep"), on: z.boolean() }),
@@ -140,7 +147,7 @@ export const HandoutArgs = z.strictObject({ askId: uuid, yes: z.boolean(), alway
 export const REMOTE_HOSTS_ARGS: Record<string, z.ZodType> = {
   remote_hosts_feature: FeatureArgs, remote_hosts_list: NoArgs, remote_hosts_connect: HostArgs, remote_hosts_disconnect: HostArgs, remote_hosts_watch: WatchArgs,
   remote_hosts_operate: OperateArgs, remote_hosts_read: z.union([CatalogArgs, ReadArgs]), remote_hosts_open_workspace: WorkspaceArgs,
-  remote_hosts_prompts: PromptsArgs, remote_hosts_history: HistoryArgs, remote_hosts_answer: AnswerArgs, remote_hosts_pending: HostArgs,
+  remote_hosts_prompts: PromptsArgs, remote_hosts_files: FilesArgs, remote_hosts_history: HistoryArgs, remote_hosts_answer: AnswerArgs, remote_hosts_pending: HostArgs,
   remote_hosts_pair: PairArgs, remote_hosts_pair_answer: PairingAnswerArgs, remote_hosts_pair_cancel: PairingArgs, remote_hosts_pairings: NoArgs,
   remote_hosts_pair_abandon: AbandonArgs, remote_hosts_forget: ForgetArgs, remote_hosts_resync: HostArgs, remote_hosts_uncertain: HostArgs,
   remote_hosts_uncertain_status: UncertainArgs, remote_hosts_uncertain_retry: UncertainArgs, remote_hosts_uncertain_dismiss: UncertainArgs,

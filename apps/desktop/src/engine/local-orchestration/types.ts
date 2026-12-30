@@ -11,6 +11,7 @@
 // ──────────────────────────────────────────────────────────
 
 import type { AgentHandoverDraft, HandoverAsk, HandoverChat, HandoverComputer, HandoverSent, HandoverStopped } from "../../../shared/agent-handover";
+import type { MessageFile } from "../../../shared/remote-attachment-contract";
 import type { InitializeResponse, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 import type { LocalMessageChatRef, LocalMessageNote } from "@zeros/protocol/agent-messages";
@@ -85,6 +86,8 @@ export type LocalStartTurnOutcome =
 export interface LocalMessagePresentation {
   waitedForSetup?: boolean;
   displayText: string;
+  /** What another of the person's computers sent with it. The provider's `text` says where they lie. */
+  files?: readonly MessageFile[];
   localFrom?: LocalMessageChatRef;
   localNote?: LocalMessageNote;
 }
