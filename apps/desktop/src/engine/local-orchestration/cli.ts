@@ -22,7 +22,7 @@ import {
   type LocalCallCommand,
   type LocalEnvelope,
 } from "@zeros/protocol/local-orchestration";
-import { localCliHelp, localDriveEnabled, parseLocalCliArgs } from "./cli-parse";
+import { localCliHelp, parseLocalCliArgs } from "./cli-parse";
 import { localCliSkillFile } from "./skill";
 
 declare const __VERSION__: string | undefined;
@@ -282,11 +282,14 @@ export async function runLocalCli(argv: readonly string[], injected: Partial<Loc
       return localOutput({ guide }, guide);
     }
 
-    const parsed = parseLocalCliArgs(argv, io.env[LOCAL_ORCHESTRATION_ENV.drive] === "1" || localDriveEnabled(io.env));
+    // Only the admitting engine knows whether this Mac is a paired host.
+    // Its hint selects the grammar. Every call still requires engine authorization.
+    const drive = !!token && !!io.env[LOCAL_ORCHESTRATION_ENV.url] && io.env[LOCAL_ORCHESTRATION_ENV.drive] === "1";
+    const parsed = parseLocalCliArgs(argv, drive);
     json = parsed.json;
     command = parsed.command;
     if (parsed.help) return localOutput({ help: parsed.help }, parsed.help);
-    if (!command) return localOutput({ help: localCliHelp() }, localCliHelp());
+    if (!command) return localOutput({ help: localCliHelp(undefined, drive) }, localCliHelp(undefined, drive));
     const url = io.env[LOCAL_ORCHESTRATION_ENV.url];
     const endpoint = url ? localEndpoint(url) : null;
     if (!endpoint || !token || /[\r\n]/.test(token)) {

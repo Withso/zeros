@@ -43,7 +43,6 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { sameShortcutKeys, type ShortcutState, type ShortcutStates } from "../../../shared/shortcut-changes";
 import type { ShortcutKeys } from "../../../shared/shortcut-keys";
 import { SHORTCUT_CATEGORIES, shortcutSearchValue, type ShortcutCategory, type ShortcutDef } from "../../../shared/shortcut-table";
-import { useInternalFeatureActive } from "../features/settings/internal-features";
 import { shortcutsCanChange } from "../state/shortcuts";
 import { isShortcutChanged, keysTexts } from "./shortcut-check";
 import {
@@ -93,11 +92,11 @@ interface Row {
 
 const CHANGED = "changed";
 
-function allRows(states: ShortcutStates, newDesignTab: boolean): Row[] {
+function allRows(states: ShortcutStates): Row[] {
   const all = [...states.values()];
   return SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts.map((shortcut) => {
     const slots = all.filter(({ row }) => row === shortcut);
-    return { shortcut, category, slots, words: keysTexts(slots, states, newDesignTab) };
+    return { shortcut, category, slots, words: keysTexts(slots, states) };
   }));
 }
 
@@ -148,8 +147,7 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
     setLit(null);
   };
 
-  const newDesignTab = useInternalFeatureActive("newDesignTab");
-  const all = useSendKeyRows(React.useMemo(() => allRows(states, newDesignTab), [states, newDesignTab]));
+  const all = useSendKeyRows(React.useMemo(() => allRows(states), [states]));
   const changed = all.filter(({ slots }) => slots.some(isShortcutChanged));
   const tabs = [...SHORTCUT_CATEGORIES, ...(canChange ? [{ id: CHANGED, label: changed.length ? `Changed ${changed.length}` : "Changed" }] : [])];
   // A search keeps its rows until it is changed: a row that was found by its keys stays when it gets others.

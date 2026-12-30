@@ -11,6 +11,8 @@ import * as path from "node:path";
 import { LOCAL_ORCHESTRATION_ENV, LOCAL_ORCHESTRATION_TOOL_SERVER, localOk } from "@zeros/protocol/local-orchestration";
 import type { ChatRow } from "../../db/chats";
 import type { Workspace } from "../../git/types";
+import { setDrivePlatform } from "../../__tests__/drive-platform";
+import { runLocalCli } from "../cli";
 import { callLocalTool, LocalOrchestrationAdmissions } from "../admission";
 import { LocalDropbox } from "../dropbox";
 import { LocalCapabilityRegistry, LocalOrchestrationServer } from "../server";
@@ -171,6 +173,27 @@ const input = (conversationId: string | undefined, agentId = "codex") => ({
 });
 
 describe("Local CLI admission", () => {
+  it.each([["darwin", undefined, true], ["darwin", "paired", false], ["linux", undefined, false]] as const)(
+    "advertises the engine's Drive capability on %s even after stripping the host profile (%s)",
+    async (platform, profile, available) => {
+      setDrivePlatform(platform);
+      vi.stubEnv("ZEROS_HOST_PROFILE", profile);
+      vi.stubEnv("ZEROS_DRIVE_ENABLED", available ? "0" : "1");
+      vi.stubEnv("ZEROS_LOCAL_DRIVE", available ? "0" : "1");
+      try {
+        const tools = (await admissions.admit(input("local")))!;
+        disposers.push(() => tools.dispose());
+        expect(tools.env.ZEROS_HOST_PROFILE).toBeUndefined();
+        const output: string[] = [];
+        await runLocalCli(["--help"], { env: tools.env, stdout: line => { output.push(line); } });
+        expect(output.join("").includes("drive list")).toBe(available);
+        expect(tools.env[LOCAL_ORCHESTRATION_ENV.drive]).toBe(available ? "1" : undefined);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("admits a Local chat with the CLI, the tool and the launcher on PATH", async () => {
     const tools = (await admissions.admit(input("local")))!;
     disposers.push(() => tools.dispose());

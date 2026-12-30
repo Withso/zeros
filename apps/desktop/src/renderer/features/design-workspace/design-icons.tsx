@@ -1,7 +1,7 @@
 // ============================================
 // COMPONENT: Design icons
-// PURPOSE: Every icon of the Design tab. With the staff switch for the new tab
-//          on they are drawn from the Wonder set, otherwise from lucide.
+// PURPOSE: DesignIconSet uses Wonder icons inside the Design tab.
+//          Shared controls fall back to lucide elsewhere.
 // USED IN: features/design-workspace
 // ============================================
 
@@ -15,7 +15,7 @@ import type { InspectorGlyphName } from "./design-layout-values";
 export type DesignIcon = L.LucideIcon;
 type IconProps = Omit<L.LucideProps, "ref">;
 
-/** Set by DesignIconSet: whether the staff switch for the new tab is on. */
+/** True inside DesignIconSet. */
 export const NewDesignIconsContext = createContext(false);
 
 function drawWonder(

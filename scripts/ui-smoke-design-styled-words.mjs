@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): a text whose words
+// The new Design tab: a text whose words
 // carry styles of their own is typed in as a whole, and no style gets lost.
 // DESIGN_WORDS_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
@@ -202,8 +202,8 @@ export async function runDesignStyledWordsSmoke({ page, check }) {
   await open("");
   await select("home-copy");
   await page.mouse.dblclick(...await middle("copy-bold"));
-  await expect.poll(selected).toBe("copy-bold");
-  check("without the switch a double-click still goes to the word", await field.count() === 0);
+  await expect(field).toBeFocused();
+  check("A double click opens the styled text without an opt-in", await words() === START, await words());
 
   // The words before are still being saved, and nobody waits for the field.
   await open("&newDesignTab&panelClosed&measureManipulation&engineDelayMs=200");

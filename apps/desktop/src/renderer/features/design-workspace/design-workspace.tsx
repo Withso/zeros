@@ -77,7 +77,6 @@ import { DesignStyleCardPlace } from "./design-style-card-place";
 import { DesignWarningsCard } from "./design-warnings-card";
 import { DesignWordsCard } from "./design-words-card";
 import { bringDesignPanelsBack, designOnlyCanvas, setDesignOnlyCanvas, toggleDesignFullPanel, useDesignCard, useDesignOnlyCanvas } from "./state/design-cards";
-import { useInternalFeatureActive } from "../settings/internal-features";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
 import { errorMessage } from "./design-workspace-error";
 import { DesignWorkspaceSidebarPanels } from "./design-workspace-sidebar-panels";
@@ -138,8 +137,7 @@ export function DesignWorkspaceColumn({
   const [designSystemFor, setDesignSystemFor] = useState<string | null>(null);
   const designSystemOpen = !!workspaceId && designSystemFor === workspaceId;
   // The new Design tab shows Layers in a card at the selected frame.
-  const newDesignTab = useInternalFeatureActive("newDesignTab");
-  const onlyCanvas = useDesignOnlyCanvas(newDesignTab && !designSystemOpen ? workspaceId : null);
+  const onlyCanvas = useDesignOnlyCanvas(!designSystemOpen ? workspaceId : null);
   const panelShown = panelVisible && !designSystemOpen && !onlyCanvas;
   // The snapshot names its directory once it loads; the shared target read
   // (the header's) names it before that.
@@ -147,12 +145,7 @@ export function DesignWorkspaceColumn({
     workspaceId ? designDirectoryTargetKeyForWorkspace(workspaceId) : null,
     { enabled: surfaceActive && designSystemOpen },
   );
-  const styleCardShown = useDesignCard(newDesignTab && !designSystemOpen ? workspaceId : null, "style") !== null;
-  const layersExpanded = useDesignWorkspaceUiStore((state) =>
-    workspaceId && !newDesignTab
-      ? (state.byWorkspace[workspaceId]?.layersDrawerOpen ?? false)
-      : false,
-  );
+  const styleCardShown = useDesignCard(!designSystemOpen ? workspaceId : null, "style") !== null;
   const snapshot = useDesignWorkspaceSnapshot(
     workspaceId,
     folder,
@@ -166,7 +159,7 @@ export function DesignWorkspaceColumn({
   // a new chat with the person's default agent sets up syncing.
   const askAgent = useAskDesignAgent(folder);
   const loadedDirectory = snapshot.data?.directory ?? null;
-  const showCode = useDesignShowCode(workspaceId, folder, loadedDirectory, newDesignTab ? onOpenFile : undefined);
+  const showCode = useDesignShowCode(workspaceId, folder, loadedDirectory, onOpenFile);
   // A component frame here: warm the Options section so selecting it waits on nothing.
   const snapshotFrames = snapshot.data?.frames;
   const hasComponentFrame = snapshotFrames?.some((frame) => frame.component || frame.instances) === true;
@@ -424,14 +417,14 @@ export function DesignWorkspaceColumn({
   // Several frames have a small panel of their own, about their place and size.
   const presentedTargets = presentedSelection ? presentedSelection.selectedTargets : selectedTargets;
   const severalFrames = useMemo(() => {
-    const files = newDesignTab ? designSeveralFrames(presentedTargets) : null, views = designFrameViews(pageSnapshot);
+    const files = designSeveralFrames(presentedTargets), views = designFrameViews(pageSnapshot);
     const frames = files?.flatMap((file) => {
       const frame = views.find((view) => view.file === file), geometry = presentedHistory?.geometry?.frames.get(file);
       return !frame ? [] : geometry ? { ...frame, x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h, z: geometry.z } : frame;
     });
     return frames && frames.length > 1 ? frames : null;
-  }, [newDesignTab, presentedTargets, pageSnapshot, presentedHistory?.geometry]);
-  const acrossFrames = newDesignTab && designSelectionSpansFrames(presentedTargets);
+  }, [presentedTargets, pageSnapshot, presentedHistory?.geometry]);
+  const acrossFrames = designSelectionSpansFrames(presentedTargets);
   const selectedDetails = useDesignRuntimeStore((state) => {
     if (!workspaceId || !selectedFrame) return null;
     const runtimeFrame =
@@ -543,7 +536,7 @@ export function DesignWorkspaceColumn({
     focusCanvas();
     setDesignOnlyCanvas(workspaceId, !designOnlyCanvas(workspaceId));
   }, [workspaceId, focusCanvas]);
-  useDesignSurfaceChord(".", surfaceActive && newDesignTab && !designSystemOpen, workspaceId, sectionRef, toggleOnlyCanvas);
+  useDesignSurfaceChord(".", surfaceActive && !designSystemOpen, workspaceId, sectionRef, toggleOnlyCanvas);
 
   const corners = useMemo(() => ({ frames: designFrameViews(pageSnapshot), ownBackground: storedCanvasBackground !== null }),
     [pageSnapshot, storedCanvasBackground]);
@@ -563,17 +556,7 @@ export function DesignWorkspaceColumn({
     }
   }, [workspaceId, designSystemOpen, focusCanvas]);
 
-  const setLayersExpanded = useCallback(
-    (expanded: boolean) => {
-      if (!workspaceId) return;
-      useDesignWorkspaceUiStore
-        .getState()
-        .setPanels(workspaceId, { layersDrawerOpen: expanded });
-    },
-    [workspaceId],
-  );
-
-  const cardSurface = newDesignTab && workspaceId && !designSystemOpen ? {
+  const cardSurface = workspaceId && !designSystemOpen ? {
     workspaceId, active: surfaceActive, zoomActionsRef,
     frameBounds: (file: string) => designFrameViews(pageSnapshot).find((frame) => frame.file === file),
   } : null;
@@ -643,7 +626,7 @@ export function DesignWorkspaceColumn({
         onToggleDesignSystem: toggleDesignSystem,
         zoomActionsRef,
         onActionsSlot: setHeaderActions,
-        corners: newDesignTab ? corners : undefined,
+        corners,
         onCommands: openCommands,
         page: designSystemOpen ? (
             <span data-design-system-crumb="" className="text-fg1 min-w-0 truncate px-1.5 text-xs font-medium">Design system</span>
@@ -657,15 +640,15 @@ export function DesignWorkspaceColumn({
               active={surfaceActive && !designSystemOpen}
             />
           ) : null,
-        afterPage: newDesignTab && workspaceId && pageSnapshot ? (
+        afterPage: workspaceId && pageSnapshot ? (
           <DesignAgentPageMark workspaceId={workspaceId} directory={pageSnapshot.directory} pages={pageSnapshot.pages} activePageId={activePageId}
             frames={corners.frames} active={surfaceActive && !designSystemOpen} zoomActionsRef={zoomActionsRef} />
         ) : undefined,
       } : null}
       panel={{
         card: styleCardShown,
-        calm: newDesignTab,
-        layersExpanded,
+        calm: true,
+        layersExpanded: false,
         info: (
           workspaceId && folder && selectedFrame && frameSelected && !selectedNodeId && surfaceActive && panelShown ? (
             <DesignFrameChangesPanel
@@ -678,19 +661,7 @@ export function DesignWorkspaceColumn({
             />
           ) : null
         ),
-        layers: newDesignTab ? null : (
-          <DesignWorkspaceSidebarPanels
-            surfaceActive={surfaceActive && panelShown}
-            workspace={workspace}
-            folder={folder}
-            panelId={
-              workspaceId
-                ? `design-layers-panel-${workspaceId}`
-                : "design-layers-panel"
-            }
-            expanded={layersExpanded}
-          />
-        ),
+        layers: null,
         inspector: (
           <>
           {severalFrames && workspaceId ? (
@@ -719,8 +690,7 @@ export function DesignWorkspaceColumn({
             onAskAgent={askAgent}
             panelVisible={panelShown || styleCardShown}
             card={styleCardShown}
-            layersShown={layersExpanded}
-            onLayersShownChange={newDesignTab ? undefined : setLayersExpanded}
+            layersShown={false}
           />
           </div>
           </>

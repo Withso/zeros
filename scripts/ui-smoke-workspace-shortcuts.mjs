@@ -239,9 +239,18 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await page.keyboard.press("Meta+KeyN");
   await expect.poll(async () => (await state()).page).toBe("create");
   await expect.poll(async () => (await state()).createProjectId).toBe("project-zeros");
+  // With the resource summary beside the controls, nine tabs fit at 1600.
+  // The newest tab takes the last visible slot when the strip overflows.
+  expect(tabsBeforeNew).toBe(9);
+  await expect(tabs).toHaveCount(9);
+  await expect(page.locator("[data-shell-tab-overflow]")).toHaveText("1");
+  await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
+  await page.setViewportSize({ width: 1660, height: 1000 });
+  await expect(page.locator("[data-shell-tab-overflow]")).toHaveCount(0);
   await expect(tabs).toHaveCount(tabsBeforeNew + 1);
   // The new tab opens at the end of the strip.
   await expect.poll(activeTab).toBe(tabsBeforeNew);
+  await page.setViewportSize({ width: 1600, height: 1000 });
   await page.locator('[data-harness-page="create"] .composer-pm:visible').focus();
   expect(originTab).toBeLessThan(8);
   await page.keyboard.press(`Meta+Digit${originTab + 1}`);

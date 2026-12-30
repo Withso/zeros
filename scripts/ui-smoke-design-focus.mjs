@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { openThemeEditor, editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 // Hold the real Design transaction while a second edit claims focus. These
 // nonmodal tool windows must not take it back when the earlier save completes.
@@ -14,7 +14,7 @@ export async function runDesignDeferredFocusSmoke({
   for (const operation of operations) {
     await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`);
     await openLayersDrawer(page);
-    await page.getByRole("button", { name: "Open theme editor", exact: true }).click();
+    await openThemeEditor(page);
     const dialog = page.getByRole("dialog", { name: "Theme editor" });
     const search = dialog.getByRole("textbox", { name: "Search theme variables" });
     await expect(search).toBeVisible();
@@ -74,8 +74,7 @@ export async function runDesignCloseFocusSmoke({ page, check }) {
   await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   const size = page.getByRole("textbox", { name: "Size", exact: true });
   await expect(size).toBeVisible();
-  const trigger = page.getByRole("button", { name: "Open theme editor", exact: true });
-  await trigger.click();
+  const trigger = await openThemeEditor(page);
   const dialog = page.getByRole("dialog", { name: "Theme editor" });
   await dialog.getByRole("button", { name: "Close theme editor", exact: true }).evaluate((button) => {
     button.click();
@@ -85,7 +84,7 @@ export async function runDesignCloseFocusSmoke({ page, check }) {
   await expect(dialog).toHaveCount(0);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await expect(size).toBeFocused();
-  await trigger.click();
+  await openThemeEditor(page);
   await dialog.getByRole("button", { name: "Close theme editor", exact: true }).click();
   await expect(trigger).toBeFocused();
   check("closing the Design tool returns focus only if another destination has not claimed it", true);

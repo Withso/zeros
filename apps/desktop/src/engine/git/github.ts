@@ -211,6 +211,7 @@ function ghCliStoredAuthOptions(): RunFileOptions {
   const env: Record<string, string | undefined> = { ...process.env };
   delete env.GH_TOKEN;
   delete env.GITHUB_TOKEN;
+  env.GH_PROMPT_DISABLED = "1";
   return { timeoutMs: 5000, env };
 }
 
@@ -450,6 +451,11 @@ export interface GhCliResult {
   detail?: string;
 }
 
+function ghCliSignedOut(error: unknown): boolean {
+  const detail = `${(error as { stderr?: unknown })?.stderr ?? ""} ${error instanceof Error ? error.message : ""}`;
+  return /not logged in|not logged into|no oauth token|authentication required/i.test(detail);
+}
+
 async function probeGhCliCredential(): Promise<{
   available: boolean;
   configured: boolean;
@@ -468,13 +474,7 @@ async function probeGhCliCredential(): Promise<{
     token = stdout.trim();
   } catch (err) {
     const available = (err as { code?: string }).code !== "ENOENT";
-    const detail = `${(err as { stderr?: unknown }).stderr ?? ""} ${
-      err instanceof Error ? err.message : ""
-    }`;
-    const signedOut =
-      /not logged in|not logged into|no oauth token|authentication required/i.test(
-        detail,
-      );
+    const signedOut = ghCliSignedOut(err);
     return {
       available,
       configured: false,
@@ -556,7 +556,7 @@ async function probeGhCliCredential(): Promise<{
  *  Git/gh operation: the remote operation is the authoritative validation and
  *  its one-shot rejection path disconnects an invalid token. Settings health
  *  uses detectGhCli(), which does verify the identity and returns no secret. */
-export async function readGhCliCredential(): Promise<GithubCredential | null> {
+export async function readGhCliCredential(options?: { requireAnswer: boolean }): Promise<GithubCredential | null> {
   try {
     const { stdout } = await ghRunFile(
       "gh",
@@ -564,6 +564,7 @@ export async function readGhCliCredential(): Promise<GithubCredential | null> {
       ghCliStoredAuthOptions(),
     );
     const accessToken = stdout.trim();
+    if (!accessToken && options?.requireAnswer) throw new Error("Empty GitHub CLI reply.");
     return accessToken
       ? {
           method: "gh-cli",
@@ -572,7 +573,12 @@ export async function readGhCliCredential(): Promise<GithubCredential | null> {
           gitHttpUsername: GITHUB_GIT_HTTP_USERNAME,
         }
       : null;
-  } catch {
+  } catch (error) {
+    // An automatic choice needs evidence of a missing CLI or a signed-out
+    // login. A timeout or a locked keychain cannot supply that evidence.
+    if (options?.requireAnswer && (error as { code?: string })?.code !== "ENOENT" && !ghCliSignedOut(error)) {
+      throw new Error("GitHub CLI authentication could not be checked.");
+    }
     return null;
   }
 }

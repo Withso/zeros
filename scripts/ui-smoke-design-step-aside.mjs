@@ -1,8 +1,8 @@
 /* global document, getComputedStyle, window */
 import { expect } from "@playwright/test";
 
-// While a hand changes the selection, the new Design tab (a staff switch, off
-// by default) shows only the result: no line, handles, marks, icons or bar.
+// During a drag, Design shows only the result and hides the line, handles,
+// marks, icons and bar.
 // DESIGN_STEP_ASIDE_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
 const WORKSPACE = "ws_design_harness";

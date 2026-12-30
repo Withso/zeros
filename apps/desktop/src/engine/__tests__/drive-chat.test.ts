@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "./drive-platform";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,7 +39,7 @@ const read = async () => String(await store().read(store().byPath(drive, path)!.
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "drive-chat-"));
   vi.stubEnv("ZEROS_DATA_DIR", root);
-  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  setDrivePlatform("darwin");
   setZerosDbPathForTesting(join(root, "zeros.db"));
   upsertRepoByRoot({ repoRoot: root });
   drive = await store().project(projectForRoot(root)!.canonicalId);

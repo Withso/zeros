@@ -1,7 +1,7 @@
 /* global document, window */
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): what a row of the style
+// The new Design tab: what a row of the style
 // card or of the full panel opens, such as a color or a shadow, is a card of
 // its own beside it. DESIGN_BESIDE_CARDS_SHOTS=<dir> saves pictures.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";

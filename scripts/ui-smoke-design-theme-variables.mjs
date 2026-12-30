@@ -1,3 +1,4 @@
+import { openThemeEditor } from "./ui-smoke-design-helpers.mjs";
 import { expect } from "@playwright/test";
 
 // The theme editor's row ⋯ on the production Design workspace renderer
@@ -7,7 +8,7 @@ import { expect } from "@playwright/test";
 export async function runDesignThemeVariablesSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
   await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?themeVariables`);
-  await page.getByRole("button", { name: "Open theme editor", exact: true }).click();
+  await openThemeEditor(page);
   const dialog = page.getByRole("dialog", { name: "Theme editor" });
   const rows = dialog.locator("[data-design-theme-row]");
   await expect(rows.first()).toBeVisible();

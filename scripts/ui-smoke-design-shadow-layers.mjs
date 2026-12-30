@@ -31,11 +31,10 @@ export async function runDesignShadowLayersSmoke({ page, check }) {
 
   const inspector = page.locator("[data-design-inspector]");
   await editLayer(page, layers.locator('[data-design-layer-row="home-diff-pre"]'));
-  const fill = inspector
-    .locator("section", { has: page.locator("h3", { hasText: /^Fill$/ }) })
-    .first()
-    .locator("input")
-    .first();
+  const text = inspector.locator('[data-design-panel-group="Text"]');
+  const addText = text.getByRole("button", { name: "Add text", exact: true });
+  if (await addText.isVisible()) await addText.click();
+  const fill = text.locator('[data-design-style-property="color"] input').first();
   await fill.waitFor({ state: "visible", timeout: 15_000 });
   check(
     "the inspector reads a shadow layer's own text fill",

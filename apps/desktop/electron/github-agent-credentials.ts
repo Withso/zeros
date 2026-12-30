@@ -31,9 +31,9 @@ export interface AgentGitCredentialsPolicy {
   useOwnLogin(): void;
 }
 
-/** Only the Alpha desktop channel moves agents to their own login. */
+/** Development keeps its own credential setup. */
 export function ownLoginChannel(channel: Channel): boolean {
-  return channel === "alpha";
+  return channel === "alpha" || channel === "stable";
 }
 
 export function createAgentGitCredentialsPolicy(
