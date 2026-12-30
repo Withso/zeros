@@ -26,7 +26,7 @@ private let once = #"""
 private let claude = #"""
 [{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},
  {"optionId":"allow_always","name":"Allow for this chat","kind":"allow_always"},
- {"optionId":"allow_project","name":"Allow for this workspace","kind":"allow_always_project"},
+ {"optionId":"allow_project","name":"Allow for this workspace: pnpm agent:merge *","kind":"allow_always_project"},
  {"optionId":"reject_once","name":"Deny","kind":"reject_once"}]
 """#
 
@@ -41,7 +41,7 @@ private let claude = #"""
         #expect(face.subject == .box("pnpm agent:merge 1598") && face.line == "pnpm agent:merge 1598")
         #expect(face.note == "In zeros. It merges pull request #1598 into main.")
         #expect(face.deny?.option.id == "reject_once" && face.deny?.name == nil && face.allow?.option.id == "allow_once")
-        #expect(face.ways.map(\.kind) == [.chat, .project(name: nil)] && face.rules.isEmpty && face.own.isEmpty)
+        #expect(face.ways.map(\.kind) == [.chat("Allow all commands in this chat"), .project("Allow for this workspace: pnpm agent:merge *")] && face.rules.isEmpty && face.own.isEmpty)
         // Without the workspace's name only the agent's own words are left.
         #expect(SessionApprovalFace(ask).note == "It merges pull request #1598 into main.")
     }
@@ -67,7 +67,7 @@ private let claude = #"""
           "availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["pnpm","test:ios"]}},
             {"applyNetworkPolicyAmendment":{"network_policy_amendment":{"host":"npmjs.org","action":"allow"}}},"cancel"]}},
          "options":[{"optionId":"accept","name":"Approve once","kind":"allow_once"},
-          {"optionId":"acceptWithExecpolicyAmendment:1","name":"Approve and remember command rule","kind":"allow_always"},
+          {"optionId":"acceptWithExecpolicyAmendment:1","name":"Approve and remember command rule: pnpm test:ios","kind":"allow_always"},
           {"optionId":"applyNetworkPolicyAmendment:2","name":"Approve and allow npmjs.org","kind":"allow_always"},
           {"optionId":"cancel","name":"Cancel","kind":"reject_always"}],
          "useOptionNames":true,"allowLocalPolicies":false,"contextItems":["Network · https://npmjs.org","Write · /home/user/.cache/x"]}
@@ -202,7 +202,7 @@ private let claude = #"""
         let face = SessionApprovalFace(ask, workspace: "zeros")
         #expect(face.title == "Do you want to apply this change?" && face.line == "Lead.swift")
         // It reaches further than this one edit, so its own name stays.
-        #expect(face.ways.map(\.kind) == [.chat, .project(name: "Allow all edits in this workspace")])
+        #expect(face.ways.map(\.kind) == [.chat("Allow for this chat"), .project("Allow all edits in this workspace")])
         guard case .files(let preview) = face.subject, let file = preview.files.first else { Issue.record("no file"); return }
         #expect(preview.files.count == 1 && file.path == "App/Lead.swift")
         let lines = try #require(SessionFileLines(file.source))
