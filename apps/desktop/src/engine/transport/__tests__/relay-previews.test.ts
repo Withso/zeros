@@ -16,28 +16,75 @@ import { encodeRemoteFrame } from "../remote-frames";
 import { previewRoom } from "../remote-host";
 
 type Frame = PreviewHostFrame | { type: "chat"; text: string };
-/** The one way out of a computer, which takes so many bytes a second. */
-const wayOut = (bytesPerSecond = Infinity) => ({ bytesPerSecond, free: performance.now(), pump: new RelayPump(new RelayPace(0.8)) });
+/** What is on its way arrives in the order in which it left, as over a real connection. */
+interface Way { free: number; now: number; carry(bytes: number, arrive: () => void): void; answer(arrive: () => void): void }
+const atOnce = (): Way => ({ free: 0, now: 0, carry: (_, arrive) => void setImmediate(arrive), answer: arrive => void setImmediate(arrive) });
 
-/** A computer and an app over a sealed line, with so many milliseconds on the way. */
-function line({ latencyMs = 0, out = wayOut() } = {}) {
+/**
+ * The one way out of a computer, which takes so many bytes a second. It has a clock of its own that only moves when something
+ * arrives, so a busy computer doesn't count: before each step everybody has sent all that they may.
+ */
+class SlowWay implements Way {
+  now = 0;
+  free = 0;
+  private readonly under: Array<{ at: number; arrive: () => void }> = [];
+  constructor(private readonly bytesPerSecond: number, private readonly latencyMs: number) {}
+
+  carry(bytes: number, arrive: () => void): void {
+    this.free = Math.max(this.free, this.now) + bytes / this.bytesPerSecond * 1_000;
+    this.arrives(this.free + this.latencyMs, arrive);
+  }
+  answer(arrive: () => void): void { this.arrives(this.now + this.latencyMs, arrive); }
+  private arrives(at: number, arrive: () => void): void {
+    const later = this.under.findIndex(other => other.at > at);
+    this.under.splice(later < 0 ? this.under.length : later, 0, { at, arrive });
+  }
+
+  /** The next thing arrives. `full`: the pages have no room for more. */
+  async step(full: () => boolean): Promise<void> {
+    while (!full()) await new Promise(resolve => setTimeout(resolve, 1));
+    // The pump hands over one record in each round and has nothing left after one without any.
+    for (let before = -1; before !== this.free;) { before = this.free; for (let round = 0; round < 3; round++) await new Promise(setImmediate); }
+    const next = this.under.shift()!;
+    this.now = next.at;
+    next.arrive();
+  }
+}
+
+/** A computer and an app over a sealed line. */
+function line({ way = atOnce(), pump = new RelayPump(new RelayPace(0.8)) }: { way?: Way; pump?: RelayPump } = {}) {
   const keys = new RelayKeys(generateDeviceKey().signer, { environment: "dev", roomId: randomToken(16) }), cert = keys.current(Date.now());
   const a = beginRelay(relayContext(cert), Buffer.from(cert.relayKey, "base64url")), b = keys.accept(cert.generation, a.message, Date.now()), id = { streamId: randomBytes(8).readBigUInt64BE(), generation: 1 };
   const carried: number[] = [], heard: Array<{ frame: Frame; bytes: number }> = [], listeners: Array<(frame: Frame) => void> = [];
-  const { pump } = out;
   let onTheWay = 0;
   const carry = (packet: Uint8Array) => {
-    out.free = Math.max(out.free, performance.now()) + packet.byteLength / out.bytesPerSecond * 1_000;
     onTheWay += packet.byteLength;
     carried.push(packet.byteLength);
-    setTimeout(() => { onTheWay -= packet.byteLength; app.packet(packet); }, Math.max(0, out.free - performance.now()) + latencyMs);
+    way.carry(packet.byteLength, () => { onTheWay -= packet.byteLength; app.packet(packet); });
   };
   const host: RelayWire = new RelayWire(pump, id, b.session, { send: carry, close() {}, get onTheWay() { return onTheWay; } }, "host", () => {});
-  const app: RelayWire = new RelayWire(new RelayPump(null), id, a.finish(b.message), { send: packet => { carried.push(packet.byteLength); setTimeout(() => host.packet(packet), latencyMs); }, close() {} }, "controller",
+  const app: RelayWire = new RelayWire(new RelayPump(null), id, a.finish(b.message), { send: packet => { carried.push(packet.byteLength); way.answer(() => host.packet(packet)); }, close() {} }, "controller",
     bytes => { const frame = decodeRelayFrame(bytes) as Frame; heard.push({ frame, bytes: bytes.length }); for (const listener of listeners) listener(frame); });
   host.stream.admit(); app.stream.admit();
   onTestFinished(() => { host.destroy(); app.destroy(); });
   return { host, app, pump, carried, heard, hears: (listener: (frame: Frame) => void) => listeners.push(listener) };
+}
+
+/** Somebody whose app loads three pages at once and reads each as it comes. */
+function loads(previews: HostPreviews, account: string, port: number, l: ReturnType<typeof line>) {
+  const got = { bytes: 0 }, channel = previews.open({ who: () => ({ account }), right: async () => ({ refused: () => null }), relayed: true,
+    room: () => previewRoom(l.host), send: parts => l.host.write(encodeRemoteFrame({ type: "preview", parts })) });
+  l.hears(frame => { if (frame.type === "preview") for (const part of frame.parts) if (part.kind === "data") { const size = Buffer.from(part.bytes, "base64").length; got.bytes += size; channel.take([{ kind: "took", id: part.id, bytes: size }]); } });
+  channel.take([1, 2, 3].map(id => ({ kind: "open", id, workspaceId: "00000000-0000-4000-8000-000000000001", port })));
+  return got;
+}
+
+/** How long a word of a chat takes on the way's own clock, and how much of a page came to its reader before it. */
+async function word(way: SlowWay, l: ReturnType<typeof line>, full: () => boolean) {
+  const before = l.heard.length, began = way.now, said = () => l.heard.findIndex(({ frame }, at) => at >= before && frame.type === "chat");
+  l.host.write(encodeRemoteFrame({ type: "chat", text: "a word" }));
+  while (said() < 0) { expect(l.host.destroyed).toBe(false); await way.step(full); }
+  return { ms: way.now - began, ahead: l.heard.slice(before, said()).reduce((sum, { bytes }) => sum + bytes, 0) };
 }
 
 /** A server of another process, that says so to everybody who comes. */
@@ -47,67 +94,46 @@ async function page(says: string) {
   return new Promise<number>(resolve => child.stdout.once("data", (line: Buffer) => resolve(Number(line))));
 }
 
+const ENDLESS = "const b=require('crypto').randomBytes(65536);const t=()=>{while(c.write(b));};c.on('drain',t);t()";
+
 it.skipIf(process.platform === "win32")("keeps a chat's word behind no more of a page than fits the way, on a slow line too", async () => {
-  const port = await page(`c.end(require('crypto').randomBytes(${3 * 1024 * 1024}))`), root = mkdtempSync(join(tmpdir(), "zrp-")), l = line({ out: wayOut(400 * 1024), latencyMs: 40 });
-  const previews = new HostPreviews(new PreviewShare(root));
+  const port = await page(ENDLESS), root = mkdtempSync(join(tmpdir(), "zrp-")), way = new SlowWay(400 * 1024, 40), l = line({ way, pump: new RelayPump(null) });
+  const previews = new HostPreviews(new PreviewShare(root)), full = () => !previewRoom(l.host);
   onTestFinished(() => { previews.close(); rmSync(root, { recursive: true, force: true }); });
-  const channel = previews.open({ who: () => ({ account: "ada" }), right: async () => ({ refused: () => null }), relayed: true,
-    room: () => previewRoom(l.host), send: parts => l.host.write(encodeRemoteFrame({ type: "preview", parts })) });
-  // An app that reads at once.
-  let bytes = 0;
-  l.hears(frame => { if (frame.type === "preview") for (const part of frame.parts) if (part.kind === "data") { const size = Buffer.from(part.bytes, "base64").length; bytes += size; channel.take([{ kind: "took", id: part.id, bytes: size }]); } });
-  channel.take([1, 2, 3].map(id => ({ kind: "open", id, workspaceId: "00000000-0000-4000-8000-000000000001", port })));
-  await vi.waitFor(() => expect(bytes).toBeGreaterThan(400_000), { timeout: 10_000 });
-  for (let word = 0; word < 5; word++) {
-    const before = l.heard.length, began = performance.now();
-    l.host.write(encodeRemoteFrame({ type: "chat", text: `word ${word}` }));
-    await vi.waitFor(() => expect(l.heard.slice(before).some(({ frame }) => frame.type === "chat")).toBe(true), { timeout: 5_000, interval: 5 });
-    const ahead = l.heard.slice(before, l.heard.findIndex(({ frame }, index) => index >= before && frame.type === "chat")).reduce((sum, { bytes }) => sum + bytes, 0);
+  const got = loads(previews, "ada", port, l);
+  while (got.bytes < 400_000) await way.step(full);
+  for (let at = 0; at < 8; at++) {
+    const { ms, ahead } = await word(way, l, full);
     // One frame may have begun just below the limit.
     expect(ahead).toBeLessThanOrEqual(96 * 1024 + 65_481);
-    expect(performance.now() - began).toBeLessThan(900);
-    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(ms).toBeLessThan(480);
+    for (let step = 0; step < at % 3; step++) await way.step(full);
   }
-  expect(l.host.destroyed).toBe(false);
-}, 40_000);
+}, 60_000);
 
 it.skipIf(process.platform === "win32")("keeps the chat of somebody who loads nothing as close with five people loading as with one", async () => {
-  const port = await page("const b=require('crypto').randomBytes(65536);const t=()=>{while(c.write(b));};c.on('drain',t);t()");
+  const port = await page(ENDLESS);
   for (const people of [1, 5]) {
-    const root = mkdtempSync(join(tmpdir(), "zrp-")), previews = new HostPreviews(new PreviewShare(root)), out = wayOut(400 * 1024), reader = line({ out, latencyMs: 40 });
-    const got = Array.from({ length: people }, (_, at) => {
-      const l = line({ out, latencyMs: 40 }), mine = { bytes: 0 }, channel = previews.open({ who: () => ({ account: `${at}` }), right: async () => ({ refused: () => null }), relayed: true,
-        room: () => previewRoom(l.host), send: parts => l.host.write(encodeRemoteFrame({ type: "preview", parts })) });
-      l.hears(frame => { if (frame.type === "preview") for (const part of frame.parts) if (part.kind === "data") { const size = Buffer.from(part.bytes, "base64").length; mine.bytes += size; channel.take([{ kind: "took", id: part.id, bytes: size }]); } });
-      channel.take([1, 2, 3].map(id => ({ kind: "open", id, workspaceId: "00000000-0000-4000-8000-000000000001", port })));
-      return mine;
-    });
-    await vi.waitFor(() => expect(Math.min(...got.map(({ bytes }) => bytes))).toBeGreaterThan(60_000), { timeout: 10_000 });
-    const took: number[] = [];
-    for (let word = 0; word < 6; word++) {
-      const before = reader.heard.length, began = performance.now();
-      reader.host.write(encodeRemoteFrame({ type: "chat", text: `word ${word}` }));
-      await vi.waitFor(() => expect(reader.heard.length).toBeGreaterThan(before), { timeout: 5_000, interval: 5 });
-      took.push(performance.now() - began);
-      await new Promise(resolve => setTimeout(resolve, 70));
-    }
-    previews.close();
-    rmSync(root, { recursive: true, force: true });
+    const root = mkdtempSync(join(tmpdir(), "zrp-")), previews = new HostPreviews(new PreviewShare(root)), way = new SlowWay(400 * 1024, 40), pump = new RelayPump(null), reader = line({ way, pump });
+    onTestFinished(() => { previews.close(); rmSync(root, { recursive: true, force: true }); });
+    const lines = Array.from({ length: people }, () => line({ way, pump })), got = lines.map((l, at) => loads(previews, `${at}`, port, l)), full = () => lines.every(({ host }) => !previewRoom(host));
+    while (Math.min(...got.map(({ bytes }) => bytes)) < 150_000) { expect(way.now, "somebody gets nothing").toBeLessThan(10_000); await way.step(full); }
     // No more than one full record and what was already there: 400 ms on this line, and the way itself.
-    expect(took.sort((a, b) => a - b)[3], `${people} loading`).toBeLessThan(480);
+    for (let at = 0; at < 8; at++) { expect((await word(way, reader, full)).ms, `${people} loading`).toBeLessThan(480); await way.step(full); }
     // Everybody gets as much.
-    expect(Math.max(...got.map(({ bytes }) => bytes)) / Math.min(...got.map(({ bytes }) => bytes))).toBeLessThan(2.5);
+    expect(Math.max(...got.map(({ bytes }) => bytes)) / Math.min(...got.map(({ bytes }) => bytes))).toBeLessThan(2);
+    previews.close();
   }
-}, 40_000);
+}, 60_000);
 
 it("counts every record as the Relay does, in both directions", async () => {
   const l = line(), counted: number[] = [];
   l.pump.carried = bytes => counted.push(bytes);
   l.host.write(encodeRemoteFrame({ type: "chat", text: randomBytes(200_000).toString("base64") }));
   l.app.writeControl(encodeRemoteFrame({ type: "chat", text: "answer" }));
-  await vi.waitFor(() => expect(l.heard).toHaveLength(1));
+  await vi.waitFor(() => expect(l.heard).toHaveLength(1), { timeout: 10_000 });
   // The app confirms what it read. Nothing else is under way after that.
-  await vi.waitFor(() => expect(l.host.onTheWay).toBeLessThan(65_536));
+  await vi.waitFor(() => expect(l.host.onTheWay).toBeLessThan(65_536), { timeout: 10_000 });
   expect([...counted].sort()).toEqual([...l.carried].sort());
   expect(counted.length).toBeGreaterThan(5);
 });
