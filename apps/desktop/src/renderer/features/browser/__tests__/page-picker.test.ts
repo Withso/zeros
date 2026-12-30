@@ -24,7 +24,7 @@ import { useIframeWebview, usePagePicker, type PickerPage, type UseIframeWebview
 import { useRemotePicker } from "../use-remote-picker";
 
 const PAGE = "http://localhost:3000/cart";
-type Picker = Omit<ReturnType<typeof useRemotePicker>, "onMarks" | "state">;
+type Picker = Omit<ReturnType<typeof useRemotePicker>, "onMarks" | "pressAt" | "state">;
 interface World { page: Picker & Partial<Pick<UseIframeWebviewResult, "reload">>; anew: () => Promise<void>; posts: Array<Record<string, unknown>>; hears: (message: unknown, origin?: string, source?: unknown) => Promise<void>; draw: (change: { live?: boolean; active?: boolean }) => Promise<void> }
 let root: Root, host: HTMLDivElement, world: World;
 const pins: unknown[] = [];

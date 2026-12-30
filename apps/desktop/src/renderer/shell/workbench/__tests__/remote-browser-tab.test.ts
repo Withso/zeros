@@ -583,6 +583,13 @@ it("shows a saved note at its pin for as long as the pointer is there, and opens
   // An old one takes in what is pressed beside it as well.
   await pressBeside();
   expect([told().at(-1), note() !== null]).toEqual(["press-at", true]);
+  // With a new note open, a press on its pin opens it, as in the live page.
+  await act(async () => { note()!.querySelector("[contenteditable]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await picks(frame, "#total");
+  expect(note()!.getAttribute("aria-label")).not.toBe("Note 1");
+  await pressBeside();
+  await hears(frame, "pin-click", { id: saved!.id, rect });
+  expect(note()!.getAttribute("aria-label")).toBe("Note 1");
 });
 
 it("keeps a note's words when its page loads anew, goes away, or the person may not open it any more", async () => {
