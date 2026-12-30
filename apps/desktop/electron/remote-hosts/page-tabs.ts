@@ -7,8 +7,10 @@ import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type PageReason, type Remo
 import { frameLeaveWatchScript, parseFrameLeaveReport } from "../browser/frame-leave-asks";
 import { FramePermissionAsks, FrameSitePermissions, classifyFramePermission, type FrameMediaSystemAccess } from "../browser/frame-permissions";
 import { LocalCertificateAllowance, NoticeThrottle, SignInGate, httpOrigin, popupNoticeUrl } from "../browser/page-notices";
+import type { TabDownloads } from "../browser/tab-downloads";
 import { clampCaptureRegion, type CaptureRect } from "../iframe-picker-policy";
 import type { CapturedPart } from "../page-part-capture";
+import { portOf } from "./page-address";
 import { PageRefused } from "./page-line";
 import { PagePicker } from "./page-picker";
 import type { PageTab, RemotePage, RemotePages } from "./remote-pages";
@@ -48,6 +50,8 @@ export interface PageTabsDeps {
    * are set. `openHere`: a link of that computer. */
   dress: (contents: WebContents, openHere: (url: string) => void, onScreen: () => boolean) => { appearance: (to: PageAppearance) => Promise<boolean>; outOfSight: () => void };
   media: FrameMediaSystemAccess | null;
+  /** Who asks for the files that a page starts. Null: the app hasn't begun to. */
+  downloads: () => Pick<TabDownloads, "watchPage" | "closeTabs" | "leavePages" | "send" | "renew"> | null;
 }
 
 /** What the window lets every page do. */
@@ -79,11 +83,6 @@ function there(value: string): string | null {
 const shown = (value: string): string => {
   try { const url = new URL(value); url.username = ""; url.password = ""; return url.href; } catch { return value; }
 };
-/** As its proxy names it: a port of that computer, or null. */
-function portOf(value: string): number | null {
-  const url = new URL(value), host = url.hostname.replace(/\.$/, "");
-  return host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "[::1]" ? Number(url.port) || (url.protocol === "https:" ? 443 : 80) : null;
-}
 
 export class PageTabs {
   private readonly tabs = new Map<string, Tab>();
@@ -96,11 +95,12 @@ export class PageTabs {
   open(owner: PageOwner, { tab, hostId, workspaceId, url }: { tab: string; hostId: string; workspaceId: string; url: string }): boolean {
     const to = there(url);
     if (!to) return false;
-    if (this.owner && (this.owner.account !== owner.account || this.owner.contents !== owner.contents || this.owner.document !== owner.document)) this.leave();
+    if (this.owner && (this.owner.account !== owner.account || this.owner.contents !== owner.contents || this.owner.document !== owner.document)) this.leave(false);
     this.owner = owner;
     let known = this.tabs.get(tab);
     if (known && (known.hostId !== hostId || known.workspaceId !== workspaceId)) { this.close(tab); known = undefined; }
-    if (!known) this.tabs.set(tab, known = new Tab(this, owner, tab, hostId, workspaceId));
+    if (known) known.sent();
+    else this.tabs.set(tab, known = new Tab(this, owner, tab, hostId, workspaceId));
     known.open(to);
     return true;
   }
@@ -113,8 +113,9 @@ export class PageTabs {
   }
 
   /** The window or the person who had them is gone. */
-  leave(): void {
+  leave(signedOut: boolean): void {
     for (const tab of [...this.tabs.keys()]) this.close(tab);
+    this.deps.downloads()?.leavePages(signedOut);
     this.forgetSites(() => true);
     this.owner = null;
     this.deps.pages.leave();
@@ -184,6 +185,8 @@ export class Tab {
   private missed: { port: number | null; why: PageRefused } | null = null;
   /** What its tab said of the page that is still there while another is asked for. */
   private before: Pick<RemotePageState, "url" | "title" | "favicon"> | null = null;
+  /** Its address gave a file to save or nothing, and no page. */
+  private gave = false;
   private place: PagePlace | null = null;
   private window: PageWindow | null = null;
   private full = false;
@@ -241,6 +244,7 @@ export class Tab {
     const again = this.state.url === shown(url);
     if (this.state.refused) this.unsure = true;
     this.missed = null;
+    this.gave = false;
     if (this.stands && !this.state.arriving) this.before = { url: this.state.url, title: this.state.title, favicon: this.state.favicon };
     this.set({ url: shown(url), loading: true, arriving: true, signIn: null, holds: false, ...(!again && { title: "", favicon: null, failed: null, refused: null }) });
     this.waitFor(true);
@@ -281,11 +285,12 @@ export class Tab {
 
   private async drop(): Promise<void> {
     const { page } = this;
+    this.tabs.deps.downloads()?.closeTabs([this.name]);
     this.lift();
     this.leavesFull();
     this.page = this.contents = this.laid = null;
     this.stands = false;
-    await page?.close();
+    await page?.close(false);
   }
 
   private readonly hooks: PageTab = {
@@ -328,6 +333,7 @@ export class Tab {
 
   private listen(contents: WebContents): void {
     const { deps } = this.tabs, mine = () => this.contents === contents, popups = new NoticeThrottle();
+    deps.downloads()?.watchPage(contents, this.name, this.owner.account);
     const history = () => ({ back: contents.navigationHistory.canGoBack(), forward: contents.navigationHistory.canGoForward() });
     contents.setWindowOpenHandler(({ url }) => {
       const to = popupNoticeUrl(there(url) ?? "");
@@ -340,7 +346,7 @@ export class Tab {
       const asked = this.doing !== null || !this.stands;
       this.doing = this.held = null;
       this.leaving = false;
-      if (!isSameDocument) this.missed = null;
+      if (!isSameDocument) { this.missed = null; this.gave = false; }
       this.set({ holds: false, ...(!isSameDocument && { loading: true, arriving: true, signIn: null }) });
       if (!isSameDocument) this.waitFor(asked);
     });
@@ -382,6 +388,7 @@ export class Tab {
     contents.on("did-stop-loading", () => {
       if (!mine() || this.doing?.to !== undefined) return;
       // It asked for something that isn't a page, a file to save for one, and shows what it showed before.
+      if (this.state.arriving && !this.stands) { this.gave = true; this.set({ failed: null, refused: null }); }
       this.set({ loading: false, ...(this.state.arriving && this.stays()), arriving: false, ...history() });
       if (this.stands && !this.state.favicon) this.icon(contents, []);
       this.settles();
@@ -453,7 +460,14 @@ export class Tab {
   again(): void {
     if (!this.state.refused || this.state.arriving) return;
     if (this.stands && !this.unsure) this.set({ refused: null });
-    else this.open(this.state.url);
+    else this.reopens();
+  }
+
+  /** By itself. A file that came isn't fetched once more for that: only the person asks for it again. */
+  private reopens(): void {
+    if (this.gave) return this.set({ failed: null, refused: null });
+    this.tabs.deps.downloads()?.renew(this.name);
+    this.open(this.state.url);
   }
 
   /** What stands of that computer goes: the person may not see it any more. A public site came from elsewhere. */
@@ -482,14 +496,15 @@ export class Tab {
     this.unsure = true;
     const { contents, state: { refused, arriving }, tabs: { deps } } = this;
     // What is on its way without a page yet may have asked before this, and would start in the wrong session.
-    if (!contents) { if (refused || arriving) this.open(this.state.url); return; }
+    if (!contents && !this.gave) { if (refused || arriving) this.reopens(); return; }
     const mine = ++this.asked, still = () => mine === this.asked && !this.over && this.contents === contents;
     void Promise.all([deps.allowed(this.owner, this.hostId, this.workspaceId), deps.closedOff(this.owner, this.hostId, this.workspaceId)]).then(([, closedOff]) => {
       if (!still()) return;
       if (closedOff !== this.closedOff) {
         // A page that is on its way may have been sure of the old one since.
         this.unsure = true;
-        return this.open(this.state.url);
+        if (this.gave) void this.drop();
+        return this.reopens();
       }
       this.unsure = false;
       if (this.state.refused) this.again();
@@ -503,20 +518,28 @@ export class Tab {
     });
   }
 
-  back(): void { this.does(() => this.contents?.navigationHistory.goBack()); }
-  forward(): void { this.does(() => this.contents?.navigationHistory.goForward()); }
-  reload(hard: boolean): void {
-    const { state: { failed, refused, url } } = this;
-    if (!this.contents || !this.stands || failed !== null || refused) this.open(url);
-    else this.does(() => hard ? this.contents?.reloadIgnoringCache() : this.contents?.reload());
+  /** The person did it, from outside the page. */
+  sent(): void { this.tabs.deps.downloads()?.send(this.name); }
+  back(): void { this.sent(); this.does(() => this.contents?.navigationHistory.goBack()); }
+  forward(): void { this.sent(); this.does(() => this.contents?.navigationHistory.goForward()); }
+  reload(hard: boolean): void { this.sent(); this.gave = false; this.renew(hard); }
+  /** Its computer is back, or the person asked. */
+  renew(hard = false): void {
+    const { state: { failed, refused } } = this;
+    if (!this.contents || !this.stands || failed !== null || refused) this.reopens();
+    else {
+      this.tabs.deps.downloads()?.renew(this.name);
+      this.does(() => hard ? this.contents?.reloadIgnoringCache() : this.contents?.reload());
+    }
   }
   stop(): void {
     const { arriving, refused } = this.state;
     this.turn += 1;
     this.doing = null;
-    this.contents?.stop();
     // That computer was away the last time. Said any longer, it would be asked for again.
-    this.set({ loading: false, ...(this.state.arriving && this.stays()), arriving: false, ...(arriving && refused?.why === "offline" && { refused: null }) });
+    this.set({ loading: false, ...(arriving && this.stays()), arriving: false, ...(arriving && refused?.why === "offline" && { refused: null }) });
+    // It says at once that it stopped, which would read like a file that came.
+    this.contents?.stop();
   }
 
   /** Not for a page that sends something of its own: it stands until there is an answer. */
@@ -529,10 +552,10 @@ export class Tab {
   private isLate(): void {
     this.turn += 1;
     this.doing = null;
-    this.contents?.stop();
     this.before = null;
     this.stands = false;
     this.set({ loading: false, arriving: false, title: "", favicon: null, failed: TOO_LATE, refused: null });
+    this.contents?.stop();
   }
 
   private does(run: () => void, what: "page" | "tab" = "page", to?: string): void {
@@ -564,6 +587,7 @@ export class Tab {
     this.held = null;
     this.set({ holds: false });
     if (!leave || !run) return;
+    this.sent();
     this.leaving = true;
     run();
   }
@@ -600,6 +624,7 @@ export class Tab {
   signIn(origin: string, username: string, password: string): boolean {
     if (!this.site?.signIn.provide(origin, username, password)) return false;
     this.set({ signIn: null });
+    this.sent();
     this.contents?.reload();
     return true;
   }

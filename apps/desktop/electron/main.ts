@@ -166,7 +166,7 @@ import {
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
-import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices, sweepRemotePages, tidyMessageFiles } from "./ipc/commands/remote-hosts";
+import { askForRemoteDownloads, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices, sweepRemotePages, tidyMessageFiles } from "./ipc/commands/remote-hosts";
 import { namePagesByPort } from "./remote-hosts/page-warnings";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
@@ -1372,6 +1372,7 @@ app.whenReady().then(async () => {
   app.once("will-quit", () => agentControlBar.disposeAll());
   const artifactRoot = path.join(zerosDataDir(), "browser-artifacts");
   const pageDownloads = browserDownloads = installBrowserDownloads({ artifactRoot, isAppUrl: isAppDocumentUrl });
+  askForRemoteDownloads(pageDownloads.tabs);
   const browserReady = startZerosBrowserService({
     artifactRoot,
     isTrustedSurfaceAvailable: () => getMainWindow() !== null,

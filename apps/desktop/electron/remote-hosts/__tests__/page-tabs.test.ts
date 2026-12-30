@@ -60,7 +60,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
   });
   const seen: Array<{ now: () => boolean; gone: number }> = [];
   let closedOff: () => boolean = () => false, starts: Promise<void> | null = null;
-  const links: ((url: string) => void)[] = [];
+  const links: ((url: string) => void)[] = [], files: unknown[][] = [], closes: boolean[] = [];
   const tabs = new PageTabs({
     pages: {
       leave: () => {},
@@ -69,9 +69,10 @@ function world(change: Partial<PageTabsDeps> = {}) {
         views.push(contents);
         opened.push(entry);
         await starts;
-        return { view: { get webContents() { return contents.gone ? undefined : contents; }, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async () => contents.close() };
+        return { view: { get webContents() { return contents.gone ? undefined : contents; }, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async goesOn => { closes.push(goesOn ?? true); contents.close(); } };
       },
     },
+    downloads: () => ({ watchPage: (contents, name, account) => { files.push(["watch", name, account, views.indexOf(contents as unknown as Contents)]); }, closeTabs: names => { files.push(["no", ...names]); }, leavePages: signedOut => { files.push(["leave", signedOut]); }, send: name => { files.push(["sent", name]); }, renew: name => { files.push(["renewed", name]); } }),
     allowed: async () => {}, closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
     window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture", part: async () => ({ ok: false, error: "none" }),
     dress: (contents, openHere, onScreen) => { const sight = { now: onScreen, gone: 0 }; seen.push(sight); links.push(openHere); (contents as unknown as Contents).calls.push("dressed"); return { outOfSight: () => { sight.gone += 1; }, appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
@@ -79,7 +80,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
   });
   const state = async () => { await new Promise(done => setImmediate(done)); return told.filter(([name]) => name === REMOTE_PAGE_EVENT).at(-1)?.[1] as RemotePageState; };
   const open = async (url: string) => { const was = views.length; expect(tabs.open(owner, { ...at, url })).toBe(true); await vi.waitFor(() => expect(views.at(-1)?.calls.some(call => call.startsWith("load"))).toBe(true)); return { page: views.at(-1)!, fresh: views.length > was }; };
-  return { tabs, tab: () => tabs.get(at.tab)!, told, links, seen, views, opened, window, shown, state, open, allow: (now: () => boolean) => { closedOff = now; }, slow: (until: Promise<void> | null) => { starts = until; } };
+  return { tabs, tab: () => tabs.get(at.tab)!, told, links, files, closes, seen, views, opened, window, shown, state, open, allow: (now: () => boolean) => { closedOff = now; }, slow: (until: Promise<void> | null) => { starts = until; } };
 }
 const refuse = (w: ReturnType<typeof world>, port: number | null, reason: ConstructorParameters<typeof PageRefused>[0], resetIn?: number) => w.opened.at(-1)!.tab.refused!(port, new PageRefused(reason, resetIn));
 
@@ -204,6 +205,22 @@ it("opens a closed-off workspace in a session of its own, also once it becomes o
   expect(w.shown.size).toBe(1);
 });
 
+it("ends what the page still asked when its workspace becomes a closed-off one", async () => {
+  const { w } = await idle();
+  w.files.length = 0;
+  w.tabs.moved("studio", ["shop"], []);
+  await w.state();
+  expect(w.files).toEqual([]);
+  // The new page is another one, and a yes for this one may not count for its files.
+  w.allow(() => true);
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(() => expect(w.views).toHaveLength(2));
+  expect(w.files).toEqual([["renewed", at.tab], ["no", at.tab], ["watch", at.tab, "arun", 1]]);
+  // Nor may a file of the old one that breaks off come again: from there it would be another. One of a closed tab may.
+  w.tabs.close(at.tab);
+  expect(w.closes).toEqual([false, true]);
+});
+
 it("says why there is no page: a right, the allowance, an address, or a server that doesn't answer", async () => {
   const w = world(), { page } = await w.open("http://localhost:5173/");
   const answer = async (port: number | null, reason: Parameters<typeof refuse>[2], url = "http://localhost:5173/", resetIn?: number) => {
@@ -316,6 +333,62 @@ it("leaves a public site where it is, unless something of that computer stands i
   await vi.waitFor(async () => expect(await w.state()).toMatchObject({ stands: false, refused: { why: "full-terminal-required" } }));
 });
 
+it("fetches a file at a tab's address once, however often its computer or its right goes and comes", async () => {
+  const url = "http://localhost:5173/report.csv", rights = { allowed: async () => { if (gone) throw new PageRefused("full-terminal-required"); } };
+  let gone = false;
+  const w = world(rights), { page } = await w.open(url), loads = () => w.views.flatMap(({ calls }) => calls).filter(call => call === `load ${url}`).length;
+  const comes = (from: Contents) => { from.starts(url); from.settles(); };
+  page.starts(url);
+  refuse(w, 5173, "offline");
+  page.misses(url);
+  page.settles();
+  expect(await w.state()).toMatchObject({ refused: { why: "offline" } });
+  // It's asked for until the computer answers, and what comes is no page.
+  w.tab().again();
+  await vi.waitFor(() => expect(loads()).toBe(2));
+  comes(page);
+  const quiet = { url, stands: false, loading: false, arriving: false, failed: null, refused: null };
+  expect(await w.state()).toMatchObject(quiet);
+  w.tab().again();
+  w.tab().renew();
+  await w.state();
+  expect(loads()).toBe(2);
+  gone = true;
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(async () => expect(await w.state()).toMatchObject({ refused: { why: "full-terminal-required" } }));
+  w.tabs.moved("studio", ["shop"], []);
+  await w.state();
+  expect(await w.state()).toMatchObject({ refused: { why: "full-terminal-required" } });
+  gone = false;
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(async () => expect(await w.state()).toMatchObject(quiet));
+  // The person may: with Reload, and with the address.
+  w.tab().reload(false);
+  await vi.waitFor(() => expect(loads()).toBe(3));
+  comes(w.views.at(-1)!);
+  await w.open(url);
+  await vi.waitFor(() => expect(loads()).toBe(4));
+  comes(w.views.at(-1)!);
+  // Its new session is there for the next time.
+  w.allow(() => true);
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(() => expect(w.views.at(-1)!.gone).toBe(true));
+  await w.state();
+  expect([loads(), w.opened.at(-1)!.home.closedOff]).toEqual([4, undefined]);
+  w.tab().reload(false);
+  await vi.waitFor(() => expect([loads(), w.opened.at(-1)!.home.closedOff]).toEqual([5, "shop"]));
+  // A page there is one again.
+  w.views.at(-1)!.starts(url);
+  w.views.at(-1)!.comes(url);
+  w.views.at(-1)!.settles();
+  w.tab().renew();
+  expect(w.views.at(-1)!.calls).toContain("reload");
+  w.views.at(-1)!.starts(url);
+  w.views.at(-1)!.misses(url);
+  w.tab().renew();
+  await vi.waitFor(() => expect(loads()).toBe(6));
+});
+
 it("starts again by itself when the day's allowance does", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {
@@ -408,6 +481,20 @@ it("begins anew only what may have asked before a right moved", async () => {
   answers[1]!(true);
   await vi.waitFor(() => expect(w.views[0]?.calls).toContain("load http://localhost:5173/"));
   expect(w.opened.map(({ home }) => home.closedOff)).toEqual(["shop"]);
+});
+
+it("asks again for a page that was too slow once its computer is back", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const w = world(), { page } = await w.open("http://localhost:5173/"), loads = () => page.calls.filter(call => call.startsWith("load")).length;
+    page.stop = () => page.settles();
+    page.starts("http://localhost:5173/");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await w.state()).toMatchObject({ failed: -7, loading: false, arriving: false });
+    w.tab().renew();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([loads(), (await w.state()).arriving]).toEqual([2, true]);
+  } finally { vi.useRealTimers(); }
 });
 
 it("asks no more by itself for a page that the person stopped", async () => {
@@ -558,7 +645,7 @@ it("gives the window back when a page in full screen closes itself, and the next
 it.each([
   ["its right is taken", (w: ReturnType<typeof world>) => w.tabs.moved("studio", [], ["shop"])],
   ["its tab closes", (w: ReturnType<typeof world>) => w.tabs.close(at.tab)],
-  ["the person signs out", (w: ReturnType<typeof world>) => w.tabs.leave()],
+  ["the person signs out", (w: ReturnType<typeof world>) => w.tabs.leave(true)],
 ])("gives the window back when %s while its page is in full screen", async (_, ends) => {
   const { w, page } = await idle();
   fills(w, page);
@@ -727,9 +814,81 @@ it("ends every page with the window or the person, and tells nobody of it", asyn
   w.tab().show(place);
   await w.state();
   const before = w.told.length;
-  w.tabs.leave();
+  w.tabs.leave(false);
   await w.state();
   expect([page.gone, w.shown.size, w.tabs.get(at.tab), w.told.length]).toEqual([true, 0, undefined, before]);
+});
+
+it("has the files of a page asked for in its tab, before the page asks for anything", async () => {
+  const w = world();
+  await w.open("http://localhost:5173/");
+  expect(w.files).toEqual([["watch", at.tab, "arun", 0]]);
+  // Its tab may only be out of sight. The window says when it closed.
+  w.tabs.close(at.tab);
+  expect(w.files).toHaveLength(1);
+});
+
+it("answers a page's open question about a file with no once the person may not see it any more", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/");
+  page.starts("http://localhost:5173/");
+  page.comes("http://localhost:5173/");
+  refuse(w, 5173, "full-terminal-required");
+  expect(w.files.at(-1)).toEqual(["no", at.tab]);
+  w.files.length = 0;
+  w.tabs.forget("arun", "studio");
+  expect(w.files).toEqual([["no", at.tab]]);
+});
+
+it("counts what the person does to a page from outside it like a click in it, and nothing that the app does", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/"), tab = w.tab(), sent = () => w.files.splice(0).filter(([what]) => what === "sent").length;
+  expect(sent()).toBe(0);
+  page.comes("http://localhost:5173/");
+  for (const act of [() => tab.back(), () => tab.forward(), () => tab.reload(false), () => tab.reload(true), () => w.tabs.open(owner, { ...at, url: "http://localhost:5173/cart" })]) {
+    act();
+    expect(sent()).toBe(1);
+  }
+  page.emit("login", { preventDefault: () => {} }, { url: "http://localhost:5173/admin" }, { isProxy: false }, () => {});
+  expect([tab.signIn("http://localhost:3000", "maya", "pw"), sent(), tab.signIn("http://localhost:5173", "maya", "pw"), sent()]).toEqual([false, 0, true, 1]);
+  page.calls.length = 0;
+  // It loads anew because its computer is back.
+  tab.reload(false);
+  sent();
+  w.files.length = 0;
+  tab.renew();
+  expect(w.files.splice(0)).toEqual([["renewed", at.tab]]);
+  expect([sent(), page.calls.filter(call => call === "reload").length]).toEqual([0, 2]);
+  refuse(w, 5173, "paused", 60_000);
+  tab.again();
+  tab.moved();
+  await w.state();
+  expect(sent()).toBe(0);
+});
+
+it("counts the answer to a page that asks before it is left, only when it is left", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/"), tab = w.tab();
+  page.comes("http://localhost:5173/");
+  tab.back();
+  page.asks();
+  w.files.length = 0;
+  tab.goOn(false);
+  expect(w.files).toEqual([]);
+  tab.back();
+  page.asks();
+  w.files.length = 0;
+  tab.goOn(true);
+  expect(w.files).toEqual([["sent", at.tab]]);
+});
+
+it("ends the questions of its pages with the window, and says whether the person signed out", async () => {
+  const w = world({ tell: () => {} });
+  for (const signedOut of [false, true]) {
+    await w.open("http://localhost:5173/");
+    w.tabs.leave(signedOut);
+  }
+  await w.open("http://localhost:5173/");
+  // The next document of the same window.
+  w.tabs.open({ ...owner, document: 2 }, { ...at, url: "http://localhost:5173/" });
+  expect(w.files.filter(([what]) => what === "leave")).toEqual([["leave", false], ["leave", true], ["leave", false]]);
 });
 
 it("puts the picker into each page once it has loaded, and passes on what that says with whose page it is", async () => {
