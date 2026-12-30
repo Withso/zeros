@@ -98,6 +98,17 @@ export class RelayStream {
     return WINDOW[lane] - this.channels[lane].send;
   }
 
+  /** Bytes of the frame in this lane that haven't left. */
+  unsent(lane: Lane): number {
+    const { outgoing } = this.channels[lane];
+    return outgoing ? outgoing.frame.length - outgoing.index * BODY[lane] : 0;
+  }
+
+  /** Whether the first record of this many bytes may leave before the other side confirms more. */
+  fits(lane: Lane, bytes: number): boolean {
+    return wireSize(lane, Math.min(BODY[lane], bytes)) <= this.channels[lane].send;
+  }
+
   queue(lane: Lane, frame: Uint8Array) {
     const c = this.channels[lane];
     check(
@@ -145,10 +156,7 @@ export class RelayStream {
   }
 
   private canSend(lane: Lane) {
-    const c = this.channels[lane];
-    if (!c.outgoing) return false;
-    const remaining = c.outgoing.frame.length - c.outgoing.index * BODY[lane];
-    return wireSize(lane, Math.min(BODY[lane], remaining)) <= c.send;
+    return !!this.channels[lane].outgoing && this.fits(lane, this.unsent(lane));
   }
 
   private sendData(lane: Lane): Uint8Array | null {

@@ -2,7 +2,7 @@
 // Only complete length-prefixed frames cross the application boundary.
 import { EventEmitter } from "node:events";
 import type { RelaySession } from "@zeros/protocol/relay/noise";
-import { BODY, wireSize, type StreamId } from "@zeros/protocol/relay/records";
+import { BODY, WINDOW, wireSize, type StreamId } from "@zeros/protocol/relay/records";
 import { ReassemblyBudget, RelayStream, RelayWriter, type Lane } from "@zeros/protocol/relay/stream";
 import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 import { RemoteFrameDecoder } from "./remote-frames";
@@ -137,10 +137,10 @@ export class RelayPump {
     this.writer.close(wire.stream);
   }
 
-  /** What every line together has still to send from here. What the other sides haven't confirmed may have left long ago. */
+  /** What every line together may still send from here now. What the other sides haven't confirmed may have left long ago. */
   get onTheWay() {
     let bytes = 0;
-    for (const wire of this.wires.values()) bytes += wire.writableLength + (wire.sink.onTheWay ?? 0);
+    for (const wire of this.wires.values()) bytes += wire.leaving + (wire.sink.onTheWay ?? 0);
     return bytes;
   }
 
@@ -214,7 +214,7 @@ export class RelayPump {
 export class RelayWire extends EventEmitter {
   readonly stream: RelayStream;
   private readonly queue: Record<Lane, Buffer[]> = { control: [], bulk: [] };
-  private pendingBytes = 0;
+  private readonly pending: Record<Lane, number> = { control: 0, bulk: 0 };
   destroyed = false;
   writableEnded = false;
   private paused = false;
@@ -236,7 +236,17 @@ export class RelayWire extends EventEmitter {
   }
 
   get writableLength() {
-    return this.pendingBytes + this.stream.queuedBytes("bulk") + this.stream.queuedBytes("control");
+    return this.pending.control + this.pending.bulk + this.stream.queuedBytes("bulk") + this.stream.queuedBytes("control");
+  }
+
+  /** What waits here and may leave before the app confirms more. The rest waits for that app alone, however long it reads nothing. */
+  get leaving() {
+    let bytes = 0;
+    for (const lane of ["control", "bulk"] as const) {
+      const unsent = this.stream.unsent(lane), first = unsent || this.queue[lane][0]?.length;
+      if (first && this.stream.fits(lane, first)) bytes += Math.min(unsent + this.pending[lane], WINDOW[lane] - this.stream.unconfirmed(lane));
+    }
+    return bytes;
   }
 
   /** What was handed to this and may not have arrived yet. */
@@ -273,7 +283,7 @@ export class RelayWire extends EventEmitter {
     if (this.writableLength + bytes.length > 2 * MAX_BRIDGE_FRAME_BYTES ||
       this.queue[lane].length >= 2048) return this.destroy("too-much-waiting");
     this.queue[lane].push(bytes);
-    this.pendingBytes += bytes.length;
+    this.pending[lane] += bytes.length;
     this.pump.wake();
   }
 
@@ -291,7 +301,7 @@ export class RelayWire extends EventEmitter {
     for (const lane of ["control", "bulk"] as const) {
       if (!this.stream.queuedBytes(lane) && this.queue[lane].length) {
         const next = this.queue[lane].shift()!;
-        this.pendingBytes -= next.length;
+        this.pending[lane] -= next.length;
         this.stream.queue(lane, next);
       }
     }
@@ -304,7 +314,7 @@ export class RelayWire extends EventEmitter {
    * terminal frame and authenticated close may still leave. */
   end(last?: Buffer) {
     if (this.writableEnded || this.destroyed) return;
-    this.queue.bulk.length = this.queue.control.length = this.pendingBytes = 0;
+    this.queue.bulk.length = this.queue.control.length = this.pending.bulk = this.pending.control = 0;
     this.stream.discardOutgoing();
     if (last) this.writeControl(last);
     this.writableEnded = true;
@@ -317,7 +327,7 @@ export class RelayWire extends EventEmitter {
     clearTimeout(this.lifetime);
     this.pump.remove(this);
     this.stream.abort();
-    this.queue.bulk.length = this.queue.control.length = this.pendingBytes = 0;
+    this.queue.bulk.length = this.queue.control.length = this.pending.bulk = this.pending.control = 0;
     this.sink.close(why);
     this.emit("close");
   }
