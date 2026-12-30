@@ -159,6 +159,7 @@ export class CreateComposerDraftStore {
       if (hasPayload(record.draft)) this.changePresence(parseCreateComposerDraftKey(key)!.owner, 1);
     }
   }
+  get latestRevision(): number { return this.revision; }
   get(key: string): CreateDraftRecord | undefined { return this.records.get(key)?.record; }
   drafts(): CreateComposerDraft[] { return [...this.records.values()].map(value => value.record.draft); }
   hasDraft(owner: string | null): boolean { return owner !== null && (this.ownerCounts.get(owner) ?? 0) > 0; }
@@ -208,8 +209,7 @@ export class CreateComposerDraftStore {
     this.changed(key);
     return pending.record;
   }
-  /** Create's placement control moves the unsent draft to the destination it
-   * now shows. An existing draft there wins and the source stays where it was. */
+  /** Move the unsent draft to the chosen project or placement. An existing draft there wins and the source stays where it was. */
   carry(from: string, to: string): boolean {
     const fromScope = parseCreateComposerDraftKey(from);
     const toScope = parseCreateComposerDraftKey(to);
