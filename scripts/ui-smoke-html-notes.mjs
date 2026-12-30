@@ -1,12 +1,12 @@
 // Annotate on an HTML file in Files and on an HTML artifact in its card's large view, as a person uses it. The scenario plays
-// the main process: it puts the real picker into the frame and takes the pictures with the real script.
+// the main process: it puts the real picker into the frame and takes the pictures with the real script and by the real rule.
 import { expect } from "@playwright/test";
 import { htmlFrameMainScripts } from "./ui-smoke/html-frame-main.mjs";
 
 const REPORT = "reports/bakery.html", TOGGLE = "Toggle Annotate Mode";
 
 async function playMain(page) {
-  const { PICKER_SCRIPT, HTML_FRAME_BACK_SCRIPT, htmlFrameAloneScript } = await htmlFrameMainScripts();
+  const { PICKER_SCRIPT, HTML_FRAME_BACK_SCRIPT, htmlFrameAloneScript, withCaptureBudget } = await htmlFrameMainScripts();
   const asked = [];
   let taken = 0;
   await page.exposeFunction("asMain", async (command, args) => {
@@ -17,14 +17,14 @@ async function playMain(page) {
       await frame.evaluate(PICKER_SCRIPT);
       return { ok: true };
     }
-    if (command === "iframe-picker:capture-region") {
+    if (command === "iframe-picker:capture-region") return withCaptureBudget(page, async () => {
       const clip = { x: args.x, y: args.y, width: args.width, height: args.height };
       if (!await page.evaluate(htmlFrameAloneScript(args.frameName, clip))) return { ok: false };
       const picture = await page.screenshot({ clip, animations: "allow" });
       await page.evaluate(HTML_FRAME_BACK_SCRIPT);
       taken += 1;
       return { ok: true, dataUrl: `data:image/png;base64,${picture.toString("base64")}` };
-    }
+    });
     // The artifact stays in the frame's own document here; the app's address for it needs the app.
     if (command === "artifact_open") throw new Error("not in this fixture");
     return null;
@@ -151,8 +151,8 @@ export async function runHtmlNotesCardSmoke({ page, check, harnessBase }) {
   await expect(dialog).toHaveCount(0);
   await expect.poll(async () => (await sent()).length).toBe(1);
   const [fromCard] = await sent();
-  check("a single note goes to the chat of the card at once, and the large view closes without a word", fromCard.chat === "chat-of-the-card"
-    && fromCard.files.some((file) => file.text?.includes("\n  artifact: Bakery sales\n  text: Bakery sales\n")) && await page.getByText(/^Added/).count() === 0, JSON.stringify(fromCard).slice(0, 200));
+  check("a single note goes to the chat of the card at once with its picture, and the large view closes without a word", fromCard.chat === "chat-of-the-card"
+    && fromCard.files.length === 2 && fromCard.files.some((file) => file.text?.includes("\n  artifact: Bakery sales\n  text: Bakery sales\n")) && await page.getByText(/^Added/).count() === 0, JSON.stringify(fromCard).slice(0, 200));
   await large();
   await dialog.getByRole("button", { name: TOGGLE }).click();
   await pick(largePage.locator("p").first(), "", { modifiers: ["Alt"] });
