@@ -81,6 +81,14 @@ describe("the question", () => {
     expect(cards()).toEqual([]);
   });
 
+  it("finds its tab also when the frame's name says where the workspace runs", () => {
+    presentTabDownload(download("ask", { frameName: "zeros-browser-elsewhere:tab-1" }));
+    expect(cards()).toHaveLength(1);
+    expect(fixture.invoke).not.toHaveBeenCalled();
+    presentTabDownload(download("ask", { id: "download-2", frameName: "zeros-browser-elsewhere:other-tab-1" }));
+    expect(cards()).toHaveLength(1);
+  });
+
   it("shows the address bar's address when main names none, as for a Cloud preview", () => {
     presentTabDownload(download("ask", { site: null }));
     expect(cards()[0]!.title).toBe("Download report.csv from localhost:3000?");

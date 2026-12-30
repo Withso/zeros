@@ -51,12 +51,14 @@ export function downloadEndActions(
   return undefined;
 }
 
+/** A frame is named after its tab's id. A word and a colon before the id say
+ * that its workspace runs elsewhere. */
 function tabOf(frameName: string): { scope: string; tabId: string; url: string | undefined } | null {
   if (!frameName.startsWith(FRAME_PREFIX)) return null;
-  const tabId = frameName.slice(FRAME_PREFIX.length);
+  const name = frameName.slice(FRAME_PREFIX.length);
   for (const [scope, { tabs }] of Object.entries(useWorkspaceStore.getState().workbenchByScope)) {
-    const tab = tabs.find((candidate) => candidate.id === tabId);
-    if (tab) return { scope, tabId, url: tab.url };
+    const tab = tabs.find(({ id }) => name === id || name.endsWith(`:${id}`));
+    if (tab) return { scope, tabId: tab.id, url: tab.url };
   }
   return null;
 }
