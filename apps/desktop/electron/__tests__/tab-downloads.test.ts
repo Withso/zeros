@@ -341,7 +341,10 @@ describe("where the person sends a tab", () => {
     page.shows(own);
     expect(isNew(own)).toBe(false);
     page.tabs.send("zeros-browser-tab-1");
+    expect(isNew(own)).toBe(true);
+    // A frame in the page moves on by itself, and is not the page.
     page.shows(frame("ad", "https://ads.example/", own));
+    expect(isNew(own)).toBe(false);
     page.shows(own, "https://shop.example/");
     expect([isNew(own), isNew(own)]).toEqual([true, false]);
     page.shows(own);
