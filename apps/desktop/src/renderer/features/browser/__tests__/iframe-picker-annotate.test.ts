@@ -674,6 +674,10 @@ describe("Annotate finds a part again", () => {
   const orders = (...list: Array<[string, string]>) => `<h2>Orders</h2><table>${list.map(([name, state]) => `<tr><td>${name}</td><td><span>${state}</span> <a>Edit</a></td></tr>`).join("")}</table>`;
   const boxes = (...list: Array<[string, string]>) => `<div>${list.map(([name, state]) => `<div><div>${name}</div><div><b>${state}</b> <i>since Monday</i></div></div>`).join("")}</div>`;
   const steps = (...names: string[]) => names.map((name, i) => `<section id="step-${i + 1}"><h3>${name}</h3><p>About ${name}</p></section>`).join("");
+  const entries = (...states: string[]) => `<dl>${states.map((state, i) => `<dt>${["Rye", "Oat", "Spelt"][i]}</dt><dd><b>${state}</b> <a>Edit</a></dd>`).join("")}</dl>`;
+  /** A page made of plain boxes: a bar, the headline with two links, and the end of the page. */
+  const landing = (headline: string) =>
+    `<div><b>Bakery</b><a>Contact</a></div><div><h1>${headline}</h1><p>Baked at night</p><p><a>Get started</a><a>Sign in</a></p></div><div><i>Imprint</i><a>Contact</a></div>`;
   const LONG = "Our bread sells best early on Saturday";
   const many = (...first: string[]) => list(...first, ...Array.from({ length: 2_100 }, (_, i) => `Item ${i}`));
 
@@ -683,19 +687,25 @@ describe("Annotate finds a part again", () => {
     ["moves with its row when one is added before", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Baguette", "Sourdough", "Croissant"), "tr:nth-of-type(3) td"],
     ["is gone with its row", rows("Sourdough", "Croissant", "Lemon cake"), "tr:nth-of-type(2) td", rows("Sourdough", "Lemon cake"), null],
     ["is gone when the words of a row changed, which may be another one", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Sourdough", "Brioche"), null],
-    ["is gone when other words of its row changed, which may be another one", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>5</i></p>", "p:nth-of-type(2) b", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>6</i></p>", null],
+    ["stays on the only word like it when other words of its row changed", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>5</i></p>", "p:nth-of-type(2) b", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>6</i></p>", "p:nth-of-type(2) b"],
     ["is gone when the only word like it stands in another row", orders(["Rye", "Open"], ["Lemon cake", "Late"], ["Oat", "Open"]), "tr:nth-of-type(2) span", orders(["Rye", "Open"], ["Lemon cake", "Open"], ["Oat", "Late"]), null],
-    ["is gone when the row that took its place reads the same there", orders(["Rye", "Open"], ["Lemon cake", "Late"], ["Oat", "Open"]), "tr:nth-of-type(2) span", orders(["Rye", "Open"], ["Oat", "Late"]), null],
+    ["stays at its place, also when another row took that place and the only word like it, which looks the same", orders(["Rye", "Open"], ["Lemon cake", "Late"], ["Oat", "Open"]), "tr:nth-of-type(2) span", orders(["Rye", "Open"], ["Oat", "Late"]), "tr:nth-of-type(2) span"],
     ["is gone when a phrase that only its row had stands in another", orders(["Rye", "Open"], ["Oat", "Waiting for delivery"]), "tr:nth-of-type(2) span", orders(["Rye", "Waiting for delivery"], ["Oat", "Open"]), null],
     ["is gone when another row, made of plain boxes, says the same with the same words beside it", boxes(["Rye", "Open"], ["Oat", "Late"], ["Spelt", "Open"]), "body > div > div:nth-of-type(2) b", boxes(["Rye", "Late"], ["Oat", "Open"], ["Spelt", "Open"]), null],
     ["moves with its row when the only word like it moved along", orders(["Rye", "Open"], ["Lemon cake", "Late"]), "tr:nth-of-type(2) span", orders(["Spelt", "Open"], ["Rye", "Open"], ["Lemon cake", "Late"]), "tr:nth-of-type(3) span"],
     ["moves when its words name it by themselves", `<p>Rye</p><p>${LONG}</p>`, "p:nth-of-type(2)", `<p>Spelt</p><p>Rye</p><p>${LONG}</p>`, "p:nth-of-type(3)"],
-    ["is gone when the entry that took its place in a plain list says the same", "<h3>Lemon cake</h3><p><b>Late</b></p><h3>Rye</h3><p>Open</p>", "b", "<h3>Rye</h3><p><b>Late</b></p><h3>Oat</h3><p>Open</p>", null],
-    ["is found by its id when everything around it is new", `<h1>Sales</h1><p>Bread</p><p><button id="order">Order flour</button></p>`, "button", `<h1>Sales, week 12</h1><p><button id="order">Order flour</button></p>`, "button"],
+    ["stays on the only button like it when everything around it is new", "<h1>Sales</h1><p>Bread</p><table><tr><td>Rye</td></tr></table><p><button>Order flour</button></p>", "button", "<h1>Sales, week 12</h1><p>Cakes</p><p><button>Order flour</button></p>", "button"],
+    ["stays on a link of a page whose headline changed", landing("Fresh bread"), "p:nth-of-type(2) a:nth-of-type(2)", landing("Fresh bread, every day"), "p:nth-of-type(2) a:nth-of-type(2)"],
+    ["stays on a link that is at the top and at the bottom of a page whose headline changed", landing("Fresh bread"), "div:nth-of-type(1) a", landing("Fresh bread, every day"), "div:nth-of-type(1) a"],
+    ["is gone when the same words are elsewhere, and other words of its own box changed", "<div><b>Bakery</b><a>Order</a></div><div><h1>Fresh bread</h1><a>Order</a></div>", "div:nth-of-type(2) a", "<div><b>Bakery</b><a>Order</a></div><div><h1>Cakes</h1><a>Order</a></div>", null],
+    ["is gone when the only word like it is there twice", "<p>Rye</p><p><b>Late</b></p><p>Oat</p>", "b", "<p>Rye</p><p><b>Late</b></p><p>Oat <b>Late</b></p>", null],
+    ["stays on the only picture like it when the words around it are new", `<p>Rye</p>${images("bread", "cakes")}`, "img:nth-of-type(2)", `<p>Oat</p>${images("bread", "cakes")}`, "img:nth-of-type(2)"],
     ["is gone with its numbered step, when the next one takes its number", steps("Mix", "Knead", "Bake"), "#step-2 h3", steps("Mix", "Bake"), null],
     ["is gone as a numbered step, when the next one takes its number", steps("Mix", "Knead", "Bake"), "#step-2", steps("Mix", "Bake"), null],
     ["moves with its step to another number", steps("Mix", "Knead"), "#step-2 h3", steps("Weigh", "Mix", "Knead"), "#step-3 h3"],
-    ["stays in the only box of its kind when the rest of the page changed", "<nav><a>Home</a><a>Shop</a></nav><p>Rye</p>", "a:nth-of-type(2)", "<nav><a>Home</a><a>Shop</a></nav><p>Oat</p><p>Rye</p>", "a:nth-of-type(2)"],
+    ["stays in the bar when the same words are elsewhere, and the rest of the page changed", "<nav><a>Home</a><a>Shop</a></nav><p>Rye <a>Shop</a></p>", "nav a:nth-of-type(2)", "<nav><a>Home</a><a>Shop</a></nav><p>Oat</p><p>Rye <a>Shop</a></p>", "nav a:nth-of-type(2)"],
+    ["is gone when the word beside it went to another entry, whose name stands outside", entries("Late", "Open"), "dd a", entries("Open", "Late"), null],
+    ["is gone when the word beside it went to another entry, and each looks its own way", "<h3>Rye</h3><p><b>Late</b> <a>Edit</a></p><h3>Oat</h3><p>Open <a>Edit</a></p>", "a", "<h3>Rye</h3><p>Open <a>Edit</a></p><h3>Oat</h3><p><b>Late</b> <a>Edit</a></p>", null],
     ["moves with its card when every card has the same button", cards("Bread", "Cakes"), "section:nth-of-type(2) button", cards("Offers", "Bread", "Cakes"), "section:nth-of-type(3) button"],
     ["is gone with its card when every card has the same button", cards("Bread", "Cakes", "Drinks"), "section:nth-of-type(2) button", cards("Bread", "Drinks"), null],
     ["is gone with its card when one card is left", cards("Bread", "Cakes"), "section:nth-of-type(1) button", cards("Cakes"), null],
