@@ -1366,10 +1366,25 @@ export function usePagePicker(
   }, [postToPicker, toggleShortcut]);
   useEffect(sendToggleKeys, [sendToggleKeys]);
 
+  /** Main takes one at a time, and a click asks twice: as a change of the picks,
+   *  and as the pick. The same part shares one picture; another part waits. */
+  const takingRef = useRef<{ part: string; shot: Promise<string | undefined> } | null>(null);
   const captureElementScreenshot = useCallback(
-    async (rect: SelectedElement["rect"]): Promise<string | undefined> =>
-      (await page.capture(rect, false)).dataUrl,
-    [page],
+    (rect: SelectedElement["rect"]): Promise<string | undefined> => {
+      const before = takingRef.current;
+      const part = JSON.stringify([documentGenerationRef.current, rect]);
+      if (before?.part === part) return before.shot;
+      const shot = (async () => {
+        await before?.shot;
+        return (await page.capture(rect, false).catch(() => null))?.dataUrl;
+      })();
+      const taking = (takingRef.current = { part, shot });
+      void shot.then(() => {
+        if (takingRef.current === taking) takingRef.current = null;
+      });
+      return shot;
+    },
+    [page, documentGenerationRef],
   );
   /** A fresh document: drop stale picker selection + overlays and re-arm
    *  design mode (the picker re-injects dormant on every load). */

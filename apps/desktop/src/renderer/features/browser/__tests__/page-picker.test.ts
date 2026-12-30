@@ -5,15 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // What Annotate and Canvas do with what a page's picker says: the same for every page, wherever it lies.
 
-const native = vi.hoisted(() => ({ asked: [] as Array<[string, Record<string, unknown>]>, shot: "data:image/png;base64,AAAA" as string | null, hears: (_heard: unknown) => {} }));
+const native = vi.hoisted(() => ({ asked: [] as Array<[string, Record<string, unknown>]>, shot: "data:image/png;base64,AAAA" as string | null, takes: null as ((rect: Record<string, unknown>) => Promise<string | null>) | null, hears: (_heard: unknown) => {} }));
 vi.mock("../../../platform/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../platform/runtime")>()),
   isElectron: () => true,
   useNativeRuntime: () => ({ ready: true }),
   nativeInvoke: async (command: string, args: Record<string, unknown> = {}) => {
     native.asked.push([command, args]);
-    if (args.do === "part") return native.shot === null ? { error: "busy" } : { dataUrl: native.shot };
-    return command === "iframe-picker:capture-region" ? { ok: native.shot !== null, dataUrl: native.shot } : { ok: true };
+    if (args.do !== "part" && command !== "iframe-picker:capture-region") return { ok: true };
+    const shot = native.takes ? await native.takes((args.rect ?? args) as Record<string, unknown>) : native.shot;
+    return shot === null ? { ok: false, error: "busy" } : { ok: true, dataUrl: shot };
   },
   nativeListen: async (_event: string, hears: (heard: unknown) => void) => { native.hears = hears; return () => {}; },
 }));
@@ -71,7 +72,7 @@ const on = async () => { await act(async () => world.page.setDesignMode(true)); 
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  Object.assign(native, { asked: [], shot: "data:image/png;base64,AAAA" });
+  Object.assign(native, { asked: [], shot: "data:image/png;base64,AAAA", takes: null });
   pins.length = 0;
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -107,6 +108,41 @@ describe.each([["a frame of the window", frame], ["a page of another computer", 
     expect(said().at(-1)).toBe("flush-batch");
     await world.hears({ type: "zeros:picker:batch-selected", elements: [pick("#title"), pick("#total", { colorIndex: 1 })], click: { x: 1, y: 1 } });
     expect(picked()).toEqual([["#title", native.shot], ["#total", native.shot]]);
+  });
+
+  it("has the picture of what is picked last, though main takes only one at a time", async () => {
+    const gives: Array<() => void> = [];
+    let busy = false;
+    native.takes = async ({ y }) => {
+      if (busy) return null;
+      busy = true;
+      await new Promise<void>(done => gives.push(done));
+      busy = false;
+      return `data:image/png;base64,${y}`;
+    };
+    const give = async () => { expect(gives).toHaveLength(1); await act(async () => { gives.pop()!(); }); };
+    await on();
+    // One click is said twice, as a change of the picks and as the pick.
+    await world.hears(picks("click", "#title"));
+    await world.hears(single("#title"));
+    await give();
+    expect([picked(), gives]).toEqual([[["#title", "data:image/png;base64,20"]], []]);
+    // Later the page may look different there.
+    await world.hears(single("#title"));
+    await give();
+    // ↑ is pressed again before the first one is there.
+    for (const [selector, y] of [["#row", 40], ["#cart", 60]] as const) await world.hears({ type: "zeros:picker:picks-changed", reason: "move", active: 0, picks: [pick(selector, { rect: { x: 10, y, width: 100, height: 30 } })] });
+    await give();
+    await give();
+    expect(picked()).toEqual([["#cart", "data:image/png;base64,60"]]);
+    // A new page's is its own, also in the same place.
+    await world.hears(picks("click", "#title"));
+    await world.anew();
+    await on();
+    await world.hears(picks("click", "#title"));
+    await give();
+    await give();
+    expect(picked()).toEqual([["#title", "data:image/png;base64,20"]]);
   });
 
   it("takes nothing that isn't shaped like a pick of that page, and not too many at once", async () => {
