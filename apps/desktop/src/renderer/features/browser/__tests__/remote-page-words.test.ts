@@ -8,7 +8,7 @@ const page = (change: Partial<RemotePageState> = {}): RemotePageState => ({
   tab: "t", url: "http://localhost:5173/cart", title: "Your cart", favicon: null, loading: false, arriving: false, stands: true, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, ...change,
 });
 const refused = (why: PageReason, until?: number) => insteadOfPage(page({ stands: false, refused: { why, ...(until !== undefined && { until }) } }), studio);
-const OFFLINE = { icon: "offline", words: "studio-linux is offline. The page loads again when it’s back." };
+const OFFLINE = { why: "offline", words: "studio-linux is offline. The page loads again when it’s back." };
 
 describe("what stands in place of a page of another computer", () => {
   it("is nothing while the page is there, and nothing yet while it comes", () => {
@@ -19,14 +19,14 @@ describe("what stands in place of a page of another computer", () => {
   });
 
   it("says why there is none, in one line", () => {
-    const right = { icon: "right", words: "You need a full terminal on studio-linux to open its pages." };
+    const right = { why: "right", words: "You need a full terminal on studio-linux to open its pages." };
     expect([refused("full-terminal-required"), refused("capability-not-granted")]).toEqual([right, right]);
     // The sentence that Run shows there.
-    expect(refused("isolation-unavailable")).toEqual({ icon: "right", words: REMOTE_AUTHORITY_REFUSALS["isolation-unavailable"] });
-    expect(refused("paused", new Date(2026, 11, 30, 2, 0).getTime())).toEqual({ icon: "paused", words: expect.stringMatching(/^Previews are paused until 2:00\sAM\. Chats go on\.$/) });
-    const address = { icon: "address", words: "This address can’t be opened here." };
+    expect(refused("isolation-unavailable")).toEqual({ why: "right", words: REMOTE_AUTHORITY_REFUSALS["isolation-unavailable"] });
+    expect(refused("paused", new Date(2026, 11, 30, 2, 0).getTime())).toEqual({ why: "paused", words: expect.stringMatching(/^Previews are paused until 2:00\sAM\. Chats go on\.$/) });
+    const address = { why: "address", words: "This address can’t be opened here." };
     expect([refused("address"), refused("not-allowed")]).toEqual([address, address]);
-    expect(refused("unavailable")).toEqual({ icon: "unavailable", words: "Previews aren’t available on other computers yet" });
+    expect(refused("unavailable")).toEqual({ why: "unavailable", words: "Previews aren’t available on other computers yet" });
   });
 
   it("is Local's card for a server that doesn't answer or isn't trusted", () => {

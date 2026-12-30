@@ -22,7 +22,6 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  CirclePause,
   CloudOff,
   Code,
   Cookie,
@@ -37,7 +36,6 @@ import {
   Smartphone,
   Globe,
   GitFork,
-  Lock,
   X,
 } from "lucide-react";
 import {
@@ -288,8 +286,6 @@ function PreviewsUnavailable({ title }: { title: string | null }) {
   );
 }
 
-const INSTEAD_ICONS = { offline: ServerOff, right: Lock, paused: CirclePause, address: Globe } as const;
-
 /** Why a page of another computer isn't there, in the place of the page. */
 function InsteadOfRemotePage({ instead, computer, slow, retrying, onRetry }: {
   instead: InsteadOfPage;
@@ -302,8 +298,8 @@ function InsteadOfRemotePage({ instead, computer, slow, retrying, onRetry }: {
   if (instead === "nothing") return slow ? <StillLoading name={computer.name} /> : null;
   if ("failure" in instead) return <BrowserLoadFailureState copy={instead.failure} retrying={retrying} onRetry={onRetry} />;
   return (
-    <div data-remote-page-state={instead.icon} className="bg-bg1 absolute inset-0 flex flex-col">
-      {instead.icon === "unavailable" ? <PreviewsUnavailable title={previewUnavailableWords(false)} /> : <EmptyState icon={INSTEAD_ICONS[instead.icon]} role="status">{instead.words}</EmptyState>}
+    <div data-remote-page-state={instead.why} className="bg-bg1 absolute inset-0 flex flex-col">
+      {instead.why === "unavailable" ? <PreviewsUnavailable title={previewUnavailableWords(false)} /> : <EmptyState icon={Globe} role="status">{instead.words}</EmptyState>}
     </div>
   );
 }
@@ -317,9 +313,9 @@ function StillLoading({ name }: { name: string }) {
     return () => clearTimeout(timer);
   }, []);
   return slow ? (
-    <p role="status" className="text-fg2 absolute inset-0 m-0 flex items-center justify-center p-8 text-center text-xs leading-4.5">
-      {`Still loading from ${name}…`}
-    </p>
+    <div className="absolute inset-0 flex flex-col">
+      <EmptyState icon={Globe} role="status">{`Still loading from ${name}…`}</EmptyState>
+    </div>
   ) : null;
 }
 

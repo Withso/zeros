@@ -81,6 +81,8 @@ const away = () => reach({ connected: false, state: "relay-disconnected" });
 const did = (...what: string[]) => native.asked.filter(({ do: it }) => what.includes(it as string));
 /** Not what the frame hides behind a line of its own. */
 const instead = () => host.querySelector("[data-remote-page-state]:not([inert] *)")?.textContent ?? null;
+/** All that stands in place of the page is one globe over one sentence. */
+const globe = () => { const state = host.querySelector('[data-slot="empty-state"]:not([inert] *)')!; return [[...state.querySelectorAll("svg")].map(icon => icon.classList.contains("lucide-globe")), state.querySelectorAll("p").length, state.querySelectorAll("button").length]; };
 const button = (label: string) => [...host.querySelectorAll("button")].filter(node => !node.closest("[inert]")).find(node => (node.getAttribute("aria-label") ?? node.textContent) === label);
 const press = async (label: string) => { await act(async () => button(label)!.click()); await flush(); };
 
@@ -205,6 +207,16 @@ it("leaves a public site alone while the computer is away", async () => {
   expect(did("reload", "again")).toEqual([]);
 });
 
+it("stands a globe over one sentence in place of the page, whatever keeps it away", async () => {
+  const { frame } = await mount(CART);
+  for (const [why, words] of [["full-terminal-required", "You need a full terminal on studio-linux to open its pages."], ["paused", /^Previews are paused until .+\. Chats go on\.$/], ["address", "This address can’t be opened here."]] as const) {
+    await says(frame, { stands: false, refused: { why, until: Date.now() + 60_000 } });
+    expect([instead(), globe()]).toEqual([typeof words === "string" ? words : expect.stringMatching(words), [[true], 1, 0]]);
+  }
+  await away();
+  expect([instead(), globe()]).toEqual(["studio-linux is offline. The page loads again when it’s back.", [[true], 1, 0]]);
+});
+
 it("says so when main can't take it, and doesn't stay loading", async () => {
   native.answers.open = false;
   await mount(CART);
@@ -220,6 +232,7 @@ it("says that it still loads only after a while, and only of what comes from tha
     const after = async (ms: number) => { await act(async () => { vi.advanceTimersByTime(ms); }); return host.textContent!.includes("Still loading from studio-linux…"); };
     await says(frame, coming);
     expect([await after(4_900), await after(200)]).toEqual([false, true]);
+    expect(globe()).toEqual([[true], 1, 0]);
     await says(frame, { ...coming, url: "https://docs.example/" });
     expect(await after(10_000)).toBe(false);
   } finally { vi.useRealTimers(); }

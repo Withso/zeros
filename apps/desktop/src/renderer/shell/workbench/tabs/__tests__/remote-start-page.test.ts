@@ -45,8 +45,15 @@ async function mount(active = true) {
 const rows = () => [...host.querySelectorAll<HTMLElement>("[data-server-row]")].map(row => row.textContent!.replace("↵", ""));
 /** Not what the frame hides behind a line of its own. */
 const said = () => host.querySelector("section:not([inert] *)")?.textContent;
-/** The card that can still be used. An answered one fades away. */
-const card = () => [...host.querySelectorAll('[data-slot="browser-bottom-card"]')].find(node => !node.closest("[inert]"))?.textContent;
+/** In place of the whole start page: a globe over one sentence, and nothing else but what can be pressed. */
+const instead = () => {
+  const state = host.querySelector('[data-slot="empty-state"]:not([inert] *)');
+  if (!state) return null;
+  expect([[...state.querySelectorAll("svg:not(button *)")].map(icon => icon.classList.contains("lucide-globe")), state.querySelectorAll("p").length]).toEqual([[true], 1]);
+  expect([said(), host.querySelector("h2"), host.querySelector('[data-slot="browser-bottom-card"]'), rows()]).toEqual([undefined, null, null, []]);
+  return [state.querySelector("p")!.textContent, ...[...state.querySelectorAll("button")].map(button => button.textContent)];
+};
+const FAILED = ["Couldn’t check for servers on studio-linux.", "Try again"];
 const again = async () => { await act(async () => [...host.querySelectorAll("button")].find(node => node.textContent === "Try again")!.click()); await flush(); };
 /** As the next look finds it, which comes by itself. */
 const next = async () => { await act(async () => { vi.advanceTimersByTime(5_100); }); await flush(); };
@@ -107,40 +114,48 @@ it("opens the marked row from the empty address field", async () => {
 });
 
 it("says that nothing runs only when that computer said so", async () => {
-  there.servers = async () => { throw new RemoteRefusedError("failed"); };
+  const fails = async () => { throw new RemoteRefusedError("failed"); };
+  there.servers = fails;
   await mount();
-  expect(card()).toBe("Couldn’t check for servers on studio-linuxTry again");
-  expect(host.textContent).not.toContain("No servers running");
-  there.servers = async () => [];
+  expect(instead()).toEqual(FAILED);
+  let answer!: (servers: unknown) => void;
+  there.servers = () => new Promise(done => { answer = done; });
   await again();
-  expect(said()).toContain("No servers running in this workspace");
-  expect(card()).toBeUndefined();
+  // It stays until there is an answer, and can't be pressed twice.
+  expect([instead(), host.querySelector<HTMLButtonElement>('[data-slot="empty-state"] button')!.disabled]).toEqual([FAILED, true]);
+  await act(async () => answer([]));
+  await flush();
+  expect([said(), instead()]).toEqual([expect.stringContaining("No servers running in this workspace"), null]);
+  // What was so a moment ago isn't said beside that it can't be known now.
+  there.servers = fails;
+  await next();
+  expect(instead()).toEqual(FAILED);
 });
 
 it("keeps what it knew when a later look fails, and follows what starts and stops", async () => {
   await mount();
   there.servers = async () => { throw new RemoteRefusedError("failed"); };
   await next();
-  expect([rows().length, card()]).toEqual([3, "Couldn’t check for servers on studio-linuxTry again"]);
+  expect([rows().length, instead()]).toEqual([3, null]);
   there.servers = async () => [BOOK];
   await next();
-  expect([rows(), card()]).toEqual([["Storybooklocalhost:6006docsRunning"], undefined]);
+  expect([rows(), instead()]).toEqual([["Storybooklocalhost:6006docsRunning"], null]);
 });
 
 it("tells who may open none why, without a list", async () => {
   there.servers = async () => { throw new RemoteRefusedError("full-terminal-required"); };
   await mount();
-  expect([said(), card()]).toEqual(["Servers on studio-linuxYou need a full terminal on studio-linux to open its pages.", undefined]);
+  expect(instead()).toEqual(["You need a full terminal on studio-linux to open its pages."]);
   there.servers = async () => { throw new RemoteRefusedError("isolation-unavailable"); };
   await next();
-  expect(said()).toBe(`Servers on studio-linux${REMOTE_AUTHORITY_REFUSALS["isolation-unavailable"]}`);
+  expect(instead()).toEqual([REMOTE_AUTHORITY_REFUSALS["isolation-unavailable"]]);
 });
 
 it("looks for nothing while its computer is away or its tab isn't shown, and again when it's back", async () => {
   await mount();
   await reach({ connected: false, state: "relay-disconnected" });
   const looks = there.looks;
-  expect(said()).toBe("Servers on studio-linuxstudio-linux is offline.");
+  expect(instead()).toEqual(["studio-linux is offline."]);
   await next();
   expect(there.looks).toBe(looks);
   await reach({ connected: true });

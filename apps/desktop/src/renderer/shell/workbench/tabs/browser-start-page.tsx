@@ -29,7 +29,9 @@ import { previewUnavailable, usePagesElsewhere } from "../../../platform/cloud-w
 import { useWorkspaceStore } from "../../../state/store";
 import { workbenchScopeKey } from "../../../state/workspace-store";
 import { cn } from "../../../shared/ui/cn";
+import { EmptyState } from "../../../shared/ui/layout/empty-state";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
@@ -622,30 +624,33 @@ function RemoteServers({ scope, active, onOpen, navRef }: Omit<BrowserStartPageP
   const computer = usePageComputer(scope);
   const { servers, refused, failed, look } = useRemoteServers({ folder: scope, reach: computer.reach, active });
   const headingId = useId();
-  const [dismissed, setDismissed] = useState<object | null>(null);
   const [retrying, setRetrying] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const keepFocus = useKeepStartPageFocus(listRef);
   const away = computer.reach === "away";
   const rows = (away ? [] : (servers ?? [])).map((server) => ({ ...server, url: `http://localhost:${server.port}/`, status: "online" as const }));
   const { highlighted, highlight } = useServerHighlight(rows, onOpen, navRef);
-  const error = !away && failed && failed !== dismissed ? failed : null;
-  useBrowserNotice(
-    useBrowserTabNoticeHost(),
-    error
-      ? {
-          id: "remote-servers-check",
-          tone: "error",
-          title: `Couldn’t check for servers on ${computer.name}`,
-          actions: [{ label: "Try again", loading: retrying, onClick: () => { setRetrying(true); void look().finally(() => setRetrying(false)); } }],
-          onClose: () => setDismissed(error),
-        }
-      : null,
-  );
+  // Servers it knew stay in the list when a later look fails: it looks again by itself.
+  const unknown = !away && !refused && failed !== null && rows.length === 0;
+  const instead = away ? offlineWords(computer, false) : refused ? rightWords(refused, computer.name) : unknown ? `Couldn’t check for servers on ${computer.name}.` : null;
+  if (instead)
+    return (
+      <div ref={listRef} tabIndex={-1} className="absolute inset-0 flex flex-col outline-none" {...keepFocus}>
+        <EmptyState
+          icon={Globe}
+          role="status"
+          action={unknown ? (
+            <Button variant="secondary" loading={retrying} onClick={() => { setRetrying(true); void look().finally(() => setRetrying(false)); }}>
+              Try again
+            </Button>
+          ) : undefined}
+        >
+          {instead}
+        </EmptyState>
+      </div>
+    );
   let body: ReactNode;
-  if (away) body = <EmptyCard title={offlineWords(computer, false)} />;
-  else if (refused) body = <EmptyCard title={rightWords(refused, computer.name)} />;
-  else if (rows.length > 0)
+  if (rows.length > 0)
     body = (
       <ul className={CARD}>
         {rows.map((row) => (
@@ -654,9 +659,9 @@ function RemoteServers({ scope, active, onOpen, navRef }: Omit<BrowserStartPageP
       </ul>
     );
   else if (servers) body = <EmptyCard {...NOTHING_RUNS} />;
-  else body = failed ? null : <SkeletonRows label={`Checking for servers on ${computer.name}`} />;
+  else body = <SkeletonRows label={`Checking for servers on ${computer.name}`} />;
   return (
-    <StartPageColumn intro={<StartPageIntro />} focus={keepFocus} cardRoom={error !== null}>
+    <StartPageColumn intro={<StartPageIntro />} focus={keepFocus}>
       <div ref={listRef} tabIndex={-1} className="flex flex-col gap-5 outline-none" onKeyDown={moveRowFocus}>
         <section aria-labelledby={headingId} className="flex flex-col gap-2">
           <SectionHeading id={headingId} label={`Servers on ${computer.name}`} />

@@ -14,7 +14,7 @@ export interface PageComputer {
   paused?: boolean;
 }
 /** `nothing`: it isn't there yet. */
-export type InsteadOfPage = "nothing" | { failure: BrowserLoadFailureCopy } | { icon: "offline" | "right" | "paused" | "address" | "unavailable"; words: string };
+export type InsteadOfPage = "nothing" | { failure: BrowserLoadFailureCopy } | { why: "offline" | "right" | "paused" | "address" | "unavailable"; words: string };
 
 export const offlineWords = ({ name, paused }: PageComputer, page: boolean): string =>
   offlineLine(`${name} is offline.${page ? " The page loads again when it’s back." : ""}`, paused);
@@ -31,15 +31,15 @@ const time = (at: number) => new Intl.DateTimeFormat(undefined, { hour: "numeric
 export function insteadOfPage(state: RemotePageState, computer: PageComputer): InsteadOfPage | null {
   // A public site doesn't come from that computer, so one that is there stays.
   const theirs = isLoopbackUrl(state.url);
-  if (computer.reach === "away" && (theirs || !state.stands)) return { icon: "offline", words: offlineWords(computer, true) };
+  if (computer.reach === "away" && (theirs || !state.stands)) return { why: "offline", words: offlineWords(computer, true) };
   const { refused, failed, url } = state;
   if (refused) switch (refused.why) {
     // It is asked again as soon as the computer answers.
     case "offline": return "nothing";
-    case "paused": return { icon: "paused", words: `Previews are paused until ${time(refused.until ?? new Date().setUTCHours(24, 0, 0, 0))}. Chats go on.` };
-    case "address": case "not-allowed": return { icon: "address", words: "This address can’t be opened here." };
-    case "unavailable": return { icon: "unavailable", words: previewUnavailableWords(false) };
-    default: return { icon: "right", words: rightWords(refused.why, computer.name) };
+    case "paused": return { why: "paused", words: `Previews are paused until ${time(refused.until ?? new Date().setUTCHours(24, 0, 0, 0))}. Chats go on.` };
+    case "address": case "not-allowed": return { why: "address", words: "This address can’t be opened here." };
+    case "unavailable": return { why: "unavailable", words: previewUnavailableWords(false) };
+    default: return { why: "right", words: rightWords(refused.why, computer.name) };
   }
   if (failed !== null) {
     // The connection went, and not its server.
