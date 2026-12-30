@@ -39,6 +39,13 @@ describe("selection text", () => {
     expect(chatSelectionMarkdown(range)).toBe("\\# Nested prose");
     expect(performance.now() - started).toBeLessThan(300);
   });
+  it("leaves out what a person ran under a command", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<div class="zeros-md-codeblock language-sh"><pre><code>pnpm test</code></pre></div><div data-command-run="ended"><span>Exited with code 0</span><pre>1 passed</pre></div><p>After</p>';
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    expect(chatSelectionMarkdown(range)).toBe("```sh\npnpm test\n```\n\nAfter");
+  });
   it("preserves headings, blockquotes and thematic breaks in a selection", () => {
     const root = document.createElement("div");
     root.innerHTML = "<h1>One</h1><h2>Two</h2><blockquote><p>First</p><p>Second</p></blockquote><hr><p>After</p>";

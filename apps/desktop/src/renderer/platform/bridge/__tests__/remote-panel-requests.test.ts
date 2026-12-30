@@ -61,8 +61,8 @@ function setup(read: Read, open = vi.fn(async (): Promise<Answer> => ({ ok: true
     read: reads, operations: catalog, operate: refused, answer: refused, pending: refused,
     resync: refused, uncertain: async () => ok({ sends: [], pairing: view().pairing, unreadable: 0 }), checkStatus: refused, retry: refused, dismiss: refused,
   } as unknown as RemoteHostCommands;
-  const chatFinished = vi.fn<(chatKey: string) => void>();
-  const bridge = new RemoteHostBridge({ commands: gated(commands), active: () => true, now: () => 1_000, chatFinished });
+  const chatStarted = vi.fn(), chatFinished = vi.fn();
+  const bridge = new RemoteHostBridge({ commands: gated(commands), active: () => true, now: () => 1_000, chatStarted, chatFinished });
   bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
   setRemoteRouter(bridge);
 
@@ -72,7 +72,7 @@ function setup(read: Read, open = vi.fn(async (): Promise<Answer> => ({ ok: true
   const openPeer = vi.fn(async () => { throw new Error("cloud"); }) as unknown as () => Promise<CloudPeer>;
   runtime = new WorkspaceRuntimeClient({ open: openPeer, workspaces: () => [] });
   elsewhere = () => [nativeInvoke, ...local, openPeer as never];
-  return { bridge, reads, open, catalog, runtime, commands, chatFinished };
+  return { bridge, reads, open, catalog, runtime, commands, chatStarted, chatFinished };
 }
 let runtime: WorkspaceRuntimeClient;
 let elsewhere: () => ReturnType<typeof vi.fn>[];
@@ -756,13 +756,21 @@ describe("what the window is told", () => {
     expect(heard).toHaveBeenCalledTimes(2);
   });
 
-  it("says once that a chat's agent ended its turn, and nothing after a Stop", () => {
+  it("passes a failed ending from another computer", () => {
     const { bridge, chatFinished } = setup(() => ok({}));
     bridge.apply(sync);
+    bridge.apply(event(1, { kind: "done", stopReason: "failed" }));
+    expect(chatFinished.mock.calls).toEqual([[chatKey, "failed"]]);
+  });
+
+  it("says once that a chat's agent ended its turn, and nothing after a Stop", () => {
+    const { bridge, chatStarted, chatFinished } = setup(() => ok({}));
+    bridge.apply(sync);
     bridge.apply(event(1, { kind: "text", text: "a" }));
+    expect(chatStarted.mock.calls).toEqual([[chatKey]]);
     expect(chatFinished).not.toHaveBeenCalled();
     bridge.apply(event(2, { kind: "done", stopReason: "end_turn" }));
-    expect(chatFinished.mock.calls).toEqual([[chatKey]]);
+    expect(chatFinished.mock.calls).toEqual([[chatKey, "done"]]);
     bridge.apply(sync);
     bridge.apply(event(1, { kind: "text", text: "a" }));
     bridge.apply(event(2, { kind: "done", stopReason: "cancelled" }));

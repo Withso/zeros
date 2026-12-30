@@ -164,10 +164,10 @@ const CATEGORIES = [
       },
       {
         id: "browser-design-mode",
-        label: "Toggle Design Mode (in Browser)",
+        label: "Toggle Design Mode (in Browser and HTML previews)",
         keys: ["⇧⌘D"],
         control: "everywhere",
-        keywords: ["browser", "annotate", "pick", "element", "inspect"],
+        keywords: ["browser", "annotate", "pick", "element", "inspect", "html", "artifact"],
       },
       {
         id: "focus-terminal",
@@ -328,6 +328,12 @@ const CATEGORIES = [
         keys: ["⌘L"],
         control: "everywhere",
         keywords: ["selection", "quote", "reply", "context", "file", "code"],
+      },
+      {
+        id: "focus-message-box",
+        label: "Go to the message box",
+        keys: ["⌘L"],
+        keywords: ["chat", "focus", "composer", "type"],
       },
       {
         id: "open-model-picker",

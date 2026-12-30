@@ -10583,6 +10583,7 @@ export class ZerosEngine {
           sessionId, resolvedCwd: cwd, cols: msg.cols, rows: msg.rows, env,
           ...(msg.scrollbackBytes === undefined ? {} : { scrollbackBytes: msg.scrollbackBytes }),
           startCommand: { text: run, token: starting.token, read: (data) => starting.command.read(data) },
+          onSpawned: (pid) => { starting.pid = pid; },
         });
         return true;
       });

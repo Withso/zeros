@@ -123,7 +123,7 @@ export function TerminalWorkbenchLayout({
         >
           <Tooltip label={tab?.title ?? "Terminal"}>
             <div className={WORKBENCH_TITLE_CHIP_CLS}>
-              <CloudTerminalIndicator folder={folder} />
+              <CloudTerminalIndicator folder={folder} terminalId={tab?.terminalId} />
               <span className="text-fg1 min-w-0 truncate text-xs font-medium">
                 {tab?.title ?? "Terminal"}
               </span>
@@ -276,7 +276,7 @@ export function TerminalWorkbenchLayout({
                           entry.runActionId && entry.running && "pr-16",
                         )}
                       >
-                        <CloudTerminalIndicator folder={folder} />
+                        <CloudTerminalIndicator folder={folder} terminalId={entry.id} />
                         {entry.running ? (
                           <RunStream
                             size={12}

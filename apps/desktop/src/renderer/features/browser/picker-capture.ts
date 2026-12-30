@@ -8,20 +8,30 @@ function sameRect(a: SelectedElement["rect"], b: SelectedElement["rect"]): boole
 }
 
 /** Carry thumbnails over to a new pick list: an element with the same selector
- * and rect keeps its screenshot, so an unchanged pick is never captured twice. */
+ * and rect keeps its screenshot, so an unchanged pick is never captured twice.
+ * Once the page has looked for the parts, an element goes by its words, and
+ * keeps the screenshot only if a single earlier one can have been it. */
 export function reusePickerScreenshots(
   previous: readonly SelectedElement[],
   next: readonly Omit<SelectedElement, "screenshot">[],
+  /** The page says where the same parts stand now. */
+  found = false,
 ): SelectedElement[] {
   return next.map((element) => {
-    const same = previous.find(
-      (prior) =>
-        prior.screenshot &&
-        prior.selector === element.selector &&
-        sameRect(prior.rect, element.rect),
+    const same = previous.filter((prior) =>
+      found && element.text
+        ? samePart(prior, element)
+        : prior.selector === element.selector && sameRect(prior.rect, element.rect),
     );
-    return same ? { ...element, screenshot: same.screenshot } : { ...element };
+    return same.length === 1 && same[0].screenshot ? { ...element, screenshot: same[0].screenshot } : { ...element };
   });
+}
+
+function samePart(a: SelectedElement, b: Omit<SelectedElement, "screenshot">): boolean {
+  return (
+    a.text === b.text && a.tag === b.tag && a.colorIndex === b.colorIndex &&
+    a.rect.width === b.rect.width && a.rect.height === b.rect.height
+  );
 }
 
 /** Keep selection metadata immediate and bound optional thumbnails. Duplicate

@@ -115,6 +115,37 @@ describe("who decides what Codex asks", () => {
     expect(f.onPermissionRequest.mock.calls.some(([, , request]) => "autoResolution" in request)).toBe(false);
   });
 
+  it.each(["before", "after"])("keeps automatic review off a granular parent and its children when switched %s acknowledgement", async when => {
+    const f = await setup("full-access"), turn = await f.start();
+    if (when === "after") turn.accept();
+    await f.setMode("auto-edit");
+    if (when === "before") turn.accept();
+    f.started(CHILD, "child-1");
+    f.ended(CHILD, "child-1");
+    await turn.finish();
+    f.started(CHILD, "child-2");
+    f.started(THREAD, "mailbox");
+    f.ended(THREAD, "mailbox");
+    f.ended(CHILD, "child-2");
+    expect(live()).toEqual([]);
+    const next = await f.start("turn-2");
+    expect(native.runTurn.mock.calls.at(-1)![0]).toMatchObject({ approvalPolicy: "on-request", approvalsReviewer: "auto_review" });
+    next.accept();
+    await next.finish();
+  });
+
+  it.each([{ allowedApprovalsReviewers: ["auto_review"] }, { autoReview: { requiredOnModels: ["gpt-6.1-sol"] } }])(
+    "uses never throughout Full access when automatic review is mandatory (%j)", async policy => {
+      requirements = policy;
+      const f = await setup("full-access"), turn = await f.start();
+      turn.accept();
+      await turn.finish();
+      await f.adapter.loadSession({ cwd: "/tmp/proj", env: env("full-access"),
+        providerBinding: { version: 1, providerId: "codex", kind: "native", resumeId: THREAD } });
+      for (const call of [native.startThread, native.resumeThread, native.runTurn])
+        expect(call.mock.calls[0][0]).toMatchObject({ approvalsReviewer: "auto_review", approvalPolicy: "never" });
+    });
+
   it("changes in the running turn at once, both ways, and in the turns of its subagents", async () => {
     const f = await setup(), turn = await f.start();
     turn.accept();

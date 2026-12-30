@@ -115,6 +115,17 @@ describe("explicit failed-turn recovery", () => {
     expect(h.sessions.ensureSession).not.toHaveBeenCalled(); expect(h.sessions.prepareForSend).not.toHaveBeenCalled();
     expect(h.sessions.sendPrompt).not.toHaveBeenCalled(); expect(encode).not.toHaveBeenCalled();
   });
+  it("retries two refused messages together, coalescing only another click on the same message", async () => {
+    const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const second = { ...prompt, id: "u2" };
+    const h = harness({ cwd: folder, cloudOutbox: { rows: [prompt, second], states: {}, pendingCount: 0, waiting: false } });
+    h.chats.set(source.id, { ...source, folder });
+    const retry = (row: AgentTextMessage) => retryAgentTurn({ chatId: source.id, prompt: row, events: [], newChat: false }, h.dependencies);
+    await Promise.all([retry(prompt), retry(second), retry(prompt)]);
+    expect(h.sessions.recoverCloudPrompt.mock.calls).toEqual([[source.id, prompt.id, true], [source.id, second.id, true]]);
+    await retry(prompt);
+    expect(h.sessions.recoverCloudPrompt).toHaveBeenCalledTimes(3);
+  });
   it("resumes a cloud message only through the saved outbox, under the id every device picks", async () => {
     const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
     const request = { chatId: source.id, prompt, events: [output], newChat: false, resumeAs: { id: "resume-1-u1", lastStop: null } };

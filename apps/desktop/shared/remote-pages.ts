@@ -26,6 +26,8 @@ export interface RemotePageState {
   failed: number | null;
   /** `until`: when the day's allowance starts anew. */
   refused: { why: PageReason; until?: number } | null;
+  /** The person stopped it, and has asked for nothing since. Nothing else loads it again. */
+  stopped: boolean;
   /** It may have changes that aren't saved, and held back what the person did, or that its tab closes. */
   holds: false | "page" | "tab";
   /** Its site wants a name and a password. */
@@ -45,9 +47,30 @@ export interface RemotePagePicks {
   said: string[];
 }
 
-/** A picture of a part of the page, and which part that is, in the page's own pixels. */
+/** In the page's own pixels. */
+export interface RemotePageRect { x: number; y: number; width: number; height: number }
+
+/** A picture of a part of the page, and which part that is. */
 export interface RemotePagePart {
   dataUrl?: string;
-  box?: { x: number; y: number; width: number; height: number };
+  box?: RemotePageRect;
   error?: string;
+}
+
+/** Something that Annotate marks: a box, a name or a pin, and its CSS. */
+export interface RemotePageMark {
+  box: RemotePageRect;
+  look: Partial<Record<"zIndex" | "border" | "borderRadius" | "background" | "color" | "font" | "padding" | "textAlign" | "whiteSpace" | "overflow" | "textOverflow" | "boxShadow", string>>;
+  text: string;
+}
+
+/** The picture that stands in the page's place while the page goes on behind it. */
+export interface RemotePageStill {
+  number: number;
+  /** A PNG or a JPEG. Not there where the page still looks as on the one that it was compared with. */
+  picture?: Uint8Array;
+  /** What Annotate marks on it. It isn't in the picture then, so that a part of that can be sent. Not there: it is in it. */
+  marks?: RemotePageMark[];
+  /** How far the page was scrolled. */
+  scroll?: { x: number; y: number };
 }

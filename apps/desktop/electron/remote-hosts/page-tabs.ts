@@ -1,9 +1,9 @@
 // One page of another computer for each Browser tab in the window: in that computer's session, laid over the window where its
 // tab is, and driven from the tab's toolbar.
 import { randomUUID } from "node:crypto";
-import type { WebContents, WebContentsView } from "electron";
+import type { NativeImage, WebContents, WebContentsView } from "electron";
 import { isLoopbackUrl, leadsToThisComputer } from "../../shared/loopback-url";
-import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type PageReason, type RemotePagePart, type RemotePagePicks, type RemotePageState } from "../../shared/remote-pages";
+import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type PageReason, type RemotePagePart, type RemotePagePicks, type RemotePageState, type RemotePageStill } from "../../shared/remote-pages";
 import { frameLeaveWatchScript, parseFrameLeaveReport } from "../browser/frame-leave-asks";
 import { FramePermissionAsks, FrameSitePermissions, classifyFramePermission, type FrameMediaSystemAccess } from "../browser/frame-permissions";
 import { LocalCertificateAllowance, NoticeThrottle, SignInGate, httpOrigin, popupNoticeUrl } from "../browser/page-notices";
@@ -13,6 +13,7 @@ import type { CapturedPart } from "../page-part-capture";
 import { portOf } from "./page-address";
 import { PageRefused } from "./page-line";
 import { PagePicker } from "./page-picker";
+import { PageStills, alike } from "./page-stills";
 import type { PageTab, RemotePage, RemotePages } from "./remote-pages";
 
 /** The window's document that asked. Nobody else hears of its pages. */
@@ -46,6 +47,8 @@ export interface PageTabsDeps {
   icon: (contents: WebContents, url: string, named: readonly string[]) => Promise<string | null>;
   picture: (contents: WebContents) => Promise<string | null>;
   part: (contents: WebContents, region: CaptureRect, fit: boolean) => Promise<CapturedPart>;
+  /** The pictures that stand in for it: a new one, that for the window, and a part of one in its own pixels. */
+  stills: { take: (contents: WebContents) => Promise<NativeImage | null>; pack: (image: NativeImage) => Uint8Array | null; cut: (image: NativeImage, region: CaptureRect, fit: boolean) => CapturedPart };
   /** The keys that the window keeps for itself, the menu of a right click, what the page may ask the person, and how its colors
    * are set. `openHere`: a link of that computer. */
   dress: (contents: WebContents, openHere: (url: string) => void, onScreen: () => boolean) => { appearance: (to: PageAppearance) => Promise<boolean>; outOfSight: () => void };
@@ -65,6 +68,8 @@ const NUMBERS: Partial<Record<PageReason, number>> = { closed: -102, "no-name": 
 const BROKEN = -100, STOPPED = -3, NO_TUNNEL = -111, NO_ANSWER = -346;
 /** A page that hangs doesn't keep its tab. */
 const CLOSE_MS = 1_500, WATCH_AGAIN_MS = 250, HELD_MS = 1_000, ASK_AGAIN_MS = 2_000, DOING_MS = 5_000, CAME_MS = 1_000, TITLE = 1_000;
+/** The page is back, and nothing on its picture is asked for any more. */
+const STILLS_MS = 2_000;
 /** As long as this Mac's own tabs wait for an answer. */
 const LATE_MS = 30_000, TOO_LATE = -7;
 
@@ -82,6 +87,12 @@ function there(value: string): string | null {
 }
 const shown = (value: string): string => {
   try { const url = new URL(value); url.username = ""; url.password = ""; return url.href; } catch { return value; }
+};
+
+/** The same part in a picture that has more pixels. */
+const drawnAt = ({ x, y, width, height }: CaptureRect, by: number): CaptureRect => {
+  const left = Math.round(x * by), top = Math.round(y * by);
+  return { x: left, y: top, width: Math.max(1, Math.round((x + width) * by) - left), height: Math.max(1, Math.round((y + height) * by) - top) };
 };
 
 export class PageTabs {
@@ -185,7 +196,7 @@ export class Tab {
   private missed: { port: number | null; why: PageRefused } | null = null;
   /** What its tab said of the page that is still there while another is asked for. */
   private before: Pick<RemotePageState, "url" | "title" | "favicon"> | null = null;
-  /** Its address gave a file to save or nothing, and no page. */
+  /** Its address gave a file to save or nothing, or the person stopped it before there was a page. */
   private gave = false;
   private place: PagePlace | null = null;
   private window: PageWindow | null = null;
@@ -198,6 +209,15 @@ export class Tab {
   /** How large it was when it was last laid over the window. */
   private laid: { width: number; height: number; scale: number } | null = null;
   private picker: PagePicker | null = null;
+  private readonly stills = new PageStills<NativeImage>();
+  private clears: NodeJS.Timeout | null = null;
+  /** What Annotate marks is off the page, and in the window over its picture. */
+  private bare = false;
+  /** The left button went down in it and isn't up again. */
+  private pressed = false;
+  private lets: Array<() => void> = [];
+  /** Moved on each time it is laid somewhere, or goes out of sight. */
+  private laying = 0;
   private pages = 0;
   private dressed: ReturnType<PageTabsDeps["dress"]> | null = null;
   private appearance: PageAppearance = null;
@@ -223,7 +243,7 @@ export class Tab {
   private state: RemotePageState;
 
   constructor(private readonly tabs: PageTabs, private readonly owner: PageOwner, private readonly name: string, readonly hostId: string, readonly workspaceId: string) {
-    this.state = { tab: name, url: "", title: "", favicon: null, loading: false, arriving: false, stands: false, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, loaded: 0 };
+    this.state = { tab: name, url: "", title: "", favicon: null, loading: false, arriving: false, stands: false, back: false, forward: false, failed: null, refused: null, stopped: false, holds: false, signIn: null, loaded: 0 };
   }
 
   private get stands(): boolean { return this.state.stands; }
@@ -246,7 +266,7 @@ export class Tab {
     this.missed = null;
     this.gave = false;
     if (this.stands && !this.state.arriving) this.before = { url: this.state.url, title: this.state.title, favicon: this.state.favicon };
-    this.set({ url: shown(url), loading: true, arriving: true, signIn: null, holds: false, ...(!again && { title: "", favicon: null, failed: null, refused: null }) });
+    this.set({ url: shown(url), loading: true, arriving: true, signIn: null, stopped: false, holds: false, ...(!again && { title: "", favicon: null, failed: null, refused: null }) });
     this.waitFor(true);
     const turn = ++this.turn, current = () => turn === this.turn && !this.over;
     const go = () => { void this.contents?.loadURL(url).catch(() => {}); };
@@ -289,6 +309,9 @@ export class Tab {
     this.lift();
     this.leavesFull();
     this.page = this.contents = this.laid = null;
+    this.bare = false;
+    this.stills.clear();
+    this.letGo();
     this.stands = false;
     await page?.close(false);
   }
@@ -347,13 +370,14 @@ export class Tab {
       this.doing = this.held = null;
       this.leaving = false;
       if (!isSameDocument) { this.missed = null; this.gave = false; }
-      this.set({ holds: false, ...(!isSameDocument && { loading: true, arriving: true, signIn: null }) });
+      this.set({ holds: false, ...(!isSameDocument && { loading: true, arriving: true, signIn: null, stopped: false }) });
       if (!isSameDocument) this.waitFor(asked);
     });
     contents.on("did-navigate", (_event, url) => {
       if (!mine()) return;
       const { doing } = this;
       this.stands = true;
+      this.gave = false;
       this.came = performance.now();
       this.icons += 1;
       if (doing?.to !== undefined) {
@@ -412,6 +436,11 @@ export class Tab {
       // Its own link or form. What that was, only the page can say, and does so next.
       this.heldAt = performance.now();
     });
+    // Told before the page has it. A move names the button that is down, so one that nobody told of its end shows with the next.
+    contents.on("before-mouse-event", (_event, { type, button }) => {
+      if (type === "mouseDown") this.pressed ||= button === "left";
+      else if (type === (button === "left" ? "mouseUp" : "mouseMove")) this.letGo();
+    });
     contents.on("enter-html-full-screen", () => { if (mine()) { const seen = this.onScreen(); this.full = true; if (seen) this.lay(); else this.leavesFull(); } });
     contents.on("leave-html-full-screen", () => {
       if (!mine()) return;
@@ -455,14 +484,15 @@ export class Tab {
     this.waits?.unref();
   }
 
-  /** What was refused may be allowed by now. A page that still stands goes on where it was. */
+  /** What was refused may be allowed by now. A page that still stands goes on where it was, and one that is on its way comes:
+   * its server may need longer than from one time this is asked to the next. */
   again(): void {
-    if (!this.state.refused) return;
+    if (!this.state.refused || this.state.arriving) return;
     if (this.stands && !this.unsure) this.set({ refused: null });
     else this.reopens();
   }
 
-  /** By itself. A file that came isn't fetched once more for that: only the person asks for it again. */
+  /** By itself. A file that came isn't fetched once more for that, nor what was stopped: only the person asks for it again. */
   private reopens(): void {
     if (this.gave) return this.set({ failed: null, refused: null });
     this.tabs.deps.downloads()?.renew(this.name);
@@ -493,12 +523,18 @@ export class Tab {
 
   moved(): void {
     this.unsure = true;
-    const { contents, state: { refused }, tabs: { deps } } = this;
-    if (!contents && !this.gave) { if (refused) this.again(); return; }
+    const { contents, state: { refused, arriving }, tabs: { deps } } = this;
+    // What is on its way without a page yet may have asked before this, and would start in the wrong session.
+    if (!contents && !this.gave) { if (refused || arriving) this.reopens(); return; }
     const mine = ++this.asked, still = () => mine === this.asked && !this.over && this.contents === contents;
     void Promise.all([deps.allowed(this.owner, this.hostId, this.workspaceId), deps.closedOff(this.owner, this.hostId, this.workspaceId)]).then(([, closedOff]) => {
       if (!still()) return;
-      if (closedOff !== this.closedOff) { if (this.gave) void this.drop(); return this.reopens(); }
+      if (closedOff !== this.closedOff) {
+        // A page that is on its way may have been sure of the old one since.
+        this.unsure = true;
+        if (this.gave) void this.drop();
+        return this.reopens();
+      }
       this.unsure = false;
       if (this.state.refused) this.again();
     }).catch(error => {
@@ -515,21 +551,27 @@ export class Tab {
   sent(): void { this.tabs.deps.downloads()?.send(this.name); }
   back(): void { this.sent(); this.does(() => this.contents?.navigationHistory.goBack()); }
   forward(): void { this.sent(); this.does(() => this.contents?.navigationHistory.goForward()); }
-  reload(hard: boolean): void { this.sent(); this.gave = false; this.renew(hard); }
+  reload(hard: boolean): void { this.sent(); this.gave = false; this.set({ stopped: false }); this.renew(hard); }
+  /** The person pressed its address elsewhere. What they had stopped comes now, and a page that is there stays as it is. */
+  visit(): void { if (this.state.stopped && !this.stands) this.reload(false); }
   /** Its computer is back, or the person asked. */
   renew(hard = false): void {
     const { state: { failed, refused } } = this;
     if (!this.contents || !this.stands || failed !== null || refused) this.reopens();
-    else {
+    else if (!this.state.stopped) {
       this.tabs.deps.downloads()?.renew(this.name);
       this.does(() => hard ? this.contents?.reloadIgnoringCache() : this.contents?.reload());
     }
   }
   stop(): void {
+    const { arriving, loading, refused } = this.state;
     this.turn += 1;
     this.doing = null;
+    if (arriving && !this.stands) this.gave = true;
+    // That computer was away the last time. Said any longer, it would be asked for again.
+    this.set({ loading: false, ...(loading && { stopped: true }), ...(arriving && this.stays()), arriving: false, ...(arriving && refused?.why === "offline" && { refused: null }) });
+    // It says at once that it stopped, which would read like a file that came.
     this.contents?.stop();
-    this.set({ loading: false, ...(this.state.arriving && this.stays()), arriving: false });
   }
 
   /** Not for a page that sends something of its own: it stands until there is an answer. */
@@ -542,10 +584,10 @@ export class Tab {
   private isLate(): void {
     this.turn += 1;
     this.doing = null;
-    this.contents?.stop();
     this.before = null;
     this.stands = false;
     this.set({ loading: false, arriving: false, title: "", favicon: null, failed: TOO_LATE, refused: null });
+    this.contents?.stop();
   }
 
   private does(run: () => void, what: "page" | "tab" = "page", to?: string): void {
@@ -629,37 +671,77 @@ export class Tab {
   /** Its picker, also when it lost it. */
   inject(): void { if (this.state.loaded) this.picker?.load(); }
   say(message: object): void { this.picker?.say(message); }
-  /** What it shows there. `rect` is in its own pixels, as its picker has it. */
-  async part(rect: CaptureRect, fit: boolean): Promise<RemotePagePart> {
-    const { contents, laid } = this;
+  /** What it shows there, or what that picture of it did. `rect` is in its own pixels, as its picker has it. */
+  async part(rect: CaptureRect, fit: boolean, still?: number): Promise<RemotePagePart> {
+    const { contents } = this, seen = this.stills.at(still), laid = still === undefined ? this.laid : seen?.laid;
     if (!contents || !laid) return {};
     const { width, height, scale } = laid, sized = ({ x, y, width, height }: CaptureRect, by: number) => ({ x: x * by, y: y * by, width: width * by, height: height * by });
     const region = clampCaptureRegion(sized(rect, scale), { left: 0, top: 0, right: width, bottom: height }, { width, height });
     if (!region) return {};
-    const taken = await this.tabs.deps.part(contents, region, fit);
+    const taken = seen ? this.tabs.deps.stills.cut(seen.image, drawnAt(region, seen.image.getSize().width / width), fit) : await this.tabs.deps.part(contents, region, fit);
     return taken.ok ? { dataUrl: taken.dataUrl, box: sized(region, 1 / scale) } : { error: taken.error };
   }
-  /** `drawn`: with everything its picker was told to mark. */
-  async picture(drawn = false): Promise<string | null> {
-    const { contents } = this;
-    if (drawn) await this.picker?.drawn();
-    return contents && contents === this.contents ? this.tabs.deps.picture(contents) : null;
+  async picture(): Promise<string | null> { return this.contents ? this.tabs.deps.picture(this.contents) : null; }
+
+  /** The picture that stands in its place, with everything its picker was told to mark: on it while the page itself is still in
+   * sight, and else beside it. `than`: that one isn't told again when the page still looks the same. */
+  async still(than?: number): Promise<RemotePageStill | null> {
+    const { contents, bare } = this, { take, pack } = this.tabs.deps.stills, number = this.stills.next(), stood = await this.picker?.stand(number, bare);
+    const image = contents && contents === this.contents && (stood || !bare) ? await take(contents) : null, { laid } = this;
+    if (!image || !laid || contents !== this.contents || bare !== this.bare) return null;
+    const seen = this.stills.at(than), same = seen && alike(seen.image, image), picture = same ? null : pack(image);
+    if (!same && !picture) return null;
+    this.stills.keep({ number, image: same ? seen.image : image, laid });
+    this.say({ type: "zeros:picker:stand-kept", still: number });
+    return { number, ...(picture && { picture }), ...(bare && { marks: stood?.marks }), scroll: stood?.scroll };
   }
 
-  show(place: PagePlace): void {
+  /** `aside`: what somebody still holds or draws in it ends there first, and is heard. False: it was laid elsewhere by then. */
+  async show(place: PagePlace): Promise<boolean> {
+    const mine = this.laying += 1;
+    if (place.aside && this.place && !this.place.aside) {
+      do {
+        if (this.pressed) {
+          await new Promise<void>(done => { this.lets.push(done); });
+          // By then the page has it too.
+          await this.picker?.drawn();
+        }
+        await this.picker?.heard();
+        if (mine !== this.laying) return false;
+      } while (this.pressed);
+    }
+    if (!place.aside && this.bare) {
+      this.bare = false;
+      await this.picker?.stand(0, false);
+      if (mine !== this.laying) return false;
+    }
     this.place = place;
+    this.bare = !!place.aside;
     this.covered = false;
+    if (this.clears) clearTimeout(this.clears);
+    this.clears = place.aside ? null : setTimeout(() => this.stills.clear(), STILLS_MS);
+    this.clears?.unref();
     this.lay();
     this.tell();
+    return true;
+  }
+
+  private letGo(): void {
+    this.pressed = false;
+    for (const done of this.lets.splice(0)) done();
   }
 
   /** `covered`: by something of the app. In full screen it stays until the person ends that: nothing of the app is seen then. */
   hide(covered: boolean): void {
+    this.laying += 1;
     this.place = null;
     this.covered = covered;
     if (this.full) return;
     this.lift();
-    if (!covered) this.dressed?.outOfSight();
+    if (covered) return;
+    // A note can stay open without its page. What is framed for it then is cut from what the person saw of that last.
+    this.stills.keepLast();
+    this.dressed?.outOfSight();
   }
 
   private onScreen(): boolean { return this.place !== null || this.covered || this.full; }
@@ -732,6 +814,9 @@ export class Tab {
     if (this.waits) clearTimeout(this.waits);
     if (this.asks) clearTimeout(this.asks);
     if (this.loads) clearTimeout(this.loads);
+    if (this.clears) clearTimeout(this.clears);
+    this.stills.clear();
+    this.letGo();
     this.waitFor(false);
     this.lift();
     this.leavesFull();
