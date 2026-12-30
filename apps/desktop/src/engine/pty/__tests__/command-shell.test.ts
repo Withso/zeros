@@ -1,4 +1,5 @@
 // Real shells in real terminals. Each shell that this computer has takes part.
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -26,10 +27,10 @@ function home(files: Record<string, string> = {}): string {
 
 const token = "0f".repeat(16);
 
-const inBytes = (text: string) => [...Buffer.from(text)].map(byte => `\\x${byte.toString(16)}`).join("");
+const inBytes = (text: string) => [...Buffer.from(text)].map(byte => `\\x${byte.toString(16).padStart(2, "0")}`).join("");
 
 /** `limited`: a bash without files. On Linux nothing outside can signal it. `closed`: our own words can't open /dev/tty. */
-function terminal(shell: string, options: { command?: string; home?: string; limited?: boolean; closed?: boolean; env?: Record<string, string> } = {}) {
+function terminal(shell: string, options: { command?: string; home?: string; limited?: boolean; closed?: boolean; text?: string; env?: Record<string, string> } = {}) {
   const folder = options.home ?? home();
   const env: Record<string, string> = { HOME: folder, PATH: "/usr/bin:/bin", TERM: "xterm-256color", LANG: mac ? "en_US.UTF-8" : "C.UTF-8", USER: "person", SHELL: shell, ...options.env };
   const args = options.limited ? ["--noprofile", "--norc", "-i"] : ["-l"];
@@ -37,7 +38,7 @@ function terminal(shell: string, options: { command?: string; home?: string; lim
   const command = new TerminalCommand(token);
   let killed = false;
   const launch = options.command === undefined ? { file: shell, args } : commandShellLaunch(shell, args, options.command, token, { stopKey: options.limited && linux })!;
-  const pty = spawnPty(launch.file, options.closed ? launch.args.map(arg => arg.replaceAll(inBytes("/dev/tty"), () => inBytes("/dev/no/tty"))) : launch.args,
+  const pty = spawnPty(launch.file, options.closed ? launch.args.map(arg => arg.replaceAll(inBytes("/dev/tty"), () => inBytes("/dev/no/tty"))) : options.text ? launch.args.map(arg => arg.replaceAll(inBytes(listed), () => inBytes(options.text!)).replaceAll(inBytes(waits), () => inBytes(waitsAndSays))) : launch.args,
     { cwd: folder, env, cols: 100, rows: 30, name: "xterm-256color" });
   let shown = "", output = "", closed: number | undefined;
   const waiting = new Set<() => void>();
@@ -46,7 +47,9 @@ function terminal(shell: string, options: { command?: string; home?: string; lim
     for (const part of parts) if (part.end === undefined) { shown += part.data; if (part.command) output += part.data; }
     changed();
   };
+  const born = Date.now(); let raw = "";
   pty.onData(data => {
+    raw += `${Date.now() - born}:${data}`;
     // A shell that asks what the terminal is waits for the answer.
     if (data.includes("\x1b[c") || data.includes("\x1b[0c")) pty.write("\x1b[?62;c");
     take(options.command === undefined ? [{ data }] : command.read(data));
@@ -58,7 +61,7 @@ function terminal(shell: string, options: { command?: string; home?: string; lim
     waiting.add(look); look();
   });
   return {
-    pty, command, folder, until,
+    pty, command, folder, until, get raw() { return raw; }, get age() { return Date.now() - born; },
     // fish says each folder it goes to, which no terminal shows.
     // eslint-disable-next-line no-control-regex -- terminal sequences
     get output() { return output.replaceAll("\r\n", "\n").replace(/\x1b\]7;.*?(?:\x07|\x1b\\)/g, ""); },
@@ -525,3 +528,70 @@ it("takes the longest command that a terminal takes, also quoted once more", () 
 });
 
 it("has a shell to try", () => { expect(shells.length > 0 || process.platform === "win32").toBe(true); });
+
+const listed = "    if [ ! \"$here\" ]; then\n      set -- $(ps -o tty= -p $$)\n      # Without a terminal, \"?\" would stand for every program that has none.\n      case $1 in *[0-9]) here=$1;; *) return 1;; esac\n    fi\n    # Of this terminal only, and without its name: a Mac goes through all of /dev for each name that it says.\n    list=$(ps -t \"$here\" -o pid= -o ppid= -o stat=) || return\n    last=7 own=\" $$ $PPID \"\n    while read -r id from state; do\n", waits = "builtin wait; }; } 2>/dev/null", waitsAndSays = "echo \"turn fallback\" >>\"$HOME/ps.log\"; builtin jobs -l >>\"$HOME/ps.log\"; builtin wait; echo \"turn waited $?\" >>\"$HOME/ps.log\"; }; } 2>/dev/null";
+const textNow = "    if [ ! \"$here\" ]; then\n      set -- $(ps -o tty= -p $$); echo \"turn name $? $*\" >>\"$HOME/ps.log\"\n      # Without a terminal, \"?\" would stand for every program that has none.\n      case $1 in *[0-9]) here=$1;; *) return 1;; esac\n    fi\n    # Of this terminal only, and without its name: a Mac goes through all of /dev for each name that it says.\n    list=$(ps -t \"$here\" -o pid= -o ppid= -o stat=) || { echo \"turn no list $?\" >>\"$HOME/ps.log\"; return 1; }\n    echo \"turn $turn\" >>\"$HOME/ps.log\"; echo \"$list\" >>\"$HOME/ps.log\"\n    last=7 own=\" $$ $PPID \"\n    while read -r id from state; do\n", textBetter = "    until [ \"$here\" ]; do\n      set -- $(ps -o tty= -p $$); echo \"turn name $? $*\" >>\"$HOME/ps.log\"\n      case $1 in *[0-9]) here=$1;; *) asked=$((asked + 1)); [ $asked -lt 9 ] || return 1;; esac\n    done\n    # Of this terminal only, and without its name: a Mac goes through all of /dev for each name that it says.\n    list=$(ps -t \"$here\" -o pid= -o ppid= -o stat=) || { echo \"turn no list $?\" >>\"$HOME/ps.log\"; return 1; }\n    echo \"turn $turn\" >>\"$HOME/ps.log\"; echo \"$list\" >>\"$HOME/ps.log\"\n    last=7 own=\" $$ $PPID \"\n    while read -r id from state; do\n";
+// For one run on a Mac, and then taken out again: which programs stay alive after a stop, and what the lists of programs said.
+describe.skipIf(!mac)("programs after a stop", () => {
+  const note = (title: string, text: string) => console.log(`\n::notice title=${title}::${text.replace(/[\r\n]+/g, " | ").replaceAll("\x1b", "ESC").replaceAll("\x07", "BEL")}`);
+  const ps = (...args: string[]) => new Promise<{ out: string; ms: number }>(resolve => { const from = Date.now(); execFile("/bin/ps", args, (_error, out) => resolve({ out, ms: Date.now() - from })); });
+  const alive = (id: string) => { try { process.kill(Number(id), 0); return true; } catch { return false; } };
+  /** Terminals that were there before, and close one after another within `seconds`. */
+  const older = (count: number, seconds: number) => {
+    let closed = 0, wrong = 0;
+    const all = Array.from({ length: count }, (_, index) => new Promise<void>(resolve => spawn("/usr/bin/script", ["-q", "/dev/null", "/bin/sleep", String(1.5 + seconds * index / count)], { stdio: "ignore" }).on("close", code => { closed++; if (code) wrong++; resolve(); })));
+    return { closed: () => closed, over: async () => { await Promise.all(all); return `${closed} older terminals closed${wrong ? `, ${wrong} with an error` : ""}`; } };
+  };
+  it("says how often a list leaves out a program while older terminals close", async () => {
+    const said = new Map<string, { asked: number; wrong: number; times: number[] }>();
+    let closings = "";
+    for (let round = 0; round < 3; round++) {
+      const others = older(60, 8);
+      await new Promise(resolve => setTimeout(resolve, 700));
+      const it = terminal("/bin/bash", { command: "for i in 1 2 3 4 5 6; do sleep 300 & echo pid $!; done; echo go; wait", limited: true });
+      try {
+        await it.prints("go\r\n");
+        const ids = [...it.output.matchAll(/pid (\d+)/g)].map(found => found[1]!), at = (await Promise.all([1, 2, 3].map(() => ps("-o", "tty=", "-p", ids[0]!)))).map(({ out }) => out.trim()).find(name => /\d$/.test(name))!;
+        const rows = (out: string) => new Map(out.trim().split("\n").map(row => row.trim().split(/\s+/)).map(([pid, tty]) => [pid!, tty ?? ""]));
+        const forms: [string, string[], (out: string) => boolean][] = [
+          ["all with tty", ["-A", "-o", "pid=,tty="], out => ids.some(id => rows(out).get(id) !== at)],
+          ["all with tdev", ["-A", "-o", "pid=,tdev="], out => ids.some(id => !/\d$/.test(rows(out).get(id) ?? ""))],
+          ["of one terminal", ["-t", at, "-o", "pid="], out => ids.some(id => !rows(out).has(id))],
+          ["the name of one", ["-o", "tty=", "-p", ids[0]!], out => out.trim() !== at],
+        ];
+        while (others.closed() < 60) for (const [name, args, wrong] of forms) {
+          const { out, ms } = await ps(...args), one = said.get(name) ?? { asked: 0, wrong: 0, times: [] };
+          said.set(name, one); one.asked++; one.times.push(ms); if (wrong(out)) one.wrong++;
+        }
+      } finally { await it.close(); }
+      closings = await others.over();
+    }
+    note("Lists", `3 times ${closings}; ${[...said].map(([name, one]) => { one.times.sort((a, b) => a - b); return `${name}: wrong ${one.wrong} of ${one.asked} times (${one.times[one.times.length >> 1]} ms, up to ${one.times.at(-1)} ms)`; }).join("; ")}`);
+  }, 120_000);
+
+  const commands = [`sh -c 'echo one $$; exec sleep 300' & sh -c 'echo two $$; exec sleep 300' & wait`,
+    `sh -c 'echo one $$; exec sleep 300' &\nsh -c 'echo two $$; exec sleep 300'\necho after`,
+    `sh -c 'sh -c "trap \\"\\" HUP INT TERM; echo one \\$\\$; exec sleep 300" & exec sh -c "trap \\"\\" HUP INT TERM; echo two \\$\\$; exec sleep 300"' & wait`];
+  const stopped = async (number: number, text: string, how: string) => {
+    const it = terminal(found("zsh")!, { command: commands[number]!, text });
+    try {
+      await it.until("both programs", () => /one \d+\s/.test(it.output) && /two \d+\s/.test(it.output));
+      const names = [...it.output.matchAll(/(one|two) (\d+)/g)].map(([, name, id]) => [name!, id!] as const), at = it.age, from = Date.now();
+      it.stop();
+      await it.ended();
+      const ms = Date.now() - from, says = it.raw;
+      for (const until = Date.now() + 2_000; Date.now() < until && names.some(([, id]) => alive(id));) await new Promise(resolve => setTimeout(resolve, 20));
+      const left = names.filter(([, id]) => alive(id)), log = existsSync(path.join(it.folder, "ps.log")) ? readFileSync(path.join(it.folder, "ps.log"), "utf8") : "";
+      if (left.length || it.killed) {
+        note(left.length ? "Alive" : "Last resort", `${how}, command ${number + 1}, stays: ${left.map(([name]) => name).join(" and ") || "none"}, end ${JSON.stringify(it.command.end)} after ${ms} ms, killed ${it.killed}, heard its ending ${it.command.stops}; ${names.map(names => names.join(" ")).join(", ")}, shell ${it.pty.pid}; now: ${left.length ? (await ps("-o", "pid=,ppid=,pgid=,stat=,tty=,command=", "-p", left.map(([, id]) => id).join(","))).out.trim() : ""}; log: ${log.trim() || "none"}; stopped at ${at}: ${says.slice(-300)}`);
+        for (const [, id] of left) try { process.kill(Number(id), "SIGKILL"); } catch { /* it is gone */ }
+      }
+      return { number, left: left.length, killed: it.killed, ms, names: log.match(/^turn name .*/gm) ?? [] };
+    } finally { await it.close(); }
+  };
+  it("stops twelve at once", async () => {
+    const ways = { "4006": textNow, "asks again": textBetter }, all: Record<string, Awaited<ReturnType<typeof stopped>>[]> = { "4006": [], "asks again": [] };
+    for (let round = 0; round < 12; round++) { const how = round % 2 ? "asks again" : "4006"; all[how]!.push(...await Promise.all(Array.from({ length: 12 }, (_, index) => stopped(index % 3, ways[how], how)))); }
+    for (const [how, stops] of Object.entries(all)) note("Twelve at once", `${how}: ${[0, 1, 2].map(number => { const of = stops.filter(stop => stop.number === number), times = of.map(stop => stop.ms).sort((a, b) => a - b); return `command ${number + 1}: ${of.filter(stop => stop.left).length} of ${of.length} left a program, ${of.filter(stop => stop.killed).length} last resort, ${times[times.length >> 1]} ms, up to ${times.at(-1)} ms`; }).join("; ")}; asked for the name ${stops.flatMap(stop => stop.names).length} times, without an answer ${stops.flatMap(stop => stop.names).filter(name => !/\d$/.test(name)).length} (${[...new Set(stops.flatMap(stop => stop.names).filter(name => !/\d$/.test(name)))].join(", ")})`);
+  }, 240_000);
+});
