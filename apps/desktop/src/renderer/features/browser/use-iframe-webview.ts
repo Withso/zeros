@@ -996,71 +996,8 @@ export function useIframeWebview(
   // did-frame-finish-load hook) and activates by postMessage. Only screenshot
   // capture needs IPC, since only main can call capturePage.
 
-  /** Capture a screenshot of the picked element via main process.
-   *  Element rect comes from the picker in iframe-viewport CSS
-   *  coords; we translate to main-window CSS coords by adding the
-   *  iframe's bounding rect, then clamp to the visible iframe area
-   *  so spillover (element scrolled partly off-screen) doesn't
-   *  blow up capturePage. Main clamps again to the named iframe's
-   *  on-screen bounds, because the rect is page-controlled. */
   const captureFrameRect = useCallback(
-    async (
-      rect: SelectedElement["rect"],
-      fit: boolean,
-    ): Promise<FrameCaptureShot<PickerCaptureRect>> => {
-      if (!isElectron() || !frameName) return {};
-      const iframe = ref.current;
-      if (!iframe || !iframe.isConnected || iframe.closest("[inert]"))
-        return {};
-      if (
-        typeof iframe.checkVisibility === "function" &&
-        !iframe.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-      )
-        return {};
-      const ifr = iframe.getBoundingClientRect();
-      // Canvas frames can be panned beyond an overflow-hidden ancestor. Clamp
-      // to every clipping ancestor as well as the iframe itself so capturePage
-      // never screenshots browser chrome or a neighboring variant where the
-      // selected element is not actually visible.
-      const clips: Array<{
-        left?: number;
-        right?: number;
-        top?: number;
-        bottom?: number;
-      }> = [];
-      for (let ancestor = iframe.parentElement; ancestor; ) {
-        const style = window.getComputedStyle(ancestor);
-        const bounds = ancestor.getBoundingClientRect();
-        const clipX = /(auto|hidden|scroll|clip)/.test(style.overflowX);
-        const clipY = /(auto|hidden|scroll|clip)/.test(style.overflowY);
-        if (clipX || clipY) {
-          clips.push({
-            ...(clipX ? { left: bounds.left, right: bounds.right } : {}),
-            ...(clipY ? { top: bounds.top, bottom: bounds.bottom } : {}),
-          });
-        }
-        ancestor = ancestor.parentElement;
-      }
-      const region = computePickerCaptureBox({
-        frame: ifr,
-        layout: { width: iframe.offsetWidth, height: iframe.offsetHeight },
-        element: rect,
-        window: { width: window.innerWidth, height: window.innerHeight },
-        clips,
-      });
-      if (!region) return {};
-      try {
-        const res = await nativeInvoke<{ ok: boolean; dataUrl?: string; error?: string }>(
-          "iframe-picker:capture-region",
-          { frameName, ...region.window, ...(fit ? { fit: true } : {}) },
-        );
-        if (res.ok && typeof res.dataUrl === "string")
-          return { dataUrl: res.dataUrl, box: region.viewport };
-        return typeof res.error === "string" ? { error: res.error } : {};
-      } catch {
-        return {};
-      }
-    },
+    (rect: SelectedElement["rect"], fit: boolean) => captureFramePart(ref.current, frameName, rect, fit),
     [frameName],
   );
 
@@ -1203,6 +1140,72 @@ export function useIframeWebview(
   };
 }
 
+/** Capture a screenshot of the picked element via main process.
+ *  Element rect comes from the picker in iframe-viewport CSS
+ *  coords; we translate to main-window CSS coords by adding the
+ *  iframe's bounding rect, then clamp to the visible iframe area
+ *  so spillover (element scrolled partly off-screen) doesn't
+ *  blow up capturePage. Main clamps again to the named iframe's
+ *  on-screen bounds, because the rect is page-controlled. */
+export async function captureFramePart(
+  iframe: HTMLIFrameElement | null,
+  frameName: string | undefined,
+  rect: SelectedElement["rect"],
+  fit: boolean,
+): Promise<FrameCaptureShot<PickerCaptureRect>> {
+  if (!isElectron() || !frameName) return {};
+  if (!iframe || !iframe.isConnected || iframe.closest("[inert]"))
+    return {};
+  if (
+    typeof iframe.checkVisibility === "function" &&
+    !iframe.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+  )
+    return {};
+  const ifr = iframe.getBoundingClientRect();
+  // Canvas frames can be panned beyond an overflow-hidden ancestor. Clamp
+  // to every clipping ancestor as well as the iframe itself so capturePage
+  // never screenshots browser chrome or a neighboring variant where the
+  // selected element is not actually visible.
+  const clips: Array<{
+    left?: number;
+    right?: number;
+    top?: number;
+    bottom?: number;
+  }> = [];
+  for (let ancestor = iframe.parentElement; ancestor; ) {
+    const style = window.getComputedStyle(ancestor);
+    const bounds = ancestor.getBoundingClientRect();
+    const clipX = /(auto|hidden|scroll|clip)/.test(style.overflowX);
+    const clipY = /(auto|hidden|scroll|clip)/.test(style.overflowY);
+    if (clipX || clipY) {
+      clips.push({
+        ...(clipX ? { left: bounds.left, right: bounds.right } : {}),
+        ...(clipY ? { top: bounds.top, bottom: bounds.bottom } : {}),
+      });
+    }
+    ancestor = ancestor.parentElement;
+  }
+  const region = computePickerCaptureBox({
+    frame: ifr,
+    layout: { width: iframe.offsetWidth, height: iframe.offsetHeight },
+    element: rect,
+    window: { width: window.innerWidth, height: window.innerHeight },
+    clips,
+  });
+  if (!region) return {};
+  try {
+    const res = await nativeInvoke<{ ok: boolean; dataUrl?: string; error?: string }>(
+      "iframe-picker:capture-region",
+      { frameName, ...region.window, ...(fit ? { fit: true } : {}) },
+    );
+    if (res.ok && typeof res.dataUrl === "string")
+      return { dataUrl: res.dataUrl, box: region.viewport };
+    return typeof res.error === "string" ? { error: res.error } : {};
+  } catch {
+    return {};
+  }
+}
+
 /** The page a picker is in: a frame of this window, or a page that main has. What it is, and whom it hears, only this side
  * knows. An element it names still has to be of a page with an origin (picker-message-guard.ts). */
 export interface PickerPage {
@@ -1220,6 +1223,8 @@ export interface PickerPage {
   capture: (rect: PickerCaptureRect, fit: boolean) => Promise<FrameCaptureShot<PickerCaptureRect>>;
   /** The person's own app, whose ⌥+click may write into a chat draft without a review. */
   isOwnApp: (origin: string) => boolean;
+  /** A page of Zeros' own, in a frame without an origin. */
+  closedOff?: true;
 }
 
 /** Picking on one page: its picks and their pictures, pins, regions and Fork. `documentGenerationRef` counts its documents. */
@@ -1541,7 +1546,7 @@ export function usePagePicker(
         if (!selectionLimiterRef.current(performance.now())) return;
         const sanitized = sanitizePickerSelection(
           (msg as { payload?: unknown }).payload,
-          { origin, viewport: page.viewport() },
+          { origin, viewport: page.viewport(), closedOff: page.closedOff },
         );
         if (!sanitized) return; // Drop a malformed or forged selection.
         // ⌥+click writes straight into a chat draft without the chip review
@@ -1582,7 +1587,7 @@ export function usePagePicker(
         // Bounded length; malformed entries are skipped.
         const valid = sanitizePickerBatch(
           (msg as { elements?: unknown }).elements,
-          { origin, viewport: page.viewport() },
+          { origin, viewport: page.viewport(), closedOff: page.closedOff },
         );
         if (!valid || valid.length === 0) return;
         const generation = documentGenerationRef.current;
@@ -1612,6 +1617,7 @@ export function usePagePicker(
         const update = sanitizePickerPicks(msg, {
           origin,
           viewport: page.viewport(),
+          closedOff: page.closedOff,
         });
         if (!update) return;
         const generation = documentGenerationRef.current;

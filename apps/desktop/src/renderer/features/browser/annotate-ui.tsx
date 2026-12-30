@@ -39,7 +39,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/renderer/shared/ui/primitives/dropdown-menu";
-import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { IconButton, type IconButtonSize } from "@/renderer/shared/ui/primitives/icon-button";
 import { PanelHeader } from "@/renderer/shared/ui/primitives/panel-header";
 import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
 import { Switch } from "@/renderer/shared/ui/primitives/switch";
@@ -112,6 +112,7 @@ export function AnnotateToggleButton({
   disabled,
   noteCount,
   onToggle,
+  size = "standard",
 }: {
   active: boolean;
   /** An http(s) page is open. */
@@ -120,6 +121,7 @@ export function AnnotateToggleButton({
   disabled: boolean;
   noteCount: number;
   onToggle: () => void;
+  size?: IconButtonSize;
 }) {
   const unavailable = !available || disabled;
   const shortcut = useShortcutText("browser-design-mode");
@@ -131,7 +133,7 @@ export function AnnotateToggleButton({
   return (
     <Tooltip label={label} shortcut={available ? shortcut : undefined}>
       <IconButton
-        size="standard"
+        size={size}
         className="relative focus-visible:border-transparent focus-visible:ring-0"
         // Unavailable stays hoverable, so its reason shows as the tooltip.
         aria-disabled={unavailable || undefined}

@@ -11,7 +11,7 @@ import { useWorkspaceStore } from "../../../state/workspace-store";
 import { registerLiveChatFileStager } from "../../agent/composer-file-attachment-delivery";
 import type { AnnotatePages, AnnotateSegment } from "../annotate-model";
 import { ANNOTATE_STORAGE_KEY, addAnnotateNote, annotateDraftFor, annotateNotesFor, keepAnnotateNotes, resetAnnotateNotesForTesting, setAnnotateDraft, type AnnotateNotesPlace } from "../annotate-notes-store";
-import { AnnotateBar, useAnnotateCards } from "../annotate-ui";
+import { AnnotateBar, AnnotateToggleButton, useAnnotateCards } from "../annotate-ui";
 import { browserNotices, resetBrowserNoticesForTests } from "../browser-notice-store";
 import { useAnnotateSession, type AnnotateSession, type AnnotateWebview } from "../use-annotate-session";
 
@@ -25,12 +25,12 @@ const words = (segments: readonly AnnotateSegment[]) => segments.map(part => par
 const noted = (text: string, pageUrl = PAGE) => ({ pageUrl, segments: [{ type: "text" as const, text }], items: [] });
 
 let root: Root, host: HTMLDivElement, session: AnnotateSession, kept: AnnotateNotesPlace, page: string, chat: string | null;
-const opened: string[] = [], sent: Array<[string, string]> = [];
+const opened: string[] = [], sent: Array<[string, string]> = [], done: string[] = [];
 let webview = { selectedElements: [], picksMeta: { reason: "reset", activeIndex: -1 }, pageSpaceHeld: false, designModeActive: true, state: { isLoading: false },
   ...Object.fromEntries(["setDesignMode", "clearSelectedElements", "removeSelectedElementAt", "movePick", "holdSpace", "lightPick", "setPins", "highlightPin", "setRegions", "captureRegion"].map(name => [name, vi.fn()])) } as unknown as AnnotateWebview;
 
 function Probe() {
-  session = useAnnotateSession({ scope: SCOPE, active: true, annotating: true, pageUrl: page, webview, tabFrame: () => host, dispatch: () => {}, onNavigate: to => opened.push(to), place: kept, chat: () => chat });
+  session = useAnnotateSession({ scope: SCOPE, active: true, annotating: true, pageUrl: page, webview, tabFrame: () => host, dispatch: () => {}, onNavigate: to => opened.push(to), place: kept, chat: () => chat, onSent: to => done.push(to) });
   useAnnotateCards(session, "files:cards");
   return createElement(TooltipProvider, null, createElement(AnnotateBar, {
     session, pageUrl: page, onLeave: () => {}, menuLabel: "More file actions", menu: createElement(DropdownMenuItem, null, "Open in Files"),
@@ -45,7 +45,7 @@ beforeEach(async () => {
   localStorage.clear();
   resetAnnotateNotesForTesting();
   resetBrowserNoticesForTests();
-  opened.length = sent.length = 0;
+  opened.length = sent.length = done.length = 0;
   [page, chat] = [PAGE, "chat-of-the-card"];
   kept = keepAnnotateNotes(KEY, FILES);
   useWorkspaceStore.setState({ activeChatId: "chat-in-front" } as never);
@@ -82,6 +82,37 @@ it("sends to the chat it was given, by the names it was given, and says so where
   await act(async () => session.sendNotes());
   expect(cards().map(({ title }) => title)).toEqual(["Open a chat to send these notes"]);
   for (const over of stop) over();
+});
+
+it("says when notes have left for the chat, and only then", async () => {
+  const stop = stager("chat-of-the-card");
+  const writes = async (text: string) => { await act(async () => session.onNoteChange([{ type: "text", text }])); await act(async () => session.submitNote()); };
+  const pick = async (selector: string) => {
+    webview = { ...webview, selectedElements: [{ selector, tag: "h1", componentName: null, rect: { x: 1, y: 1, width: 9, height: 9 }, click: { x: 1, y: 1 }, altKey: false, hasShadowRoot: false, href: PAGE, colorIndex: 0 }] };
+    await draw();
+  };
+  await pick("#kept");
+  await act(async () => session.setMultiEdit(true));
+  await writes("Kept for later");
+  expect([session.notes.length, done]).toEqual([1, []]);
+  await act(async () => session.setMultiEdit(false));
+  chat = null;
+  await act(async () => session.sendNotes());
+  expect(done).toEqual([]);
+  chat = "chat-of-the-card";
+  await act(async () => session.sendNotes());
+  expect(done).toEqual(["chat-of-the-card"]);
+  await pick("#one");
+  await writes("One at once");
+  expect(done).toEqual(["chat-of-the-card", "chat-of-the-card"]);
+  stop();
+});
+
+it("has a smaller button for a row of smaller ones", async () => {
+  for (const [size, cls] of [[undefined, "size-7"], ["dense", "size-6"], ["compact", "size-6"]] as const) {
+    await act(async () => root.render(createElement(TooltipProvider, null, createElement(AnnotateToggleButton, { active: false, available: true, disabled: false, noteCount: 0, onToggle: () => {}, ...(size && { size }) }))));
+    expect(host.querySelector('[aria-label="Toggle Annotate Mode"]')!.className.split(" ")).toContain(cls);
+  }
 });
 
 it("changes nothing in the Browser's notes, whatever is done with its own", async () => {

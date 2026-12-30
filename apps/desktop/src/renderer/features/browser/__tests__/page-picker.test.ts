@@ -202,6 +202,29 @@ it("leaves it to the page's side who is heard, and asks for no origin around pin
   expect([taken, captured]).toMatchObject([{ screenshot: "data:image/png;base64,AAAA", elements: [] }, [{ x: 1, y: 2, width: 30, height: 40 }]]);
 });
 
+/** A page of Zeros' own reports the origin "null", as many pages do that nobody may pick in. */
+it.each([[true, ["#title"], ["#total"]], [undefined, [], []]])("takes the picks of a page without an origin only from a closed-off frame (%s)", async (closedOff, single1, picks1) => {
+  let hear: Parameters<PickerPage["listen"]>[0] = () => {}, picker!: ReturnType<typeof usePagePicker>;
+  const documents = { current: 0 }, page: PickerPage = {
+    viewport: () => ({ width: 800, height: 600 }), keys: () => ({ windowFocused: true, frameFocused: true }), post: () => {}, inject: () => {}, isOwnApp: () => false,
+    listen: next => { hear = next; return () => {}; }, capture: async rect => ({ dataUrl: "data:image/png;base64,AAAA", box: rect }), ...(closedOff && { closedOff }),
+  };
+  const Probe = () => { picker = usePagePicker(page, documents, false, { active: true, livePicks: true }); return null; };
+  const selected = () => picker.selectedElements.map(({ selector }) => selector);
+  await act(async () => root.render(createElement(Probe)));
+  await act(async () => picker.setDesignMode(true));
+  await act(async () => hear(single("#title", { href: "about:srcdoc" }), "null"));
+  expect(selected()).toEqual(single1);
+  await act(async () => hear(picks("toggle", "#total"), "null"));
+  expect(selected()).toEqual(picks1);
+  await act(async () => hear({ type: "zeros:picker:batch-selected", elements: [pick("#a", { href: "" }), pick("#b")], click: { x: 1, y: 1 } }, "null"));
+  expect(selected()).toEqual(closedOff ? ["#a", "#b"] : []);
+  // A web page in that place is not the page that Zeros put there.
+  if (closedOff) await act(async () => hear(single("#web"), "http://localhost:3000"));
+  expect(selected()).not.toContain("#web");
+  expect(picker.selectedElements.every(({ href }) => href === "")).toBe(true);
+});
+
 describe("a frame of the window", () => {
   it("hears nobody but its own page", async () => {
     world = await frame();

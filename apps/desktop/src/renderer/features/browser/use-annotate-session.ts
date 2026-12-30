@@ -168,6 +168,8 @@ interface Options {
   chat?: () => string | null;
   /** Annotate can end here without the person, so what they changed in a saved note is kept as well. */
   keepsEdits?: boolean;
+  /** Notes are in that chat's message box now. */
+  onSent?: (chatId: string) => void;
 }
 
 const chatInFront = () => useWorkspaceStore.getState().activeChatId;
@@ -215,6 +217,7 @@ export function useAnnotateSession({
   place = BROWSER_NOTES,
   chat = chatInFront,
   keepsEdits = false,
+  onSent,
 }: Options) {
   const { pages } = place;
   const pageKey = pages.key(pageUrl);
@@ -246,8 +249,8 @@ export function useAnnotateSession({
 
   const webviewRef = useRef(webview);
   webviewRef.current = webview;
-  const optionsRef = useRef({ scope, pageUrl, onNavigate, dispatch, tabFrame, place, chat });
-  optionsRef.current = { scope, pageUrl, onNavigate, dispatch, tabFrame, place, chat };
+  const optionsRef = useRef({ scope, pageUrl, onNavigate, dispatch, tabFrame, place, chat, onSent });
+  optionsRef.current = { scope, pageUrl, onNavigate, dispatch, tabFrame, place, chat, onSent };
   const annotatingRef = useRef(annotating);
   annotatingRef.current = annotating;
 
@@ -968,6 +971,7 @@ export function useAnnotateSession({
         openChat(staged.chatId);
       } }],
     });
+    optionsRef.current.onSent?.(staged.chatId);
   }, [segmentsOf, multiEdit, finishNote, showCard, openChat]);
   const deleteNote = useCallback(() => {
     const current = noteRef.current;
@@ -1100,6 +1104,7 @@ export function useAnnotateSession({
         } },
       ],
     });
+    optionsRef.current.onSent?.(staged.chatId);
   }, [showCard, openChat]);
 
   const anyRegionCapturing = useStore(useRegionMediaStore, (state) =>
