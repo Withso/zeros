@@ -35,9 +35,6 @@ const ALLOW_UNINVOKED = new Set([
   // adopts it in F1-7 (S3 Part 4). Until then there is no nativeInvoke site.
   "cloud_workspace_outbox_enqueue",
   "cloud_workspace_outbox_list",
-  // Main puts the picker into the page of an HTML file or artifact first;
-  // Annotate in Files and in the artifact's card calls it next.
-  "html-frame:place-picker",
 ]);
 
 /** Pull the string literals out of `ALLOWED_COMMANDS = new Set<string>([ … ])`. */

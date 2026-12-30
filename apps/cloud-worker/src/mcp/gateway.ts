@@ -14,6 +14,7 @@ import { reportMcpProgress, type McpProgressToken } from "@zeros/protocol/mcp-pr
 import { McpHttpLauncher, resolveMcpCwd } from "./launcher";
 import { limitMcpResponse, MAX_MCP_RESPONSE_BYTES } from "./response-limit";
 import { mcpFailure, mcpFailureError } from "./failure";
+import { CLOUD_INPUT_TIMEOUT_MS, MCP_INPUT_BUDGET_MS } from "../drivers/shared/native-input";
 import { McpRuntimeActivity } from "./runtime-activity";
 import { mcpToolMode, type McpToolApprovalRequest, type McpToolDecision, type McpToolMode } from "./tool-permissions";
 
@@ -54,6 +55,31 @@ const SIGN_IN_WAIT_MS = 15 * 60_000;
  * at ≤4 a minute, half a busy agent's budget (agents/zstack/playbooks/cloud-cost.md). */
 const SIGN_IN_POLL_MS = 5_000, SIGN_IN_POLL_MAX_MS = 30_000;
 const TOOL_CALL_TIMEOUT_MS = 120_000;
+
+// Elicitation has its own request id and no parent call id. Pause only calls
+// already running on this MCP connection when the question arrives.
+function toolDeadline(remaining: number) {
+  const controller = new AbortController();
+  let started = performance.now(), waiting = 0;
+  let timer = setTimeout(() => controller.abort(), remaining);
+  return {
+    signal: controller.signal,
+    pause() {
+      if (++waiting === 1) {
+        clearTimeout(timer);
+        remaining -= performance.now() - started;
+      }
+    },
+    resume() {
+      if (--waiting === 0) {
+        started = performance.now();
+        timer = setTimeout(() => controller.abort(), remaining);
+      }
+    },
+    dispose() { clearTimeout(timer); },
+  };
+}
+
 interface Entry {
   config: RuntimeMcpServer; signature: string; credential: string; controller: AbortController;
   authorizationEpoch: number;
@@ -246,6 +272,7 @@ export class McpGateway {
         capabilities: session.client.getServerCapabilities() ?? {}, instructions: this.redact(entry, { instructions: session.client.getInstructions() }).instructions,
       });
       session.server = server;
+      const calls = new Set<ReturnType<typeof toolDeadline>>();
       const handle = async (request: McpRequest, extra: { signal: AbortSignal; sendNotification(notification: Notification): Promise<void> }, token: McpProgressToken | undefined, quiet: () => void): Promise<Result> => {
         if (request.method === "tools/call") {
           const name = String(request.params?.name), mode = this.toolMode(session, name);
@@ -258,9 +285,12 @@ export class McpGateway {
           }
         }
         const forward = () => this.call(async () => {
+          const timeout = request.method === "tools/list" ? this.options.toolListTimeoutMs ?? TOOL_LIST_TIMEOUT_MS : this.options.toolCallTimeoutMs ?? TOOL_CALL_TIMEOUT_MS;
+          const clock = request.method === "tools/call" ? toolDeadline(timeout) : undefined;
+          if (clock) calls.add(clock);
           try {
-            const timeout = request.method === "tools/list" ? this.options.toolListTimeoutMs ?? TOOL_LIST_TIMEOUT_MS : this.options.toolCallTimeoutMs ?? TOOL_CALL_TIMEOUT_MS;
-            const result = await session.client.request(request, ResultSchema, { signal: extra.signal, timeout, maxTotalTimeout: timeout,
+            const signal = clock ? AbortSignal.any([extra.signal, clock.signal]) : extra.signal;
+            const result = await session.client.request(request, ResultSchema, { signal, timeout: clock ? timeout + MCP_INPUT_BUDGET_MS : timeout,
               // The SDK sends the server a token of its own, so each update goes back under the agent's.
               ...(token === undefined ? {} : { onprogress: (progress: Progress) => {
                 quiet();
@@ -278,6 +308,8 @@ export class McpGateway {
               throw new SignInExpired(signInRequired());
             }
             throw this.failure(session, error, request.method === "tools/call" ? "tool-call" : undefined);
+          } finally {
+            if (clock) { calls.delete(clock); clock.dispose(); }
           }
         });
         try { return await forward(); } catch (error) {
@@ -295,8 +327,15 @@ export class McpGateway {
         try { return await handle(request, extra, token, quiet); } finally { quiet(); }
       };
       session.client.fallbackRequestHandler = (request, extra) => this.call(async () => {
-        try { return await server.request(request, ResultSchema, { signal: extra.signal, timeout: 120_000 }); }
-        catch (error) { throw this.failure(session, error); }
+        const question = request.method === "elicitation/create";
+        const paused = question ? [...calls] : [];
+        for (const clock of paused) clock.pause();
+        try {
+          return await server.request(request, ResultSchema, {
+            signal: extra.signal, timeout: question ? CLOUD_INPUT_TIMEOUT_MS + TOOL_CALL_TIMEOUT_MS : TOOL_CALL_TIMEOUT_MS,
+          });
+        } catch (error) { throw this.failure(session, error); }
+        finally { for (const clock of paused) if (calls.has(clock)) clock.resume(); }
       });
       server.fallbackNotificationHandler = notification => this.call(() => session.client.notification(notification)).catch(() => {});
       session.client.fallbackNotificationHandler = notification => this.call(() => server.notification(this.redact(entry, notification))).catch(() => {});

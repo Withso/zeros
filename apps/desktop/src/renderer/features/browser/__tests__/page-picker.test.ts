@@ -24,7 +24,7 @@ import { useIframeWebview, usePagePicker, type PickerPage, type UseIframeWebview
 import { useRemotePicker } from "../use-remote-picker";
 
 const PAGE = "http://localhost:3000/cart";
-type Picker = Omit<ReturnType<typeof useRemotePicker>, "onMarks" | "state">;
+type Picker = Omit<ReturnType<typeof useRemotePicker>, "onMarks" | "pressAt" | "sees" | "state">;
 interface World { page: Picker & Partial<Pick<UseIframeWebviewResult, "reload">>; anew: () => Promise<void>; posts: Array<Record<string, unknown>>; hears: (message: unknown, origin?: string, source?: unknown) => Promise<void>; draw: (change: { live?: boolean; active?: boolean }) => Promise<void> }
 let root: Root, host: HTMLDivElement, world: World;
 const pins: unknown[] = [];
@@ -50,10 +50,10 @@ async function frame(url = PAGE): Promise<World> {
 }
 /** A page of another computer: main has it, and speaks for its picker. */
 async function elsewhere(url = PAGE): Promise<World> {
-  const made = {} as World, tab = "zeros-browser-elsewhere:1", where = { current: { clientWidth: 800, clientHeight: 600 } as HTMLElement };
+  const made = {} as World, tab = "zeros-browser-elsewhere:1", where = { current: { clientWidth: 800, clientHeight: 600 } as HTMLElement }, still = { current: null };
   let set: { live?: boolean; active?: boolean } = { live: true, active: true }, loaded = 1;
   function Probe() {
-    made.page = useRemotePicker(tab, where, { url, arriving: false, loaded } as RemotePageState, { current: false }, { active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
+    made.page = useRemotePicker(tab, where, { url, arriving: false, loaded } as RemotePageState, still, { active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
     return null;
   }
   made.draw = async change => { set = { ...set, ...change }; await act(async () => root.render(createElement(Probe))); };
@@ -108,6 +108,45 @@ describe.each([["a frame of the window", frame], ["a page of another computer", 
     expect(said().at(-1)).toBe("flush-batch");
     await world.hears({ type: "zeros:picker:batch-selected", elements: [pick("#title"), pick("#total", { colorIndex: 1 })], click: { x: 1, y: 1 } });
     expect(picked()).toEqual([["#title", native.shot], ["#total", native.shot]]);
+  });
+
+  it("asks the page that loaded again for what was picked, until it answers, and takes new pictures", async () => {
+    const asks = () => world.posts.filter(({ type }) => type === "zeros:picker:set-picks").map(({ picks: held }) => (held as Array<{ selector: string }>).map(({ selector }) => selector));
+    await on();
+    await world.hears(picks("toggle", "#title", "#total"));
+    const held = world.page.selectedElements;
+    await world.anew();
+    if (world.page.selectedElements.length) throw new Error("still picked");
+    await act(async () => world.page.findPicks(held));
+    expect([world.page.selectedElements.map(({ selector }) => selector), world.page.picksMeta.reason, asks()]).toEqual([["#title", "#total"], "sought", [["#title", "#total"]]]);
+    expect(JSON.stringify(world.posts)).not.toContain("data:image");
+    // Its picker is there only now.
+    await world.hears({ type: "zeros:picker:ready" });
+    expect(asks()).toEqual([["#title", "#total"], ["#title", "#total"]]);
+    native.shot = "data:image/png;base64,ANEW";
+    const answer = picks("resolved", "#title", "#total");
+    await world.hears({ ...answer, picks: [answer.picks[0], { ...answer.picks[1], missing: true }] });
+    expect(world.page.selectedElements.map(({ selector, screenshot, missing }) => [selector, screenshot, missing])).toEqual([["#title", "data:image/png;base64,ANEW", undefined], ["#total", undefined, true]]);
+    expect(world.page.picksMeta.reason).toBe("resolved");
+    await world.hears({ type: "zeros:picker:ready" });
+    expect(asks()).toHaveLength(2);
+    // Only this window says that it looks for something.
+    await world.hears(picks("sought", "#title"));
+    expect(world.page.selectedElements).toHaveLength(2);
+  });
+
+  it("lets the page rest while its tab is out of sight, and look again once it is back", async () => {
+    const rests = () => world.posts.filter(({ type }) => type === "zeros:picker:rest").map(({ on: out }) => out);
+    await world.draw({ active: false });
+    await world.draw({ active: true });
+    expect(rests()).toEqual([]);
+    await on();
+    await world.draw({ active: false });
+    await world.draw({});
+    // Its picker came only now.
+    await world.hears({ type: "zeros:picker:ready" });
+    await world.draw({ active: true });
+    expect(rests()).toEqual([true, true, false]);
   });
 
   it("has the picture of what is picked last, though main takes only one at a time", async () => {
@@ -200,6 +239,29 @@ it("leaves it to the page's side who is heard, and asks for no origin around pin
   let taken: unknown;
   await act(async () => { taken = await picker.captureRegion({ x: 1, y: 2, width: 30, height: 40 }); });
   expect([taken, captured]).toMatchObject([{ screenshot: "data:image/png;base64,AAAA", elements: [] }, [{ x: 1, y: 2, width: 30, height: 40 }]]);
+});
+
+/** A page of Zeros' own reports the origin "null", as many pages do that nobody may pick in. */
+it.each([[true, ["#title"], ["#total"]], [undefined, [], []]])("takes the picks of a page without an origin only from a closed-off frame (%s)", async (closedOff, single1, picks1) => {
+  let hear: Parameters<PickerPage["listen"]>[0] = () => {}, picker!: ReturnType<typeof usePagePicker>;
+  const documents = { current: 0 }, page: PickerPage = {
+    viewport: () => ({ width: 800, height: 600 }), keys: () => ({ windowFocused: true, frameFocused: true }), post: () => {}, inject: () => {}, isOwnApp: () => false,
+    listen: next => { hear = next; return () => {}; }, capture: async rect => ({ dataUrl: "data:image/png;base64,AAAA", box: rect }), ...(closedOff && { closedOff }),
+  };
+  const Probe = () => { picker = usePagePicker(page, documents, false, { active: true, livePicks: true }); return null; };
+  const selected = () => picker.selectedElements.map(({ selector }) => selector);
+  await act(async () => root.render(createElement(Probe)));
+  await act(async () => picker.setDesignMode(true));
+  await act(async () => hear(single("#title", { href: "about:srcdoc" }), "null"));
+  expect(selected()).toEqual(single1);
+  await act(async () => hear(picks("toggle", "#total"), "null"));
+  expect(selected()).toEqual(picks1);
+  await act(async () => hear({ type: "zeros:picker:batch-selected", elements: [pick("#a", { href: "" }), pick("#b")], click: { x: 1, y: 1 } }, "null"));
+  expect(selected()).toEqual(closedOff ? ["#a", "#b"] : []);
+  // A web page in that place is not the page that Zeros put there.
+  if (closedOff) await act(async () => hear(single("#web"), "http://localhost:3000"));
+  expect(selected()).not.toContain("#web");
+  expect(picker.selectedElements.every(({ href }) => href === "")).toBe(true);
 });
 
 describe("a frame of the window", () => {

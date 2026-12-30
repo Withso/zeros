@@ -617,15 +617,16 @@ export const remoteHostsPage: CommandHandler = async (args, event) => {
     case "show": {
       const [width = 0, height = 0] = window.getContentSize(), zoom = event.sender.getZoomFactor(), bounds = normalizeBrowserViewBoundsForHost(asked.bounds, zoom, { width, height });
       if (!bounds) return false;
-      tab?.show({ bounds, scale: asked.scale * zoom, aside: asked.aside });
-      return !!tab;
+      return await tab?.show({ bounds, scale: asked.scale * zoom, aside: asked.aside }) ?? false;
     }
     case "hide": case "cover": tab?.hide(asked.do === "cover"); return !!tab;
-    case "picture": return await tab?.picture(asked.drawn) ?? null;
+    case "picture": return await tab?.picture() ?? null;
+    case "still": return await tab?.still(asked.than) ?? null;
     case "back": tab?.back(); return !!tab;
     case "forward": tab?.forward(); return !!tab;
     case "reload": case "hard-reload": tab?.reload(asked.do === "hard-reload"); return !!tab;
     case "renew": tab?.renew(); return !!tab;
+    case "visit": tab?.visit(); return !!tab;
     case "stop": tab?.stop(); return !!tab;
     case "again": tab?.again(); return !!tab;
     case "stay": case "leave": tab?.goOn(asked.do === "leave"); return !!tab;
@@ -635,7 +636,7 @@ export const remoteHostsPage: CommandHandler = async (args, event) => {
     case "inspect": return tab?.inspect() ?? false;
     case "inject": tab?.inject(); return !!tab;
     case "say": tab?.say(asked.message); return !!tab;
-    case "part": return await tab?.part(asked.rect, asked.fit) ?? {};
+    case "part": return await tab?.part(asked.rect, asked.fit, asked.still) ?? {};
     case "trust": return tab?.trust() ?? false;
     case "color": return await tab?.color(asked.to === "system" ? null : asked.to) ?? false;
     case "sign-in": return tab?.signIn(asked.origin, asked.username, asked.password) ?? false;

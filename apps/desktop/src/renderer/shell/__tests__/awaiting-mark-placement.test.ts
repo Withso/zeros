@@ -134,20 +134,21 @@ describe("unread dot", () => {
   const DECK = source("apps/desktop/src/renderer/shell/conversation/chat-deck.tsx");
   const SHELL = source("apps/desktop/src/renderer/app-shell.tsx");
 
-  it("is a small violet dot, decorative because its surface names the state", () => {
+  it("is a small violet or red dot, decorative because its surface names the state", () => {
     const dot = renderToStaticMarkup(createElement(ChatUnreadDot));
     expect(dot).toMatch(/<span class="[^"]*\bbg-violet-text\b[^"]*\brounded-full\b/);
     expect(dot).toContain('aria-hidden="true"');
     expect(dot).toContain("data-chat-unread");
+    expect(renderToStaticMarkup(createElement(ChatUnreadDot, { failed: true }))).toContain("bg-red-text");
   });
 
   it("replaces a chat tab's agent logo, never its working loader", () => {
     const leading = tabRow.slice(tabRow.indexOf("{isTerminal ? ("), tabRow.indexOf("{renaming ? ("));
-    expect(tabRow).toMatch(/const unread = useChatUnread\(chat\.id\) && !readOnly && !isTerminal;/);
+    expect(tabRow).toContain("useChatUnread(readOnly || isTerminal ? null : chat.id)");
     expect(leading).toMatch(
-      /!readOnly && activity \? \(\s*<AgentActivityIndicator[\s\S]*?\) : unread \? \(\s*<ChatUnreadDot \/>\s*\) : \(\s*<AgentIcon/,
+      /!readOnly && activity \? \(\s*<AgentActivityIndicator[\s\S]*?\) : unread \? \(\s*<ChatUnreadDot failed=\{unread === "failed"\} \/>\s*\) : \(\s*<AgentIcon/,
     );
-    expect(tabRow).toMatch(/unread && "unread"/);
+    expect(tabRow).toContain('unread === "failed" ? "failed, unread" : unread && "unread"');
   });
 
   it("drives a workspace row's Done word and dot, which go once the chat is read", () => {

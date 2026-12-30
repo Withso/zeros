@@ -553,6 +553,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
                     <ReviewComposer
                       store={drafts}
                       draftKey={editKey(comment.id)}
+                      originalBody={comment.body}
                       label="Edit comment"
                       showLabel={false}
                       variant="reply"

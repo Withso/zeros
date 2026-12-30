@@ -596,6 +596,17 @@
 [data-Zeros-root] .zeros-agent-md > .zeros-md-codeblock:last-child {
   margin-bottom: 0;
 }
+/* What a block's command printed stands close under it, and takes over the
+   rhythm to the text after it. */
+[data-Zeros-root] .zeros-agent-md .zeros-md-codeblock:has(+ .zeros-md-command-run) {
+  margin-bottom: 0;
+}
+[data-Zeros-root] .zeros-agent-md .zeros-md-command-run {
+  margin: 4px 0 14px;
+}
+[data-Zeros-root] .zeros-agent-md > .zeros-md-command-run:last-child {
+  margin-bottom: 0;
+}
 [data-Zeros-root] .zeros-agent-md .zeros-md-prose > *:first-child {
   margin-top: 0;
 }

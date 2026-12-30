@@ -38,6 +38,7 @@ import {
   sanitizePickerPinEvent,
   sanitizePickerPinRect,
   sanitizePickerPinsStatus,
+  type PickerPinStatus,
   sanitizePickerRegionDrag,
   sanitizePickerRegionKey,
   sanitizePickerScroll,
@@ -113,8 +114,12 @@ export interface SelectedElement {
   colorIndex?: number;
   /** Leading page text, used to find the element again after a reload. */
   text?: string;
+  /** What tells it from parts that read the same; empty when none did. For the picker only, never for the agent. */
+  around?: string;
   /** The page no longer has this element (reload, code change). */
   missing?: boolean;
+  /** Its page wasn't open to be asked where it stands now. */
+  unchecked?: boolean;
 }
 
 // Parent ↔ iframe main-world messages are all typed "zeros:picker:<op>".
@@ -181,7 +186,7 @@ export interface PagePickerOptions {
   /** The pointer entered (`id`) or left (null) a pin, or clicked one. */
   onPinEvent?: (event: AnnotatePinEvent) => void;
   /** Which pins the page can find. */
-  onPinsStatus?: (pins: Array<{ id: string; found: boolean }>) => void;
+  onPinsStatus?: (pins: PickerPinStatus[]) => void;
   /** A drag on the page drawing a region box, or its end. */
   onRegionDrag?: (drag: PickerRegionDrag) => void;
   /** The page scrolled (Annotate draws regions in page coordinates). */
@@ -205,7 +210,8 @@ export interface RegionCaptureResult {
 export const REGION_CAPTURE_READY_MS = 400;
 
 /** Why the pick list last changed: the page's own `picks-changed` reasons,
- *  or a selection message, or the parent's own removal. */
+ *  or a selection message, or the parent's own removal. "sought": the page
+ *  loaded again and hasn't said yet where they stand. */
 export type PicksChangeReason =
   | "click"
   | "toggle"
@@ -213,6 +219,7 @@ export type PicksChangeReason =
   | "add-related"
   | "escape"
   | "resolved"
+  | "sought"
   | "single"
   | "batch"
   | "remove"
@@ -236,9 +243,11 @@ export interface AnnotatePinEvent {
 export interface AnnotatePinSpec {
   id: string;
   number: number;
-  targets: Array<{ selector: string; tag: string; text: string }>;
+  targets: Array<{ selector: string; tag: string; text: string; around?: string }>;
   /** A region's box in page document CSS px, for a note without elements. */
   rect?: { x: number; y: number; width: number; height: number };
+  /** Only asked for: the page draws nothing. */
+  quiet?: true;
 }
 
 export interface ForkSnapshotRequestResult {
@@ -288,7 +297,11 @@ export interface UseIframeWebviewResult {
   setDesignMode: (active: boolean) => void;
   clearSelectedElements: () => void;
   removeSelectedElementAt: (index: number) => void;
+  /** Look for picks from before the page loaded again. */
+  findPicks: (picks: readonly SelectedElement[]) => void;
   clearAltClickedElement: () => void;
+  /** Whether what the person types goes to the page. */
+  pageHasKeys: () => boolean;
   /** Why `selectedElements` last changed. */
   picksMeta: PickerPicksMeta;
   /** Space is handing the page its clicks (held in the page or the chrome). */
@@ -301,7 +314,8 @@ export interface UseIframeWebviewResult {
   /** Light one pick while its pill is hovered or selected; null clears. */
   lightPick: (index: number | null) => void;
   /** The pins this page should draw; kept and redrawn after each load. */
-  setPins: (pins: readonly AnnotatePinSpec[]) => void;
+  /** `told`: only the places differ, and those are what the page itself said. */
+  setPins: (pins: readonly AnnotatePinSpec[], told?: boolean) => void;
   highlightPin: (id: string | null) => void;
   /** How many regions Annotate draws on this page, and the colours its note's
    *  regions take; kept and resent after each load. */
@@ -996,71 +1010,8 @@ export function useIframeWebview(
   // did-frame-finish-load hook) and activates by postMessage. Only screenshot
   // capture needs IPC, since only main can call capturePage.
 
-  /** Capture a screenshot of the picked element via main process.
-   *  Element rect comes from the picker in iframe-viewport CSS
-   *  coords; we translate to main-window CSS coords by adding the
-   *  iframe's bounding rect, then clamp to the visible iframe area
-   *  so spillover (element scrolled partly off-screen) doesn't
-   *  blow up capturePage. Main clamps again to the named iframe's
-   *  on-screen bounds, because the rect is page-controlled. */
   const captureFrameRect = useCallback(
-    async (
-      rect: SelectedElement["rect"],
-      fit: boolean,
-    ): Promise<FrameCaptureShot<PickerCaptureRect>> => {
-      if (!isElectron() || !frameName) return {};
-      const iframe = ref.current;
-      if (!iframe || !iframe.isConnected || iframe.closest("[inert]"))
-        return {};
-      if (
-        typeof iframe.checkVisibility === "function" &&
-        !iframe.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-      )
-        return {};
-      const ifr = iframe.getBoundingClientRect();
-      // Canvas frames can be panned beyond an overflow-hidden ancestor. Clamp
-      // to every clipping ancestor as well as the iframe itself so capturePage
-      // never screenshots browser chrome or a neighboring variant where the
-      // selected element is not actually visible.
-      const clips: Array<{
-        left?: number;
-        right?: number;
-        top?: number;
-        bottom?: number;
-      }> = [];
-      for (let ancestor = iframe.parentElement; ancestor; ) {
-        const style = window.getComputedStyle(ancestor);
-        const bounds = ancestor.getBoundingClientRect();
-        const clipX = /(auto|hidden|scroll|clip)/.test(style.overflowX);
-        const clipY = /(auto|hidden|scroll|clip)/.test(style.overflowY);
-        if (clipX || clipY) {
-          clips.push({
-            ...(clipX ? { left: bounds.left, right: bounds.right } : {}),
-            ...(clipY ? { top: bounds.top, bottom: bounds.bottom } : {}),
-          });
-        }
-        ancestor = ancestor.parentElement;
-      }
-      const region = computePickerCaptureBox({
-        frame: ifr,
-        layout: { width: iframe.offsetWidth, height: iframe.offsetHeight },
-        element: rect,
-        window: { width: window.innerWidth, height: window.innerHeight },
-        clips,
-      });
-      if (!region) return {};
-      try {
-        const res = await nativeInvoke<{ ok: boolean; dataUrl?: string; error?: string }>(
-          "iframe-picker:capture-region",
-          { frameName, ...region.window, ...(fit ? { fit: true } : {}) },
-        );
-        if (res.ok && typeof res.dataUrl === "string")
-          return { dataUrl: res.dataUrl, box: region.viewport };
-        return typeof res.error === "string" ? { error: res.error } : {};
-      } catch {
-        return {};
-      }
-    },
+    (rect: SelectedElement["rect"], fit: boolean) => captureFramePart(ref.current, frameName, rect, fit),
     [frameName],
   );
 
@@ -1203,8 +1154,77 @@ export function useIframeWebview(
   };
 }
 
+/** Capture a screenshot of the picked element via main process.
+ *  Element rect comes from the picker in iframe-viewport CSS
+ *  coords; we translate to main-window CSS coords by adding the
+ *  iframe's bounding rect, then clamp to the visible iframe area
+ *  so spillover (element scrolled partly off-screen) doesn't
+ *  blow up capturePage. Main clamps again to the named iframe's
+ *  on-screen bounds, because the rect is page-controlled. */
+export async function captureFramePart(
+  iframe: HTMLIFrameElement | null,
+  frameName: string | undefined,
+  rect: SelectedElement["rect"],
+  fit: boolean,
+): Promise<FrameCaptureShot<PickerCaptureRect>> {
+  if (!isElectron() || !frameName) return {};
+  if (!iframe || !iframe.isConnected || iframe.closest("[inert]"))
+    return {};
+  if (
+    typeof iframe.checkVisibility === "function" &&
+    !iframe.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+  )
+    return {};
+  const ifr = iframe.getBoundingClientRect();
+  // Canvas frames can be panned beyond an overflow-hidden ancestor. Clamp
+  // to every clipping ancestor as well as the iframe itself so capturePage
+  // never screenshots browser chrome or a neighboring variant where the
+  // selected element is not actually visible.
+  const clips: Array<{
+    left?: number;
+    right?: number;
+    top?: number;
+    bottom?: number;
+  }> = [];
+  for (let ancestor = iframe.parentElement; ancestor; ) {
+    const style = window.getComputedStyle(ancestor);
+    const bounds = ancestor.getBoundingClientRect();
+    const clipX = /(auto|hidden|scroll|clip)/.test(style.overflowX);
+    const clipY = /(auto|hidden|scroll|clip)/.test(style.overflowY);
+    if (clipX || clipY) {
+      clips.push({
+        ...(clipX ? { left: bounds.left, right: bounds.right } : {}),
+        ...(clipY ? { top: bounds.top, bottom: bounds.bottom } : {}),
+      });
+    }
+    ancestor = ancestor.parentElement;
+  }
+  const region = computePickerCaptureBox({
+    frame: ifr,
+    layout: { width: iframe.offsetWidth, height: iframe.offsetHeight },
+    element: rect,
+    window: { width: window.innerWidth, height: window.innerHeight },
+    clips,
+  });
+  if (!region) return {};
+  try {
+    const res = await nativeInvoke<{ ok: boolean; dataUrl?: string; error?: string }>(
+      "iframe-picker:capture-region",
+      { frameName, ...region.window, ...(fit ? { fit: true } : {}) },
+    );
+    if (res.ok && typeof res.dataUrl === "string")
+      return { dataUrl: res.dataUrl, box: region.viewport };
+    return typeof res.error === "string" ? { error: res.error } : {};
+  } catch {
+    return {};
+  }
+}
+
+/** A click on the picture that is shown in a page's place, in the page's CSS px. */
+export interface PickerPress { x: number; y: number; shift: boolean; alt: boolean; /** The picture's number. What didn't stand there on it isn't picked. */ still: number }
+
 /** The page a picker is in: a frame of this window, or a page that main has. What it is, and whom it hears, only this side
- * knows. An element it names still has to be of a page with an origin (picker-message-guard.ts). */
+ * knows. An element it names still has to be of a page with an origin, unless it is `closedOff` (picker-message-guard.ts). */
 export interface PickerPage {
   /** Its unscaled size, which clamps the geometry it reports. */
   viewport: () => PickerViewport;
@@ -1212,14 +1232,19 @@ export interface PickerPage {
   keys: () => { windowFocused: boolean; frameFocused: boolean };
   /** Only to a page that may have a picker. */
   post: (message: Record<string, unknown>) => void;
-  /** Whoever speaks for that page and nobody else. Everything it hears is page input. */
-  listen: (hear: (message: unknown, origin: string) => void) => () => void;
+  /** Whoever speaks for that page and nobody else. Everything it hears is page input. `behind`: a picture stands in the page's
+   * place, so of what is picked only the places in the page may change, and nothing that is seen. */
+  listen: (hear: (message: unknown, origin: string, behind?: boolean) => void) => () => void;
   /** Puts the newest picker in. */
   inject: () => void;
-  /** A picture of that part of it, in its CSS px. */
-  capture: (rect: PickerCaptureRect, fit: boolean) => Promise<FrameCaptureShot<PickerCaptureRect>>;
+  /** Where the page lies over everything this window draws: how its picker paints a drag's size (`regionSizeLook`). */
+  dragSize?: () => Record<string, string>;
+  /** A picture of that part of it, in its CSS px. `still`: cut from that picture of it. */
+  capture: (rect: PickerCaptureRect, fit: boolean, still?: number) => Promise<FrameCaptureShot<PickerCaptureRect>>;
   /** The person's own app, whose ⌥+click may write into a chat draft without a review. */
   isOwnApp: (origin: string) => boolean;
+  /** A page of Zeros' own, in a frame without an origin. */
+  closedOff?: true;
 }
 
 /** Picking on one page: its picks and their pictures, pins, regions and Fork. `documentGenerationRef` counts its documents. */
@@ -1260,6 +1285,8 @@ export function usePagePicker(
   const [pageSpaceHeld, setPageSpaceHeld] = useState(false);
   const pinsRef = useRef<readonly AnnotatePinSpec[]>([]);
   const regionsRef = useRef<{ live: number; colors: readonly number[] }>({ live: 0, colors: [] });
+  // The picks this page was asked for and hasn't answered yet: its picker may still be on its way.
+  const soughtRef = useRef<readonly SelectedElement[] | null>(null);
   const pendingCapturesRef = useRef(
     new Map<string, (elements: PickerRegionElement[] | null) => void>(),
   );
@@ -1294,6 +1321,7 @@ export function usePagePicker(
   useEffect(() => {
     if (!isLoading) return;
     selectionGenerationRef.current += 1;
+    soughtRef.current = null;
     setSelectedElements([]);
     setPicksMeta({ reason: "reset", activeIndex: -1 });
     setPageSpaceHeld(false);
@@ -1327,6 +1355,7 @@ export function usePagePicker(
       setDesignModeActive(active);
       if (!active) {
         documentGenerationRef.current += 1;
+        soughtRef.current = null;
         setSelectedElements([]);
         setPicksMeta({ reason: "reset", activeIndex: -1 });
         setPageSpaceHeld(false);
@@ -1336,6 +1365,9 @@ export function usePagePicker(
     },
     [cancelPendingFork, documentGenerationRef],
   );
+
+  const tabActiveRef = useRef(opts.active !== false);
+  tabActiveRef.current = opts.active !== false;
 
   /** Post a control message to the picker in the page. Fire-and-forget: a
    *  picker that isn't loaded yet drops it. The 'ready' event and
@@ -1350,12 +1382,26 @@ export function usePagePicker(
   /** Activate the picker and redraw this page's pins: a fresh document's
    *  picker starts with none, and deactivating clears them. */
   const activatePicker = useCallback(() => {
-    postToPicker("activate");
+    postToPicker("activate", page.dragSize ? { dragSize: page.dragSize() } : {});
+    if (!tabActiveRef.current) postToPicker("rest", { on: true });
     if (pinsRef.current.length > 0)
       postToPicker("set-pins", { pins: pinsRef.current });
+    if (soughtRef.current) postToPicker("set-picks", { picks: soughtRef.current });
     const regions = regionsRef.current;
     if (regions.live > 0 || regions.colors.length > 0)
       postToPicker("set-regions", { live: regions.live, colors: regions.colors });
+  }, [page, postToPicker]);
+
+  /** Picks from before the page loaded again. It looks for them, and says which of them are gone. */
+  const findPicks = useCallback((picks: readonly SelectedElement[]) => {
+    if (!designModeActiveRef.current) return;
+    // Its pictures are of the page that went.
+    const sought = picks.map(({ screenshot: _old, ...pick }) => pick);
+    selectionGenerationRef.current += 1;
+    soughtRef.current = sought;
+    setSelectedElements(sought);
+    setPicksMeta({ reason: "sought", activeIndex: sought.length - 1 });
+    postToPicker("set-picks", { picks: sought });
   }, [postToPicker]);
 
   /** The page takes the keys of Design Mode itself while it has the keyboard. */
@@ -1389,6 +1435,8 @@ export function usePagePicker(
   /** A fresh document: drop stale picker selection + overlays and re-arm
    *  design mode (the picker re-injects dormant on every load). */
   const pageLoaded = () => {
+    soughtRef.current = null;
+    latePinsRef.current.pins = null;
     setSelectedElements([]);
     setPicksMeta({ reason: "reset", activeIndex: -1 });
     setPageSpaceHeld(false);
@@ -1398,8 +1446,16 @@ export function usePagePicker(
   const toggleGateRef = useRef(createPickerToggleGate());
   const selectionLimiterRef = useRef(createPickerRateLimiter());
   const picksLimiterRef = useRef(createPickerRateLimiter());
-  const tabActiveRef = useRef(opts.active !== false);
-  tabActiveRef.current = opts.active !== false;
+  const pinsLimiterRef = useRef(createPickerRateLimiter());
+  const latePinsRef = useRef<{ pins: PickerPinStatus[] | null; timer?: number }>({ pins: null });
+  useEffect(() => () => window.clearTimeout(latePinsRef.current.timer), []);
+  // Out of sight, the page isn't looked at every so often.
+  const restsRef = useRef(!tabActiveRef.current);
+  useEffect(() => {
+    const rests = opts.active === false;
+    if (rests !== restsRef.current && designModeActiveRef.current) postToPicker("rest", { on: rests });
+    restsRef.current = rests;
+  }, [opts.active, postToPicker]);
 
   /** Activate / deactivate picker + reinject latest script on enter. */
   useEffect(() => {
@@ -1436,7 +1492,7 @@ export function usePagePicker(
    *  real focus in it; selections are rate-limited and ignored outside Design
    *  Mode. A forged message can only change this page's selection UI. */
   useEffect(() => {
-    const onMessage = async (msg: unknown, origin: string) => {
+    const onMessage = async (msg: unknown, origin: string, behind = false) => {
       if (!isPickerMessage(msg)) return;
       const op = msg.type.slice(MSG_PREFIX.length);
       if (op === "ready") {
@@ -1516,8 +1572,19 @@ export function usePagePicker(
         if (!designModeActiveRef.current) return;
         const pins = sanitizePickerPinsStatus(msg);
         if (!pins) return;
-        const known = new Set(pinsRef.current.map((pin) => pin.id));
-        onPinsStatusRef.current?.(pins.filter((pin) => known.has(pin.id)));
+        const tell = (said: PickerPinStatus[]) => {
+          const known = new Set(pinsRef.current.map((pin) => pin.id));
+          onPinsStatusRef.current?.(said.filter((pin) => known.has(pin.id)));
+        };
+        const free = pinsLimiterRef.current(performance.now());
+        // The page says a thing once, so its last word counts even when it says too much.
+        latePinsRef.current.pins = free ? null : pins;
+        if (free) return tell(pins);
+        latePinsRef.current.timer ??= window.setTimeout(() => {
+          const { pins: late } = latePinsRef.current;
+          latePinsRef.current = { pins: null };
+          if (late) tell(late);
+        }, 1_000);
         return;
       }
       if (op === "exited") {
@@ -1541,7 +1608,7 @@ export function usePagePicker(
         if (!selectionLimiterRef.current(performance.now())) return;
         const sanitized = sanitizePickerSelection(
           (msg as { payload?: unknown }).payload,
-          { origin, viewport: page.viewport() },
+          { origin, viewport: page.viewport(), closedOff: page.closedOff },
         );
         if (!sanitized) return; // Drop a malformed or forged selection.
         // ⌥+click writes straight into a chat draft without the chip review
@@ -1582,7 +1649,7 @@ export function usePagePicker(
         // Bounded length; malformed entries are skipped.
         const valid = sanitizePickerBatch(
           (msg as { elements?: unknown }).elements,
-          { origin, viewport: page.viewport() },
+          { origin, viewport: page.viewport(), closedOff: page.closedOff },
         );
         if (!valid || valid.length === 0) return;
         const generation = documentGenerationRef.current;
@@ -1612,8 +1679,14 @@ export function usePagePicker(
         const update = sanitizePickerPicks(msg, {
           origin,
           viewport: page.viewport(),
+          closedOff: page.closedOff,
         });
         if (!update) return;
+        const shown = selectedElementsRef.current;
+        const same = update.reason === "resolved" && update.picks.length === shown.length &&
+          update.picks.every(({ tag, colorIndex }, i) => tag === shown[i].tag && colorIndex === shown[i].colorIndex);
+        if (behind && !same) return;
+        soughtRef.current = null;
         const generation = documentGenerationRef.current;
         const selectionGeneration = ++selectionGenerationRef.current;
         const current = () =>
@@ -1621,10 +1694,9 @@ export function usePagePicker(
           generation === documentGenerationRef.current &&
           designModeActiveRef.current &&
           tabActiveRef.current;
-        const next = reusePickerScreenshots(
-          selectedElementsRef.current,
-          update.picks,
-        );
+        const next = behind
+          ? shown.map((pick, i) => ({ ...pick, selector: update.picks[i].selector, missing: update.picks[i].missing }))
+          : reusePickerScreenshots(shown, update.picks, update.reason === "resolved");
         setSelectedElements(next);
         setPicksMeta({ reason: update.reason, activeIndex: update.activeIndex });
         if (next.every((element) => element.screenshot || element.missing))
@@ -1682,7 +1754,7 @@ export function usePagePicker(
         return;
       }
     };
-    return page.listen((message, origin) => void onMessage(message, origin));
+    return page.listen((message, origin, behind) => void onMessage(message, origin, behind));
   }, [
     page,
     documentGenerationRef,
@@ -1697,6 +1769,7 @@ export function usePagePicker(
 
   const clearSelectedElements = useCallback(() => {
     selectionGenerationRef.current += 1;
+    soughtRef.current = null;
     setSelectedElements([]);
     setPicksMeta({ reason: "clear", activeIndex: -1 });
     postToPicker("clear-selections");
@@ -1705,6 +1778,7 @@ export function usePagePicker(
   const removeSelectedElementAt = useCallback(
     (index: number) => {
       selectionGenerationRef.current += 1;
+      soughtRef.current = soughtRef.current?.filter((_, i) => i !== index) ?? null;
       // If this was the last pill, send clear-selections instead so
       // the picker fully unfreezes (vs. just removing one overlay
       // and leaving the picker frozen with no chip and nothing to
@@ -1720,6 +1794,13 @@ export function usePagePicker(
       }
     },
     [selectedElements.length, postToPicker],
+  );
+
+  const pressAt = useCallback(
+    (at: PickerPress) => {
+      if (designModeActiveRef.current) postToPicker("press-at", { ...at });
+    },
+    [postToPicker],
   );
 
   const movePick = useCallback(
@@ -1746,9 +1827,9 @@ export function usePagePicker(
   );
 
   const setPins = useCallback(
-    (pins: readonly AnnotatePinSpec[]) => {
+    (pins: readonly AnnotatePinSpec[], told = false) => {
       pinsRef.current = pins;
-      if (designModeActiveRef.current) postToPicker("set-pins", { pins });
+      if (designModeActiveRef.current && !told) postToPicker("set-pins", { pins });
     },
     [postToPicker],
   );
@@ -1777,7 +1858,7 @@ export function usePagePicker(
   );
 
   const captureRegion = useCallback(
-    async (rect: PickerCaptureRect): Promise<RegionCaptureResult | null> => {
+    async (rect: PickerCaptureRect, still?: number): Promise<RegionCaptureResult | null> => {
       if (!designModeActiveRef.current) return null;
       const generation = documentGenerationRef.current;
       const requestId = `capture-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1787,7 +1868,12 @@ export function usePagePicker(
           if (pendingCapturesRef.current.delete(requestId)) resolve(null);
         }, REGION_CAPTURE_READY_MS);
       });
-      postToPicker("capture-prepare", { requestId, rect });
+      postToPicker("capture-prepare", { requestId, rect, ...(still && { still }) });
+      if (still) {
+        // The picture is there already: nothing has to be out of its way.
+        const [elements, { dataUrl, box }] = await Promise.all([ready, page.capture(rect, true, still)]);
+        return { screenshot: dataUrl, box, elements: elements ?? [] };
+      }
       // The page answers after its overlays are off screen; this window's own
       // layer over the page needs its frames too.
       const [elements] = await Promise.all([ready, afterFrames(2)]);
@@ -1853,20 +1939,25 @@ export function usePagePicker(
     [cancelPendingFork, postToPicker, documentGenerationRef],
   );
 
+  const pageHasKeys = useCallback(() => page.keys().frameFocused, [page]);
+
   return {
     pageLoaded,
+    pageHasKeys,
     designModeActive,
     selectedElements,
     altClickedElement,
     setDesignMode,
     clearSelectedElements,
     removeSelectedElementAt,
+    findPicks,
     clearAltClickedElement,
     requestForkSnapshot,
     forkPending,
     lastForkError,
     picksMeta,
     pageSpaceHeld,
+    pressAt,
     movePick,
     holdSpace,
     lightPick,

@@ -1,3 +1,4 @@
+import type { ChatUnread } from "../features/agent/chat-unread";
 import type { ChangeLineCounts, Workspace } from "../platform/git";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import {
@@ -161,7 +162,7 @@ export function workspaceTabDescription(args: {
   changeLines: ChangeLineCounts;
   hasDraft?: boolean;
   /** An agent finished in one of its chats while that chat was off screen. */
-  unread?: boolean;
+  unread?: ChatUnread;
   /** The other computer it is on. */
   machine?: string;
 }): string {
@@ -169,7 +170,7 @@ export function workspaceTabDescription(args: {
   const lines = (count: number) => `${count} line${count === 1 ? "" : "s"}`;
   const parts = [`Open workspace ${args.label}`];
   if (args.machine) parts.push(args.machine);
-  if (args.unread) parts.push("unread");
+  if (args.unread) parts.push(args.unread === "failed" ? "failed, unread" : "unread");
   if (args.hasDraft) parts.push("unsent draft");
   if (args.runActionRunning) parts.push("run action running");
   if (additions > 0) parts.push(`${lines(additions)} added`);

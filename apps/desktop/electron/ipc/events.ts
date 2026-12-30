@@ -55,6 +55,8 @@
 //     action) and browser-frame-leave-settled { frameName } (it is leaving)
 //   browser-frame-crashed { frameName } (a Browser iframe's renderer process died)
 //   browser-download TabDownload (shared/browser-downloads.ts: a card in the Browser tab of its frameName)
+//   html-frame-left { frameName } (the page of an HTML artifact went elsewhere by itself)
+//   html-frame-toggle-annotate { frameName } (Annotate's key while the page of an HTML file or artifact has the keyboard)
 //   browser-session-notice { browserSessionId, workspaceId, conversationId, notice } (download, popup, dialog, sign-in, approval timeout)
 // ──────────────────────────────────────────────────────────
 

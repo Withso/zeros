@@ -14,12 +14,14 @@ import {
   ANNOTATE_NOTE_ITEMS_MAX,
   ANNOTATE_NOTE_TEXT_MAX,
   annotateColorIndex,
+  annotateItemsAt,
   WEB_PAGES,
   compactNote,
   type AnnotateDraft,
   type AnnotateItem,
   type AnnotateNote,
   type AnnotatePages,
+  type AnnotatePlaces,
   type AnnotateRect,
   type AnnotateRegionElement,
   type AnnotateSegment,
@@ -131,6 +133,7 @@ function item(value: unknown): AnnotateItem | null {
     tag: raw.tag,
     componentName: str(raw.componentName, 512) ? raw.componentName : null,
     text: str(raw.text, 512) ? raw.text : "",
+    ...(str(raw.around, 512) ? { around: raw.around } : {}),
     ...(styles ? { styles } : {}),
     hasShadowRoot: raw.hasShadowRoot,
     href: raw.href,
@@ -365,15 +368,19 @@ export function updateAnnotateNote(
 ): void {
   updateScope(place, scope, (value) => {
     if (!value.notes.some((entry) => entry.id === id)) return value;
+    // Saved again with the same words, it isn't newer than what another tab has of it.
+    const updatedAt = (entry: AnnotateNote) => JSON.stringify(entry.segments) === JSON.stringify(patch.segments) ? entry.updatedAt : Date.now();
     return {
       ...value,
       notes: value.notes.map((entry) =>
         entry.id === id
-          ? compactNote({ ...entry, ...patch, updatedAt: Date.now() })
+          ? compactNote({ ...entry, ...patch, updatedAt: updatedAt(entry) })
           : entry,
       ),
     };
   });
+  const saved = annotateNotesFor(scope, place).find((entry) => entry.id === id);
+  if (saved && (edits.get(id)?.at ?? 0) < saved.updatedAt) edits.delete(id);
 }
 
 export function deleteAnnotateNote(scope: string, id: string, place = BROWSER_NOTES): void {
@@ -384,13 +391,36 @@ export function deleteAnnotateNote(scope: string, id: string, place = BROWSER_NO
   );
 }
 
+/** Notes learn where the page found their elements last, so that what is sent names no place where another one stands now. */
+export function keepAnnotatePlaces(scope: string, places: AnnotatePlaces, place = BROWSER_NOTES): void {
+  updateScope(place, scope, (value) => {
+    let moved = false;
+    const notes = value.notes.map((entry) => {
+      const change = edits.get(entry.id);
+      if (change) edits.set(entry.id, { ...change, items: annotateItemsAt(change.items, places) });
+      const items = annotateItemsAt(entry.items, places);
+      if (items === entry.items) return entry;
+      moved = true;
+      return { ...entry, items };
+    });
+    return moved ? { ...value, notes } : value;
+  });
+}
+
 /** The notes as the person sees them: one that is being changed counts as it stands in its note, in any tab. One with nothing
- * left in it counts as it was saved. */
+ * left in it counts as it was saved. In more than one tab, what is changed in the one in front counts, and else what was written
+ * last, saved or not. */
 export function annotateNotesSeen(scope: string, place = BROWSER_NOTES): AnnotateNote[] {
   return annotateNotesFor(scope, place).map((entry) => {
-    const change = openEdits.get(entry.id)?.() ?? edits.get(entry.id);
+    const open = [...(openEdits.get(entry.id) ?? [])].sort((a, b) => Number(b.front) - Number(a.front))
+      .flatMap(({ read, front }) => { const seen = read(); return seen ? [{ ...seen, front }] : []; });
+    const saved = JSON.stringify(entry.segments);
+    const changed = open.filter(({ edit, from }) => JSON.stringify(edit.segments) !== from), kept = edits.get(entry.id);
+    const [last] = [...changed.map(({ edit }) => edit), ...(kept ? [kept] : [])].sort((a, b) => b.at - a.at);
+    const change = changed.find(({ front }) => front)?.edit
+      ?? (last && last.at >= entry.updatedAt ? last : open.find((one) => one.from === saved && !changed.includes(one))?.edit);
     if (!change) return entry;
-    const seen = compactNote({ ...entry, ...change });
+    const seen = compactNote({ ...entry, segments: change.segments, items: change.items });
     return seen.segments.some((part) => part.type === "item" || part.text.trim()) ? seen : entry;
   });
 }
@@ -430,9 +460,30 @@ export function restoreAnnotateNotes(scope: string, notes: readonly AnnotateNote
   });
 }
 
-export function annotateDraftFor(scope: string, pageUrl: string, place = BROWSER_NOTES): AnnotateDraft | null {
+/** Drafts of notes that are still open: only the next window may bring them back. */
+const openDrafts = new WeakSet<AnnotateDraft>();
+
+function storedDraft(scope: string, pageUrl: string, place: AnnotateNotesPlace): AnnotateDraft | null {
   const key = place.pages.key(pageUrl);
   return key ? (place.use.getState().byScope[scope]?.drafts[key] ?? null) : null;
+}
+
+export function annotateDraftFor(scope: string, pageUrl: string, place = BROWSER_NOTES): AnnotateDraft | null {
+  const kept = storedDraft(scope, pageUrl, place);
+  return kept && openDrafts.has(kept) ? null : kept;
+}
+
+/** Keep (or with null, forget) the words of a note that is still open. A draft that waits on that page stays. */
+export function setOpenAnnotateDraft(
+  scope: string,
+  pageUrl: string,
+  value: Pick<AnnotateDraft, "segments" | "items"> | null,
+  place = BROWSER_NOTES,
+): void {
+  if (annotateDraftFor(scope, pageUrl, place)) return;
+  setAnnotateDraft(scope, pageUrl, value, place);
+  const kept = storedDraft(scope, pageUrl, place);
+  if (kept) openDrafts.add(kept);
 }
 
 /** Keep (or with null, forget) the half-written note of a page. */
@@ -468,15 +519,24 @@ export function setAnnotateDraft(
 
 // ── Changes to a saved note that wait to go on (memory only) ──
 
-type AnnotateEdit = Pick<AnnotateNote, "segments" | "items">;
+/** `at`: when it was written. */
+type AnnotateEdit = Pick<AnnotateNote, "segments" | "items"> & { at: number };
 const edits = new Map<string, AnnotateEdit>();
-const openEdits = new Map<string, () => AnnotateEdit | null>();
+/** One for each tab that has the note open, the last one in front first. */
+interface OpenAnnotateEdit {
+  /** What stands in it, and the words it was opened from, as JSON. */
+  read: () => { edit: AnnotateEdit; from: string | undefined } | null;
+  front: boolean;
+}
+const openEdits = new Map<string, OpenAnnotateEdit[]>();
 
-/** A saved note is open to be changed, and `read` says what stands in it. Returns what to call once it is closed. */
-export function openAnnotateEdit(noteId: string, read: () => AnnotateEdit | null): () => void {
-  openEdits.set(noteId, read);
+/** A saved note is open to be changed. Returns what to call once it is closed. */
+export function openAnnotateEdit(noteId: string, open: OpenAnnotateEdit): () => void {
+  openEdits.set(noteId, [open, ...(openEdits.get(noteId) ?? [])]);
   return () => {
-    if (openEdits.get(noteId) === read) openEdits.delete(noteId);
+    const others = (openEdits.get(noteId) ?? []).filter((entry) => entry !== open);
+    if (others.length > 0) openEdits.set(noteId, others);
+    else openEdits.delete(noteId);
   };
 }
 

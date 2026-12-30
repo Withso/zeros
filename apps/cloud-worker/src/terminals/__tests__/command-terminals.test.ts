@@ -182,6 +182,19 @@ it("ends one that is closed with all it started, and keeps what a command printe
   expect(shells).toHaveLength(2);
 });
 
+it("ends what a shell leaves running that goes with its command, and leaves the person's own terminal alone", async () => {
+  const { service, shells, ended, window } = await setup(), one = window("one");
+  await one.run("a", "sleep 300 & exec true"); shells[0]!.start();
+  await one.run("b"); shells[1]!.start(); await one.send("PTY_CREATE", { sessionId: "b", command: { show: true } });
+  await one.run("c", "sleep 300 & exec true"); shells[2]!.start(); await one.send("PTY_CREATE", { sessionId: "c", command: { show: true } });
+  shells[1]!.finish(0); await service.flush();
+  for (const shell of shells) shell.leave(4);
+  // Before anybody hears of the end.
+  expect(ended).toEqual([shells[0]!.pid, shells[2]!.pid]);
+  await service.flush();
+  expect([one.end("a"), one.end("b"), one.end("c")]).toEqual([{ exitCode: 4 }, { exitCode: 0 }, { exitCode: 4 }]);
+});
+
 it("neither keeps the workspace busy nor takes a place once its command is over", async () => {
   const { service, shells, window } = await setup(), one = window("one");
   for (let i = 0; i < 9; i++) { await one.run(`done-${i}`); shells[i]!.start(); shells[i]!.finish(0); }

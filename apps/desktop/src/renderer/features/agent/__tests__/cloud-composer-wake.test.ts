@@ -188,6 +188,16 @@ function harness(cloud = true, status = "stopped", resident = true) {
 }
 
 describe("cloud composer readiness queue", () => {
+  it.each([false, true])("finishes a retry after switching away during startup only if still writable (readOnly %s)", async readOnly => {
+    const retryAgentTurn = vi.fn(async () => {});
+    const prompt = { id: "refused" };
+    const context = { chatId: "original", interactive: false, readOnly, agentSessions: {}, dispatch: vi.fn(),
+      askAutoFix: vi.fn(), retryAgentTurn, useCallback: (fn: unknown) => fn, prompt };
+    await vm.runInNewContext(callbacks(ast, ["retryTurn"]) + "\nactions.retryTurn(prompt, [], false)", context);
+    if (readOnly) expect(retryAgentTurn).not.toHaveBeenCalled();
+    else expect(retryAgentTurn).toHaveBeenCalledExactlyOnceWith({ chatId: "original", prompt, events: [], newChat: false }, expect.anything());
+  });
+
   it.each([[false, false], [true, false], [false, true], [true, true]])("saves what the box shows once a message is out, but not an earlier one that nobody changed (cloud: %s, shown: %s)", async (cloud, shown) => {
     const h = harness(cloud, "ready"), held = deferred();
     encoding.run.mockImplementation(async () => { await held.promise; return { blocks: [], bubbleAttachments: [], bubbleAttachmentById: new Map(), skipped: [] }; });
