@@ -701,6 +701,7 @@ public class AboveChoice(
     internal val isDanger: Boolean = false,
     /** For one of several, of which one is chosen. Null for what does something. */
     internal val isChosen: Boolean? = null,
+    internal val wrap: Boolean = false,
     internal val onClick: () -> Unit,
 )
 
@@ -733,6 +734,7 @@ public fun AboveMenuLayer(menu: AboveMenu) {
                 icon = choice.icon,
                 role = choice.isChosen?.let { ZerosMenuRole.Choice(it) } ?: ZerosMenuRole.Action,
                 note = choice.note,
+                wrap = choice.wrap,
                 isDanger = choice.isDanger,
             )
         }

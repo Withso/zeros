@@ -1,52 +1,9 @@
-// ──────────────────────────────────────────────────────────
-// PermissionCard — the ONE permission surface (2026-07-02 redesign)
-// ──────────────────────────────────────────────────────────
-//
-// Replaces BOTH the inline permission cluster and the global
-// PermissionBar. There is now exactly one permission surface, and it
-// renders IN PLACE OF the composer while a decision is pending — no
-// inline card, no fallback. Design per the mockup:
-//
-//   ┌─────────────────────────────────────────────────────────┐
-//   │ Do you want to run this command?                        │
-//   │ >_  <label>            <the actual command, monospace>  │
-//   │ ┌─────────────────────────────────────────────────┐ ↵  │
-//   │ │ Yes                                              │    │
-//   │ ├─────────────────────────────────────────────────┤ ⌘↵ │
-//   │ │ Yes, and don't ask again for: <command>          │    │
-//   │ ├─────────────────────────────────────────────────┤ ⌫  │
-//   │ │ No                                               │    │
-//   │ └─────────────────────────────────────────────────┘    │
-//   └─────────────────────────────────────────────────────────┘
-//
-// Card chrome matches the composer's frame (bg2 + border1 + rounded-lg)
-// since it docks directly above the composer. Buttons are full-width stacked
-// rows with a keyboard-shortcut hint. Shortcuts: Enter = Yes,
-// ⌘/Ctrl+Enter = don't-ask-again (no key while ⌘/Ctrl+Enter sends messages),
-// Backspace/Delete = No.
-//
-// The wire response is unchanged — every button routes through the same
-// `onRespond` the old surfaces used, so approve/reject semantics (incl.
-// Claude "Deny keeps the turn") are preserved. Ordinary gates collapse
-// PermissionOptionKinds to the familiar compact rows. Provider-authored gates
-// (`useOptionNames`) preserve every ordered option because Codex can offer
-// multiple distinct exec/network policy amendments with the same broad kind.
-//
-// ONE exception, Claude only: when the always-allow can be persisted to
-// project settings the adapter also sends `allow_always_project`, and we show
-// a FOURTH button — "Allow for this chat" (Zeros chat-scoped) vs "Allow for
-// this project" (writes `.claude/settings.local.json`). Absent that kind the
-// layout is unchanged, so Codex/Cursor are untouched.
-// Explicit native gates use the same card with only Yes (or Approve once)/No,
-// initially focused on No. They have no global approval shortcut or
-// saved-policy action.
-// ──────────────────────────────────────────────────────────
-
+import { chatApprovalName } from "@zeros/protocol/agent-approvals";
 import { Kbd } from "../../shared/ui/primitives/kbd";
 import { cn } from "../../shared/ui/cn";
 import { createCardArming } from "./card-arming";
 import { DOCK_CARD_CLS } from "./composer-shell";
-import { memo, useEffect, useRef, useState, type Ref } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { FilePen, FileText, Terminal, Wrench } from "lucide-react";
 
 import type {
@@ -65,6 +22,7 @@ import { McpChatLogo } from "./mcp-chat-logo";
 
 interface PermissionCardProps {
   request: RequestPermissionRequest;
+  compactCommand?: boolean;
   onRespond: (response: RequestPermissionResponse) => void;
   /** Record a sticky chat policy when the user picks "don't ask again"
    *  so future matching requests auto-approve without re-prompting. */
@@ -84,7 +42,6 @@ interface Described {
   label: string | null;
   /** The concrete thing being run/changed — a command, or a file path. */
   detail: string | null;
-  /** The raw command, when present — used in the "don't ask again for: …" label. */
   command: string | null;
   /** Adapter-selected, display-only scope for a Codex filesystem escalation. */
   writeAccessPath?: string;
@@ -265,6 +222,7 @@ export function mcpArgumentLines(args: unknown): string[] {
 
 export const PermissionCard = memo(function PermissionCard({
   request,
+  compactCommand = false,
   onRespond,
   onRecordPolicy,
   chatId,
@@ -286,18 +244,12 @@ export const PermissionCard = memo(function PermissionCard({
     : request.options;
   const allowOnce = opts.find((o) => o.kind === "allow_once");
   const allowAlways = opts.find((o) => o.kind === "allow_always");
-  // Claude-only: a project-scoped always-allow (persists to settings). Its
-  // presence flips the always-allow copy to the scoped "Allow for this chat /
-  // project" pair; without it we keep the legacy "don't ask again" wording so
-  // Codex/Cursor are unchanged.
   const allowProject = opts.find((o) => o.kind === "allow_always_project");
   const useOptionNames = !requiresExplicitApproval && request.useOptionNames === true;
   const reject = providerRejectOption(opts, useOptionNames);
-  const allowAlwaysLabel = requiresExplicitApproval && allowAlways ? allowAlways.name : allowProject || writeAccessPath
-    ? "Allow for this chat"
-    : command
-      ? `Yes, and don't ask again for: ${command}`
-      : "Yes, and don't ask again";
+  const allowAlwaysLabel = requiresExplicitApproval && allowAlways
+    ? allowAlways.name
+    : chatApprovalName(request.toolCall.title, command);
   const contextItems = writeAccessPath ? [`Write · ${writeAccessPath}`] : (request.contextItems ?? []).filter(
     (item) => typeof item === "string" && item.trim().length > 0,
   );
@@ -513,8 +465,15 @@ export const PermissionCard = memo(function PermissionCard({
         </div>
       ) : null}
 
-      {/* The command sits in a bg1 well with a border1 edge. */}
-      {!ownAnswers && (label || detail) ? (
+      {!ownAnswers && !compactCommand && command ? (
+        <div className="border-border1 bg-bg1 flex min-w-0 flex-col gap-1 rounded-lg border px-2.5 py-2">
+          <Inline gap={2} align="center">
+            <Icon className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
+            <span className="text-fg1 min-w-0 wrap-anywhere select-text text-xs leading-4.5">{label}</span>
+          </Inline>
+          <CommandText key={request.toolCall.toolCallId} command={command} />
+        </div>
+      ) : !ownAnswers && (label || detail) ? (
         <Inline gap={2} align="center" className="border-border1 bg-bg1 min-h-9 min-w-0 rounded-lg border px-2.5 py-2">
           <Icon className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
           {label && (
@@ -581,8 +540,6 @@ export const PermissionCard = memo(function PermissionCard({
         )}
         {!useOptionNames && allowProject && (
           <PermRow
-            // Engine-supplied: "Allow for this project" (a scoped rule, e.g. a
-            // Bash command) or "Allow all edits in this project" (edit tools).
             label={allowProject.name}
             hint="⇧⌘↵"
             onClick={() => respondWith(allowProject)}
@@ -658,6 +615,20 @@ function providerOptionHint(
   }
 }
 
+/** The whole command, never truncated: it is what the person approves. The last lines fade while more follow. */
+export function CommandText({ command }: { command: string }) {
+  const ref = useRef<HTMLPreElement>(null), [more, setMore] = useState(false);
+  const look = () => { const box = ref.current; if (box) setMore(box.scrollTop + box.clientHeight < box.scrollHeight - 1); };
+  useLayoutEffect(() => {
+    look();
+    const resized = new ResizeObserver(look);
+    resized.observe(ref.current!);
+    return () => resized.disconnect();
+  }, [command]);
+  return <pre ref={ref} onScroll={look} data-more-below={more ? "" : undefined}
+    className={cn("text-fg2 max-h-40 min-w-0 overflow-auto font-code text-3xxs leading-4 break-all whitespace-pre-wrap select-text", more && "mask-b-from-85%")}>{command}</pre>;
+}
+
 /** One decision row of an approval card. Shared by agent permissions and
  * local command approvals so both read and behave as one control. */
 export function PermRow({
@@ -694,7 +665,7 @@ export function PermRow({
         explicitFocus && "focus:bg-bg1-raised-hover",
       )}
     >
-      <span className="text-fg1 min-w-0 truncate text-xs leading-4.5">{label}</span>
+      <span className="text-fg1 max-h-24 min-w-0 overflow-auto wrap-anywhere whitespace-pre-wrap text-xs leading-4.5">{label}</span>
       {hint ? <Kbd>{hint}</Kbd> : null}
     </button>
   );

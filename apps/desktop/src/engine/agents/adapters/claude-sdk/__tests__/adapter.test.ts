@@ -4474,13 +4474,13 @@ describe("ClaudeSdkAdapter", () => {
     await adapter.dispose();
   });
 
-  it("offers 'Allow for this project' when suggestions exist and returns them re-destined to localSettings", async () => {
+  it.each([false, true])("names the scoped project rule only on this device (remote host %s)", async onHost => {
     const emitted: SessionNotification[] = [];
     const perms: PermCapture[] = [];
     const { queryFn, captured } = makeScriptedQuery([
       [initMsg("sdk-1"), resultOk("sdk-1")],
     ]);
-    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, perms), { queryFn });
+    const adapter = new ClaudeSdkAdapter({ ...makeCtx(emitted, perms), onHost: onHost || undefined }, { queryFn });
     const { session } = await adapter.newSession({ cwd: "/tmp" });
     const turn = adapter.prompt({
       sessionId: session.sessionId,
@@ -4525,7 +4525,8 @@ describe("ClaudeSdkAdapter", () => {
     ).options;
     expect(offered.map((o) => o.kind)).toContain("allow_always_project");
     const projectOpt = offered.find((o) => o.kind === "allow_always_project")!;
-    expect(projectOpt.name).toBe("Allow for this project");
+    expect(projectOpt.name).toBe(onHost ? "Allow for this project" : "Allow for this project: rm -rf build/*");
+    expect(offered.find(o => o.kind === "allow_always")?.name).toBe(onHost ? "Allow for this chat" : "Allow all commands in this chat");
 
     adapter.respondToPermission({
       permissionId: perms[0].id,
@@ -4786,7 +4787,7 @@ describe("ClaudeSdkAdapter", () => {
     const suggestions = [
       {
         type: "addRules",
-        rules: [{ toolName: "Bash", ruleContent: "npm run build:*" }],
+        rules: [{ toolName: "Bash", ruleContent: "npm run build:*" }, { toolName: "Bash", ruleContent: "pnpm vitest *" }],
         behavior: "allow",
         destination: "session",
       },
@@ -4802,7 +4803,7 @@ describe("ClaudeSdkAdapter", () => {
       perms[0].request as { options: Array<{ kind: string; optionId: string }> }
     ).options;
     const projectOpt = offered.find((o) => o.kind === "allow_always_project")!;
-    expect(projectOpt).toBeTruthy();
+    expect(projectOpt).toMatchObject({ name: "Allow for this project: npm run build:*, pnpm vitest *" });
 
     adapter.respondToPermission({
       permissionId: perms[0].id,
@@ -4818,7 +4819,7 @@ describe("ClaudeSdkAdapter", () => {
     expect(result.updatedPermissions).toEqual([
       {
         type: "addRules",
-        rules: [{ toolName: "Bash", ruleContent: "npm run build:*" }],
+        rules: [{ toolName: "Bash", ruleContent: "npm run build:*" }, { toolName: "Bash", ruleContent: "pnpm vitest *" }],
         behavior: "allow",
         destination: "localSettings",
       },

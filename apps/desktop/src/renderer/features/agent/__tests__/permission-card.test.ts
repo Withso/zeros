@@ -43,6 +43,40 @@ const req = (
     options: [],
   }) as unknown as RequestPermissionRequest;
 
+describe("what a remembered approval covers", () => {
+  const show = (request: RequestPermissionRequest, project = false) =>
+    renderToStaticMarkup(createElement(PermissionCard, {
+      request: { ...request, options: [
+        { optionId: "chat", name: "Allow for this chat", kind: "allow_always" },
+        ...(project ? [{ optionId: "project", name: "Allow for this project: pnpm vitest *", kind: "allow_always_project" as const }] : []),
+      ] },
+      onRespond: () => {},
+    }));
+
+  it.each([true, false])("names the whole Bash scope and shows the complete command once (project %s)", project => {
+    const command = "pnpm vitest " + "a".repeat(500) + "\necho done";
+    const html = show(req("other", "Bash", { command, description: "Run the tests" }), project);
+    expect(html).toContain(">Allow all commands in this chat</span>");
+    expect(html.split(command)).toHaveLength(2);
+    expect(html).toContain(command + "</pre>");
+    expect(html).toContain("overflow-auto");
+    expect(html.includes("Allow for this project: pnpm vitest *")).toBe(project);
+    expect(html).not.toContain("truncate");
+  });
+
+  it("keeps the chat wording for non-command tools", () => {
+    expect(show(req("other", "WebFetch", { url: "https://example.com" }))).toContain(">Allow for this chat</span>");
+  });
+
+  it("names only the saved title of a legacy command approval", () => {
+    const command = "pnpm test " + "a".repeat(80);
+    const title = command.slice(0, 59) + "…";
+    const html = show(req("execute", "Run: " + title, { command }));
+    expect(html).toContain("Yes, and don&#x27;t ask again for: " + title + "</span>");
+    expect(html).not.toContain("Allow all commands");
+  });
+});
+
 describe("a question of the browser", () => {
   const card = (category: "download" | "external-submit") =>
     renderToStaticMarkup(createElement(PermissionCard, {
@@ -339,7 +373,7 @@ describe("canonical permission-card variants", () => {
         { optionId: "once", name: "Approve once", kind: "allow_once" },
         {
           optionId: "command-rule",
-          name: "Approve and remember command rule",
+          name: "Approve and remember command rule: curl https://api.example.com",
           kind: "allow_always",
         },
         {
