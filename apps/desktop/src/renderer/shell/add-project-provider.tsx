@@ -63,6 +63,7 @@ import { QuickStartDialog } from "./dialogs/quick-start";
 import { OpenGithubProjectDialog } from "./dialogs/open-github-project";
 import { AddLocalProjectDialog } from "./dialogs/add-local-project";
 import { PublishToGithubDialog } from "./dialogs/publish-to-github";
+import { needsInitialCommit } from "./folder-git";
 import { prepareProjectFolder } from "./project-folder-setup";
 import { InitializeProjectDialog } from "./dialogs/initialize-project";
 import { getActiveOrganizationSnapshot } from "../features/team/team-store";
@@ -123,6 +124,22 @@ export interface AddProjectActions {
    *  cue. Cleared on the engine-up signal (`project-changed`) or a safety
    *  timeout. Native-only (web has no respawn). */
   openingRoot: string | null;
+}
+
+export function offerGithubPublish(
+  project: Pick<Project, "repoRoot" | "name">,
+  publish: AddProjectActions["publishToGithub"],
+) {
+  toast(`${project.name} has no remote`, {
+    id: `publish-project:${project.repoRoot}`,
+    description: "Publish it to GitHub to open pull requests.",
+    aboveComposer: true,
+    duration: 15_000,
+    action: {
+      label: "Publish to GitHub",
+      onClick: () => publish(project.repoRoot, project.name),
+    },
+  });
 }
 
 const AddProjectContext = createContext<AddProjectActions | null>(null);
@@ -255,7 +272,7 @@ export function AddProjectProvider({
       try {
         const current =
           opts.inspect ?? (await workspaceInspectFolder(repoRoot));
-        if (autoCreate && !current.isRepo && !opts.initializeConfirmed) {
+        if (autoCreate && needsInitialCommit(current) && !opts.initializeConfirmed) {
           setInitializeFolder(repoRoot);
           return;
         }
@@ -266,8 +283,9 @@ export function AddProjectProvider({
           : current;
         const project = upsertProject({
           repoRoot,
-          originUrl: inspect.originUrl ?? undefined,
+          originUrl: inspect.originUrl,
           isGitRepository: inspect.isRepo,
+          hasCommits: inspect.hasCommits,
         });
         notifyProjectsChanged();
         rememberProject(repoRoot);
@@ -277,14 +295,8 @@ export function AddProjectProvider({
         if (inspect.isRepo && !inspect.originUrl) {
           if (opts.publish) {
             setPublishTarget({ repoRoot, name: project.name });
-          } else if (added && current.isRepo && (autoCreate || onSelect)) {
-            toast(`${project.name} has no remote`, {
-              description: "Publish it to GitHub to open pull requests.",
-              action: {
-                label: "Publish to GitHub",
-                onClick: () => setPublishTarget({ repoRoot, name: project.name }),
-              },
-            });
+          } else if (added && !needsInitialCommit(current) && (autoCreate || onSelect)) {
+            offerGithubPublish(project, (repoRoot, name) => setPublishTarget({ repoRoot, name }));
           }
         }
         if (

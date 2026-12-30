@@ -68,6 +68,20 @@ it("retains inspected folder identity across reloads and unrelated project updat
   expect(loadProjects()[0].isGitRepository).toBe(true);
 });
 
+it("drops stale commit state after another surface initializes Git", () => {
+  const repoRoot = "/projects/new";
+  upsertProject({ repoRoot, isGitRepository: false, hasCommits: false });
+  upsertProject({ repoRoot, isGitRepository: true });
+  expect(loadProjects()[0].hasCommits).not.toBe(false);
+});
+
+it("uses a fresh empty folder inspection even if the previous checkout had a remote", () => {
+  const repoRoot = "/projects/replaced";
+  upsertProject({ repoRoot, isGitRepository: true, originUrl: "https://github.com/example/old" });
+  upsertProject({ repoRoot, isGitRepository: true, hasCommits: false, originUrl: null });
+  expect(loadProjects()[0]).toMatchObject({ hasCommits: false, originUrl: null });
+});
+
 it("keeps project identities distinct when the clock and weak random source repeat", () => {
   vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
   vi.spyOn(Math, "random").mockReturnValue(0.5);
