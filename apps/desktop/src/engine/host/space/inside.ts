@@ -41,13 +41,28 @@ def door():
             for pair in ((client, host), (host, client)): threading.Thread(target=copy, args=pair, daemon=True).start()
         except (OSError, RuntimeError): client.close()
 
+def give(data, target, host):
+    # Once the host is gone, a server that reads nothing for this long keeps nobody here. One that reads gets all that was said.
+    ready, left, gone = select.poll(), memoryview(data), False
+    ready.register(target, select.POLLOUT)
+    ready.register(host, 0)
+    while left:
+        found = ready.poll(2000 if gone else None)
+        if not found: raise OSError()
+        if not gone and any(which == host.fileno() for which, _ in found):
+            gone = True
+            ready.unregister(host)
+        try: left = left[target.send(left, socket.MSG_DONTWAIT):]
+        except BlockingIOError: pass
+
 def hand(source, target, host):
     # A page's server and the host each may say their last and still listen. Once the host is gone, so is the connection.
     try:
         while True:
             data = source.recv(65536)
             if not data: break
-            target.sendall(data)
+            if target is host: target.sendall(data)
+            else: give(data, target, host)
         target.shutdown(socket.SHUT_WR)
         if source is not host: return
         gone = select.poll()

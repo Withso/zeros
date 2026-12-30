@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { closeSync, opendirSync, openSync, readFileSync, readlinkSync, readSync } from "node:fs";
 import { basename } from "node:path";
 import { promisify } from "node:util";
 import { isPathWithinFolder, parseLsofCwd } from "../local-dev-servers";
@@ -32,7 +32,9 @@ const isZeros = (command: string) => APP.test(command) || ZEROS_HOST.test(comman
 
 // ── Linux ───────────────────────────────────────────────
 
-const LISTENS = "0A", MAPPED = "0000000000000000FFFF0000";
+const MAPPED = "0000000000000000FFFF0000";
+/** One that listens: its address and port, whose it is, and its own number. */
+const LISTENING = /^ *\d+: ([0-9A-F]+):([0-9A-F]{4}) [0-9A-F]+:[0-9A-F]{4} 0A \S+ \S+ \S+ +(\d+) +\d+ ([1-9]\d*) /;
 type Address = Pick<Listener, "families" | "wide">;
 const ONE: Address = { families: [4] }, ONE_6: Address = { families: [6] }, EVERY: Address = { families: [4], wide: 1 }, EVERY_6: Address = { families: [4, 6], wide: 2 };
 /** The addresses at which a connection to 127.0.0.1 or ::1 is taken. `::` takes both, unless it was told not to. `::ffff:0.0.0.0` is no nearer to 127.0.0.1 than `::`. */
@@ -43,62 +45,141 @@ const REACHED = new Map<string, Address>([
 const readable = (file: string) => { try { return readFileSync(file, "latin1"); } catch { return ""; } };
 /** Null for what is gone by now, or shows itself to nobody. */
 const linked = (file: string) => { try { return readlinkSync(file); } catch { return null; } };
-async function* programs() {
-  let looked = 0;
-  for (const pid of readdirSync("/proc")) {
-    if (!/^\d+$/.test(pid)) continue;
-    if (++looked % 16 === 0) await new Promise(resolve => setImmediate(resolve));
-    yield pid;
+
+/** A look takes this long at a time, and after a while it leaves half of the time to everything else. */
+const TURN_MS = 2, QUICK_MS = 100;
+let turns: Promise<void> = Promise.resolve();
+/** Everything that looks takes turns, however many look at once. */
+class Turns {
+  private from = performance.now();
+  private worked = 0;
+  get over() { return performance.now() - this.from > TURN_MS; }
+  async next(): Promise<void> {
+    this.worked += performance.now() - this.from;
+    const rests = this.worked > QUICK_MS;
+    await (turns = turns.then(() => new Promise(resolve => rests ? setTimeout(resolve, TURN_MS) : setImmediate(resolve))));
+    this.from = performance.now();
   }
 }
 
-/** In this computer's network, or in that of a program which has another. */
-function listens(program: number | "self" = "self") {
-  const listeners: Array<Listener & { uid: number }> = [];
-  // A computer without IPv6 has no second table.
-  for (const line of ["tcp", "tcp6"].flatMap(name => readable(`/proc/${program}/net/${name}`).split("\n"))) {
-    const [, local = "", , state, , , , uid, , inode] = line.trim().split(/\s+/), [address = "", port = ""] = local.split(":");
-    const reached = state === LISTENS && inode ? REACHED.get(address) : undefined;
-    if (reached) listeners.push({ id: inode!, port: Number.parseInt(port, 16), ...reached, uid: Number(uid) });
+/** Of a list of ports, which begins with those that listen. */
+const TABLE_BYTES = 16 * 1024 * 1024;
+/** All that listens in this computer's network, or in that of a program which has another. */
+async function listens(program: number | "self", hear: (listener: Listener & { uid: number }) => void): Promise<void> {
+  const turn = new Turns(), piece = Buffer.allocUnsafe(65_536);
+  for (const name of ["tcp", "tcp6"]) {
+    let file: number;
+    // A computer without IPv6 has no second table.
+    try { file = openSync(`/proc/${program}/net/${name}`, "r"); } catch { continue; }
+    try {
+      let rest = "";
+      for (let all = 0, size = 0; all < TABLE_BYTES && (size = readSync(file, piece)) > 0; all += size) {
+        const lines = (rest + piece.toString("latin1", 0, size)).split("\n");
+        rest = lines.pop()!;
+        for (const line of lines) {
+          const [, address, port, uid, inode] = LISTENING.exec(line) ?? [], reached = address && REACHED.get(address);
+          if (reached) hear({ id: inode!, port: Number.parseInt(port!, 16), ...reached, uid: Number(uid) });
+        }
+        if (turn.over) await turn.next();
+      }
+    } catch { /* The program ended, and its network with it. */ } finally { closeSync(file); }
   }
-  return listeners;
+}
+
+/** So many files are looked at of one program, and of all of them together. A server opens its port long before these. */
+const FILES_EACH = 10_000, FILES_ALL = 200_000;
+const files = function* (path: string) {
+  const folder = opendirSync(path, { bufferSize: 256 });
+  try { for (let file; (file = folder.readSync());) yield file.name; } finally { folder.closeSync(); }
+};
+interface Walk {
+  /** Programs that show nobody what they hold, such as a Node that may use port 80, or anything of another account. */
+  hidden: Array<{ pid: string; uid: number }>;
+  /** One of the programs that has more than was looked at is Zeros. */
+  zerosLeft: boolean;
+  /** Everything was looked at. */
+  whole: boolean;
+}
+/**
+ * Through what the programs of one network hold open. Another network's hold no port of this one, so nobody in a closed space
+ * makes this longer for others.
+ */
+async function walk(program: number | "self", look: (pid: string) => ((link: string) => void) | null): Promise<Walk> {
+  const network = linked(`/proc/${program}/ns/net`), turn = new Turns(), own = String(process.pid), hidden: Walk["hidden"] = [], more: string[] = [];
+  const hide = (pid: string) => { const uid = /^Uid:\s+(\d+)/m.exec(readable(`/proc/${pid}/status`))?.[1]; if (uid) hidden.push({ pid, uid: Number(uid) }); };
+  let left = FILES_ALL;
+  for (const pid of files("/proc")) {
+    if (!/^\d+$/.test(pid)) continue;
+    if (turn.over) await turn.next();
+    const its = linked(`/proc/${pid}/ns/net`);
+    if (network && !its) hide(pid);
+    const hit = its === network ? look(pid) : null;
+    if (!hit) continue;
+    let most = pid === own ? Infinity : Math.min(left, FILES_EACH);
+    try {
+      for (const file of files(`/proc/${pid}/fd`)) {
+        if (--most < 0) { more.push(pid); break; }
+        if (pid !== own) left--;
+        const link = linked(`/proc/${pid}/fd/${file}`);
+        if (link) hit(link);
+        if (turn.over) await turn.next();
+      }
+    } catch { hide(pid); }
+  }
+  let zerosLeft = false;
+  for (const pid of more) { if (turn.over) await turn.next(); zerosLeft ||= runsZeros(pid); }
+  return { hidden, zerosLeft, whole: !more.length };
+}
+const runsZeros = (pid: string) => Number(pid) === process.pid || isZeros(readable(`/proc/${pid}/cmdline`).slice(0, 16_384).replace(/\0/g, " "));
+
+type Held = Walk & { holders: Map<string, Set<string>> };
+let asked: { links: Set<string>; held: Promise<Held> } | null = null, before: Promise<unknown> = Promise.resolve();
+/** Who holds this socket. One look for everybody who asks before it begins. */
+function held(link: string): Promise<Held> {
+  if (!asked) {
+    const links = new Set<string>(), holders: Held["holders"] = new Map();
+    const next = before.then(async () => {
+      asked = null;
+      for (const link of links) holders.set(link, new Set());
+      return { holders, ...await walk("self", pid => link => { holders.get(link)?.add(pid); }) };
+    });
+    asked = { links, held: next };
+    before = next.catch(() => {});
+  }
+  asked.links.add(link);
+  return asked.held;
 }
 
 const linux: PortSystem = {
-  look: async () => listens(),
+  async look() { const listeners: Listener[] = []; await listens("self", row => { listeners.push(row); }); return listeners; },
   async owner({ id, ...listener }) {
-    const { uid } = listener as { uid?: number };
-    const link = `socket:[${id}]`, holders: string[] = [], hidden: string[] = [];
-    for await (const pid of programs()) {
-      try {
-        if (readdirSync(`/proc/${pid}/fd`).some(fd => linked(`/proc/${pid}/fd/${fd}`) === link)) holders.push(pid);
-      } catch {
-        // One that shows nobody what it holds, such as a Node that may use port 80, or anything of another account.
-        if (Number(/^Uid:\s+(\d+)/m.exec(readable(`/proc/${pid}/status`))?.[1] ?? -1) === uid) hidden.push(pid);
-      }
-    }
-    const those = holders.length ? holders : hidden, zeros = those.filter(pid => Number(pid) === process.pid || isZeros(readable(`/proc/${pid}/cmdline`).replace(/\0/g, " ")));
-    if (zeros.length && (holders.length || zeros.length === hidden.length)) return "zeros";
-    if (those.length && !zeros.length) return "theirs";
+    const { uid } = listener as { uid?: number }, mine = uid === process.getuid!();
+    const { holders, hidden, zerosLeft, whole } = await held(`socket:[${id}]`), those = [...holders.get(`socket:[${id}]`)!];
+    if (those.some(runsZeros)) return "zeros";
+    // Zeros may hold it too, or anybody whom the look didn't come to.
+    if (zerosLeft || (mine && !whole && !those.length)) return "unknown";
+    if (those.length) return "theirs";
+    const maybe = hidden.filter(program => program.uid === uid), turn = new Turns();
+    let zeros = 0;
+    for (const { pid } of maybe) { if (turn.over) await turn.next(); if (runsZeros(pid)) zeros++; }
+    if (zeros && zeros === maybe.length) return "zeros";
+    if (maybe.length && !zeros) return "theirs";
     // Any of that account's programs may hold it, such as one that hands a container's port on while root also runs a
     // Zeros of its own. Or the system shows none of them. Only this account's own Zeros is worth a refusal then.
-    return uid === process.getuid!() ? "unknown" : "guess";
+    return mine ? "unknown" : "guess";
   },
   async inside(folder, space) {
-    // A socket's number is its own on the whole computer, so a program outside the space holds none of these.
-    const listening = new Map(listens(space).map(row => [`socket:[${row.id}]`, row])), found: LocalServer[] = [];
-    for await (const pid of programs()) {
+    const listening = new Map<string, Listener>(), found: LocalServer[] = [];
+    await listens(space ?? "self", row => { listening.set(`socket:[${row.id}]`, row); });
+    if (!listening.size) return found;
+    const { whole } = await walk(space ?? "self", pid => {
       const from = linked(`/proc/${pid}/cwd`);
-      if (!from || !isPathWithinFolder(from, folder)) continue;
-      let files: string[];
-      try { files = readdirSync(`/proc/${pid}/fd`); } catch { continue; }
+      if (!from || !isPathWithinFolder(from, folder)) return null;
       // What it runs, not what its main thread is called: a new Node names that itself.
       const program = basename(linked(`/proc/${pid}/exe`)?.replace(/ \(deleted\)$/, "") ?? readable(`/proc/${pid}/comm`).trim());
-      for (const fd of files) {
-        const link = linked(`/proc/${pid}/fd/${fd}`) ?? "", row = listening.get(link);
-        if (row) { found.push({ ...row, program, folder: from }); listening.delete(link); }
-      }
-    }
+      return link => { const row = listening.get(link); if (row) { found.push({ ...row, program, folder: from }); listening.delete(link); } };
+    });
+    if (!whole && !found.length) throw new Error("too many open files to look at");
     return found;
   },
 };
@@ -112,10 +193,12 @@ const run = async (program: string, args: string[]) => (await promisify(execFile
 const LOOPBACK: Readonly<Record<string, Address>> = {
   "IPv4 127.0.0.1": ONE, "IPv4 *": EVERY, "IPv6 [::1]": ONE_6, "IPv6 *": EVERY_6, "IPv6 [::ffff:127.0.0.1]": ONE,
 };
-/** What `lsof -F pcftdn` says. It shows only this account's own programs. */
-export function listensOnMac(output: string): Array<Listener & { program?: string }> {
-  const listeners: Array<Listener & { program?: string }> = [];
-  let pid = 0, program = "", file = "", type = "", device = "";
+type MacListener = Listener & { program?: string };
+const NOTHING = () => ({ pid: 0, program: "", file: "", type: "", device: "" });
+/** What `lsof -F pcftdn` says, or whole lines of it. It shows only this account's own programs. `so`: what the lines before said. */
+export function listensOnMac(output: string, so = NOTHING()): MacListener[] {
+  const listeners: MacListener[] = [];
+  let { pid, program, file, type, device } = so;
   for (const line of output.split("\n")) {
     const value = line.slice(1);
     if (line[0] === "p") { pid = Number(value); program = ""; }
@@ -128,11 +211,22 @@ export function listensOnMac(output: string): Array<Listener & { program?: strin
       if (reached) listeners.push({ id: `${pid}:${file}:${device}`, pid, ...(program && { program }), port: Number(port), ...reached });
     }
   }
+  Object.assign(so, { pid, program, file, type, device });
+  return listeners;
+}
+/** The same, in turns with everything else. */
+export async function readOnMac(output: string): Promise<MacListener[]> {
+  const listeners: MacListener[] = [], turn = new Turns(), so = NOTHING();
+  for (let at = 0, end: number; at < output.length; at = end) {
+    end = output.indexOf("\n", at + 16_384) + 1 || output.length;
+    for (const row of listensOnMac(output.slice(at, end), so)) listeners.push(row);
+    if (turn.over) await turn.next();
+  }
   return listeners;
 }
 
 const lsof = (...args: string[]) => run("/usr/sbin/lsof", ["-w", ...args]);
-const listening = async () => listensOnMac(await lsof("-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcftdn"));
+const listening = async () => readOnMac(await lsof("-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcftdn"));
 const mac: PortSystem = {
   look: listening,
   async owner({ pid }) {
@@ -179,8 +273,9 @@ export class PortListeners {
     this.next ??= this.last = this.last.catch(() => {}).then(async () => {
       this.next = null;
       this.listening = await this.system.look();
-      const ids = new Set(this.listening.map(({ id }) => id));
-      for (const kept of [this.owners, this.told]) for (const id of kept.keys()) if (!ids.has(id)) kept.delete(id);
+      const gone = new Set([...this.owners.keys(), ...this.told.keys()]);
+      for (const { id } of this.listening) gone.delete(id);
+      for (const id of gone) { this.owners.delete(id); this.told.delete(id); }
     });
     await this.next;
     const there = this.at(port, family);

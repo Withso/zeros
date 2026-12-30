@@ -115,6 +115,19 @@ describe.runIf(posix && existsSync("/usr/bin/python3"))("the program inside a sp
     return { child, tell, pages, dial: (to: number, six = false) => pages.call(name => tell({ page: name, port: to, six }), 8_000) };
   }
 
+  /**
+   * Until a number stays as it is for as long as fifty words of another connection take, which go the same way. So a busy
+   * computer only makes this wait longer.
+   */
+  async function settled(dial: (port: number) => Promise<Called>, number: () => number): Promise<void> {
+    const echo = await dial(await listen(createServer(socket => { socket.on("error", () => {}).pipe(socket); }))) as Socket;
+    for (let words = 0, last = NaN; words < 50; words = number() === last ? words + 1 : 0, last = number())
+      await new Promise(done => { echo.once("data", done); echo.write("a word"); });
+    const over = new Promise(done => echo.once("close", done));
+    echo.destroy();
+    await over;
+  }
+
   it("leads to a port of its own, both ways, and lets either side finish first", async () => {
     const { dial } = await world();
     const last = await listen(createServer({ allowHalfOpen: true }, socket => { let text = ""; socket.on("data", data => { text += String(data); }).on("end", () => socket.end(`<${text}>`)); }));
@@ -134,11 +147,9 @@ describe.runIf(posix && existsSync("/usr/bin/python3"))("the program inside a sp
     let written = 0;
     const port = await listen(createServer(socket => { const more = () => { while (written < size) { written += 65_536; if (!socket.write(Buffer.alloc(65_536, 7))) return void socket.once("drain", more); } socket.end(); }; more(); socket.on("error", () => {}); }));
     const socket = await dial(port) as Socket;
-    await vi.waitFor(() => expect(written).toBeGreaterThan(0));
-    await sleep(200);
-    const held = written;
-    await sleep(200);
-    expect([written, held < size]).toEqual([held, true]);
+    await settled(dial, () => written);
+    expect(written).toBeGreaterThan(0);
+    expect(written).toBeLessThan(size);
     let read = 0;
     for await (const bytes of socket) { read += (bytes as Buffer).length; expect((bytes as Buffer).every(byte => byte === 7)).toBe(true); }
     expect(read).toBe(size);
@@ -165,6 +176,29 @@ describe.runIf(posix && existsSync("/usr/bin/python3"))("the program inside a sp
     given.destroy();
     await vi.waitFor(() => expect(files()).toBe(before));
   });
+
+  it.runIf(process.platform === "linux")("keeps nothing of an upload that was given up, though its server never reads", async () => {
+    const { child, dial } = await world(), files = () => readdirSync(`/proc/${child.pid}/fd`).length, threads = () => readdirSync(`/proc/${child.pid}/task`).length;
+    const port = await listen(createServer({ allowHalfOpen: true, pauseOnConnect: true }, socket => { socket.on("error", () => {}); cleanups.push(() => socket.destroy()); }));
+    const before = [files(), threads()], uploads = await Promise.all(Array.from({ length: 5 }, () => dial(port))) as Socket[];
+    let written = 0;
+    for (const socket of uploads) { const more = () => { do written++; while (socket.write(Buffer.alloc(65_536))); socket.once("drain", more); }; more(); }
+    await settled(dial, () => written);
+    expect(threads()).toBeGreaterThanOrEqual(before[1]! + 10);
+    for (const socket of uploads) socket.destroy();
+    await vi.waitFor(() => expect([files(), threads()]).toEqual(before), { timeout: 5_000 });
+  }, 20_000);
+
+  it("still brings a server that reads slowly everything that was said before both sides ended", async () => {
+    const { dial } = await world(), size = 6 * 2 ** 20;
+    let heard = 0;
+    // It has said all it has to say, and takes its time to read.
+    const port = await listen(createServer({ allowHalfOpen: true }, socket => { socket.end("goodbye"); socket.on("data", data => { heard += data.length; socket.pause(); setTimeout(() => socket.resume(), 5); }); }));
+    const upload = await dial(port) as Socket;
+    expect(await hear(upload)).toBe("goodbye");
+    upload.end(Buffer.alloc(size));
+    await vi.waitFor(() => expect(heard).toBe(size), { timeout: 15_000 });
+  }, 20_000);
 
   it.runIf(process.platform === "linux")("stops one that still connects as soon as it is given up", async () => {
     const { child, tell, pages } = await world(), files = () => readdirSync(`/proc/${child.pid}/fd`).length;
@@ -199,9 +233,9 @@ describe.runIf(posix && existsSync("/usr/bin/python3"))("the program inside a sp
  */
 const problems = process.platform === "linux" ? await spaceProblems("/usr/bin/bwrap") : [{ state: "not-linux" }];
 describe.runIf(!problems.length || (process.platform === "linux" && process.env.GITHUB_ACTIONS === "true"))("a real closed space", () => {
-  it("opens and lists what runs in it, and never what listens on the same port outside", async () => {
+  async function world() {
     expect(problems).toEqual([]);
-    const at = folder(), checkout = join(at, "checkout"), group = join(at, "group"), outside: string[] = [];
+    const at = folder(), checkout = join(at, "checkout"), group = join(at, "group");
     for (const path of [join(checkout, "docs"), group]) mkdirSync(path, { recursive: true });
     chmodSync(checkout, 0o755);
     writeFileSync(join(checkout, "serve.py"), `
@@ -214,16 +248,46 @@ class Page(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"<title>Inside</title>")
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Page).serve_forever()
 `);
-    const other = createServer(socket => { outside.push("called"); socket.end("HTTP/1.1 200 OK\r\ncontent-length: 7\r\n\r\noutside"); });
-    const port = await listen(other), only = await listen(createServer(socket => { outside.push("called"); socket.destroy(); }));
     const door = await openDoor(join(at, "a.door")), pages = await openPages(join(at, "a.in"));
     cleanups.push(() => door.close(), () => pages.close());
     const space = await openSpace({ bwrap: "/usr/bin/bwrap", folder: join(at, "space"), checkout, group: { path: group, prefix: ["/usr/bin/env"] }, door: join(at, "a.door"), pages });
     cleanups.push(() => space.end());
-    const server = space.start(["/usr/bin/python3", "-I", "../serve.py", String(port)], { cwd: "/workspace/docs" });
     const previews = new HostPreviews(null, new PortListeners(), undefined, portSystem()!), person = { native: "blue-fox", account: "one" };
     cleanups.push(() => previews.close());
     previews.spaces = { openFor: (native, account) => native === person.native && account === person.account ? space : null };
+    const serve = (port: number) => space.start(["/usr/bin/python3", "-I", "../serve.py", String(port)], { cwd: "/workspace/docs" });
+    return { checkout, space, previews, person, serve };
+  }
+
+  it("makes nobody else wait with everything that somebody opens in it", async () => {
+    const { checkout, space, previews, person, serve } = await world(), port = await listen(createServer());
+    serve(port);
+    await expect.poll(() => previews.servers(checkout, person), { timeout: 20_000 }).toHaveLength(1);
+    writeFileSync(join(checkout, "crowd.py"), `
+import os, resource, time
+resource.setrlimit(resource.RLIMIT_NOFILE, (10_200, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+for at in range(10_100): os.dup(0)
+for at in range(24):
+    if os.fork() == 0: break
+else: print("there", flush=True)
+time.sleep(600)
+`);
+    await new Promise<void>(done => { space.start(["/usr/bin/python3", "-I", "crowd.py"], { onData: () => done() }); });
+    // More than one look takes, in programs that began before this one.
+    const theirs = spawn(process.execPath, ["-e", "const s=require('net').createServer().listen(0,'127.0.0.1',()=>console.log(s.address().port))"], { stdio: ["ignore", "pipe", "inherit"] });
+    cleanups.push(() => theirs.kill("SIGKILL"));
+    const outside = await new Promise<number>(done => theirs.stdout.once("data", line => done(Number(line))));
+    expect((await previews.ports.look(outside, 4))?.owner).toBe("theirs");
+    // Nor does it hide what else runs in there.
+    await sleep(1_050);
+    expect((await previews.servers(checkout, person)).map(server => server.port)).toEqual([port]);
+  }, 60_000);
+
+  it("opens and lists what runs in it, and never what listens on the same port outside", async () => {
+    const outside: string[] = [];
+    const other = createServer(socket => { outside.push("called"); socket.end("HTTP/1.1 200 OK\r\ncontent-length: 7\r\n\r\noutside"); });
+    const port = await listen(other), only = await listen(createServer(socket => { outside.push("called"); socket.destroy(); }));
+    const { checkout, space, previews, person, serve } = await world(), server = serve(port);
     await expect.poll(() => previews.servers(checkout, person), { timeout: 20_000 }).toEqual([{ port, title: "Inside", folder: "docs", program: expect.stringMatching(/^python3/) }]);
     const reach = (to: number, who = person) => previews.reach(to, [6, 4], { over: false }, 5_000, who);
     const there = await reach(port);
