@@ -190,12 +190,7 @@ export function useRemotePageStill({ tab, wanted, seen, held, hostRef, onMarks }
     const ready = () => { clearTimeout(late); if (!over) setNow(before => before.ready ? before : { ...before, ready: true }); };
     const late = setTimeout(ready, STILL_MS);
     const take = async () => {
-      if (taking || !latest.current.seen || latest.current.held || document.hidden) {
-        again = true;
-        // What was pressed as the page came back is the picture that still lies there.
-        if (latest.current.held && latest.current.number) ready();
-        return;
-      }
+      if (taking || !latest.current.seen || document.hidden) { again = true; return; }
       taking = true;
       again = false;
       await look(latest.current.number, true);

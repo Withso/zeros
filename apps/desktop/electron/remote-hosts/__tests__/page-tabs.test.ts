@@ -716,17 +716,22 @@ it("puts a page aside only once the button is up that went down in it, and not w
   const w = world(), { page } = await w.open("http://localhost:5173/"), bounds = { x: 400, y: 80, width: 800, height: 600 };
   const lies = () => w.opened.at(-1)!.bounds.at(-1) as typeof bounds, mouse = (type: string, more: object = {}) => page.emit("before-mouse-event", {}, { type, button: "left", ...more });
   let went: boolean | null = null;
-  const aside = () => { went = null; void w.tab().show({ bounds, scale: 1, aside: true }).then(done => { went = done; }); return settle(); }, settle = () => new Promise(done => setTimeout(done, 20));
+  page.starts("http://localhost:5173/");
+  page.comes("http://localhost:5173/");
+  page.settles();
+  w.tab().inject();
+  const aside = () => { went = null; void w.tab().show({ bounds, scale: 1, aside: true }).then(done => { went = done; }); return settle(); }, settle = (ms = 20) => new Promise(done => setTimeout(done, ms));
   w.tab().show({ bounds, scale: 1 });
   mouse("mouseDown");
   await aside();
   // A move says which button is down, and nothing else.
   mouse("mouseMove");
   mouse("mouseUp", { button: "right" });
-  await settle();
+  await settle(300);
   expect([went, lies()]).toEqual([null, bounds]);
   mouse("mouseUp");
   // The page is told of it only after this.
+  await settle();
   expect([went, lies()]).toEqual([null, bounds]);
   await vi.waitFor(() => expect([went, lies().x]).toEqual([true, 1_199]));
   w.tab().show({ bounds, scale: 1 });

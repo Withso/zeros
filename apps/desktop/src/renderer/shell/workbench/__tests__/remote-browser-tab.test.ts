@@ -873,8 +873,10 @@ it("moves what is drawn over the picture only together with the picture", async 
   await later(300);
   turns("FURTHER", { x: 0, y: 0, width: 1_000, height: 500 });
   native.answers.scroll = { x: 0, y: 40 };
+  const taken = did("still").length;
   await drags(host.querySelector("[data-annotate-region]")!, [150, 100], [170, 100], false);
   await hears(frame, "page-scroll", { x: 0, y: 40 });
+  expect(did("still").length).toBe(taken + 1);
   await later(300);
   // Not under the hand either.
   expect([frames()[0], picture().getAttribute("src")]).toEqual([[120, 60, 300, 200], "data:image/png;base64,AA"]);
