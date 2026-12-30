@@ -5,7 +5,7 @@ import { insteadOfPage, offlineWords, rightWords, type PageComputer } from "../r
 
 const studio: PageComputer = { name: "studio-linux", reach: "here" };
 const page = (change: Partial<RemotePageState> = {}): RemotePageState => ({
-  tab: "t", url: "http://localhost:5173/cart", title: "Your cart", favicon: null, loading: false, arriving: false, stands: true, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, loaded: 1, ...change,
+  tab: "t", url: "http://localhost:5173/cart", title: "Your cart", favicon: null, loading: false, arriving: false, stands: true, back: false, forward: false, failed: null, refused: null, stopped: false, holds: false, signIn: null, loaded: 1, ...change,
 });
 const refused = (why: PageReason, until?: number) => insteadOfPage(page({ stands: false, refused: { why, ...(until !== undefined && { until }) } }), studio);
 const OFFLINE = { why: "offline", words: "studio-linux is offline. The page loads again when it’s back." };
@@ -49,6 +49,9 @@ describe("what stands in place of a page of another computer", () => {
     expect(insteadOfPage(page({ stands: false, failed: -102 }), away)).toEqual(OFFLINE);
     expect(insteadOfPage(site, away)).toBeNull();
     expect(insteadOfPage({ ...site, stands: false }, away)).toEqual(OFFLINE);
+    // Nor does one that the person stopped, by itself. The rest it says goes on being true.
+    const stopped = page({ stands: false, stopped: true });
+    expect([insteadOfPage(stopped, away), insteadOfPage(stopped, { ...away, paused: true })]).toEqual([{ why: "offline", words: "studio-linux is offline." }, { why: "offline", words: offlineWords({ ...away, paused: true }, false) }]);
     // The start page has no page that could load again.
     expect(offlineWords(away, false)).toBe("studio-linux is offline.");
   });

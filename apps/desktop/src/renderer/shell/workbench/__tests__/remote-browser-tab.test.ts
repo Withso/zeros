@@ -15,6 +15,7 @@ import { useRemotePagePlace } from "../../../features/browser/use-remote-page";
 import { notifyRemoteRouter, setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { useWorkspaceStore } from "../../../state/workspace-store";
+import { openPage } from "../open-page";
 import { WorkbenchTabContent } from "../tab-content";
 import { createBrowserTab, defaultScopeFor, type WorkbenchTab } from "../tab-model";
 
@@ -99,7 +100,7 @@ async function mount(...urls: Array<string | undefined>) {
 }
 const emit = async (event: string, payload: unknown) => { await act(async () => { for (const listener of [...native.listeners.get(event) ?? []]) listener(payload); }); await flush(); };
 /** What main says of a page, from nothing on. */
-const says = (tab: string, change: Partial<RemotePageState> = {}) => emit(REMOTE_PAGE_EVENT, { tab, url: CART, title: "Your cart", favicon: null, loading: false, arriving: false, stands: true, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, loaded: 1, ...change });
+const says = (tab: string, change: Partial<RemotePageState> = {}) => emit(REMOTE_PAGE_EVENT, { tab, url: CART, title: "Your cart", favicon: null, loading: false, arriving: false, stands: true, back: false, forward: false, failed: null, refused: null, stopped: false, holds: false, signIn: null, loaded: 1, ...change });
 /** Its computer's connection. */
 const reach = async (change: Partial<typeof native.host>) => { Object.assign(native.host, { recovering: undefined, state: null }, change); await act(async () => notifyRemoteRouter()); await flush(); };
 const away = () => reach({ connected: false, state: "relay-disconnected" });
@@ -236,6 +237,24 @@ it("asks again, not all the time, for what its computer couldn't give while it w
     await act(async () => { vi.advanceTimersByTime(60_000); });
     expect(did("again", "reload", "renew").length).toBe(3);
   } finally { vi.useRealTimers(); }
+});
+
+it("promises nothing for a page that the person stopped, and has it loaded when its address is pressed in the chat", async () => {
+  const { frame, tabs } = await mount(CART), quiet = { stands: false, title: "", stopped: true };
+  await says(frame, quiet);
+  await away();
+  expect(instead()).toBe("studio-linux is offline.");
+  await reach({ connected: true });
+  // Main knows whether it was stopped.
+  await act(async () => { expect(openPage(scope, { url: CART })).toBe(true); });
+  expect([did("visit"), tabs().length]).toEqual([[{ do: "visit", tab: frame }], 1]);
+  // Without an address its tab only comes to the front, and another address has a tab of its own.
+  await act(async () => { openPage(scope, {}); openPage(scope, { url: "http://localhost:6006/" }); });
+  expect([did("visit").length, tabs().length]).toEqual([1, 2]);
+  // Its own address again, in its tab, is asked for: what it says is true from there on.
+  await away();
+  await says(frame, { ...quiet, stopped: false, refused: { why: "offline" } });
+  expect(instead()).toBe("studio-linux is offline. The page loads again when it’s back.");
 });
 
 it("leaves a public site alone while the computer is away", async () => {
@@ -1151,6 +1170,28 @@ it("keeps a frame's picture with the changed words of a saved note when Annotate
   await press(ANNOTATE);
   // As after every load, the frame itself has left the page.
   expect([note()!.textContent!.includes("and blue"), thumbs(), frames()]).toEqual([true, 1, []]);
+});
+
+it("keeps an element with the changed words of a saved note when the person leaves Annotate, also after its page loaded anew", async () => {
+  for (const anew of [false, true]) {
+    const { frame } = await changes(" and blue"), asks = (op: string) => did("say").map(({ message }) => message as { type: string; picks?: object[]; pins?: Array<{ id: string; targets: Array<{ selector: string }> }> }).filter(({ type }) => type === `zeros:picker:${op}`).at(-1)!;
+    await pressBeside();
+    await picks(frame, "#total", { colorIndex: 1 });
+    if (anew) {
+      await says(frame, { loaded: 7 });
+      await hears(frame, "picks-changed", { reason: "resolved", active: 0, picks: asks("set-picks").picks });
+    }
+    await press(LEAVE);
+    await press(ANNOTATE);
+    expect(note()!.textContent).toContain("and blue");
+    // The page says where they stand now.
+    await hears(frame, "pins-status", { pins: asks("set-pins").pins!.map(({ id, targets }) => ({ id, found: true, places: targets.map(({ selector }) => selector) })) });
+    await press("1Send");
+    expect((await staged()).at(-1)![1]).toMatch(/and blue[^]*selector: #title[^]*selector: #total/);
+    await act(async () => root.render(null));
+    resetAnnotateNotesForTesting();
+    native.asked.length = 0;
+  }
 });
 
 it("lets go of a frame with its page, and gives the live page to who holds Space", async () => {

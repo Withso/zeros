@@ -6,7 +6,7 @@ import { coalescedAuthorityCheck } from "./github-authority-checks.js";
 import type { CloudGithubConnections } from "./github-connections.js";
 import type { CloudGithubCredentialRow, CloudGithubCredentialSnapshot } from "./github-connections-store.js";
 import type { CloudGithubPrStore } from "./github-pr-store.js";
-import { assertCloudGithubPrContext, type CloudGithubPrContext } from "./github-pr-service.js";
+import { assertCloudGithubPrContext, type CloudGithubPrContext, type CloudGithubPrOptions } from "./github-pr-service.js";
 import type { CloudGithubActions } from "./github-actions.js";
 import type { PostgresGithubVerificationStore } from "./github-verification-store.js";
 
@@ -30,7 +30,7 @@ export function cloudGithubRequestContext(deps: {
   fetch: typeof fetch;
 }) {
   /** `recheck`: the caller's fence, first in every recheck (the opening read is the caller's own). */
-  const request = (workspaceId: string, userId: string, options: { checkout: boolean }, repository?: string, recheck?: (tx: Tx) => Promise<void>) => {
+  const request = (workspaceId: string, userId: string, options: CloudGithubPrOptions, repository?: string, recheck?: (tx: Tx) => Promise<void>) => {
     /** `renewBelowMs`: an opening read declines a renewable App pair this close to expiry, which access() renews first. */
     const read = async (tx: Tx, expected?: { context: CloudGithubPrContext; generation: string; credentialRow?: CloudGithubCredentialRow | undefined },
       renewBelowMs?: number) => {
@@ -40,7 +40,8 @@ export function cloudGithubRequestContext(deps: {
       const tokenAdmission = expected && !options.checkout
         ? await deps.verifications.workspaceAdmission(tx, workspaceId,
           { organizationId: expected.context.organizationId, userId: expected.context.actorUserId ?? expected.context.creatorUserId }, expected.generation) : undefined;
-      const context = await deps.metadata.context(workspaceId, userId, tx, repository);
+      const metadata = await deps.metadata.context(workspaceId, userId, tx, repository);
+      const context = options.forMerge && !expected ? { ...metadata, merge: { revisionChanged: false } } : metadata;
       const scope = { organizationId: context.organizationId, userId: context.actorUserId ?? context.creatorUserId };
       let credential: CloudGithubCredentialSnapshot | null = null;
       // The credential row too: a renewal claimed since the opening read (GitHub may have retired the token) refuses it.
@@ -107,7 +108,7 @@ export function cloudGithubRequestContext(deps: {
 
   /** `repository`: one of a workspace of several's repositories; the first without one. `renewBelowMs`: a held VM grant's
    * early renewal (github-token-hold-v2), best effort: the read after access() takes whatever credential it left. */
-  const open = async (workspaceId: string, userId: string, options = { checkout: true }, repository?: string, renewBelowMs?: number) => {
+  const open = async (workspaceId: string, userId: string, options: CloudGithubPrOptions = { checkout: true }, repository?: string, renewBelowMs?: number) => {
     const { read, bind } = request(workspaceId, userId, options, repository);
     let initial = await withSystemTx(deps.pool, tx => read(tx, undefined, renewBelowMs));
     if (!initial.credential) {
