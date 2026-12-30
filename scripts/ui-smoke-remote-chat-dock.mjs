@@ -313,9 +313,10 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(box).toHaveText("");
   await expect(card.locator("[data-queued-id]").last()).toContainText("What is wrong here?");
   await shot("files-waiting");
-  const [one, two, three, message] = await since(0);
+  await expect.poll(async () => (await since(0)).at(-1)).toBe("goes: What is wrong here?");
+  const [one, two, three, ...message] = await since(0);
   check("Chosen, pasted and dropped files go to the computer, then the message that names them",
-    [one, two, three].sort().join() === "attach: log.txt,attach: notes.txt,attach: plan.png" && message === "save: What is wrong here? (null, opus, null, off) + plan.png + notes.txt + log.txt", [one, two, three, message].join());
+    [one, two, three].sort().join() === "attach: log.txt,attach: notes.txt,attach: plan.png" && message.join() === "save: What is wrong here? (null, opus, null, off) + plan.png + notes.txt + log.txt,goes: What is wrong here?", [one, two, three, ...message].join());
 
   let from = (await calls()).length;
   await drive("hold");
@@ -323,17 +324,18 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(pills).toHaveCount(1);
   await expect(pills).toHaveAttribute("aria-busy", "true");
   await button("Send message").click();
-  await page.waitForTimeout(300);
-  await shot("files-on-the-way");
-  const waits = (await since(from)).length === 0 && await pills.count() === 1;
-  await drive("go");
   await expect(box).toHaveText("");
   const last = card.locator("[data-queued-id]").last();
   await expect(last).toContainText("Pasted text");
+  await page.waitForTimeout(300);
+  await shot("files-on-the-way");
+  const waits = await since(from);
+  await drive("go");
+  await expect.poll(async () => (await since(from)).length).toBe(3);
   await shot("files-alone-waiting");
   const alone = await since(from);
-  check("A long paste is a file, Send waits until it is there, and it can go without a word", waits && alone.length === 2 && /^attach: Pasted text .*\.txt$/.test(alone[0]) &&
-    /^save: {2}\(null, opus, null, off\) \+ Pasted text .*\.txt$/.test(alone[1]), JSON.stringify(alone));
+  check("A long paste is a file, its message waits below until it is there, and it can go without a word", waits.length === 1 && /^save: {2}\(null, opus, null, off\) \+ Pasted text .*\.txt$/.test(alone[0]) &&
+    /^attach: Pasted text .*\.txt$/.test(alone[1]) && alone[2] === "goes: ", JSON.stringify(alone));
 
   from = (await calls()).length;
   await files("paste", "wrong.txt");
@@ -345,7 +347,8 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect.poll(() => since(from), { timeout: 8_000 }).toEqual(["attach: wrong.txt", "detach: wrong.txt"]);
   check("A file that is taken out goes away on the computer too, but not in the same moment", soon.join() === "attach: wrong.txt", soon.join());
 
-  const noSpace = page.locator("[data-sonner-toast]").getByText("There is no space left on studio-linux. Make some room there, then try again.");
+  const notSent = page.locator("[data-turn-failure-card]");
+  const noSpace = page.getByText("There is no space left on studio-linux. Make some room there, then try again.");
   for (const theme of ["?light", ""]) {
     await page.goto(`${harnessBase}/harness-remote-chat-dock.html${theme}`);
     await drive("full", true);
@@ -353,25 +356,38 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
     await box.press("End");
     await page.keyboard.type("What went wrong here?");
     await box.press("Enter");
-    await expect(noSpace).toBeVisible();
-    await expect(box).toContainText("What went wrong here?");
+    await expect(noSpace.first()).toBeVisible();
+    await expect(notSent).toContainText("What went wrong here?");
     await page.waitForTimeout(400);
     await shot(`files-no-space${theme && "-light"}`);
   }
   const refused = await since(0);
   await drive("full", false);
-  await box.press("Enter");
-  await expect(box).toHaveText("");
-  check("A computer without space says so, and the message goes once it has some", refused.length === 0 &&
-    (await since(0)).join() === "attach: error.txt,save: What went wrong here? (null, opus, null, off) + error.txt", (await since(0)).join());
+  await notSent.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect.poll(async () => (await since(0)).at(-1)).toBe("goes: What went wrong here?");
+  await expect(notSent).toHaveCount(0);
+  check("A computer without space says so, and the message with its file goes once it has some", refused.join() === "save: What went wrong here? (null, opus, null, off) + error.txt" &&
+    (await since(refused.length)).filter(call => !call.startsWith("dismiss")).join() === "save: What went wrong here? (null, opus, null, off) + error.txt,attach: error.txt,goes: What went wrong here?", (await since(0)).join());
 
-  await drive("connect", false);
-  await plus.click();
-  await page.getByRole("menuitem").click();
-  const away = page.getByText("Connect to that computer first.");
-  await expect(away.first()).toBeVisible();
-  const kept = [await files("paste"), await files("drop"), await pills.count()];
-  check("Without a connection the button stays, and a file is refused in words", kept.join() === "true,true,0", kept.join());
+  for (const theme of ["?light", ""]) {
+    await page.goto(`${harnessBase}/harness-remote-chat-dock.html${theme}`);
+    await drive("connect", false);
+    await files("paste", "error.txt");
+    await settled(pills);
+    await box.press("End");
+    await page.keyboard.type("What went wrong here?");
+    await shot(`files-away${theme && "-light"}`);
+    await box.press("Enter");
+    await expect(box).toHaveText("");
+    await expect(card.locator("[data-queued-id]").last()).toContainText("What went wrong here?");
+    await page.waitForTimeout(400);
+    await shot(`files-away-waiting${theme && "-light"}`);
+  }
+  const whileAway = await since(0);
+  await drive("connect", true);
+  await expect.poll(async () => (await since(0)).at(-1)).toBe("goes: What went wrong here?");
+  check("Without a connection a file and its message wait on this Mac, and go together once it is there", whileAway.join() === "save: What went wrong here? (null, opus, null, off) + error.txt" &&
+    (await since(whileAway.length)).join() === "attach: error.txt,goes: What went wrong here?", (await since(0)).join());
 
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?before`);
   await expect(model("Opus 5.6")).toBeVisible();

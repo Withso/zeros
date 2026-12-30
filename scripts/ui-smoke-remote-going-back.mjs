@@ -239,17 +239,23 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
     await expect(box).toHaveText("Not done yet");
     check("A reply goes at once, beside what stands in the box", last === `save ${JSON.stringify({ text: `> ${words}\n\nMake it five tries` })}`, last);
   }
-  // One that is away says so and keeps the words; an older one offers nothing that it can't take.
+  // For one that is away the words wait on this Mac; an older one offers nothing that it can't take.
   await page.evaluate(() => globalThis.goingBack.away());
+  const written = page.getByRole("textbox", { name: "Message" }), before = await calls();
   await select();
   await button("Add to chat").click();
-  await expect(said("Connect to that computer first.")).toBeVisible();
+  await expect(written.locator("[data-attachment-pill]")).toHaveText([words]);
+  await expect(written.locator("[data-attachment-pill]")).not.toHaveAttribute("aria-busy", "true");
   await shot("popup-away");
+  await button("Send message").click();
+  await expect(written).toHaveText("");
+  const away = (await calls()).slice(before.length);
+  check("Words added while the computer is away wait here with their message", away.length === 1 && /^save \{"text":"Not done yet","files":\["chat-selection-.*\.txt"\]\}$/.test(away[0]), away.join());
   await open("");
   await expect(said(THIRD)).toBeVisible();
   await select();
   expect(await page.evaluate(() => String(getSelection()))).toContain("a longer wait");
   await page.waitForTimeout(300);
   await expect(popup).toHaveCount(0);
-  check("A computer that is away is named, and an older one shows no popup", true);
+  check("An older computer shows no popup", true);
 }

@@ -19,8 +19,8 @@ import { createDrafts, remoteDraftKey, type RemoteCreateDraft, type RemoteDraftS
  * Create on another computer. The flow makes the workspace and its chat; the
  * first message then goes through that chat's own queue, which keeps it on
  * this device until the computer has it. The text stays in Create until then.
- * With files it stands in the chat's box until all of them are there, as one
- * that is sent from the box does, so nothing of it is lost if the app ends.
+ * With files it stands in the chat's box until this device has all of them
+ * sealed, as one that is sent from the box does. They go before it.
  */
 export type CreateScope = RemoteDraftScope & { repositoryId: string };
 interface First {
@@ -220,11 +220,11 @@ async function deliver(flow: RemoteCreateFlow): Promise<void> {
     }
     const sending = !hold && sendFromBox(drafts, chatKey, !!files.length, async () => {
       const there = !files.length || await sentFiles(remoteWorkspaceKey(target), boxContent("", files).attachments,
-        why => void toast.error(why, { description: "The first message is still in the box of its chat.", action: open }));
+        { say: why => void toast.error(why, { description: "The first message is still in the box of its chat.", action: open }) });
       return !!there && bridge.queues.act(chatKey, { do: "save", operationId: crypto.randomUUID(), text: files.length ? text.trim() : text, ...(files.length && { files }), ...choice })
         .then(() => true, () => false);
     });
-    // Its files can take a while. The box of the chat shows how far they are.
+    // Large files can take a moment.
     if (!files.length) await sending;
   }
   const here = shown === remoteDraftKey(scope);

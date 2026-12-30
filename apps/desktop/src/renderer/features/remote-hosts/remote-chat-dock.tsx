@@ -54,6 +54,7 @@ import { boxContent, boxFiles, sentFiles, takeAway } from "./remote-box-files";
 import { AGENT_WROTE, CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remoteBox } from "./letters-only";
 import { remotePromptFits } from "./remote-create";
+import { recallSources } from "./remote-file-sources";
 import { useRemoteMachines } from "./remote-workspaces-sync";
 import { useMachinePage, useManagesAgents } from "./use-machine-page";
 import { useRemoteChatAgent } from "./use-remote-chat-agent";
@@ -183,7 +184,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const [before] = useState(() => boxInHand(chatId));
   const composer = useComposerEditor({
     agentId: provider, agentName: null, agentSupportsImage: false, modelId: null, cwd: chat.folder, originUrl: null, availableCommands: there.commands, offersCommand: there.offersCommand,
-    attachmentImagesActive: surfaceActive, ...remoteBox(takesFiles, connected),
+    attachmentImagesActive: surfaceActive, ...remoteBox(takesFiles),
     // A waiting message may still name what is taken out of it here. Saving it settles that.
     onAttachmentsRemoved: files => { if (!editingRef.current) for (const file of files) takeAway(chat.folder, messageFile(file).attachmentId, chatId); },
     placeholder: started ? FOLLOW_UP_COMPOSER_PLACEHOLDER : "What do you want to work on?",
@@ -237,9 +238,11 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   useEffect(() => {
     let shown = true;
     // What was left in the box when the app was last quit.
-    void queues?.drafts.load(chatId).then(() => { if (shown) showEarlier(); }, NOTHING);
+    void queues?.drafts.load(chatId).then(() => recallSources(parseRemoteWorkspaceKey(chat.folder), queues.drafts.get(chatId)?.files)).then(() => { if (shown) showEarlier(); }, NOTHING);
     return () => { shown = false; };
-  }, [chatId, composer.editor, queues, showEarlier]);
+  }, [chat.folder, chatId, composer.editor, queues, showEarlier]);
+  // Edit puts these into the box at once.
+  useEffect(() => { void recallSources(parseRemoteWorkspaceKey(chat.folder), [...messages, ...failed].flatMap(message => message.files ?? [])); }, [chat.folder, failed, messages]);
 
   const ask = useRemoteAsk(chatId), plan = useAskedPlan(chat, ask.prompt);
   const clear = () => { composer.clear(); draftRef.current(); };
@@ -263,8 +266,8 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const dispatchMessage = async (text: string, attachments: readonly ComposerAttachment[], decision: "allow" | "deny"): Promise<boolean> => {
     if (!queues) return false;
     return sendFromBox(queues.drafts, chatId, isNew || !!attachments.length, async () => {
-      // First its files, so that a plan is only answered once the message can go.
-      const files = await sentFiles(chat.folder, attachments);
+      // A plan is only answered once the message can go, so its files go first.
+      const files = await sentFiles(chat.folder, attachments, { there: plan !== null });
       const answered = !!files && (plan === null || !ask.prompt || await ask.answer(ask.prompt, { decision }));
       return answered && attempt(async () => {
         if (agent && isNewRemoteChat(chatId)) {
@@ -288,7 +291,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     if (!remotePromptFits(text)) return toast.error(TOO_LONG), false;
     return dispatchMessage(text, attachQuote ? [textFileAttachment(chatAttachmentName("selection"), quote, undefined, true)] : [], "deny");
   };
-  useRemoteBoxDeliveries({ chatId, composer, open: surfaceActive && mayRun, takesFiles, connected, reply });
+  useRemoteBoxDeliveries({ chatId, composer, open: surfaceActive && mayRun, takesFiles, reply });
   /** The message that its computer keeps back while it's changed here, all of it. */
   const kept = useRef<({ id: string } & WholeMessage) | null>(null);
   const queue: QueueActions = {
@@ -315,12 +318,13 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
       if (!queues || isEmpty) return false;
       const text = attachments.length ? displayText.trim() : displayText, had = (kept.current?.id === id ? kept.current : named(id))?.files ?? [];
       if (!remotePromptFits(text)) return toast.error(TOO_LONG), false;
-      const files = await sentFiles(chat.folder, attachments);
+      const isThere = named(id)?.state === "waiting", files = await sentFiles(chat.folder, attachments, { there: isThere });
+      // Asked once its files are there: that takes as long as they are large, and the person goes on writing.
       if (!files || !same()) return false;
       // An edited message keeps the mode and model it was written with.
-      const isThere = named(id)?.state === "waiting", names = files.length || (isThere && had.length);
+      const names = files.length || (isThere && had.length);
       const saved = await attempt(() => queues.act(chatId, { do: isThere ? "change" : "save", operationId: id, text, ...(names && { files }) }), { silent: "superseded" });
-      if (saved) kept.current = null;
+      if (saved && kept.current?.id === id) kept.current = null;
       if (saved) for (const { attachmentId } of had) if (!files.some(file => file.attachmentId === attachmentId)) takeAway(chat.folder, attachmentId);
       return saved;
     },
@@ -399,7 +403,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const canStop = mayRun && submitState.stop;
   useStopTurnKeys({ chatId, live: surfaceActive && canStop && !collapsed, stop, composerCardRef: cardRef, composerDockRef: dockRef, canvasComposerSlotRef: NO_CANVAS });
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const onAttachFiles = useLatestCallback(() => connected ? fileInputRef.current?.click() : void toast.info(NOT_CONNECTED));
+  const onAttachFiles = useLatestCallback(() => fileInputRef.current?.click());
   const onFiles = useLatestCallback((files: FileList | null) => void composer.insertFiles(files).finally(() => { if (fileInputRef.current) fileInputRef.current.value = ""; }));
   useAttachFilesShortcut(cardRef, takesFiles && mayRun && surfaceActive && !collapsed && composerOwnsFocus({ chatId, activeChatId, composerConcealed: concealed, cardHoldsKeyboard }), onAttachFiles);
   const activate = useCallback(() => dispatch({ type: "SET_ACTIVE_CHAT", id: chatId }), [chatId, dispatch]);
@@ -449,7 +453,8 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     paused, pausedLabel: label, onResume: paused && connected ? onResume : undefined, senderOf, actionsOf, statusMessage, onSettings: openAgent,
   }), [actionsOf, connected, copiedId, editingId, label, onCopy, onDelete, onEdit, onResume, onSaveEdit, onSendNow, openAgent, paused, rows, rowsCollapsed, saveDisabled, selectedId, senderOf, setCollapsed,
     setSelectedId, statusMessage, surfaceActive]);
-  const problem = view.problem === undefined ? undefined : refusalText(view.problem, host);
+  // A file that is gone here belongs to one that still waits.
+  const problem = view.problem === undefined || view.problem === "file-gone" ? undefined : refusalText(view.problem, host);
   const beside = useMemo(() => (
     <QueuedMessagesCard
       messages={returned} notSent selectedId={null} editingId={null} collapsed={returnedCollapsed} onToggleCollapsed={() => setReturnedCollapsed(value => !value)} statusMessage={problem}

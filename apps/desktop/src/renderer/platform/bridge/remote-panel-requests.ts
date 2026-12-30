@@ -32,6 +32,8 @@ export interface PanelHost {
   withFiles(messages: AgentMessage[]): Promise<AgentMessage[]>;
   /** A file that this window sent there itself, so it isn't read back over the line. */
   sentFile(attachmentId: string): Blob | undefined;
+  /** A part of one that still waits on this device, maybe since before the app's start. Null: it has none here. */
+  keptFile(attachmentId: string, offset: number, maxBytes: number): Promise<{ base64: string; size: number } | null>;
 }
 
 type BranchTarget = z.infer<(typeof checkoutReadResults)["git.target"]>;
@@ -207,11 +209,16 @@ async function messageFile(host: PanelHost, attachmentId: string, limit: number)
     const base64 = await blobBase64(own).catch(() => null);
     if (base64 !== null) return { base64 };
   }
-  type Piece = { digest: string; size: number; base64: string };
+  type Piece = { digest?: string; size: number; base64: string };
+  // One that waits here from before the app's start may not be there yet.
+  return await wholeFile(limit, offset => host.keptFile(attachmentId, offset, PIECE))
+    ?? wholeFile(limit, offset => unlessUnreadable(host.read<Piece>("chats.attachment", { attachmentId, offset, maxBytes: PIECE })));
+}
+async function wholeFile(limit: number, read: (offset: number) => Promise<{ digest?: string; size: number; base64: string } | null>): Promise<FileContent> {
   const pieces: string[] = [];
   let digest: string | undefined;
   for (let offset = 0, size = 1; offset < size; offset += PIECE) {
-    const piece = await unlessUnreadable(host.read<Piece>("chats.attachment", { attachmentId, offset, maxBytes: PIECE }));
+    const piece = await read(offset);
     if (!piece || (digest !== undefined && piece.digest !== digest)) return null;
     ({ digest, size } = piece);
     if (size > limit) return { size };
