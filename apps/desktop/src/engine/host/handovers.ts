@@ -5,7 +5,7 @@ import {
 } from "@zeros/protocol/agent-handover";
 import { agentHandoverResult } from "@zeros/protocol/agent-handover-server";
 import { WORKSPACE_CHAIN_LIMITS } from "@zeros/protocol/workspace-tools";
-import { LOCAL_MODE_LEVEL_BY_FAMILY, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
+import { localModeLevel, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import type { HostSessionProvider } from "./agent-sessions";
 import type { Round } from "./sent-work";
 import { HOST_ASK_MODES, hostMode } from "./session-modes";
@@ -62,17 +62,22 @@ export type HandOns = { depth: number; handOns: number | null; personAt: number;
 export function handoverMode(provider: HostSessionProvider, level: LocalModeLevel): string | undefined {
   return level === "plan" ? hostMode(provider, "plan")?.id : HOST_ASK_MODES[provider];
 }
-/** What a chat's own mode lets its agent do without asking. One that this version doesn't know counts as full access, so
- * that a message into it needs the person's yes. */
-export function handoverLevel(provider: string | null, modeId: string | null): LocalModeLevel {
-  if (modeId === null || (provider !== null && modeId === (HOST_ASK_MODES as Record<string, string | null>)[provider])) return "ask";
-  if (modeId === "plan") return "plan";
-  return LOCAL_MODE_LEVEL_BY_FAMILY[provider ?? ""]?.[modeId] ?? "full";
+/** The host stores Ask first as null and represents the separate Full access choice as bypass. */
+export function handoverLevel(provider: string | null, modeId: string | null): LocalModeLevel | null {
+  if (modeId === null) return "ask";
+  if (!provider || !Object.hasOwn(HOST_ASK_MODES, provider)) return null;
+  if (modeId === HOST_ASK_MODES[provider as HostSessionProvider]) return "ask";
+  if (modeId === "bypass" && hostMode(provider, modeId)?.free) return "full";
+  return localModeLevel(provider, modeId);
 }
-/** The same for work that goes out, by the mode the sending turn really runs in. One that isn't offered here runs asking. */
-export function sendingLevel(provider: string | null, modeId: string | null): LocalModeLevel {
-  return modeId === "plan" || hostMode(provider, modeId) ? handoverLevel(provider, modeId) : "ask";
+
+/** A host turn cannot send in a mode offered only by the desktop. */
+export function sendingLevel(provider: string | null, modeId: string | null): LocalModeLevel | null {
+  const level = handoverLevel(provider, modeId);
+  if (!level || level === "plan" || modeId === null) return level;
+  return hostMode(provider, modeId) ? level : null;
 }
+
 export const handoverDigest = (work: AgentHandover) => createHash("sha256").update(agentHandoverMessage(work)).digest("hex");
 
 /** What agents elsewhere handed to this host: each piece of work once, by its number. The text isn't kept here. */

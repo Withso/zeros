@@ -97,6 +97,7 @@ describe("workspace glyph", () => {
     expect(pr("open", "unable-to-merge")).toBe("conflicts");
     expect(pr("open", "merged")).toBe("merged");
     // Terminal persisted states outrank a stale live island kind.
+    expect(pr("draft", "ready-to-merge")).toBe("open");
     expect(pr("merged", "ready-to-merge")).toBe("merged");
     expect(pr("closed", "ready-to-merge")).toBe("closed");
   });

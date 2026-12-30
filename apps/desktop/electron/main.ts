@@ -129,7 +129,7 @@ import {
 } from "./sidecar";
 import { agentRuntimeCredits } from "./agent-runtime-versions";
 import { seedCloudWorkspaceDesktopCapabilityEnvironment } from "../src/engine/cloud-workspace-capability";
-import { installAppMenu } from "./menu";
+import { installAppMenu, setAppMenuSignedIn } from "./menu";
 import { appendLogRecord, flushLogStore, initLogStore } from "./log-store";
 import { setupContextMenu } from "./context-menu";
 import { installMediaSaveNotices } from "./media-saves";
@@ -143,7 +143,7 @@ import {
   pushAgentControlAvailabilityToEngine,
   pushProviderCredentialsToEngine,
 } from "./sidecar";
-import { watchSecrets } from "./secret-store";
+import { SecretStoreReadError, watchSecrets } from "./secret-store";
 import { migrateLocalProviderSecrets } from "./local-provider-secrets";
 import { setTokenStore as setGithubTokenStore } from "../src/engine/git/github";
 import {
@@ -1237,6 +1237,16 @@ app.whenReady().then(async () => {
   // Install the native app menu (File > Open Folder, Edit, View, etc).
   // Safe to call before the window exists — macOS associates the
   // menu with the app, not a specific window.
+  function syncAppMenuSession(): void {
+    if (IS_LOCAL_DEVELOPMENT) return;
+    try {
+      setAppMenuSignedIn(getSessionUserForMain() !== null);
+    } catch (error) {
+      if (!(error instanceof SecretStoreReadError)) throw error;
+      setAppMenuSignedIn(false);
+    }
+  }
+  syncAppMenuSession();
   installAppMenu();
 
   // macOS "About Zeros" panel — drop the legacy copyright line, which carried
@@ -2026,6 +2036,7 @@ app.whenReady().then(async () => {
     powerMonitor.on("unlock-screen", onUnlock);
 
     const disposeGithubSessionSync = onMainAuthSessionChanged(async () => {
+      syncAppMenuSession();
       signInNotices.sessionChanged();
       accountStreamSessionChanged();
       emitEvent("auth-store-changed", {});
@@ -2134,6 +2145,7 @@ app.whenReady().then(async () => {
         void pushProviderCredentialsToEngine().catch(() => {});
       }
       if (changedAccounts.includes("auth-session:tokens")) {
+        syncAppMenuSession();
         emitEvent("auth-store-changed", {});
         void pushGithubCredentialToEngine();
         void scheduleGithubAppRefresh();

@@ -14,6 +14,10 @@ import { toast } from "../shared/ui/primitives/elements";
 
 export type CloudLifecycleChange = "wake" | "stop" | "restart" | "recover";
 
+/** A recoverable failure's machine may still be running: Start recovers it (stops it, starts it again) instead of waking. */
+export const cloudStartOperation = (workspace: CloudWorkspaceDocument): "wake" | "recover" =>
+  workspace.status === "failed" && workspace.capabilities.recoverable === true ? "recover" : "wake";
+
 const FAILURES: Record<CloudLifecycleChange, string> = {
   wake: "Couldn't start cloud workspace",
   stop: "Couldn't stop cloud workspace",

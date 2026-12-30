@@ -192,7 +192,7 @@ export const EventRow = memo(function EventRow({
     <ToolPreview
       previewRef={previewAppear}
       mono={!!localCli && sTone !== "fail"}
-      className={sTone === "fail" ? "bg-red-bg text-red-on-bg" : undefined}
+      className={sTone === "fail" && meta.targetTone !== "neutral" ? "bg-red-bg text-red-on-bg" : undefined}
     >{meta.target}</ToolPreview>
   ) : null;
   const toggle = () => {

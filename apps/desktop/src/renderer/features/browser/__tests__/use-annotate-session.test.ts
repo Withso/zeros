@@ -732,6 +732,26 @@ describe("Annotate session", () => {
       expect([session.note?.open, itemIds()]).toEqual([true, [second]]);
     });
 
+    it("keeps what was picked when Annotate ends before, while and after the page looks for it", () => {
+      for (const until of [0, 1, 2]) {
+        annotating = true;
+        picksNow([], "clear");
+        picksNow([pick("#h2", 0), pick("#p", 1)], "toggle");
+        type(`Words ${until} `);
+        const ids = itemIds();
+        loads();
+        if (until > 0) loaded();
+        const [asked = []] = vi.mocked(webview.findPicks).mock.calls.at(-1) ?? [];
+        if (until > 0) picksNow([...asked], "sought");
+        if (until > 1) picksNow([{ ...pick("#h2", 0), selector: "#h2-new" }, pick("#p", 1)], "resolved");
+        annotating = false;
+        pageLoading = false;
+        picksNow([], "reset");
+        expect([until, annotateDraftFor(SCOPE, PAGE)?.items.map((item) => [item.id, item.kind === "element" && item.selector])]).toEqual([until, [[ids[0], until > 1 ? "#h2-new" : "#h2"], [ids[1], "#p"]]]);
+        setAnnotateDraft(SCOPE, PAGE, null);
+      }
+    });
+
     it("sends what was picked although the page isn't back", () => {
       picksNow([pick("#h2", 0)], "click");
       type("Make this bigger ");
@@ -789,7 +809,7 @@ describe("Annotate session", () => {
     type("Unsaved ");
     annotating = false;
     picksNow([], "reset");
-    expect(annotateDraftFor(SCOPE, PAGE)).not.toBeNull();
+    expect(annotateDraftFor(SCOPE, PAGE)?.items).toMatchObject([{ selector: "#h2" }]);
   });
 
   it("pastes the words of a copy that also carries HTML", () => {

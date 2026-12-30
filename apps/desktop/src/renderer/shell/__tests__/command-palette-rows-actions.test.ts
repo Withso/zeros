@@ -232,10 +232,10 @@ describe("app actions", () => {
 
   it("lists one Open in row per detected app, found by its name", () => {
     const entries = openInPaletteEntries([
-      { id: "cursor", name: "Cursor", kind: "ide", iconDataUrl: null },
+      { id: "cursor", name: "Grok Build", kind: "ide", iconDataUrl: null },
       { id: "terminal", name: "Terminal", kind: "system", iconDataUrl: null },
     ]);
-    expect(entries.map((entry) => entry.label)).toEqual(["Open in Cursor", "Open in Terminal"]);
-    expect(selectPaletteEntries(entries, "all", "cursor")[0]?.label).toBe("Open in Cursor");
+    expect(entries.map((entry) => entry.label)).toEqual(["Open in Grok Build", "Open in Terminal"]);
+    expect(selectPaletteEntries(entries, "all", "grok")[0]?.label).toBe("Open in Grok Build");
   });
 });

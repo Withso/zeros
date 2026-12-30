@@ -93,7 +93,7 @@ input.on("line", async (line) => {
       threadConfig = params.config;
       developerInstructions = params.developerInstructions;
       threadPermissions = { approvalPolicy: params.approvalPolicy, sandbox: params.sandbox };
-      if (!(params.approvalPolicy === "never" && params.sandbox === "danger-full-access") && !(params.approvalPolicy === "on-request" && params.sandbox === "read-only")) {
+      if (!(params.approvalPolicy?.granular?.mcp_elicitations === true && params.sandbox === "danger-full-access") && !(params.approvalPolicy === "on-request" && params.sandbox === "read-only")) {
         output({ id: frame.id, error: { code: -32602, message: "Expected full VM permissions" } });
         return;
       }
@@ -169,6 +169,10 @@ input.on("line", async (line) => {
       }
       if (mode.startsWith("retry-exhausted")) {
         if (nextTurn === 2 && !["retry-exhausted-twice", "retry-exhausted-after-output"].includes(mode)) {
+          if (mode === "retry-exhausted-policy") {
+            text(JSON.stringify({ approvalPolicy: params.approvalPolicy, sandboxPolicy: params.sandboxPolicy }));
+            complete(); return;
+          }
           text("connected");
           if (mode === "retry-exhausted-check-history") text(` (${userInputs.size} native input)`);
           complete(); return;
@@ -217,6 +221,19 @@ input.on("line", async (line) => {
           questions: [{ id: "route", question: "Which route?", options: [{ label: "A" }, { label: "B" }], isOther: true }] }, "request-question");
         text("waiting");
         text(JSON.stringify(await response)); complete(); return;
+      }
+      if (mode === "full-questions") {
+        const form = { threadId, turnId, serverName: "Deploys", mode: "form", message: "Where?",
+          requestedSchema: { type: "object", properties: { target: { type: "string" } } } };
+        const elicit = params => ask("mcpServer/elicitation/request", { ...form, ...params });
+        await elicit({ turnId: null });
+        text(JSON.stringify([
+          await ask("item/commandExecution/requestApproval", { threadId, turnId, itemId: "blocked", command: "fixture" }),
+          await elicit({ threadId: "child", _meta: { codex_approval_kind: "mcp_tool_call" }, requestedSchema: { type: "object", properties: {} } }),
+          await elicit({ threadId: "child" }),
+          await elicit({ mode: "url", url: "https://example.com/login" }),
+        ]));
+        complete(); return;
       }
       if (mode === "elicitation-roundtrip") {
         const response = ask("mcpServer/elicitation/request", { threadId, turnId, serverName: "Figma", message: "Figma needs a file to open", mode: "form",

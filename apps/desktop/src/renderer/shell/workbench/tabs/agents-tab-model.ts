@@ -5,6 +5,7 @@
 // agentStatusOf): Needs you holds a question, a plan, an agent that says it
 // waits, a setup failure, a cloud error and an unread finish; then Working, Idle and Archived, in that order.
 
+import type { ChatUnread } from "../../../features/agent/chat-unread";
 import { sidebarRowStatus, type SidebarRowStatus } from "../../sidebar-workspace-row-meta";
 import type { StatusNote } from "../../../state/status-note";
 import type { ChatThread } from "../../../state/store";
@@ -22,7 +23,7 @@ export const AGENTS_GROUPS: ReadonlyArray<{ id: AgentsGroupId; label: string }> 
 
 export interface AgentsRowSignal {
   status: AgentsSessionStatus;
-  unread: boolean;
+  unread: ChatUnread;
   /** Only for a child in its own workspace: that workspace's state. */
   setupFailed?: boolean;
   cloudStatus?: string | null;
@@ -122,7 +123,7 @@ export function agentsRowSignal(
   input: {
     place: AgentsRowPlace;
     status: AgentsSessionStatus;
-    unread: boolean;
+    unread: ChatUnread;
     setupFailed: boolean;
     errorFolders: ReadonlySet<string>;
     asleepFolders: ReadonlySet<string>;

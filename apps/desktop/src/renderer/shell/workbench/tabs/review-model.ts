@@ -498,11 +498,10 @@ export interface PrStatusBlocker {
 export interface PrStatusView {
   title: string;
   mergeabilityChecking?: true;
+  autoMerge?: true;
   detail: string | null;
   tone: "success" | "danger" | "neutral" | "merged" | "closed";
-  /** The card's one action: Merge (with the remembered method) or Ready for
-   *  review. Its enabled state comes from the island (reviewActionBlockReason). */
-  action: "merge" | "ready" | null;
+  action: "merge" | "ready" | "cancel-auto-merge" | null;
   blockers: PrStatusBlocker[];
   /** What is already done, in one quiet line. */
   done: string | null;
@@ -513,6 +512,12 @@ export function isPrStatusViewChecking(view: PrStatusView): boolean {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+export function autoMergeNote(failed: number, pending: number, decision: PR["reviewDecision"]): string | undefined {
+  if (failed) return `${plural(failed, "check")} failed`;
+  if (pending) return `waiting for ${plural(pending, "check")}`;
+  if (decision === "review_required") return "waiting for review";
+}
 
 function joinPhrases(parts: string[]): string {
   if (parts.length <= 1) return parts[0] ?? "";
@@ -551,7 +556,7 @@ export function derivePrStatusView(args: {
   const mergeable = pr.mergeableState.toLowerCase();
   const allowsOptionalFailures = pr.isMergeable === true &&
     ["clean", "has_hooks", "unstable"].includes(mergeable);
-  const blockingChecks = allowsOptionalFailures && !args.waitForAllChecks
+  const blockingChecks = !pr.autoMerge && allowsOptionalFailures && !args.waitForAllChecks
     ? buckets.failed.filter((check) =>
         check.required === true || (mergeable !== "unstable" && check.required !== false))
     : buckets.failed;
@@ -571,9 +576,12 @@ export function derivePrStatusView(args: {
       chatText: buildReviewCommentContext({ prNumber: pr.number, repository: githubPullRequestRepository(pr.url), author: r.author, state: r.state, body: r.body }),
     });
   }
+  if (pr.autoMerge && pr.reviewDecision === "changes_requested" && !changesRequested.length) {
+    blockers.push({ id: "requested-changes", kind: "review", title: "Changes requested" });
+  }
   if (mergeable === "dirty") blockers.push({ id: "conflicts", kind: "conflicts", title: `Conflicts with ${pr.baseBranch}` });
   if (mergeable === "behind") blockers.push({ id: "behind", kind: "behind", title: `Behind ${pr.baseBranch}` });
-  const awaitingReview = mergeable === "blocked" && blockers.length === 0 && pr.reviewDecision === "review_required";
+  const awaitingReview = !pr.autoMerge && mergeable === "blocked" && blockers.length === 0 && pr.reviewDecision === "review_required";
   if (awaitingReview) {
     const reviewers = (pr.requestedReviewers ?? []).map((person) => person.login);
     blockers.push({
@@ -581,7 +589,7 @@ export function derivePrStatusView(args: {
       kind: "awaiting-review",
       title: reviewers.length > 0 ? `Review requested from ${joinPhrases(reviewers)}` : "An approving review is required",
     });
-  } else if (mergeable === "blocked" && blockers.length === 0 && buckets.waiting.length === 0) {
+  } else if (!pr.autoMerge && mergeable === "blocked" && blockers.length === 0 && buckets.waiting.length === 0) {
     // A run waiting for approval is what blocks it; the verdict below says so.
     const unseen = checks?.partial?.unseen ?? [];
     blockers.push({
@@ -598,8 +606,8 @@ export function derivePrStatusView(args: {
   const approvedBy = reviews.filter((r) => r.state === "APPROVED").map((r) => r.author);
   const doneParts = [
     passed > 0 ? plural(passed, "check") + " passed" : null,
-    pending > 0 && blockers.length > 0 ? `${pending} running` : null,
-    waiting > 0 && blockers.length > 0 ? `${waiting} waiting for approval` : null,
+    !pr.autoMerge && pending > 0 && blockers.length > 0 ? `${pending} running` : null,
+    !pr.autoMerge && waiting > 0 && blockers.length > 0 ? `${waiting} waiting for approval` : null,
     approvedBy.length > 0 ? `Approved by ${joinPhrases(approvedBy)}` : null,
     checks?.partial && !unseenTrouble && !gitHubSaysChecksPassed(mergeable) ? "Some checks may be missing" : null,
   ].filter((part): part is string => part !== null);
@@ -617,6 +625,18 @@ export function derivePrStatusView(args: {
       tone: "neutral",
       action: null,
       blockers: [],
+      done,
+    };
+  }
+  if (pr.autoMerge) {
+    const outstanding = pending + waiting + (checks?.expected?.length ?? 0);
+    return {
+      title: "Auto-merge on",
+      autoMerge: true,
+      detail: autoMergeNote(blockingChecks.length, outstanding, pr.reviewDecision) ?? null,
+      tone: blockers.length ? "danger" : "neutral",
+      action: pr.canDisableAutoMerge === false ? null : "cancel-auto-merge",
+      blockers,
       done,
     };
   }

@@ -524,6 +524,8 @@ const LOCAL_AGENT_NAMES: Readonly<Record<string, string>> = {
   claude: "Claude Code",
   codex: "Codex",
   cursor: "Cursor Agent",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
 };
 
 /** Renderer-authored Zeros controls with a documented session-scoped meaning.
@@ -5416,7 +5418,7 @@ export class ZerosEngine {
               // A reload before the first prompt still needs the chat's prior
               // context. The first completed provider prompt retires this flag.
               resumedFresh: true,
-              ...(session.configOptions ? { configOptions: session.configOptions } : {}),
+              ...(session.configOptions ? { configOptions: session.configOptions, configRevision: session.configRevision } : {}),
               ...(session.modes ? { modes: session.modes } : {}),
               ...(session.models ? { models: session.models } : {}),
               ...(session.providerBinding
@@ -8815,7 +8817,10 @@ export class ZerosEngine {
         if (pinned) assertPageScope();
         return this.workspace.handle(op,params,{hostLocalResources:client.kind==="local",remote:hostRelay,
           ...(op === "gh.prObserved" && client.kind === "local" && !hostRelay
-            ? { pullRequestReadings: () => this.pullRequests.watch.observations() }
+            ? { pullRequestReadings: (refresh: boolean) => {
+                if (refresh) this.pullRequests.watch.refreshRows();
+                return this.pullRequests.watch.observations();
+              } }
             : {}),
           ...((op === "gh.autoFix" || op === "gh.setAutoFix" || op === "gh.autoFixAgain") && client.kind === "local" && !hostRelay ? { autoFix: this.pullRequests.autoFix } : {}),
           ...(op === "gh.prOrganizations" && client.kind === "local" && !hostRelay
@@ -9535,8 +9540,7 @@ export class ZerosEngine {
           ended: this.terminalPromptContexts.has(prompt) || !this.activePromptIsLive(prompt),
         };
       },
-      currentModeId: (executionId) =>
-        this.sessionLoadResponses.get(executionId)?.modes?.currentModeId ?? null,
+      session: (executionId) => this.sessionLoadResponses.get(executionId),
       chatForExecution: (executionId) => this.sessionChat.get(executionId) ?? null,
       activeChatIds: () => Array.from(this.activePromptContexts.values()).flatMap(prompt => prompt.chatId ? [prompt.chatId] : []),
       ownerStopped: chatId => { this.localOrchestration?.service.onHumanStop(chatId); this.pullRequests?.autoFix.stopped(chatId); },

@@ -77,7 +77,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
     isFullScreen(): boolean { return this.full; }, setFullScreen(on: boolean): void { this.full = on; },
   });
   const seen: Array<{ now: () => boolean; gone: number }> = [];
-  let closedOff: () => boolean = () => false;
+  let closedOff: () => boolean = () => false, starts: Promise<void> | null = null;
   const links: ((url: string) => void)[] = [], files: unknown[][] = [], closes: boolean[] = [];
   const tabs = new PageTabs({
     pages: {
@@ -86,6 +86,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
         const contents = new Contents(), bounds: unknown[] = [], entry = { home, tab, used: 0, bounds };
         views.push(contents);
         opened.push(entry);
+        await starts;
         return { view: { get webContents() { return contents.gone ? undefined : contents; }, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async goesOn => { closes.push(goesOn ?? true); contents.close(); } };
       },
     },
@@ -97,7 +98,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
   });
   const state = async () => { await new Promise(done => setImmediate(done)); return told.filter(([name]) => name === REMOTE_PAGE_EVENT).at(-1)?.[1] as RemotePageState; };
   const open = async (url: string) => { const was = views.length; expect(tabs.open(owner, { ...at, url })).toBe(true); await vi.waitFor(() => expect(views.at(-1)?.calls.some(call => call.startsWith("load"))).toBe(true)); return { page: views.at(-1)!, fresh: views.length > was }; };
-  return { tabs, tab: () => tabs.get(at.tab)!, told, links, files, closes, seen, views, opened, window, shown, state, open, allow: (now: () => boolean) => { closedOff = now; } };
+  return { tabs, tab: () => tabs.get(at.tab)!, told, links, files, closes, seen, views, opened, window, shown, state, open, allow: (now: () => boolean) => { closedOff = now; }, slow: (until: Promise<void> | null) => { starts = until; } };
 }
 const refuse = (w: ReturnType<typeof world>, port: number | null, reason: ConstructorParameters<typeof PageRefused>[0], resetIn?: number) => w.opened.at(-1)!.tab.refused!(port, new PageRefused(reason, resetIn));
 
@@ -532,8 +533,94 @@ it("asks no more by itself for a page that the person stopped", async () => {
     return [refused?.why, loading, arriving, loads() - before];
   };
   expect(await stops("offline")).toEqual([undefined, false, false, 0]);
-  // Anything else it says goes on being true.
-  expect(await stops("paused")).toEqual(["paused", false, false, 1]);
+  // Anything else it says goes on being true, and once it isn't, only the person asks again.
+  expect(await stops("paused")).toEqual(["paused", false, false, 0]);
+  expect((await w.state()).refused).toBeNull();
+});
+
+it("leaves a page that the person stopped alone when its computer is back or its workspace changes", async () => {
+  const url = "http://localhost:5173/", asked = (w: ReturnType<typeof world>) => w.views.flatMap(({ calls }) => calls).filter(call => /^load|^reload/.test(call)).length;
+  for (const early of [true, false]) {
+    const w = world(), quiet = { url, stands: false, loading: false, arriving: false, failed: null, refused: null };
+    // Before there is anything of it, or while its server thinks.
+    if (early) w.tabs.open(owner, { ...at, url }); else (await w.open(url)).page.starts(url);
+    w.tab().stop();
+    await w.state();
+    const before = asked(w);
+    w.tab().renew();
+    w.tabs.moved("studio", ["shop"], []);
+    await w.state();
+    w.allow(() => true);
+    w.tabs.moved("studio", ["shop"], []);
+    await w.state();
+    expect([asked(w) - before, await w.state()]).toEqual([0, expect.objectContaining(quiet)]);
+    // The person asks for it, and it's in the right session.
+    w.tab().reload(false);
+    await vi.waitFor(() => expect(asked(w) - before).toBe(1));
+    expect(w.opened.at(-1)!.home.closedOff).toBe("shop");
+  }
+});
+
+it("knows whether the person stopped it, and loads it when its address is pressed elsewhere", async () => {
+  const url = "http://localhost:5173/", w = world(), { page } = await w.open(url), asked = () => page.calls.filter(call => /^load|^reload/.test(call)).length;
+  // One that is on its way comes by itself.
+  w.tab().visit();
+  await w.state();
+  expect([asked(), (await w.state()).stopped]).toEqual([1, false]);
+  page.starts(url);
+  w.tab().stop();
+  expect(await w.state()).toMatchObject({ stopped: true, stands: false });
+  w.files.length = 0;
+  w.tab().visit();
+  await vi.waitFor(() => expect(asked()).toBe(2));
+  // It counts like a click, as Reload does.
+  expect([w.files[0], await w.state()]).toEqual([["sent", at.tab], expect.objectContaining({ stopped: false, arriving: true })]);
+  // One that stands is there already, stopped or not.
+  page.starts(url);
+  page.comes(url);
+  w.tab().stop();
+  page.settles();
+  w.tab().visit();
+  expect([asked(), await w.state()]).toEqual([2, expect.objectContaining({ stopped: true, stands: true })]);
+  // Asked for anew, it isn't stopped any more, also where nothing comes of that.
+  w.tabs.open(owner, { ...at, url: `${url}cart` });
+  expect((await w.state()).stopped).toBe(false);
+});
+
+it("keeps a page that came in the moment in which the person stopped it, when its workspace becomes closed off", async () => {
+  const url = "http://localhost:5173/", w = world(), { page } = await w.open(url);
+  page.starts(url);
+  w.tab().stop();
+  page.comes(url);
+  page.settles();
+  expect(await w.state()).toMatchObject({ stands: true, stopped: true });
+  w.allow(() => true);
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(() => expect(w.views[1]?.calls).toContain(`load ${url}`));
+});
+
+it("doesn't load a page anew that stands and was stopped, until the person goes on in it", async () => {
+  const url = "http://localhost:5173/", { w, page } = await idle(url), reloads = () => page.calls.filter(call => call === "reload").length;
+  page.starts(url);
+  w.tab().stop();
+  w.tab().renew();
+  expect([reloads(), await w.state()]).toEqual([0, expect.objectContaining({ url, stands: true, loading: false })]);
+  // By Reload, and by a link in it.
+  w.tab().reload(false);
+  expect(reloads()).toBe(1);
+  page.starts(url);
+  w.tab().stop();
+  page.starts(`${url}cart`);
+  page.comes(`${url}cart`);
+  page.settles();
+  w.tab().renew();
+  expect(reloads()).toBe(2);
+  // Where the workspace becomes closed off it can't stay as it is, and what the person sees doesn't just go.
+  page.starts(url);
+  w.tab().stop();
+  w.allow(() => true);
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(() => expect(w.views[1]?.calls).toContain(`load ${url}cart`));
 });
 
 it("tells the end of a pause to a page that isn't on its way only", async () => {
@@ -550,6 +637,56 @@ it("tells the end of a pause to a page that isn't on its way only", async () => 
     await vi.advanceTimersByTimeAsync(15_000);
     expect([loads(), await w.state()]).toEqual([2, expect.objectContaining({ arriving: true })]);
   } finally { vi.useRealTimers(); }
+});
+
+it("starts anew where a workspace becomes closed off before its first page is there", async () => {
+  const url = "http://localhost:5173/", loads = (w: ReturnType<typeof world>) => w.opened.map(({ home }, at) => [home.closedOff, w.views[at]!.calls.filter(call => call.startsWith("load")).length, w.views[at]!.gone]);
+  // While it was asked for, and the answer is an old one.
+  const answers: Array<(closedOff: boolean) => void> = [], asks = world({ closedOff: () => new Promise<boolean>(done => { answers.push(done); }) });
+  asks.tabs.open(owner, { ...at, url });
+  await asks.state();
+  asks.tabs.moved("studio", ["shop"], []);
+  answers[0]!(false);
+  await asks.state();
+  answers[1]!(true);
+  await vi.waitFor(() => expect(loads(asks)).toEqual([["shop", 1, false]]));
+
+  // While its session starts: what comes of that is never led anywhere.
+  let ready = () => {};
+  const starts = world();
+  starts.slow(new Promise(done => { ready = done; }));
+  starts.tabs.open(owner, { ...at, url });
+  await starts.state();
+  starts.allow(() => true);
+  starts.tabs.moved("studio", ["shop"], []);
+  ready();
+  await vi.waitFor(() => expect(loads(starts)).toEqual([[undefined, 0, true], ["shop", 1, false]]));
+  expect(await starts.state()).toMatchObject({ url, arriving: true, refused: null });
+});
+
+it("starts anew where a workspace becomes closed off while another page is on its way", async () => {
+  const url = "http://localhost:5173/", next = "http://localhost:6006/", answers: Array<(closedOff: boolean) => void> = [], w = world({ closedOff: () => new Promise<boolean>(done => { answers.push(done); }) });
+  w.tabs.open(owner, { ...at, url });
+  await w.state();
+  answers[0]!(false);
+  await w.state();
+  const page = w.views[0]!;
+  page.starts(url);
+  page.comes(url);
+  page.settles();
+  w.tabs.moved("studio", ["shop"], []);
+  w.tabs.open(owner, { ...at, url: next });
+  await w.state();
+  w.tabs.moved("studio", ["shop"], []);
+  expect(answers).toHaveLength(4);
+  // What the page asked for before that is answered first, and is old.
+  answers[2]!(false);
+  await w.state();
+  answers[3]!(true);
+  await w.state();
+  answers[4]!(true);
+  await vi.waitFor(() => expect(w.views[1]?.calls).toContain(`load ${next}`));
+  expect([page.gone, w.opened.map(({ home }) => home.closedOff)]).toEqual([true, [undefined, "shop"]]);
 });
 
 it("lies over the window only while its tab shows it, keeps its width when it is small, and fills the window in full screen", async () => {
