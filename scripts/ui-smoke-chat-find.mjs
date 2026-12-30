@@ -56,7 +56,11 @@ export async function runChatFindSmoke({ page, check, harnessBase }) {
     await page.keyboard.type("Also explain this in the sign-in guide.");
     await expect(composer).toHaveText("Also explain this in the sign-in guide.");
     await expect(page.locator("[data-chat-selection-popup]")).toHaveCount(0);
-    await composer.fill("");
+    // Clear it as a person does. fill("") deletes a selection that the editor
+    // may take back in between, and then the words stay.
+    await composer.press("ControlOrMeta+a");
+    await composer.press("Backspace");
+    await expect(composer).toHaveText("");
     await page.getByLabel("File", { exact: true }).click();
     await page.keyboard.press("Meta+l");
     await expect(composer).toBeFocused();
