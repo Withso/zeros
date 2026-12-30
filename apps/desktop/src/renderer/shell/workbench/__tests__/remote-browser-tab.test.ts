@@ -1271,6 +1271,65 @@ it("loses no words of a saved note that is open in two tabs", async () => {
   expect(await sent()).toContain("for good really");
 });
 
+it("sends what was written last in a saved note, and first what is in front", async () => {
+  const { tab, tabs, frame, show } = await changes("", "http://localhost:6006/"), other = tabs()[1]!.id, there = browserFrameName(other, scope);
+  const opens = (at: string) => hears(at, "pin-click", { id: annotateNotesFor(scope)[0]!.id, rect: { x: 100, y: 100, width: 20, height: 20 } });
+  const sent = async () => { await press("1Send"); const words = (await staged()).at(-1)![1].replace(/\s+/g, " "); await press("Undo"); return words; };
+  await show(other);
+  await says(there, { url: CART });
+  await press(ANNOTATE);
+  // One was changed and left open, then the other saved.
+  await show(tab.id);
+  await writes(" one");
+  await show(other);
+  await opens(there);
+  await writes(" two");
+  await press("Save note");
+  expect(await sent()).toMatch(/larger two(?! one)/);
+
+  // The older words are in front again: they are what the person sees. Left there, they don't come back over the newer ones.
+  await show(tab.id);
+  await opens(frame);
+  await writes(" three");
+  await show(other);
+  await opens(there);
+  await writes(" four");
+  await press("Save note");
+  await show(tab.id);
+  await press(LEAVE);
+  await show(other);
+  await opens(there);
+  expect(note()!.textContent).toContain("two four");
+  expect(await sent()).toContain("two four");
+
+  // Written after the other was saved, and saved again as it was: neither takes the last words away.
+  await show(tab.id);
+  await press(ANNOTATE);
+  await opens(frame);
+  await show(other);
+  await opens(there);
+  await writes(" five");
+  await press("Save note");
+  await opens(there);
+  await show(tab.id);
+  await writes(" six");
+  await show(other);
+  await press("Save note");
+  expect(await sent()).toContain("four six");
+
+  // Kept, and only looked at in the other: nobody wrote since.
+  await show(tab.id);
+  await opens(frame);
+  await writes(" seven");
+  await press(LEAVE);
+  await show(other);
+  await opens(there);
+  await press(LEAVE);
+  await show(tab.id);
+  await press(ANNOTATE);
+  expect(await sent()).toContain("six seven");
+});
+
 it("adds a note to the chat while its computer is offline, where it waits like any other file", async () => {
   const { frame } = await annotates();
   await says(frame, { url: "https://docs.example/", title: "Docs", loaded: 2 });

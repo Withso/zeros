@@ -243,6 +243,8 @@ export function useAnnotateSession({
   // The note's latest words, for when its editor has already unmounted (the
   // layer goes in the same commit that leaves Annotate).
   const liveSegmentsRef = useRef<AnnotateSegment[] | null>(null);
+  /** When the person last wrote in the saved note that is open. */
+  const wroteRef = useRef(0);
   const segmentsOf = useCallback(
     (current: AnnotateNoteDraftState) =>
       editorRef.current?.getSegments() ?? liveSegmentsRef.current ?? current.segments,
@@ -356,7 +358,9 @@ export function useAnnotateSession({
     const saved = keepsEdits && annotateNotesFor(currentScope, kept).find((entry) => entry.id === current.noteId);
     const segments = segmentsOf(current);
     if (!saved || JSON.stringify(segments) === current.from) return;
-    setAnnotateEdit(saved.id, { segments, items: mergeItems(current.baseItems, pickItemsRef.current) });
+    // Another tab has written it since.
+    if (wroteRef.current < Math.max(saved.updatedAt, annotateEditOf(saved.id)?.at ?? 0)) return;
+    setAnnotateEdit(saved.id, { segments, items: mergeItems(current.baseItems, pickItemsRef.current), at: wroteRef.current });
   }, [keepsEdits, segmentsOf]);
 
   const openNewNote = useCallback(
@@ -560,7 +564,8 @@ export function useAnnotateSession({
       const current = noteRef.current;
       if (current) stashNote(current, pickItemsRef.current);
       webviewRef.current.clearSelectedElements();
-      const { segments, items } = annotateEditOf(target.id) ?? target;
+      const { segments, items, at } = { at: 0, ...(annotateEditOf(target.id) ?? target) };
+      wroteRef.current = at;
       setAnnotateEdit(target.id, null);
       keyRef.current += 1;
       liveSegmentsRef.current = null;
@@ -906,7 +911,7 @@ export function useAnnotateSession({
     read: () => {
       const current = noteRef.current;
       return current?.noteId === editing
-        ? { edit: { segments: segmentsOf(current), items: mergeItems(current.baseItems, pickItemsRef.current) }, from: current.from }
+        ? { edit: { segments: segmentsOf(current), items: mergeItems(current.baseItems, pickItemsRef.current), at: wroteRef.current }, from: current.from }
         : null;
     },
   }), [active, editing, segmentsOf]);
@@ -994,6 +999,7 @@ export function useAnnotateSession({
 
   const onNoteChange = useCallback((segments: AnnotateSegment[]) => {
     liveSegmentsRef.current = segments;
+    wroteRef.current = Date.now();
     setNoteHasText(segmentsHaveText(segments));
   }, []);
 
