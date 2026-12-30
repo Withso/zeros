@@ -20,7 +20,8 @@
 // ──────────────────────────────────────────────────────────
 
 import { observedFiles } from "@zeros/protocol/turns";
-import { isProviderWorkEvent, isTurnFailureNotice, LOCAL_INTERRUPTION_PREFIX } from "../../../shared/turn-failure";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
+import { LOCAL_INTERRUPTION_PREFIX } from "../../../shared/turn-failure";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import {
   finishTurn,
@@ -90,8 +91,18 @@ function recordInterruption(row: TurnRow, messages: AgentMessage[], createdAt: n
   for (const message of messages) {
     if (message.kind === "text" && message.role === "user" && !message.steeredTurnId && message !== opening) return;
     if (message.turnId && message.turnId !== row.turnId) continue;
-    if (isTurnFailureNotice(message, row.turnId)) failed = true;
-    else if (failed && isProviderWorkEvent(message)) failed = false;
+    if (!failed && message.kind !== "error_notice") continue;
+    if (("parentToolId" in message && message.parentToolId) || isQuietTranscriptNotice(message)) continue;
+    if (message.kind === "error_notice" && message.severity === "error" && !message.recoverable &&
+        (!message.turnFailure || message.turnFailure.turnId === row.turnId)) {
+      failed = true;
+    } else if (message.kind === "text" && message.role === "agent" && typeof message.text === "string" && message.text.trim()) {
+      failed = false;
+    } else if (message.kind === "tool" &&
+        (message.rawInput != null || message.status === "pending" || message.status === "in_progress")) {
+      // A late tool result alone doesn't establish that the agent resumed.
+      failed = false;
+    }
   }
   if (failed) return;
 

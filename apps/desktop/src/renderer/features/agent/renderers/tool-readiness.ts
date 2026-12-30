@@ -1,5 +1,3 @@
-import { isRoutineNativeSleep } from "../../../../../shared/turn-failure";
-export { isRoutineNativeSleep } from "../../../../../shared/turn-failure";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 import { toolCompletionUnreported } from "./raw-output";
 import { toolRecord } from "./native-tool-presentation";
@@ -57,6 +55,25 @@ export function isLegacyEnvironmentConnection(tool: AgentToolMessage): boolean {
     typeof output.environment === "string" && output.environment.length <= 160 &&
     (output.state === "connected" || output.state === "disconnected") &&
     tool.title === `Environment ${output.state}`;
+}
+
+/** Native clock.sleep is activity between tools. Match native identity and the
+ * pinned display-item shape, including old generic rows, never a tool's name.
+ * Unexpected results, failures and unreported completions stay inspectable. */
+export function isRoutineNativeSleep(tool: AgentToolMessage): boolean {
+  if (tool.toolKind !== "other" || !tool.nativeToolCallId ||
+      !["pending", "in_progress", "completed"].includes(tool.status) ||
+      toolCompletionUnreported(tool.rawOutput) || tool.content?.length ||
+      tool.resourceLinks?.length) return false;
+  const isSleepItem = (value: unknown) => {
+    const item = toolRecord(value);
+    return item.type === "sleep" && item.id === tool.nativeToolCallId &&
+      typeof item.durationMs === "number" && Number.isFinite(item.durationMs) && item.durationMs >= 0 &&
+      Object.keys(item).every((key) => ["type", "id", "durationMs"].includes(key));
+  };
+  return isSleepItem(tool.rawInput) && (tool.rawOutput == null
+    ? tool.status !== "completed"
+    : isSleepItem(tool.rawOutput));
 }
 
 /** How long the loader line keeps naming a call that has finished while a

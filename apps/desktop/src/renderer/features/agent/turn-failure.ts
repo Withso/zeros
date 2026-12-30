@@ -3,8 +3,7 @@ import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import type { AgentErrorNoticeMessage, AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { CloudFailureSchema, cloudFailureMessage, type CloudFailure } from "@zeros/protocol/cloud-v2-relay";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
-import { isTurnFailureNotice, LOCAL_INTERRUPTION_PREFIX } from "../../../../shared/turn-failure";
-export { isTurnFailureNotice } from "../../../../shared/turn-failure";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
 import { BEDROCK_UNMAPPED_MODEL_MESSAGE, isBedrockCredentialError } from "@zeros/protocol/claude-bedrock";
 import { isVertexAccessError, isVertexModelMissing, isVertexProjectMissing } from "@zeros/protocol/claude-vertex";
@@ -62,6 +61,22 @@ export function isDuplicateTerminalProse(event: AgentMessage, terminal: AgentErr
   if (!text) return false;
   return [terminal.message, terminal.rawMessage].some(message =>
     message && [message, ...message.split("\n")].some(line => comparable(line) === text));
+}
+
+/** Root terminal notices are owned by the turn footer. Native notices from
+ * older providers may lack a turn id; an explicit id must match exactly. */
+export function isTurnFailureNotice(
+  event: AgentMessage,
+  turnId: string,
+): event is Extract<AgentMessage, { kind: "error_notice" }> {
+  return (
+    event.kind === "error_notice" &&
+    !isQuietTranscriptNotice(event) &&
+    !event.parentToolId &&
+    !event.recoverable &&
+    event.severity === "error" &&
+    (!event.turnFailure || event.turnFailure.turnId === turnId)
+  );
 }
 
 export function latestTerminalNotice(events: readonly AgentMessage[], turnId: string): AgentErrorNoticeMessage | undefined {
@@ -136,9 +151,6 @@ export function turnFailureForCard(input: {
       break;
     }
   }
-  // Startup can backfill this notice while the open window already shows the disconnect.
-  const interrupted = notice?.id.startsWith(LOCAL_INTERRUPTION_PREFIX);
-  if (interrupted && input.fallback) notice = undefined;
   const backgroundFailure =
     notice?.code === "claude-background-failed" ||
     notice?.code === "claude-background-transport-closed";
@@ -153,7 +165,7 @@ export function turnFailureForCard(input: {
   const message =
     organizationMessage ?? (notice?.kind === "error_notice" ? notice.message : fallback?.message);
   if (!message) return null;
-  const kind = interrupted && notice ? "interrupted" :
+  const kind =
     (notice?.code === "claude-background-transport-closed"
       ? "transport-closed"
       : undefined) ??

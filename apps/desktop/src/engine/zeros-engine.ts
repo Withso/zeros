@@ -53,7 +53,7 @@ import { SteeringReceiptCapacityError, SteeringReceipts } from "./agents/steerin
 import { isCuratedModel } from "./agents/adapters/shared/curated-models";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openBoundedDirectorySync } from "./files/bounded-read-sync";
 
@@ -8379,7 +8379,7 @@ export class ZerosEngine {
         }
       }
       if (!turnId) {
-        turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        turnId = `turn-${randomUUID()}`;
       }
       const startIndex = msgs.length;
       const agentId = this.sessionAgent.get(sessionId) ?? null;

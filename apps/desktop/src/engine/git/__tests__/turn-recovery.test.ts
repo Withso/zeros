@@ -125,6 +125,10 @@ describe("turn-recovery (crash janitor)", () => {
   it.each([
     ["answer", { kind: "text", role: "agent", text: "partial" }, true],
     ["tool invocation", { kind: "tool", status: "in_progress" }, true],
+    ["completed call", { kind: "tool", status: "completed", rawInput: {} }, true],
+    ["empty answer", { kind: "text", role: "agent", text: "  " }, false],
+    ["thought", { kind: "text", role: "thought", text: "planning" }, false],
+    ["child tool", { kind: "tool", status: "in_progress", parentToolId: "child" }, false],
     ["child output", { kind: "text", role: "agent", text: "partial", parentToolId: "child" }, false],
     ["another turn", { kind: "text", role: "agent", text: "partial", turnId: "other" }, false],
     ["late tool result", { kind: "tool", status: "completed" }, false],
