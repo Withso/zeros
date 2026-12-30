@@ -18,15 +18,20 @@ import {
   type LocalDevServerRow,
   type LocalDevServerStatus,
 } from "../../../features/browser/local-dev-servers";
+import { offlineWords, rightWords } from "../../../features/browser/remote-page-words";
+import { useRemoteServers } from "../../../features/browser/remote-servers";
+import { usePageComputer } from "../../../features/browser/use-remote-page";
 import { useBrowserOriginFavicon } from "../../../features/browser/browser-tab-favicon-store";
 import { BrowserBottomCard, BrowserBottomCardLayer } from "../../../features/browser/browser-bottom-card";
 import { useBrowserTabNoticeHost } from "../../../features/browser/browser-frame-notices";
 import { useBrowserNotice } from "../../../features/browser/browser-notice-store";
-import { previewUnavailable } from "../../../platform/cloud-workspace-access";
+import { previewUnavailable, usePagesElsewhere } from "../../../platform/cloud-workspace-access";
 import { useWorkspaceStore } from "../../../state/store";
 import { workbenchScopeKey } from "../../../state/workspace-store";
 import { cn } from "../../../shared/ui/cn";
+import { EmptyState } from "../../../shared/ui/layout/empty-state";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
@@ -67,6 +72,7 @@ export interface BrowserStartPageProps {
 
 /** The empty state of every Browser tab: the workspace's local servers. */
 export function BrowserStartPage({ scope, active, onOpen, agent, navRef }: BrowserStartPageProps) {
+  const elsewhere = usePagesElsewhere(scope);
   const unavailable = previewUnavailable(scope);
   return (
     <div className="bg-bg1 absolute inset-0">
@@ -77,6 +83,8 @@ export function BrowserStartPage({ scope, active, onOpen, agent, navRef }: Brows
             description="Open the workspace on your Mac to preview localhost."
           />
         </StartPageColumn>
+      ) : elsewhere ? (
+        <RemoteServers scope={scope} active={active} onOpen={onOpen} navRef={navRef} />
       ) : (
         <LocalServers scope={scope} active={active} onOpen={onOpen} agent={agent} navRef={navRef} />
       )}
@@ -317,15 +325,18 @@ function useKeepStartPageFocus(list: RefObject<HTMLElement | null>): StartPageFo
 
 function ServerRow({
   row,
-  root,
+  folder,
+  elsewhere,
   dim,
   opensNewTab,
   highlighted,
   onOpen,
   onHighlight,
 }: {
-  row: LocalDevServerRow;
-  root: string | null;
+  row: Pick<LocalDevServerRow, "port" | "url" | "title" | "cwd" | "status">;
+  folder: string | undefined;
+  /** It runs on another computer: an icon from here would be another site's. */
+  elsewhere?: boolean;
   dim?: boolean;
   opensNewTab: boolean;
   /** ↵ in the empty address field opens this row (frame 02). */
@@ -335,9 +346,8 @@ function ServerRow({
 }) {
   const host = `localhost:${row.port}`;
   const title = row.title || host;
-  const folder = localRowFolder(row, root);
   const status = STATUS[row.status];
-  const favicon = useBrowserOriginFavicon(row.url);
+  const favicon = useBrowserOriginFavicon(elsewhere ? undefined : row.url);
   return (
     <li className="border-border1 border-t first:border-t-0">
       <ListRow
@@ -380,9 +390,9 @@ function ServerRow({
   );
 }
 
-function SkeletonRows() {
+function SkeletonRows({ label = "Checking for local servers" }: { label?: string }) {
   return (
-    <ul className={CARD} aria-busy="true" aria-label="Checking for local servers">
+    <ul className={CARD} aria-busy="true" aria-label={label}>
       {[0, 1].map((index) => (
         <li key={index} className="border-border1 flex h-11 items-center gap-2.5 border-t pr-2.5 pl-3 first:border-t-0">
           <SkeletonLine className="size-5 rounded-md" />
@@ -393,6 +403,50 @@ function SkeletonRows() {
     </ul>
   );
 }
+
+/** The highlighted row, by address so a poll that reorders rows keeps it. It
+ * falls back to the first row, so ↵ opens the top server at rest. Only a tab
+ * whose address field drives the list shows it. */
+function useServerHighlight(
+  listed: readonly { url: string }[],
+  onOpen: (url: string) => void,
+  navRef: BrowserStartPageProps["navRef"],
+): { highlighted: string | null; highlight: (url: string) => void } {
+  const [highlightUrl, setHighlightUrl] = useState<string | null>(null);
+  const highlighted = navRef
+    ? (listed.find((row) => row.url === highlightUrl)?.url ?? listed[0]?.url ?? null)
+    : null;
+  const navState = useRef({ listed, highlighted, onOpen });
+  navState.current = { listed, highlighted, onOpen };
+  useEffect(() => {
+    if (!navRef) return;
+    navRef.current = {
+      move: (delta) => {
+        const { listed: rows, highlighted: current } = navState.current;
+        if (rows.length === 0) return false;
+        const index = rows.findIndex((row) => row.url === current);
+        const next = Math.min(rows.length - 1, Math.max(0, index + delta));
+        setHighlightUrl(rows[next]!.url);
+        return true;
+      },
+      openHighlighted: () => {
+        const { highlighted: current, onOpen: open } = navState.current;
+        if (!current) return false;
+        open(current);
+        return true;
+      },
+    };
+    return () => {
+      navRef.current = null;
+    };
+  }, [navRef]);
+  return { highlighted, highlight: setHighlightUrl };
+}
+
+const NOTHING_RUNS = {
+  title: "No servers running in this workspace",
+  description: "Start your dev server and it shows up here on its own.",
+};
 
 const CHECK_FAILED_TITLE = "Couldn’t check for local servers";
 const CHECK_FAILED_DESCRIPTION = "Zeros will keep checking every few seconds.";
@@ -427,38 +481,8 @@ function LocalServers({ scope, active, onOpen, agent, navRef }: BrowserStartPage
   }, [checkNow]);
   const listRef = useRef<HTMLDivElement>(null);
   const keepFocus = useKeepStartPageFocus(listRef);
-  // The highlighted row, by address so a poll that reorders rows keeps it.
-  // It falls back to the first row, so ↵ opens the top server at rest.
-  const [highlightUrl, setHighlightUrl] = useState<string | null>(null);
   const listed = !nativeReady || checking || !available ? [] : [...list.running, ...list.stopped];
-  // Only a tab whose address field drives the list shows the highlight.
-  const highlighted = navRef
-    ? (listed.find((row) => row.url === highlightUrl)?.url ?? listed[0]?.url ?? null)
-    : null;
-  const navState = useRef({ listed, highlighted, onOpen });
-  navState.current = { listed, highlighted, onOpen };
-  useEffect(() => {
-    if (!navRef) return;
-    navRef.current = {
-      move: (delta) => {
-        const { listed: rows, highlighted: current } = navState.current;
-        if (rows.length === 0) return false;
-        const index = rows.findIndex((row) => row.url === current);
-        const next = Math.min(rows.length - 1, Math.max(0, index + delta));
-        setHighlightUrl(rows[next]!.url);
-        return true;
-      },
-      openHighlighted: () => {
-        const { highlighted: current, onOpen: open } = navState.current;
-        if (!current) return false;
-        open(current);
-        return true;
-      },
-    };
-    return () => {
-      navRef.current = null;
-    };
-  }, [navRef]);
+  const { highlighted, highlight } = useServerHighlight(listed, onOpen, navRef);
   const intro = <StartPageIntro agent={agent} />;
   const error = available && state.error && state.error !== dismissedError ? state.error : null;
   // In a Browser tab the failure joins the tab's card stack; elsewhere the
@@ -497,12 +521,12 @@ function LocalServers({ scope, active, onOpen, agent, navRef }: BrowserStartPage
         <ServerRow
           key={row.url}
           row={row}
-          root={root}
+          folder={localRowFolder(row, root)}
           dim={dim}
           opensNewTab={agent !== undefined}
           highlighted={row.url === highlighted}
           onOpen={onOpen}
-          onHighlight={setHighlightUrl}
+          onHighlight={highlight}
         />
       ))}
     </ul>
@@ -514,10 +538,7 @@ function LocalServers({ scope, active, onOpen, agent, navRef }: BrowserStartPage
   else if (state.error && !state.probe) body = null;
   else
     body = (
-      <EmptyCard
-        title="No servers running in this workspace"
-        description="Start your dev server and it shows up here on its own."
-      />
+      <EmptyCard {...NOTHING_RUNS} />
     );
 
   return (
@@ -593,6 +614,59 @@ function LocalServers({ scope, active, onOpen, agent, navRef }: BrowserStartPage
             {rows(list.stopped, true)}
           </section>
         ) : null}
+      </div>
+    </StartPageColumn>
+  );
+}
+
+/** The same list for a workspace on another computer, as that computer tells it. */
+function RemoteServers({ scope, active, onOpen, navRef }: Omit<BrowserStartPageProps, "agent">) {
+  const computer = usePageComputer(scope);
+  const { servers, refused, failed, look } = useRemoteServers({ folder: scope, reach: computer.reach, active });
+  const headingId = useId();
+  const [retrying, setRetrying] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  const keepFocus = useKeepStartPageFocus(listRef);
+  const away = computer.reach === "away";
+  const rows = (away ? [] : (servers ?? [])).map((server) => ({ ...server, url: `http://localhost:${server.port}/`, status: "online" as const }));
+  const { highlighted, highlight } = useServerHighlight(rows, onOpen, navRef);
+  // Servers it knew stay in the list when a later look fails: it looks again by itself.
+  const unknown = !away && !refused && failed !== null && rows.length === 0;
+  const instead = away ? offlineWords(computer, false) : refused ? rightWords(refused, computer.name) : unknown ? `Couldn’t check for servers on ${computer.name}.` : null;
+  if (instead)
+    return (
+      <div ref={listRef} tabIndex={-1} className="absolute inset-0 flex flex-col outline-none" {...keepFocus}>
+        <EmptyState
+          icon={Globe}
+          role="status"
+          action={unknown ? (
+            <Button variant="secondary" loading={retrying} onClick={() => { setRetrying(true); void look().finally(() => setRetrying(false)); }}>
+              Try again
+            </Button>
+          ) : undefined}
+        >
+          {instead}
+        </EmptyState>
+      </div>
+    );
+  let body: ReactNode;
+  if (rows.length > 0)
+    body = (
+      <ul className={CARD}>
+        {rows.map((row) => (
+          <ServerRow key={row.url} row={row} folder={row.folder ?? row.program} elsewhere opensNewTab={false} highlighted={row.url === highlighted} onOpen={onOpen} onHighlight={highlight} />
+        ))}
+      </ul>
+    );
+  else if (servers) body = <EmptyCard {...NOTHING_RUNS} />;
+  else body = <SkeletonRows label={`Checking for servers on ${computer.name}`} />;
+  return (
+    <StartPageColumn intro={<StartPageIntro />} focus={keepFocus}>
+      <div ref={listRef} tabIndex={-1} className="flex flex-col gap-5 outline-none" onKeyDown={moveRowFocus}>
+        <section aria-labelledby={headingId} className="flex flex-col gap-2">
+          <SectionHeading id={headingId} label={`Servers on ${computer.name}`} />
+          {body}
+        </section>
       </div>
     </StartPageColumn>
   );

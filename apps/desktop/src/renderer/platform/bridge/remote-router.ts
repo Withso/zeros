@@ -32,6 +32,8 @@ export interface RemoteRouter {
   accessKey(value: unknown): string;
   /** Retains a confirmed listing through a temporary disconnect under the same access. */
   fileListKey(folder: string): string | undefined;
+  /** Whether the host this value names opens its pages here, as it said last. */
+  opensPages(value: unknown): boolean | undefined;
 }
 
 /** With a frame, something on a host changed; without one, a host's connection or grant did. */

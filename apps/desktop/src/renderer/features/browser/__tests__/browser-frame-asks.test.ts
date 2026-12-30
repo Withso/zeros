@@ -44,6 +44,7 @@ import {
 } from "../browser-notice-store";
 
 const SCOPE = "/Users/dev/web";
+const ELSEWHERE = "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002";
 const FRAME = "zeros-browser-tab-1";
 const HOST = browserNoticeTabHost(SCOPE, "tab-1");
 
@@ -240,6 +241,14 @@ describe("preview frame asks", () => {
     await render({ pageUrl: "http://localhost:3000/other" });
     expect(browserNotices(HOST)).toEqual([]);
   });
+});
+
+it("says why a page of a workspace elsewhere went no further, in that tab only", async () => {
+  await render({ pageUrl: "https://shop.example/", scope: ELSEWHERE });
+  await act(async () => emit("browser-frame-elsewhere", { frameName: "zeros-browser-other" }));
+  expect(browserNotices(HOST)).toEqual([]);
+  await act(async () => { for (const _ of [1, 2]) emit("browser-frame-elsewhere", { frameName: FRAME }); });
+  expect(browserNotices(HOST)).toMatchObject([{ tone: "error", title: "Previews aren’t available on other computers yet" }]);
 });
 
 describe("preview frame event parsing", () => {

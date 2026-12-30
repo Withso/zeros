@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { htmlArtifactPrefix, visualizationPrefix } from "@zeros/protocol/visualize";
+import { htmlFrameKind } from "../../../../../shared/html-frame-name";
 import type { AgentToolMessage } from "../use-agent-session";
 import type { RendererContext } from "../renderers/types";
 import { HtmlArtifactCard, VisualizationCard } from "../renderers/visualization-card";
@@ -56,6 +57,8 @@ it("shows an artifact in its own card and never sends it the Zeros appearance", 
   expect(post).not.toHaveBeenCalled();
   expect(frame.srcdoc).toBe("<h1>Custom</h1>");
   expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  // Main knows the frame by this name; the page and its saved copy hold nothing of it.
+  expect(htmlFrameKind(frame.name)).toBe("card");
   expect(host.textContent).toContain("HTML artifact");
   expect(host.textContent).toContain("Save HTML");
 });

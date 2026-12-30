@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { htmlCardNotesScope, htmlFileNotesScope, htmlPageUrl } from "../annotate-html-page";
 import type { AnnotateElementItem } from "../annotate-model";
 import {
   ANNOTATE_NOTES_MAX,
   ANNOTATE_SCREENSHOTS_MAX,
+  ANNOTATE_SCOPES_MAX,
   ANNOTATE_STORAGE_KEY,
+  HTML_ANNOTATE_STORAGE_KEY,
   addAnnotateNote,
   annotateDraftFor,
   annotateNotesFor,
@@ -17,6 +20,7 @@ import {
   restoreAnnotateNotes,
   serializeAnnotateStorage,
   setAnnotateDraft,
+  setAnnotateMultiEdit,
   takeAnnotateNotes,
   updateAnnotateNote,
   useAnnotateNotesStore,
@@ -168,5 +172,56 @@ describe("annotate notes store", () => {
       serializeAnnotateStorage(useAnnotateNotesStore.getState()),
     );
     expect(reloaded.byScope[A]?.notes).toEqual(saved);
+  });
+});
+
+describe("notes on HTML files and artifacts", () => {
+  const page = { kind: "file" as const, path: "site/index.html" };
+  const FILES = htmlFileNotesScope(A), CARD = htmlCardNotesScope("chat-1", page);
+  const onPage = (text = "Fix this") => ({ ...input(text), pageUrl: htmlPageUrl(page), items: [{ ...item, href: "" }] });
+  const stored = (key: string) => window.localStorage.getItem(key);
+
+  it("are kept apart from the Browser's, in a place of their own", () => {
+    addAnnotateNote(A, input("in the Browser"));
+    const browser = stored(ANNOTATE_STORAGE_KEY)!;
+    addAnnotateNote(FILES, onPage("in Files"));
+    addAnnotateNote(CARD, onPage("in the card"));
+    setAnnotateDraft(FILES, htmlPageUrl(page), onPage("half written"));
+    // An older Zeros reads the Browser's key and finds exactly what it wrote.
+    expect(stored(ANNOTATE_STORAGE_KEY)).toBe(browser);
+    const html = parseAnnotateStorage(stored(HTML_ANNOTATE_STORAGE_KEY), true);
+    expect(Object.keys(html.byScope).sort()).toEqual([CARD, FILES].sort());
+    expect(html.byScope[FILES].notes).toMatchObject([{ number: 1, pageUrl: htmlPageUrl(page) }]);
+    expect(html.byScope[FILES].drafts[htmlPageUrl(page)]).toBeDefined();
+    expect(annotateNotesFor(A)).toHaveLength(1);
+    const before = stored(HTML_ANNOTATE_STORAGE_KEY);
+    addAnnotateNote(B, input());
+    expect(stored(HTML_ANNOTATE_STORAGE_KEY)).toBe(before);
+  });
+
+  it("share one Multi-edit choice with the Browser", () => {
+    addAnnotateNote(FILES, onPage());
+    setAnnotateMultiEdit(true);
+    expect(parseAnnotateStorage(stored(ANNOTATE_STORAGE_KEY)).multiEdit).toBe(true);
+    expect(stored(HTML_ANNOTATE_STORAGE_KEY)).not.toContain("multiEdit");
+  });
+
+  it("have their own limit, so neither pushes the other out", () => {
+    addAnnotateNote(A, input());
+    for (let index = 0; index < ANNOTATE_SCOPES_MAX + 5; index += 1) addAnnotateNote(htmlFileNotesScope(`/w/${index}`), onPage());
+    expect(annotateNotesFor(A)).toHaveLength(1);
+    const html = parseAnnotateStorage(stored(HTML_ANNOTATE_STORAGE_KEY), true);
+    expect(Object.keys(html.byScope)).toHaveLength(ANNOTATE_SCOPES_MAX);
+  });
+
+  it("are read back only from where they belong", () => {
+    addAnnotateNote(FILES, onPage());
+    addAnnotateNote(A, input());
+    const state = useAnnotateNotesStore.getState();
+    const both = JSON.stringify({ v: 1, scopes: state.byScope });
+    expect(Object.keys(parseAnnotateStorage(both).byScope)).toEqual([A]);
+    expect(Object.keys(parseAnnotateStorage(both, true).byScope)).toEqual([FILES]);
+    const misplaced = JSON.stringify({ v: 1, scopes: { [FILES]: state.byScope[A] } });
+    expect(parseAnnotateStorage(misplaced, true).byScope).toEqual({});
   });
 });

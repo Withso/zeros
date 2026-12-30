@@ -2,7 +2,7 @@
  * its random ID, and a detail only a short lower-case code (the kind of a frame, an operation), so that no name, address, key or
  * word of a chat can reach the log. */
 export type HungUp =
-  | "bad-frame" | "bad-event" | "bad-grant" | "bad-access" | "bad-result" | "bad-answer" | "unsigned-end" | "access-ended"
+  | "bad-frame" | "bad-event" | "bad-grant" | "bad-access" | "bad-result" | "bad-answer" | "bad-preview" | "unsigned-end" | "access-ended"
   | "relay-frame" | "relay-carrier" | "too-many-events" | "event-not-taken" | "not-sent" | "no-answer" | "start" | "snapshot-needed"
   | "turned-off" | "not-entitled" | "window-ended" | "account-changed";
 

@@ -129,7 +129,8 @@ describe("native context menu over images", () => {
 
 const send = vi.fn();
 
-function openLinkMenu(params: Record<string, unknown>, isAppUrl = (url: string) => url.startsWith("file:///app/index.html")) {
+const openElsewhere = vi.fn(() => true);
+function openLinkMenu(params: Record<string, unknown>, isAppUrl = (url: string) => url.startsWith("file:///app/index.html"), elsewhere = (_frame: unknown, _url: string) => false) {
   buildFromTemplate.mockReset().mockReturnValue({ popup });
   const webContents = Object.assign(new EventEmitter(), {
     session: new EventEmitter(),
@@ -139,7 +140,7 @@ function openLinkMenu(params: Record<string, unknown>, isAppUrl = (url: string) 
     copyImageAt: vi.fn(),
   });
   const win = { webContents, isDestroyed: () => false } as unknown as BrowserWindow;
-  setupContextMenu(win, { isAppUrl });
+  setupContextMenu(win, { isAppUrl, openElsewhere: elsewhere });
   webContents.emit("context-menu", {}, { frame: webContents.mainFrame, linkURL: "", selectionText: "", mediaType: "none", x: 4, y: 8, ...params });
   return (buildFromTemplate.mock.calls[0]?.[0] ?? []) as { label?: string; role?: string; type?: string; click?: () => void }[];
 }
@@ -156,8 +157,7 @@ describe("native context menu over links", () => {
     expect(writeText).toHaveBeenCalledExactlyOnceWith("https://example.test/pull/1?tab=files#top");
   });
 
-  it("returns Open link to the owning document for loopback and keeps Copy link native", () => {
-    const url = "http://[::1]:5173/page";
+  it.each(["http://[::1]:5173/page", "http://[::]:8000/", "http://[::ffff:7f00:1]:8000/"])("returns Open link to the owning document for %s and keeps Copy link native", url => {
     const items = openLinkMenu({ linkURL: url });
     expect(items.map(item => item.label)).toEqual(["Open link", "Copy link"]);
     items[1]!.click!();
@@ -173,6 +173,13 @@ describe("native context menu over links", () => {
     openLinkMenu({ linkURL: url, frame: {} })[0]!.click!();
     expect(openExternal).toHaveBeenCalledExactlyOnceWith(url);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("leaves a link of a page whose workspace runs elsewhere to its tab", () => {
+    const frame = {}, url = "http://localhost:5173/";
+    openLinkMenu({ linkURL: url, frame }, undefined, openElsewhere)[0]!.click!();
+    expect(openElsewhere).toHaveBeenCalledExactlyOnceWith(frame, url);
+    expect([openExternal, send].map(call => call.mock.calls.length)).toEqual([0, 0]);
   });
 
   it("keeps Copy for selected text inside a link", () => {

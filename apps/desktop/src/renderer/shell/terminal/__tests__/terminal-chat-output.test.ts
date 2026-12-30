@@ -7,14 +7,14 @@ import {
   commandFromPromptLine,
   hasTerminalOutput,
   recentTerminalCommands,
-  setTerminalRunCommands,
+  setTerminalRuns,
   terminalOutputText,
   terminalSelectionText,
   TERMINAL_ATTACH_MAX_LINES,
   trackTerminalOutput,
   type OutputTerminal,
 } from "../terminal-chat-output";
-import { addTerminalSelectionToChat } from "../terminal-chat-attach";
+import { addTerminalOutputToChat, addTerminalSelectionToChat } from "../terminal-chat-attach";
 import { useTerminalStore } from "../terminal-store";
 import { buildTerminalMentions } from "../../../features/agent/terminal-mentions";
 import {
@@ -80,9 +80,10 @@ describe("terminal output for a chat", () => {
     const asOutput = term as unknown as OutputTerminal;
     expect(terminalSelectionText("t3", asOutput, "FAIL 0147\n", 1)).toEqual({ text: "$ pnpm db:check\nFAIL 0147", command: "pnpm db:check" });
     expect(terminalSelectionText("t3", asOutput, "$ pnpm db:check", 0)).toEqual({ text: "$ pnpm db:check", command: null });
-    setTerminalRunCommands([["run-1", "pnpm dev"]]);
-    await terminal("run-1", "ready\r\n");
+    setTerminalRuns([["run-1", { name: "Dev server", command: "pnpm dev" }]]);
+    const run = await terminal("run-1", "ready\r\n");
     expect(terminalOutputText("run-1")).toBe("$ pnpm dev\nready");
+    expect(terminalSelectionText("run-1", run as unknown as OutputTerminal, "ready", 0)).toEqual({ text: "$ pnpm dev\nready", command: "pnpm dev" });
   });
 
   it("stops offering a terminal once its view is gone", async () => {
@@ -112,6 +113,17 @@ describe("@terminal and ⌘L", () => {
     expect(buildTerminalMentions("/repo", "pnpm")[0]).toMatchObject({ kind: "terminal-command", expansion: "$ pnpm test\nok" });
     expect(buildTerminalMentions("/repo", "")).toEqual([]);
     expect(buildTerminalMentions("/repo", "t")).toEqual([]);
+  });
+
+  it("names a run's output after its action, also where its tab came back with the app", async () => {
+    await terminal("run-1", "ready\r\n");
+    useTerminalStore.setState({ sessions: [{ id: "run-1", folder: "/repo", title: "Run", createdAt: 1, alive: true, agentId: null }] });
+    useWorkspaceStore.setState({ activeChatId: "chat-1" });
+    setTerminalRuns([["run-1", { name: "Dev server", command: "pnpm dev" }]]);
+    const staged: LiveTextAttachmentInput[] = [];
+    registerLiveChatTextAttachmentStager("chat-1", (input) => { staged.push(input); return true; });
+    expect(addTerminalOutputToChat("run-1")).toBe(true);
+    expect(staged).toMatchObject([{ name: "dev-server-output.txt", label: "Dev server", text: "$ pnpm dev\nready" }]);
   });
 
   it("adds a selection to the active chat as a labelled text pill", async () => {
