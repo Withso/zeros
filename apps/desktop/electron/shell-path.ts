@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, open, rename, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -91,13 +93,14 @@ export function parseLoginShellVariables(printed: string, inherited: NodeJS.Proc
 }
 
 /** The first answering login shell's PATH ("" when it printed none) and added variables; throws when no shell answered. */
-async function readLoginShellEnv(shells: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ path: string; variables: Record<string, string> }> {
+async function readLoginShellEnv(shells: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ shell: string; path: string; variables: Record<string, string> }> {
   let failure: unknown;
   for (const shell of shells) {
     try {
       const printed = ((await loginShellOutput(shell, env, timeoutMs)).split(DELIMITER)[1] ?? "").replace(ANSI, "");
-      const line = printed.split("\n").find((entry) => entry.startsWith("PATH="));
-      return { path: line?.slice("PATH=".length) ?? "", variables: parseLoginShellVariables(printed, env) };
+      const paths = printed.split("\n").filter((entry) => entry.startsWith("PATH="));
+      const line = paths.length === 1 ? paths[0] : undefined;
+      return { shell, path: line?.slice("PATH=".length) ?? "", variables: parseLoginShellVariables(printed, env) };
     } catch (error) {
       failure = error;
     }
@@ -105,11 +108,47 @@ async function readLoginShellEnv(shells: readonly string[], env: NodeJS.ProcessE
   throw failure ?? new Error("no login shell");
 }
 
-/** Load user-installed CLIs before the engine inherits the desktop environment.
- * The login shell runs asynchronously, so Electron's main thread keeps serving
- * the window and the other spawn prerequisites while profiles load. */
+type ShellRefresh = { path: string; variables: Record<string, string>; confirmed: boolean };
+let refresh: Promise<ShellRefresh> | undefined;
+
+export function loginShellRefresh(): Promise<ShellRefresh> | undefined {
+  return refresh;
+}
+
+function validFolders(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length > 0 && value.every(folder =>
+    typeof folder === "string" && path.isAbsolute(folder) && !/[\0\r\n:]/.test(folder),
+  ) && Buffer.byteLength(value.join(path.delimiter)) <= 64 * 1024;
+}
+
+async function savedPath(file: string): Promise<string | undefined> {
+  try {
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size > 256 * 1024) return;
+      const folders: unknown = JSON.parse(await handle.readFile("utf8"));
+      if (validFolders(folders)) return folders.join(path.delimiter);
+    } finally {
+      await handle.close();
+    }
+  } catch { /* Missing or damaged cache: wait for the shell. */ }
+}
+
+async function savePath(file: string, folders: string[]): Promise<void> {
+  const temp = file + "." + randomUUID();
+  try {
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await writeFile(temp, JSON.stringify(folders), { mode: 0o600, flag: "wx" });
+    await rename(temp, file);
+  } catch {
+    await unlink(temp).catch(() => {});
+  }
+}
+
 export async function hydrateShellPath(options: {
   development: boolean;
+  cacheDir?: string;
   localDevelopment?: boolean;
   env?: NodeJS.ProcessEnv;
   loadShellPath?: () => void | Promise<void>;
@@ -118,27 +157,41 @@ export async function hydrateShellPath(options: {
 }): Promise<void> {
   const env = options.env ?? process.env;
   const started = performance.now();
-  try {
-    if (options.loadShellPath) await options.loadShellPath();
-    else if (process.platform !== "win32") {
-      const shellEnv: NodeJS.ProcessEnv = { ...env, ...LOGIN_SHELL_ENV };
-      // Local admission belongs to this app, not to programs a profile starts.
-      if (options.localDevelopment) delete shellEnv.ZEROS_LOCAL_DEVELOPMENT;
-      const read = await readLoginShellEnv(options.shells ?? loginShells(), shellEnv, options.timeoutMs ?? LOGIN_SHELL_TIMEOUT_MS);
-      env.PATH = read.path || ["./node_modules/.bin", "/.nodebrew/current/bin", "/usr/local/bin", env.PATH].join(":");
-      shellVariables = read.variables;
-    }
-  } catch (err) {
-    console.warn(
-      `[Zeros] login shell PATH unavailable: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  } finally {
-    // Login-shell initialization can replace the working Node selected by the
-    // Dev launcher. Preserve that exact toolchain for engine/provider children,
-    // without hiding user CLI directories or changing packaged app resolution.
+  const shells = options.shells ?? loginShells();
+  const file = options.cacheDir && shells[0] && !options.loadShellPath && process.platform !== "win32"
+    ? path.join(options.cacheDir, createHash("sha256").update(shells[0]).digest("hex") + ".json")
+    : undefined;
+  // Never feed yesterday's folders back through a profile that extends $PATH.
+  const shellEnv: NodeJS.ProcessEnv = { ...env, ...LOGIN_SHELL_ENV };
+  if (options.localDevelopment) delete shellEnv.ZEROS_LOCAL_DEVELOPMENT;
+  const saved = file ? await savedPath(file) : undefined;
+  if (saved) {
+    env.PATH = saved;
     if (options.development) restoreDevNodePath(env);
   }
-  console.log(
-    `[Zeros] shell PATH hydrated (${(env.PATH ?? "").split(path.delimiter).length} entries) in ${Math.round(performance.now() - started)}ms`,
-  );
+  shellVariables = {};
+  refresh = (async () => {
+    let confirmed = false;
+    try {
+      if (options.loadShellPath) await options.loadShellPath();
+      else if (process.platform !== "win32") {
+        const read = await readLoginShellEnv(shells, shellEnv, options.timeoutMs ?? LOGIN_SHELL_TIMEOUT_MS);
+        confirmed = read.shell === shells[0] && !!read.path;
+        if (confirmed || !saved) {
+          env.PATH = read.path || ["./node_modules/.bin", "/.nodebrew/current/bin", "/usr/local/bin", env.PATH].join(":");
+        }
+        shellVariables = read.variables;
+        const folders = read.path.split(path.delimiter);
+        if (file && confirmed && validFolders(folders)) await savePath(file, folders);
+      }
+    } catch {
+      console.warn("[Zeros] login shell PATH unavailable");
+    }
+    if (options.development) restoreDevNodePath(env);
+    console.log(
+      `[Zeros] shell PATH hydrated (${(env.PATH ?? "").split(path.delimiter).length} entries) in ${Math.round(performance.now() - started)}ms`,
+    );
+    return { path: env.PATH ?? "", variables: shellVariables, confirmed };
+  })();
+  if (!saved) await refresh;
 }

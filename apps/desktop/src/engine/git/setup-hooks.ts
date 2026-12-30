@@ -30,7 +30,7 @@ import { hasLfsRule, usesLfs } from "./lfs-files";
 // Reuse the engine's cached login-shell PATH resolver so an inline command
 // like `pnpm install` finds the user's tools (the Electron-spawned engine's
 // own PATH is often minimal). path-resolver has no engine imports → no cycle.
-import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
+import { getLoginShellPath, LoginShellPathUnavailableError } from "../agents/adapters/shared/login-shell-path";
 // The PATH probe runs a login shell with OUR env, so it inherits any
 // node_modules/.bin the `pnpm run` that launched Zeros prepended — strip those
 // before handing the PATH to a script in a DIFFERENT project's worktree.
@@ -297,7 +297,8 @@ export async function repositoryScriptEnv(
   try {
     const loginPath = sanitizeProbedPath(await getLoginShellPath());
     if (loginPath) env.PATH = loginPath;
-  } catch {
+  } catch (error) {
+    if (error instanceof LoginShellPathUnavailableError) throw error;
     /* keep the allowlisted PATH */
   }
   return env;
@@ -351,7 +352,8 @@ export async function buildSetupCommandEnv(ctx: {
   try {
     const loginPath = sanitizeProbedPath(await getLoginShellPath());
     if (loginPath) env.PATH = loginPath;
-  } catch {
+  } catch (error) {
+    if (error instanceof LoginShellPathUnavailableError) throw error;
     /* keep the allowlisted PATH */
   }
   return env;

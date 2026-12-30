@@ -1297,11 +1297,10 @@ app.whenReady().then(async () => {
       ) ?? false
     );
   });
-  // PATH repair and engine startup are critical background work, not a window
-  // creation prerequisite. Register a spawn barrier so the child still inherits
-  // the repaired PATH, then start the single-flight boot before loading the UI.
-  // get_engine_port awaits this same promise; no renderer ever guesses a port.
+  // A saved tool path is enough for GitHub initialization and engine boot.
+  // The sidecar forwards this launch's complete result on its private pipe.
   const shellPathReady = hydrateShellPath({
+    cacheDir: path.join(app.getPath("userData"), "shell-paths"),
     development: runningDev && !IS_PACKAGED,
     localDevelopment: IS_LOCAL_DEVELOPMENT,
   });

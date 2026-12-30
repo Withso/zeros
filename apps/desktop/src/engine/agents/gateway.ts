@@ -136,7 +136,7 @@ import { resolveClaudeCli } from "./adapters/claude-sdk/binary-resolver";
 import { resolveCodexBinary } from "./adapters/codex/binary-resolver";
 import { resolveCursorHostExecutable } from "./adapters/cursor-sdk/host/host-client";
 import { LocalLaunchPathRecovery, missingExecutableError } from "./local-launch-path";
-import { cachedLoginShellPath, getLoginShellPath } from "./adapters/shared/login-shell-path";
+import { cachedLoginShellPath, getLoginShellPath, pendingLoginShellRefresh } from "./adapters/shared/login-shell-path";
 import { hostSessionPath, type AgentHostPolicy } from "./host-policy";
 import { sanitizeProbedPath } from "../env/launcher-env";
 import { applyDirenvChanges, loadDirenv } from "../env/direnv";
@@ -5103,6 +5103,8 @@ export class AgentGateway {
     args: string[],
     options: { timeoutMs: number },
   ): Promise<{ exitCode: number | null; stdout: string }> {
+    const refresh = pendingLoginShellRefresh();
+    if (refresh) await refresh;
     const safeProvider = providerId.replace(/[^a-z0-9_-]/gi, "-");
     // A neutral root that is STABLE per (engine process, provider) rather than
     // fresh per probe. Consecutive probes must produce the identical
@@ -5385,6 +5387,8 @@ export class AgentGateway {
   }
 
   async initializeAgent(agentId: string, executionId?: string): Promise<InitializeResponse> {
+    const refresh = pendingLoginShellRefresh();
+    if (refresh) await refresh;
     if (executionId !== undefined) {
       const adapter = this.adapters.get(agentId);
       if (adapter?.initializeSession) {
@@ -5458,6 +5462,8 @@ export class AgentGateway {
       executionBoundary: PreparedBoundary;
     }) => Promise<T>;
   }): Promise<T> {
+    const refresh = pendingLoginShellRefresh();
+    if (refresh) await refresh;
     const desktop = desktopProviderSignal();
     assertDesktopProviderAvailable(opts.agentId);
     const adapter = await this.adapterFor(opts.agentId);
@@ -5767,6 +5773,8 @@ export class AgentGateway {
     agentId: string,
     opts: NewAgentSessionOptions,
   ): Promise<NewSessionResponse> {
+    const refresh = pendingLoginShellRefresh();
+    if (refresh) await refresh;
     opts.admissionSignal?.throwIfAborted();
     this.assertSelectedAccountConnected(agentId);
     const sessionStartedAt = Date.now();
@@ -6113,6 +6121,8 @@ export class AgentGateway {
     bindingOrLegacyId: ProviderBinding | string,
     opts: NewAgentSessionOptions,
   ): Promise<LoadSessionResponse> {
+    const refresh = pendingLoginShellRefresh();
+    if (refresh) await refresh;
     opts.admissionSignal?.throwIfAborted();
     this.assertSelectedAccountConnected(agentId);
     const sessionStartedAt = Date.now();
@@ -6465,6 +6475,8 @@ export class AgentGateway {
     binding: ProviderBinding,
     opts: NewAgentSessionOptions & { sourceConversationId?: string },
   ): Promise<ProviderBinding> {
+    const refresh = pendingLoginShellRefresh();
+    if (refresh) await refresh;
     opts.admissionSignal?.throwIfAborted();
     assertDesktopProviderAvailable(agentId);
     const providerBinding = coerceProviderBinding(binding);

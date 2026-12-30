@@ -78,7 +78,7 @@ import {
   stripWorkOSApiKeys,
 } from "./desktop-engine-auth-config";
 import { desktopAuthConfig } from "./workos-desktop-config";
-import { loginShellVariables } from "./shell-path";
+import { loginShellRefresh, loginShellVariables } from "./shell-path";
 import { packageVersionAbove } from "./agent-runtime-versions";
 
 const installedProfile = installedDevProfile();
@@ -971,10 +971,6 @@ async function reapOrphanEngines(skipPid?: number): Promise<void> {
 // could orphan a child. A failed spawn must not block the next request.
 let spawnChain: Promise<unknown> = Promise.resolve();
 
-// Cold-start PATH hydration is independent of BrowserWindow creation, but the
-// engine child must inherit the repaired PATH. main.ts installs this barrier
-// and starts spawnEngine immediately; the spawn remains single-flight behind
-// it while the renderer can paint its validated boot snapshot in parallel.
 let engineSpawnBarrier: Promise<void> = Promise.resolve();
 
 /** Private main→engine capability couriers. Kept outside process.env so shell,
@@ -1226,6 +1222,8 @@ async function doSpawnEngine(
   }
   if (secretsFile) extraEnv.ZEROS_SECRETS_FILE = secretsFile;
   // Kept apart from the engine's own environment so agent settings can still override these.
+  const refresh = loginShellRefresh();
+  if (refresh) extraEnv.ZEROS_LOGIN_SHELL_PENDING = "1";
   const shellVariables = loginShellVariables();
   if (Object.keys(shellVariables).length > 0) extraEnv.ZEROS_LOGIN_SHELL_ENV = JSON.stringify(shellVariables);
   if (legacyAgentDb) extraEnv.ZEROS_LEGACY_AGENT_DB = legacyAgentDb;
@@ -1380,6 +1378,10 @@ async function doSpawnEngine(
   // its authority immediately at start; assigning later risks dropping a
   // legitimate early control message as belonging to no active generation.
   state.child = child;
+  void refresh?.then(data => {
+    if (state.child !== child || child.killed || !child.stdin?.writable) return;
+    child.stdin.write(JSON.stringify({ type: "host.loginShell", data }) + "\n");
+  });
   launchTimeline.mark("child-started");
   state.root = projectRoot;
   state.localToken = null;

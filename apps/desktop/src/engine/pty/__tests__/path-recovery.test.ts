@@ -13,6 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runSessionId } from "@zeros/protocol/run-actions";
 
 import {
+  applyLoginShellRefresh,
+  beginLoginShellRefresh,
   configureLoginShellPathRunner,
   getLoginShellPath,
   resetLoginShellPathForTests,
@@ -22,7 +24,8 @@ import { closeState, setStateRootForTesting } from "../../git/state";
 import { SetupManager } from "../../git/setup-runner";
 import { RunManager } from "../../run/run-manager";
 import { PtyService, type PtyHandle, type PtySpawnRequest } from "../service";
-import { buildOneShotArgs } from "../shell-setup";
+import { buildSetupCommandEnv } from "../../git/setup-hooks";
+import { buildOneShotArgs, buildPtyEnv, buildRunCommandEnv } from "../shell-setup";
 
 let root: string;
 let bin: string;
@@ -168,6 +171,38 @@ function startCommand(
     stop,
   };
 }
+
+it("keeps terminals independent while Setup and Run wait for the same desktop refresh", async () => {
+  vi.stubEnv("PATH", "/old");
+  beginLoginShellRefresh();
+  const setup = buildSetupCommandEnv({ workspaceId: "ws", worktreePath: root, repoRoot: root, baseBranch: "main" });
+  const run = buildRunCommandEnv({ cwd: root, workspaceId: "ws" });
+  const done = vi.fn();
+  void Promise.all([setup, run]).then(done);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(done).not.toHaveBeenCalled();
+  expect(buildPtyEnv().PATH).toBe("/old");
+  const fresh = `${bin}:/usr/bin:/bin`;
+  applyLoginShellRefresh({ path: fresh, variables: { TOOL_REGION: "agent-only" }, confirmed: true });
+  for (const env of await Promise.all([setup, run])) {
+    expect(env.PATH).toBe(fresh);
+    expect(env.TOOL_REGION).toBeUndefined();
+  }
+});
+
+it("never falls back to starting Setup or Run if the desktop disappears before delivery", async () => {
+  vi.useFakeTimers();
+  try {
+    beginLoginShellRefresh();
+    const tasks = (["setup", "run"] as const).map(kind => startCommand(kind, "true", "local-personal"));
+    const checks = tasks.map(task => expect(task.started).rejects.toMatchObject({ code: "LOGIN_SHELL_PATH_TIMEOUT" }));
+    await vi.advanceTimersByTimeAsync(30_000);
+    await Promise.all(checks);
+    for (const task of tasks) expect(task.launches).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe.each(["setup", "run"] as const)(
   "%s login-shell PATH recovery",

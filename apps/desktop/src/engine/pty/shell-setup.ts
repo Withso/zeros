@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { TERMINAL_PROMPT_MARK_COMMAND } from "@zeros/protocol/terminal-keyboard";
 import { zerosStateRoot } from "../db/paths";
-import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
+import { getLoginShellPath, LoginShellPathUnavailableError } from "../agents/adapters/shared/login-shell-path";
 import { stripEngineAuthorityEnv } from "../agents/adapters/shared/config-isolation";
 import { workspaceLinkEnv, workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
 import { pathFrontCommand, withoutZshFolder } from "../env/shell-path-front";
@@ -304,7 +304,8 @@ export async function buildRunCommandEnv(ctx: {
   try {
     const loginPath = sanitizeProbedPath(await getLoginShellPath());
     if (loginPath) env.PATH = loginPath;
-  } catch {
+  } catch (error) {
+    if (error instanceof LoginShellPathUnavailableError) throw error;
     /* keep the inherited PATH — the interactive login shell still fixes it */
   }
   // A one-shot shell never reaches a prompt, so direnv's hook cannot load the workspace .envrc.
