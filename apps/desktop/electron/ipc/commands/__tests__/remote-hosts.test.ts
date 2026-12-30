@@ -36,7 +36,7 @@ vi.mock("../auth-session", () => ({
 
 import {
   installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsDisconnect, remoteHostsFeature, remoteHostsHistory,
-  remoteHostsForTests, remoteHostsHandout, remoteHostsList, remoteHostsMacAccess, remoteHostsOperate, remoteHostsPending, remoteHostsWatch, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
+  remoteHostsForTests, remoteHostsHandout, remoteHostsList, remoteHostsMacAccess, remoteHostsOperate, remoteHostsPage, remoteHostsPending, remoteHostsWatch, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
   remoteHostsLocalDevices, remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
   remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan, tidyMessageFiles,
 } from "../remote-hosts";
@@ -172,6 +172,24 @@ beforeEach(() => {
   lookups.failures = 0;
   remoteHostsForTests.setAuthorizationRetryDelays([]);
   productionService();
+});
+
+it("lets only the admitted window's own document drive a page, and only as the list of steps says", async () => {
+  entitledService();
+  const asks = (args: unknown, event = from(app)) => remoteHostsPage(args as never, event), tab = "zeros-browser-a";
+  const show = { do: "show", tab, bounds: { x: 0, y: 0, width: 10, height: 10 }, scale: 1 };
+  expect(await asks({ do: "closing", tab })).toBe(false);
+  await remoteHostsFeature({ enabled: true }, from(app));
+  expect(await asks({ do: "closing", tab })).toBe(true);
+  expect([await asks({ do: "reload", tab }), await asks({ do: "picture", tab }), await asks({ do: "trust", tab })]).toEqual([false, null, false]);
+  // A page in the window, another window, and the same window after it loaded anew.
+  expect([await asks({ do: "closing", tab }, from(app, {})), await asks({ do: "closing", tab }, from(contents()))]).toEqual([false, false]);
+  for (const args of [
+    { do: "open", tab, hostId: HOST, workspaceId: WORKSPACE }, { do: "open", tab, hostId: "studio", workspaceId: WORKSPACE, url: "http://localhost/" },
+    { ...show, scale: 0 }, { ...show, more: true }, { do: "script", tab }, { do: "reload" }, { do: "color", tab, to: "red" },
+  ]) await expect(asks(args)).rejects.toThrow("Invalid remote host request");
+  reload(app);
+  expect(await asks({ do: "closing", tab })).toBe(false);
 });
 
 it("forgets what a signed-out account saved here although no window has asked for any computer, as when a lost Mac is opened again", async () => {

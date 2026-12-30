@@ -67,6 +67,16 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     expect(await why(broken)).toBe("server");
   });
 
+  it("asks for the right alone, with the answer that each connection gets", async () => {
+    const w = world(), ask = () => w.allowed().then(() => null, error => (error as { reason: string }).reason);
+    expect(await ask()).toBeNull();
+    for (const word of ["full-terminal-required", "capability-not-granted", "isolation-unavailable", "not-a-member", "no-workspace"] as const) { w.refuse(word); expect(await ask()).toBe(word); }
+    w.refuse(null);
+    expect([await ask(), w.previews.connections.size]).toEqual([null, 0]);
+    w.line.close();
+    expect(await ask()).toBe("offline");
+  });
+
   it("tells the computer when a page gives one up, and nothing of one that is over", async () => {
     const w = world(), open = w.open(await serve("c.pipe(c)"));
     await once(open, "connect");

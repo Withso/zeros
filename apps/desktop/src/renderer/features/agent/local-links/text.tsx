@@ -20,7 +20,7 @@ import { MarkdownTable } from "../renderers/markdown-table";
 import { WorkspaceMarkdownImage } from "../renderers/workspace-markdown-image";
 import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
 import { useBridgeStatus } from "@/renderer/platform/bridge/use-bridge";
-import { isLoopbackUrl } from "@/renderer/shell/workbench/tabs/localhost-url";
+import { isLoopbackUrl, leadsToThisComputer } from "@/renderer/shell/workbench/tabs/localhost-url";
 
 function webLinkSpans(text: string) {
   const spans: { start: number; end: number; href: string }[] = [];
@@ -76,7 +76,7 @@ export const LocalLinkText = memo(function LocalLinkText({
               data-local-preview={isLoopbackUrl(span.href) ? "" : undefined}
               onClick={(event) => {
                 event.stopPropagation();
-                if (isLoopbackUrl(span.href) && onOpenPreview?.(span.href)) event.preventDefault();
+                if (leadsToThisComputer(span.href) && onOpenPreview?.(span.href)) event.preventDefault();
               }}>
               {text.slice(span.start, span.end)}
             </a>

@@ -20,10 +20,10 @@
 // browser behaviour exactly when it's wanted and keeps it invisible otherwise.
 // ──────────────────────────────────────────────────────────
 
-import { Menu, clipboard, shell, type BrowserWindow, type DownloadItem, type MenuItemConstructorOptions, type WebContents } from "electron";
+import { Menu, clipboard, shell, type BrowserWindow, type DownloadItem, type MenuItemConstructorOptions, type WebContents, type WebFrameMain } from "electron";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { FILE_MEDIA_SCHEME, fileMediaType } from "@zeros/protocol/file-media";
-import { isLoopbackUrl } from "../shared/loopback-url";
+import { leadsToThisComputer } from "../shared/loopback-url";
 import { editHistoryItem } from "./edit-history";
 import { downloadWindowFileMedia } from "./file-media-protocol";
 
@@ -53,16 +53,23 @@ function linkTarget(linkURL: string, isAppUrl: (url: string) => boolean): { copy
 
 export function setupContextMenu(
   win: BrowserWindow,
-  { isAppUrl = () => false }: { isAppUrl?: (url: string) => boolean } = {},
+  { isAppUrl = () => false, page, openElsewhere }: {
+    isAppUrl?: (url: string) => boolean;
+    /** A page that lies over the window with contents of its own, and how its links open. */
+    page?: { contents: WebContents; openLink: (url: string) => void };
+    /** True: the link is of a page whose workspace runs elsewhere, and was dealt with as such. */
+    openElsewhere?: (frame: WebFrameMain, url: string) => boolean;
+  } = {},
 ): void {
   let cancelDownloadListener: (() => void) | undefined;
-  win.webContents.on("context-menu", (_event, params) => {
+  const clicked = page?.contents ?? win.webContents;
+  clicked.on("context-menu", (_event, params) => {
     const items: MenuItemConstructorOptions[] = [];
 
     if (params.isEditable) {
       items.push(
-        editHistoryItem("undo", win.webContents),
-        editHistoryItem("redo", win.webContents),
+        editHistoryItem("undo", clicked),
+        editHistoryItem("redo", clicked),
         { type: "separator" },
         { role: "cut", enabled: params.editFlags.canCut },
         { role: "copy", enabled: params.editFlags.canCopy },
@@ -79,16 +86,18 @@ export function setupContextMenu(
       if (items.length > 0) items.push({ type: "separator" });
       if (link.open) {
         const frame = params.frame;
-        const appLoopback = frame === win.webContents.mainFrame && isLoopbackUrl(link.copy);
+        const appLoopback = frame === win.webContents.mainFrame && leadsToThisComputer(link.copy);
         items.push({
           label: "Open link",
           click: () => {
             if (win.isDestroyed()) return;
+            if (page) return page.openLink(link.copy);
             if (appLoopback) {
               if (frame === win.webContents.mainFrame)
                 win.webContents.send("zeros:event", { name: "open-loopback-link", payload: link.copy });
               return;
             }
+            if (frame && openElsewhere?.(frame, link.copy)) return;
             void shell.openExternal(link.copy);
           },
         });
@@ -153,15 +162,15 @@ export function setupContextMenu(
       }
     }
 
-    if (win.webContents.isDevToolsOpened()) {
+    if (clicked.isDevToolsOpened()) {
       if (items.length > 0) items.push({ type: "separator" });
       items.push({
         label: "Inspect Element",
         // params.x/y are in CSS pixels relative to the webContents viewport,
         // which is exactly what inspectElement expects.
         click: () => {
-          if (win.isDestroyed()) return;
-          win.webContents.inspectElement(params.x, params.y);
+          if (win.isDestroyed() || clicked.isDestroyed()) return;
+          clicked.inspectElement(params.x, params.y);
         },
       });
     }

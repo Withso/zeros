@@ -65,6 +65,7 @@ import {
   closeBrowserFloat,
   dockBrowserTab,
   registerBrowserFloatSlot,
+  setBrowserFloatResting,
   resizeBrowserFloat,
   setBrowserAgentPipSurface,
   setBrowserDeckCorner,
@@ -668,6 +669,7 @@ export function BrowserFloatStack({
               entry={card.entry}
               size={isFront ? frontBody : bodyOf(card)}
               front={isFront}
+              moving={drag !== null}
               className={motion}
               style={style}
               onBringToFront={() => setFront(key)}
@@ -801,6 +803,7 @@ function BrowserFloatBox({
   entry,
   size,
   front,
+  moving,
   className,
   style,
   onBringToFront,
@@ -810,6 +813,8 @@ function BrowserFloatBox({
   entry: BrowserFloatEntry;
   size: { width: number; height: number; scale: number };
   front: boolean;
+  /** The deck is being dragged. */
+  moving: boolean;
   className?: string;
   style?: React.CSSProperties;
   onBringToFront: () => void;
@@ -826,6 +831,11 @@ function BrowserFloatBox({
     (element: HTMLDivElement | null) => registerBrowserFloatSlot(entry.key, element),
     [entry.key],
   );
+  const rests = front && !moving;
+  useLayoutEffect(() => {
+    setBrowserFloatResting(entry.key, rests);
+    return () => setBrowserFloatResting(entry.key, false);
+  }, [entry.key, rests]);
   const title = browserFloatTitle(tab?.title, tab?.url);
   const windowInput = {
     frameName: browserFrameName(entry.tabId, entry.scope),

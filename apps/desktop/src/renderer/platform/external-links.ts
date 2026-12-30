@@ -14,7 +14,7 @@ import { shellOpenUrl } from "./app";
 import { nativeListen } from "./runtime";
 import { handleWorkspaceLoopback } from "./workspace-links";
 import { workspaceLinkOrigin } from "./workspace-link-origin";
-import { isLoopbackUrl } from "../../../shared/loopback-url";
+import { leadsToThisComputer } from "../../../shared/loopback-url";
 
 export interface ExternalLinkActivation {
   url: string;
@@ -119,7 +119,7 @@ export function installExternalLinkRouter(input: {
     menuLink = undefined;
     if (!(event instanceof MouseEvent)) return;
     const url = anchorOf(event)?.href;
-    if (url && isLoopbackUrl(url)) {
+    if (url && leadsToThisComputer(url)) {
       menuLink = { url, written: writtenUrl(event, url), folder: workspaceLinkOrigin(event) };
     }
   };

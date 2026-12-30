@@ -20,7 +20,7 @@ async function world() {
   let identity: RemoteHostsIdentity | null = ARUN;
   const service = new RemoteHostsService({
     controller: account => account === ARUN.account ? c.controller : null, authorizer: { entitled: () => true }, identity: () => identity, emit: () => {},
-    pages: { clear: (...asked) => { calls.push(["clear", ...asked]); }, keep: (...asked) => { calls.push(["keep", ...asked]); } },
+    pages: { clear: (...asked) => { calls.push(["clear", ...asked]); }, keep: (...asked) => { calls.push(["keep", ...asked]); }, leave: () => { calls.push(["leave"]); }, moved: (...asked) => { calls.push(["moved", ...asked]); } },
   });
   cleanups.push(() => service.signingOut());
   return { c, service, calls, signOut: () => { service.signingOut(); identity = null; } };
@@ -41,6 +41,17 @@ it("finds the line of a computer that this very account is connected to, and of 
   await expect.poll(() => open.closed).toBe(true);
 });
 
+it("lets only the app's own window ask for pages, and only the document that is there now", async () => {
+  const { service, signOut } = await world();
+  expect(service.pageOwner(OWNER)).toBeNull();
+  service.setEnabled(OWNER, true);
+  expect(service.pageOwner(OWNER)).toMatchObject({ account: "arun", contents: 1, document: 0 });
+  // A page in a frame, an agent's page, and the window's next document.
+  for (const change of [{ appWindow: false }, { contents: 2 }, { document: 1 }]) expect(service.pageOwner({ ...OWNER, ...change })).toBeNull();
+  signOut();
+  expect(service.pageOwner(OWNER)).toBeNull();
+});
+
 it("keeps what pages kept while a computer is only away, and clears it when it or a closed-off workspace is gone", async () => {
   const { c, service, calls } = await world();
   service.setEnabled(OWNER, true);
@@ -51,7 +62,7 @@ it("keeps what pages kept while a computer is only away, and clears it when it o
   expect(calls).toHaveLength(1);
   const workspace = randomUUID();
   (service as unknown as { accessMoved(hostId: string, access: { changed: []; removed: string[] }): void }).accessMoved(HOST, { changed: [], removed: [workspace] });
-  expect(calls[1]).toEqual(["clear", "arun", HOST, [workspace]]);
+  expect(calls.slice(1)).toEqual([["clear", "arun", HOST, [workspace]], ["moved", HOST, [], [workspace]]]);
   c.controller.forget(HOST);
   expect(calls.at(-1)).toEqual(["clear", "arun", HOST]);
 });

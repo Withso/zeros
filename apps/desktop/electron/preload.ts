@@ -210,6 +210,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "remote_hosts_operate",
   "remote_hosts_read",
   "remote_hosts_open_workspace",
+  "remote_hosts_page",
   "remote_hosts_prompts",
   "remote_hosts_history",
   "remote_hosts_answer",

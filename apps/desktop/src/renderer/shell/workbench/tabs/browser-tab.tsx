@@ -14,7 +14,7 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { createPortal } from "react-dom";
 import type { BrowserAppearance } from "@zeros/protocol/browser-tools";
 import { browserIframeResizeFreezeProps } from "./browser-iframe-resize-freeze";
-import { previewUnavailable, workspacePreviewAvailable } from "../../../platform/cloud-workspace-access";
+import { previewUnavailable, previewUnavailableWords, usePagesElsewhere, workspacePreviewAvailable } from "../../../platform/cloud-workspace-access";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { useCloudWorkspaceAccountAccess } from "../../../features/team/cloud-workspace-account-access";
 import {
@@ -57,10 +57,12 @@ import {
   moveNodePreservingState,
   onBrowserFloatSlotRemoved,
   useBrowserFloatEntries,
+  useBrowserFloatResting,
   useBrowserFloatSlot,
   useBrowserTabFloating,
 } from "../../../features/browser/browser-float-store";
 import {
+  BROWSER_WINDOW_PREVIEW_UNSUPPORTED,
   browserDeviceToolbarUnavailableReason,
   browserDevToolsUnavailableReason,
   browserWindowUnavailableReason,
@@ -111,6 +113,7 @@ import {
   useBrowserTabFeedback,
   useIframeBrowserTabNotices,
   useNativeBrowserTabNotices,
+  useRemoteBrowserTabNotices,
 } from "../../../features/browser/browser-tab-notices";
 import {
   browserFramePermissionPolicy,
@@ -121,7 +124,10 @@ import {
   browserEscapeExitsDesignMode,
   browserShortcutAllowed,
 } from "../../../features/browser/browser-shortcuts";
-import { forgetBrowserTabFavicon } from "../../../features/browser/browser-tab-favicon-store";
+import { askRemotePage, usePageComputer, useRemotePage, useRemotePagePicture, useRemotePagePlace } from "../../../features/browser/use-remote-page";
+import { insteadOfPage, type InsteadOfPage, type PageComputer } from "../../../features/browser/remote-page-words";
+import { openPage } from "../open-page";
+import { forgetBrowserTabFavicon, showBrowserTabFavicon } from "../../../features/browser/browser-tab-favicon-store";
 import { browserFrameName } from "../../../features/browser/browser-frame-name";
 import { publishBrowserTabLoading } from "../../../features/browser/browser-tab-loading-store";
 import {
@@ -241,6 +247,11 @@ export function BrowserTab(props: BrowserTabProps) {
   );
   const folder = props.scope ?? previewFolder ?? "";
   const cloudPreviews = useCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(folder)?.organizationId);
+  const elsewhere = usePagesElsewhere(folder);
+  if (!props.tab.browserConversationId && elsewhere !== false) {
+    // Before anything is known of its computer, nobody can tell where its pages belong.
+    return elsewhere ? <RemoteBrowserTab key={`${folder}/${props.tab.id}`} {...props} scope={folder} /> : <div className="bg-bg1 min-h-0 flex-1" />;
+  }
   if (!props.tab.browserConversationId && (props.tab.previewSource || isLoopbackUrl(normalizeBrowserUrl(props.tab.url ?? "") ?? "")) && isCloudWorkspace(folder) && !cloudPreviews) return null;
   if (
     !props.tab.browserConversationId &&
@@ -262,12 +273,195 @@ export function BrowserTab(props: BrowserTabProps) {
 function UnavailableBrowser({ folder }: { folder: string }) {
   return (
     <div className="bg-bg1 flex min-h-0 flex-1 flex-col">
-      <EmptyState icon={CloudOff} title={previewUnavailable(folder)}>
-        Local pages open in a Local workspace.
-      </EmptyState>
+      <PreviewsUnavailable title={previewUnavailable(folder)} />
     </div>
   );
 }
+
+function PreviewsUnavailable({ title }: { title: string | null }) {
+  return (
+    <EmptyState icon={CloudOff} title={title}>
+      Local pages open in a Local workspace.
+    </EmptyState>
+  );
+}
+
+/** Why a page of another computer isn't there, in the place of the page. */
+function InsteadOfRemotePage({ instead, computer, slow, retrying, onRetry }: {
+  instead: InsteadOfPage;
+  computer: PageComputer;
+  /** It has been asked for, and comes from that computer. */
+  slow: boolean;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  if (instead === "nothing") return slow ? <StillLoading name={computer.name} /> : null;
+  if ("failure" in instead) return <BrowserLoadFailureState copy={instead.failure} retrying={retrying} onRetry={onRetry} />;
+  return (
+    <div data-remote-page-state={instead.why} className="bg-bg1 absolute inset-0 flex flex-col">
+      {instead.why === "unavailable" ? <PreviewsUnavailable title={previewUnavailableWords(false)} /> : <EmptyState icon={Globe} role="status">{instead.words}</EmptyState>}
+    </div>
+  );
+}
+
+const SLOW_MS = 5_000;
+
+function StillLoading({ name }: { name: string }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return slow ? (
+    <div className="absolute inset-0 flex flex-col">
+      <EmptyState icon={Globe} role="status">{`Still loading from ${name}…`}</EmptyState>
+    </div>
+  ) : null;
+}
+
+/** A page of a workspace on another computer. Its own `localhost` is that computer: nothing in this tab ever leads to this Mac's. */
+function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
+  const dispatch = useWorkspaceDispatch();
+  const updateTab = useCallback(
+    (updates: Partial<Omit<WorkbenchTab, "id" | "type">>) => {
+      dispatch({ type: "UPDATE_WORKBENCH_TAB", id: tab.id, scope, updates });
+    },
+    [dispatch, scope, tab.id],
+  );
+  const electron = useNativeRuntime().ready;
+  const frameName = browserFrameName(tab.id, scope);
+  const computer = usePageComputer(scope);
+  const openLink = useCallback((url: string) => { openPage(scope, { url }); }, [scope]);
+  const { state, navigate, tell, signIn } = useRemotePage({
+    tab: frameName, folder: scope, url: normalizeBrowserUrl(tab.url ?? "") ?? "", reach: computer.reach, appearance: tab.appearance, openLink,
+  });
+  const { url, title, favicon, loading, arriving, stands } = state;
+  const floatKey = browserFloatKey(scope, tab.id);
+  const floatRequested = useBrowserTabFloating(floatKey);
+  const floatSlot = useBrowserFloatSlot(floatKey);
+  const floating = floatRequested && floatSlot !== null;
+  const floatResting = useBrowserFloatResting(floatKey);
+  const floatViewport = useBrowserFloatEntries(scope).find((entry) => entry.key === floatKey)?.viewport ?? { width: BROWSER_DEFAULT_WIDTH, height: BROWSER_DEFAULT_HEIGHT };
+  const noticeLayout = useBrowserNoticeLayout(useBrowserTabNoticeHost() ?? "");
+  const instead = url ? insteadOfPage(state, computer) : null;
+  const failure = instead && instead !== "nothing" && "failure" in instead ? instead.failure : null;
+
+  // The page lies above everything the window draws, so it steps aside for whatever of the app is in its place.
+  const pageRef = useRef<HTMLDivElement>(null);
+  const visible = !!url && instead === null && (floating ? floatResting : active);
+  const shown = useRemotePagePlace({ tab: frameName, shown: visible && (floating || !noticeLayout.spread), hostRef: pageRef, width: floating ? floatViewport.width : undefined });
+  const picture = useRemotePagePicture({ tab: frameName, page: stands && !arriving ? `${url}\u0000${loading}` : null, shown });
+
+  const reload = useCallback(() => void tell("reload"), [tell]);
+  useRemoteBrowserTabNotices({
+    loadFailure: failure,
+    asks: state.signIn,
+    signIn,
+    trust: useCallback(() => void tell("trust").then((trusted) => { if (trusted) reload(); }), [reload, tell]),
+  });
+  useIframeFrameAsks({ electron, frameName, scope, pageUrl: url, reload, answer: answerRemotePagePermission });
+  useBrowserLeaveAsk(
+    state.holds !== false,
+    () => {
+      void tell("leave");
+      if (state.holds !== "tab") return;
+      forgetBrowserTabFavicon(frameName);
+      dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope });
+    },
+    () => void tell("stay"),
+  );
+  useBrowserOfflineNotice({ active, remotePage: stands && !isLoopbackUrl(url), failedOffline: failure?.kind === "offline", retry: reload });
+  const feedback = useBrowserTabFeedback();
+  // What is missing, and why, this tab says itself.
+  useWorkbenchStatusSource({ error: null, pending: loading, primary: true, hasContent: true }, url);
+
+  useEffect(() => {
+    publishBrowserTabLoading(frameName, loading);
+  }, [frameName, loading]);
+  useEffect(() => () => publishBrowserTabLoading(frameName, false), [frameName]);
+  useEffect(() => {
+    if (url) showBrowserTabFavicon(frameName, url, favicon);
+  }, [favicon, frameName, url]);
+  useEffect(() => {
+    if (!loading && url && url !== tab.url) updateTab({ url });
+  }, [loading, tab.url, updateTab, url]);
+  useEffect(() => {
+    if (!loading && title && title !== tab.title) updateTab({ title });
+  }, [loading, tab.title, title, updateTab]);
+  useEffect(() => () => dockBrowserTab(floatKey), [floatKey]);
+
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const toggleFloat = () => {
+    if (floatRequested) {
+      dockBrowserTab(floatKey);
+      return;
+    }
+    const body = bodyRef.current;
+    floatBrowserTab({ scope, tabId: tab.id, viewport: body ? { width: body.clientWidth, height: body.clientHeight } : null });
+    requestWorkbenchCollapse();
+  };
+  const startPageNavRef = useRef<BrowserStartPageNav | null>(null);
+  const covered = () => { if (visible && !shown) dismissNativeBrowserOverlay(); };
+  const page = (
+    <div
+      ref={pageRef}
+      className={floating ? "bg-bg1 absolute top-0 left-0" : "bg-bg1 absolute inset-0"}
+      style={floating ? { ...floatViewport, transform: "scale(var(--zeros-browser-float-scale, 1))", transformOrigin: "top left" } : undefined}
+      aria-label={tab.title}
+      onPointerDown={covered}
+      onWheel={covered}
+    >
+      {!shown && picture && instead === null ? <img src={picture} alt="" className="absolute inset-0 size-full object-fill" draggable={false} /> : null}
+      {instead ? <InsteadOfRemotePage instead={instead} computer={computer} slow={arriving && computer.reach === "here" && isLoopbackUrl(url)} retrying={arriving} onRetry={reload} /> : null}
+    </div>
+  );
+  const cardBand = visible && !floating ? noticeLayout.height : 0;
+
+  return (
+    <div className="bg-bg1 flex h-full min-h-0 flex-col">
+      <WorkbenchTabToolbar>
+        <BrowserChrome
+          webview={{
+            state: { currentUrl: url, canGoBack: state.back, canGoForward: state.forward, isLoading: loading, faviconDataUrl: favicon },
+            back: () => void tell("back"), forward: () => void tell("forward"), reload, stop: () => void tell("stop"), hardReload: () => void tell("hard-reload"),
+            designModeActive: false, setDesignMode: () => {},
+          }}
+          elsewhere={{ name: url ? computer.name : null, reconnecting: computer.reach === "soon" }}
+          displayUrl={url}
+          onNavigate={navigate}
+          electron={electron}
+          designModeAvailable={false}
+          annotateNoteCount={0}
+          localToolsEnabled={false}
+          canvasMode={false}
+          onToggleCanvasMode={() => {}}
+          floating={floatRequested}
+          canFloat={electron && !!url}
+          onToggleFloat={toggleFloat}
+          deviceToolbar={false}
+          deviceToolbarUnavailable={BROWSER_WINDOW_PREVIEW_UNSUPPORTED}
+          onToggleDeviceToolbar={() => {}}
+          windowUnavailable={browserWindowUnavailableReason({ url, scope })}
+          onOpenWindow={() => {}}
+          devToolsUnavailable={browserDevToolsUnavailableReason(url)}
+          onOpenDevTools={() => void askRemotePage({ do: "inspect", tab: frameName }).then((opened) => { if (!opened) feedback.error("Couldn't open DevTools for this page."); })}
+          appearance={tab.appearance}
+          onAppearanceChange={(appearance) => updateTab({ appearance })}
+          startPageNav={url ? undefined : startPageNavRef}
+          onRequestClear={() => {}}
+        />
+      </WorkbenchTabToolbar>
+      <div ref={bodyRef} className="relative min-h-0 flex-1 overflow-hidden">
+        {url ? null : <BrowserStartPage scope={scope} active={active} onOpen={navigate} navRef={startPageNavRef} />}
+        {floating ? <FloatingPreviewPlaceholder onDock={() => dockBrowserTab(floatKey)} /> : null}
+        {url ? (floating ? createPortal(page, floatSlot) : page) : null}
+      </div>
+      {cardBand > 0 ? <div aria-hidden="true" data-browser-card-band="" className="bg-bg1 shrink-0" style={{ height: cardBand }} /> : null}
+    </div>
+  );
+}
+
+const answerRemotePagePermission = (answer: { id: string; allow: boolean; kinds: readonly string[] }) => askRemotePage({ do: "permission", ...answer });
 
 /** The workbench and agent share one Electron WebContentsView. Attaching moves
  * that view from its hidden parking window into this exact rectangle; it does
@@ -2779,8 +2973,14 @@ function BrowserLoadFailureState({
   );
 }
 
+type BrowserChromePage = Pick<ReturnType<typeof useIframeWebview>, "back" | "forward" | "reload" | "stop" | "hardReload" | "designModeActive" | "setDesignMode"> & {
+  state: Pick<ReturnType<typeof useIframeWebview>["state"], "currentUrl" | "canGoBack" | "canGoForward" | "isLoading" | "faviconDataUrl">;
+};
+
 interface BrowserChromeProps {
-  webview: ReturnType<typeof useIframeWebview>;
+  webview: BrowserChromePage;
+  /** The page is another computer's: its name stands in the address field, and what this Mac alone can do is left out. */
+  elsewhere?: { name: string | null; reconnecting: boolean };
   displayUrl: string;
   onNavigate: (url: string) => void;
   electron: boolean;
@@ -2816,8 +3016,9 @@ interface BrowserChromeProps {
   startPageNav?: React.MutableRefObject<BrowserStartPageNav | null>;
 }
 
-function BrowserChrome({
+export function BrowserChrome({
   webview,
+  elsewhere,
   displayUrl,
   onNavigate,
   electron,
@@ -2857,6 +3058,7 @@ function BrowserChrome({
   const [focused, setFocused] = useState(false);
   const addressAtRest =
     !focused && address === displayUrl ? browserAddressParts(address) : null;
+  const needed = elsewhere ? browserAddressParts(displayUrl) : null;
 
   // Sync the address to the webview's canonical URL when the user isn't editing.
   // Without this guard, an internal navigation would yank the cursor
@@ -2883,6 +3085,41 @@ function BrowserChrome({
       inputRef.current?.blur();
     },
     [address, displayUrl, feedback, onNavigate, reload, startPageNav, state.currentUrl],
+  );
+
+  const field = (
+    <>
+      <input
+        ref={inputRef}
+        type="text"
+        value={address}
+        onChange={(e) => setAddress(e.target.value)}
+        onFocus={(e) => {
+          setFocused(true);
+          e.currentTarget.select();
+        }}
+        onBlur={() => {
+          setFocused(false);
+        }}
+        onKeyDown={(e) => {
+          // ↑ ↓ move the start page's highlighted server (frame 02).
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          if (address.trim() || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+          if (startPageNav?.current?.move(e.key === "ArrowDown" ? 1 : -1)) e.preventDefault();
+        }}
+        placeholder={electron ? "Search or enter URL" : "Mac app only"}
+        disabled={!electron}
+        spellCheck={false}
+        autoCorrect="off"
+        autoCapitalize="off"
+        aria-label="Browser URL"
+        className={cn(
+          "text-fg1 placeholder:text-fg3 w-full min-w-0 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed",
+          addressAtRest && "text-transparent",
+        )}
+      />
+      {addressAtRest && <BrowserAddressAtRest parts={addressAtRest} />}
+    </>
   );
 
   return (
@@ -2950,38 +3187,40 @@ function BrowserChrome({
               aria-hidden="true"
             />
           )}
-          <span className="relative flex min-w-0 flex-1">
-  <input
-              ref={inputRef}
-              type="text"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              onFocus={(e) => {
-                setFocused(true);
-                e.currentTarget.select();
-              }}
-              onBlur={() => {
-                setFocused(false);
-              }}
-              onKeyDown={(e) => {
-                // ↑ ↓ move the start page's highlighted server (frame 02).
-                if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-                if (address.trim() || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
-                if (startPageNav?.current?.move(e.key === "ArrowDown" ? 1 : -1)) e.preventDefault();
-              }}
-              placeholder={electron ? "Search or enter URL" : "Mac app only"}
-              disabled={!electron}
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              aria-label="Browser URL"
-              className={cn(
-                "text-fg1 placeholder:text-fg3 w-full min-w-0 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed",
-                addressAtRest && "text-transparent",
-              )}
-            />
-            {addressAtRest && <BrowserAddressAtRest parts={addressAtRest} />}
-          </span>
+          {elsewhere ? (
+            // The port and the start of the path come first. A name that doesn't fit beside them
+            // goes to a second line, which isn't seen.
+            <span className="-mr-1 flex h-5 min-w-0 flex-1 flex-wrap overflow-hidden">
+              <span className="relative h-5 min-w-0 grow">
+                <span
+                  aria-hidden="true"
+                  className="invisible flex min-w-24 text-xs whitespace-nowrap"
+                >
+                  <span className="shrink-0">{needed?.host}</span>
+                  <span className="max-w-16 truncate">{needed?.path}</span>
+                </span>
+                <span className="absolute inset-0 flex items-center">
+                  <span className="relative flex min-w-0 flex-1">{field}</span>
+                </span>
+              </span>
+              {elsewhere.name ? (
+                <span className="flex max-w-max min-w-0 grow-999 basis-12 pl-2">
+                  <span
+                    role="status"
+                    data-browser-computer=""
+                    className={cn(
+                      "bg-selected-bg max-w-40 min-w-0 truncate rounded-sm px-1.5 text-3xxs leading-5",
+                      elsewhere.reconnecting ? "text-yellow-text" : "text-fg3",
+                    )}
+                  >
+                    {elsewhere.reconnecting ? "Reconnecting" : elsewhere.name}
+                  </span>
+                </span>
+              ) : null}
+            </span>
+          ) : (
+            <span className="relative flex min-w-0 flex-1">{field}</span>
+          )}
         </div>
       </form>
 
@@ -2989,13 +3228,15 @@ function BrowserChrome({
           button does not shift. */}
       {/* Annotate (Design mode outside Canvas): unavailable without a web page,
           with the reason as its tooltip. */}
-      <AnnotateToggleButton
-        active={designModeActive}
-        available={designModeAvailable}
-        disabled={!electron || floating}
-        noteCount={annotateNoteCount}
-        onToggle={() => setDesignMode(!designModeActive)}
-      />
+      {elsewhere ? null : (
+        <AnnotateToggleButton
+          active={designModeActive}
+          available={designModeAvailable}
+          disabled={!electron || floating}
+          noteCount={annotateNoteCount}
+          onToggle={() => setDesignMode(!designModeActive)}
+        />
+      )}
       {localToolsEnabled && (
         <Tooltip label="Canvas mode" shortcut={"⌘\\"}>
           <IconButton
@@ -3081,11 +3322,11 @@ function BrowserChrome({
             onAppearanceChange={onAppearanceChange}
           />
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => onRequestClear("cookies")}>
+          <DropdownMenuItem onSelect={() => onRequestClear("cookies")} disabledReason={elsewhere ? BROWSER_WINDOW_PREVIEW_UNSUPPORTED : null}>
             <Cookie aria-hidden="true" />
             Clear cookies…
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => onRequestClear("cache")}>
+          <DropdownMenuItem onSelect={() => onRequestClear("cache")} disabledReason={elsewhere ? BROWSER_WINDOW_PREVIEW_UNSUPPORTED : null}>
             <Database aria-hidden="true" />
             Clear cache…
           </DropdownMenuItem>

@@ -135,7 +135,7 @@ export async function openPageProxy(routes: PageRoutes): Promise<PageProxy> {
     const no = (status: string) => client.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\n\r\n`);
     if (!allowed(request)) return no('407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="Zeros"\r\nConnection: close');
     const target = split(request.url ?? "", null);
-    if (!target) { tell(null, new PageRefused("address")); return no("403 Forbidden"); }
+    if (!target) { tell(null, new PageRefused("address")); return no(`403 Not Opened`); }
     void (async () => {
       const there = await leads(routes, target);
       if (target.kind === "computer") await stands(there as PageConnection);
@@ -146,7 +146,7 @@ export async function openPageProxy(routes: PageRoutes): Promise<PageProxy> {
       client.write("HTTP/1.1 200 Connection established\r\n\r\n");
       if (head.length) there.write(head);
       client.pipe(there).pipe(client);
-    })().catch(error => { tell(target, error); no("502 Bad Gateway"); });
+    })().catch(error => { tell(target, error); no(`502 Not Opened`); });
   });
   server.on("clientError", (_, socket) => socket.destroy());
 

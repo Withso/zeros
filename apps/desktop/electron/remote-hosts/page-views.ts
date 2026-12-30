@@ -1,16 +1,25 @@
 // What Electron does for pages of other computers (remote-pages.ts).
 import path from "node:path";
-import { app, net, session, WebContentsView } from "electron";
+import { app, net, session, shell, WebContentsView, type BrowserWindow } from "electron";
+import { leadsToThisComputer } from "../../shared/loopback-url";
+import { createBrowserAppearanceController } from "../browser/appearance";
+import { captureBrowserSurface } from "../browser/surface";
+import { setupContextMenu } from "../context-menu";
+import { resolveIframeFaviconDataUrl } from "../iframe-favicon";
+import { leadsHere } from "../this-computer";
+import { guardKeys } from "../window-keys";
+import { askInWindow } from "./page-questions";
+import type { PageTabsDeps } from "./page-tabs";
 import type { RemotePagesDeps } from "./remote-pages";
 
-const PROBE_MS = 5_000;
+const PROBE_MS = 5_000, PICTURE_BYTES = 8 * 1024 * 1024;
 
 export const pageViews: Omit<RemotePagesDeps<WebContentsView>, "line"> = {
   // Beside the sessions' own folders, so that both are always of the same profile.
   root: () => path.join(app.getPath("sessionData"), "remote-pages"),
   partitions: () => path.join(app.getPath("sessionData"), "Partitions"),
   session: partition => session.fromPartition(partition),
-  view: from => new WebContentsView({ webPreferences: { session: from, sandbox: true, contextIsolation: true, nodeIntegration: false } }),
+  view: from => new WebContentsView({ webPreferences: { session: from, sandbox: true, contextIsolation: true, nodeIntegration: false, disableDialogs: true } }),
   probe: (from, url, credentials) => new Promise((done, fail) => {
     const asks = net.request({ session: from, url, cache: "no-store" });
     const late = setTimeout(() => { fail(new Error("A page's way out doesn't answer.")); asks.abort(); }, PROBE_MS);
@@ -20,3 +29,24 @@ export const pageViews: Omit<RemotePagesDeps<WebContentsView>, "line"> = {
     asks.end();
   }),
 };
+
+/** What such a page looks like in the app's window. */
+export const pageLooks = (window: () => BrowserWindow | null): Pick<PageTabsDeps, "window" | "icon" | "picture" | "dress"> => ({
+  window,
+  icon: (contents, pageUrl, advertised) => resolveIframeFaviconDataUrl({ browserSession: contents.session, pageUrl, advertised }),
+  picture: contents => captureBrowserSurface(contents, PICTURE_BYTES),
+  dress: (contents, openHere, onScreen) => {
+    const win = window();
+    if (win) {
+      guardKeys(win, contents);
+      // `localhost` is that computer's, so such a link stays in the app. No other link may lead to this Mac either.
+      setupContextMenu(win, { page: { contents, openLink: url => {
+        if (leadsToThisComputer(url)) return openHere(url);
+        void leadsHere(contents.session, url).then(here => { if (!here) void shell.openExternal(url); });
+      } } });
+    }
+    const colors = createBrowserAppearanceController({ debugger: contents.debugger, isAlive: () => !contents.isDestroyed() });
+    contents.once("destroyed", () => colors.dispose());
+    return { appearance: to => colors.set(to), ...askInWindow(contents, window, onScreen) };
+  },
+});

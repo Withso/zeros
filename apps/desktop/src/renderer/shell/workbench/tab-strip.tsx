@@ -81,6 +81,7 @@ import { SessionContextMenu } from "../conversation/session-context-menu";
 import { leaveSimulatorAnnotation } from "../../features/simulators/simulator-annotation-actions";
 import { isElectron, nativeInvoke } from "../../platform/runtime";
 import { closeBrowserFrame } from "../../features/browser/browser-frame-leave";
+import { pagesOfAnotherComputer } from "../../platform/cloud-workspace-access";
 import { browserFrameName } from "../../features/browser/browser-frame-name";
 import {
   forgetBrowserTabFavicon,
@@ -185,6 +186,7 @@ export function WorkbenchTabStrip({
             dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope });
           },
           () => dispatch({ type: "ACTIVATE_WORKBENCH_TAB", id: tab.id, scope }),
+          pagesOfAnotherComputer(scope),
         );
         return;
       }

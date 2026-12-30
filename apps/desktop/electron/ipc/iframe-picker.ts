@@ -65,6 +65,9 @@ import { isOwnedMainRendererFrame } from "../preview-frame-ipc-authority";
 import { attachIframeLeaveAsks } from "./iframe-leave-asks";
 
 let mainWindowRef: BrowserWindow | null = null;
+let elsewhere: ReturnType<typeof keepElsewhereTabsAway> | null = null;
+/** A link from the menu of a page. True: the page's workspace runs elsewhere, and none of its links leads to this Mac. */
+export const openLinkElsewhere = (frame: WebFrameMain, url: string): boolean => elsewhere?.openLink(frame, url) ?? false;
 // `window.name` is page-mutable. Pin the DOM iframe's original React-assigned
 // name to Chromium's stable frame-tree id before visited code can change it.
 const browserFrameNames = new Map<number, string>();
@@ -683,7 +686,7 @@ export function registerIframePickerCommands(opts: {
   iframeFaviconGenerationByName.clear();
   iframeFaviconUrlByName.clear();
   mainWindowRef = opts.mainWindow;
-  keepElsewhereTabsAway(opts.mainWindow, {
+  elsewhere = keepElsewhereTabsAway(opts.mainWindow, {
     name: (frame) => browserTabFrameName(frame, opts.mainWindow.webContents.mainFrame),
     allows: (frameName, url) => previewFrameAuthorizations.allows(frameName, url),
     stays: (frame, frameName) => {

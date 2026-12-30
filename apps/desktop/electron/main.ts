@@ -76,7 +76,7 @@ import { installWorkspaceSync } from "./workspace-sync/install";
 import { registerIframeSessionCommands } from "./ipc/iframe-session";
 import { attachIframePageAsks } from "./ipc/iframe-page-asks";
 import { attachIframeFrameAsks } from "./ipc/iframe-frame-asks";
-import { registerIframePickerCommands } from "./ipc/iframe-picker";
+import { openLinkElsewhere, registerIframePickerCommands } from "./ipc/iframe-picker";
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
 import { cameFromHere } from "./elsewhere-frames";
@@ -165,6 +165,7 @@ import {
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
 import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices, sweepRemotePages, tidyMessageFiles } from "./ipc/commands/remote-hosts";
+import { namePagesByPort } from "./remote-hosts/page-warnings";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
@@ -1137,7 +1138,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
 
   // Right-click menu; links that resolve back into the app document get no
   // link actions. Identical in dev and prod.
-  setupContextMenu(win, { isAppUrl: isAppDocumentUrl });
+  setupContextMenu(win, { isAppUrl: isAppDocumentUrl, openElsewhere: openLinkElsewhere });
   installMediaSaveNotices(win);
 
   return win;
@@ -1220,6 +1221,7 @@ app.whenReady().then(async () => {
     }
   }
   setupDockBrand();
+  namePagesByPort();
   sweepRemotePages();
 
   setGithubTokenStore(githubSelectedTokenStore);

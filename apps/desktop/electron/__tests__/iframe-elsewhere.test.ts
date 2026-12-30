@@ -3,18 +3,19 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { browserFrameName } from "../../src/renderer/features/browser/browser-frame-name";
 
 const said = vi.hoisted(() => [] as Array<[string, Record<string, unknown>]>);
-vi.mock("electron", () => ({ webFrameMain: { fromId: () => null }, nativeImage: {}, screen: {} }));
+const outside = vi.hoisted(() => [] as string[]);
+vi.mock("electron", () => ({ shell: { openExternal: async (url: string) => { outside.push(url); } }, webFrameMain: { fromId: () => null }, nativeImage: {}, screen: {} }));
 vi.mock("../ipc/router", () => ({ setCommand: () => {} }));
 vi.mock("../ipc/events", () => ({ emitEvent: (name: string, payload: Record<string, unknown>) => said.push([name, payload]) }));
 vi.mock("../iframe-favicon", () => ({ declaredIframeFaviconUrls: async () => [], iframeFaviconNavigationDisposition: () => "keep", resolveIframeFaviconDataUrl: async () => null }));
 
 import { previewFrameAuthorizations } from "../preview-frame-authorizations";
 import { cameFromHere } from "../elsewhere-frames";
-import { registerIframePickerCommands } from "../ipc/iframe-picker";
+import { openLinkElsewhere, registerIframePickerCommands } from "../ipc/iframe-picker";
 
 const REMOTE = "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002";
 const AWAY = browserFrameName("tab-1", REMOTE), HERE = browserFrameName("tab-1", "/Users/dev/web");
-beforeEach(() => { said.length = 0; });
+beforeEach(() => { said.length = outside.length = 0; });
 
 let frames = 0, windows = 0;
 /** The app's window with one tab in it, driven as Electron drives it: a stopped step is followed by nothing. */
@@ -23,7 +24,7 @@ function tab(name: string, url = "") {
   const frame = (called: string, at: string, parent: object) => ({ name: called, url: at, parent, frameTreeNodeId: ++frames, isDestroyed: () => false, executeJavaScript: async () => "Shop" });
   const own = frame(name, url, mainFrame), inside = frame("", "", own);
   mainFrame.framesInSubtree = [mainFrame, own, inside];
-  registerIframePickerCommands({ mainWindow: Object.assign(new EventEmitter(), { isDestroyed: () => false, webContents: Object.assign(contents, { id: ++windows, mainFrame, session: { resolveProxy: async () => "DIRECT" } }) }) as never });
+  registerIframePickerCommands({ mainWindow: Object.assign(new EventEmitter(), { isDestroyed: () => false, webContents: Object.assign(contents, { id: ++windows, mainFrame, session: { resolveProxy: async () => "DIRECT", resolveHost: async (name: string) => ({ endpoints: [{ address: name === "sneaky.example" ? "127.0.0.1" : "93.184.216.34" }] }) } }) }) as never });
   const step = (kind: string, to: string, at = own) => {
     const event = { url: to, frame: at, isSameDocument: false, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
     contents.emit(kind, event);
@@ -55,6 +56,20 @@ it("leaves everything as it is for Local, and for a public page anywhere", () =>
   const away = tab(AWAY);
   for (const url of ["https://shop.example/", "http://192.168.1.4/", "https://localhost.example/"]) expect([away.goes(url), away.redirects(url)]).toEqual([false, false]);
   expect(told()).toEqual([]);
+});
+
+it("opens a link from a page's menu in the person's own browser, unless it leads to this Mac from a workspace elsewhere", async () => {
+  const away = tab(AWAY, "https://shop.example/"), settle = () => new Promise(done => setImmediate(done));
+  for (const url of [...LOOPBACK, "http://sneaky.example/"]) for (const frame of [away.own, away.inside]) expect(openLinkElsewhere(frame as never, url)).toBe(true);
+  await vi.waitFor(() => expect(told()).toHaveLength(2 * LOOPBACK.length + 2));
+  expect(told().every(({ frameName }) => frameName === AWAY)).toBe(true);
+  expect(outside).toEqual([]);
+  expect(openLinkElsewhere(away.own as never, "https://docs.example/")).toBe(true);
+  await vi.waitFor(() => expect(outside).toEqual(["https://docs.example/"]));
+  const local = tab(HERE, "https://shop.example/");
+  for (const url of LOOPBACK) expect(openLinkElsewhere(local.own as never, url)).toBe(false);
+  await settle();
+  expect(outside).toHaveLength(1);
 });
 
 it("goes by the name the frame was made with, whatever its page calls itself later", () => {
