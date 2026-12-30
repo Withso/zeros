@@ -346,24 +346,29 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   const instead = url ? insteadOfPage(state, computer) : null;
   const failure = instead && instead !== "nothing" && "failure" in instead ? instead.failure : null;
 
-  // Annotate works on a page that is there, and for somebody who may write in the chat its notes go to.
+  // Annotate begins on a page that is there, and is for somebody who may write in the chat its notes go to. As in this Mac's own
+  // tabs it stays on, and a note open, while the page is away.
   const pageRef = useRef<HTMLDivElement>(null), rootRef = useRef<HTMLDivElement>(null);
   const activeChatId = useWorkspaceStore((state) => state.activeChatId);
   const annotates = useAddsToChat(activeChatId, "file", active);
-  const annotatable = isPickerPageUrl(url) && stands && instead === null, pickable = annotates && annotatable && !floating;
+  const annotatable = isPickerPageUrl(url) && stands && instead === null, pickable = annotates && isPickerPageUrl(url) && !floating;
   const pins = useRef({ event: (_event: AnnotatePinEvent) => {}, status: (_pins: Array<{ id: string; found: boolean }>) => {} });
   const picker = useRemotePicker(frameName, pageRef, state, { active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found) => pins.current.status(found) });
   const annotating = pickable && picker.designModeActive;
   const annotate = useAnnotateSession({
-    scope, active, annotating, pageUrl: url, webview: picker, dispatch, onNavigate: navigate,
+    scope, active, annotating, pageUrl: url, webview: picker, dispatch, onNavigate: navigate, keepsEdits: true,
     tabFrame: () => rootRef.current?.closest("[data-workbench-frame]") ?? rootRef.current,
   });
   useAnnotateCardNotice(annotate);
-  useDesignModeKeys({ enabled: active && pickable, on: picker.designModeActive, toggle: () => picker.setDesignMode(!picker.designModeActive), root: () => rootRef.current, escape: annotate.escape });
+  const { designModeActive, setDesignMode } = picker, { closePinPreviewSoon } = annotate;
+  // A page that is gone doesn't say any more that the pointer left a pin.
+  useEffect(() => { if (!annotatable) closePinPreviewSoon(); }, [annotatable, closePinPreviewSoon]);
+  useEffect(() => { if (!pickable && designModeActive) setDesignMode(false); }, [pickable, designModeActive, setDesignMode]);
+  useDesignModeKeys({ enabled: active && pickable && (annotatable || annotating), on: picker.designModeActive, toggle: () => picker.setDesignMode(!picker.designModeActive), root: () => rootRef.current, escape: annotate.escape });
 
   // The page lies above everything the window draws, so it steps aside for whatever of the app is in its place, and stands
   // still under a note.
-  const { note, pinPreview } = annotate, noted = annotating && !annotate.spaceHeld && (note?.open === true || pinPreview !== null);
+  const { note, pinPreview } = annotate, noted = annotating && annotatable && !annotate.spaceHeld && (note?.open === true || pinPreview !== null);
   const { still, picture: stillPicture } = useRemotePageStill({ tab: frameName, wanted: noted, hostRef: pageRef, onMarks: picker.onMarks });
   const visible = !!url && instead === null && (floating ? floatResting : active);
   const shown = useRemotePagePlace({ tab: frameName, shown: visible && (floating || !noticeLayout.spread), aside: still, hostRef: pageRef, width: floating ? floatViewport.width : undefined });

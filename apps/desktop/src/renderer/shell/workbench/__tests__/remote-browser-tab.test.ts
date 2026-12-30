@@ -7,6 +7,7 @@ import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type RemotePageState } fro
 import { clearPendingFileDeliveriesForTesting, hasPendingFileDelivery, registerLiveChatFileStager } from "../../../features/agent/composer-file-attachment-delivery";
 import { annotateDraftFor, annotateNotesFor, resetAnnotateNotesForTesting, setAnnotateMultiEdit } from "../../../features/browser/annotate-notes-store";
 import { browserFrameName } from "../../../features/browser/browser-frame-name";
+import { browserFloatKey, dockBrowserTab, floatBrowserTab, registerBrowserFloatSlot } from "../../../features/browser/browser-float-store";
 import { publishNativeSurfaceOverlayIntent } from "../../../shared/ui/native-surface-overlay";
 import { BrowserNoticeStack } from "../../../features/browser/browser-notice-stack";
 import { browserNoticeTabHost, resetBrowserNoticesForTests } from "../../../features/browser/browser-notice-store";
@@ -464,8 +465,13 @@ it("keeps a note's words when its page loads anew, goes away, or the person may 
     () => says(frame, { loading: true, arriving: true }),
     // So quickly that nobody saw it go.
     () => says(frame, { loaded: 7 }),
-    () => away(),
-    () => says(frame, { refused: { why: "full-terminal-required" }, loaded: 9 }),
+    // Its computer is away, and then what stood of it goes.
+    async () => {
+      await away();
+      expect([note()!.textContent!.includes("words"), instead() !== null, shown()]).toEqual([true, true, false]);
+      await says(frame, { stands: false, refused: { why: "offline" }, loaded: 0 });
+    },
+    () => says(frame, { stands: false, refused: { why: "full-terminal-required" }, loaded: 0 }),
   ].entries()) {
     await says(frame, { loaded: index + 2 });
     await picks(frame, "#title");
@@ -474,9 +480,82 @@ it("keeps a note's words when its page loads anew, goes away, or the person may 
     expect([note(), JSON.stringify(annotateDraftFor(scope, CART)?.segments).includes(`words ${index}`)]).toEqual([null, true]);
     await reach({ connected: true });
   }
-  expect(button(LEAVE)).toBeUndefined();
+  native.asked.length = 0;
   await says(frame, { loaded: 10 });
-  expect([button(LEAVE) !== undefined, told().at(-1) === "activate" || told().includes("activate"), shown()]).toEqual([true, true, note() === null]);
+  expect([button(LEAVE) !== undefined, told().includes("activate"), shown()]).toEqual([true, true, true]);
+});
+
+/** A saved note, open and changed. */
+async function changes(words: string) {
+  setAnnotateMultiEdit(true);
+  const at = await annotates();
+  await picks(at.frame, "#title");
+  await writes("Make it larger");
+  await press("Save note");
+  const [saved] = annotateNotesFor(scope);
+  await hears(at.frame, "pin-click", { id: saved!.id, rect: { x: 100, y: 100, width: 20, height: 20 } });
+  await writes(words);
+  return at;
+}
+const saves = () => annotateNotesFor(scope).map(({ segments }) => segments.map(part => part.type === "text" ? part.text : "").join("").replace(/\s+/g, " ").trim());
+
+it("leaves a saved note that is being changed open while its page is away, as in this Mac's own tabs", async () => {
+  const { frame, shown } = await changes(" and blue");
+  for (const [index, goes] of [
+    () => away(),
+    () => says(frame, { stands: false, refused: { why: "full-terminal-required" }, loaded: 0 }),
+    () => says(frame, { stands: false, failed: -102, loaded: 0 }),
+    () => says(frame, { arriving: true, loading: true, stands: false, loaded: 0 }),
+  ].entries()) {
+    await goes();
+    expect([note()!.textContent!.includes("and blue"), shown()]).toEqual([true, false]);
+    await reach({ connected: true });
+    await says(frame, { loaded: index + 2 });
+    expect([note()!.textContent!.includes("Make it larger and blue"), saves(), shown()]).toEqual([true, ["Make it larger"], false]);
+  }
+  await press("Save note");
+  expect([note(), saves(), shown()]).toEqual([null, ["Make it larger and blue"], true]);
+});
+
+it("puts a pin's preview away with its page", async () => {
+  const { frame } = await changes("");
+  await press("Save note");
+  const [saved] = annotateNotesFor(scope), preview = () => host.querySelector("[data-annotate-pin-preview]");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await hears(frame, "pin-hover", { id: saved!.id, rect: { x: 100, y: 100, width: 20, height: 20 } });
+    expect(preview()).not.toBeNull();
+    await away();
+    await act(async () => { vi.advanceTimersByTime(250); });
+    expect([preview(), button(LEAVE) !== undefined]).toEqual([null, true]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("has the changed words of a saved note again after Annotate went off by itself", async () => {
+  const { tab, frame } = await changes(" and blue"), key = browserFloatKey(scope, tab.id), slot = document.body.appendChild(document.createElement("div"));
+  const rights = (web: string[]) => reach({ connected: true, grant: { repositories: { web } } });
+  for (const [ends, again] of [
+    [async () => { await act(async () => { floatBrowserTab({ scope, tabId: tab.id, viewport: null }); registerBrowserFloatSlot(key, slot); }); await flush(); }, async () => { await act(async () => { dockBrowserTab(key); registerBrowserFloatSlot(key, null); }); await flush(); }],
+    [() => rights(["read", "terminal"]), () => rights(["read", "terminal", "run-agent"])],
+    // It can only say so while it is seen: Space gives it back.
+    [async () => { await hears(frame, "space-held", { held: true }); await hears(frame, "exited"); }, async () => {}],
+  ] as const) {
+    native.asked.length = 0;
+    await ends();
+    expect([note(), button(LEAVE), told().filter(op => op === "activate" || op === "deactivate").at(-1), saves()]).toEqual([null, undefined, "deactivate", ["Make it larger"]]);
+    await again();
+    // It doesn't begin again without the person.
+    expect(button(LEAVE)).toBeUndefined();
+    await press(ANNOTATE);
+    expect(note()!.textContent).toContain("Make it larger and blue");
+  }
+  // Put aside by the person they are gone, as today.
+  await act(async () => { note()!.querySelector("[contenteditable]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await flush();
+  await press(LEAVE);
+  await press(ANNOTATE);
+  expect([note(), saves()]).toEqual([null, ["Make it larger"]]);
+  slot.remove();
 });
 
 it("does nothing with a pick while another tab is in front, and still has the note afterwards", async () => {

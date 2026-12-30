@@ -454,6 +454,22 @@ export function setAnnotateDraft(
   });
 }
 
+// ── Changes to a saved note that wait to go on (memory only) ──
+
+const edits = new Map<string, Pick<AnnotateNote, "segments" | "items">>();
+
+/** Keep what was changed in a saved note, or with null forget it. */
+export function setAnnotateEdit(noteId: string, value: Pick<AnnotateNote, "segments" | "items"> | null): void {
+  edits.delete(noteId);
+  if (!value) return;
+  edits.set(noteId, value);
+  for (const stale of [...edits.keys()].slice(0, -ANNOTATE_DRAFTS_MAX)) edits.delete(stale);
+}
+
+export function annotateEditOf(noteId: string): Pick<AnnotateNote, "segments" | "items"> | null {
+  return edits.get(noteId) ?? null;
+}
+
 // ── Screenshots (memory only) ──────────────────────────────
 
 const screenshots = new Map<string, string>();
@@ -476,5 +492,6 @@ export function annotateScreenshot(itemId: string): string | undefined {
 /** Test reset. */
 export function resetAnnotateNotesForTesting(state?: Partial<AnnotateNotesState>): void {
   screenshots.clear();
+  edits.clear();
   useAnnotateNotesStore.setState({ byScope: {}, multiEdit: false, ...state }, true);
 }
