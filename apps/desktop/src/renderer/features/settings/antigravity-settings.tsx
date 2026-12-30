@@ -33,6 +33,16 @@ function invoke<T = void>(request: AntigravitySettingsRequest) {
   return nativeInvoke<T>("antigravity_settings", request);
 }
 
+async function invokeWithInstallProgress<T = void>(action: "install" | "login") {
+  const off = await nativeListen<AgentInstallProgress>("antigravity-install-progress", progress => setInstallProgress("native", progress));
+  try {
+    return await invoke<T>({ action });
+  } finally {
+    off();
+    setInstallProgress("native", null);
+  }
+}
+
 const readStatus = () => invoke<AntigravitySettingsSnapshot>({ action: "status", includeAccountQuota: true });
 
 function accountStatusText(data: AntigravitySettingsSnapshot | undefined, error: Error | null) {
@@ -169,7 +179,7 @@ function AntigravityDeviceSettings() {
     const origin = surface.current;
     await mutate(async () => {
       setLoginError("");
-      const { attemptId } = await invoke<AntigravityLoginAttempt>({ action: "login" });
+      const { attemptId } = await invokeWithInstallProgress<AntigravityLoginAttempt>("login");
       if (surface.current !== origin) {
         await invoke({ action: "cancelLogin", attemptId });
         return;
@@ -220,15 +230,7 @@ function AntigravityDeviceSettings() {
     setPending("install");
     setInstallError("");
     try {
-      await mutate(async () => {
-        const off = await nativeListen<AgentInstallProgress>("antigravity-install-progress", progress => setInstallProgress("native", progress));
-        try {
-          await invoke({ action: "install" });
-        } finally {
-          off();
-          setInstallProgress("native", null);
-        }
-      });
+      await mutate(() => invokeWithInstallProgress("install"));
     } catch {
       setInstallError("Couldn’t install Antigravity. Try again.");
       return;

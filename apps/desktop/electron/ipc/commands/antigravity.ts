@@ -71,9 +71,12 @@ async function checkedRuntime(override: string | undefined, allowInstall = false
       throw new SettingsError("Check the Antigravity executable path and permissions.");
     }
   }
+  // An absolute candidate keeps passive native reads from starting an install.
+  const target = allowInstall && !override ? undefined : candidate;
+  const off = target === undefined ? onAcpInstall((agentId, progress) => {
+    if (agentId === "antigravity") emitEvent("antigravity-install-progress", progress);
+  }) : undefined;
   try {
-    // An absolute candidate keeps passive native reads from starting an install.
-    const target = allowInstall && !override ? undefined : candidate;
     const runtime = await resolveAcpRuntime(antigravityPackage, target, { cwd: homedir(), env: deviceEnvironment() });
     if (!override && runtime.version !== antigravityPackage.runtime.version) throw new Error();
     return runtime;
@@ -82,6 +85,8 @@ async function checkedRuntime(override: string | undefined, allowInstall = false
     throw new SettingsError(override
       ? `Couldn’t run Antigravity. Choose version ${minimum} or later.`
       : "Couldn’t prepare the managed Antigravity version. Try again.");
+  } finally {
+    off?.();
   }
 }
 
@@ -381,17 +386,9 @@ export const antigravitySettings: CommandHandler = async args => {
         return await shell.openExternal(UPGRADE_URL);
       case "settings":
         return await openSettingsFile();
-      case "install": {
-        const off = onAcpInstall((agentId, progress) => {
-          if (agentId === "antigravity") emitEvent("antigravity-install-progress", progress);
-        });
-        try {
-          await checkedRuntime(deviceOverride(), true);
-        } finally {
-          off();
-        }
+      case "install":
+        await checkedRuntime(deviceOverride(), true);
         return;
-      }
       case "reveal": {
         const runtime = await checkedRuntime(deviceOverride());
         if (!runtime) throw new SettingsError("Install Antigravity first.");

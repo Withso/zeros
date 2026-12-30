@@ -105,6 +105,7 @@ function fixtureLoginProcess() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  deps.listen.mockReturnValue(() => {});
   root = mkdtempSync(path.join(tmpdir(), "zeros-antigravity-ipc-"));
   executable = path.join(root, "agy");
   deps.location.mockReturnValue({ executable });
@@ -285,6 +286,25 @@ describe("Antigravity native Settings", () => {
     deps.publicStatus.mockReturnValue({ method: "google", keyConfigured: false, revision: "next" });
     result.resolve({ tier: { name: "Previous plan" } });
     await outcome;
+  });
+
+  it("forwards a first Google sign-in download until the runtime is ready", async () => {
+    const off = vi.fn();
+    let report!: (id: string, progress: number) => void;
+    deps.listen.mockImplementationOnce(listener => { report = listener; return off; });
+    const runtime = deferred<{ executable: string; version: string }>();
+    deps.resolve.mockReturnValueOnce(runtime.promise);
+    const { spawned, stderr } = fixtureLoginProcess();
+    const login = invoke({ action: "login" });
+    expect(deps.listen).toHaveBeenCalledOnce();
+    report("antigravity", 40);
+    expect(deps.emit).toHaveBeenCalledWith("antigravity-install-progress", 40);
+    expect(off).not.toHaveBeenCalled();
+    runtime.resolve({ executable, version: "1.5.23" });
+    await spawned.promise;
+    expect(off).toHaveBeenCalledOnce();
+    stderr.write("https://accounts.google.com/o/oauth2/v2/auth?state=synthetic-fixture\n");
+    await expect(login).resolves.toMatchObject({ attemptId: expect.any(String) });
   });
 
   it("opens the validated browser URL once in main and sends codes to the same native attempt", async () => {

@@ -99,8 +99,11 @@ describe("Antigravity Settings", () => {
     expect(field.value).toBe("");
   });
 
-  it("follows native install progress in the version line and unsubscribes on completion", async () => {
-    state.data = { ...state.data!, version: null, installAvailable: true };
+  it.each([
+    ["install", "Install Antigravity"],
+    ["login", "Sign in with Google"],
+  ])("shows native install progress during %s and unsubscribes on completion", async (action, label) => {
+    state.data = { ...state.data!, version: null, installAvailable: true, status: "disconnected" };
     const off = vi.fn();
     let report!: (value: number | string) => void;
     state.listen.mockImplementation(async (event, listener) => {
@@ -110,10 +113,13 @@ describe("Antigravity Settings", () => {
     });
     let finish!: () => void;
     state.invoke.mockImplementation(async (_command, request) => {
-      if (request?.action === "install") await new Promise<void>(resolve => { finish = resolve; });
+      if (request?.action !== action) return;
+      await new Promise<void>(resolve => { finish = resolve; });
+      if (action === "login") return { attemptId: "00000000-0000-4000-8000-000000000001" };
     });
     await render();
-    await act(async () => button("Install Antigravity")!.click());
+    await act(async () => button(label)!.click());
+    expect(state.invoke).toHaveBeenCalledWith("antigravity_settings", { action });
     expect(state.listen).toHaveBeenCalledWith("antigravity-install-progress", expect.any(Function));
     await act(async () => report(40));
     expect(container.textContent).toContain("Downloading Antigravity… 40%");
@@ -122,6 +128,7 @@ describe("Antigravity Settings", () => {
     await act(async () => finish());
     expect(off).toHaveBeenCalledOnce();
     expect(container.textContent).not.toContain("Installing Antigravity…");
+    if (action === "login") expect(container.textContent).toContain("Google verification code");
   });
 
   it("shows explicit installation on a missing managed runtime", async () => {
