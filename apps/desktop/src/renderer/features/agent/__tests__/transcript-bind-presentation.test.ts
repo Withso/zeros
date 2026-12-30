@@ -42,7 +42,7 @@ describe("transcript presentation during session reattachment", () => {
       Error, classifyRpcError, bindFailureWasSuperseded, shouldCancelStalledSessionAdmission, statusForFailure, resumeFailureInvalidatesBinding,
       getStore: useSessionsStore.getState, bridge, ensureInFlightRef: { current: new Map() },
       loadFlightAdoptOnlyRef: { current: new Map() }, loadFlightKeysRef: { current: new Map() }, cancelGenerationsRef: { current: new Map() },
-      resolveSpawnCwd: () => cwd, resolveSpawnWorkspaceId: async () => "workspace", evictUnretainedTranscripts: vi.fn(), drainOrDropQueue: vi.fn() };
+      resolveSpawnCwd: () => cwd, resolveSpawnWorkspaceId: async () => "workspace", evictUnretainedTranscripts: vi.fn(), settleSendQueue: vi.fn() };
     Object.assign(context, remoteGuardGlobals(context));
     vm.runInNewContext(code, context);
     const adopted = await (context.loadIntoChat as (...args: unknown[]) => Promise<boolean>)(chatId, agentId, null, { cwd });
@@ -51,7 +51,7 @@ describe("transcript presentation during session reattachment", () => {
     expect(bridge.request).toHaveBeenCalledWith(expect.objectContaining({ type: "AGENT_LOAD_SESSION", chatId, agentId }), expect.any(Number));
     if (typed) {
       expect(useSessionsStore.getState().sessions[chatId]).toMatchObject({ status: "warming", error: null, failure: null });
-      expect(context.drainOrDropQueue).not.toHaveBeenCalled();
+      expect(context.settleSendQueue).not.toHaveBeenCalled();
     } else expect(useSessionsStore.getState().sessions[chatId].error).toBe(message);
     const slot = useSessionsStore.getState().sessions[chatId];
     expect(slot).toMatchObject({ messages: [], hasTranscript: false, providerBinding: null, sessionId: null });
@@ -71,7 +71,7 @@ describe("transcript presentation during session reattachment", () => {
       getStore: useSessionsStore.getState, bridge, ensureInFlightRef: { current: new Map() },
       loadFlightAdoptOnlyRef: { current: new Map() }, loadFlightKeysRef: { current: new Map() }, cancelGenerationsRef: { current: new Map() },
       resolveSpawnCwd: () => cwd, getProviderBinaryOverride: () => undefined,
-      resolveSpawnWorkspaceId: resolveBridgeWorkspaceIdForCwd, evictUnretainedTranscripts: vi.fn(), drainOrDropQueue: vi.fn() };
+      resolveSpawnWorkspaceId: resolveBridgeWorkspaceIdForCwd, evictUnretainedTranscripts: vi.fn(), settleSendQueue: vi.fn() };
     Object.assign(context, remoteGuardGlobals(context));
     vm.runInNewContext(code, context);
     try {
@@ -82,7 +82,7 @@ describe("transcript presentation during session reattachment", () => {
       const settled = useSessionsStore.getState().sessions[chatId];
       expect(settled).toMatchObject({ status: "reconnecting", error: null, failure: null, providerBinding, transcriptState: "resident" });
       expect(settled.messages).toBe(messages);
-      expect(context.drainOrDropQueue).not.toHaveBeenCalled();
+      expect(context.settleSendQueue).not.toHaveBeenCalled();
     } finally { bridge.dispose(); }
   });
 

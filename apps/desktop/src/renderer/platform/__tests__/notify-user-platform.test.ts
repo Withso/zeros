@@ -364,6 +364,24 @@ describe("NotifyUser in the renderer", () => {
     expect(state.listeners.size).toBe(0);
   });
 
+  it("notifies once when a Local turn fails with follow-ups still paused", () => {
+    const store = useSessionsStore.getState(), id = "local-failure", sessionId = "execution";
+    store.patchSession(id, { cwd: "/repo", sessionId, status: "streaming", agentId: "codex", foregroundTurnId: "turn",
+      messages: [{ id: "next", kind: "text", role: "user", text: "Next", createdAt: 1, queued: true }] });
+    store.setPendingLocalTurn(id, "turn");
+    const stop = startNotifyUser();
+    try {
+      store.applyBridgeUpdate({ sessionId, update: { sessionUpdate: "turn_state", turnId: "turn", startedAt: 1, state: "failed" } },
+        chatId => store.patchSession(chatId, { queuePaused: true, queuePauseReason: "turn-failed" }));
+      store.setPendingLocalTurn(id, null);
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args)).toEqual([
+        { chatId: id, kind: "failed", workspaceName: "" },
+      ]);
+    } finally {
+      stop();
+    }
+  });
+
   it.each([["ready", "finished"], ["failed", "failed"]] as const)("notifies an attached Cloud chat's %s transition with its complete address", (status, kind) => {
     const id = scoped(`chat-${status}`);
     const store = useSessionsStore.getState();

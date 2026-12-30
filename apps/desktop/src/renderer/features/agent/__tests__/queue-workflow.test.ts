@@ -71,7 +71,10 @@ const names = new Set([
   "drainAfterTranscript",
 ]);
 const callbacks: string[] = [];
+let followQueue = "";
 function collect(node: ts.Node): void {
+  if (ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect" && node.arguments[0]!.getText(ast).includes("queue.onChange ="))
+    followQueue = node.arguments[0]!.getText(ast);
   if (
     ts.isVariableDeclaration(node) &&
     ts.isIdentifier(node.name) &&
@@ -83,7 +86,7 @@ function collect(node: ts.Node): void {
 }
 collect(ast);
 const code = ts.transpileModule(
-  callbacks.join("\n") + `\nglobalThis.actions = {${[...names].filter(name => !["flushQueuedPrompt", "refreshQueuedAttachments", "isLocalQueueChat"].includes(name)).join(",")}};`,
+  callbacks.join("\n") + `\nglobalThis.followQueue = ${followQueue}; globalThis.actions = {${[...names].filter(name => !["flushQueuedPrompt", "refreshQueuedAttachments", "isLocalQueueChat"].includes(name)).join(",")}};`,
   {
     compilerOptions: {
       target: ts.ScriptTarget.ES2022,
@@ -168,7 +171,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     prepareForSend: vi.fn(() => null),
     authPersistenceRef: { current: new Map() },
     persistAuthenticationPrompt: vi.fn(async () => {}),
-    drainOrDropQueue: vi.fn(),
+    settleSendQueue: vi.fn(),
     releaseQueueRef: { current: (chatId: string) => context.actions.drainNextQueued(chatId) },
     retryCloudQueuedPrompt: vi.fn(),
     notifyAgentSendFailure: vi.fn(),
@@ -1500,8 +1503,8 @@ describe("Local queued follow-ups across a restart", () => {
 // answers. A send typed over that paint shows at once as the active turn and
 // waits; it goes out only after the engine's own window is resident.
 describe.each(["/personal/repo", "/organization/repo"])("a send over a cached Local transcript in %s", (cwd) => {
-  const cached = () => {
-    const h = setup("claude", "idle");
+  const cached = (journal?: LocalQueueJournal) => {
+    const h = setup("claude", "idle", journal);
     h.queue.delete("chat");
     Object.assign(h.store.sessions.chat, {
       cwd, sessionId: null, executionId: null, status: "idle",
@@ -1510,6 +1513,27 @@ describe.each(["/personal/repo", "/organization/repo"])("a send over a cached Lo
     });
     return h;
   };
+
+  it("dispatches two early sends in order before restoring a saved pause", async () => {
+    const journal = createMemoryLocalQueueJournal();
+    await journal.write("chat", [{ bubbleId: "old", createdAt: 1, text: "Older" }], "turn-failed");
+    const h = cached(journal);
+    Object.assign(h.context, { replayLocalQueues, localQueueSavesRef: { current: new Set() },
+      restoreLocalQueueRef: { current: h.actions.restoreLocalQueue } });
+    h.context.bridge.on = vi.fn();
+    h.context.followQueue();
+    await h.actions.sendPrompt("chat", "First");
+    await h.actions.sendPrompt("chat", "Second");
+    Object.assign(h.store.sessions.chat, { transcriptState: "resident", transcriptPresentation: null });
+    await h.actions.restoreLocalQueue("chat");
+    h.actions.drainAfterTranscript("chat");
+    await vi.waitFor(() => expect(h.sent.map(args => args[1])).toEqual(["First"]));
+    expect(h.queue.isPaused("chat")).toBe(false);
+    await h.finish();
+    await vi.waitFor(() => expect(h.sent.map(args => args[1])).toEqual(["First", "Second"]));
+    await vi.waitFor(() => expect(h.queue.pauseReason("chat")).toBe("turn-failed"));
+    expect(h.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual(["old"]);
+  });
 
   it("shows the prompt at once and sends it once the engine window is resident", async () => {
     const h = cached();

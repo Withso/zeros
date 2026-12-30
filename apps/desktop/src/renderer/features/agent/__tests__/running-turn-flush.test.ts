@@ -14,7 +14,7 @@ const ast = ts.createSourceFile("provider.tsx", source, ts.ScriptTarget.Latest, 
 let callback = "";
 function collect(node: ts.Node): void {
   if (ts.isCallExpression(node) && node.expression.getText(ast) === "startTransition" &&
-      node.arguments[0]?.getText(ast).includes("s.applyBridgeUpdate(n)")) callback = node.arguments[0].getText(ast);
+      node.arguments[0]?.getText(ast).includes("s.applyBridgeUpdate(n,")) callback = node.arguments[0].getText(ast);
   ts.forEachChild(node, collect);
 }
 collect(ast);
@@ -45,7 +45,7 @@ function open(input: typeof cases[number], local: boolean) {
 function flush(updates: SessionNotification[]) {
   const release = vi.fn(), finish = vi.fn(), reconcile = vi.fn(async () => {}), takeDirty = vi.fn(() => true);
   vm.runInNewContext(code, { updates, stderrs: [], useSessionsStore, canBatchLocalTranscriptUpdate,
-    releaseQueueRef: { current: release }, peekAgentPromptId: () => "current-diagnostic",
+    pauseFailedQueueRef: { current: vi.fn() }, releaseQueueRef: { current: release }, peekAgentPromptId: () => "current-diagnostic",
     sendingChatsRef: { current: new Set() }, trackAgentPromptFinished: finish,
     takePrebindDirty: takeDirty, prebindDirtySessionsRef: { current: new Map() }, reconcileChatMessagesRef: { current: reconcile } });
   return { release, finish, reconcile, takeDirty };

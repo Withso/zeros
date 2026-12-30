@@ -135,7 +135,8 @@ export class QueueHolds {
     return this.holders.restart.has(chatId) || this.edited(chatId) === messageId;
   }
 
-  has(chatId: string): boolean {
+  has(chatId: string, holder?: QueueHolder): boolean {
+    if (holder) return this.holders[holder].has(chatId);
     return this.holders.edit.has(chatId) || this.holders.restart.has(chatId);
   }
   add(chatId: string, holder: QueueHolder = "edit"): void {

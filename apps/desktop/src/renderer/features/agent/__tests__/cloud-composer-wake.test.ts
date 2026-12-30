@@ -133,7 +133,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
     notifyAgentSendFailure: failureNotice,
     redactLogSecrets: (s: string) => s, crypto: { randomUUID: () => `message-${++sequence}` },
     capUserAppend: (messages: unknown[], message: unknown) => [...messages, message], evictUnretainedTranscripts: vi.fn(),
-    hasPromptAttachmentReferences: () => false, refreshPromptAttachments: vi.fn(), toast: toasts, drainOrDropQueue: vi.fn(), drainAfterTranscript: vi.fn(), acceptsProvisionalLocalSend, persistAuthPrompt: vi.fn(),
+    hasPromptAttachmentReferences: () => false, refreshPromptAttachments: vi.fn(), toast: toasts, settleSendQueue: vi.fn(), drainAfterTranscript: vi.fn(), acceptsProvisionalLocalSend, persistAuthPrompt: vi.fn(),
     HYDRATE_WINDOW: 100, hydrateInFlightRef: { current: new Map() }, pendingHydratesRef: { current: new Set() },
     transcriptRereadsRef: { current: new TranscriptRereads() }, cloudRetryAfterMs, retryableCloudRequest,
     takeFreshLocalChat: () => false, consumeFreshCloudChat: () => false, localTranscriptCache: { peek: () => null, read: async () => null },

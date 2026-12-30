@@ -5,6 +5,7 @@ import type {
   MessageContentSegment,
 } from "@zeros/protocol/agent-messages";
 import type { ChatThread } from "../../state/store";
+import { waitingForLocalRetry } from "./session-close-lifecycle";
 import type { SessionsActions } from "./sessions-context";
 import { messageToEditorContent } from "./composer-editor/reconstruct";
 import { encodeAttachments } from "./encode-attachments";
@@ -86,7 +87,7 @@ interface RetryDependencies {
 
 /** Whether this chat still ends with the prompt being retried, unchanged
  * since the user clicked: "busy" while it runs work (a compaction) or holds
- * queued messages, "idle" when a retry may send. */
+ * dispatchable messages, "idle" when a retry may send. */
 function ownsRetrySource(
   deps: Pick<RetryDependencies, "getChat"> & { sessions: Pick<SessionsActions, "getSession" | "getSendGeneration" | "getCloseActivity"> },
   source: ChatThread,
@@ -106,7 +107,7 @@ function ownsRetrySource(
     lastPrompt?.id !== prompt.id
   ) return false;
   const activity = deps.sessions.getCloseActivity(source.id);
-  return !activity.running && activity.queuedCount === 0 ? "idle" : "busy";
+  return !activity.running && (activity.queuedCount === 0 || waitingForLocalRetry(source.id, session)) ? "idle" : "busy";
 }
 
 /** Explicit user retry. Keep the failed history and composer draft, reconstruct
@@ -241,8 +242,10 @@ export async function retryAgentTurn(
         : {}),
     });
     if (!ownsDestination() || !ownsSource()) return;
-    const activity = deps.sessions.getCloseActivity(destination.id);
-    if (activity.running || activity.queuedCount > 0) return;
+    if (request.newChat) {
+      const activity = deps.sessions.getCloseActivity(destination.id);
+      if (activity.running || activity.queuedCount > 0) return;
+    }
     const original =
       prompt.retryText ?? prompt.authRecovery?.text ?? prompt.text;
     const continuing = turnProducedWork(request.events);

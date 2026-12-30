@@ -469,9 +469,24 @@ describe("compact and retry after a full context", () => {
     return { ...h, compactContext, run };
   }
 
+  it("retries ahead of failed Local follow-ups while keeping active and stopped queues blocked", async () => {
+    const h = harness({ messages: [prompt, { ...prompt, id: "next", queued: true }] });
+    const run = () => retryAgentTurn({ chatId: source.id, prompt, events: [output], newChat: false }, h.dependencies);
+    h.sessions.getCloseActivity.mockReturnValue({ running: false, queuedCount: 1 });
+    await run();
+    h.update({ queuePaused: true, queuePauseReason: "stop" });
+    await run();
+    expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
+    h.update({ queuePauseReason: "turn-failed" });
+    await Promise.all([run(), run()]);
+    expect(h.sessions.sendPrompt).toHaveBeenCalledOnce();
+  });
+
   it("compacts, waits for the row and an idle chat, then resends the same turn", async () => {
     vi.useFakeTimers();
     const h = compactHarness();
+    h.update({ queuePaused: true, queuePauseReason: "turn-failed" });
+    h.sessions.getCloseActivity.mockReturnValue({ running: false, queuedCount: 2 });
     const done = h.run();
     await vi.advanceTimersByTimeAsync(0);
     expect(h.compactContext).toHaveBeenCalledExactlyOnceWith(source.id);
@@ -481,7 +496,7 @@ describe("compact and retry after a full context", () => {
     h.sessions.getCloseActivity.mockReturnValue({ running: true, queuedCount: 0 });
     await vi.advanceTimersByTimeAsync(1_000);
     expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
-    h.sessions.getCloseActivity.mockReturnValue({ running: false, queuedCount: 0 });
+    h.sessions.getCloseActivity.mockReturnValue({ running: false, queuedCount: 2 });
     await vi.advanceTimersByTimeAsync(250);
     await done;
     expect(h.sessions.sendPrompt).toHaveBeenCalledOnce();

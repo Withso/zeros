@@ -20,6 +20,7 @@ import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteWorkspaceKey, type 
 
 import { getSetting, setSetting } from "../../platform/settings";
 import { useWorkspaceStore } from "../../state/workspace-store";
+import { waitingForLocalRetry } from "./session-close-lifecycle";
 import { chatAgentActivity } from "./agent-activity";
 import { promptTerminal } from "./cloud-prompt-channel";
 import { cloudPromptWithdrawn } from "./cloud-prompt-presentation";
@@ -194,7 +195,7 @@ export function finishedChats(
     )
       continue;
     if (chatAgentActivity(after, next.pendingLocalTurns[id]) !== null) continue;
-    if (after.cloudOutbox?.pendingCount || after.messages.some(
+    if (after.cloudOutbox?.pendingCount || !waitingForLocalRetry(id, after) && after.messages.some(
       (message) => message.kind === "text" && message.role === "user" && message.queued,
     )) continue;
     const turnId = before?.foregroundTurnId;

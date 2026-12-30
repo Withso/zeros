@@ -38,12 +38,15 @@ const saved = () => JSON.parse(localStorage.getItem("zeros-limit-resumes-v1")!) 
 let actions!: SessionsActions;
 const Grab = () => { actions = useAgentSessions(); return null; };
 const roots: Root[] = [], stops: Array<() => void> = [];
+let notify: (message: never) => void;
 const mount = async () => {
   const client = new RuntimeClient();
+  const on = vi.spyOn(client, "on");
   setActiveBridge(client);
   const root = createRoot(document.createElement("div")); roots.push(root);
   await act(async () => root.render(createElement(BridgeContext.Provider, { value: client },
     createElement(AgentSessionsProvider, null, createElement(Grab), createElement(LimitResumeController)))));
+  notify = on.mock.calls.find(([name]) => name === "AGENT_SESSION_UPDATE")![1];
 };
 const close = () => act(async () => { for (const root of roots.splice(0)) root.unmount(); });
 beforeEach(() => {
@@ -107,6 +110,31 @@ it("waits by itself for a chat that stopped while nobody looked at it", async ()
   expect(saved().waits).toMatchObject({ chat: { turnId: "turn" } });
   await pass(RESET - START + 3 * LIMIT_RESUME_TICK_MS);
   expect(agent()).toEqual(RESUMED);
+});
+
+it.each(["failed", "blocking_limit"])("pauses on %s and resumes the failed turn before both waiting messages at reset", async ending => {
+  const automatic = ending === "failed";
+  setResumeAtLimitReset(automatic);
+  useSessionsStore.setState({ sessions: { chat: { ...live, status: "streaming" } } });
+  await mount();
+  await act(async () => {
+    actions.setRetainedChatIds(["chat"]);
+    await actions.sendPrompt("chat", "Second");
+    await actions.sendPrompt("chat", "Third");
+    const store = useSessionsStore.getState();
+    store.patchSession("chat", { foregroundTurnId: "turn" });
+    const end = (turnId: string) => notify({ type: "AGENT_SESSION_UPDATE", chatId: "chat", agentId: "claude",
+      notification: { sessionId: "live", update: { sessionUpdate: "turn_state", turnId,
+        ...(ending === "failed" ? { state: "failed" } : { state: "completed", stopReason: ending }) } } } as never);
+    end("previous");
+    expect(actions.getSession("chat")?.queuePaused).toBeFalsy();
+    end("turn");
+  });
+  expect(actions.getSession("chat")?.queuePauseReason).toBe("turn-failed");
+  expect(agent()).toEqual([]);
+  if (!automatic) expect(getLimitResumes()!.wait("chat")).toBe(true);
+  await pass(RESET - START + 3 * LIMIT_RESUME_TICK_MS);
+  expect(agent()).toEqual([RESUMED[1], "Second", "Third"]);
 });
 
 it("resumes the chat on screen", async () => {
@@ -181,4 +209,21 @@ it("sends nothing when the person stops the chat while its agent starts for the 
   await act(async () => started());
   await pass(10 * LIMIT_RESUME_TICK_MS);
   expect(agent().filter((entry) => !entry.startsWith("load"))).toEqual([]);
+});
+
+it("keeps follow-ups paused and retry available after a transport loss mid-answer", async () => {
+  useSessionsStore.setState({ sessions: { chat: { ...live, status: "ready", messages: [] } } });
+  await mount();
+  await act(async () => actions.setRetainedChatIds(["chat"]));
+  vi.mocked(RuntimeClient.prototype.request).mockImplementationOnce(async () => {
+    notify({ type: "AGENT_SESSION_UPDATE", chatId: "chat", agentId: "claude", notification: { sessionId: "live",
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Looking" } } } } as never);
+    await actions.sendPrompt("chat", "Next");
+    return { type: "AGENT_PROMPT_FAILED", agentId: "claude", sessionId: "live", executionId: "live", error: "Disconnected",
+      failure: { agentId: "claude", kind: "transport-closed", stage: "prompt", message: "Disconnected" } } as never;
+  });
+  await act(async () => actions.sendPrompt("chat", "Start"));
+  expect(actions.getSession("chat")).toMatchObject({ status: "ready", queuePaused: true, queuePauseReason: "turn-failed" });
+  expect(actions.getCloseActivity("chat")).toEqual({ running: false, queuedCount: 1 });
+  expect(agent()).toEqual([]);
 });
