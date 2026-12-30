@@ -161,6 +161,35 @@ describe("What only the window can do", () => {
     expect(next.sent()).toEqual([SETTINGS]);
   });
 
+  it("keeps the page that was stopped from leaving, also while a frame in it never finishes loading", async () => {
+    const { ask, next, events } = await app();
+    events.setMainWindow(next.win);
+    const listen = next.page();
+    listen([SETTINGS.name]);
+    next.blockedLeave();
+    ask();
+    expect(next.sent()).toEqual([SETTINGS]);
+    const help = { name: "menu-help", payload: { item: "shortcuts" } };
+    ask(help as never);
+    listen([help.name]);
+    expect(next.sent()).toEqual([SETTINGS, help]);
+  });
+
+  it("listens to the page itself, not to a frame in it", async () => {
+    const { ask, next, events } = await app();
+    events.setMainWindow(next.win);
+    const listen = next.page();
+    const frame = next.page({});
+    frame([SETTINGS.name]);
+    ask();
+    expect(next.sent()).toEqual([]);
+    listen([SETTINGS.name]);
+    expect(next.sent()).toEqual([SETTINGS]);
+    frame([], [SETTINGS.name]);
+    ask();
+    expect(next.sent()).toEqual([SETTINGS, SETTINGS]);
+  });
+
   it("does not count the error page of a failed load as one that listens", async () => {
     const { ask, next, events } = await app();
     events.setMainWindow(next.win);

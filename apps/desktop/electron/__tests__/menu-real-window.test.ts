@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
 import { build, type BuildOptions } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -26,6 +28,7 @@ const MAIN = (dir: string) => `
   const open = () => {
     const win = new BrowserWindow({ width: 600, height: 400, webPreferences: { preload: ${JSON.stringify(path.join(dir, "preload.cjs"))}, sandbox: true, contextIsolation: true } });
     events.setMainWindow(win);
+    win.webContents.on("will-navigate", event => event.preventDefault());
     void win.loadFile(${JSON.stringify(path.join(dir, "page.html"))});
     return win;
   };
@@ -72,6 +75,7 @@ const SETTINGS = { name: "menu-app-command", payload: { command: "settings" } };
 describe.runIf(process.platform === "darwin" || Boolean(process.env.DISPLAY))("a menu item and the real window", () => {
   let dir: string;
   let app: ElectronApplication;
+  const silent = http.createServer(() => {});
   const choose = (label: string) => app.evaluate((_, item) => probe.choose(item), label);
   const heard = () => app.evaluate(() => probe.heard());
   const state = () => app.evaluate(() => probe.state());
@@ -91,6 +95,8 @@ describe.runIf(process.platform === "darwin" || Boolean(process.env.DISPLAY))("a
   afterEach(() => app.evaluate(({ BrowserWindow }) => { for (const win of BrowserWindow.getAllWindows()) win.destroy(); }));
   afterAll(async () => {
     await app?.close();
+    silent.closeAllConnections();
+    silent.close();
     await fs.rm(dir, { recursive: true, force: true });
   });
 
@@ -108,6 +114,21 @@ describe.runIf(process.platform === "darwin" || Boolean(process.env.DISPLAY))("a
     await expect.poll(heard, soon).toEqual([]);
     await app.evaluate(() => { probe.events.getMainWindow()!.webContents.reload(); probe.choose("Settings…"); });
     await expect.poll(heard, soon).toEqual([SETTINGS]);
+  }, 20_000);
+
+  it("runs after a blocked link while a page inside never finishes loading", async () => {
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    await app.evaluate(() => { probe.open(); });
+    await choose("Settings…");
+    await expect.poll(heard, soon).toEqual([SETTINGS]);
+    await app.evaluate((_, url) => probe.events.getMainWindow()!.webContents.executeJavaScript(`
+      document.body.append(Object.assign(document.createElement("iframe"), { src: ${JSON.stringify(url)} }));
+      setTimeout(() => { location.href = "https://example.invalid/"; }, 100);
+      new Promise(resolve => setTimeout(resolve, 400));
+    `), `http://127.0.0.1:${(silent.address() as AddressInfo).port}/`);
+    expect(await app.evaluate(() => probe.events.getMainWindow()!.webContents.isLoading())).toBe(true);
+    await choose("Settings…");
+    await expect.poll(heard, soon).toEqual([SETTINGS, SETTINGS]);
   }, 20_000);
 
   it("shows the folder picker as a sheet on the window it opened", async () => {

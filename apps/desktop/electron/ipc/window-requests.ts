@@ -76,7 +76,9 @@ export class WindowRequests {
   }
 
   private listens(name: string): boolean {
-    return !this.leaving && this.names.has(name);
+    // An attempt to leave that the app blocked ends without an event while a frame still loads. The page stayed.
+    const leaves = this.leaving && !!this.win?.webContents.isLoadingMainFrame();
+    return !leaves && this.names.has(name);
   }
 
   private pageLeft(): void {
