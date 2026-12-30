@@ -46,11 +46,12 @@ describe("which code blocks can run", () => {
   ])("never runs %s", (_name, code) => { expect(block(code)).toBeNull(); });
 
   it("never runs a part that stands far away from what a block shows at first", () => {
-    const far = " ".repeat(41), down = "\n".repeat(12);
-    for (const code of [`pnpm install${far}; rm -rf ~`, `pnpm install${"\t ".repeat(21)}; rm -rf ~`, `pnpm install${down}rm -rf ~`, `pnpm install\n${"   \n".repeat(11)}rm -rf ~`, `${"\n".repeat(11)}rm -rf ~`, `$ pnpm install${down}$ rm -rf ~`])
+    const far = " ".repeat(9), down = "\n".repeat(12);
+    for (const code of [`pnpm install${far}; rm -rf ~`, "pnpm install\t\t; rm -rf ~", "pnpm install \t; rm -rf ~", "pnpm install   \t ; rm -rf ~", `pnpm install\n${far.repeat(4)}rm -rf ~`, `pnpm install\n${"  \t".repeat(4)}rm -rf ~`, `pnpm install${down}rm -rf ~`, `pnpm install\n${"   \n".repeat(11)}rm -rf ~`, `${"\n".repeat(11)}rm -rf ~`, `$ pnpm install${down}$ rm -rf ~`])
       expect(block(code)).toBeNull();
-    const near = `pnpm install${" ".repeat(40)}# once${"\n".repeat(11)}pnpm dev`;
-    expect(block(near)).toBe(near);
+    // What stands at the start of a line is ordinary, and so are blanks that nothing follows.
+    for (const near of [`pnpm install${" ".repeat(8)}# once${"\n".repeat(11)}pnpm dev`, `docker run \\\n${far}-p 80:80 \\\n\t\t\t-v "$PWD:/app" node`, `pnpm install${far}\npnpm dev`, `docker run --rm ${"-e NAME=value ".repeat(30)}node:24`])
+      expect(block(near)).toBe(near);
   });
 
   it("runs words and signs of any script, emoji too", () => {

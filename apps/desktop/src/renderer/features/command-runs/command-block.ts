@@ -3,8 +3,9 @@ import { isTerminalCommandText } from "@zeros/protocol/terminal-command";
 const SHELLS = new Set(["bash", "sh", "zsh", "shell", "fish"]);
 /** Whatever nobody can see on the screen: controls, spaces that look like the ordinary one, and characters without a shape. */
 const UNSEEN = /[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u;
-/** More than forty blanks or ten empty lines in a row: what follows can be far away from what a block shows. */
-const GAP = /[ \t]{41}|(?:^|\n)(?:[ \t]*\n){11}/;
+/** Nine blanks within a line, thirty-two at its start or eleven empty lines, a tab being eight: a narrow column may not
+ * show what follows. */
+const GAP = /\S(?: {9}| *\t[ \t]| +\t)[ \t]*\S|(?:^|\n)(?: {8}| {0,7}\t){4}|(?:^|\n)(?:[ \t]*\n){11}/;
 /** An emoji may need a selector or a joiner, which belongs to its picture. */
 const EMOJI = /\p{Extended_Pictographic}\p{Emoji_Modifier}?\uFE0F?(?:\u200D\p{Extended_Pictographic}\p{Emoji_Modifier}?\uFE0F?)*/gu;
 
