@@ -247,6 +247,12 @@ for (const shell of shells) {
       }
     });
 
+    it.skipIf(!linux || fish)("leaves no file of ours open", async ({ expect }) => {
+      const { output } = await run(shell, "ls -l /proc/$$/fd /proc/self/fd");
+      expect(output).toContain("/dev/pts/");
+      expect(output).not.toMatch(/zeros\./);
+    });
+
     it.skipIf(name !== "zsh")("runs after the first prompt is worked out, which may erase what stands there", async ({ expect }) => {
       const it = terminal(shell, { command: "echo did", home: home({ ".zshrc": "setopt promptsubst; PROMPT='$(print erased >/dev/tty)> '\n" }) });
       try {

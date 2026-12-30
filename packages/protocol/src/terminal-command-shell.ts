@@ -206,7 +206,7 @@ builtin unset -f shopt`, interactive: "[ ! -r ~/.bashrc ] || . ~/.bashrc" };
   if (!files) return `${known}
 case \${PROMPT_COMMAND-} in *__zcmd_command=*) PROMPT_COMMAND=\${PROMPT_COMMAND%%__zcmd_command=*}; PROMPT_COMMAND=\${PROMPT_COMMAND%$'\\n'}; [ "$PROMPT_COMMAND" ] || builtin unset PROMPT_COMMAND;; esac
 ${hook}`;
-  return `builtin exec 9<&-
+  return `exec 9<&-
 if [ -o posix ]; then
   builtin set +o posix; builtin shopt -u inherit_errexit 2>/dev/null
   [ "\${HISTFILE-}" != ~/.sh_history ] || HISTFILE=~/.bash_history
