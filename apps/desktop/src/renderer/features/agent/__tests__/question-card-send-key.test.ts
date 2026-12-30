@@ -21,13 +21,18 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); setSendKey("enter"); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function ask(more: { secret?: boolean; multiSelect?: boolean; allowOther?: boolean } = {}, pages = 1) {
+function ask(
+  more: { secret?: boolean; multiSelect?: boolean; allowOther?: boolean } = {},
+  pages = 1,
+  { blocking = true, preset = -1, disabledReason }: { blocking?: boolean; preset?: number; disabledReason?: string } = {},
+) {
   const request = {
-    sessionId: "s", questionId: "q", nativeRequestId: "n", source: "native_rpc", blocking: true, allowDecline: false,
-    questions: Array.from({ length: pages }, (_, index) => ({ id: String(index), prompt: "Which one?",
+    sessionId: "s", questionId: "q", nativeRequestId: "n", source: "native_rpc", blocking, allowDecline: false,
+    questions: Array.from({ length: pages }, (_, index) => ({ id: String(index), prompt: `Pick for page ${index + 1}`,
+      defaultOptionIds: index === preset ? ["a"] : undefined,
       options: [{ id: "a", label: "SQLite" }, { id: "b", label: "Postgres" }], allowOther: true, ...more })),
   } as unknown as QuestionRequest;
-  act(() => root.render(createElement(TooltipProvider, null, createElement(QuestionCard, { request, onRespond: answer => { answers.push(answer); } }))));
+  act(() => root.render(createElement(TooltipProvider, null, createElement(QuestionCard, { request, disabledReason, onRespond: answer => { answers.push(answer); } }))));
   // The card is on screen long enough for a key to be an answer.
   vi.spyOn(performance, "now").mockReturnValue(Number.MAX_SAFE_INTEGER);
 }
@@ -154,4 +159,78 @@ it("counts only the note against the limit when several picks are allowed", () =
   write(text);
   press("Enter", { metaKey: true });
   expect(answers).toHaveLength(1);
+});
+
+const next = () => host.querySelector<HTMLButtonElement>('[aria-label="Next"]')!;
+const page = (n: number) => expect(host.querySelector("[data-question-header]")?.textContent).toContain(`Pick for page ${n}`);
+
+it("waits for an answer and Enter on each page, then sends all answers together", () => {
+  ask({}, 3);
+  expect(next().disabled).toBe(true);
+  press("Enter");
+  page(1);
+  press("1");
+  page(1);
+  expect(next().disabled).toBe(false);
+  expect(next().querySelector("[data-slot=button-shortcut]")).not.toBeNull();
+  press("Enter");
+  page(2);
+  press("2");
+  press("Enter");
+  page(3);
+  press("1");
+  expect(answers).toEqual([]);
+  expect(host.querySelector('[aria-label="Submit answer"]')).not.toBeNull();
+  press("Enter");
+  expect(answers).toEqual([{ outcome: { outcome: "answered", answers: [
+    answer(["a"]), answer(["b"], undefined, "1"), answer(["a"], undefined, "2"),
+  ] } }]);
+});
+
+it("wraps to the first missing answer and skips a preset after multiple picks", () => {
+  ask({ multiSelect: true }, 4, { preset: 1 });
+  press("ArrowRight"); press("ArrowRight"); press("ArrowRight");
+  pick(0); pick(1);
+  page(4);
+  act(() => next().click());
+  page(1);
+  press("1"); press("Enter");
+  page(3);
+  press("2"); press("Enter");
+  expect(answers).toEqual([{ outcome: { outcome: "answered", answers: [
+    answer(["a"]), answer(["a"], undefined, "1"), answer(["b"], undefined, "2"), answer(["a", "b"], undefined, "3"),
+  ] } }]);
+});
+
+it.each(["enter", "mod-enter"] as const)("advances a written answer using the configured %s shortcut", key => {
+  setSendKey(key);
+  ask({}, 2);
+  press("0");
+  write(note);
+  if (key === "mod-enter") {
+    expect(press("Enter")).toBe(false);
+    page(1);
+  }
+  press("Enter", { metaKey: key === "mod-enter" });
+  page(2);
+  expect(answers).toEqual([]);
+});
+
+it("only advances an optional question with focus inside the card", () => {
+  ask({}, 2, { blocking: false, preset: 0 });
+  expect(press("Enter")).toBe(false);
+  page(1);
+  host.querySelector<HTMLButtonElement>("[data-question-option]")!.focus();
+  press("Enter");
+  page(2);
+  expect(answers).toEqual([]);
+});
+
+it("blocks both Next and Enter when the computer is offline", () => {
+  ask({}, 2, { disabledReason: "Not connected", preset: 0 });
+  expect(next().getAttribute("aria-disabled")).toBe("true");
+  act(() => next().click());
+  press("Enter");
+  page(1);
+  expect(answers).toEqual([]);
 });

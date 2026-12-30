@@ -152,6 +152,14 @@ describe("when it couldn't start", () => {
     expect(host.querySelectorAll('[role="alert"]')).toHaveLength(2);
   });
 
+  it("leaves a failed start to the latest message card until the workspace sleeps", async () => {
+    await now("failed", { wakesOnUseUntil: null, error, capabilities: can({ recoverable: true }) });
+    await act(async () => root.render(createElement(CloudWakeRow, { folder: FOLDER, startFailureCard: true })));
+    expect(host.innerHTML).toBe("");
+    await now("stopped", { wakesOnUseUntil: null });
+    expect(button()?.textContent).toBe("Wake workspace");
+  });
+
   it("offers no button to somebody who can't start it, and leaves the reason to a message's own card", async () => {
     await now("failed", { wakesOnUseUntil: null, error, capabilities: can({ canStart: false }) });
     await show(FOLDER);

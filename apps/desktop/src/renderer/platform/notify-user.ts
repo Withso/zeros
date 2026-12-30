@@ -4,8 +4,7 @@ import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, NOTIFY_USER_TOAST_EVENT, notifyUserViewKey,
   type AgentNotificationKind, type NotifyUserChat, type NotifyUserTarget } from "../../../shared/notify-user";
 import { chatInView, chatsInView, finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
-import { chatAgentActivity } from "../features/agent/agent-activity";
-import { cloudTurnEnding } from "../features/agent/cloud-turn-presentation";
+import { chatTurnFailed, chatAgentActivity } from "../features/agent/agent-activity";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import type { AgentSessionState } from "../features/agent/use-agent-session";
 import { toast } from "../shared/ui/primitives/elements";
@@ -254,8 +253,7 @@ function subscribeAgentNotifications(): () => void {
         if (!isOwnTurn(slot.actingUserId ?? previous.sessions[id]?.actingUserId) ||
             isAwaitingCloudTurnOwner(previous.sessions[id], previous.pendingLocalTurns[id])) continue;
         if (!slot.pendingPermission && !slot.pendingQuestions.some(question => question.request.blocking)) {
-          const failed = slot.status === "failed" || slot.turnFailed || cloudTurnEnding(slot)?.status === "failed";
-          const kind = failed ? "failed" : "finished";
+          const kind = chatTurnFailed(slot) ? "failed" : "finished";
           if (isCloudWorkspace(slot.cwd) || localAgentAlertDelay(kind, slot) !== null) notifyAgent(id, slot.cwd, kind);
         }
       }

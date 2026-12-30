@@ -4,6 +4,7 @@
 // rest; PR marks step from one mark per state, to one combined group, to one
 // blue icon as the row narrows, and Archive never covers this line, so hover
 // moves nothing.
+import type { ChatUnread } from "../features/agent/chat-unread";
 import { Button } from "../shared/ui/primitives/button";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Cloud, CloudOff, GitPullRequest, Laptop, Server } from "lucide-react";
@@ -175,7 +176,7 @@ export function sidebarRowStatus(args: {
   compacting?: boolean;
   /** A queued message is being changed, and waits to be saved. */
   editing?: boolean;
-  unread: boolean;
+  unread: ChatUnread;
   /** The agent's own words (useStatusNotes). */
   note?: StatusNote | null;
 }): SidebarRowStatus | null {
@@ -194,10 +195,11 @@ export function sidebarRowStatus(args: {
   if (args.working) return args.note && !args.compacting
     ? { label: args.note.text, tone: "working", prefix: "Working" }
     : { label: args.compacting ? "Compacting" : "Working", tone: "working" };
-  if (args.folded?.tone === "working") return args.folded;
+  if (args.folded?.tone === "working" && args.unread !== "failed") return args.folded;
   const cloud = args.cloudStatus ? cloudMarkState(args.cloudStatus) : null;
   if (cloud === "starting") return { label: "Waking", tone: "muted" };
   if (args.editing) return { label: "Editing", tone: "attention" };
+  if (args.unread === "failed") return { label: "Failed", tone: "failed" };
   if (args.unread) return { label: "Done", tone: "done" };
   if (cloud === "stopped") return { label: "Asleep", tone: "muted" };
   return null;
@@ -219,7 +221,7 @@ export function foldedStatus(
     const signal = signalOf(row);
     const status = sidebarRowStatus({
       ...signal, archiving: false, cloudStatus: null, setupFailed: !!signal.setupFailed,
-      note: signal.note?.waiting ? signal.note : null, editing: false, unread: false,
+      note: signal.note?.waiting ? signal.note : null, editing: false, unread: signal.unread === "failed" ? "failed" : false,
     });
     if (!status) continue;
     if (signal.setupFailed) return { ...status, setupFailed: true };

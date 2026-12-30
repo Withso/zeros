@@ -26,6 +26,8 @@ export interface RemotePageState {
   failed: number | null;
   /** `until`: when the day's allowance starts anew. */
   refused: { why: PageReason; until?: number } | null;
+  /** The person stopped it, and has asked for nothing since. Nothing else loads it again. */
+  stopped: boolean;
   /** It may have changes that aren't saved, and held back what the person did, or that its tab closes. */
   holds: false | "page" | "tab";
   /** Its site wants a name and a password. */

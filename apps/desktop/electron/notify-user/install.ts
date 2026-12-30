@@ -24,7 +24,7 @@ const agentMessages = {
   approval: "Needs your approval",
   answer: "Has a question",
   finished: "Agent finished",
-  failed: "Agent finished",
+  failed: "Agent failed",
 } satisfies Record<AgentNotificationKind, string>;
 
 /** macOS answers only when the person does, which may be never. */

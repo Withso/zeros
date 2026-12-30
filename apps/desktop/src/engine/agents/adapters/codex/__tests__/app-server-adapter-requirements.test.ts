@@ -90,6 +90,15 @@ const threadStart = () => native.startThread.mock.calls.at(-1)?.[0];
 const turnStart = () => native.runTurn.mock.calls.at(-1)?.[0];
 
 describe("Codex managed requirements", () => {
+  it("keeps never on thread and turn when it is the only allowed approval policy", async () => {
+    native.requirements = managed(["never"], null);
+    const codex = adapter();
+    const { session } = await codex.newSession({ cwd: "/tmp/proj", env: env("full-access") });
+    await codex.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Work" }] });
+    expect(threadStart()).toMatchObject({ approvalPolicy: "never", sandbox: "danger-full-access" });
+    expect(turnStart()).toMatchObject({ approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" } });
+  });
+
   it("never sends an approval policy the managed configuration disallows", async () => {
     native.requirements = managed(["on-request"], null);
     const { session } = await adapter().newSession({ cwd: "/tmp/proj", env: env("ask") });

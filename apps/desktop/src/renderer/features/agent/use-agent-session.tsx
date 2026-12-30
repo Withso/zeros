@@ -204,6 +204,8 @@ export interface AgentSessionState {
   turnFailed?: boolean;
   agentStarted?: boolean;
   reportsToAgent?: boolean;
+  /** Only the result survives a background update to an evicted transcript. */
+  coldTurnOutcome?: { turnId: string; executionId: string; outcome: "failed" | "recovered" };
   /** Latest foreground turn for this exact execution. Retained after it settles
    * so a delayed older receipt cannot settle or clear the successor's state.
    * This is live renderer identity, never a persisted history authority. */

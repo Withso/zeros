@@ -38,7 +38,13 @@ describe("nestChildWorkspaces", () => {
     signals.set("c1", { ...NO_SIGNAL, setupFailed: true });
     expect(folded([], "a")?.setupFailed).toBe(true);
     signals.set("c1", { ...NO_SIGNAL, working: true });
-    signals.delete("g1");
+    signals.set("g1", { ...NO_SIGNAL, unread: "failed" });
+    expect(folded([], "a")).toEqual({ label: "Failed", tone: "failed" });
+    expect(dockBadgeCount(rows.flatMap(row => row.kind === "workspace" ? [row.workspace] : []), lookup)).toBe(1);
+    signals.set("c1", { ...NO_SIGNAL, awaiting: "approval" });
+    expect(folded([], "a")?.label).toBe("Needs approval");
+    signals.set("c1", { ...NO_SIGNAL, working: true });
+    signals.set("g1", { ...NO_SIGNAL, unread: true });
     expect(folded([], "a")?.label).toBe("Working");
     signals.clear();
     expect(folded([], "a")).toBeUndefined();
@@ -48,6 +54,7 @@ describe("nestChildWorkspaces", () => {
     const own = { ...NO_SIGNAL, archiving: false, cloudStatus: null, setupFailed: false, working: true };
     const failed = { label: "Failed", tone: "failed" } as const;
     expect(sidebarRowStatus({ ...own, folded: failed })).toEqual(failed);
+    expect(sidebarRowStatus({ ...own, working: false, unread: "failed", folded: { label: "Working", tone: "working" } })).toEqual(failed);
     expect(sidebarRowStatus({ ...own, folded: failed, awaiting: "approval" })?.label).toBe("Needs approval");
     expect(sidebarRowStatus({ ...own, folded: { ...failed, setupFailed: true }, awaiting: "approval" })?.label).toBe("Setup failed");
     expect(sidebarRowStatus({ ...own, folded: { tone: "attention", label: "Needs approval" } })?.label).toBe("Needs approval");

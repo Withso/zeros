@@ -293,6 +293,22 @@ describe("NotifyUser in the renderer", () => {
     } finally { stop(); }
   });
 
+  it("keeps a helper's failure classification and groups only results without a follower", () => {
+    const store = useSessionsStore.getState(), stop = startNotifyUser();
+    const alerts = () => state.invokes.filter(call => call.cmd === "notify_user_agent");
+    try {
+      for (const reportsToAgent of [true, false]) {
+        const id = reportsToAgent ? "reporting" : "independent";
+        store.patchSession(id, { cwd: "/repo", sessionId: id, status: "streaming", agentId: "claude" });
+        store.applyBridgeUpdate({ sessionId: id, update: {
+          sessionUpdate: "turn_state", turnId: id, startedAt: 1, state: "completed",
+          stopReason: "blocking_limit", agentStarted: true, reportsToAgent,
+        } });
+      }
+      expect(alerts()).toMatchObject([{ args: { chatId: "independent", kind: "failed", agentStarted: true } }]);
+    } finally { stop(); }
+  });
+
   it("keeps a reporting helper quiet at completion without silencing the next turn", () => {
     const store = useSessionsStore.getState(), stop = startNotifyUser();
     const id = "helper-finish", sessionId = "helper-execution";
@@ -448,6 +464,37 @@ describe("NotifyUser in the renderer", () => {
     expect(state.invokes.at(-1)).toEqual({ cmd: "notify_user_view", args: { chats: [] } });
     stop();
     expect(state.listeners.size).toBe(0);
+  });
+
+  it.each(["blocking_limit", "prompt_too_long"] as const)("alerts on a completed Claude turn stopped by %s", stopReason => {
+    const store = useSessionsStore.getState();
+    const id = "limit-" + stopReason;
+    store.patchSession(id, { sessionId: id, status: "streaming", agentId: "claude" });
+    const stop = startNotifyUser();
+    try {
+      store.applyBridgeUpdate({ sessionId: id, update: { sessionUpdate: "turn_state", turnId: "t",
+        state: "running", startedAt: 1 } });
+      store.applyBridgeUpdate({ sessionId: id, update: { sessionUpdate: "background_tasks_update",
+        tasks: [], waiting: false, activity: { state: "idle", startedAt: 1 } } });
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent")).toHaveLength(0);
+      store.applyBridgeUpdate({ sessionId: id, update: { sessionUpdate: "turn_state", turnId: "t",
+        state: "completed", startedAt: 1, stopReason } });
+      expect(state.invokes.find(call => call.cmd === "notify_user_agent")?.args).toMatchObject({ kind: "failed" });
+    } finally {
+      stop();
+    }
+  });
+
+  it.each(["auth-required", "ready"] as const)("alerts on a %s turn with a saved error", (status) => {
+    const store = useSessionsStore.getState();
+    store.patchSession("local", { status: "streaming", agentId: "claude" });
+    const stop = startNotifyUser();
+    try {
+      store.patchSession("local", { status, error: "Disconnected" });
+      expect(state.invokes.find(call => call.cmd === "notify_user_agent")?.args).toMatchObject({ kind: "failed" });
+    } finally {
+      stop();
+    }
   });
 
   it.each([["ready", "finished"], ["failed", "failed"]] as const)("notifies an attached Cloud chat's %s transition with its complete address", (status, kind) => {

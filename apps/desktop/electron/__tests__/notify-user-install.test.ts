@@ -168,13 +168,13 @@ it("names the chat in fixed text and replaces the previous alert's click target 
   // Untitled chats keep today's text.
   send("finished", "New chat");
   await vi.waitFor(() => expect(h.open).toHaveLength(3));
-  send("finished");
+  send("failed");
   await vi.waitFor(() => expect(h.open).toHaveLength(4));
   expect(h.open).toMatchObject([
     { title: "Zeros · Worktree", body: "Fix login · Needs your approval", id: "local:local-chat", groupId: "local:local-chat", closed: true },
     { title: "Zeros · Worktree", body: "Fix login · Agent finished", id: "local:local-chat", groupId: "local:local-chat", closed: true },
     { title: "Zeros · Worktree", body: "Agent finished", closed: true },
-    { title: "Zeros · Worktree", body: "Agent finished", closed: false },
+    { title: "Zeros · Worktree", body: "Agent failed", closed: false },
   ]);
   notify.dispose();
 });

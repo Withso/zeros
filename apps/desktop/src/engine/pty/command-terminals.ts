@@ -33,6 +33,7 @@ export interface CommandTerminal extends HiddenCommandTerminal {
   opening: Promise<boolean>;
   token: string;
   viewers: Map<string, TransportClient>;
+  pid?: number;
   /** Closed for good; its shell may still be exiting. */
   gone: boolean;
 }
@@ -107,6 +108,8 @@ export class CommandTerminals {
     const terminal = this.terminals.get(sessionId);
     if (!terminal) return;
     if (reason === "spawn-failed" || reason === "host-unavailable") { this.terminals.delete(sessionId); return; }
+    // Nobody could see or stop what it left running. One that was shown is its person's once the command is over.
+    if (terminal.open && terminal.pid && (terminal.hidden || !terminal.command.end)) endTerminalPrograms(terminal.pid);
     terminal.open = false;
     for (const part of terminal.command.closed(signal ? null : exitCode)) this.shells.tell(sessionId, part);
   }
@@ -134,6 +137,7 @@ export class CommandTerminals {
     const pid = this.shells.pid(terminal.sessionId);
     if (pid) endTerminalPrograms(pid);
     this.shells.kill(terminal.sessionId);
+    terminal.open = false;
     this.exited(terminal.sessionId, null);
   }
 

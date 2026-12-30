@@ -391,7 +391,7 @@ export function SidebarWorkspaceRow({
     working: ownWorking,
     compacting,
     editing,
-    unread: unread || remoteUnread,
+    unread: remoteUnread || unread,
     note,
   });
   const pulls = workspacePullRequests(workspace, islandKind);
@@ -525,7 +525,7 @@ export function SidebarWorkspaceRow({
           machine: machine?.name,
           changeLines,
           hasDraft,
-          unread,
+          unread: remoteUnread || unread,
         })}
         disabled={archiving}
       />

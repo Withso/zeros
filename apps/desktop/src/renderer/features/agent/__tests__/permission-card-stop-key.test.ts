@@ -41,6 +41,7 @@ it("takes no key of somebody who was writing when it came for an answer, until t
     return event.defaultPrevented;
   };
   expect(document.activeElement?.textContent).toContain("No");
+  expect(document.activeElement?.classList).toContain("focus-visible:outline-accent");
   // A focused button takes Enter and Space by itself, so these have to be stopped.
   expect([press(200, "o"), press(900, " "), press(1_800, "n"), press(2_700, "Enter")]).toEqual([false, true, false, true]);
   // Enter itself puts nothing off, so pressing it once more answers.
