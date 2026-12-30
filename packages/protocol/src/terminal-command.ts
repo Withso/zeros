@@ -40,6 +40,8 @@ export function isTerminalCommandRequest(value: unknown): value is TerminalComma
 
 /** The number of the marks (`terminal-command-shell`). */
 export const TERMINAL_COMMAND_MARK = 7717;
+/** In one of them: a stopped command let go of its shell, which now only ends what is left. Nothing is in front any more. */
+export const TERMINAL_COMMAND_STOPS = "stop";
 
 // ── Its output ──────────────────────────────────────────
 
@@ -87,9 +89,12 @@ export class TerminalCommandOutput {
 export class TerminalCommand {
   private readonly startMark: string;
   private readonly endMark: string;
+  private readonly stopsMark = `${TERMINAL_COMMAND_STOPS}\x07`;
   private phase: "starting" | "running" | "after" = "starting";
   private held = "";
   private stopping: true | "unattended" | undefined;
+  /** Its shell said TERMINAL_COMMAND_STOPS. */
+  stops = false;
   /** When its shell last said something. */
   private heard = Date.now();
   private readonly kept = new TerminalCommandOutput();
@@ -128,7 +133,13 @@ export class TerminalCommand {
         if (rest.length > code[0].length) parts.push({ data: rest.slice(code[0].length) });
         return parts;
       }
-      if (/^\d{0,3}$/.test(rest)) {
+      if (rest.startsWith(this.stopsMark)) {
+        this.stops = true;
+        text = text.slice(0, at) + rest.slice(this.stopsMark.length);
+        from = at;
+        continue;
+      }
+      if (/^\d{0,3}$/.test(rest) || this.stopsMark.startsWith(rest)) {
         this.print(text.slice(0, at), parts);
         this.held = text.slice(at);
         return parts;
@@ -215,8 +226,9 @@ export function stopTerminalCommand(command: TerminalCommand, shell: { signal?()
   };
   if (command.starting) return shell.kill();
   shell.signal?.();
-  // A key pressed while a shell starts a program can miss the program.
-  later(50, () => shell.write("\x03"));
+  // A key pressed while a shell starts a program can miss the program. It is only for that one: a Mac's terminal throws away what
+  // nobody has read yet when the key comes, such as the end from a shell that stops by itself. So what it said is read first.
+  later(50, () => later(0, () => { if (!command.stops) shell.write("\x03"); }));
   // It leaves out the lines that the key interrupts, and with them what it didn't get to yet.
   later(150, () => shell.signal?.());
   later(TERMINAL_COMMAND_STOP_MS, () => shell.kill());

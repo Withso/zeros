@@ -78,6 +78,23 @@ describe("what a command printed", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("gets no key once its shell stops by itself, also when that is only read when the key is due", () => {
+    vi.useFakeTimers();
+    try {
+      for (const cut of [0, 3, 12, 15]) {
+        const command = new TerminalCommand(token), calls: string[] = [], stops = `\x1b]7717;${token};stop\x07`;
+        command.read(`${start}go`);
+        stopTerminalCommand(command, { signal: () => { calls.push("signal"); }, write: data => { calls.push(data); }, kill: () => { calls.push("kill"); } });
+        vi.advanceTimersToNextTimer();
+        expect(printed([...command.read(stops.slice(0, cut)), ...command.read(`${stops.slice(cut)}ne`)])).toBe("ne");
+        vi.advanceTimersByTime(100);
+        expect(calls).toEqual(["signal", "signal"]);
+        command.read(end(130));
+        expect(command.state).toEqual({ output: "gone", end: { exitCode: 130, stopped: true } });
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
   it("never runs once it was stopped, while its shell still starts", () => {
     const command = new TerminalCommand(token), calls: string[] = [];
     command.read("Update now? ");

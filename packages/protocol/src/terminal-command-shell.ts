@@ -7,7 +7,7 @@
  * program as it reads, since a command may look for programs by their arguments. All of ours is called `__zcmd_`, as a terminal
  * of the app has other `__zeros_` things that stay.
  */
-import { TERMINAL_COMMAND_MARK } from "./terminal-command";
+import { TERMINAL_COMMAND_MARK, TERMINAL_COMMAND_STOPS } from "./terminal-command";
 
 /** Ctrl+Z, for a shell that nothing outside can signal: it suspends the program in front, and so the shell hears it. */
 export const TERMINAL_COMMAND_STOP_KEY = "\x1a";
@@ -101,6 +101,7 @@ __zcmd_end() {
   { builtin set +euxv; builtin trap : USR2; ${letGo}; } 2>/dev/null
   if [ "\${__zcmd_stop-}" ]; then
     __zcmd_code=130
+    builtin printf '${mark(TERMINAL_COMMAND_STOPS)}' >/dev/tty
     # A program that doesn't end keeps the end from being said, and is then ended with this shell.
     __zcmd_programs
   fi
@@ -241,6 +242,7 @@ function __zcmd_end
   function __zcmd_term --on-signal USR2; end
   if set -q __zcmd_stop
     set code 130
+    printf '${mark(TERMINAL_COMMAND_STOPS)}' >/dev/tty
     /bin/sh -c '${END_PROGRAMS.replace(/[\\']/g, "\\$&")}' 2>/dev/null
   end
   printf '${mark("%s")}' $code >/dev/tty
