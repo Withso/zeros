@@ -19,17 +19,29 @@ import { memo } from "react";
 import { cn } from "@/renderer/shared/ui/cn";
 import { CodeBlockCopyButton } from "@/renderer/shared/ui/primitives/elements/code-block";
 import { Toolbar } from "@/renderer/shared/ui/primitives/toolbar";
+import { DiagramBlock } from "./diagram-block";
 import { HighlightedCode } from "./highlighted-code";
 
 export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
   code,
   lang,
+  writing = false,
 }: {
   code: string;
   lang: string;
+  /** The agent has not finished this block. */
+  writing?: boolean;
 }) {
   // Drop a single trailing newline so the card never shows an empty last row.
   const body = code.endsWith("\n") ? code.slice(0, -1) : code;
+
+  const content = (
+    <HighlightedCode
+      code={body}
+      lang={lang || "text"}
+      className="text-fg1 overflow-x-auto px-4 py-3 font-code text-xs leading-5 [&_code]:!bg-transparent [&_pre]:!bg-transparent"
+    />
+  );
 
   return (
     <div className={cn(
@@ -45,11 +57,7 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
       >
         <CodeBlockCopyButton text={body} className="size-5 rounded-sm" />
       </Toolbar>
-      <HighlightedCode
-        code={body}
-        lang={lang || "text"}
-        className="text-fg1 overflow-x-auto px-4 py-3 font-code text-xs leading-5 [&_code]:!bg-transparent [&_pre]:!bg-transparent"
-      />
+      {/^mermaid(\s|$)/i.test(lang) ? <DiagramBlock code={body} writing={writing}>{content}</DiagramBlock> : content}
     </div>
   );
 });

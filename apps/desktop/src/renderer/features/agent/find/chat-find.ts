@@ -100,6 +100,8 @@ export class ChatFind {
   private painted = new Map<Element, { parts: PaintedPart[]; previews: StaticRange[] }>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private paintFrame = 0;
+  /** The drawn diagram that shows its code, for the match in it. */
+  private opened: Element | null = null;
   private disposed = false;
   private readonly growth: MutationObserver;
 
@@ -119,6 +121,7 @@ export class ChatFind {
     cancelAnimationFrame(this.paintFrame);
     this.growth.disconnect();
     this.highlights.clear();
+    this.openDiagram(null);
     const { scroller } = this.host;
     scroller.removeEventListener("scroll", this.onScroll, { capture: true });
     for (const type of GESTURES) scroller.removeEventListener(type, this.onGesture);
@@ -177,6 +180,7 @@ export class ChatFind {
       this.total = 0;
       this.anchor = null;
       this.highlights.clear();
+      this.openDiagram(null);
       this.publish();
       return;
     }
@@ -360,8 +364,18 @@ export class ChatFind {
       }
     }
     this.highlights.paint(ranges, current ? [current] : []);
+    this.openDiagram(current);
     if (current) this.anchor = rectOf(current)?.top ?? this.anchor;
     if (corrected) this.count();
+  }
+
+  /** A diagram's words are its code, under the drawing (diagram-block.tsx). */
+  private openDiagram(match: StaticRange | null): void {
+    const diagram = match?.startContainer.parentElement?.closest("[data-diagram]") ?? null;
+    if (diagram === this.opened) return;
+    this.opened?.removeAttribute("data-find-here");
+    diagram?.setAttribute("data-find-here", "");
+    this.opened = diagram;
   }
 
   /** The match to start at without moving: the one the last word was on, else
