@@ -248,6 +248,36 @@ describe("Zeros Local CLI in the engine", () => {
       (m as unknown as { notification: { update: { sessionUpdate?: string } } }).notification.update.sessionUpdate === "user_message_recorded")).toBe(true);
   });
 
+  it.each(["Look at these", ""])("shows what another computer sent as its words (%j) and its files, and never where they lie", async words => {
+    const { state, repo } = setup(31_110);
+    upsertChat(chatRow("shared", repo));
+    vi.spyOn(state.agents, "newSession").mockResolvedValue({ executionId: "exec-shared", sessionId: "exec-shared" });
+    const prompt = vi.spyOn(state.agents, "prompt").mockImplementation(() => new Promise(() => {}));
+    const { client, messages } = renderer();
+    state.router.register(client);
+    const [picture, table] = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+    const text = [words, `[Attachment] Path: ".context/attachments/${picture}/plan.png"`].filter(Boolean).join("\n\n");
+    const outcome = await state.localOrchestration!.ports.startTurn({
+      chatId: "shared", agentId: "claude", folder: repo, env: {}, text, turnId: "from-device",
+      presentation: { displayText: words, files: [
+        { attachmentId: picture!, name: "plan.png", mimeType: "image/png", size: 5 },
+        { attachmentId: table!, name: "Zahlen 1.csv", mimeType: "text/csv", size: 0 },
+      ] },
+    });
+    expect(outcome.kind).toBe("accepted");
+    const attachments = [
+      { attachmentId: picture, name: "plan.png", mimeType: "image/png", size: 5, kind: "image", delivery: "reference", diskPath: `.context/attachments/${picture}/plan.png` },
+      { attachmentId: table, name: "Zahlen 1.csv", mimeType: "text/csv", size: 0, kind: "file", delivery: "reference", diskPath: `.context/attachments/${table}/Zahlen_1.csv` },
+    ];
+    const row = { id: "from-device", role: "user", text: words, attachments,
+      segments: [...attachments.map(file => ({ ...file, type: "attachment" })), ...(words ? [{ type: "text", text: words }] : [])] };
+    expect(listChatMessagesAfterOrd("shared", 0, 10).map(item => JSON.parse(item.payload) as unknown)).toEqual([expect.objectContaining(row)]);
+    expect(messages.flatMap(m => m.type === "AGENT_SESSION_UPDATE" ? [(m as unknown as { notification: { update: { message?: unknown } } }).notification.update.message] : []))
+      .toContainEqual(expect.objectContaining(row));
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    expect(JSON.stringify(prompt.mock.calls[0])).toContain(`${picture}/plan.png`);
+  });
+
   it("shares links the user writes and lifts the user's Stop", async () => {
     const { state, repo } = setup(31_102);
     upsertChat(chatRow("p", repo));

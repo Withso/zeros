@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 import { hostname } from "node:os";
 import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
@@ -10,7 +11,7 @@ import { HostDirectoryStore } from "./directory-store";
 import { enrollHost } from "./enrollment";
 import { openMacConnector } from "./mac-connector";
 import { macDevices } from "./mac-devices";
-import { composeMacHost } from "./mac-host";
+import { composeMacHost, macUploads } from "./mac-host";
 import { macProfile, openMacLedger } from "./mac-ledger";
 import { MacRefusedError, type MacRefusal } from "../../../shared/mac-access";
 import type { ProjectSelection } from "./mac-workspaces";
@@ -65,6 +66,8 @@ export async function releaseMacRoom({ data, profileKey, accountId, request, sig
   const ledger = openMacLedger(data, accountId, profileKey);
   try {
     if (removed) new HostDirectoryStore(ledger.db).release(Date.now());
+    // Nobody can finish them now. A device that comes back sends such a file from the start.
+    try { rmSync(macUploads(ledger.layout.root), { recursive: true, force: true }); } catch { /* The next start clears them after a day. */ }
     // Switching access off leaves running replies with Local. A plain
     // shutdown keeps the room and the queue rows for restart recovery.
     try {
@@ -195,7 +198,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
         if (host) throw new Error("Already serving");
         tripwire.add("connector token", token);
         host = composeMacHost({
-          db, identity, signer, bootId, runtimeDir, accountId, ports, tripwire, askDirectory, doubted: () => { void named.tell(); },
+          db, identity, signer, bootId, root, runtimeDir, accountId, ports, tripwire, askDirectory, doubted: () => { void named.tell(); },
           recoveredHosts: options.recoveredHosts,
           currentAccount: () => current() ? accountId : null, projects: () => options.projects(),
           swept: () => {

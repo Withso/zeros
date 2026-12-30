@@ -118,8 +118,7 @@ const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O
   },
   "messages.windowOlder": async (host, { chatId, limit = PAGE, beforeMsgId }) => {
     const chat = chatIn(host, chatId);
-    if (await storesHistory(host)) return { messages: (await olderStoredMessages(host, chat, beforeMsgId, Math.min(limit, MESSAGE_LIMIT))).map(storedRow) };
-    const older = await olderMessages(host, chat, beforeMsgId);
+    const older = await storesHistory(host) ? await olderStoredMessages(host, chat, beforeMsgId, Math.min(limit, MESSAGE_LIMIT)) : await olderMessages(host, chat, beforeMsgId);
     return { messages: (await host.withFiles(older).catch(() => older)).map(storedRow) };
   },
   "messages.search": (host, params) => search(host, params),
