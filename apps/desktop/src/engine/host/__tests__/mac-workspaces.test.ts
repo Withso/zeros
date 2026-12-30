@@ -1126,6 +1126,7 @@ it("starts a turn also when it can't note which chat the file came for", async (
     openZerosDb().exec("CREATE TRIGGER full BEFORE INSERT ON janitor_state BEGIN SELECT RAISE(ABORT, 'full'); END");
     expect(await mac.say("Look", [picture.attachmentId])).toMatchObject({ ok: true, result: { state: "started" } });
     await vi.waitFor(() => expect(mac.start).toHaveBeenCalledOnce());
+    expect(await mac.start.mock.results[0]!.value).toMatchObject({ kind: "accepted" });
     expect(existsSync(mac.lies(picture))).toBe(true);
   } finally { await mac.close(); }
 });

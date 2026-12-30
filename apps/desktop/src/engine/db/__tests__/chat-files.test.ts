@@ -16,7 +16,8 @@ it("tells the files of a deleted chat, each once, and of no other one", () => {
   const files = chatFiles("account"), [one, two, three] = [randomUUID(), randomUUID(), randomUUID()];
   chat("gone"); chat("there"); chat("archived", true);
   files.note("gone", [one]);
-  files.note("gone", [one, two]);
+  files.note("gone", [two]);
+  files.note("gone", [two, one]);
   files.note("there", [three]);
   files.note("archived", [three]);
   expect(files.deleted()).toEqual([]);
