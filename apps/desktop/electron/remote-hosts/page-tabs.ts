@@ -42,7 +42,7 @@ export interface PageTabsDeps {
   dress: (contents: WebContents, openHere: (url: string) => void, onScreen: () => boolean) => { appearance: (to: PageAppearance) => Promise<boolean>; outOfSight: () => void };
   media: FrameMediaSystemAccess | null;
   /** Who asks for the files that a page starts. Null: the app hasn't begun to. */
-  downloads: () => Pick<TabDownloads, "watchPage" | "closeTabs" | "leavePages" | "send"> | null;
+  downloads: () => Pick<TabDownloads, "watchPage" | "closeTabs" | "leavePages" | "send" | "renew"> | null;
 }
 
 /** What the window lets every page do. */
@@ -438,8 +438,9 @@ export class Tab {
 
   /** By itself. A file that came isn't fetched once more for that: only the person asks for it again. */
   private reopens(): void {
-    if (this.gave) this.set({ failed: null, refused: null });
-    else this.open(this.state.url);
+    if (this.gave) return this.set({ failed: null, refused: null });
+    this.tabs.deps.downloads()?.renew(this.name);
+    this.open(this.state.url);
   }
 
   /** What stands of that computer goes: the person may not see it any more. A public site came from elsewhere. */
@@ -493,7 +494,10 @@ export class Tab {
   renew(hard = false): void {
     const { state: { failed, refused } } = this;
     if (!this.contents || !this.stands || failed !== null || refused) this.reopens();
-    else this.does(() => hard ? this.contents?.reloadIgnoringCache() : this.contents?.reload());
+    else {
+      this.tabs.deps.downloads()?.renew(this.name);
+      this.does(() => hard ? this.contents?.reloadIgnoringCache() : this.contents?.reload());
+    }
   }
   stop(): void {
     this.turn += 1;

@@ -141,6 +141,11 @@ export class TabDownloads {
     else if (!page.startsWith(DESIGN_FRAME)) this.options.clicks.send(page);
   }
 
+  /** The app loads a tab's page anew by itself. */
+  renew(frameName: string): void {
+    this.options.clicks.renew(frameName);
+  }
+
   private visited(session: Session, frameName: string, url: string): void {
     const site = httpOrigin(url);
     if (!site) return;

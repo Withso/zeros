@@ -291,6 +291,16 @@ describe("a tab whose page runs on another computer", () => {
     expect([isNew(), isNew()]).toEqual([true, false]);
   });
 
+  it("replaces what the page still asks when the app loads it anew, without a click", () => {
+    const there = new EventEmitter(), contents = view1(there), { source } = starts(there, contents);
+    expect(source!.isNewClick(false)).toBe(true);
+    page.tabs.renew(ELSEWHERE);
+    expect(page.downloads.dropQuestions).not.toHaveBeenCalled();
+    goes(contents, "http://localhost:3000/orders");
+    expect(page.downloads.dropQuestions.mock.calls).toEqual([[source]]);
+    expect(starts(there, contents).source!.isNewClick(false)).toBe(false);
+  });
+
   it("is no preview of this Mac, also at the same address", () => {
     page.grants.set("http://localhost:3000", "account-1");
     const there = new EventEmitter(), { source } = starts(there, view1(there));

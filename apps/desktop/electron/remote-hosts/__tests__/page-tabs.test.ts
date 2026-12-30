@@ -69,7 +69,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
         return { view: { get webContents() { return contents.gone ? undefined : contents; }, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async goesOn => { closes.push(goesOn ?? true); contents.close(); } };
       },
     },
-    downloads: () => ({ watchPage: (contents, name, account) => { files.push(["watch", name, account, views.indexOf(contents as unknown as Contents)]); }, closeTabs: names => { files.push(["no", ...names]); }, leavePages: signedOut => { files.push(["leave", signedOut]); }, send: name => { files.push(["sent", name]); } }),
+    downloads: () => ({ watchPage: (contents, name, account) => { files.push(["watch", name, account, views.indexOf(contents as unknown as Contents)]); }, closeTabs: names => { files.push(["no", ...names]); }, leavePages: signedOut => { files.push(["leave", signedOut]); }, send: name => { files.push(["sent", name]); }, renew: name => { files.push(["renewed", name]); } }),
     allowed: async () => {}, closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
     window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture",
     dress: (contents, openHere, onScreen) => { const sight = { now: onScreen, gone: 0 }; seen.push(sight); links.push(openHere); (contents as unknown as Contents).calls.push("dressed"); return { outOfSight: () => { sight.gone += 1; }, appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
@@ -212,7 +212,7 @@ it("ends what the page still asked when its workspace becomes a closed-off one",
   w.allow(() => true);
   w.tabs.moved("studio", ["shop"], []);
   await vi.waitFor(() => expect(w.views).toHaveLength(2));
-  expect(w.files).toEqual([["no", at.tab], ["watch", at.tab, "arun", 1]]);
+  expect(w.files).toEqual([["renewed", at.tab], ["no", at.tab], ["watch", at.tab, "arun", 1]]);
   // Nor may a file of the old one that breaks off come again: from there it would be another. One of a closed tab may.
   w.tabs.close(at.tab);
   expect(w.closes).toEqual([false, true]);
@@ -687,7 +687,9 @@ it("counts what the person does to a page from outside it like a click in it, an
   // It loads anew because its computer is back.
   tab.reload(false);
   sent();
+  w.files.length = 0;
   tab.renew();
+  expect(w.files.splice(0)).toEqual([["renewed", at.tab]]);
   expect([sent(), page.calls.filter(call => call === "reload").length]).toEqual([0, 2]);
   refuse(w, 5173, "paused", 60_000);
   tab.again();

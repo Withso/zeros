@@ -253,6 +253,21 @@ describe("when the person sends the page elsewhere", () => {
     await vi.waitFor(() => expect(last()).toMatchObject({ state: "ask", fileName: "next.csv" }));
   });
 
+  it("asks for a page's file as often as the page comes anew, and never again after a no", async () => {
+    const source = page();
+    for (let at = 0; at < 25; at++) {
+      void start(new FakeItem({ name: `auto-${at}.csv` }), source);
+      await vi.waitFor(() => expect(last()).toMatchObject({ state: "ask", fileName: `auto-${at}.csv` }));
+      expect(downloads.views()).toHaveLength(1);
+      if (at < 24) downloads.dropQuestions(source);
+    }
+    downloads.answer(last().id, false);
+    const cards = shown.length;
+    downloads.dropQuestions(source);
+    expect(await start(new FakeItem({ name: "auto.csv" }), source)).toMatchObject({ state: "denied" });
+    expect(shown).toHaveLength(cards);
+  });
+
   it("doesn't ask for a file any more that was only about to ask, and saves it when nothing has to be asked", async () => {
     const source = page();
     const late = start(new FakeItem(), source);

@@ -217,8 +217,11 @@ export class BrowserDownloads {
    * and the page may ask anew. */
   dropQuestions(source: DownloadSource): void {
     for (const [file, from] of this.arriving) if (from === source) file.outdated = true;
+    const budget = this.budgets.get(source.key);
     for (const group of [...this.groups.values()]) {
-      if (group.source === source && group.state === "ask") this.refuse(group);
+      if (group.source !== source || group.state !== "ask") continue;
+      if (budget?.group === group) budget.files -= group.files.length;
+      this.refuse(group);
     }
   }
 

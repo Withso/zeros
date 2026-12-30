@@ -13,6 +13,8 @@ interface Page {
   countedAt: number;
   /** Where the person sent it: not under way yet, or no page arrived yet. */
   sent: "asked" | "loading" | null;
+  /** The app did, to load it anew. */
+  byApp: boolean;
   /** A file that comes now may be what the person sent it to. */
   replaces: boolean;
 }
@@ -39,7 +41,14 @@ export class DownloadClicks {
    * address. That is a click too. */
   send(page: string): void {
     this.press(page);
-    Object.assign(this.page(page), { sent: "asked", replaces: true });
+    Object.assign(this.page(page), { sent: "asked", byApp: false, replaces: true });
+  }
+
+  /** The app loads the page anew by itself, which is no click: what the person
+   * refused stays refused. */
+  renew(page: string): void {
+    const known = this.pages.get(page);
+    if (known && !known.sent) Object.assign(known, { sent: "asked", byApp: true });
   }
 
   /** A load starts in it. Chromium doesn't say when one leads to no page (a
@@ -52,12 +61,13 @@ export class DownloadClicks {
   }
 
   /** A page arrived. Where the person sent it, its files are apart from those
-   * the page before it still started, and the answer is true. */
+   * the page before it still started. True: it takes that one's place, also
+   * when the app loaded it anew. */
   arrive(page: string): boolean {
     const known = this.pages.get(page);
     if (!known) return false;
     const isSent = known.sent === "loading";
-    if (isSent) known.clicks += 1;
+    if (isSent && !known.byApp) known.clicks += 1;
     Object.assign(known, { sent: null, replaces: false });
     return isSent;
   }
@@ -105,7 +115,7 @@ export class DownloadClicks {
   private page(name: string): Page {
     let page = this.pages.get(name);
     if (!page) {
-      page = { clicks: 0, seen: 0, seenElsewhere: this.elsewhere, countedAt: 0, sent: null, replaces: false };
+      page = { clicks: 0, seen: 0, seenElsewhere: this.elsewhere, countedAt: 0, sent: null, byApp: false, replaces: false };
       this.pages.set(name, page);
     }
     return page;

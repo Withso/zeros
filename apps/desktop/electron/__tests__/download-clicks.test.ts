@@ -82,6 +82,23 @@ describe("which click a download belongs to", () => {
     expect(clicks.replaces("tab")).toBe(false);
   });
 
+  it("says when the page arrives that the app loaded anew, which is no click", () => {
+    const arrives = () => { clicks.start("tab", false); return clicks.arrive("tab"); };
+    clicks.renew("tab");
+    expect(arrives()).toBe(false);
+    clicks.press("tab");
+    clicks.isNew("tab", false);
+    clicks.renew("tab");
+    expect([clicks.isNew("tab", false), arrives(), clicks.replaces("tab"), clicks.isNew("tab", false), arrives()]).toEqual([false, true, false, false, false]);
+    // The person's own Reload stays one, whatever the app does meanwhile.
+    clicks.send("tab");
+    clicks.renew("tab");
+    expect([clicks.isNew("tab", false), arrives(), clicks.isNew("tab", false)]).toEqual([true, true, true]);
+    clicks.renew("tab");
+    clicks.send("tab");
+    expect([clicks.isNew("tab", false), arrives(), clicks.isNew("tab", false)]).toEqual([true, true, true]);
+  });
+
   it("doesn't count where a page goes by itself", () => {
     clicks.press("tab");
     clicks.isNew("tab", false);
