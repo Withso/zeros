@@ -41,6 +41,15 @@ export async function runCsvTableSmoke({ page, check, harnessBase }) {
     await expect(cell(1, 1)).toHaveText("Rome, Italy");
     check(`${owner}: a CSV file opens as a table and draws only the rows in view`, await table.locator("[data-csv-row]").count() < 300);
 
+    // Screen readers count the cells of a row to find the header of each.
+    const headers = await table.evaluate((view) => {
+      const [titles, ...rows] = [...view.querySelectorAll("[role=row]")].map((row) => [...row.querySelectorAll("[role=columnheader], [role=rowheader], [role=cell]")]);
+      const at = (node) => node.getAttribute("aria-colindex");
+      return rows.slice(0, 3).map((row) => row.slice(1).map((node, index) => [titles[index + 1].textContent, at(titles[index + 1]) === at(node), node.dataset.csvColumn].join()));
+    });
+    expect(headers).toEqual(Array(3).fill(HEADER.map((name, index) => `${name},true,${index}`)));
+    check(`${owner}: each value has the header above it, for screen readers too`, true);
+
     await scroll(29 * 3_000);
     await expect(cell(3_001, 3)).toBeInViewport();
     const [header, view] = await Promise.all([cell(0, 0).boundingBox(), table.boundingBox()]);
@@ -61,6 +70,11 @@ export async function runCsvTableSmoke({ page, check, harnessBase }) {
     check(`${owner}: dragging up over the header selects no more than the rows passed`, upTo > 5 && upTo < 30, upTo);
     await page.keyboard.press("ControlOrMeta+a");
     expect((await copied()) === copyOf(ROWS)).toBe(true);
+    // A double click beside the text selects nothing, and copying nothing keeps what was copied before.
+    await cell(108, 0).dblclick({ position: { x: (await width(0)) - 3, y: 14 } });
+    await page.evaluate(() => navigator.clipboard.writeText("before"));
+    await page.keyboard.press("ControlOrMeta+c");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("before");
     check(`${owner}: a selection copies its cells with tabs, and Select All copies rows that aren't drawn`, true);
 
     await cell(108, 1).click();
@@ -90,6 +104,26 @@ export async function runCsvTableSmoke({ page, check, harnessBase }) {
     await edge(2).dblclick();
     expect(await width(2)).toBeLessThan(before + 400);
     check(`${owner}: column widths and the place in the file stay when it changes and after a look at its text`, true);
+
+    // The text editor stays alive behind the table and behind Markdown. Nobody sees it, so it draws a few lines.
+    for (const [path, view] of [["data/visits.csv", table], ["docs/long.md", page.getByRole("heading", { name: "Long" }).filter({ visible: true })]]) {
+      const text = path.endsWith(".md") ? "# Long\n\n" + "word\n".repeat(5_000) : csv(ROWS);
+      await write(path, text);
+      await open(path);
+      await expect(view).toBeVisible();
+      await write(path, `${text}\n${path.endsWith(".md") ? "the end" : csv([rowOf(5_001)])}\n`);
+      const editors = page.locator(".cm-content", { hasText: path.endsWith(".md") ? "# Long" : HEADER.join() });
+      await expect.poll(() => editors.evaluateAll((all) => all.map((editor) => editor.closest(".cm-editor").querySelectorAll(".cm-line").length))).toEqual([expect.any(Number)]);
+      await page.waitForTimeout(300);
+      expect(await editors.evaluate((editor) => editor.querySelectorAll(".cm-line").length)).toBeLessThan(500);
+    }
+    check(`${owner}: a file that changes behind its preview draws no text nobody sees`, true);
+
+    // A first line that names the separator is no row, and the rows keep their numbers in the file.
+    await write("data/named.csv", "sep=;\nname;price\nmilk;1,15\n");
+    await open("data/named.csv");
+    await expect(cell(0, 0)).toHaveText("name");
+    await expect(table.getByRole("rowheader")).toHaveText(["3"]);
 
     // A cell shows its first line, and all of it in a tooltip.
     await write("data/notes.csv", 'name,note\nfirst,"one line\nanother line"\nsecond,"<b>plain</b>"\n');

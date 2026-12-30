@@ -116,7 +116,7 @@ export const CsvPreview = memo(function CsvPreview({ table, path, scrollKey, act
   const measure = useMemo(() => view && measureIn(view), [view]);
   const columns = useMemo(() => (measure ? columnsOf(scrollKey, table, measure) : []), [measure, scrollKey, table]);
   const set = kept.get(scrollKey)?.set ?? lastSet;
-  const numbers = Math.max(NUMBERS_PX, Math.ceil(measure?.("0".repeat(String(table.rows).length), false) ?? 0) + 16);
+  const numbers = Math.max(NUMBERS_PX, Math.ceil(measure?.("0".repeat(String(table.rows + table.header).length), false) ?? 0) + 16);
 
   // A width a person sets moves nothing but its own column; the others fit themselves when the pane changes.
   const chosen = useRef(set);
@@ -178,7 +178,7 @@ export const CsvPreview = memo(function CsvPreview({ table, path, scrollKey, act
         role="table"
         aria-label={`Rows of ${path}`}
         aria-rowcount={count}
-        aria-colcount={wide}
+        aria-colcount={wide + 1}
         tabIndex={0}
         data-testid="csv-preview"
         data-dragging={dragging || undefined}
@@ -233,7 +233,7 @@ interface CellsProps {
 const Row = memo(function Row(props: CellsProps) {
   return (
     <div role="row" aria-rowindex={props.row + 1} className="border-border2 absolute h-7.25 w-full border-b" style={{ top: (props.row - 1) * ROW_PX }}>
-      <RowNumber width={props.numbers} className="bg-bg1">{props.row + 1}</RowNumber>
+      <RowNumber width={props.numbers} className="bg-bg1">{props.row + props.table.header}</RowNumber>
       <Cells {...props} />
     </div>
   );
@@ -242,7 +242,8 @@ const Row = memo(function Row(props: CellsProps) {
 function RowNumber({ width, className, children }: { width: number; className: string; children?: number }) {
   return (
     <div
-      role={children ? "rowheader" : "presentation"}
+      role={children ? "rowheader" : "cell"}
+      aria-colindex={1}
       className={cn("text-fg3 border-border2 sticky left-0 z-1 h-7 border-r px-2 text-right leading-7 tabular-nums select-none group-data-dragging/csv:pointer-events-none", className)}
       style={{ width }}
     >
@@ -257,7 +258,7 @@ function Cells({ table, row, columns, starts, numbers, kinds }: CellsProps) {
     <div
       key={column}
       role={row ? "cell" : "columnheader"}
-      aria-colindex={column + 1}
+      aria-colindex={column + 2}
       data-csv-row={row}
       data-csv-column={column}
       className={cn(

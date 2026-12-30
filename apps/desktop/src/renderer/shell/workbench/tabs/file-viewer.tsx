@@ -540,7 +540,7 @@ export function FileViewer({
   const isDocument = fileMediaType(path)?.kind === "document";
   const DocumentPreview = /\.docx$/i.test(path) ? FileWordPreview : FilePdfPreview;
   const isText = result?.kind === "text" && !isDocument;
-  const isCsv = isCsvPath(path) && (!isText || csvHasRows(result.content ?? ""));
+  const isCsv = isCsvPath(path) && (!isText || (result.encoding !== "unknown" && csvHasRows(result.content ?? "")));
   const readLoading = !result && readSnapshot.loading;
   const readFailed = !result && !readSnapshot.loading && !!readSnapshot.error;
   const rawDiff = workspaceId ? (diffSnapshot.data ?? null) : "";
@@ -660,7 +660,8 @@ export function FileViewer({
   if (mode === "diff" && !diffAvailable) mode = isMarkdown || isCsv ? "preview" : "edit";
   // An SVG is an image unless its code was asked for (it has no Diff here).
   if (isSvg) mode = svgCode ? "edit" : "preview";
-  const csv = useCsvFile(cwd, path, isCsv && isText && mode === "preview" ? result.content ?? "" : null);
+  const csv = useCsvFile(cwd, path, isCsv && isText && mode === "preview" ? result.content ?? "" : null,
+    () => !!currentEditorControls?.dirty || !!bodyElement?.contains(document.activeElement));
   if (csv.asText) mode = "edit";
   const chooseMode = (next: ViewerMode) => {
     csv.askAgain();

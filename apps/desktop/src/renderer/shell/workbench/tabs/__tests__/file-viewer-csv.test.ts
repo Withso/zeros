@@ -21,13 +21,14 @@ vi.mock("@/renderer/features/code-review/review-code-view", () => ({
   ReviewDiffView: () => h("div", { "data-testid": "diff" }),
   ReviewSourceView: ({ content }: { content: string }) => h("pre", { "data-testid": "read-only" }, content),
 }));
-const mounts = vi.hoisted(() => ({ editor: 0 }));
+const mounts = vi.hoisted(() => ({ editor: 0, dirty: false }));
 vi.mock("../code-editor/source-editor", async () => {
   const { useEffect } = await import("react");
   return {
-    SourceEditor: ({ content, editableDiffQuery }: { content: string; editableDiffQuery?: unknown }) => {
+    SourceEditor: ({ content, editableDiffQuery, onControlsChange }: { content: string; editableDiffQuery?: unknown; onControlsChange?: (controls: unknown) => void }) => {
       useEffect(() => { mounts.editor++; }, []);
-      return h("pre", { "data-testid": "source", "data-diff": Boolean(editableDiffQuery) }, content);
+      useEffect(() => { onControlsChange?.({ dirty: mounts.dirty, conflicts: null }); }, [content, onControlsChange]);
+      return h("pre", { "data-testid": "source", "data-diff": Boolean(editableDiffQuery), tabIndex: 0 }, content);
     },
   };
 });
@@ -64,7 +65,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   read.content = CSV; read.kind = "text"; read.encoding = undefined; read.diff = "";
-  mode = undefined; props = {}; mounts.editor = 0;
+  mode = undefined; props = {}; mounts.editor = 0; mounts.dirty = false;
 });
 afterEach(() => {
   if (root) flushSync(() => root!.unmount());
@@ -105,6 +106,14 @@ describe("a CSV or TSV file in the viewer", () => {
     expect(shown()).toMatchObject({ table: true, button: "Show code" });
   });
 
+  it.each(PLACES)("in an encoding that can't be read is text with its message, never a table of wrong characters (%s)", (_place, cwd) => {
+    read.content = "id;ville\n1;Orl\uFFFDans\n";
+    read.encoding = "unknown";
+    props = { cwd };
+    render();
+    expect(shown()).toMatchObject({ table: false, notice: "Read only. Zeros can’t save this file’s encoding.", button: null });
+  });
+
   it("opens in Diff from Changes, with Preview beside it", () => {
     read.diff = "@@ -1 +1 @@\n-a\n+b\n";
     props = { fileEditor: false, diff: true };
@@ -129,9 +138,23 @@ describe("a CSV file with broken quotes", () => {
     expect(shown()).toMatchObject({ table: false, text: true, notice: NOTICE });
   });
 
-  it("stays text while it is repaired there, until the table is asked for", () => {
+  it("is a table again by itself once another program has written the rest", () => {
+    render();
     read.content = BROKEN;
     render();
+    expect(shown()).toMatchObject({ table: false, notice: NOTICE });
+    read.content = CSV;
+    render();
+    expect(shown()).toEqual({ table: true, text: false, notice: null, button: "Show code" });
+    expect(mounts.editor).toBe(1);
+  });
+
+  it.each(["with the keyboard in it", "with unsaved edits"])("stays text while it is repaired there, %s, until the table is asked for", async (how) => {
+    read.content = BROKEN;
+    mounts.dirty = how === "with unsaved edits";
+    render();
+    await new Promise((resolve) => setTimeout(resolve));
+    if (!mounts.dirty) document.querySelector<HTMLElement>("[data-testid='source']")!.focus();
     read.content = CSV;
     render();
     expect(shown()).toEqual({ table: false, text: true, notice: null, button: "Show preview" });

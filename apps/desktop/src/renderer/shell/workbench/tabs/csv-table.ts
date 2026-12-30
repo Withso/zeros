@@ -3,6 +3,8 @@
 export interface CsvTable {
   /** The first one is the header. */
   readonly rows: number;
+  /** The header's row in the file: a line that names the separator counts, but isn't a row of the table. */
+  readonly header: 1 | 2;
   /** The most that any row has. */
   readonly columns: number;
   row(index: number): readonly string[];
@@ -47,38 +49,72 @@ function afterClosingQuote(text: string, at: number): number {
 
 const isLineEnd = (code: number) => code === LF || code === CR;
 
-/** Where the cell that starts at `at` ends: at a separator, a line end or the end of the text. -1 when its quotes don't match. */
-function cellEnd(text: string, at: number, separator: number): number {
-  if (text.charCodeAt(at) !== QUOTE) {
-    for (; at < text.length; at++) {
-      const code = text.charCodeAt(at);
-      if (code === separator || code === LF || code === CR) break;
-    }
-    return at;
-  }
-  at = afterClosingQuote(text, at);
-  if (at < 0) return -1;
+function skipBlanks(text: string, at: number): number {
   while (text.charCodeAt(at) === SPACE) at++;
-  const code = text.charCodeAt(at);
-  return at === text.length || code === separator || isLineEnd(code) ? at : -1;
+  return at;
+}
+
+function onOneLine(text: string, from: number, to: number): boolean {
+  while (from < to && !isLineEnd(text.charCodeAt(from))) from++;
+  return from === to;
+}
+
+interface Format {
+  /** 0 when the file has one column. */
+  separator: number;
+  /** No cell has a line break: a quote that doesn't close on its line is text. */
+  oneLine?: boolean;
+}
+
+/** Where the cell that starts at `at` ends: at a separator, a line end or the end of the text. -1 when its quotes don't match. */
+function cellEnd(text: string, at: number, { separator, oneLine = false }: Format): number {
+  const quote = skipBlanks(text, at);
+  if (text.charCodeAt(quote) === QUOTE) {
+    const closed = afterClosingQuote(text, quote);
+    const end = closed < 0 ? -1 : skipBlanks(text, closed);
+    const code = text.charCodeAt(end);
+    const closes = end >= 0 && (end === text.length || code === separator || isLineEnd(code));
+    if (closes && !oneLine) return end;
+    const here = end >= 0 && onOneLine(text, quote, closed);
+    if (closes && here) return end;
+    // Quotes around a part of the text are text, unless they start a cell among others: there they were meant to hold it.
+    if (!oneLine && !(here && (quote > at || !separator))) return -1;
+  }
+  for (; at < text.length; at++) {
+    const code = text.charCodeAt(at);
+    if (code === separator || code === LF || code === CR) break;
+  }
+  return at;
 }
 
 function cellText(text: string, start: number, end: number): string {
-  if (text.charCodeAt(start) !== QUOTE) return text.slice(start, end);
-  return text.slice(start + 1, text.lastIndexOf('"', end - 1)).replaceAll('""', '"');
+  const quote = skipBlanks(text, start);
+  if (quote >= end || text.charCodeAt(quote) !== QUOTE) return text.slice(start, end);
+  const closed = afterClosingQuote(text, quote);
+  if (closed < 0 || skipBlanks(text, closed) !== end) return text.slice(start, end);
+  return text.slice(quote + 1, closed - 1).replaceAll('""', '"');
+}
+
+/** Tells `cell` where each cell of the row at `at` starts and ends. */
+function walkCells(text: string, at: number, format: Format, cell: (start: number, end: number) => void): void {
+  for (; ; at++) {
+    const end = cellEnd(text, at, format);
+    cell(at, end);
+    at = end;
+    if (at === text.length || text.charCodeAt(at) !== format.separator) return;
+  }
 }
 
 /** Tells `row` where each row starts and ends until it returns false. Returns where quotes don't match, or -1. */
-function walkRows(text: string, separator: number, row: (start: number, end: number, columns: number) => boolean): number {
-  let at = text.charCodeAt(0) === BOM ? 1 : 0;
+function walkRows(text: string, at: number, format: Format, row: (start: number, end: number, columns: number) => boolean): number {
   while (at < text.length) {
     const start = at;
     let columns = 1;
     for (;;) {
-      const end = cellEnd(text, at, separator);
+      const end = cellEnd(text, at, format);
       if (end < 0) return at;
       at = end;
-      if (at === text.length || text.charCodeAt(at) !== separator) break;
+      if (at === text.length || text.charCodeAt(at) !== format.separator) break;
       columns++;
       at++;
     }
@@ -89,41 +125,92 @@ function walkRows(text: string, separator: number, row: (start: number, end: num
   return -1;
 }
 
+/** In text a comma or semicolon has a space behind it. Between cells it has none, or a quote after that. */
+const SEPARATES = /[,;\t](?!\s)|[,;\t]\s*"/;
+
+/** Whether nothing in it asks to be split any further. */
+const isWhole = (text: string) => isCsvNumber(text) || !SEPARATES.test(text);
+
 /** Better than no separator, worse than any that fits. */
 const BARELY = Number.MIN_VALUE;
 
-/** How many of the first rows agree on their number of columns, from 0 to 1. The first line must have the separator: a
- * file with one column may well have commas in its text. */
-function agreement(text: string, separator: number, length = FIRST_LENGTH): number {
-  const first = text.slice(0, length);
-  const cut = first.length < text.length;
-  const counts: number[] = [];
-  const broken = walkRows(first, separator, (start, end, columns) => {
-    if (end > start) counts.push(columns);
-    return counts.length < FIRST_ROWS;
+/** How well the separator fits the first rows, 0 when it doesn't. What counts is how many rows agree on their number of
+ * columns, how many that are, and how many of the cells are whole. Titles above the header may lack the separator. */
+function fit(text: string, from: number, separator: number, length = FIRST_LENGTH): number {
+  const first = text.slice(from, from + length);
+  const cut = from + first.length < text.length;
+  const format = { separator };
+  const rows: { start: number; end: number; columns: number }[] = [];
+  const broken = walkRows(first, 0, format, (start, end, columns) => {
+    if (end > start) rows.push({ start, end, columns });
+    return rows.length < FIRST_ROWS;
   });
-  const quoteCut = cut && broken >= 0 && afterClosingQuote(first, broken) < 0;
-  if (quoteCut && !counts.length) return agreement(text, separator, text.length);
-  // Nothing fits broken quotes. The separator of the first line says best which quotes they are.
-  if (broken >= 0 && !quoteCut) return counts.length ? (counts[0] > 1 ? BARELY : 0) : first.includes(String.fromCharCode(separator)) ? BARELY : 0;
-  if (cut && !quoteCut && counts.length > 1 && counts.length < FIRST_ROWS) counts.pop();
-  if (!(counts[0] > 1)) return 0;
+  const quoteCut = cut && broken >= 0 && afterClosingQuote(first, skipBlanks(first, broken)) < 0;
+  if (quoteCut && !rows.length) return fit(text, from, separator, text.length);
+  // Nothing fits broken quotes. The separator that got furthest says best which quotes they are.
+  if (broken >= 0 && !quoteCut) return BARELY * (rows.filter((row) => row.columns > 1).length + Number(first.charCodeAt(broken - 1) === separator));
+  if (cut && !quoteCut && rows.length > 1 && rows.length < FIRST_ROWS) rows.pop();
+
+  const titles = rows.findIndex((row) => row.columns > 1);
+  if (titles < 0) return 0;
+  const below = rows.slice(titles);
   const agreeing = new Map<number, number>();
-  for (const count of counts) agreeing.set(count, (agreeing.get(count) ?? 0) + 1);
-  const [columns, rows] = [...agreeing].reduce((most, next) => (next[1] > most[1] ? next : most));
-  return columns > 1 ? rows / counts.length : 0;
+  for (const { columns } of below) agreeing.set(columns, (agreeing.get(columns) ?? 0) + 1);
+  const [columns, agree] = [...agreeing].reduce((most, next) => (next[1] > most[1] ? next : most));
+  if (columns === 1) return 0;
+  // One column of text or decimal commas looks like that too: there each line is whole.
+  const split = below.filter((row) => row.columns === columns && !isWhole(first.slice(row.start, row.end))).length;
+  if (titles && split < below.length * 0.75) return 0;
+
+  let cells = 0, whole = 0;
+  for (const row of rows) {
+    walkCells(first, row.start, format, (start, end) => {
+      cells++;
+      const cell = first.slice(start, end);
+      if (first.charCodeAt(skipBlanks(first, start)) === QUOTE || isWhole(cell)) whole++;
+    });
+  }
+  const agreement = agree / (below.length + titles / 2), wholeness = whole / cells;
+  const surely = wholeness === 1 || (agreement === 1 && wholeness >= 0.5);
+  return Number(surely) + agreement * (1 - 1 / columns) * wholeness;
 }
 
-/** 0 when the file has one column. Of those that fit equally a comma comes last: it is also a decimal comma. */
-function separatorOf(text: string, path: string): number {
-  if (/\.tsv$/i.test(path)) return TAB;
+/** Of separators that fit equally a comma comes last: it is also a decimal comma. */
+function separatorOf(text: string, from: number): number {
   let best = 0;
   let most = 0;
   for (const separator of [TAB, SEMICOLON, COMMA]) {
-    const agrees = agreement(text, separator);
-    if (agrees > most) [best, most] = [separator, agrees];
+    const fits = fit(text, from, separator);
+    if (fits > most) [best, most] = [separator, fits];
   }
   return best;
+}
+
+/** Some programs write TSV without quotes for cells, so that a quote is text. Then each line has as many tabs. */
+function linesAgree(text: string): boolean {
+  let tabs = 0, most = 0, start = 0;
+  for (let at = 0; at <= text.length; at++) {
+    if (text.charCodeAt(at) === TAB) tabs++;
+    if (at < text.length && !isLineEnd(text.charCodeAt(at))) continue;
+    if (at > start) {
+      if (!tabs || (most && tabs !== most)) return false;
+      most = tabs;
+    }
+    tabs = 0;
+    start = at + 1;
+  }
+  return most > 0;
+}
+
+/** The first line may name the separator. A file with nothing else shows it. */
+const NAMED = /^\uFEFF?"?sep=([^\w\s"]|\t)"?(?:\r\n|\r|\n)(?=\s*\S)/i;
+
+function formatOf(text: string, path: string): Format & { from: number; header: 1 | 2 } {
+  const named = NAMED.exec(text);
+  if (named) return { separator: named[1].charCodeAt(0), from: named[0].length, header: 2 };
+  const from = text.charCodeAt(0) === BOM ? 1 : 0;
+  if (/\.tsv$/i.test(path)) return { separator: TAB, oneLine: text.includes('"') && linesAgree(text), from, header: 1 };
+  return { separator: separatorOf(text, from), from, header: 1 };
 }
 
 function lineAt(text: string, at: number): number {
@@ -137,11 +224,11 @@ function lineAt(text: string, at: number): number {
 
 /** The table, or one line that says why the file's text is shown instead. */
 export function readCsv(text: string, path: string): { table: CsvTable; notice: null } | { table: null; notice: string } {
-  const separator = separatorOf(text, path);
+  const { from, header, ...format } = formatOf(text, path);
   let starts = new Uint32Array(1_024);
   let rows = 0;
   let columns = 0;
-  const broken = walkRows(text, separator, (start, _end, count) => {
+  const broken = walkRows(text, from, format, (start, _end, count) => {
     if (rows === starts.length) {
       const longer = new Uint32Array(rows * 2);
       longer.set(starts);
@@ -160,21 +247,16 @@ export function readCsv(text: string, path: string): { table: CsvTable; notice: 
     if (known) return known;
     const cells: string[] = [];
     if (index >= 0 && index < rows) {
-      for (let at = starts[index]; ; at++) {
-        const end = cellEnd(text, at, separator);
-        cells.push(cellText(text, at, end));
-        at = end;
-        if (at === text.length || text.charCodeAt(at) !== separator) break;
-      }
+      walkCells(text, starts[index], format, (start, end) => cells.push(cellText(text, start, end)));
     }
     if (kept.size === KEPT_ROWS) kept.delete(kept.keys().next().value!);
     kept.set(index, cells);
     return cells;
   };
-  return { table: { rows, columns, row }, notice: null };
+  return { table: { rows, columns, header, row }, notice: null };
 }
 
-const NUMBER = /^[+\-−]?(?:\d{1,3}(?:[.,'’ \u00a0\u202f]\d{3})+|\d+)?(?:[.,]\d+)?(?:e[+-]?\d+)?\s?%?$/i;
+const NUMBER = /^\s*[+\-−]?(?:\d{1,3}(?:[.,'’ \u00a0\u202f]\d{3})+|\d+)?(?:[.,]\d+)?(?:e[+-]?\d+)?\s?%?$/i;
 
 /** Only decides on which side a column stands; the text stays as it is. */
 export const isCsvNumber = (text: string) => text.length <= 40 && /\d/.test(text) && NUMBER.test(text);

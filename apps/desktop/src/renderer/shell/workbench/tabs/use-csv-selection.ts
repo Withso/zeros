@@ -105,9 +105,14 @@ export function useCsvSelection(
   };
   const onCopy = (event: ClipboardEvent) => {
     read();
-    if (!last.current || last.current.range.collapsed) return;
+    const text = last.current ? copiedCells(table, last.current.from, last.current.to) : "";
+    if (!text) {
+      // A double click beside a cell's text selects up to the next cell, but no text: the browser would copy that nothing.
+      if (last.current) document.getSelection()?.collapseToStart();
+      return;
+    }
     event.preventDefault();
-    event.clipboardData.setData("text/plain", copiedCells(table, last.current.from, last.current.to));
+    event.clipboardData.setData("text/plain", text);
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key.toLowerCase() !== "a" || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
