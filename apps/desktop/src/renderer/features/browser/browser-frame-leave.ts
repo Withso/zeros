@@ -42,11 +42,14 @@ export function parseFrameLeaveAsk(payload: unknown, frameName: string): Browser
 const closing = new Set<string>();
 
 /** Asks a tab's page before the tab closes. A page that holds on keeps the
- * tab, which shows the card; `held` then brings it to the front. */
-export function closeBrowserFrame(frameName: string, close: () => void, held: () => void): void {
+ * tab, which shows the card; `held` then brings it to the front. `elsewhere`:
+ * its page is another computer's, which main keeps by itself. */
+export function closeBrowserFrame(frameName: string, close: () => void, held: () => void, elsewhere = false): void {
   if (closing.has(frameName)) return;
   closing.add(frameName);
-  void nativeInvoke<{ held?: unknown } | undefined>("browser:control-iframe", { frameName, action: "close" })
+  void (elsewhere
+    ? nativeInvoke<boolean>("remote_hosts_page", { do: "closing", tab: frameName }).then((free) => ({ held: free === false }))
+    : nativeInvoke<{ held?: unknown } | undefined>("browser:control-iframe", { frameName, action: "close" }))
     .then((answer) => answer?.held === true, () => false)
     .then((stays) => {
       closing.delete(frameName);

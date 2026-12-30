@@ -101,6 +101,35 @@ it("shows the address the person asked for at once, and else only one whose page
   expect(await w.state()).toMatchObject({ url: "https://bank.example/", loading: false });
 });
 
+it("gives up on a server that never answers, and Stop shows the page that is still there", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const w = world();
+    w.tabs.open(owner, { ...at, url: "http://localhost:5173/" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await w.state()).toMatchObject({ url: "http://localhost:5173/", loading: false, arriving: false, stands: false, failed: -7 });
+    // Try again asks for it anew, also where nothing was ever there.
+    const [page] = w.views, loads = () => page!.calls.filter(call => call.startsWith("load")).length, before = loads();
+    w.tab().reload(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loads()).toBe(before + 1);
+    expect(await w.state()).toMatchObject({ arriving: true, failed: -7 });
+    page!.starts("http://localhost:5173/");
+    page!.comes("http://localhost:5173/");
+    page!.settles();
+    expect(await w.state()).toMatchObject({ stands: true, failed: null });
+    // Another address: the page stands until there is an answer, and Stop goes back to it.
+    w.tabs.open(owner, { ...at, url: "http://localhost:6006/" });
+    expect(await w.state()).toMatchObject({ url: "http://localhost:6006/", stands: true, arriving: true });
+    w.tab().stop();
+    expect(await w.state()).toMatchObject({ url: "http://localhost:5173/", stands: true, loading: false });
+    // What the page itself sends may take as long as it takes.
+    page!.starts("http://localhost:5173/report");
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(await w.state()).toMatchObject({ url: "http://localhost:5173/", stands: true, arriving: true, failed: null });
+  } finally { vi.useRealTimers(); }
+});
+
 it("takes no address that isn't a page's, and `0.0.0.0` for that computer", async () => {
   const w = world();
   for (const url of ["file:///etc/passwd", "javascript:alert(1)", "zeros://open", "nonsense"]) expect(w.tabs.open(owner, { ...at, url })).toBe(false);

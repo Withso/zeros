@@ -605,11 +605,13 @@ export class RemoteHostBridge implements RemoteRouter {
     last: hostId => this.deps.menus?.agents(this.hosts.get(hostId)?.pairing ?? ""),
     keep: (hostId, list) => { const host = this.hosts.get(hostId); if (host) this.deps.menus?.keepAgents(host.pairing, list); },
   });
-  /** Whether pages that run there open here, as that computer said last. It says so each time it connects. */
-  opensPages(value: unknown): boolean {
+  /** Whether pages that run there open here, as that computer said last. It says so each time it connects. Undefined: no such computer is known yet. */
+  opensPages(value: unknown): boolean | undefined {
     let target: RemoteWorkspaceTarget | null = null;
     try { target = remoteTargetForValue(value); } catch { /* Malformed: no host. */ }
-    return !!target && !!this.deps.menus?.pages(this.hosts.get(target.hostId)?.pairing ?? "");
+    if (!target) return false;
+    const host = this.hosts.get(target.hostId);
+    return host && !!this.deps.menus?.pages(host.pairing);
   }
   /** What runs in a workspace there and answers as a page does. */
   async previewServers(folder: string): Promise<readonly PreviewServer[]> {

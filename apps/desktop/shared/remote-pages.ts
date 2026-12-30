@@ -18,6 +18,8 @@ export interface RemotePageState {
   loading: boolean;
   /** Asked for, and nothing of it has come yet. */
   arriving: boolean;
+  /** Its server's own answer is there, also while another address is asked for. */
+  stands: boolean;
   back: boolean;
   forward: boolean;
   /** Chromium's own number for why it isn't there. */

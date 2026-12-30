@@ -46,6 +46,8 @@ const NUMBERS: Partial<Record<PageReason, number>> = { closed: -102, "no-name": 
 const BROKEN = -100, STOPPED = -3, NO_TUNNEL = -111;
 /** A page that hangs doesn't keep its tab. */
 const CLOSE_MS = 1_500, WATCH_AGAIN_MS = 250, HELD_MS = 1_000, DOING_MS = 5_000, CAME_MS = 1_000, TITLE = 1_000;
+/** As long as this Mac's own tabs wait for an answer. */
+const LATE_MS = 30_000, TOO_LATE = -7;
 
 /** What several tabs of one computer share: nobody answers a site twice, and nothing here is shared with this Mac's own pages. */
 interface Site { signIn: SignInGate; certificates: LocalCertificateAllowance; asks: FramePermissionAsks }
@@ -144,8 +146,6 @@ export class Tab {
   private turn = 0;
   private chain: Promise<unknown> = Promise.resolve();
   private over = false;
-  /** Its server's own answer is there. */
-  private stands = false;
   private missed: { port: number | null; why: PageRefused } | null = null;
   /** What its tab said of the page that is still there while another is asked for. */
   private before: Pick<RemotePageState, "url" | "title" | "favicon"> | null = null;
@@ -156,6 +156,7 @@ export class Tab {
   private dressed: ReturnType<PageTabsDeps["dress"]> | null = null;
   private appearance: PageAppearance = null;
   private waits: NodeJS.Timeout | null = null;
+  private late: NodeJS.Timeout | null = null;
   private telling = false;
   private icons = 0;
   /** What the toolbar did last, and what the page held back. */
@@ -171,8 +172,11 @@ export class Tab {
   private state: RemotePageState;
 
   constructor(private readonly tabs: PageTabs, private readonly owner: PageOwner, private readonly name: string, readonly hostId: string, readonly workspaceId: string) {
-    this.state = { tab: name, url: "", title: "", favicon: null, loading: false, arriving: false, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null };
+    this.state = { tab: name, url: "", title: "", favicon: null, loading: false, arriving: false, stands: false, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null };
   }
+
+  private get stands(): boolean { return this.state.stands; }
+  private set stands(stands: boolean) { this.set({ stands }); }
 
   /** Null once it is gone. Its view then no longer names it. */
   private contents: WebContents | null = null;
@@ -184,6 +188,7 @@ export class Tab {
     this.missed = null;
     if (this.stands && !this.state.arriving) this.before = { url: this.state.url, title: this.state.title, favicon: this.state.favicon };
     this.set({ url: shown(url), loading: true, arriving: true, signIn: null, holds: false, ...(!again && { title: "", favicon: null, failed: null, refused: null }) });
+    this.waitFor(true);
     const turn = ++this.turn, current = () => turn === this.turn && !this.over;
     const go = () => { void this.contents?.loadURL(url).catch(() => {}); };
     this.chain = this.chain.then(async () => {
@@ -266,10 +271,12 @@ export class Tab {
     contents.on("will-frame-navigate", details => { if (details.isMainFrame && !/^(https?|blob):|^about:(blank|srcdoc)$/i.test(details.url)) details.preventDefault(); });
     contents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
       if (!isMainFrame || !mine()) return;
+      const asked = this.doing !== null || !this.stands;
       this.doing = this.held = null;
       this.leaving = false;
       if (!isSameDocument) this.missed = null;
       this.set({ holds: false, ...(!isSameDocument && { loading: true, arriving: true, signIn: null }) });
+      if (!isSameDocument) this.waitFor(asked);
     });
     contents.on("did-navigate", (_event, url, _code, status) => {
       if (!mine()) return;
@@ -382,13 +389,28 @@ export class Tab {
   forward(): void { this.does(() => this.contents?.navigationHistory.goForward()); }
   reload(hard: boolean): void {
     const { state: { failed, refused, url } } = this;
-    if (!this.contents || failed !== null || refused) this.open(url);
+    if (!this.contents || !this.stands || failed !== null || refused) this.open(url);
     else this.does(() => hard ? this.contents?.reloadIgnoringCache() : this.contents?.reload());
   }
   stop(): void {
     this.turn += 1;
+    this.doing = null;
     this.contents?.stop();
-    this.set({ loading: false, arriving: false });
+    this.set({ loading: false, ...(this.state.arriving && this.stays()), arriving: false });
+  }
+
+  /** Not for a page that sends something of its own: it stands until there is an answer. */
+  private waitFor(asked: boolean): void {
+    if (this.late) clearTimeout(this.late);
+    this.late = asked && !this.over ? setTimeout(() => this.isLate(), LATE_MS) : null;
+    this.late?.unref();
+  }
+
+  private isLate(): void {
+    this.turn += 1;
+    this.contents?.stop();
+    this.before = null;
+    this.set({ loading: false, arriving: false, stands: false, title: "", favicon: null, failed: TOO_LATE, refused: null });
   }
 
   private does(run: () => void, what: "page" | "tab" = "page"): void {
@@ -510,6 +532,7 @@ export class Tab {
   private set(change: Partial<RemotePageState>): void {
     if ((Object.keys(change) as (keyof RemotePageState)[]).every(key => this.state[key] === change[key])) return;
     this.state = { ...this.state, ...change };
+    if (!this.state.arriving && this.late) this.waitFor(false);
     this.tell();
   }
 
@@ -524,6 +547,7 @@ export class Tab {
     this.over = true;
     this.turn += 1;
     if (this.waits) clearTimeout(this.waits);
+    this.waitFor(false);
     this.hide();
     void this.page?.close();
     this.framesMoved();
