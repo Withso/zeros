@@ -3226,8 +3226,8 @@ export function BrowserChrome({
           )}
           {elsewhere ? (
             // The port and the start of the path come first. A name that doesn't fit beside them
-            // goes to a second line, which isn't seen.
-            <span className="-mr-1 flex h-5 min-w-0 flex-1 flex-wrap overflow-hidden">
+            // goes to a second line, which isn't seen. That it reconnects always is.
+            <span className={cn("-mr-1 flex h-5 min-w-0 flex-1 overflow-hidden", !elsewhere.reconnecting && "flex-wrap")}>
               <span className="relative h-5 min-w-0 grow">
                 <span
                   aria-hidden="true"
@@ -3241,7 +3241,7 @@ export function BrowserChrome({
                 </span>
               </span>
               {elsewhere.name ? (
-                <span className="flex max-w-max min-w-0 grow-999 basis-12 pl-2">
+                <span className={cn("flex pl-2", elsewhere.reconnecting ? "max-w-full shrink-0" : "max-w-max min-w-0 grow-999 basis-12")}>
                   <span
                     role="status"
                     data-browser-computer=""
