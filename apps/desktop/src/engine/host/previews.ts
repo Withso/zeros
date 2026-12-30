@@ -1,3 +1,4 @@
+import { readSync } from "node:fs";
 import { connect as connectTo, type Socket } from "node:net";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { PREVIEW_LIMITS, type PREVIEW_CUTS, type PreviewAppPart, type PreviewHostPart, type PreviewServer, type PreviewUnreadable } from "@zeros/protocol/remote-previews";
@@ -88,6 +89,25 @@ const connect = (port: number, family: LoopbackFamily, waitMs: number, made: (so
   socket.once("close", () => done("failed"));
   socket.once("connect", () => done(socket.remoteAddress === LOOPBACK[family] && socket.remotePort === port ? socket : "failed"));
 });
+
+/**
+ * What a server said that nobody has read, when a write to it fails. Often that is why it takes no more. Node closes such a
+ * socket at once, and would lose it.
+ */
+function lastWords(socket: Socket): Buffer {
+  const { fd = -1 } = (socket as unknown as { _handle?: { fd?: number } | null })._handle ?? {}, said: Buffer[] = [];
+  if (fd < 0) return NOTHING;
+  // It never waits, and fails when nothing more is there.
+  try {
+    for (let left = PREVIEW_LIMITS.window; left > 0;) {
+      const piece = Buffer.alloc(Math.min(left, PIECE)), read = readSync(fd, piece);
+      if (!read) break;
+      said.push(piece.subarray(0, read));
+      left -= read;
+    }
+  } catch { /* that was all */ }
+  return Buffer.concat(said);
+}
 
 /**
  * Pages of this computer, opened in the apps of the people who may press Run here (remote-previews.ts of the protocol).
@@ -442,6 +462,9 @@ class Connection {
   /** So many pieces go without a try to pack them. */
   private dull = 0;
   private ended = { app: false, server: false };
+  /** The server broke it off. What it said before that is still on its way to the app. */
+  private broken = false;
+  private unheard: Buffer = NOTHING;
   over = false;
 
   constructor(private readonly channel: Channel, readonly id: number, readonly account: string, private readonly port: number, private readonly families: readonly LoopbackFamily[]) {
@@ -476,13 +499,23 @@ class Connection {
     socket.on("readable", () => this.pump());
     socket.on("end", () => { this.said = true; this.pump(); });
     // It also closes once both sides are done, while the last of what the server said may still wait here.
-    socket.once("close", (broken: boolean) => { if (broken || !this.said) this.end("server"); });
-    if (socket.destroyed) return this.end("server");
+    socket.once("close", (broken: boolean) => { if (broken || !this.said) this.breaks(); });
+    if (socket.destroyed) return this.breaks();
     for (const bytes of this.held.splice(0)) this.write(socket, bytes);
     if (this.ended.app) socket.end();
   }
 
+  private breaks(): void {
+    if (this.over) return;
+    this.broken = true;
+    this.rest = Buffer.concat([this.rest, this.socket?.read() as Buffer | null ?? NOTHING, this.unheard]);
+    this.unheard = NOTHING;
+    this.pump();
+  }
+
   data(encoded: string, packed?: true): void {
+    // Nobody is there to hear it, and the app is about to know.
+    if (this.broken) return;
     let bytes: Buffer = Buffer.from(encoded, "base64");
     if (packed) try { bytes = inflateRawSync(bytes, { maxOutputLength: PREVIEW_LIMITS.piece }); } catch { return this.end("failed"); }
     if (!bytes.length || this.ended.app || this.unread + this.taken + bytes.length > PREVIEW_LIMITS.window) return this.end("failed");
@@ -501,6 +534,7 @@ class Connection {
 
   private write(socket: Socket, bytes: Buffer): void {
     socket.write(bytes, error => {
+      if (error && !this.over && !this.unheard.length) this.unheard = lastWords(socket);
       if (error || this.over) return;
       this.unread -= bytes.length;
       this.taken += bytes.length;
@@ -528,8 +562,9 @@ class Connection {
   /** Takes what the server said once the last of it went on. Until then the server waits. */
   pump(): void {
     const { socket } = this;
-    if (!socket || this.over || this.ended.server) return;
+    if (!socket || this.over || (this.ended.server && !this.broken)) return;
     if (!this.rest.length) this.rest = socket.read() as Buffer | null ?? NOTHING;
+    if (!this.rest.length && this.broken) return this.end("server");
     if (!this.rest.length && this.said) {
       this.ended.server = true;
       this.channel.say({ kind: "end", id: this.id });

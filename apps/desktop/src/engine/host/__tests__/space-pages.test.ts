@@ -201,6 +201,22 @@ describe.runIf(posix && existsSync("/usr/bin/python3"))("the program inside a sp
     await vi.waitFor(() => expect(heard).toBe(size), { timeout: 15_000 });
   }, 20_000);
 
+  it("brings everything that a server said before it broke off, also when it takes no more of an upload", async () => {
+    const { child, dial } = await world(), answer = Buffer.alloc(300_000, 7);
+    // More than what waits on the way to a host that doesn't read yet.
+    const port = await listen(createServer(socket => { socket.on("error", () => {}).once("data", () => { socket.pause(); socket.write(answer); setTimeout(() => socket.resetAndDestroy(), 150); }); }));
+    const upload = await dial(port) as Socket;
+    upload.pause().write("an upload");
+    await sleep(300);
+    upload.write("more of it");
+    await sleep(100);
+    let heard = 0;
+    upload.on("data", data => { heard += data.length; });
+    await new Promise(done => upload.once("end", done).resume());
+    expect(heard).toBe(answer.length);
+    expect(child.exitCode).toBeNull();
+  });
+
   it.runIf(process.platform === "linux")("stops one that still connects as soon as it is given up", async () => {
     const { child, tell, pages } = await world(), files = () => readdirSync(`/proc/${child.pid}/fd`).length;
     // Stopped, as at a breakpoint: whoever comes once its queue is full hangs while they connect.

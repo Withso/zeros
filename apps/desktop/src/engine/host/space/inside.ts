@@ -54,15 +54,20 @@ def give(data, target, host):
             ready.unregister(host)
         try: left = left[target.send(left, socket.MSG_DONTWAIT):]
         except BlockingIOError: pass
+        except ConnectionError: return False
+    return True
 
-def hand(source, target, host):
+def hand(source, target, host, back=None):
     # A page's server and the host each may say their last and still listen. Once the host is gone, so is the connection.
     try:
         while True:
             data = source.recv(65536)
             if not data: break
             if target is host: target.sendall(data)
-            else: give(data, target, host)
+            elif not give(data, target, host):
+                # The server takes no more. What it said before is often why, and goes to the host first.
+                back.join()
+                raise OSError()
         target.shutdown(socket.SHUT_WR)
         if source is not host: return
         gone = select.poll()
@@ -92,7 +97,9 @@ def dial(token, port, six):
         host.connect("/run/pages.sock")
         host.sendall((token + found).encode())
         if found == "+":
-            for pair in ((server, host, host), (host, server, host)): threading.Thread(target=hand, args=pair, daemon=True).start()
+            back = threading.Thread(target=hand, args=(server, host, host), daemon=True)
+            back.start()
+            threading.Thread(target=hand, args=(host, server, host, back), daemon=True).start()
     except (OSError, RuntimeError): cut(host, *([server] if server else []))
 
 def leave(token):
