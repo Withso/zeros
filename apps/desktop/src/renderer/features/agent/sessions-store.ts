@@ -416,7 +416,7 @@ export interface SessionsStoreState {
 
   /** Usage, mode and command updates patch top-level fields; everything else
    *  goes through the messages reducer (applyUpdate). */
-  applyBridgeUpdate: (notification: SessionNotification) => void;
+  applyBridgeUpdate: (notification: SessionNotification, onTurnFailure?: (chatId: string) => void) => void;
   /** Local transcript content already grouped by one provider flush. Controls
    * and cloud notifications keep their individual, ordered reducer path. */
   applyBridgeTranscriptUpdates: (notifications: readonly SessionNotification[]) => void;
@@ -1075,7 +1075,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
     flush();
   },
 
-  applyBridgeUpdate: (notification) => {
+  applyBridgeUpdate: (notification, onTurnFailure) => {
     // The engine-stamped chatId wins over the executionId→chatId index, which can
     // be stale mid force-respawn or before an agent's executionId is stored.
     // Routing by the index alone silently dropped agent content.
@@ -1275,11 +1275,14 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         });
       } else {
         const terminalState = upd.state;
+        // Only an accepted ending may pause the queue. Publish that pause
+        // before clearing activity so completion observers see it.
+        if (terminalState === "failed" || upd.stopReason === "blocking_limit") onTurnFailure?.(chatId);
         set(state => ({
           sessions: {
             ...state.sessions,
             [chatId]: {
-              ...slot,
+              ...state.sessions[chatId],
               // Keep an already classified failure. A re-adopted terminal
               // turn without a live failure settles to ready; its durable
               // turn row supplies the saved stopped/failed presentation.
