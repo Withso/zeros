@@ -145,7 +145,7 @@ export function requestCloudGithubPrFor(workspaceId: unknown, op: string, input:
   return requestCloudGithubPr(scope.target, op, input, ...(scope.repository ? [scope.repository] : []));
 }
 
-/** Whether Merge when ready can reach this workspace's PR: Local always (an older engine reports no auto-merge
+/** Whether Auto-merge can reach this workspace's PR: Local always (an older engine reports no auto-merge
  * fields, so nothing offers it), cloud only where the control plane says it accepts gh.prAutoMerge. */
 export function githubAutoMergeReachable(workspaceId: string): boolean {
   try {

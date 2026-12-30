@@ -48,6 +48,21 @@ afterEach(async () => {
   for (const workspace of [LOCAL, CLOUD]) forgetPrCachesForWorkspace(workspace);
 });
 
+it.each([["Local", LOCAL], ["cloud", CLOUD]])("cancels auto-merge for the displayed %s revision and refreshes", async (_label, workspaceId) => {
+  let armed = true;
+  const cancelAutoMerge = vi.fn(async () => { armed = false; });
+  const review = provider(`github:cancel-${workspaceId}`, {
+    getPr: async () => ({ ...pr, autoMerge: armed ? { method: "squash", enabledAt: 1 } : null }),
+    cancelAutoMerge,
+  });
+  await prefetchReviewLiveData(review, workspaceId, 42);
+  await act(async () => root.render(createElement(Probe, { provider: review, workspaceId })));
+  expect(live!.snap.pr?.autoMerge).toBeTruthy();
+  await act(async () => { await live!.cancelAutoMerge!(); });
+  expect(cancelAutoMerge).toHaveBeenCalledWith({ workspaceId, hostOrigin: "github.com", reviewRef: "42", revision: { headSha: HEAD } });
+  expect(live!.snap.pr?.autoMerge).toBeNull();
+});
+
 describe("Re-run failed", () => {
   it.each([["Local", LOCAL], ["cloud", CLOUD]])("re-runs the head the %s reader saw and rereads its checks", async (_label, workspaceId) => {
     const review = provider(`github:rerun-${workspaceId}`);

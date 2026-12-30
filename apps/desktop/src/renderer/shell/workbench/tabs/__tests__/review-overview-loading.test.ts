@@ -311,6 +311,20 @@ it("keeps a draft Ready action available while merge status reads are unknown", 
   expect(unavailableHtml).toContain("Merge readiness unavailable");
 });
 
+it("keeps a confirmed conflict and Cancel visible if Review cannot read the checks", () => {
+  const pr = { state: "ready", mergeableState: "dirty", baseBranch: "main", autoMerge: { method: "squash", enabledAt: 1 } } as PR;
+  const view = derivePrStatusView({ pr, branch: "feature", checks: null, timeline: null });
+  const props = {
+    view, pr, provider: {} as ReviewProvider, unavailable: true, islandKind: "merge-conflicts",
+    agentWorking: true, acting: null, busy: false, commitCount: null, baseBranch: "main",
+    onMerge: () => {}, onMarkReady: () => {}, onCancelAutoMerge: () => {}, onAddToChat: () => {},
+  };
+  const html = renderToString(createElement(PrStatusCard, props));
+  expect(html).toContain("Conflicts with main");
+  expect(html).toContain("Cancel");
+  expect(renderToString(createElement(PrStatusCard, { ...props, confirmed: false }))).not.toContain("Cancel");
+});
+
 it("replaces the branch loading sentence with a shaped skeleton", () => {
   const html = renderToString(createElement(GitStatusCard, {
     state: null,

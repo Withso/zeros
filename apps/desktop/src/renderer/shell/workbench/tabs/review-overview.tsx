@@ -617,6 +617,7 @@ export function PrStatusCard({
   commitCount,
   baseBranch,
   onMerge,
+  onCancelAutoMerge,
   onMarkReady,
   onAddToChat,
   approve,
@@ -637,14 +638,16 @@ export function PrStatusCard({
   commitCount: number | null;
   baseBranch: string;
   onMerge: (method: ReviewMergeMethod) => void;
+  onCancelAutoMerge?: () => void;
   onMarkReady: () => void;
   onAddToChat: (text: string) => void;
   /** Present when the viewer may approve: an open, ready PR someone else opened that they have not approved yet. */
   approve?: { login: string; busy: boolean; onApprove: () => void } | null;
 }) {
   const readyAction = view.action === "ready" && confirmed;
-  if (loading && !readyAction) return <PrStatusLoadingCard action={view.action !== null} />;
-  if (unavailable && !readyAction) return <PrStatusUnavailableCard />;
+  const armed = !!pr.autoMerge && confirmed;
+  if (loading && !readyAction && !armed) return <PrStatusLoadingCard action={view.action !== null} />;
+  if (unavailable && !readyAction && !armed) return <PrStatusUnavailableCard />;
   const mergeDisabledReason = agentWorking
     ? AGENT_WORKING_REASON
     : mergeabilityChecking
@@ -657,7 +660,7 @@ export function PrStatusCard({
     : loading
       ? view.detail
       : [view.detail, view.done].filter(Boolean).join(" · ");
-  const blockers = statusUnknown ? [] : view.blockers;
+  const blockers = statusUnknown && !armed ? [] : view.blockers;
   const Verdict = VERDICT_ICON[view.tone];
   return (
     <div data-review-pr-status={loading ? "loading" : unavailable ? "unavailable" : ""} aria-busy={loading || undefined} className={REVIEW_CARD}>
@@ -667,7 +670,7 @@ export function PrStatusCard({
           <span className="text-fg1 truncate text-xs font-medium">{view.title}</span>
           {summary ? <span data-review-pr-status-summary="" title={summary} className="text-fg3 min-w-0 truncate text-3xxs leading-4">{summary}</span> : null}
         </div>
-        {view.action === "merge" && approve && !statusUnknown ? (
+        {(view.action === "merge" || armed) && approve && !statusUnknown ? (
           <ApproveAction
             login={approve.login}
             busy={approve.busy}
@@ -685,6 +688,10 @@ export function PrStatusCard({
             baseBranch={baseBranch}
             onMerge={onMerge}
           />
+        ) : view.action === "cancel-auto-merge" && armed && onCancelAutoMerge ? (
+          <Button variant="secondary" disabled={!!acting} loading={busy} onClick={onCancelAutoMerge}>
+            Cancel
+          </Button>
         ) : view.action === "ready" ? (
           <ReadyAction
             reason={reviewActionBlockReason(islandKind, "ready") ??
