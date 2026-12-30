@@ -222,6 +222,9 @@ for (const shell of shells) {
       for (const [command, exitCode] of [["trap 'echo cleaned' EXIT\necho did", 0], ["trap 'echo cleaned' EXIT; echo did; exit 3", 3], ["set -e; trap 'echo cleaned' EXIT; echo did; false; echo not this", 1],
         ["trap 'code=$?; echo cleaned >&2; exit $((code + 1))' EXIT; echo did; exit 3", 4], ["word=$(trap 'echo cleaned' EXIT; echo did); (exit 3); echo \"$word\" | cat", 0]] as const)
         expect({ command, ...await run(shell, command) }).toMatchObject({ command, output: "did\ncleaned\n", exitCode });
+      // Where the shell leaves by itself, and the command says the code on its way out.
+      for (const [command, exitCode] of [["set -e\ntrap 'echo cleaned; exit 5' EXIT\necho did\nfalse\necho not this", 5], ["set -e\nclean() { code=$?; echo cleaned; exit $code; }\ntrap clean EXIT\necho did\nsh -c 'exit 3'\necho not this", 3]] as const)
+        expect({ command, ...await run(shell, command) }).toMatchObject({ command, output: "did\ncleaned\n", exitCode });
       // Undone by the command itself.
       expect(await run(shell, "trap 'echo cleaned' EXIT; echo did; trap - EXIT")).toMatchObject({ output: "did\n", exitCode: 0 });
       const stopped = await run(shell, "trap 'echo cleaned' EXIT; echo did; sleep 30; echo not this", { during: async it => { await it.prints("did"); it.stop(); } });

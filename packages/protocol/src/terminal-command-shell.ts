@@ -108,6 +108,8 @@ __zcmd_end() {
     [ -z "\${__zcmd_stop-}" ] || builtin trap "" INT
     # One within that comes before what would follow. Zsh goes on to it all the same.
     function exit { { __zcmd_last=$?; [ "\${BASH_SUBSHELL-1}" != 0 ] || __zcmd_programs; ( builtin exit $__zcmd_last ); } 2>/dev/null; builtin exit "$@" 2>/dev/null; }
+    # Zsh that leaves already only takes the code, and comes back to whoever called this.
+    __zcmd_again() { :; }
     ${trap.leave}; builtin exit "$__zcmd_code"
   fi
   { ${trap.gone}; } 2>/dev/null
