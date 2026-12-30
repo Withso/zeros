@@ -480,13 +480,17 @@ export class Tab {
 
   moved(): void {
     this.unsure = true;
-    const { contents, state: { refused }, tabs: { deps } } = this;
-    // What is on its way without a page yet may have asked before this.
-    if (!contents) { if (refused) this.open(this.state.url); return; }
+    const { contents, state: { refused, arriving }, tabs: { deps } } = this;
+    // What is on its way without a page yet may have asked before this, and would start in the wrong session.
+    if (!contents) { if (refused || arriving) this.open(this.state.url); return; }
     const mine = ++this.asked, still = () => mine === this.asked && !this.over && this.contents === contents;
     void Promise.all([deps.allowed(this.owner, this.hostId, this.workspaceId), deps.closedOff(this.owner, this.hostId, this.workspaceId)]).then(([, closedOff]) => {
       if (!still()) return;
-      if (closedOff !== this.closedOff) return this.open(this.state.url);
+      if (closedOff !== this.closedOff) {
+        // A page that is on its way may have been sure of the old one since.
+        this.unsure = true;
+        return this.open(this.state.url);
+      }
       this.unsure = false;
       if (this.state.refused) this.again();
     }).catch(error => {
