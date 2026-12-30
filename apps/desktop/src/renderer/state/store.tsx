@@ -52,6 +52,8 @@ export {
 // Survives ChatView's remount on chat switch, so the next mount restores the
 // last-typed state.
 export interface ComposerDraft {
+  /** A Cloud message returned for editing is sent on its own. */
+  beforeTakeBack?: ComposerDraft;
   text: string;
   attachments: ComposerAttachment[];
   /** TipTap editor state (text + inline mention/attachment pills). When
