@@ -5,6 +5,7 @@ import { useDocumentActive } from "@/renderer/state/use-document-active";
 import { loadWorkspaceFileRead } from "../../workspace-file-data-cache";
 import { bytesToBase64, workspaceMediaBytes } from "../../workspace-media-bytes";
 import { WorkbenchEmptyState } from "../tab-status";
+import { HtmlFileFrame } from "./html-file-frame";
 import { buildHtmlPreviewDocument, type HtmlPreviewAsset } from "./html-preview-document";
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -21,7 +22,7 @@ async function loadAsset(cwd: string, path: string): Promise<HtmlPreviewAsset | 
   return bytes ? { kind: "image", dataUrl: `data:${media.mimeType};base64,${bytesToBase64(bytes)}` } : null;
 }
 
-/** An HTML file drawn in a sandboxed, scriptless, opaque-origin frame. Nothing
+/** An HTML file drawn in a closed-off frame. Nothing
  *  in it runs or reaches the network; relative CSS and images come from the
  *  workspace. Built once per file content, while the viewer is visible. */
 export function HtmlPreview({
@@ -53,15 +54,7 @@ export function HtmlPreview({
   const shown = current?.document ?? built?.document;
   return (
     <div data-testid="html-preview" className="h-full min-h-0" aria-busy={!current || undefined}>
-      {shown && (
-        <iframe
-          sandbox=""
-          referrerPolicy="no-referrer"
-          title={`Preview of ${path.split("/").pop() ?? path}`}
-          srcDoc={shown}
-          className="block h-full w-full border-0"
-        />
-      )}
+      {shown && <HtmlFileFrame html={shown} title={`Preview of ${path.split("/").pop() ?? path}`} />}
     </div>
   );
 }

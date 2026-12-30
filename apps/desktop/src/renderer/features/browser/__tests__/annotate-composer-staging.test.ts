@@ -10,6 +10,7 @@ import {
   buildAnnotateComposerFiles,
   stageAnnotateNotesInComposer,
 } from "../annotate-composer-staging";
+import { htmlPageUrl } from "../annotate-html-page";
 import type { AnnotateElementItem, AnnotateRegionItem } from "../annotate-model";
 
 const read = (file: File) =>
@@ -130,5 +131,53 @@ describe("annotate notes in the chat composer", () => {
     const text = await read(files[0]);
     expect(text).toContain("picture: not available");
     expect(text).not.toContain("elements under it");
+  });
+});
+
+describe("notes on HTML pages in the chat composer", () => {
+  const file = htmlPageUrl({ kind: "file", path: "site/index.html" });
+  const artifact = htmlPageUrl({ kind: "artifact", id: "m1", title: "Quarter plan" });
+  const onPage = (n: number, pageUrl: string, text: string) => {
+    const made = note(n, [`i${n}`]);
+    return { ...made, pageUrl, items: made.items.map((each) => ({ ...each, href: "", text })) };
+  };
+
+  it("say the file, or the artifact, and the element's words instead of an address", async () => {
+    const [text] = buildAnnotateComposerFiles([onPage(1, file, "Our plans")], () => undefined);
+    expect(await read(text)).toBe(
+      "Note 1 on [1: h2]\n\nSelected element: <h2>\n  selector: #i1\n  file: site/index.html\n  text: Our plans",
+    );
+    const [card] = buildAnnotateComposerFiles([onPage(1, artifact, "")], () => undefined);
+    expect(await read(card)).toBe("Note 1 on [1: h2]\n\nSelected element: <h2>\n  selector: #i1\n  artifact: Quarter plan");
+  });
+
+  it("begin a list of several, each under its page", async () => {
+    const files = buildAnnotateComposerFiles([onPage(1, file, "A"), onPage(3, artifact, "B")], () => undefined);
+    expect(files.at(-1)!.name).toBe(ANNOTATE_NOTES_FILE);
+    const text = await read(files.at(-1)!);
+    expect(text.startsWith("2 notes on HTML pages\n\nNote 1 · site/index.html\nNote 1 on")).toBe(true);
+    expect(text).toContain("\n\nNote 3 · Quarter plan\nNote 3 on");
+    expect(text).not.toContain("url:");
+    expect(text).not.toContain("zeros-html");
+  });
+
+  it("describe an area the same way", async () => {
+    const area = { ...region("r1"), href: "" };
+    const files = buildAnnotateComposerFiles(
+      [{ pageUrl: file, segments: [{ type: "text", text: "Here " }, { type: "item", itemId: "r1" }], items: [area] }], () => undefined);
+    const text = await read(files.at(-1)!);
+    expect(text).toContain("(page px)\n  file: site/index.html\n  picture: not available");
+    expect(text).toContain("       selector: #card\n       text: Plan");
+    expect(text).not.toContain("url:");
+  });
+
+  it("leave a web page's text as it was", async () => {
+    const web = note(1, ["i1"]);
+    const files = buildAnnotateComposerFiles(
+      [{ ...web, segments: [...web.segments, { type: "item", itemId: "r1" }], items: [...web.items.map((each) => ({ ...each, text: "Our plans" })), region("r1")] }],
+      () => undefined);
+    const text = await read(files.at(-1)!);
+    expect(text).toContain("  selector: #i1\n  url: http://localhost:3000/login");
+    expect(text).not.toContain("text:");
   });
 });

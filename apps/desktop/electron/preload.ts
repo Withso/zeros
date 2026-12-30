@@ -322,6 +322,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "simulator_view_start",
   "simulator_view_stop",
   "iframe-picker:capture-region",
+  "html-frame:place-picker",
   "iframe:clear-cache",
   "iframe:clear-cookies",
 ]);

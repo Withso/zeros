@@ -192,6 +192,7 @@ import { removeEmptyLegacyDesignFolder } from "./legacy-design-folder";
 import { CHANNELS, isChannel, type Channel } from "../src/engine/runtime";
 import { migrateElectronIdentity } from "./migrate-identity";
 import { installFileMediaProtocol, registerFileMediaProtocolPrivileges } from "./file-media-protocol";
+import { guardHtmlFrames } from "./html-frames";
 import { guardArtifactFrames, installArtifactProtocol, registerArtifactProtocolPrivileges } from "./artifact-protocol";
 import {
   installDesignProtocol,
@@ -976,6 +977,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
     return { action: "deny" };
   });
   guardArtifactFrames(win.webContents);
+  guardHtmlFrames(win.webContents);
   win.webContents.on("will-navigate", (event, url) => {
     // Allow only the app's own document (dev server / packaged file://).
     if (isAppDocumentUrl(url)) return;
