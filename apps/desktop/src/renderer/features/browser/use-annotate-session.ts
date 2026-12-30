@@ -362,7 +362,8 @@ export function useAnnotateSession({
     [picks, pickIds],
   );
   const pickItemsRef = useRef(pickItems);
-  pickItemsRef.current = pickItems;
+  // Leaving Annotate empties the picks at once, and the note is kept after that.
+  if (annotating) pickItemsRef.current = pickItems;
 
   /** Keep the words of a note that stays open: the window may close before the note does. */
   const keepOpen = useCallback((current: AnnotateNoteDraftState) => {
