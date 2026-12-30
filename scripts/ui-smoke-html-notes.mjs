@@ -55,12 +55,11 @@ async function start(page, harnessBase) {
   /** One click, as a person does it, once the picker is on. A second one would leave the keyboard in the page, and a note saved
    * before its picture was taken goes without it. */
   const pick = async (target, text, options) => {
-    const before = main.taken();
     await expect(target.locator("xpath=ancestor::body")).toHaveCSS("cursor", "crosshair");
     await target.click(options);
     await expect(note.getByRole("textbox", { name: "Note" })).toBeFocused();
-    await expect.poll(main.taken).toBeGreaterThan(before);
-    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    const part = await note.locator("[data-annotate-pill]").last().getAttribute("data-annotate-pill");
+    await expect.poll(() => page.evaluate((item) => window.htmlNotes.pictured(item), part)).toBe(true);
     if (text) await page.keyboard.type(text);
   };
   await open();
@@ -136,13 +135,12 @@ export async function runHtmlNotesCardSmoke({ page, check, harnessBase }) {
   await pick(largePage.locator("h1"), "Say which week this is");
   const pictures = main.asked.filter((command) => command === "iframe-picker:capture-region").length;
   check("a click takes one picture", pictures === 1, `${pictures}`);
-  const steps = [];
-  for (let step = 0; step < 4; step += 1) {
+  const stands = async () => [await note.count(), await page.locator("[data-annotate-note]").count(), await bar.count(), await dialog.count()].join("");
+  for (const step of ["0111", "0011", "0001", "0000"]) {
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(250);
-    steps.push([await note.count(), await page.locator("[data-annotate-note]").count(), await bar.count(), await dialog.count()].join(""));
+    await expect.poll(stands).toBe(step);
   }
-  check("Esc leaves the note, then the picks, then Annotate, then the large view", steps.join() === "0111,0011,0001,0000", steps.join());
+  check("Esc leaves the note, then the picks, then Annotate, then the large view", true);
   await large();
   await dialog.getByRole("button", { name: TOGGLE }).click();
   await expect(note).toContainText("Say which week this is");
@@ -162,32 +160,41 @@ export async function runHtmlNotesCardSmoke({ page, check, harnessBase }) {
   const claims = `setInterval(() => { for (const type of ["toggle-request", "ready", "activate"]) parent.postMessage({ type: "zeros:picker:" + type }, "*");
     if (!window.quiet) parent.postMessage({ type: "zeros:picker:single-selected", payload: { selector: "h1", tag: "h1", rect: { x: 0, y: 0, width: 9, height: 9 }, click: { x: 1, y: 1 }, altKey: true } }, "*");
     if (window.closes) parent.postMessage({ type: "zeros-visualization-close" }, "*"); }, 40);`;
+  /** Until the app has heard the page say all of it a few times more. */
+  const hearsOut = () => page.evaluate(() => new Promise((done) => {
+    let left = 24;
+    const hear = () => { left -= 1; if (left === 0) { window.removeEventListener("message", hear); done(); } };
+    window.addEventListener("message", hear);
+  }));
   await open(`?artifact=${encodeURIComponent(`<h1>Free bread</h1><script>${claims}</script>`)}`);
   await large();
-  await page.waitForTimeout(400);
+  await hearsOut();
   check("a page can't start Annotate, open a note or write to the message box", await bar.count() === 0 && await note.count() === 0 && (await sent()).length === 0);
   const frameOf = async () => (await dialog.locator("iframe").elementHandle()).contentFrame();
   await (await frameOf()).evaluate(() => { window.quiet = true; window.closes = false; });
   await main.says("html-frame-toggle-annotate", { frameName: await dialog.locator("iframe").getAttribute("name") });
   await expect(bar).toBeVisible();
   await (await frameOf()).evaluate(() => { window.closes = true; });
-  await page.waitForTimeout(300);
+  await hearsOut();
   check("main's key press starts it, and the page can't close the large view under the notes", await bar.count() === 1 && await dialog.count() === 1);
   await (await frameOf()).evaluate(() => { window.closes = false; });
   await bar.getByRole("button", { name: "More page actions" }).click();
   await expect(page.getByRole("menu")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
-  await page.waitForTimeout(200);
-  check("Esc closes an open menu and nothing else", await bar.count() === 1 && await dialog.count() === 1);
+  // A dialog that closes stays there for its movement.
+  check("Esc closes an open menu and nothing else", await bar.count() === 1 && await dialog.getAttribute("data-state") === "open");
   await bar.getByRole("button", { name: "More page actions" }).click();
   const placed = () => main.asked.filter((command) => command === "html-frame:place-picker").length, first = placed();
   await page.getByRole("menuitem", { name: "Reload" }).click();
   await expect.poll(placed).toBe(first + 1);
   check("Reload starts the page again, and Annotate goes on in it", await bar.count() === 1);
+  const loaded = page.evaluate(() => new Promise((done) => { document.querySelector('[role="dialog"] iframe').addEventListener("load", () => done(), { once: true }); }));
+  await page.evaluate(() => {});
   await (await frameOf()).evaluate(() => { location.href = `data:text/html,<h1>Another page</h1>`; });
   await expect(largePage.locator("h1")).toHaveText("Another page");
   await expect(bar).toHaveCount(0);
-  await page.waitForTimeout(200);
-  check("a page that leaves by itself ends Annotate, and the next one gets no picker", placed() === first + 1 && await (await frameOf()).evaluate(() => !document.querySelector("style, [style]")));
+  await loaded;
+  const bare = await (await frameOf()).evaluate(() => !document.querySelector("style, [style]"));
+  check("a page that leaves by itself ends Annotate, and the next one gets no picker", placed() === first + 1 && bare);
 }

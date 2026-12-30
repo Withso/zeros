@@ -13,6 +13,7 @@ import { registerLiveChatFileStager } from "../features/agent/composer-file-atta
 import type { RendererContext } from "../features/agent/renderers/types";
 import { HtmlArtifactCard } from "../features/agent/renderers/visualization-card";
 import type { AgentToolMessage } from "../features/agent/use-agent-session";
+import { annotateScreenshot } from "../features/browser/annotate-notes-store";
 import { setActiveBridge } from "../platform/bridge/active-bridge";
 import { setPrefs } from "../shared/theme/store";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
@@ -88,6 +89,8 @@ const harness = {
     flushSync(() => root.render(<App key={(turn += 1)} card={card} path={path} mode={mode} />)),
   /** The agent changed a file. */
   write: async (path: string, content: string) => { files.set(path, content); await loadWorkspaceFileRead({ cwd: CWD, path, contentRevision: 0 }, { force: true }); },
+  /** Whether the app has the picture of a part that a note names. */
+  pictured: (item: string) => annotateScreenshot(item) !== undefined,
   page: PAGE,
 };
 declare global {

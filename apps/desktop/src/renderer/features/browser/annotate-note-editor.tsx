@@ -70,7 +70,7 @@ function AnnotatePillView({ node, selected }: ReactNodeViewProps) {
       ? `${annotateItemDetail(item)} · Inside a shadow root. The selector may change.`
       : annotateItemDetail(item);
   return (
-    <NodeViewWrapper as="span" contentEditable={false} data-annotate-pill="">
+    <NodeViewWrapper as="span" contentEditable={false} data-annotate-pill={itemId}>
       {item.kind === "region" ? (
         // The snapshot sits before its pill; hovering it lights the region too.
         <span onMouseEnter={() => onHoverItem(itemId)} onMouseLeave={() => onHoverItem(null)}>
