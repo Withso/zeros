@@ -18,6 +18,7 @@ import os from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
+import { localQuestionAlertAt } from "../../shared/local-agent-alerts";
 import { handoverQuestion } from "../../shared/agent-handover";
 import { ENGINE_DEBUG_MESSAGE, FAILED_CHECKS_MESSAGE } from "../../shared/failed-checks";
 import { withFiles } from "../../shared/remote-attachment-contract";
@@ -53,7 +54,7 @@ import { SteeringReceiptCapacityError, SteeringReceipts } from "./agents/steerin
 import { isCuratedModel } from "./agents/adapters/shared/curated-models";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openBoundedDirectorySync } from "./files/bounded-read-sync";
 
@@ -290,6 +291,7 @@ import { McpServerStartError } from "./agents/mcp-registration";
 import { noteMcpToolFailure } from "./agents/mcp-chat-notices";
 import {
   CONFIG_ROOT_ENV_VARS,
+  ambientAgentEnv,
   stripEngineAuthorityEnv,
 } from "./agents/adapters/shared/config-isolation";
 import { isRuntimeInjectionEnvName } from "./settings/env-names";
@@ -376,6 +378,7 @@ import { BootPhaseTimer } from "./boot-phase-timer";
 import { startStartupMaintenance } from "./startup-maintenance";
 import {
   startTurn as startTurnRow,
+  attachTurnSnapshot,
   finishTurn as finishTurnRow,
   updateTurnUsage,
   getTurn as getTurnRow,
@@ -524,6 +527,8 @@ const LOCAL_AGENT_NAMES: Readonly<Record<string, string>> = {
   claude: "Claude Code",
   codex: "Codex",
   cursor: "Cursor Agent",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
 };
 
 /** Renderer-authored Zeros controls with a documented session-scoped meaning.
@@ -1239,14 +1244,7 @@ export class ZerosEngine {
         if (!path.isAbsolute(command)) {
           throw new Error("login shell must be an absolute path");
         }
-        const env = stripEngineAuthorityEnv(
-          Object.fromEntries(
-            Object.entries(process.env).filter(
-              (entry): entry is [string, string] =>
-                typeof entry[1] === "string",
-            ),
-          ),
-        );
+        const env = stripEngineAuthorityEnv(ambientAgentEnv());
         const prepared = await repoTaskBoundaryFactory({
           executionId: `login-shell-path-${randomBytes(12).toString("hex")}`,
           cwd: this.root,
@@ -2305,7 +2303,12 @@ export class ZerosEngine {
           const sessionId = request.sessionId;
           this.sessionUpdateBatcher.flush(sessionId);
           this.touchActivePrompt(sessionId);
-          this.pendingQuestionRequests.set(questionId, { agentId, request, turnId: this.activePromptContexts.get(sessionId)?.turnId ?? null });
+          const turnId = this.activePromptContexts.get(sessionId)?.turnId ?? null;
+          const chatId = this.sessionChat.get(sessionId);
+          if (request.blocking && chatId && this.localOrchestration?.service.reportsToAgent(chatId, "question")) {
+            request = { ...request, localAlertAt: localQuestionAlertAt(Date.now()) };
+          }
+          this.pendingQuestionRequests.set(questionId, { agentId, request, turnId });
           const owner = this.router.ownerOf(sessionId);
           if (owner) this.questionOwner.set(questionId, owner);
           this.routeSessionScoped(
@@ -5416,7 +5419,7 @@ export class ZerosEngine {
               // A reload before the first prompt still needs the chat's prior
               // context. The first completed provider prompt retires this flag.
               resumedFresh: true,
-              ...(session.configOptions ? { configOptions: session.configOptions } : {}),
+              ...(session.configOptions ? { configOptions: session.configOptions, configRevision: session.configRevision } : {}),
               ...(session.modes ? { modes: session.modes } : {}),
               ...(session.models ? { models: session.models } : {}),
               ...(session.providerBinding
@@ -5786,6 +5789,9 @@ export class ZerosEngine {
             ),
             lastActivityAt: promptReceivedAt,
           };
+          // Adapter disposal after parent loss can look like Stop or a provider failure.
+          // Leave interrupted rows for startup recovery unless the user already stopped them.
+          const interruptedByExit = () => this.parentDeathExiting && !activePrompt.cancelledByUser;
           if (owner) activePrompt.ownerSettled = owner.claim.settled;
           this.activePromptContexts.set(msg.sessionId, activePrompt);
           // Snapshotting and prompt preparation are already accepted work.
@@ -5847,6 +5853,7 @@ export class ZerosEngine {
                 activePrompt.startedAt,
               );
             }
+            turnCtx = this.recordTurnStart(msg.sessionId, msg.userMessageId, activePrompt.startedAt);
             this.localUserMessagePersisted(msg.sessionId, activePrompt.turnId, msg.prompt, client, msg.bubble);
             preamble.mark("persist");
             const drive = driveFolders();
@@ -5857,12 +5864,7 @@ export class ZerosEngine {
                 chatId: activePrompt.chatId ?? undefined, turnId: activePrompt.turnId, author: msg.agentId,
               }).catch(() => undefined);
             }
-            // Record this turn: snapshot the work tree BEFORE the agent runs.
-            turnCtx = await this.beginTurn(
-              msg.sessionId,
-              msg.userMessageId,
-              activePrompt.startedAt,
-            );
+            turnCtx = await this.beginTurn(turnCtx);
             // The pre-turn worktree snapshot. Scales with the repo, not the
             // prompt — the phase most likely to own a slow preamble.
             preamble.mark("snapshot");
@@ -5893,7 +5895,7 @@ export class ZerosEngine {
             // A lifecycle that acquired the workspace while the pre-snapshot
             // was being built must leave no forever-"running" turn row. Do not
             // take a post snapshot here: cleanup owns the checkout now.
-            if (turnCtx) {
+            if (turnCtx && !interruptedByExit()) {
               finishTurnRow(turnCtx.chatId, turnCtx.turnId, {
                 endedAt: Date.now(),
                 stopReason: "workspace-lifecycle",
@@ -5985,7 +5987,8 @@ export class ZerosEngine {
             // can announce a stop in a window where it had no row to close yet
             // (a pre-snapshot still running past the deadline), and this is the
             // call that must still close it.
-            if (turnCtx && !activePrompt.turnRowSettled) {
+            const interrupted = interruptedByExit() && response.stopReason === "cancelled";
+            if (turnCtx && !activePrompt.turnRowSettled && !interrupted) {
               await this.finishTurn(
                 turnCtx,
                 response.stopReason === "cancelled" ? "cancelled" : "completed",
@@ -6032,7 +6035,7 @@ export class ZerosEngine {
             // adopted/reopened chat has the same recovery card. A cancelled or
             // superseded turn must never attach a late error to newer work.
             const publishesFailure = () =>
-              !stopped() && !activePrompt.terminalPublished &&
+              !interruptedByExit() && !stopped() && !activePrompt.terminalPublished &&
               this.activePromptContexts.get(msg.sessionId) === activePrompt;
             const runtimeCause = err instanceof AgentFailureError ? err.failure.runtimeCause : undefined;
             // Bounded by the probe timeout, and only for a published runtime
@@ -6089,7 +6092,7 @@ export class ZerosEngine {
                 }),
               );
             }
-            if (turnCtx && !activePrompt.turnRowSettled) {
+            if (turnCtx && !activePrompt.turnRowSettled && !interruptedByExit()) {
               // A user cancel can surface as a rejection instead of a clean
               // stopReason:"cancelled" (e.g. the SIGTERM'd subprocess tears
               // the stream down before the adapter can settle the turn).
@@ -8341,21 +8344,12 @@ export class ZerosEngine {
     );
   }
 
-  // ── Turn recording (v13: footer / per-turn changes / reset) ──────────
-  //
-  // A turn = one prompt() round-trip. beginTurn snapshots the work tree BEFORE
-  // the agent runs (so "pre" is the state before this turn's edits) and records
-  // a running row; finishTurn snapshots AFTER, attributes the changed files from
-  // THIS turn's own tool calls, and finalizes the row. Both are best-effort —
-  // they must NEVER throw into or delay-fail the live prompt path.
-
-  /** Begin recording a turn. Returns null when the session isn't chat-bound or
-   *  has no folder (nothing to record / snapshot). */
-  private async beginTurn(
+  /** Persist the running row before Drive or Git can yield. A crash here still needs a retryable turn. */
+  private recordTurnStart(
     sessionId: string,
-    userMessageId?: string,
-    startedAt: number = Date.now(),
-  ): Promise<TurnSnapshotContext | null> {
+    userMessageId: string | undefined,
+    startedAt: number,
+  ): TurnSnapshotContext | null {
     try {
       const chatId = this.sessionChat.get(sessionId);
       if (!chatId) return null;
@@ -8387,10 +8381,27 @@ export class ZerosEngine {
         }
       }
       if (!turnId) {
-        turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        turnId = `turn-${randomUUID()}`;
       }
       const startIndex = msgs.length;
       const agentId = this.sessionAgent.get(sessionId) ?? null;
+      startTurnRow({
+        chatId, turnId, folder, agentId, summary, startedAt, preSnapshot: null,
+        workspaceId: loc?.workspaceId ?? resolveWorkspaceIdForFolder(folder),
+      });
+      return {
+        sessionId, chatId, turnId, folder, root: folder, workspaceId: loc?.workspaceId ?? null,
+        startIndex, startedAt, pre: null, skippedFiles: [], beforeUntracked: [], isGit: false,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async beginTurn(turn: TurnSnapshotContext | null): Promise<TurnSnapshotContext | null> {
+    if (!turn) return null;
+    const { chatId, turnId, startedAt, sessionId, folder } = turn;
+    try {
       const isGit = await isGitWorkTree(folder);
       // Anchor everything at the worktree TOP, not the (possibly sub-)folder:
       // `git add -A` from a subdir with the empty scratch index would capture
@@ -8426,36 +8437,17 @@ export class ZerosEngine {
       }
       if (isGit && !pre) skippedFiles.push({ path: "" });
       const beforeUntracked = savedUntracked(untracked);
-      startTurnRow({
-        chatId,
-        turnId,
-        // A new workspace's first turn can start before its chat's cached id
-        // is filled in; resolve the folder so the turn is still its workspace's.
-        workspaceId: loc?.workspaceId ?? resolveWorkspaceIdForFolder(folder),
-        // Store the worktree root — all turn paths/snapshots are relative to it,
-        // and reset/diff (service.ts) run their git ops in this directory.
-        folder: root,
-        agentId,
-        summary,
-        startedAt,
-        preSnapshot: pre, skippedFiles, beforeUntracked,
-      });
-      const checkpoint: TurnSnapshotContext = {
-        sessionId,
-        chatId,
-        turnId,
-        folder,
-        root,
-        workspaceId: loc?.workspaceId ?? null,
-        startIndex,
-        startedAt,
-        pre, skippedFiles, beforeUntracked: beforeUntracked ?? [],
-        isGit,
+      if (isGit && !attachTurnSnapshot({
+        chatId, turnId, startedAt, folder: root, preSnapshot: pre, skippedFiles, beforeUntracked,
+      })) return null;
+      const checkpoint = {
+        ...turn, root, pre, skippedFiles, beforeUntracked: beforeUntracked ?? [], isGit,
       };
       this.latestTurnCheckpoints.set(sessionId, checkpoint);
       return checkpoint;
     } catch {
-      return null;
+      // A failed capture must still let the provider's real ending settle the row.
+      return turn;
     }
   }
 
@@ -8815,7 +8807,10 @@ export class ZerosEngine {
         if (pinned) assertPageScope();
         return this.workspace.handle(op,params,{hostLocalResources:client.kind==="local",remote:hostRelay,
           ...(op === "gh.prObserved" && client.kind === "local" && !hostRelay
-            ? { pullRequestReadings: () => this.pullRequests.watch.observations() }
+            ? { pullRequestReadings: (refresh: boolean) => {
+                if (refresh) this.pullRequests.watch.refreshRows();
+                return this.pullRequests.watch.observations();
+              } }
             : {}),
           ...((op === "gh.autoFix" || op === "gh.setAutoFix" || op === "gh.autoFixAgain") && client.kind === "local" && !hostRelay ? { autoFix: this.pullRequests.autoFix } : {}),
           ...(op === "gh.prOrganizations" && client.kind === "local" && !hostRelay
@@ -9465,6 +9460,8 @@ export class ZerosEngine {
         sessionId: prompt.sessionId,
         update: {
           sessionUpdate: "turn_state",
+          ...((state === "completed" || state === "failed") && prompt.chatId
+            ? this.localOrchestration?.service.localAlertHints(prompt.chatId, "done", prompt.turnId) : {}),
           turnId: prompt.turnId,
           state,
           startedAt: prompt.startedAt,
@@ -9535,8 +9532,7 @@ export class ZerosEngine {
           ended: this.terminalPromptContexts.has(prompt) || !this.activePromptIsLive(prompt),
         };
       },
-      currentModeId: (executionId) =>
-        this.sessionLoadResponses.get(executionId)?.modes?.currentModeId ?? null,
+      session: (executionId) => this.sessionLoadResponses.get(executionId),
       chatForExecution: (executionId) => this.sessionChat.get(executionId) ?? null,
       activeChatIds: () => Array.from(this.activePromptContexts.values()).flatMap(prompt => prompt.chatId ? [prompt.chatId] : []),
       ownerStopped: chatId => { this.localOrchestration?.service.onHumanStop(chatId); this.pullRequests?.autoFix.stopped(chatId); },
@@ -10589,6 +10585,7 @@ export class ZerosEngine {
           sessionId, resolvedCwd: cwd, cols: msg.cols, rows: msg.rows, env,
           ...(msg.scrollbackBytes === undefined ? {} : { scrollbackBytes: msg.scrollbackBytes }),
           startCommand: { text: run, token: starting.token, read: (data) => starting.command.read(data) },
+          onSpawned: (pid) => { starting.pid = pid; },
         });
         return true;
       });
@@ -10896,7 +10893,7 @@ export class ZerosEngine {
     if (!Number.isFinite(parentPid) || parentPid <= 0) return;
 
     const selfExit = (why: string): void => {
-      if (this.parentDeathExiting) return;
+      if (this.parentDeathExiting || this.teardown) return;
       this.parentDeathExiting = true;
       console.log(`[Zeros] ${why} — engine self-exiting`);
       // Bounded graceful stop, mirroring cli.ts shutdown: a wedged adapter

@@ -5,7 +5,7 @@ import { isElectron, nativeInvoke } from "../platform/runtime";
 import type { SidebarWorkspaceSignal } from "./sidebar-view-model";
 import { sidebarRowStatus } from "./sidebar-workspace-row-meta";
 
-/** Workspaces whose row reads Done or waits on you (Needs input, Needs
+/** Workspaces whose row reads Done, Failed or waits on you (Needs input, Needs
  * approval, Plan ready): one each, however many of its chats do. */
 export function dockBadgeCount(
   workspaces: readonly Workspace[],
@@ -23,7 +23,8 @@ export function dockBadgeCount(
       unread: signal.unread,
       note: signal.note,
     })?.tone;
-    if (tone === "attention" || tone === "done") count += 1;
+    if (tone === "attention" || tone === "done" ||
+        (signal.unread === "failed" && !signal.setupFailed && !signal.cloudError && tone === "failed")) count += 1;
   }
   return count;
 }

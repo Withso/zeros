@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as drafts from "../composer-live-drafts";
 import type { Me } from "../../team/control-plane";
 import { cloudWorkspaceAccountAccess } from "../../team/cloud-workspace-account-access";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
@@ -133,7 +134,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
     notifyAgentSendFailure: failureNotice,
     redactLogSecrets: (s: string) => s, crypto: { randomUUID: () => `message-${++sequence}` },
     capUserAppend: (messages: unknown[], message: unknown) => [...messages, message], evictUnretainedTranscripts: vi.fn(),
-    hasPromptAttachmentReferences: () => false, refreshPromptAttachments: vi.fn(), toast: toasts, drainOrDropQueue: vi.fn(), drainAfterTranscript: vi.fn(), acceptsProvisionalLocalSend, persistAuthPrompt: vi.fn(),
+    hasPromptAttachmentReferences: () => false, refreshPromptAttachments: vi.fn(), toast: toasts, settleSendQueue: vi.fn(), drainAfterTranscript: vi.fn(), acceptsProvisionalLocalSend, persistAuthPrompt: vi.fn(),
     HYDRATE_WINDOW: 100, hydrateInFlightRef: { current: new Map() }, pendingHydratesRef: { current: new Set() },
     transcriptRereadsRef: { current: new TranscriptRereads() }, cloudRetryAfterMs, retryableCloudRequest,
     takeFreshLocalChat: () => false, consumeFreshCloudChat: () => false, localTranscriptCache: { peek: () => null, read: async () => null },
@@ -153,7 +154,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
   let current: any = draft, taken: any, following = false;
   const clear = vi.fn(() => { current = { ...draft, displayText: "", attachments: [], segments: [], json: {} }; });
   const dispatch = vi.fn(), localSend = vi.fn(async () => {}), cloudError = vi.fn();
-  const composer: any = { ...lifecycle, getFollowUpBehavior, hasDesignFrameAttachmentSelection, chatId: "chat", readOnly: false, cloudComputerV2: cloud, chatThread: workspace.chats[0], workspaceProvisioning: false,
+  const composer: any = { ...lifecycle, beginCloudComposerSend: drafts.beginCloudComposerSend, getFollowUpBehavior, hasDesignFrameAttachmentSelection, chatId: "chat", readOnly: false, cloudComputerV2: cloud, chatThread: workspace.chats[0], workspaceProvisioning: false,
     sleepRules: cloud, cloudWorkspaceKey, sentCloudDraft: vi.fn(),
     session: { transcriptState: resident ? "resident" : "loading", status: "reconnecting", agentId: "codex", startSession: vi.fn(async () => {}),
       sendPrompt: cloud ? (...args: unknown[]) => provider.actions.sendPrompt("chat", ...args.slice(0, 5), undefined, args[5], args[6], args[7], args[8], args[9]) : localSend },
@@ -188,6 +189,16 @@ function harness(cloud = true, status = "stopped", resident = true) {
 }
 
 describe("cloud composer readiness queue", () => {
+  it.each([false, true])("finishes a retry after switching away during startup only if still writable (readOnly %s)", async readOnly => {
+    const retryAgentTurn = vi.fn(async () => {});
+    const prompt = { id: "refused" };
+    const context = { chatId: "original", interactive: false, readOnly, agentSessions: {}, dispatch: vi.fn(),
+      askAutoFix: vi.fn(), retryAgentTurn, useCallback: (fn: unknown) => fn, prompt };
+    await vm.runInNewContext(callbacks(ast, ["retryTurn"]) + "\nactions.retryTurn(prompt, [], false)", context);
+    if (readOnly) expect(retryAgentTurn).not.toHaveBeenCalled();
+    else expect(retryAgentTurn).toHaveBeenCalledExactlyOnceWith({ chatId: "original", prompt, events: [], newChat: false }, expect.anything());
+  });
+
   it.each([[false, false], [true, false], [false, true], [true, true]])("saves what the box shows once a message is out, but not an earlier one that nobody changed (cloud: %s, shown: %s)", async (cloud, shown) => {
     const h = harness(cloud, "ready"), held = deferred();
     encoding.run.mockImplementation(async () => { await held.promise; return { blocks: [], bubbleAttachments: [], bubbleAttachmentById: new Map(), skipped: [] }; });
@@ -1232,4 +1243,74 @@ it("captures Cloud Design context before handoff and supplies it to the Cloud qu
   await h.send();
   expect(atHandoff).toBe(true);
   expect(h.composer.cloudQueuedPrompt.mock.calls[0]?.[0].prepareAdditional).toBe(prepare);
+});
+
+it("sends the taken-back message by itself and restores the draft it set aside", async () => {
+  const h = harness(true, "ready");
+  const before = { text: "Keep this draft", attachments: [], json: { text: "Keep this draft" } };
+  h.composer.composerLiveRef.current.beforeTakeBack = before;
+  h.composer.setComposerContent = vi.fn();
+  h.composer.session.sendPrompt = vi.fn(async (...args: Array<() => void>) => { args[5]!(); });
+  h.ready();
+  await h.send();
+  expect(h.composer.session.sendPrompt.mock.calls[0][1]).toBe("Inspect this attachment");
+  expect(h.composer.setComposerContent).toHaveBeenCalledWith({ json: before.json, attachments: [] });
+  expect(h.composer.composerLiveRef.current).toEqual(before);
+  expect(h.dispatch).toHaveBeenCalledWith({ type: "SET_CHAT_DRAFT", chatId: "chat", draft: before });
+});
+
+it("restores the previous draft when the edited message waits for setup", async () => {
+  const h = harness(true, "ready");
+  const before = { text: "Keep this draft", attachments: [], json: { text: "Keep this draft" } };
+  h.composer.composerLiveRef.current.beforeTakeBack = before;
+  h.composer.setComposerContent = vi.fn();
+  h.composer.workspaceProvisioning = true;
+  await h.send();
+  expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "PARK_TURN" }));
+  expect(h.composer.setComposerContent).toHaveBeenCalledWith({ json: before.json, attachments: [] });
+  expect(h.composer.composerLiveRef.current).toEqual(before);
+});
+
+it.each(["words", "file", "empty"])("Escape with a draft set aside and %s in the box", kind => {
+  const h = harness(true, "ready"), before = { text: "Older", attachments: [], json: { text: "Older" } };
+  h.composer.composerLiveRef.current.beforeTakeBack = before;
+  h.composer.queueKeysRef = { current: { escape: () => false } };
+  h.composer.escapeCanvasComposer = () => false;
+  h.composer.setComposerContent = vi.fn();
+  h.composer.serializeComposerState = () => ({ isEmpty: kind === "empty", displayText: kind === "words" ? "Edit" : "",
+    attachments: kind === "file" ? h.draft.attachments : [] });
+  let escape = "";
+  ast.forEachChild(function find(node) {
+    if (ts.isPropertyAssignment(node) && node.name.getText(ast) === "onEscape" && node.initializer.getText(ast).includes("queueKeysRef"))
+      escape = node.initializer.getText(ast);
+    ts.forEachChild(node, find);
+  });
+  const handled = vm.runInNewContext(ts.transpileModule(`(${escape})()`, { compilerOptions: { target: ts.ScriptTarget.Latest } }).outputText, h.composer);
+  expect(handled).toBe(kind === "empty");
+  if (kind === "empty") expect(h.composer.setComposerContent).toHaveBeenCalledWith({ json: before.json, attachments: [] });
+  else expect(h.composer.setComposerContent).not.toHaveBeenCalled();
+});
+
+it("waits to set aside a draft until the outgoing message has left the editor", async () => {
+  const h = harness(true, "ready"), commit = deferred(), https = deferred();
+  h.composer.setLiveChatDraft = drafts.setLiveChatDraft;
+  drafts.setLiveChatDraft("chat", { text: h.draft.displayText, attachments: [] });
+  h.composer.session.sendPrompt = async (...args: Array<() => void>) => {
+    await commit.promise;
+    args[5]!();
+    await https.promise;
+  };
+  const sending = h.send();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drafts.pendingCloudComposerSend("chat")).toBeDefined();
+    expect(drafts.getLiveChatDraft("chat")?.text).toBe(h.draft.displayText);
+    commit.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drafts.pendingCloudComposerSend("chat")).toBeUndefined();
+    expect(drafts.getLiveChatDraft("chat")?.text).toBe("");
+  } finally {
+    commit.resolve(); https.resolve(); await sending;
+    drafts.setLiveChatDraft("chat", null);
+  }
 });

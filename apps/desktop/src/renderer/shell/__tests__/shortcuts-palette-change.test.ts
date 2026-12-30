@@ -405,6 +405,19 @@ describe("off and back", () => {
     expect(saved).toEqual({ "search-files": { keys: "⌃⌘P", code: "KeyP", off: true } });
   });
 
+  it.each(["focus-message-box", "add-selection-to-chat"])("resets %s without replacing the other standard action", async (id) => {
+    await open();
+    await type("⌘L");
+    await click(item(id));
+    await press(...P);
+    expect(saved[id]?.keys).toBe("⌃⌘P");
+    await click(button("Reset"));
+    expect(message(id)).toBeNull();
+    expect(saved).toEqual({});
+    expect(end("add-selection-to-chat")).toContain("⌘L");
+    expect(end("focus-message-box")).toContain("⌘L");
+  });
+
   it("resets at once, or asks when the standard keys are taken", async () => {
     await open({ "search-files": { keys: "⌃⌘P", code: "KeyP" }, "open-folder": { keys: "⌘P", code: "KeyP" } });
     await click(button("Reset"));

@@ -175,6 +175,7 @@ import { useOpenBrowserInWorkbench } from "./workbench/use-open-browser";
 import { repositoryOriginUrl } from "./workbench/repository-switcher";
 import { useRemoteCheckout } from "./pr/remote-checkout";
 import { chatForAutoFix, getAutoFix, setAutoFix, useAutoFix } from "./pr/auto-fix";
+import { useGitShortcutTarget } from "./use-git-shortcut-keys";
 import { gitShortcutsFor, runGitShortcut, type GitShortcut } from "./pr/git-shortcuts";
 
 const GIT_ACTIONS: Partial<Record<PaletteAction, GitShortcut>> = {
@@ -324,13 +325,14 @@ function CommandPaletteSession({
       : null;
   // The repository the side panel's PR row shows.
   const computer = useRemoteCheckout(active.repositoryWorkspace, false);
-  const gitTarget =
+  const gitTarget = useGitShortcutTarget(
     ownedActive && active.repositoryWorkspace
       ? computer ?? {
           workspace: active.repositoryWorkspace,
           originUrl: repositoryOriginUrl(active.workspace, active.repositoryWorkspace, active.project?.originUrl ?? null),
         }
-      : null;
+      : null,
+  );
   const { id: workspaceId = "", prNumber = null, prState = null } = gitTarget?.workspace ?? {};
   const autoFixTarget = prNumber !== null && prState !== "merged" && prState !== "closed" ? { workspaceId, prNumber } : null;
   const autoFix = useAutoFix(autoFixTarget?.workspaceId ?? "", gitTarget?.workspace.path, autoFixTarget?.prNumber ?? null, true);

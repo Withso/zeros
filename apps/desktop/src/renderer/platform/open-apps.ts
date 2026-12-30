@@ -25,7 +25,7 @@ const DEFAULT_KEY = "open-in-default-app";
 /** Bump when main's app registry grows, so a profile detected by an older
  *  build probes once more for the new apps. */
 const DETECTED_REGISTRY_KEY = "open-in-detected-registry";
-const REGISTRY_REVISION = 3;
+const REGISTRY_REVISION = 4;
 
 type Listener = () => void;
 const listeners = new Set<Listener>();

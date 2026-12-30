@@ -39,6 +39,7 @@ const plain: InspectFolderResult = {
   sourceTool: "unknown",
 };
 const ready = { ...plain, isRepo: true, hasCommits: true, branch: "main" };
+const initialized = { ...ready, initializedHere: true };
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -63,18 +64,18 @@ describe("automatic folder Git setup", () => {
     expect(mocks.init).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(mocks.bridgeUpsert).toHaveBeenCalledTimes(1));
     finish();
-    expect(await pending).toEqual(ready);
+    expect(await pending).toEqual(initialized);
     expect(mocks.init).toHaveBeenCalledExactlyOnceWith("/folder");
     expect(mocks.inspect).toHaveBeenCalledExactlyOnceWith("/folder");
     expect(mocks.register).toHaveBeenLastCalledWith(
-      expect.objectContaining({ isGitRepository: true }),
+      expect.objectContaining({ isGitRepository: true, hasCommits: true }),
     );
   });
 
   it("creates the initial commit for Git without commits", async () => {
     expect(
       await prepareProjectFolder("/folder", { ...plain, isRepo: true }),
-    ).toEqual(ready);
+    ).toEqual(initialized);
     expect(mocks.init).toHaveBeenCalledTimes(1);
   });
 
@@ -106,7 +107,7 @@ describe("automatic folder Git setup", () => {
       prepareProjectFolder("/folder/", plain),
       prepareProjectFolder("/other", plain),
     ]);
-    expect(results).toEqual([ready, ready, ready]);
+    expect(results).toEqual([initialized, initialized, initialized]);
     expect(mocks.init.mock.calls).toEqual([["/folder"], ["/other"]]);
   });
 
@@ -116,7 +117,7 @@ describe("automatic folder Git setup", () => {
       "Disconnected",
     );
     expect(mocks.init).not.toHaveBeenCalled();
-    expect(await prepareProjectFolder("/folder", plain)).toEqual(ready);
+    expect(await prepareProjectFolder("/folder", plain)).toEqual(initialized);
   });
 
   it("preserves initialization errors and refuses an incomplete result", async () => {

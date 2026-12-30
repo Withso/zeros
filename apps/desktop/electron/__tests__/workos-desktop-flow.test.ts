@@ -4,7 +4,8 @@ import {
   WorkOSDesktopAuthorizationFlow,
   type WorkOSDesktopAuthorizationFlowDeps,
 } from "../workos-desktop-flow";
-import type { WorkOSDesktopSession } from "../workos-desktop-client";
+import { WorkOSDesktopAccountError } from "../workos-desktop-account";
+import { WorkOSDesktopClient, type WorkOSDesktopSession } from "../workos-desktop-client";
 
 const session: WorkOSDesktopSession = {
   accessToken: "access-token",
@@ -70,6 +71,10 @@ function setup(overrides: Partial<WorkOSDesktopAuthorizationFlowDeps> = {}) {
       return openedUrl;
     },
   };
+}
+
+function fetchFailure(code: string) {
+  return new TypeError("fetch failed", { cause: Object.assign(new Error("certificate"), { code }) });
 }
 
 function callbackState(openedUrl: string): string {
@@ -447,6 +452,69 @@ describe("WorkOS desktop hosted authorization", () => {
       expect(refused.lookup).toHaveBeenCalledOnce();
       expect(refused.onError).toHaveBeenCalledExactlyOnceWith("account_inactive");
     });
+  });
+
+  it.each([
+    ["no response", "exchange_unavailable"],
+    ["exchange certificate", "certificate_untrusted"],
+    ["key certificate", "certificate_untrusted"],
+    ["key offline", "exchange_unavailable"],
+    ["key malformed", "exchange_failed"],
+    ["HTTP 503", "exchange_failed"],
+    ["key check", "exchange_failed"],
+  ])("reports the right sign-in failure for %s", async (failure, reason) => {
+    const downloadKeys = failure === "key certificate" || failure === "key offline";
+    const verifyAccessToken = vi.fn(async () => {
+      if (failure === "key malformed") throw new TypeError("invalid token", { cause: new Error() });
+      throw new Error("key check failed");
+    });
+    const header = Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url");
+    const keys = vi.fn(async () => {
+      throw fetchFailure(failure === "key certificate" ? "UNABLE_TO_VERIFY_LEAF_SIGNATURE" : "ENOTFOUND");
+    });
+    const client = new WorkOSDesktopClient({
+      config: {
+        clientId: "client_example", issuer: "https://auth.example.test",
+        jwksUrl: "https://auth.example.test/keys", audience: "https://api.example.test",
+      },
+      fetch: async url => {
+        if (String(url) === "https://auth.example.test/keys") return keys();
+        if (failure === "exchange certificate") throw fetchFailure("SELF_SIGNED_CERT_IN_CHAIN");
+        if (failure === "no response") throw fetchFailure("ENETUNREACH");
+        if (failure === "HTTP 503") return Response.json({ code: "exchange_unavailable" }, { status: 503 });
+        return Response.json({
+          access_token: `${header}.e30.AA`, refresh_token: session.refreshToken,
+          user: { id: session.providerSubject, email: session.email, email_verified: true },
+        });
+      },
+      verifyAccessToken: downloadKeys ? undefined : verifyAccessToken,
+    });
+    const error = deferred<void>();
+    const onError = vi.fn(() => error.resolve());
+    const harness = setup({ client, onError });
+    await harness.flow.start();
+    harness.flow.acceptCallback({ state: callbackState(harness.openedUrl!), code: "fixture-code" });
+    await error.promise;
+    expect(keys).toHaveBeenCalledTimes(downloadKeys ? 1 : 0);
+    expect(verifyAccessToken).toHaveBeenCalledTimes(!downloadKeys && failure.startsWith("key ") ? 1 : 0);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(reason);
+    expect(harness.persistSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [fetchFailure("UNABLE_TO_GET_ISSUER_CERT_LOCALLY"), "certificate_untrusted"],
+    [fetchFailure("ECONNRESET"), "account_failed"],
+    [new WorkOSDesktopAccountError(403, "CERT_HAS_EXPIRED"), "account_failed"],
+  ] as const)("checks the source of account certificate failures (%s)", async (failure, reason) => {
+    const error = deferred<void>();
+    const onError = vi.fn(() => error.resolve());
+    const harness = setup({ onError, resolveAccountId: async () => { throw failure; } });
+    await harness.flow.start();
+    harness.flow.acceptCallback({ state: callbackState(harness.openedUrl!), code: "fixture-code" });
+    await error.promise;
+    expect(onError).toHaveBeenCalledExactlyOnceWith(reason);
+    expect(harness.persistSession).not.toHaveBeenCalled();
+    expect(harness.revokeSession).toHaveBeenCalledWith(session.accessToken);
   });
 
   it("still reports an unnamed exchange failure as the generic reason", async () => {

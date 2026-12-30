@@ -70,7 +70,7 @@ describe("Continue on new branch in the workspace menu", () => {
   it("is wired from the sidebar row, inert while an agent works or the cloud machine sleeps", () => {
     const source = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/shell/sidebar-workspace-row.tsx"), "utf8");
     expect(source).toMatch(/onContinue=\{canContinue \? continueOnNewBranch\.request : undefined\}/);
-    expect(source).toMatch(/continueDisabled=\{working \|\| modeSwitching \|\| cloudAsleep\}/);
+    expect(source).toMatch(/continueDisabled=\{ownWorking \|\| modeSwitching \|\| cloudAsleep\}/);
   });
 });
 

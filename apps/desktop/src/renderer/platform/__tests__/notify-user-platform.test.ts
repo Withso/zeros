@@ -276,6 +276,108 @@ describe("NotifyUser in the renderer", () => {
     expect(open.mock.calls).toEqual([[{ scheme: "zeros", kind: "workspace", id: "ws_a", source: "notification" }]]);
   });
 
+  it("passes helper origin only for marked Local completions and treats missing hints as personal", () => {
+    const store = useSessionsStore.getState(), stop = startNotifyUser();
+    const id = "origin", sessionId = "origin-execution";
+    try {
+      store.patchSession(id, { cwd: "/repo", sessionId, status: "streaming", agentId: "claude" });
+      const turn = (turnId: string, state: "running" | "completed", agentStarted?: boolean) =>
+        store.applyBridgeUpdate({ sessionId, update: { sessionUpdate: "turn_state", turnId, startedAt: 1, state, agentStarted } });
+      turn("one", "completed", true);
+      turn("two", "running");
+      turn("two", "completed");
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args)).toEqual([
+        { chatId: id, workspaceName: "", kind: "finished", agentStarted: true },
+        { chatId: id, workspaceName: "", kind: "finished" },
+      ]);
+    } finally { stop(); }
+  });
+
+  it("keeps a helper's failure classification and groups only results without a follower", () => {
+    const store = useSessionsStore.getState(), stop = startNotifyUser();
+    const alerts = () => state.invokes.filter(call => call.cmd === "notify_user_agent");
+    try {
+      for (const reportsToAgent of [true, false]) {
+        const id = reportsToAgent ? "reporting" : "independent";
+        store.patchSession(id, { cwd: "/repo", sessionId: id, status: "streaming", agentId: "claude" });
+        store.applyBridgeUpdate({ sessionId: id, update: {
+          sessionUpdate: "turn_state", turnId: id, startedAt: 1, state: "completed",
+          stopReason: "blocking_limit", agentStarted: true, reportsToAgent,
+        } });
+      }
+      expect(alerts()).toMatchObject([{ args: { chatId: "independent", kind: "failed", agentStarted: true } }]);
+    } finally { stop(); }
+  });
+
+  it("keeps a reporting helper quiet at completion without silencing the next turn", () => {
+    const store = useSessionsStore.getState(), stop = startNotifyUser();
+    const id = "helper-finish", sessionId = "helper-execution";
+    try {
+      store.patchSession(id, { cwd: "/repo", sessionId, status: "streaming", agentId: "claude" });
+      const turn = (turnId: string, state: "running" | "completed", reportsToAgent = false) =>
+        store.applyBridgeUpdate({ sessionId, update: { sessionUpdate: "turn_state", turnId, startedAt: 1, state, reportsToAgent } });
+      turn("one", "completed", true);
+      const alerts = () => state.invokes.filter(call => call.cmd === "notify_user_agent");
+      expect(alerts()).toHaveLength(0);
+      turn("two", "running");
+      turn("two", "completed");
+      expect(alerts()).toHaveLength(1);
+    } finally { stop(); }
+  });
+
+  it("times each followed question from opening, cancelling on answer, stop and teardown", () => {
+    vi.useFakeTimers();
+    const store = useSessionsStore.getState(), stop = startNotifyUser();
+    const id = "helper-question";
+    const ask = (questionId: string) => store.patchSession(id, { pendingQuestions: [{
+      questionId, request: { blocking: true, localAlertAt: Date.now() + 60_000 },
+    } as never] });
+    const alerts = () => state.invokes.filter(call => call.cmd === "notify_user_agent");
+    try {
+      store.patchSession(id, { cwd: "/repo", status: "streaming" });
+      ask("answered");
+      vi.advanceTimersByTime(59_999);
+      expect(alerts()).toHaveLength(0);
+      store.patchSession(id, { pendingQuestions: [] });
+      ask("still-open");
+      vi.advanceTimersByTime(59_999);
+      expect(alerts()).toHaveLength(0);
+      vi.advanceTimersByTime(1);
+      expect(alerts()).toMatchObject([{ args: { chatId: id, kind: "answer" } }]);
+      store.patchSession(id, { pendingQuestions: [], status: "ready" });
+      store.patchSession(id, { status: "streaming" });
+      ask("stopped");
+      store.patchSession(id, { lastStopReason: "cancelled", status: "ready" });
+      vi.advanceTimersByTime(60_000);
+      expect(alerts()).toHaveLength(1);
+      store.patchSession(id, { status: "streaming", lastStopReason: null });
+      ask("window-closed");
+      stop();
+      vi.advanceTimersByTime(60_000);
+      expect(alerts()).toHaveLength(1);
+    } finally { stop(); vi.useRealTimers(); }
+  });
+
+  it("resumes a followed question at its original deadline and never alerts for an older turn", () => {
+    vi.useFakeTimers();
+    const store = useSessionsStore.getState(), stop = startNotifyUser();
+    const ask = (id: string) => {
+      store.patchSession(id, { cwd: "/repo", status: "streaming", foregroundTurnId: id });
+      store.patchSession(id, { pendingQuestions: [{ questionId: id, request: {
+        blocking: true, localAlertAt: Date.now() + 1_000,
+      } } as never] });
+    };
+    try {
+      ask("replayed");
+      ask("replaced");
+      store.patchSession("replaced", { foregroundTurnId: "next" });
+      vi.advanceTimersByTime(1_000);
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent")).toMatchObject([
+        { args: { chatId: "replayed", kind: "answer", turnId: "replayed", agentStarted: true, followedQuestion: true } },
+      ]);
+    } finally { stop(); vi.useRealTimers(); }
+  });
+
   it("sends one alert per turn even after duplicate requests, later questions and completion", async () => {
     const store = useSessionsStore.getState();
     const local = "local-notification-chat";
@@ -362,6 +464,55 @@ describe("NotifyUser in the renderer", () => {
     expect(state.invokes.at(-1)).toEqual({ cmd: "notify_user_view", args: { chats: [] } });
     stop();
     expect(state.listeners.size).toBe(0);
+  });
+
+  it("notifies once when a Local turn fails with follow-ups still paused", () => {
+    const store = useSessionsStore.getState(), id = "local-failure", sessionId = "execution";
+    store.patchSession(id, { cwd: "/repo", sessionId, status: "streaming", agentId: "codex", foregroundTurnId: "turn",
+      messages: [{ id: "next", kind: "text", role: "user", text: "Next", createdAt: 1, queued: true }] });
+    store.setPendingLocalTurn(id, "turn");
+    const stop = startNotifyUser();
+    try {
+      store.applyBridgeUpdate({ sessionId, update: { sessionUpdate: "turn_state", turnId: "turn", startedAt: 1, state: "failed" } },
+        chatId => store.patchSession(chatId, { queuePaused: true, queuePauseReason: "turn-failed" }));
+      store.setPendingLocalTurn(id, null);
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args)).toEqual([
+        { chatId: id, kind: "failed", workspaceName: "" },
+      ]);
+    } finally {
+      stop();
+    }
+  });
+
+  it.each(["blocking_limit", "prompt_too_long"] as const)("alerts on a completed Claude turn stopped by %s", stopReason => {
+    const store = useSessionsStore.getState();
+    const id = "limit-" + stopReason;
+    store.patchSession(id, { sessionId: id, status: "streaming", agentId: "claude" });
+    const stop = startNotifyUser();
+    try {
+      store.applyBridgeUpdate({ sessionId: id, update: { sessionUpdate: "turn_state", turnId: "t",
+        state: "running", startedAt: 1 } });
+      store.applyBridgeUpdate({ sessionId: id, update: { sessionUpdate: "background_tasks_update",
+        tasks: [], waiting: false, activity: { state: "idle", startedAt: 1 } } });
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent")).toHaveLength(0);
+      store.applyBridgeUpdate({ sessionId: id, update: { sessionUpdate: "turn_state", turnId: "t",
+        state: "completed", startedAt: 1, stopReason } });
+      expect(state.invokes.find(call => call.cmd === "notify_user_agent")?.args).toMatchObject({ kind: "failed" });
+    } finally {
+      stop();
+    }
+  });
+
+  it.each(["auth-required", "ready"] as const)("alerts on a %s turn with a saved error", (status) => {
+    const store = useSessionsStore.getState();
+    store.patchSession("local", { status: "streaming", agentId: "claude" });
+    const stop = startNotifyUser();
+    try {
+      store.patchSession("local", { status, error: "Disconnected" });
+      expect(state.invokes.find(call => call.cmd === "notify_user_agent")?.args).toMatchObject({ kind: "failed" });
+    } finally {
+      stop();
+    }
   });
 
   it.each([["ready", "finished"], ["failed", "failed"]] as const)("notifies an attached Cloud chat's %s transition with its complete address", (status, kind) => {

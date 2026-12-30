@@ -1,10 +1,10 @@
+import { localAgentAlertDelay } from "../../../shared/local-agent-alerts";
 import { isAttentionUpdate } from "@zeros/protocol/agent-events";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, NOTIFY_USER_TOAST_EVENT, notifyUserViewKey,
   type AgentNotificationKind, type NotifyUserChat, type NotifyUserTarget } from "../../../shared/notify-user";
 import { chatInView, chatsInView, finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
-import { chatAgentActivity } from "../features/agent/agent-activity";
-import { cloudTurnEnding } from "../features/agent/cloud-turn-presentation";
+import { chatTurnFailed, chatAgentActivity } from "../features/agent/agent-activity";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import type { AgentSessionState } from "../features/agent/use-agent-session";
 import { toast } from "../shared/ui/primitives/elements";
@@ -166,7 +166,10 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
     ? cloudNotificationWorkspaceLabel(target.workspaceId)
     : localNotificationWorkspaceLabel(cwd);
   const { sessions, pendingLocalTurns } = useSessionsStore.getState();
-  const turnId = target.workspaceId ? pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId : undefined;
+  const followedQuestion = !target.workspaceId && kind === "answer" &&
+    sessions[chatId]?.pendingQuestions.find(q => q.request.blocking)?.request.localAlertAt !== undefined;
+  const agentStarted = followedQuestion || (!target.workspaceId && sessions[chatId]?.agentStarted);
+  const turnId = target.workspaceId || followedQuestion ? pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId : undefined;
   const settle = (shown: boolean) => {
     if (alertedTurns.get(chatId) !== claim) return;
     claim.pending = undefined;
@@ -182,6 +185,8 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
     notifyAgent(chatId, slot.cwd, next);
   };
   void nativeInvoke<boolean>("notify_user_agent", {
+    ...(agentStarted ? { agentStarted: true } : {}),
+    ...(followedQuestion ? { followedQuestion: true } : {}),
     ...target, workspaceName: workspaceName?.slice(0, 120) ?? "", ...optionalChatTitle(chatId), kind,
     ...(turnId ? { turnId } : {}),
   }).then(settle, () => settle(false));
@@ -195,7 +200,20 @@ export function notifyHandoutAsked(chatId: string, askId: string): void {
 }
 
 function subscribeAgentNotifications(): () => void {
-  return useSessionsStore.subscribe((next, previous) => {
+  const questions = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearQuestion = (id: string) => {
+    clearTimeout(questions.get(id));
+    questions.delete(id);
+  };
+  const unsubscribe = useSessionsStore.subscribe((next, previous) => {
+    for (const id of questions.keys()) {
+      const slot = next.sessions[id];
+      const before = previous.sessions[id];
+      if (!slot || next.cancellingChats.has(id) || slot.lastStopReason === "cancelled" ||
+          slot.pendingQuestions !== before?.pendingQuestions || slot.executionId !== before.executionId ||
+          (before.foregroundTurnId && slot.foregroundTurnId !== before.foregroundTurnId) ||
+          chatAgentActivity(slot, next.pendingLocalTurns[id]) === null) clearQuestion(id);
+    }
     if (next.sessions !== previous.sessions || next.pendingLocalTurns !== previous.pendingLocalTurns) {
       for (const id of alertedTurns.keys()) if (!next.sessions[id]) alertedTurns.delete(id);
       for (const [id, slot] of Object.entries(next.sessions)) {
@@ -215,20 +233,36 @@ function subscribeAgentNotifications(): () => void {
             next.cancellingChats.has(id) || slot.lastStopReason === "cancelled") continue;
         const wasAwaitingOwner = isAwaitingCloudTurnOwner(before, previousPending);
         if (slot.pendingPermission && (!before.pendingPermission || wasAwaitingOwner)) notifyAgent(id, slot.cwd, "approval");
-        else if (slot.pendingQuestions.some(question => question.request.blocking) &&
-            (wasAwaitingOwner || !before.pendingQuestions.some(question => question.request.blocking))) notifyAgent(id, slot.cwd, "answer");
+        else if (wasAwaitingOwner || slot.pendingQuestions !== before.pendingQuestions) {
+          const question = slot.pendingQuestions.find(q => q.request.blocking);
+          if (!question) continue;
+          const delay = isCloudWorkspace(slot.cwd) ? 0 : localAgentAlertDelay("answer", question.request);
+          if (delay) {
+            questions.set(id, setTimeout(() => {
+              questions.delete(id);
+              const state = useSessionsStore.getState(), current = state.sessions[id];
+              if (current?.pendingQuestions.includes(question) && current.lastStopReason !== "cancelled" &&
+                  !state.cancellingChats.has(id) && isOwnTurn(current.actingUserId)) notifyAgent(id, current.cwd, "answer");
+            }, delay));
+          } else if (wasAwaitingOwner || question.request.localAlertAt !== undefined ||
+              !before.pendingQuestions.some(q => q.request.blocking)) notifyAgent(id, slot.cwd, "answer");
+        }
       }
       for (const id of finishedChats(previous, next)) {
         const slot = next.sessions[id];
         if (!isOwnTurn(slot.actingUserId ?? previous.sessions[id]?.actingUserId) ||
             isAwaitingCloudTurnOwner(previous.sessions[id], previous.pendingLocalTurns[id])) continue;
         if (!slot.pendingPermission && !slot.pendingQuestions.some(question => question.request.blocking)) {
-          const failed = slot.status === "failed" || slot.turnFailed || cloudTurnEnding(slot)?.status === "failed";
-          notifyAgent(id, slot.cwd, failed ? "failed" : "finished");
+          const kind = chatTurnFailed(slot) ? "failed" : "finished";
+          if (isCloudWorkspace(slot.cwd) || localAgentAlertDelay(kind, slot) !== null) notifyAgent(id, slot.cwd, kind);
         }
       }
     }
   });
+  return () => {
+    unsubscribe();
+    for (const id of questions.keys()) clearQuestion(id);
+  };
 }
 
 let workspaceInView: string | null = null;

@@ -297,3 +297,23 @@ describe("PR action connection ownership", () => {
     expect(fixture.error).toHaveBeenCalledOnce();
   });
 });
+
+it("Create PR consumes only the taken-back message and restores the older draft", async () => {
+  const before = { text: "Save for later", attachments: [], json: textToDoc("Save for later") };
+  const draft = { text: "Describe this change", attachments: [], beforeTakeBack: before };
+  setLiveChatDraft("chat", draft);
+  const unregister = registerPrActionDraftOwner("chat", {
+    read: () => ({ isEmpty: false, json: textToDoc(draft.text), displayText: draft.text, segments: [{ type: "text", text: draft.text }], attachments: [] }),
+    clear: () => true,
+  });
+  try {
+    fixture.sendPrompt.mockImplementationOnce(async (...args) => { (args[7] as () => void)(); });
+    const onSettled = vi.fn();
+    useSendToActiveChat(folder)({ text: "Action text", autoAction: "create-pr", onSettled });
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+    expect(fixture.sendPrompt.mock.calls[0][1]).toContain(draft.text);
+    expect(fixture.sendPrompt.mock.calls[0][1]).not.toContain(before.text);
+    expect(getLiveChatDraft("chat")).toEqual(before);
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "SET_CHAT_DRAFT", chatId: "chat", draft: before });
+  } finally { unregister(); setLiveChatDraft("chat", null); }
+});

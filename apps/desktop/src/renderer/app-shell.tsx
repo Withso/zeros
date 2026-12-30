@@ -51,6 +51,8 @@ import {
 } from "./features/settings/migrate-legacy";
 import { AgentSessionsProvider } from "./features/agent/sessions-provider";
 import { startChatUnreadTracking } from "./features/agent/chat-unread";
+import { startFileRuns } from "./features/command-runs/file-runs";
+import { startCommandRuns } from "./features/command-runs/runs";
 import { requestAiChatTitle } from "./features/agent/chat-title";
 import { startChatTitleBackfill } from "./features/agent/chat-title-backfill";
 import { LimitResumeController } from "./features/agent/limit-resume-controller";
@@ -115,7 +117,7 @@ import { openRemoteWorkspace } from "./features/remote-hosts/open-remote-workspa
 import { toggleBothSides, useBothSidesToggle } from "./shell/both-sides";
 import { useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { useMenuAppCommands } from "./shell/menu-app-commands";
-import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
+import { useGitShortcutKeys, useGitShortcutTarget } from "./shell/use-git-shortcut-keys";
 import { useRemoteCheckout } from "./shell/pr/remote-checkout";
 import { repositoryOriginUrl } from "./shell/workbench/repository-switcher";
 import { ShellFrame } from "./shell/shell-frame";
@@ -358,6 +360,13 @@ function HydrateAiApiKey() {
  *  app session (chat-unread.ts). */
 function ChatUnreadTracking() {
   useEffect(() => startChatUnreadTracking(), []);
+  return null;
+}
+
+/** Hears what the commands of replies and files print, for the whole app session. */
+function CommandRuns() {
+  useEffect(() => startCommandRuns(), []);
+  useEffect(() => startFileRuns(), []);
   return null;
 }
 
@@ -764,7 +773,7 @@ function ShellRouter() {
         : null,
     [workspaceToolsAvailable, gitShortcutWorkspace, computer, active.workspace, active.project?.originUrl],
   );
-  useGitShortcutKeys(gitShortcutTarget);
+  useGitShortcutKeys(useGitShortcutTarget(gitShortcutTarget, activePage === "workspace"));
 
   // Toggle theme flips the resolved variant, not the stored mode: with the OS in
   // dark mode, "system" and "dark" look identical, so cycling modes could look dead.
@@ -1260,6 +1269,7 @@ export function AppShellBody() {
           <LocalLinkNavigation readChat={rowToThread} />
           <CloudWorkspaceLifecycle />
           <ChatUnreadTracking />
+          <CommandRuns />
           <ChatTitleBackfill />
           <LimitResumeController />
           <McpSignInNotifications />

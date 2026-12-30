@@ -9,10 +9,14 @@ import { useWorkspaceStore } from "../../state/workspace-store";
 import { CONTROL_PLANE_URL } from "../team/control-plane";
 import { getOrganizationStoreGeneration, getTeamStoreState, subscribeOrganizationSnapshots } from "../team/team-store";
 import { hasCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-access";
+import { attachmentOwner } from "./attachment-owner";
+import { messageToEditorContent } from "./composer-editor/reconstruct";
+import { editTakenBackMessage, pendingCloudComposerSend } from "./composer-live-drafts";
+import { withoutAutomaticDesignFrames } from "./design-frame-attachment";
 import { CloudPromptCoordinator } from "./cloud-prompt-coordinator";
 import { createCloudPromptJournal } from "./cloud-prompt-journal";
 import { promptTerminal, promptOwnerKey, type CloudPromptChannel, type CloudPromptOwner, type PromptJournalRecord } from "./cloud-prompt-channel";
-import { cloudPromptView, cloudPromptSessionPatch, cloudPromptHasLegacyActivity } from "./cloud-prompt-presentation";
+import { cloudPromptMessage, cloudPromptView, cloudPromptSessionPatch, cloudPromptHasLegacyActivity, cloudPromptWithdrawn } from "./cloud-prompt-presentation";
 import { cloudTurnEnding, cloudTurnStart } from "./cloud-turn-presentation";
 import { BLANK, useSessionsStore } from "./sessions-store";
 import type { QueuedEditPayload } from "./sessions-context";
@@ -102,6 +106,7 @@ export class CloudPromptRuntime {
   private restoredAccount?: string;
   private readonly restored = new Set<string>();
   private readonly channels = new Map<string, CloudPromptChannel>();
+  private readonly withdrawals = new Set<string>();
   private readonly stopFlights = new Map<string, { id: string; promise: Promise<boolean> }>();
   private activeChat?: string | null;
   private queued = false;
@@ -134,16 +139,46 @@ export class CloudPromptRuntime {
     for (const [key, value] of this.channels) if (!this.coordinator.owns(value)) this.channels.delete(key);
     return channel;
   }
+  private async restoreEdit(chatId: string, channel: CloudPromptChannel, id: string): Promise<void> {
+    const pending = pendingCloudComposerSend(chatId);
+    if (pending) await pending;
+    if (!this.coordinator.owns(channel)) return;
+    const payload = await channel.claimEdit(id);
+    if (!payload) return;
+    // Another send may have started while the journal transaction was running.
+    const startedDuringClaim = pendingCloudComposerSend(chatId);
+    if (startedDuringClaim) await startedDuringClaim;
+    if (!this.coordinator.owns(channel)) return;
+    const row = withoutAutomaticDesignFrames(cloudPromptMessage(payload));
+    const content = messageToEditorContent(row);
+    const source = attachmentOwner(cloudWorkspaceKey(channel.owner));
+    const state = useWorkspaceStore.getState();
+    const saved = editTakenBackMessage(chatId, { text: row.text, json: content.json,
+      attachments: content.attachments.map(file => ({ ...file, owner: source })) }, state.chatComposerDrafts?.[chatId]);
+    if (saved) state.dispatch({ type: "SET_CHAT_DRAFT", chatId, draft: saved });
+  }
   private publish(chatId: string, record: PromptJournalRecord): void {
+    const ownerKey = promptOwnerKey(record.owner), channel = this.channels.get(ownerKey);
+    // A reload or a lost reply can leave Edit waiting for its first confirmed status.
+    if (channel) for (const entry of record.entries) {
+      if (!entry.editRequested || entry.takeBack !== "withdrawn") continue;
+      const id = entry.payload.userMessageId, key = JSON.stringify([ownerKey, id]);
+      if (this.withdrawals.has(key)) continue;
+      this.withdrawals.add(key);
+      void this.restoreEdit(chatId, channel, id).catch(() => {
+        if (this.coordinator.owns(channel)) toast.error("Couldn’t restore the message.");
+      }).finally(() => this.withdrawals.delete(key));
+    }
     const state = useSessionsStore.getState(), slot = state.sessions[chatId];
     if (!slot || slot.cwd !== cloudWorkspaceKey(record.owner)) return;
     const refusedStop = record.stop?.state === "failed" ? record.stop.id : undefined;
     const retained = refusedStop ? Object.fromEntries(Object.entries(slot.cloudTurnPresentations ?? {}).map(([id, value]) =>
       [id, value.source === "stop" && value.operationId === refusedStop ? { startedAt: value.startedAt, status: "running" as const, source: "send" as const } : value])) : slot.cloudTurnPresentations;
+    const workspace = cloudWorkspaceDocument(record.owner);
     let view = cloudPromptView({ ...record, entries: record.entries.map(entry => {
       const presentation = retained?.[entry.payload.userMessageId];
       return presentation ? { ...entry, presentation } : entry;
-    }) }, cloudWorkspaceDocument(record.owner)?.status ?? "stopped", slot.cloudOutbox);
+    }) }, workspace?.status ?? "stopped", slot.cloudOutbox, workspace?.capabilities.promptTakeBack === 1);
     if (view.pendingId && cloudPromptHasLegacyActivity(slot, view)) view = { ...view, pendingId: undefined };
     if (view === slot.cloudOutbox) return;
     if (view.pendingId && !view.presentations?.[view.pendingId]) {
@@ -157,13 +192,13 @@ export class CloudPromptRuntime {
     // turn. Never consume a legacy sender's independent pending owner.
     const localTurn = state.pendingLocalTurns[chatId];
     // A resumed message is only ever this outbox's, also once the server refused it and it is gone.
-    const ownsPending = !localTurn || view.rows.some(row => row.id === localTurn) || isResumedMessageId(localTurn);
+    const ownsPending = !localTurn || view.rows.some(row => row.id === localTurn) || isResumedMessageId(localTurn) ||
+      localTurn === slot.foregroundTurnId && cloudPromptWithdrawn(slot, view);
     state.patchSession(chatId, patch, ownsPending ? pendingId : undefined);
-    const channel = this.channels.get(promptOwnerKey(record.owner));
     if (channel) for (const [id, value] of Object.entries(patch.cloudTurnPresentations ?? {})) {
       if (value !== slot.cloudTurnPresentations?.[id]) void channel.rememberPresentation(id, value).catch(() => {});
     }
-    if (record.entries.some(entry => promptTerminal(entry.state) && entry.state !== slot.cloudOutbox?.states[entry.payload.userMessageId])) {
+    if (record.entries.some(entry => entry.takeBack !== "withdrawn" && promptTerminal(entry.state) && entry.state !== slot.cloudOutbox?.states[entry.payload.userMessageId])) {
       const activeOwner = useWorkspaceStore.getState().activeChatId === chatId && this.context(chatId);
       if (channel && this.coordinator.owns(channel) && activeOwner &&
           promptOwnerKey(activeOwner) === promptOwnerKey(record.owner) && slot.transcriptState === "resident") {
@@ -246,6 +281,38 @@ export class CloudPromptRuntime {
     const receipt = channel.snapshot.entries.find(entry => entry.payload.userMessageId === savedId)?.receipt;
     if (receipt) options.accepted?.(receipt.sequence);
   }
+  async takeBack(chatId: string, id: string, edit: boolean): Promise<void> {
+    const owner = this.context(chatId);
+    if (!owner || cloudWorkspaceDocument(owner)?.capabilities.promptTakeBack !== 1) return;
+    const row = useSessionsStore.getState().sessions[chatId]?.cloudOutbox?.rows.find(item => item.id === id);
+    const key = JSON.stringify([promptOwnerKey(owner), id]);
+    if (this.withdrawals.has(key)) return;
+    if (!row?.cloudWaiting || !row.queuedEditable) return;
+    const channel = this.channel(owner);
+    this.withdrawals.add(key);
+    try {
+      let removed: boolean;
+      try {
+        removed = await channel.takeBack(id, edit);
+      } catch (error) {
+        if (!edit || !this.coordinator.owns(channel)) throw error;
+        // The server may have committed before the reply was lost.
+        await channel.refresh().catch(() => {});
+        if (!channel.snapshot.entries.some(entry => entry.payload.userMessageId === id && entry.takeBack === "withdrawn")) throw error;
+        removed = true;
+      }
+      if (!this.coordinator.owns(channel)) return;
+      if (!removed) {
+        toast.error("That message was already sent.");
+        void channel.refresh().catch(() => {});
+      } else if (edit) await this.restoreEdit(chatId, channel, id);
+    } catch {
+      if (this.coordinator.owns(channel)) toast.error("Couldn’t take back the message. Try again.");
+    } finally {
+      this.withdrawals.delete(key);
+    }
+  }
+
   async stop(chatId: string): Promise<boolean> {
     const owner = this.context(chatId); if (!owner) return false;
     const state = useSessionsStore.getState(), stop = state.presentCloudStop(chatId);

@@ -232,7 +232,7 @@ describe("Codex ordered command approval decisions", () => {
       { optionId: "accept", name: "Approve once", kind: "allow_once" },
       {
         optionId: "acceptWithExecpolicyAmendment:1",
-        name: "Approve and remember command rule",
+        name: "Approve and remember command rule: git status",
         kind: "allow_always",
       },
       {

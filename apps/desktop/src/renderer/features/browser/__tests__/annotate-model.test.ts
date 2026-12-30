@@ -91,10 +91,12 @@ describe("annotate note text", () => {
         hasShadowRoot: true,
         href: "http://localhost:3000/",
         colorIndex: 9,
+        around: "",
         missing: true,
       },
       "id-1",
     );
+    expect(item.around).toBe("");
     expect(item.missing).toBe(true);
     expect(item.colorIndex).toBe(1);
     expect(item.hasShadowRoot).toBe(true);
@@ -124,6 +126,12 @@ describe("reconcilePickIds", () => {
     expect(reconcilePickIds(["1"], prev, [{ selector: "#a", colorIndex: 0 }], "click", fresh)).toEqual(["1"]);
     expect(reconcilePickIds(["1"], prev, [{ selector: "#z", colorIndex: 0 }], "click", fresh)[0]).toMatch(/^new-/);
   });
+
+  it("gives a click a new id where a part that is gone used to be", () => {
+    const gone = [{ selector: "tr > td", colorIndex: 0, missing: true }];
+    expect(reconcilePickIds(["1"], gone, [{ selector: "tr > td", colorIndex: 0 }], "click", fresh)[0]).toMatch(/^new-/);
+    expect(reconcilePickIds(["1"], gone, [{ selector: "tr > td", colorIndex: 0 }], "resolved", fresh)).toEqual(["1"]);
+  });
 });
 
 describe("annotatePinSpec", () => {
@@ -143,6 +151,9 @@ describe("annotatePinSpec", () => {
       number: 3,
       targets: [{ selector: "#a", tag: "button", text: "Continue" }],
     });
+    for (const around of ["", "|li Bread Buy"]) {
+      expect(annotatePinSpec(note([{ ...element("a"), around }]))?.targets).toEqual([{ selector: "#a", tag: "button", text: "Continue", around }]);
+    }
   });
 
   it("pins a region note on its region, and nothing for a note without items", () => {

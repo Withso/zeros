@@ -460,6 +460,8 @@ export const LOCAL_MODE_LEVEL_BY_FAMILY: Readonly<Record<string, Readonly<Record
   claude: { plan: "plan", default: "ask", "accept-edits": "auto", auto: "auto", bypass: "full" },
   codex: { "read-only": "plan", ask: "ask", "auto-edit": "auto", "full-access": "full" },
   cursor: { plan: "plan", auto: "auto", agent: "full" },
+  opencode: { plan: "plan", build: "ask" },
+  antigravity: { plan: "plan", default: "ask", "accept-edits": "auto" },
 };
 
 /** The mode a child of another family gets for a level: the broadest native
@@ -468,6 +470,9 @@ export const LOCAL_MODE_FOR_LEVEL_BY_FAMILY: Readonly<Record<string, Readonly<Re
   claude: { plan: "plan", ask: "default", auto: "accept-edits", full: "bypass" },
   codex: { plan: "read-only", ask: "ask", auto: "auto-edit", full: "full-access" },
   cursor: { plan: "plan", ask: "plan", auto: "auto", full: "agent" },
+  // Full access is a separate permission choice for these two agents.
+  opencode: { plan: "plan", ask: "build", auto: "build", full: "build" },
+  antigravity: { plan: "plan", ask: "default", auto: "accept-edits", full: "default" },
 };
 
 export function localAgentFamily(agentId: string | null | undefined): string | null {
@@ -475,6 +480,8 @@ export function localAgentFamily(agentId: string | null | undefined): string | n
   if (id.startsWith("claude")) return "claude";
   if (id.startsWith("codex")) return "codex";
   if (id.startsWith("cursor")) return "cursor";
+  if (id.startsWith("opencode")) return "opencode";
+  if (id.startsWith("antigravity")) return "antigravity";
   return null;
 }
 

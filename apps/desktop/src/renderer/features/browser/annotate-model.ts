@@ -28,6 +28,8 @@ export interface AnnotateElementItem {
   componentName: string | null;
   /** Leading text, used to find the element again. */
   text: string;
+  /** What tells it from parts that read the same. For the picker only. */
+  around?: string;
   styles?: Record<string, string>;
   hasShadowRoot: boolean;
   href: string;
@@ -35,6 +37,8 @@ export interface AnnotateElementItem {
   rect: AnnotateRect;
   /** The page no longer had it when last seen. */
   missing?: boolean;
+  /** Only in what is sent: its page isn't open to be asked where it stands now. */
+  unchecked?: boolean;
 }
 
 /** A captured area of the page. Its screenshot and the user's drawings stay
@@ -173,6 +177,7 @@ export function elementItemFromPick(
     tag: pick.tag,
     componentName: pick.componentName ?? null,
     text: pick.text ?? "",
+    ...(pick.around !== undefined ? { around: pick.around } : {}),
     ...(pick.styles ? { styles: pick.styles } : {}),
     hasShadowRoot: pick.hasShadowRoot,
     href: pick.href,
@@ -199,18 +204,21 @@ export function elementItemAsSelection(
     ...(item.text ? { text: item.text } : {}),
     ...(screenshot ? { screenshot } : {}),
     ...(item.missing ? { missing: true } : {}),
+    ...(item.unchecked ? { unchecked: true } : {}),
   };
 }
 
 interface PickIdentity {
   selector: string;
   colorIndex?: number;
+  missing?: boolean;
 }
 
 /** Give each page pick a stable id across a pick-list change. A pick moved
  * to its parent or child, or found again after a re-render, keeps its id in
  * place; otherwise picks match by colour and selector and the rest are new,
- * so a plain click starts over except for an element that is picked again. */
+ * so a plain click starts over except for an element that is picked again.
+ * What stands where a gone element was is another one. */
 export function reconcilePickIds(
   previousIds: readonly string[],
   previous: readonly PickIdentity[],
@@ -219,7 +227,7 @@ export function reconcilePickIds(
   newId: () => string,
 ): string[] {
   if (
-    (reason === "move" || reason === "resolved") &&
+    (reason === "move" || reason === "resolved" || reason === "sought") &&
     previous.length === next.length &&
     previousIds.length === previous.length
   ) {
@@ -231,6 +239,7 @@ export function reconcilePickIds(
       (prior, i) =>
         !used.has(i) &&
         i < previousIds.length &&
+        (!prior.missing || pick.missing === true) &&
         prior.selector === pick.selector &&
         annotateColorIndex(prior.colorIndex) === annotateColorIndex(pick.colorIndex),
     );
@@ -317,14 +326,36 @@ export function annotatePromptText(
     .trim();
 }
 
+/** Where the page says that elements stand now, by item id. Null: gone. */
+export type AnnotatePlaces = ReadonlyMap<string, string | null>;
+
+/** The items at those places. One that is gone keeps what was clicked. The same list when nothing moved. */
+export function annotateItemsAt<T extends readonly AnnotateItem[]>(items: T, places: AnnotatePlaces): T {
+  let moved = false;
+  const next = items.map((item) => {
+    const place = item.kind === "element" ? places.get(item.id) : undefined;
+    if (item.kind !== "element" || place === undefined) return item;
+    if (place === null ? item.missing : !item.missing && place === item.selector) return item;
+    moved = true;
+    const { missing: _was, ...rest } = item;
+    return place === null ? { ...rest, missing: true } : { ...rest, selector: place };
+  });
+  return moved ? (next as unknown as T) : items;
+}
+
+export function annotateElementsOf(items: readonly AnnotateItem[]): AnnotateElementItem[] {
+  return items.filter((item): item is AnnotateElementItem => item.kind === "element");
+}
+
+export function annotatePinTargets(elements: readonly AnnotateElementItem[]): AnnotatePinSpec["targets"] {
+  return elements.map(({ selector, tag, text, around }) => ({ selector, tag, text, ...(around !== undefined ? { around } : {}) }));
+}
+
 /** What the page draws for a saved note: a pin on its elements, or for a
  * region note on the region. */
 export function annotatePinSpec(note: AnnotateNote): AnnotatePinSpec | null {
   const items = noteItemsInOrder(note.segments, note.items);
-  const targets = items
-    .filter((item): item is AnnotateElementItem => item.kind === "element")
-    .slice(0, 16)
-    .map((item) => ({ selector: item.selector, tag: item.tag, text: item.text }));
+  const targets = annotatePinTargets(annotateElementsOf(items));
   if (targets.length > 0) return { id: note.id, number: note.number, targets };
   const region = items.find((item): item is AnnotateRegionItem => item.kind === "region");
   return region

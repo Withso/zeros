@@ -11,6 +11,9 @@ type WakeDocument = Pick<CloudWorkspaceDocument, "status" | "wakesOnUseUntil">;
 export const startError = (doc: CloudWorkspaceDocument) =>
   doc.status === "stopped" && doc.error?.code === "live_connection_unavailable" ? null : doc.error;
 
+export const cloudStartFailureReason = (doc: CloudWorkspaceDocument) =>
+  startError(doc)?.message.replace(/ Wake it to try again\.$/, "");
+
 /** A click aimed at the message box just before the button appeared above it. */
 const LATE_USE_MS = 2_000;
 

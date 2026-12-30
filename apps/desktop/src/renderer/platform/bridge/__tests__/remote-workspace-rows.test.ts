@@ -31,7 +31,7 @@ function setup(options: { hosts?: RemoteHostView[]; saved?: object[]; names?: ob
   const access = { owner: { accountId: "me", name: "Arun" }, visibility: "private" as const };
   state.listed[1] = { ...state.listed[1]!, access };
   const list = vi.fn(async (_hostId: string, archived: boolean): Promise<RemoteWorkspaceListing> => ({ workspaces: state.listed, ...(archived && { archived: state.archived }) })), source = vi.fn(async (_row: RemoteWorkspaceView): Promise<RemoteRepositorySource> => ({ github: "acme/web", projectId: null }));
-  const offers = vi.fn(async () => ({ operations: new Set(["workspace.rename"]), archiveDetails: false }));
+  const offers = vi.fn(async () => ({ operations: new Set(["workspace.rename"]), archiveDetails: false, runsCommands: false }));
   const rows = new RemoteWorkspaceRows({
     hosts: () => state.hosts, connected: () => !!state.hosts[0]?.connected && !state.hosts[0].expired, list, source, offers,
     updatedAt, saved: async () => ({ chats: state.saved }), names: async () => ({ hosts: state.names }), keep, now: () => state.now,
@@ -102,7 +102,7 @@ it("knows which changes a computer offers, also while it is off, and keeps a new
   hosts({ connected: true });
   await vi.waitFor(() => expect(titles()).toEqual(["Work 1", "Work 0"]));
   expect(offered(0)).toBe("web");
-  offers.mockResolvedValue({ operations: new Set(), archiveDetails: false });
+  offers.mockResolvedValue({ operations: new Set(), archiveDetails: false, runsCommands: false });
   state.listed = [workspace(0)];
   hosts({ connected: true });
   await vi.waitFor(() => expect(titles()).toEqual(["Work 0"]));
@@ -284,7 +284,7 @@ it("lists the workspaces of a computer set up on this Mac where those of the oth
 const gone = (n: number, change: Partial<RemoteArchivedWorkspace> = {}): RemoteArchivedWorkspace =>
   ({ workspaceId: WS[n]!, branch: `zeros/${n}`, title: `Work ${n}`, repository: { repositoryId: "web", name: "web" }, archivedAt: 60 + n, mayRestore: true, ...change });
 const archiving = (setupOf: ReturnType<typeof setup>) => {
-  setupOf.offers.mockResolvedValue({ operations: new Set(["workspace.archive", "workspace.restore"]), archiveDetails: true });
+  setupOf.offers.mockResolvedValue({ operations: new Set(["workspace.archive", "workspace.restore"]), archiveDetails: true, runsCommands: false });
   setupOf.state.listed = setupOf.state.listed.map(row => ({ ...row, mayArchive: true }));
   return setupOf;
 };

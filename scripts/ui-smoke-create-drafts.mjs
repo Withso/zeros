@@ -53,8 +53,8 @@ export async function runCreateLinkedDirectoriesSmoke({ page, check, harnessBase
   });
   await picker.click();
   await page.getByRole("menuitem", { name: "Linked other", exact: true }).click();
-  await expect(linked).toHaveCount(0);
-  await expect(editor).toBeEmpty();
+  await expect(linked).toBeVisible();
+  await expect(editor).toHaveText("Keep the linked workspace with this draft");
   await picker.click();
   await page.getByRole("menuitem", { name: "To-do app", exact: true }).click();
   await expect(editor).toHaveText("Keep the linked workspace with this draft");
@@ -181,8 +181,12 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
     };
     await open();
     await editor.fill("First text");
+    await leave();
+    await open();
     await choose("Shop");
     await editor.fill("Second text");
+    await leave();
+    await open();
     await choose("Tools");
     await leave();
     await page.reload();
@@ -233,6 +237,8 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
       await open();
       await choose("Shop");
       await editor.fill("Shop only");
+      await leave();
+      await open();
       await choose("Tools");
       await editor.fill("Tools only");
       await leave();
@@ -267,6 +273,8 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
     const picker = page.getByRole("button", { name: "Choose project", exact: true });
     await expect(picker).toHaveText("example/project");
     await editor.fill("Cloud owner one");
+    await leave();
+    await open();
     await picker.click();
     await page.getByRole("menuitem", { name: "example/recent", exact: true }).click();
     await expect(editor).toBeEmpty();
@@ -489,7 +497,7 @@ export async function runCreateDraftsSmoke({ page, check, harnessBase }) {
     await editor.fill("Organization one, first repository");
     await picker.click();
     await page.getByRole("menuitem", { name: "example/recent", exact: true }).click();
-    await expect(editor).toBeEmpty();
+    await expect(editor).toHaveText("Organization one, first repository");
     await editor.fill("Organization one, recent repository");
     await input.setInputFiles(markdown);
     await open("notes.md");
@@ -590,7 +598,7 @@ async function runCreateModelSelectionSmoke({ page, check }) {
   });
   await picker.click();
   await page.getByRole("menuitem", { name: "Second project", exact: true }).click();
-  await expect(editor).toBeEmpty();
+  await expect(editor).toHaveText("Newer typing while the submitted workspace finishes");
   await expect(model).toHaveText(chosen);
   await picker.click();
   await page.getByRole("menuitem", { name: "To-do app", exact: true }).click();

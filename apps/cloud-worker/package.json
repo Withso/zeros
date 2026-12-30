@@ -31,7 +31,7 @@
     "playwright-core": "1.59.1",
     "postcss": "^8.5.25",
     "smol-toml": "^1.9.0",
-    "ws": "^8.23.0",
+    "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {

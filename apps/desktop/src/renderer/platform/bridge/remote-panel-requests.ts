@@ -143,17 +143,20 @@ export function remoteWorkspaceRow(target: RemoteWorkspaceTarget, row: Pick<Remo
 }
 
 async function listedFiles(host: PanelHost, limit: number) {
-  const [tracked, untracked] = await Promise.all([trackedFiles(host, limit), untrackedFiles(host)]);
-  const files = [...new Set([...tracked.files, ...untracked.files])];
-  return { files: files.slice(0, limit), ...((tracked.truncated || untracked.truncated || files.length > limit) && { truncated: true }) };
+  const [tracked, changes] = await Promise.all([trackedFiles(host, limit), listingChanges(host)]);
+  const paths = new Set(tracked.files);
+  for (const { path, index, worktree } of changes.files) {
+    if (worktree === "D" && !CONFLICTS.has(index + worktree)) paths.delete(path);
+  }
+  for (const path of changes.untracked ?? []) paths.add(path);
+  return { files: [...paths].slice(0, limit), ...((tracked.truncated || changes.truncated || paths.size > limit) && { truncated: true }) };
 }
 
-/** None where the host doesn't name them to this person. */
-async function untrackedFiles(host: PanelHost) {
+async function listingChanges(host: PanelHost): Promise<Pick<Status, "files" | "untracked" | "truncated">> {
   if (!await host.supports("git.status", 3)) return { files: [], truncated: false };
   try {
-    const current = await changedFiles(host, { includeUntracked: true });
-    return { files: current.untracked ?? [], truncated: false };
+    const { files, untracked } = await changedFiles(host, { includeUntracked: true });
+    return { files, untracked, truncated: false };
   } catch (error) {
     if ((error as { code?: unknown } | null)?.code === "REMOTE_TOO_LARGE") return { files: [], truncated: true };
     if (error instanceof RemoteRefusedError && error.reason === "failed") return { files: [], truncated: false };

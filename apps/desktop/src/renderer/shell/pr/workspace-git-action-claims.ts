@@ -21,21 +21,16 @@ const subscribe = (listener: () => void) => {
 };
 
 /** Summary, Create PR and the workbench row own the same mutation lifetime,
- * including across remounts. A prompt leaves Archive and Ready for review free. */
+ * including across remounts. PR metadata writes pause a prompt, while Archive replaces it. */
 export function claimWorkspaceGitAction(
   workspaceId: string,
   action: Pick<WorkspaceGitActionClaim, "kind" | "behavior">,
 ): WorkspaceGitActionClaim | null {
   const current = claims.get(workspaceId);
-  if (
-    current &&
-    !(current.behavior === "prompt" &&
-      (action.behavior === "archive" || action.behavior === "ready"))
-  )
-    return null;
+  const pausesPrompt = action.behavior === "ready" || action.behavior === "cancel-auto-merge";
+  if (current && (current.behavior !== "prompt" || (!pausesPrompt && action.behavior !== "archive"))) return null;
   const owner = { workspaceId, ...action };
-  if (current?.behavior === "prompt" && action.behavior === "ready")
-    pausedPrompts.set(owner, current);
+  if (current && pausesPrompt) pausedPrompts.set(owner, current);
   claims.set(workspaceId, owner);
   emit();
   return owner;

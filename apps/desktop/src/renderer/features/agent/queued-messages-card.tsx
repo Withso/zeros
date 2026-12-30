@@ -51,6 +51,7 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { formatElapsed } from "@/renderer/shared/ui/loading/live-duration";
 import { Button, Tooltip, TooltipProvider } from "@/renderer/shared/ui/primitives";
 import { useVisibleClock } from "../../state/use-visible-clock";
+import type { CloudPromptRow } from "./cloud-prompt-presentation";
 import type { AgentTextMessage } from "./use-agent-session";
 import { isPrAutoAction } from "./auto-action";
 import type { QueuePauseReason } from "./send-queue";
@@ -70,7 +71,7 @@ export type QueuedRowAction = "edit" | "delete" | "send";
 
 export interface QueuedMessagesCardProps {
   /** Still-pending queued sends, FIFO (oldest first — send order). */
-  messages: AgentTextMessage[];
+  messages: CloudPromptRow[];
   /** Row highlighted by ↑/↓ navigation (also set by hover-independent
    *  clicks). null = composer has the virtual focus. */
   selectedId: string | null;
@@ -166,7 +167,8 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
 }: QueuedMessagesCardProps) {
   const editing = editingId != null;
   const full = waitingForWorkspace ? memoryFull : undefined;
-  const statusMessage = full ? cloudMemoryInUse(full) : givenStatusMessage;
+  const starting = waitingForWorkspace && !full && messages.some(row => row.cloudWaiting);
+  const statusMessage = full ? cloudMemoryInUse(full) : starting ? "Starting workspace…" : givenStatusMessage;
   const sendKey = useSendKeyNames();
   const listRef = useRef<HTMLDivElement>(null);
   const drag = useRowDrag(listRef, messages, editing ? undefined : onMove, onSelect);
@@ -194,7 +196,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
           className="text-fg2 hover:text-fg1 flex min-w-0 flex-1 items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm transition-colors"
         >
           <span>
-            {waitingForWorkspace ? "Waiting for workspace" : waiting ? "Waiting for agent" : notSent ? "Not sent" : <>
+            {waitingForWorkspace && !starting ? "Waiting for workspace" : waiting ? "Waiting for agent" : notSent ? "Not sent" : <>
               <span className="whitespace-nowrap">{`${messages.length} queued message${messages.length === 1 ? "" : "s"}`}</span>
               {paused && <>{" · "}<span className="whitespace-nowrap">{pausedLabel ?? (pauseReason && PAUSED_LABEL[pauseReason]) ?? "Paused"}</span></>}
             </>}
@@ -229,6 +231,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                 />
               )}
               {messages.map((m) => {
+                const canTakeBack = m.cloudWaiting && m.queuedEditable;
                 const isEditing = m.id === editingId;
                 const isSelected = m.id === selectedId || isEditing;
                 const dragging = drag.state?.id === m.id;
@@ -318,7 +321,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                         <RowAction
                           label="Edit"
                           onClick={() => onEdit(m.id)}
-                          disabled={editing || m.queuedEditable === false || !!m.queuedDelivery}
+                          disabled={editing || m.queuedEditable === false || !!m.queuedDelivery && !canTakeBack}
                         >
                           <Pencil size={14} aria-hidden="true" />
                         </RowAction>
@@ -327,7 +330,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                         label={notSent ? "Remove" : "Delete"}
                         destructive
                         onClick={() => onDelete(m.id)}
-                        disabled={!actionsOf && !!m.queuedDelivery}
+                        disabled={!actionsOf && !!m.queuedDelivery && !canTakeBack}
                       >
                         <Trash2 size={14} aria-hidden="true" />
                       </RowAction>}
@@ -335,7 +338,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                         <Button variant="ghost" size="compact" onClick={() => onSendNow(m.id)} disabled={sendBlocked}>Retry</Button>
                       ) : (
                         <RowAction
-                          label={m.queuedDelivery === "sending" ? "Sending…" : m.queuedDelivery === "unconfirmed" ? "Retry delivery" : sendLabel}
+                          label={m.cloudWaiting ? sendLabel : m.queuedDelivery === "sending" ? "Sending…" : m.queuedDelivery === "unconfirmed" ? "Retry delivery" : sendLabel}
                           onClick={() => onSendNow(m.id)}
                           disabled={sendBlocked || m.queuedDelivery === "sending"}
                         >
@@ -376,7 +379,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                           <Kbd>⌥↑↓</Kbd> move
                         </span>
                       )}
-                      {!sendBlocked && selectedCan("send") && (
+                      {!sendBlocked && selectedCan("send") && !messages.some(row => row.id === selectedId && row.cloudWaiting) && (
                         <span className="flex items-center gap-1.5">
                           <Kbd>⌘↵</Kbd> send now
                         </span>

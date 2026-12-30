@@ -2947,7 +2947,7 @@ export class WorkspaceService {
       withConversationMutation?: ConversationBarrier;
       previewAdmission?: DesignCatalogAdmission;
       /** What the engine last read about each open pull request; this Mac's window only. */
-      pullRequestReadings?: () => WorkspacePullRequest[];
+      pullRequestReadings?: (refresh: boolean) => WorkspacePullRequest[];
       /** The Auto-fix switches; this Mac's window only. */
       autoFix?: Pick<AutoFix, "list" | "set" | "again">;
       setPullRequestOrganizations?: (organizationIds: readonly string[]) => void;
@@ -5786,7 +5786,7 @@ export class WorkspaceService {
       case "gh.prObserved":
         if (remote || !opts.pullRequestReadings)
           throw new GitError({ code: "REMOTE_RESTRICTED", message: "Pull request readings stay on their own computer." });
-        return opts.pullRequestReadings().filter((reading) =>
+        return opts.pullRequestReadings(params.refresh === true).filter((reading) =>
           !Array.isArray(params.workspaceIds) || params.workspaceIds.includes(reading.workspaceId));
       case "gh.prOrganizations":
         if (remote || !opts.setPullRequestOrganizations)
