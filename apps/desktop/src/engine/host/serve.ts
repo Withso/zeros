@@ -3,6 +3,7 @@ import { HostArchives } from "./archives";
 import { HostAttachments } from "./attachments";
 import { HostScripts } from "./scripts";
 import { HostPreviews } from "./previews";
+import { PreviewShare } from "./preview-share";
 import { portSystem } from "./port-listeners";
 import { SpaceUnavailable } from "./spaces";
 import { HostCredentialTripwire } from "./credential-sources";
@@ -418,7 +419,7 @@ export function composeHostServices(
   }) : undefined;
   const spaces = port instanceof RealHostEnginePort ? port.spaces : undefined, scripts = detector && new HostScripts(detector, spaces);
   // Not on Windows yet.
-  const previews = scripts && portSystem() ? new HostPreviews() : undefined;
+  const previews = scripts && portSystem() ? new HostPreviews(new PreviewShare(profile.layout.root, now)) : undefined;
   const fromServer = directory && signer && options.handovers ? { directory, signer, options: options.handovers } : null;
   const archives: HostArchives | undefined = port instanceof RealHostEnginePort ? new HostArchives({
     identity: { hostId: options.hostId, profileId: options.profileId }, bindings, checkouts: port.checkouts,

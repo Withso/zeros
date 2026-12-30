@@ -1080,7 +1080,13 @@ export class HostAdapter {
     return binding && this.permits(session, binding.repositoryId, "read", binding) ? binding : undefined;
   }
 
-  relaySlow(slow: boolean, share?: import("./chat-slots").ChatShare): void { this.deps.port.relaySlow?.(slow, share); }
+  relaySlow(slow: boolean, share?: import("./chat-slots").ChatShare): void {
+    this.deps.port.relaySlow?.(slow, share);
+    this.deps.previews?.share?.slow(slow, !!share);
+    this.deps.previews?.pause();
+  }
+
+  relayed(bytes: number): void { this.deps.previews?.share?.everything(bytes); }
 
   viewsChanged(): void {
     this.deps.port.viewsChanged?.();
@@ -2904,7 +2910,7 @@ export class HostAdapter {
    * One app's line to pages that run here. Whoever may press Run in a workspace may open them, by that same answer: it is
    * asked for each connection, and again for as long as one is open.
    */
-  openPreviews(session: RemotePrincipal, line: Pick<PreviewLine, "send" | "room">): PreviewChannel & { read(request: unknown): HostResult } | undefined {
+  openPreviews(session: RemotePrincipal, line: Pick<PreviewLine, "send" | "room" | "relayed">): PreviewChannel & { read(request: unknown): HostResult } | undefined {
     const { previews, access } = this.deps;
     if (!previews || !access) return undefined;
     const asks = (workspaceId: string): { account: string; binding: RemoteWorkspaceBinding } | { reason: PreviewWord } => {
@@ -2919,7 +2925,7 @@ export class HostAdapter {
       return run.shell === "full" ? { account, binding } : { reason: "isolation-unavailable" };
     };
     const why = (workspaceId: string, otherwise: PreviewWord) => { const now = asks(workspaceId); return "reason" in now ? now.reason : otherwise; };
-    const channel = previews.open({ ...line, who: asks, right: async workspaceId => {
+    const channel = previews.open({ ...line, who: asks, others: account => access.others?.(account) ?? false, right: async workspaceId => {
       const now = asks(workspaceId);
       if ("reason" in now) return now;
       const scope = await this.scriptScope(session, workspaceTarget(now.binding), workspaceId, "run", true);

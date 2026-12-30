@@ -26,6 +26,8 @@ export interface DevConnectorOptions extends TestRelayTarget {
   signal: AbortSignal;
 }
 const unavailable = () => new Error("relay-unavailable");
+/** After so many bytes the Relay is asked whether it has them. */
+const ASK_AFTER = 16 * 1024;
 
 /**
  * The Relay answered the host's connection with an HTTP status instead of
@@ -120,6 +122,9 @@ export class RelayConnector {
   private publisher?: PassPublisher;
   private heartbeat?: NodeJS.Timeout;
   private missed = 0;
+  /** What went out since the Relay was last asked, in records of each stream, and what each earlier question was about. */
+  private unasked = { bytes: 0, records: new Map<Link, number>() };
+  private readonly asked: Map<Link, number>[] = [];
   private stopped = false;
   private refusal?: RelayRefusedError;
   private readonly ws: WebSocket;
@@ -205,7 +210,7 @@ export class RelayConnector {
   private send(value: string | Buffer, link?: Link) {
     if (this.stopped || this.ws.readyState !== WebSocket.OPEN ||
       this.ws.bufferedAmount + this.waitingBytes > relayStreams(this.many) * MAX_QUEUED) return this.stop();
-    if (!this.pace || value === "ping") return this.ws.send(value);
+    if (!this.pace) return this.put(value, link);
     const item: Write = { value, link, bytes: Buffer.byteLength(value), lane: typeof value === "string" || value[2] ? "control" : "bulk" };
     this.waitingBytes += item.bytes;
     // Only the first record of a stream competes for either lane. One local
@@ -219,6 +224,27 @@ export class RelayConnector {
     // Bun can close a paused socket without delivering the last record. Read through
     // the close on a reply-only stream, still bounded by its own byte limit.
     if (link?.queued.length && !replyOnly(link)) link.socket.pause();
+  }
+
+  private put(value: string | Buffer, link?: Link) {
+    this.ws.send(value);
+    if (!link || typeof value === "string") return;
+    this.unasked.records.set(link, (this.unasked.records.get(link) ?? 0) + 1);
+    this.unasked.bytes += value.length;
+    if (this.unasked.bytes >= ASK_AFTER) this.ask();
+  }
+
+  /** The Relay answers a ping in its turn and doesn't count it. By then it has all that went out before, so none of that is still in this computer's upload. */
+  private ask() {
+    this.asked.push(this.unasked.records);
+    this.unasked = { bytes: 0, records: new Map() };
+    this.ws.send("ping");
+  }
+
+  private answered(records: Map<Link, number>) {
+    this.missed = 0;
+    for (const [link, count] of records) if (this.links.get(keyOf(link.info)) === link)
+      sendLocal(this.control!, { kind: "arrived", stream: link.info.stream, generation: link.info.generation, records: count });
   }
 
   // Only the connector sees the whole socket. Commands and handshakes spend the
@@ -247,7 +273,7 @@ export class RelayConnector {
         if (lane === "control") this.controlTurns = (this.controlTurns + 1) % 4;
         queue.delete(next);
         this.waitingBytes -= next.bytes;
-        this.ws.send(next.value);
+        this.put(next.value, next.link);
         const link = next.link;
         if (link) {
           link.queued.shift();
@@ -291,10 +317,8 @@ export class RelayConnector {
   }
 
   private notice(text: string, deadline: NodeJS.Timeout) {
-    if (text === "pong" && this.missed > 0) {
-      this.missed = 0;
-      return;
-    }
+    const answer = text === "pong" && this.asked.shift();
+    if (answer) return this.answered(answer);
     const notice = roomNotice.parse(JSON.parse(text));
     if (!this.publisher) {
       if (notice.kind !== "ready") throw unavailable();
@@ -321,7 +345,8 @@ export class RelayConnector {
           this.heartbeat = setInterval(() => {
             if (this.missed >= 2) return this.stop();
             this.missed++;
-            this.send("ping");
+            if (this.ws.readyState !== WebSocket.OPEN) return this.stop();
+            this.ask();
           }, 30_000);
           this.ready.resolve();
           return;

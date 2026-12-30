@@ -97,8 +97,14 @@ const MAX_IN_FLIGHT = 32;
 const CONTROL_RESERVE = 2;
 /** A controller that stops reading is dropped rather than buffered without bound. */
 const MAX_QUEUED_WRITE_BYTES = 2 * MAX_BRIDGE_FRAME_BYTES;
-/** With more than this on its way, pages wait: what a chat says stands behind little of them. */
-const PREVIEW_QUEUED_BYTES = 256 * 1024;
+/** With this much on its way to one app, its pages wait: what a chat says there stands behind no more of them. Half of what the Relay carries unconfirmed. */
+const PREVIEW_QUEUED_BYTES = 128 * 1024;
+/** With this much on its way out of this computer to everybody together, all pages wait: a chat of whoever loads nothing goes
+ * the same way. More than one full record, so that the line stays in use while the Relay's answer to the last one is on its way. */
+const PREVIEW_SHARED_BYTES = 96 * 1024;
+/** Whether pages may send more on this line now. */
+export const previewRoom = ({ onTheWay, shared = 0, writableLength }: Pick<ControlEndpoint, "onTheWay" | "shared" | "writableLength">) =>
+  (onTheWay ?? writableLength) < PREVIEW_QUEUED_BYTES && shared < PREVIEW_SHARED_BYTES;
 /** How many times a snapshot is prepared again when membership moved before its capture. */
 const SNAPSHOT_ATTEMPTS = 4;
 /** How long an ended session's last frame may take to flush before its socket is destroyed. */
@@ -270,7 +276,7 @@ export interface RemoteHostTransportDeps {
   /** First admitted session and last disconnect of each device. */
   connectionChanged?(controllerId: string, connected: boolean): void;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "relaySlow" | "viewsChanged" | "supportsAuthority" | "eventAllowed" | "promptRecipient" | "keepsApprovals" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts" | "openPreviews">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "relaySlow" | "viewsChanged" | "supportsAuthority" | "eventAllowed" | "promptRecipient" | "keepsApprovals" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts" | "openPreviews" | "relayed">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -323,6 +329,10 @@ type Stream = { grantEpoch: number; next: number; entries: Entry[] };
 
 interface ControlEndpoint {
   readonly writableLength: number;
+  /** With what the other side hasn't confirmed yet. */
+  readonly onTheWay?: number;
+  /** On a connection that carries several lines: what waits here to leave on all of them. */
+  readonly shared?: number;
   readonly writableEnded: boolean;
   readonly destroyed: boolean;
   write(frame: Buffer): void;
@@ -342,6 +352,8 @@ const destinationOf = (request: ControllerFrame): unknown =>
  * authenticates devices and supplies the channel-bound termination proof. */
 export interface ControllerSessionHost {
   relaySlow?(slow: boolean): void;
+  /** One more record of so many bytes went over the Relay. */
+  relayed?(bytes: number): void;
   hostId: string;
   profileId: string;
   bootId: string;
@@ -531,6 +543,7 @@ export class RemoteHostTransport {
             this.dailySlow = slow;
             if (!this.monthly) this.chatShare();
           },
+          relayed: bytes => this.deps.adapter.relayed?.(bytes),
           admitted: (socket, principal, accessEnded) => {
             if (!this.admitting || socket.destroyed || principal.hostId !== hostId || principal.profileId !== profileId ||
                 !remoteGrantStanding(this.deps.authority.grant(principal.controllerId), principal, this.now()).ok)
@@ -1089,8 +1102,9 @@ export class RemoteHostTransport {
         if (!refused && session.live && name === "previews.open") {
           // As with handouts, only an app that asks hears of them.
           session.previews ??= this.deps.adapter.openPreviews?.(session.principal, {
-            send: part => { if (session.live && this.standing(session)) this.send(session, { type: "preview", parts: [part] } satisfies PreviewHostFrame); },
-            room: () => session.socket.writableLength < PREVIEW_QUEUED_BYTES,
+            send: parts => { if (session.live && this.standing(session)) this.send(session, { type: "preview", parts } satisfies PreviewHostFrame); },
+            room: () => previewRoom(session.socket),
+            relayed: "writeControl" in session.socket,
           });
           return Promise.resolve(session.previews?.read(request.request) ?? { ok: false, reason: "not-available" });
         }

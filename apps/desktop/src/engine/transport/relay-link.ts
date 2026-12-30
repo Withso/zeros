@@ -66,6 +66,8 @@ export const connectorReply = z.discriminatedUnion("kind", [
   paceNotice,
   z.strictObject({ kind: z.literal("ack"), id: uuid, pass: passSchema.optional(), pair: z.strictObject({ session: passSchema, reentry: passSchema }).optional(), livePasses }),
   z.strictObject({ kind: z.literal("pass-limit"), id: uuid }),
+  // So many more records of this stream have left this computer.
+  route.extend({ kind: z.literal("arrived"), records: z.int().positive() }),
   z.strictObject({ kind: z.literal("refused"), id: uuid, reason: restoreRefusal.optional() }),
 ]);
 export const roomNotice = z.discriminatedUnion("kind", [

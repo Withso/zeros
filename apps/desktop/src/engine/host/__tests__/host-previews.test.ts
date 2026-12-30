@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
+import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PreviewHostFrameSchema, type PreviewAppPart, type PreviewHostPart } from "@zeros/protocol/remote-previews";
 import { HostCredentialTripwire } from "../credential-sources";
@@ -41,7 +44,7 @@ async function world({ personal = false } = {}) {
     const take = (...parts: PreviewAppPart[]) => client.send({ type: "preview", parts });
     const say = (at: number, text: string) => take({ kind: "data", id: at, bytes: Buffer.from(text).toString("base64") });
     const heard = (at: number) => said().filter(part => part.id === at);
-    const text = (at: number) => heard(at).map(part => part.kind === "data" ? Buffer.from(part.bytes, "base64").toString() : "").join("");
+    const text = (at: number) => heard(at).map(part => part.kind === "data" ? (part.packed ? inflateRawSync(Buffer.from(part.bytes, "base64")) : Buffer.from(part.bytes, "base64")).toString() : "").join("");
     /** A connection there, and what became of it: what the server answered, or the word that says no. */
     const reach = async (to = port, workspaceId = id) => {
       const at = ++last;
@@ -155,6 +158,20 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("p
     expect(await asked.ask()).toMatchObject({ ok: true });
   }, 60_000);
 });
+
+it.runIf(process.platform === "linux" || process.platform === "darwin")("counts the Relay's day across a restart, and pauses no page that doesn't go over it", async () => {
+  const w = await world({ personal: true });
+  w.accept("arun");
+  const arun = await w.app("arun"), file = join(w.running.profile.layout.root, "relay-day.json");
+  expect(await arun.reach()).toBe("<hi>");
+  w.services.adapter.relaySlow(true);
+  w.services.adapter.relayed(70_000);
+  arun.say(arun.last(), "on");
+  await vi.waitFor(() => expect(arun.text(arun.last())).toBe("<hi><on>"));
+  await w.running.stop();
+  expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ pages: { messages: 0, bytes: 0 }, everything: { messages: 1, bytes: 70_000 } });
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+}, 60_000);
 
 it("isn't offered where the computer can't say who listens on a port", () => {
   expect(hostOperationCatalog(new Set()).operations.find(row => row.operation === "previews.open")).toMatchObject({ state: "unavailable", reason: "not-in-this-version" });
