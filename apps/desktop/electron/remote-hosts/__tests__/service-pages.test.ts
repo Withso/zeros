@@ -20,7 +20,7 @@ async function world() {
   let identity: RemoteHostsIdentity | null = ARUN;
   const service = new RemoteHostsService({
     controller: account => account === ARUN.account ? c.controller : null, authorizer: { entitled: () => true }, identity: () => identity, emit: () => {},
-    pages: { clear: (...asked) => { calls.push(["clear", ...asked]); }, keep: (...asked) => { calls.push(["keep", ...asked]); } },
+    pages: { clear: (...asked) => { calls.push(["clear", ...asked]); }, keep: (...asked) => { calls.push(["keep", ...asked]); }, leave: () => { calls.push(["leave"]); }, moved: (...asked) => { calls.push(["moved", ...asked]); } },
   });
   cleanups.push(() => service.signingOut());
   return { c, service, calls, signOut: () => { service.signingOut(); identity = null; } };

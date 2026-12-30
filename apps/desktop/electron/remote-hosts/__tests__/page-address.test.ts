@@ -47,7 +47,7 @@ it("looks a name up once, and connects only to addresses it checked", async () =
   expect([given, looks]).toEqual([[{ address: "93.184.215.14", family: 4 }, { address: "2606:4700::1", family: 6 }], 1]);
   const word = (name: string) => connectPublic(name, 80, { lookup, dial }).then(() => "connected", error => (error as { reason: string }).reason);
   for (const name of ["inside", "mixed", "none"]) expect(await word(`${name}.example`)).toBe("address");
-  expect([await word("missing.example"), dialed.length]).toEqual(["closed", 1]);
+  expect([await word("missing.example"), dialed.length]).toEqual(["no-name", 1]);
   // Checked on the address that is really connected to.
   at = "10.0.0.1";
   expect(await word("good.example")).toBe("address");

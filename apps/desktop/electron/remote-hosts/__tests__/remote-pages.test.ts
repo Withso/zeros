@@ -22,6 +22,7 @@ function world(change: Partial<RemotePagesDeps<View>> = {}, root = mkdtempSync(p
   const fresh = () => {
     // Electron says done, and goes the old way a little longer.
     let rules = "", before = "DIRECT", late = 0, past = false;
+    const handlers: Handlers = {};
     return Object.assign(new EventEmitter(), {
       setProxy: async (config: { proxyRules: string; proxyBypassRules?: string }) => { before = rules || "DIRECT"; rules = config.proxyRules; past = !config.proxyBypassRules?.includes("<-loopback>"); late = 11; },
       resolveProxy: async (url: string) => {
@@ -33,7 +34,7 @@ function world(change: Partial<RemotePagesDeps<View>> = {}, root = mkdtempSync(p
       },
       closeAllConnections: async () => { log.push("connections closed"); }, clearData: async () => { log.push("cleared"); },
       clearCache: async () => {}, clearAuthCache: async () => {}, clearHostResolverCache: async () => {}, clearCodeCaches: async () => {},
-      setPermissionRequestHandler: () => {}, setPermissionCheckHandler: () => {},
+      handlers, setPermissionRequestHandler: (asks: Handlers["asks"]) => { handlers.asks = asks; }, setPermissionCheckHandler: (may: Handlers["may"]) => { handlers.may = may; },
     });
   };
   const fake = (partition: string) => {
@@ -60,6 +61,10 @@ function world(change: Partial<RemotePagesDeps<View>> = {}, root = mkdtempSync(p
   const pages = new RemotePages(deps), list = () => JSON.parse(readFileSync(path.join(root, "pages.json"), "utf8")) as (PageHome & { name: string; gone?: true })[];
   cleanups.push(() => Promise.all(views.map(view => view.webContents?.close())));
   return { root, pages, log, views, sessions, proxies, list, reached: () => { const was = reached; reached = []; return was; }, folders: () => readdirSync(partitions), get routes() { return routes; } };
+}
+interface Handlers {
+  asks?: (contents: unknown, permission: string, answer: (granted: boolean) => void, details: object) => void;
+  may?: (contents: unknown, permission: string, origin: string, details: object) => boolean;
 }
 class View implements PageView {
   /** As Electron's: a view whose page is gone doesn't name it any more. */
@@ -126,23 +131,51 @@ describe.runIf(process.platform !== "win32")("the session of another computer's 
     expect(readFileSync(path.join(w.root, "pages.json"), "utf8")).not.toContain(password);
   });
 
-  it("asks as for the workspace whose page was looked at last, and names what it didn't get", async () => {
-    const w = world(), heard: string[] = [], tell = (name: string) => (port: number | null, why: PageRefused) => heard.push(`${name} ${port} ${why.reason}`);
-    const ask = async (port: number) => (await w.routes.computer(port)).on("error", () => {});
-    const one = await w.pages.open(studio, "one", tell("one"));
-    const two = await w.pages.open(studio, "two", tell("two"));
+  it("asks as for the workspace whose page was looked at last, and tells only its pages what they didn't get", async () => {
+    const heard: string[] = [], tab = (name: string) => ({ refused: (port: number | null, why: PageRefused) => { heard.push(`${name} ${port} ${why.reason}`); } });
+    let away = false;
+    const w = world({ line: async () => { if (away) throw new PageRefused("offline"); const line: PageLine = new PageLine({ relayed: false, room: () => true, send: parts => { for (const part of parts) if (part.kind === "open") { asked.push(`${part.workspaceId}:${part.port}`); setImmediate(() => line.take([{ kind: "refused", id: part.id, reason: "closed" }])); } return true; } }); return line; } }), asked: string[] = [];
+    const ask = async (port: number) => { const connection = await w.routes.computer(port); await new Promise(done => connection.once("error", done)); };
+    const one = await w.pages.open(studio, "one", tab("one"));
+    const two = await w.pages.open(studio, "two", tab("two")), three = await w.pages.open(studio, "two", tab("three"));
     await ask(5173);
-    await vi.waitFor(() => expect(w.reached()).toEqual(["arun studio two:5173"]));
+    expect([asked.splice(0), heard.splice(0).sort()]).toEqual([["two:5173"], ["three 5173 closed", "two 5173 closed"]]);
     one.use();
     await ask(5174);
-    await vi.waitFor(() => expect(w.reached()).toEqual(["arun studio one:5174"]));
-    w.routes.refused!(5173, new PageRefused("closed"));
-    expect(heard.sort()).toEqual(["one 5173 closed", "two 5173 closed"]);
+    expect([asked.splice(0), heard.splice(0)]).toEqual([["one:5174"], ["one 5174 closed"]]);
+    away = true;
+    await expect(ask(5175)).rejects.toMatchObject({ reason: "offline" });
+    // The proxy hears of the same one, and an address that leads nowhere is nobody's in particular.
+    w.routes.refused!(5175, new PageRefused("offline"));
+    w.routes.refused!(null, new PageRefused("address"));
+    expect(heard.splice(0)).toEqual(["one 5175 offline", "two null address", "three null address", "one null address"]);
+    away = false;
     await one.close();
-    await ask(5175);
-    await vi.waitFor(() => expect(w.reached()).toEqual(["arun studio two:5175"]));
+    await ask(5176);
+    expect([asked.splice(0), heard.splice(0).sort()]).toEqual([["two:5176"], ["three 5176 closed", "two 5176 closed"]]);
     await two.close();
-    await expect(ask(5176)).rejects.toMatchObject({ reason: "offline" });
+    await three.close();
+    await expect(ask(5177)).rejects.toMatchObject({ reason: "offline" });
+  });
+
+  it("asks a page's own tab for what the page wants of this Mac, and gives nobody else anything", async () => {
+    const w = world(), answers: string[] = [];
+    const one = await w.pages.open(studio, "one", { asks: (permission, _, answer) => { answers.push(permission); answer(true); return true; }, may: permission => permission === "media" });
+    const two = await w.pages.open(studio, "one"), { handlers } = [...w.sessions.values()][0]!;
+    const ask = (contents: unknown, permission: string) => { let said: boolean | null = null; handlers.asks!(contents, permission, granted => { said = granted; }, {}); return said; };
+    expect([ask(one.view.webContents, "media"), ask(two.view.webContents, "media"), ask({}, "media"), answers]).toEqual([true, false, false, ["media"]]);
+    expect([one.view.webContents, two.view.webContents, null].map(contents => handlers.may!(contents, "media", "http://localhost:5173", {}))).toEqual([true, false, false]);
+  });
+
+  it("closes every page when nobody may look at them any more, and keeps what they kept", async () => {
+    const w = world();
+    await w.pages.open(studio, "one");
+    await w.pages.open({ ...studio, hostId: "mini" }, "one");
+    w.pages.leave();
+    await vi.waitFor(() => expect(w.log.filter(step => step === "port free")).toHaveLength(2));
+    expect([w.views.every(view => view.webContents.isDestroyed()), w.log.includes("cleared"), w.list().some(({ gone }) => gone)]).toEqual([true, false, false]);
+    await w.pages.open(studio, "one");
+    expect(w.sessions.size).toBe(2);
   });
 
   it("is one of its own for each computer, account and closed-off workspace, and the same one again after a restart", async () => {

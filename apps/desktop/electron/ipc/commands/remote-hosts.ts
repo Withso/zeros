@@ -7,11 +7,14 @@ import { localProfileRoot } from "../../remote-hosts/local-carrier";
 import { accountControllerRoot } from "../../remote-hosts/controller-identity";
 import { clearLeftFiles, tidyAllPromptFiles } from "../../remote-hosts/prompt-files";
 import { forgetSaved as forgetSavedIn } from "../../remote-hosts/workspace-storage";
-import { pageViews } from "../../remote-hosts/page-views";
+import { PageTabs } from "../../remote-hosts/page-tabs";
+import { pageLooks, pageViews } from "../../remote-hosts/page-views";
 import { RemotePages } from "../../remote-hosts/remote-pages";
 import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
 import { app, net, powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { CommandHandler } from "../router";
+import { normalizeBrowserViewBoundsForHost } from "../../browser/surface";
+import { macMediaAccess } from "../iframe-frame-asks";
 import { emitEvent, getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
   getSessionUserForMain, getValidAccessTokenForMain, listSignedInAccountsForMain, onBeforeMainSignOut, onMainAccountsLeft, onMainAuthSessionChanged, onMainAuthSessionRetired,
@@ -25,7 +28,7 @@ import { OwnComputerAdding } from "../../remote-hosts/adding-client";
 import { OwnMachines } from "../../remote-hosts/own-machines";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import {
-  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, GithubArgs, HandoutArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
+  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, GithubArgs, HandoutArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PageArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
 } from "./remote-hosts-args";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
@@ -76,7 +79,7 @@ function sendToOwner(owner: RemoteHostsOwner, event: RemoteHostsEvent): void {
   sendOwnerEvent(owner, { name: REMOTE_HOSTS_EVENT, payload: event });
 }
 
-function sendOwnerEvent(owner: RemoteHostsOwner, envelope: ZerosEventEnvelope): void {
+function sendOwnerEvent(owner: Pick<RemoteHostsOwner, "contents" | "document">, envelope: ZerosEventEnvelope): void {
   const contents = getMainWindow()?.webContents;
   if (!contents || contents.isDestroyed() || contents.id !== owner.contents || (documents.get(owner.contents) ?? 0) !== owner.document) return;
   contents.send(IPC_EVENT_CHANNEL, envelope);
@@ -159,6 +162,11 @@ const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), cl
 
 /** Pages that run on the person's computers, each in a session of its own. */
 const pages = new RemotePages({ ...pageViews, line: (account, hostId) => service.pageLine(account, hostId) });
+const tabs = new PageTabs({
+  pages, ...pageLooks(getMainWindow), media: macMediaAccess(),
+  closedOff: ({ account }, hostId, workspaceId) => service.closedOff(account, hostId, workspaceId),
+  tell: (owner, name, payload) => sendOwnerEvent(owner, { name, payload }),
+});
 /** At the app's start, before a window: what a page kept and had to go with its computer or its account goes now at the latest. */
 export function sweepRemotePages(): void {
   try { pages.sweep(); } catch { console.warn("[remote-pages] What pages of a removed computer kept couldn't be cleared. The next start tries again"); }
@@ -166,7 +174,7 @@ export function sweepRemotePages(): void {
 
 service = new RemoteHostsService({
   online: () => net.isOnline(),
-  pages,
+  pages: { clear: (...what) => pages.clear(...what), keep: (...what) => pages.keep(...what), leave: () => tabs.leave(), moved: (...where) => tabs.moved(...where) },
   ownComputers: () => { const owner = signedInIdentity(); return owner && machinesOf(owner).adding; },
   consent: process.platform === "darwin" ? {
     devices: localDevicesAt(),
@@ -592,6 +600,37 @@ export const remoteHostsRead: CommandHandler = (args, event) => {
 export const remoteHostsOpenWorkspace: CommandHandler = (args, event) => {
   const { hostId, workspaceId } = parsed(WorkspaceArgs, args);
   return service.openWorkspace(callerOf(event), hostId, workspaceId);
+};
+/** Its answer says whether it was done, and for a picture what it shows. What the page does is told as it happens. */
+export const remoteHostsPage: CommandHandler = async (args, event) => {
+  const asked = parsed(PageArgs, args), owner = service.pageOwner(callerOf(event)), window = getMainWindow();
+  if (!owner || !window) return false;
+  if (asked.do === "open") return tabs.open(owner, asked);
+  if (asked.do === "permission") return tabs.answer(asked.id, asked.allow, asked.kinds);
+  const tab = tabs.get(asked.tab);
+  switch (asked.do) {
+    case "show": {
+      const [width = 0, height = 0] = window.getContentSize(), zoom = event.sender.getZoomFactor(), bounds = normalizeBrowserViewBoundsForHost(asked.bounds, zoom, { width, height });
+      if (!bounds) return false;
+      tab?.show({ bounds, scale: asked.scale * zoom });
+      return !!tab;
+    }
+    case "hide": tab?.hide(); return !!tab;
+    case "picture": return await tab?.picture() ?? null;
+    case "back": tab?.back(); return !!tab;
+    case "forward": tab?.forward(); return !!tab;
+    case "reload": case "hard-reload": tab?.reload(asked.do === "hard-reload"); return !!tab;
+    case "stop": tab?.stop(); return !!tab;
+    case "again": tab?.again(); return !!tab;
+    case "stay": case "leave": tab?.goOn(asked.do === "leave"); return !!tab;
+    // Nothing keeps a tab whose page is gone.
+    case "closing": return await tab?.closing() ?? true;
+    case "close": tabs.close(asked.tab); return true;
+    case "inspect": return tab?.inspect() ?? false;
+    case "trust": return tab?.trust() ?? false;
+    case "color": return await tab?.color(asked.to === "system" ? null : asked.to) ?? false;
+    case "sign-in": return tab?.signIn(asked.origin, asked.username, asked.password) ?? false;
+  }
 };
 export const remoteHostsPrompts: CommandHandler = (args, event) => {
   const { action, ...chat } = parsed(PromptsArgs, args);

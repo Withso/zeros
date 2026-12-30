@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Session, WebContents } from "electron";
+import type { PermissionCheckHandlerHandlerDetails, PermissionRequest, Session, WebContents } from "electron";
 import { z } from "zod";
 import { readPrivateFile, writePrivateFile } from "../../src/engine/host/private-file";
 import { ensurePrivateDirectory } from "./controller-identity";
@@ -42,6 +42,14 @@ export interface RemotePagesDeps<View extends PageView> {
   proxy?: typeof openPageProxy;
   leadMs?: number;
 }
+/** What a page's tab hears, and what it answers. */
+export interface PageTab {
+  /** What the pages of its workspace didn't get, and at which port there. No port: an address that didn't lead there. */
+  refused?(port: number | null, why: PageRefused): void;
+  /** Its page asks for something of this Mac. False: nobody gets that. */
+  asks?(permission: string, details: PermissionRequest, answer: (granted: boolean) => void): boolean;
+  may?(permission: string, origin: string, details: PermissionCheckHandlerHandlerDetails): boolean;
+}
 export interface RemotePage<View> {
   readonly view: View;
   /** The person looks at it: what its session asks for from now on is asked as for this one's workspace. */
@@ -57,13 +65,15 @@ export class RemotePages<View extends PageView> {
 
   constructor(readonly deps: RemotePagesDeps<View>) {}
 
-  /** `refused`: what any page of this computer didn't get, and at which port of it. */
-  async open(home: PageHome, workspaceId: string, refused: (port: number | null, why: PageRefused) => void = () => {}): Promise<RemotePage<View>> {
+  async open(home: PageHome, workspaceId: string, tab: PageTab = {}): Promise<RemotePage<View>> {
     const { account, hostId, closedOff } = home, key = JSON.stringify([account, hostId, closedOff ?? null]);
     let site = this.sites.get(key);
     if (!site) this.sites.set(key, site = new Site(this.deps, home, this.nameOf(home), name => this.used.add(name)));
-    return site.open(workspaceId, refused);
+    return site.open(workspaceId, tab);
   }
+
+  /** Every page closes: nobody may look at them any more. What they kept stays. */
+  leave(): void { for (const site of this.sites.values()) site.leave(); }
 
   /**
    * Everything that pages of this computer kept, or of all computers of this account, or of these closed-off workspaces.
@@ -124,7 +134,6 @@ export class RemotePages<View extends PageView> {
   }
 }
 
-type Told = (port: number | null, why: PageRefused) => void;
 /** One computer's pages, which share a session. It has a way out only while one of them is open. */
 class Site<View extends PageView> {
   private session: Session | null = null;
@@ -132,7 +141,7 @@ class Site<View extends PageView> {
   /** The session was led to this proxy, and that was proven. */
   private ready = false;
   /** In the order in which they were looked at last. A view doesn't name its page any more once that is gone. */
-  private readonly pages = new Map<View, { workspaceId: string; refused: Told; webContents: PageView["webContents"]; gone: Promise<void> }>();
+  private readonly pages = new Map<View, { workspaceId: string; tab: PageTab; webContents: PageView["webContents"]; gone: Promise<void> }>();
   private turn: Promise<unknown> = Promise.resolve();
   private over = false;
 
@@ -145,14 +154,14 @@ class Site<View extends PageView> {
     return done;
   }
 
-  open(workspaceId: string, refused: Told): Promise<RemotePage<View>> {
+  open(workspaceId: string, tab: PageTab): Promise<RemotePage<View>> {
     return this.next(async () => {
       if (this.over) throw new PageRefused("offline");
       if (!this.ready) try { await this.start(); } catch (error) { await this.stop().catch(() => {}); throw error; }
       const view = this.deps.view(this.session!), { webContents } = view;
       // However it goes.
       const gone = new Promise<void>(done => webContents.once("destroyed", () => { this.pages.delete(view); done(); void this.next(async () => { if (!this.pages.size) await this.stop(); }).catch(() => {}); }));
-      this.pages.set(view, { workspaceId, refused, webContents, gone });
+      this.pages.set(view, { workspaceId, tab, webContents, gone });
       // Nothing of a page goes past the proxy, a call between browsers included.
       webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
       webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -177,13 +186,18 @@ class Site<View extends PageView> {
       computer: async (port, family) => {
         const [page] = [...this.pages.values()].slice(-1);
         if (!page) throw new PageRefused("offline");
-        return (await this.deps.line(this.home.account, this.home.hostId)).connect(page.workspaceId, port, family);
+        const { workspaceId } = page, no = (error: unknown) => { if (error instanceof PageRefused) this.refused(port, error, workspaceId); };
+        try { return (await this.deps.line(this.home.account, this.home.hostId)).connect(workspaceId, port, family).once("error", no); } catch (error) { no(error); throw error; }
       },
-      refused: (port, why) => { for (const { refused } of this.pages.values()) refused(port, why); },
+      refused: (port, why) => { if (port === null) this.refused(null, why); },
     });
     await this.lead(session, { proxyRules: `http://127.0.0.1:${proxy.port}`, says: `PROXY 127.0.0.1:${proxy.port}` });
     if (await this.deps.probe(session, proxy.probe, asks => this.credentials(asks)) !== 204) throw new Error("A page's session doesn't reach its way out.");
     this.ready = true;
+  }
+
+  private refused(port: number | null, why: PageRefused, workspaceId?: string): void {
+    for (const page of this.pages.values()) if (workspaceId === undefined || page.workspaceId === workspaceId) page.tab.refused?.(port, why);
   }
 
   /** Electron calls this done before the session goes that way, and until then it may go straight to this Mac. So it is asked until it does. */
@@ -200,11 +214,12 @@ class Site<View extends PageView> {
     const session = this.deps.session(`persist:${this.name}`);
     // It starts without a way out, whatever a page left behind in it.
     await this.lead(session, NOWHERE);
-    session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
-    session.setPermissionCheckHandler(() => false);
-    session.on("will-download", event => event.preventDefault());
+    session.setPermissionRequestHandler((contents, permission, answer, details) => { if (!this.tabOf(contents)?.asks?.(permission, details, answer)) answer(false); });
+    session.setPermissionCheckHandler((contents, permission, origin, details) => this.tabOf(contents)?.may?.(permission, origin, details) ?? false);
     return session;
   }
+
+  private tabOf(contents: WebContents | null): PageTab | undefined { return [...this.pages.values()].find(({ webContents }) => webContents === contents)?.tab; }
 
   /** Only to this very proxy. */
   private credentials({ isProxy, host, port }: { isProxy: boolean; host: string; port: number }): [string, string] | null {
@@ -226,6 +241,8 @@ class Site<View extends PageView> {
     this.proxy = null;
     await proxy.close();
   }
+
+  leave(): void { for (const { webContents } of [...this.pages.values()]) if (!webContents.isDestroyed()) webContents.close(); }
 
   clear(): Promise<void> {
     this.over = true;

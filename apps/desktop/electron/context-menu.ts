@@ -53,16 +53,21 @@ function linkTarget(linkURL: string, isAppUrl: (url: string) => boolean): { copy
 
 export function setupContextMenu(
   win: BrowserWindow,
-  { isAppUrl = () => false }: { isAppUrl?: (url: string) => boolean } = {},
+  { isAppUrl = () => false, page }: {
+    isAppUrl?: (url: string) => boolean;
+    /** A page that lies over the window with contents of its own, and how its links open. */
+    page?: { contents: WebContents; openLink: (url: string) => void };
+  } = {},
 ): void {
   let cancelDownloadListener: (() => void) | undefined;
-  win.webContents.on("context-menu", (_event, params) => {
+  const clicked = page?.contents ?? win.webContents;
+  clicked.on("context-menu", (_event, params) => {
     const items: MenuItemConstructorOptions[] = [];
 
     if (params.isEditable) {
       items.push(
-        editHistoryItem("undo", win.webContents),
-        editHistoryItem("redo", win.webContents),
+        editHistoryItem("undo", clicked),
+        editHistoryItem("redo", clicked),
         { type: "separator" },
         { role: "cut", enabled: params.editFlags.canCut },
         { role: "copy", enabled: params.editFlags.canCopy },
@@ -84,6 +89,7 @@ export function setupContextMenu(
           label: "Open link",
           click: () => {
             if (win.isDestroyed()) return;
+            if (page) return page.openLink(link.copy);
             if (appLoopback) {
               if (frame === win.webContents.mainFrame)
                 win.webContents.send("zeros:event", { name: "open-loopback-link", payload: link.copy });
@@ -153,15 +159,15 @@ export function setupContextMenu(
       }
     }
 
-    if (win.webContents.isDevToolsOpened()) {
+    if (clicked.isDevToolsOpened()) {
       if (items.length > 0) items.push({ type: "separator" });
       items.push({
         label: "Inspect Element",
         // params.x/y are in CSS pixels relative to the webContents viewport,
         // which is exactly what inspectElement expects.
         click: () => {
-          if (win.isDestroyed()) return;
-          win.webContents.inspectElement(params.x, params.y);
+          if (win.isDestroyed() || clicked.isDestroyed()) return;
+          clicked.inspectElement(params.x, params.y);
         },
       });
     }

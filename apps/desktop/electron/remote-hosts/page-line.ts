@@ -3,12 +3,8 @@ import { Duplex } from "node:stream";
 import { inflateRawSync } from "node:zlib";
 import { PREVIEW_CUTS, PREVIEW_LIMITS, type PreviewAppPart, type PreviewHostPart, type PreviewUnreadable } from "@zeros/protocol/remote-previews";
 import { RelayPace } from "../../src/engine/transport/relay-wire";
+import type { PageReason } from "../../shared/remote-pages";
 
-/**
- * Why there is no connection. `offline`: the computer isn't connected. `unavailable`: it offers no pages. `address`: this Mac refused where it leads.
- * `unreadable`: something answered there, and that was no answer.
- */
-export type PageReason = (typeof PREVIEW_CUTS)[number] | "offline" | "unavailable" | "address" | "unreadable";
 export class PageRefused extends Error {
   constructor(readonly reason: PageReason, readonly resetIn?: number) { super(reason); }
 }

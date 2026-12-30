@@ -5,7 +5,7 @@ import { readPiece, readTerminal, sendPiece } from "./checkout-transfer";
 import type { GithubDialog } from "./github-dialog";
 import type { ComputersFollow, ComputersFollowDeps } from "./computers-follow";
 import type { GithubStandings, GithubStandingsDeps } from "./github-standings";
-import { REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame } from "@zeros/protocol/remote-authority";
+import { REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import type { DeviceRegistrations } from "./device-registration";
 import type { OwnComputerAdding } from "./adding-client";
 import { WorkspaceScopeSchema, workspaceScopeKey } from "@zeros/protocol/workspace-client";
@@ -33,6 +33,7 @@ import type { CloudQuestions, CloudSeat } from "./cloud-questions";
 import type { HandoutCarrier, HandoutCarrierDeps } from "./handout-carrier";
 import type { RemoteNoticeReader, RemoteNotices } from "./notices";
 import { PageRefused, type PageLine } from "./page-line";
+import type { PageTabs } from "./page-tabs";
 import type { PageView, RemotePages } from "./remote-pages";
 import type { PairedHost } from "./paired-hosts";
 import { computerName, pairingName } from "../local-commands/device-identity";
@@ -311,8 +312,8 @@ export interface RemoteHostsServiceDeps {
   signedIn?: (account: string) => boolean;
   /** Removes what this app saved of the account's chats and workspace names on other computers. Needs no keychain. */
   forgetSaved?: (account: string) => void;
-  /** What pages that run on the person's computers kept on this one. */
-  pages?: Pick<RemotePages<PageView>, "clear" | "keep">;
+  /** What pages that run on the person's computers kept on this one, and those that are open in the window. */
+  pages?: Pick<RemotePages<PageView>, "clear" | "keep"> & Pick<PageTabs, "leave" | "moved">;
   /** Main → the owner's window document only. */
   emit: (owner: RemoteHostsOwner, event: RemoteHostsEvent) => void;
   now?: () => number;
@@ -1519,6 +1520,7 @@ export class RemoteHostsService {
     controller?.shutdown();
     this.deps.registrations?.stop();
     this.deps.notices?.clear();
+    this.deps.pages?.leave();
     // Only a document that still exists is told; a reloaded or closed one gets nothing.
     if (owner && tell) this.deps.emit(owner, { kind: "hosts", enabled: false, hosts: [] });
   }
@@ -1536,6 +1538,17 @@ export class RemoteHostsService {
     // A list of computers that can't be read says nothing about which ones are left.
     try { pages.keep(account, controller.paired().map(host => host.hostId)); } catch { /* Tried again at the next start. */ }
     return controller;
+  }
+
+  /** Whose pages the window's document may open and drive. Also while the account is read again: a page must still get out of the way. */
+  pageOwner(caller: RemoteHostsCaller): RemoteHostsOwner | null { return this.owns(caller) ? this.owner : null; }
+
+  /** Whether the workspace is closed off there for this person, with ports of its own. */
+  async closedOff(account: string, hostId: string, workspaceId: string): Promise<boolean> {
+    const caller = this.owner?.account === account ? this.ownerCaller() : null;
+    const answer = caller && await this.read(caller, hostId, "workspace.access", { kind: "workspace", hostId, workspaceId }, {});
+    if (answer?.ok) return (answer.result as RemoteWorkspaceAccess).may.terminal === "isolated";
+    throw new PageRefused(answer?.reason === "unknown-workspace" ? "no-workspace" : answer?.reason === "not-available" ? "unavailable" : "offline");
   }
 
   /** The line for pages on a computer that this account is connected to now. */
@@ -2218,6 +2231,7 @@ export class RemoteHostsService {
       this.opened.delete(`${hostId}/${workspaceId}`);
       this.shown.delete(`${hostId}/${workspaceId}`);
     }
+    this.deps.pages?.moved(hostId, [...changed, ...removed]);
     void this.names.remove(hostId, removed);
     this.deps.notices?.lost(hostId, removed);
     const { generation } = this;

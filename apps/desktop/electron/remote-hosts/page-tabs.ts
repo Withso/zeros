@@ -1,0 +1,502 @@
+// One page of another computer for each Browser tab in the window: in that computer's session, laid over the window where its
+// tab is, and driven from the tab's toolbar.
+import { randomUUID } from "node:crypto";
+import type { WebContents, WebContentsView } from "electron";
+import { REMOTE_PAGE_EVENT, type PageReason, type RemotePageState } from "../../shared/remote-pages";
+import { frameLeaveWatchScript, parseFrameLeaveReport } from "../browser/frame-leave-asks";
+import { FramePermissionAsks, FrameSitePermissions, classifyFramePermission, type FrameMediaSystemAccess } from "../browser/frame-permissions";
+import { LocalCertificateAllowance, NoticeThrottle, SignInGate, httpOrigin, popupNoticeUrl } from "../browser/page-notices";
+import { PageRefused } from "./page-line";
+import { NOT_OPENED } from "./page-proxy";
+import type { PageTab, RemotePage, RemotePages } from "./remote-pages";
+
+/** The window's document that asked. Nobody else hears of its pages. */
+export interface PageOwner { account: string; contents: number; document: number }
+export interface PagePlace { bounds: { x: number; y: number; width: number; height: number }; scale: number }
+export type PageAppearance = "light" | "dark" | null;
+/** The part of the app's window in which pages lie. */
+export interface PageWindow {
+  contentView: { addChildView(view: WebContentsView): void; removeChildView(view: WebContentsView): void };
+  webContents: Pick<WebContents, "focus">;
+  getContentSize(): number[];
+  isDestroyed(): boolean;
+  on(event: "resize", listener: () => void): unknown;
+  off(event: "resize", listener: () => void): unknown;
+}
+export interface PageTabsDeps {
+  pages: Pick<RemotePages<WebContentsView>, "open" | "leave">;
+  /** Whether this workspace is closed off there, with ports of its own. It fails with a {@link PageRefused}. */
+  closedOff: (owner: PageOwner, hostId: string, workspaceId: string) => Promise<boolean>;
+  tell: (owner: PageOwner, name: string, payload: unknown) => void;
+  window: () => PageWindow | null;
+  icon: (contents: WebContents, url: string, named: readonly string[]) => Promise<string | null>;
+  picture: (contents: WebContents) => Promise<string | null>;
+  /** The keys that the window keeps for itself, the menu of a right click, and how its colors are set. */
+  dress: (contents: WebContents) => { appearance: (to: PageAppearance) => Promise<boolean> };
+  media: FrameMediaSystemAccess | null;
+}
+
+/** What the window lets every page do. */
+const FREE = new Set(["fullscreen", "pointerLock"]);
+/** The person, or the workspace, has no pages there now. */
+const RIGHTS: ReadonlySet<PageReason> = new Set(["capability-not-granted", "full-terminal-required", "isolation-unavailable", "not-a-member", "no-workspace"]);
+/** Told in words of its own. Anything else is a server that doesn't answer. */
+const WORDS: ReadonlySet<PageReason> = new Set([...RIGHTS, "paused", "offline", "unavailable", "address", "not-allowed"]);
+const NUMBERS: Partial<Record<PageReason, number>> = { closed: -102, "no-name": -105 };
+const BROKEN = -100, STOPPED = -3, NO_TUNNEL = -111;
+/** A page that hangs doesn't keep its tab. */
+const CLOSE_MS = 1_500, WATCH_AGAIN_MS = 250, HELD_MS = 1_000, DOING_MS = 5_000, TITLE = 1_000;
+
+/** What several tabs of one computer share: nobody answers a site twice, and nothing here is shared with this Mac's own pages. */
+interface Site { signIn: SignInGate; certificates: LocalCertificateAllowance; asks: FramePermissionAsks }
+
+/** Every address means another computer, so `0.0.0.0` as its servers print it is that one. Null: it is no page. */
+function there(value: string): string | null {
+  try {
+    const url = new URL(value);
+    if (!/^https?:$/.test(url.protocol)) return null;
+    if (url.hostname === "0.0.0.0" || url.hostname === "[::]") url.hostname = "localhost";
+    return url.href;
+  } catch { return null; }
+}
+const shown = (value: string): string => {
+  try { const url = new URL(value); url.username = ""; url.password = ""; return url.href; } catch { return value; }
+};
+/** As its proxy names it: a port of that computer, or null. */
+function portOf(value: string): number | null {
+  const url = new URL(value), host = url.hostname.replace(/\.$/, "");
+  return host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "[::1]" ? Number(url.port) || (url.protocol === "https:" ? 443 : 80) : null;
+}
+
+export class PageTabs {
+  private readonly tabs = new Map<string, Tab>();
+  private readonly sites = new Map<string, Site>();
+  private owner: PageOwner | null = null;
+
+  constructor(readonly deps: PageTabsDeps) {}
+
+  /** False: this is no address of a page. */
+  open(owner: PageOwner, { tab, hostId, workspaceId, url }: { tab: string; hostId: string; workspaceId: string; url: string }): boolean {
+    const to = there(url);
+    if (!to) return false;
+    if (this.owner && (this.owner.account !== owner.account || this.owner.contents !== owner.contents || this.owner.document !== owner.document)) this.leave();
+    this.owner = owner;
+    let known = this.tabs.get(tab);
+    if (known && (known.hostId !== hostId || known.workspaceId !== workspaceId)) { this.close(tab); known = undefined; }
+    if (!known) this.tabs.set(tab, known = new Tab(this, owner, tab, hostId, workspaceId));
+    known.open(to);
+    return true;
+  }
+
+  get(tab: string): Tab | undefined { return this.tabs.get(tab); }
+
+  close(tab: string): void {
+    this.tabs.get(tab)?.end();
+    this.tabs.delete(tab);
+  }
+
+  /** The window or the person who had them is gone. */
+  leave(): void {
+    for (const tab of [...this.tabs.keys()]) this.close(tab);
+    for (const { asks, signIn, certificates } of this.sites.values()) { asks.dispose(); signIn.clear(); certificates.clear(); }
+    this.sites.clear();
+    this.owner = null;
+    this.deps.pages.leave();
+  }
+
+  /** What the person may do there changed, and with it perhaps which session is this workspace's. */
+  moved(hostId: string, workspaceIds: readonly string[]): void {
+    for (const tab of this.tabs.values()) if (tab.hostId === hostId && workspaceIds.includes(tab.workspaceId)) tab.moved();
+  }
+
+  async answer(id: string, allow: boolean, kinds: readonly string[]): Promise<boolean> {
+    for (const { asks } of this.sites.values()) if (await asks.answer(id, allow, kinds)) return true;
+    return false;
+  }
+
+  site(hostId: string, closedOff: string | null): Site {
+    const key = JSON.stringify([hostId, closedOff]), known = this.sites.get(key), { owner } = this;
+    if (known) return known;
+    const tell = (name: string) => (payload: unknown) => { if (owner) this.deps.tell(owner, name, payload); };
+    const site: Site = {
+      signIn: new SignInGate(), certificates: new LocalCertificateAllowance(),
+      asks: new FramePermissionAsks({
+        sites: new FrameSitePermissions(), system: this.deps.media, onAsk: tell("browser-frame-permission"),
+        onSettled: id => tell("browser-frame-permission-settled")({ id }), onBlocked: tell("browser-frame-permission-blocked"),
+      }),
+    };
+    this.sites.set(key, site);
+    return site;
+  }
+
+  showing(site: Site, origin: string): string[] {
+    return [...this.tabs].filter(([, tab]) => tab.site === site && tab.shows(origin)).map(([name]) => name);
+  }
+}
+
+export class Tab {
+  site: Site | null = null;
+  private page: RemotePage<WebContentsView> | null = null;
+  private closedOff = false;
+  /** Whether that is still so has to be asked again. */
+  private unsure = true;
+  /** Moved on by whatever makes an opening under way pointless. */
+  private turn = 0;
+  private chain: Promise<unknown> = Promise.resolve();
+  private over = false;
+  /** Its server's own answer is there. */
+  private stands = false;
+  private missed: { port: number | null; why: PageRefused } | null = null;
+  private place: PagePlace | null = null;
+  private window: PageWindow | null = null;
+  private full = false;
+  private scaled = false;
+  private dressed: ReturnType<PageTabsDeps["dress"]> | null = null;
+  private appearance: PageAppearance = null;
+  private waits: NodeJS.Timeout | null = null;
+  private telling = false;
+  private icons = 0;
+  /** What the toolbar did last, and what the page held back. */
+  private doing: { run: () => void; what: "page" | "tab"; at: number } | null = null;
+  private held: (() => void) | null = null;
+  private heldAt = -Infinity;
+  private leaving = false;
+  private refuseClose: (() => void) | null = null;
+  private document = {};
+  private state: RemotePageState;
+
+  constructor(private readonly tabs: PageTabs, private readonly owner: PageOwner, private readonly name: string, readonly hostId: string, readonly workspaceId: string) {
+    this.state = { tab: name, url: "", title: "", favicon: null, loading: false, arriving: false, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null };
+  }
+
+  private get contents(): WebContents | null {
+    const contents = this.page?.view.webContents;
+    return contents && !contents.isDestroyed() ? contents : null;
+  }
+
+  open(url: string): void {
+    // The same address again keeps what it says about it until there is an answer.
+    const again = this.state.url === shown(url);
+    if (this.state.refused) this.unsure = true;
+    this.missed = null;
+    this.set({ url: shown(url), loading: true, arriving: true, signIn: null, holds: false, ...(!again && { title: "", favicon: null, failed: null, refused: null }) });
+    const turn = ++this.turn, current = () => turn === this.turn && !this.over;
+    const go = () => { void this.contents?.loadURL(url).catch(() => {}); };
+    this.chain = this.chain.then(async () => {
+      if (!current()) return;
+      if (!this.contents || this.unsure) {
+        const closedOff = await this.tabs.deps.closedOff(this.owner, this.hostId, this.workspaceId);
+        if (!current()) return;
+        this.unsure = false;
+        if (this.contents && this.closedOff !== closedOff) await this.drop();
+        if (!this.contents) await this.enter(closedOff);
+      }
+      if (current()) this.does(go);
+    }).catch(error => { if (current()) this.fails(error instanceof PageRefused ? error : new PageRefused("failed")); });
+  }
+
+  private async enter(closedOff: boolean): Promise<void> {
+    const { deps } = this.tabs, { account } = this.owner, { hostId, workspaceId } = this;
+    this.closedOff = closedOff;
+    this.site = this.tabs.site(hostId, closedOff ? workspaceId : null);
+    const page = await deps.pages.open({ account, hostId, ...(closedOff && { closedOff: workspaceId }) }, workspaceId, this.hooks);
+    if (this.over) return void page.close();
+    this.page = page;
+    this.listen(page.view.webContents);
+    this.dressed = deps.dress(page.view.webContents);
+    if (this.appearance) void this.dressed.appearance(this.appearance);
+    this.lay();
+  }
+
+  private async drop(): Promise<void> {
+    const { page } = this;
+    this.hide();
+    this.page = null;
+    this.stands = false;
+    await page?.close();
+  }
+
+  private readonly hooks: PageTab = {
+    refused: (port, why) => {
+      if (this.state.arriving) this.missed = { port, why };
+      if (RIGHTS.has(why.reason) || why.reason === "paused" || why.reason === "unavailable") {
+        if (this.state.loading) this.stands = false;
+        if (why.reason !== "paused") this.unsure = true;
+        this.says(why);
+      }
+    },
+    asks: (permission, { requestingUrl, ...details }, answer) => {
+      if (FREE.has(permission)) { answer(true); return true; }
+      const { mediaTypes, securityOrigin } = details as { mediaTypes?: unknown; securityOrigin?: string };
+      const origin = httpOrigin(requestingUrl), asked = classifyFramePermission(permission, mediaTypes), { site } = this;
+      if (!site || !origin || !asked || (asked.kind === "media" && securityOrigin !== undefined && httpOrigin(securityOrigin) !== origin)) return false;
+      const frameNames = this.tabs.showing(site, origin);
+      if (!frameNames.length) return false;
+      if (asked.kind === "media") site.asks.request({ origin, kinds: asked.kinds, frameNames, callback: answer });
+      else { answer(false); site.asks.blocked({ origin, kinds: [asked.blocked], reason: "page", frameNames }); }
+      return true;
+    },
+    may: (permission, asking, { securityOrigin, requestingUrl, mediaType }) => {
+      if (FREE.has(permission)) return true;
+      const origin = httpOrigin(securityOrigin ?? asking), kind = mediaType === "video" ? "camera" : mediaType === "audio" ? "microphone" : null;
+      return permission === "media" && !!origin && !!kind && (requestingUrl === undefined || httpOrigin(requestingUrl) === origin) && !!this.site?.asks.allows(origin, kind) && this.shows(origin);
+    },
+  };
+
+  shows(origin: string): boolean {
+    try { return this.contents?.mainFrame.framesInSubtree.some(frame => httpOrigin(frame.origin) === origin) ?? false; } catch { return false; }
+  }
+
+  private listen(contents: WebContents): void {
+    const { deps } = this.tabs, mine = () => this.contents === contents, popups = new NoticeThrottle();
+    const history = () => ({ back: contents.navigationHistory.canGoBack(), forward: contents.navigationHistory.canGoForward() });
+    contents.setWindowOpenHandler(({ url }) => {
+      const to = popupNoticeUrl(there(url) ?? "");
+      if (to && popups.take()) deps.tell(this.owner, "browser-frame-popup", { frameNames: [this.name], url: to });
+      return { action: "deny" };
+    });
+    contents.on("will-frame-navigate", details => { if (details.isMainFrame && !/^(https?|blob):|^about:(blank|srcdoc)$/i.test(details.url)) details.preventDefault(); });
+    contents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+      if (!isMainFrame || !mine()) return;
+      this.doing = this.held = null;
+      this.leaving = false;
+      if (!isSameDocument) this.missed = null;
+      this.set({ holds: false, ...(!isSameDocument && { loading: true, arriving: true, signIn: null }) });
+    });
+    contents.on("did-navigate", (_event, url, _code, status) => {
+      if (!mine()) return;
+      const missed = status === NOT_OPENED ? this.why(url) : null;
+      this.stands = !missed;
+      this.icons += 1;
+      this.set({ url: shown(url), title: "", ...(httpOrigin(url) !== httpOrigin(this.state.url) && { favicon: null }), arriving: false, failed: null, refused: null, ...history() });
+      if (missed) this.says(missed);
+      // A new page starts without what was set for the last one.
+      this.scaled = false;
+      this.lay();
+      const origin = httpOrigin(url);
+      if (origin) this.site?.asks.pageLoaded(origin);
+      void this.watch(contents);
+    });
+    contents.on("did-navigate-in-page", (_event, url, isMainFrame) => { if (isMainFrame && mine()) this.set({ url: shown(url), ...history() }); });
+    contents.on("did-frame-navigate", () => this.framesMoved());
+    contents.on("did-fail-load", (_event, code, _words, url, isMainFrame) => {
+      if (!isMainFrame || code === STOPPED || !mine()) return;
+      this.stands = false;
+      const missed = code === NO_TUNNEL ? this.why(url) : null;
+      this.set({ ...(url && { url: shown(url) }), title: "", favicon: null, arriving: false, failed: code, refused: null, ...history() });
+      if (missed) this.says(missed);
+    });
+    contents.on("did-start-loading", () => { if (mine()) this.set({ loading: true }); });
+    contents.on("did-stop-loading", () => {
+      if (!mine()) return;
+      // It asked for something that isn't a page, a file to save for one, and shows what it showed before.
+      const stayed = this.state.arriving && this.stands && contents.getURL();
+      this.set({ loading: false, arriving: false, ...(stayed && { url: shown(stayed), refused: null, failed: null }), ...history() });
+      if (this.stands && !this.state.favicon) this.icon(contents, []);
+    });
+    contents.on("page-title-updated", (_event, title, own) => { if (own && mine()) this.set({ title: title.slice(0, TITLE) }); });
+    contents.on("page-favicon-updated", (_event, named) => { if (mine()) this.icon(contents, named); });
+    contents.on("login", (event, { url }, { isProxy }, answer) => {
+      const origin = httpOrigin(url);
+      if (isProxy || !origin || !this.site) return;
+      const word = this.site.signIn.challenge(origin);
+      if (word) { event.preventDefault(); answer(word.username, word.password); } else this.set({ signIn: origin });
+    });
+    contents.on("certificate-error", (event, url, _error, { fingerprint }, answer) => { if (this.site?.certificates.check(url, fingerprint)) { event.preventDefault(); answer(true); } });
+    contents.on("will-prevent-unload", event => {
+      if (this.leaving) return event.preventDefault();
+      if (this.doing && performance.now() - this.doing.at < DOING_MS) return this.holds(this.doing.what, this.doing.run);
+      // Its own link or form. What that was, only the page can say, and does so next.
+      this.heldAt = performance.now();
+    });
+    contents.on("enter-html-full-screen", () => { this.full = true; this.lay(); });
+    contents.on("leave-html-full-screen", () => { this.full = false; this.lay(); });
+    contents.on("render-process-gone", (_event, { reason }) => {
+      if (reason === "clean-exit" || !mine()) return;
+      this.set({ loading: false, arriving: false });
+      deps.tell(this.owner, "browser-frame-crashed", { frameName: this.name });
+    });
+    contents.once("destroyed", () => { this.framesMoved(); if (this.page?.view.webContents === contents) { this.hide(); this.page = null; this.stands = false; this.set({ loading: false, arriving: false }); } });
+  }
+
+  private framesMoved(): void { const { site } = this; if (site?.asks.pendingCount) site.asks.framesChanged(origin => this.tabs.showing(site, origin)); }
+
+  private why(url: string): PageRefused | null { try { return this.missed && this.missed.port === portOf(url) ? this.missed.why : null; } catch { return null; } }
+
+  private fails(why: PageRefused): void {
+    this.stands = false;
+    this.set({ loading: false, arriving: false });
+    this.says(why);
+  }
+
+  private says({ reason, resetIn }: PageRefused): void {
+    if (!WORDS.has(reason)) return this.set({ failed: NUMBERS[reason] ?? BROKEN, refused: null });
+    this.set({ failed: null, refused: { why: reason, ...(resetIn !== undefined && { until: Date.now() + resetIn }) } });
+    if (this.waits) clearTimeout(this.waits);
+    this.waits = reason === "paused" && resetIn !== undefined ? setTimeout(() => this.again(), resetIn) : null;
+    this.waits?.unref();
+  }
+
+  /** What was refused may be allowed by now. A page that still stands goes on where it was. */
+  again(): void {
+    if (!this.state.refused) return;
+    if (this.stands && !this.unsure) this.set({ refused: null });
+    else this.open(this.state.url);
+  }
+
+  moved(): void {
+    this.unsure = true;
+    const { contents, state: { refused } } = this;
+    if (!contents) { if (refused) this.again(); return; }
+    this.chain = this.chain.then(async () => {
+      if (this.over || this.contents !== contents || !this.unsure) return;
+      const closedOff = await this.tabs.deps.closedOff(this.owner, this.hostId, this.workspaceId);
+      if (this.over || this.contents !== contents) return;
+      if (closedOff !== this.closedOff) return this.open(this.state.url);
+      this.unsure = false;
+      if (this.state.refused) this.again();
+    // It says so by itself at its next request.
+    }).catch(() => {});
+  }
+
+  back(): void { this.does(() => this.contents?.navigationHistory.goBack()); }
+  forward(): void { this.does(() => this.contents?.navigationHistory.goForward()); }
+  reload(hard: boolean): void {
+    const { state: { failed, refused, url } } = this;
+    if (!this.contents || failed !== null || refused) this.open(url);
+    else this.does(() => hard ? this.contents?.reloadIgnoringCache() : this.contents?.reload());
+  }
+  stop(): void {
+    this.turn += 1;
+    this.contents?.stop();
+    this.set({ loading: false, arriving: false });
+  }
+
+  private does(run: () => void, what: "page" | "tab" = "page"): void {
+    this.doing = { run, what, at: performance.now() };
+    this.leaving = false;
+    run();
+  }
+
+  private holds(what: "page" | "tab", run: () => void): void {
+    const contents = this.contents;
+    this.doing = null;
+    this.held = run;
+    this.refuseClose?.();
+    // The address is the page's own again.
+    this.set({ holds: what, loading: contents?.isLoadingMainFrame() ?? false, arriving: false, ...(this.stands && contents && { url: shown(contents.getURL()) }) });
+  }
+
+  /** The person's answer to what the page held back. */
+  goOn(leave: boolean): void {
+    const run = this.held;
+    this.held = null;
+    this.set({ holds: false });
+    if (!leave || !run) return;
+    this.leaving = true;
+    run();
+  }
+
+  private async watch(contents: WebContents): Promise<void> {
+    const document = this.document = {}, still = () => this.document === document && this.contents === contents;
+    while (still()) {
+      const again = `zeros-${randomUUID()}`;
+      const report = parseFrameLeaveReport(await contents.mainFrame.executeJavaScript(frameLeaveWatchScript(again), false).catch(() => null));
+      if (!report || !still()) return;
+      const history = contents.navigationHistory, { kind, url } = report;
+      if (report.active && !this.held && performance.now() - this.heldAt < HELD_MS) this.holds("page", kind === "form"
+        ? () => { void contents.mainFrame.executeJavaScript(`window.dispatchEvent(new Event(${JSON.stringify(again)}))`, false).catch(() => {}); }
+        : kind === "reload" ? () => contents.reload() : kind === "history" ? () => report.back ? history.goBack() : history.goForward()
+        : () => { if (url && there(url)) void contents.loadURL(url).catch(() => {}); });
+      await new Promise(done => setTimeout(done, WATCH_AGAIN_MS));
+    }
+  }
+
+  /** True: nothing keeps its tab. */
+  closing(): Promise<boolean> {
+    const { contents } = this;
+    if (!contents) return Promise.resolve(true);
+    return new Promise(done => {
+      const over = (may: boolean) => { clearTimeout(late); this.refuseClose = null; done(may); };
+      const late = setTimeout(over, CLOSE_MS, true);
+      this.refuseClose = () => over(false);
+      contents.once("destroyed", () => over(true));
+      this.does(() => contents.close({ waitForBeforeUnload: true }), "tab");
+    });
+  }
+
+  trust(): boolean { return this.site?.certificates.allow(this.state.url) ?? false; }
+  signIn(origin: string, username: string, password: string): boolean {
+    if (!this.site?.signIn.provide(origin, username, password)) return false;
+    this.set({ signIn: null });
+    this.contents?.reload();
+    return true;
+  }
+  inspect(): boolean { this.contents?.openDevTools({ mode: "detach" }); return !!this.contents; }
+  color(to: PageAppearance): Promise<boolean> { this.appearance = to; return this.dressed?.appearance(to) ?? Promise.resolve(true); }
+  picture(): Promise<string | null> { return this.contents ? this.tabs.deps.picture(this.contents) : Promise.resolve(null); }
+
+  show(place: PagePlace): void {
+    this.place = place;
+    this.lay();
+    this.tell();
+  }
+
+  hide(): void {
+    this.place = null;
+    const { window, page } = this;
+    this.window = null;
+    window?.off("resize", this.lay);
+    if (!window || !page || window.isDestroyed()) return;
+    const focused = !page.view.webContents.isDestroyed() && page.view.webContents.isFocused();
+    window.contentView.removeChildView(page.view);
+    if (focused) window.webContents.focus();
+  }
+
+  private readonly lay = (): void => {
+    const { place, page, contents } = this, window = this.tabs.deps.window();
+    if (!place || !page || !contents || !window || window.isDestroyed()) return;
+    if (this.window !== window) {
+      this.window = window;
+      window.contentView.addChildView(page.view);
+      window.on("resize", this.lay);
+      page.use();
+    }
+    const [width = 0, height = 0] = window.getContentSize(), { bounds, scale } = place;
+    page.view.setBounds(this.full ? { x: 0, y: 0, width, height } : bounds);
+    const scales = scale !== 1 && !this.full;
+    if (scales) {
+      // It keeps the width it had, so that it looks the same when it is small.
+      const size = { width: Math.round(bounds.width / scale), height: Math.round(bounds.height / scale) };
+      contents.enableDeviceEmulation({ screenPosition: "desktop", screenSize: size, viewSize: size, viewPosition: { x: 0, y: 0 }, deviceScaleFactor: 0, scale });
+    } else if (this.scaled) contents.disableDeviceEmulation();
+    this.scaled = scales;
+  };
+
+  private icon(contents: WebContents, named: readonly string[]): void {
+    const mine = ++this.icons;
+    void this.tabs.deps.icon(contents, contents.getURL(), named).catch(() => null).then(favicon => { if (favicon && mine === this.icons && this.contents === contents) this.set({ favicon }); });
+  }
+
+  private set(change: Partial<RemotePageState>): void {
+    if ((Object.keys(change) as (keyof RemotePageState)[]).every(key => this.state[key] === change[key])) return;
+    this.state = { ...this.state, ...change };
+    this.tell();
+  }
+
+  /** One answer for everything that changed at once. */
+  private tell(): void {
+    if (this.telling) return;
+    this.telling = true;
+    setImmediate(() => { this.telling = false; if (!this.over) this.tabs.deps.tell(this.owner, REMOTE_PAGE_EVENT, this.state); });
+  }
+
+  end(): void {
+    this.over = true;
+    this.turn += 1;
+    if (this.waits) clearTimeout(this.waits);
+    this.hide();
+    void this.page?.close();
+    this.framesMoved();
+  }
+}
