@@ -159,8 +159,8 @@ export class Tab {
   private late: NodeJS.Timeout | null = null;
   private telling = false;
   private icons = 0;
-  /** What the toolbar did last, and what the page held back. */
-  private doing: { run: () => void; what: "page" | "tab"; at: number } | null = null;
+  /** What the toolbar did last and hasn't begun, and what the page held back. `to`: the address it asks for. */
+  private doing: { run: () => void; what: "page" | "tab"; at: number; to?: string } | null = null;
   private held: (() => void) | null = null;
   private heldAt = -Infinity;
   private leaving = false;
@@ -200,7 +200,7 @@ export class Tab {
         if (this.contents && this.closedOff !== closedOff) await this.drop();
         if (!this.contents) await this.enter(closedOff);
       }
-      if (current()) this.does(go);
+      if (current()) this.does(go, "page", url);
     }).catch(error => { if (current()) this.fails(error instanceof PageRefused ? error : new PageRefused("failed")); });
   }
 
@@ -280,13 +280,23 @@ export class Tab {
     });
     contents.on("did-navigate", (_event, url, _code, status) => {
       if (!mine()) return;
-      const missed = status === NOT_OPENED ? this.why(url) : null;
+      const missed = status === NOT_OPENED ? this.why(url) : null, { doing } = this;
       this.stands = !missed;
-      this.before = null;
       this.came = performance.now();
       this.icons += 1;
-      this.set({ url: shown(url), title: "", ...(httpOrigin(url) !== httpOrigin(this.state.url) && { favicon: null }), arriving: false, failed: null, refused: null, ...history() });
-      if (missed) this.says(missed);
+      if (doing?.to !== undefined) {
+        this.before = { url: shown(url), title: "", favicon: null };
+        this.set(history());
+      } else {
+        this.before = null;
+        this.set({ url: shown(url), title: "", ...(httpOrigin(url) !== httpOrigin(this.state.url) && { favicon: null }), arriving: false, failed: null, refused: null, ...history() });
+        if (missed) this.says(missed);
+      }
+      if (doing) {
+        // Asked for in the moment before this page came. The old page's answer to whether it may be left is lost then, and waited for forever.
+        contents.stop();
+        setImmediate(() => { if (mine() && this.doing === doing) doing.run(); });
+      }
       // A new page starts without what was set for the last one.
       this.scaled = false;
       this.lay();
@@ -305,12 +315,16 @@ export class Tab {
     });
     contents.on("did-start-loading", () => { if (mine()) this.set({ loading: true }); });
     contents.on("did-stop-loading", () => {
-      if (!mine()) return;
+      if (!mine() || this.doing?.to !== undefined) return;
       // It asked for something that isn't a page, a file to save for one, and shows what it showed before.
       this.set({ loading: false, ...(this.state.arriving && this.stays()), arriving: false, ...history() });
       if (this.stands && !this.state.favicon) this.icon(contents, []);
     });
-    contents.on("page-title-updated", (_event, title, own) => { if (own && mine()) this.set({ title: title.slice(0, TITLE) }); });
+    contents.on("page-title-updated", (_event, title, own) => {
+      if (!own || !mine()) return;
+      if (this.before) this.before.title = title.slice(0, TITLE);
+      else this.set({ title: title.slice(0, TITLE) });
+    });
     contents.on("page-favicon-updated", (_event, named) => { if (mine()) this.icon(contents, named); });
     contents.on("login", (event, { url }, { isProxy }, answer) => {
       const origin = httpOrigin(url);
@@ -408,13 +422,14 @@ export class Tab {
 
   private isLate(): void {
     this.turn += 1;
+    this.doing = null;
     this.contents?.stop();
     this.before = null;
     this.set({ loading: false, arriving: false, stands: false, title: "", favicon: null, failed: TOO_LATE, refused: null });
   }
 
-  private does(run: () => void, what: "page" | "tab" = "page"): void {
-    this.doing = { run, what, at: performance.now() };
+  private does(run: () => void, what: "page" | "tab" = "page", to?: string): void {
+    this.doing = { run, what, at: performance.now(), ...(to !== undefined && { to }) };
     this.leaving = false;
     run();
   }

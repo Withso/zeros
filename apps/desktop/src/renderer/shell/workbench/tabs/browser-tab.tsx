@@ -376,7 +376,8 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   );
   useBrowserOfflineNotice({ active, remotePage: stands && !isLoopbackUrl(url), failedOffline: failure?.kind === "offline", retry: reload });
   const feedback = useBrowserTabFeedback();
-  useWorkbenchStatusSource({ error: null, pending: loading, primary: true, hasContent: stands }, url);
+  // What is missing, and why, this tab says itself.
+  useWorkbenchStatusSource({ error: null, pending: loading, primary: true, hasContent: true }, url);
 
   useEffect(() => {
     publishBrowserTabLoading(frameName, loading);

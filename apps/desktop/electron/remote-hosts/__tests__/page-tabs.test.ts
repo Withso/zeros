@@ -97,6 +97,7 @@ it("shows the address the person asked for at once, and else only one whose page
   await w.open("https://shop.example/big.zip");
   w.tabs.open(owner, { ...at, url: "https://shop.example/big.zip" });
   expect(await w.state()).toMatchObject({ url: "https://shop.example/big.zip" });
+  page.starts("https://shop.example/big.zip");
   page.settles();
   expect(await w.state()).toMatchObject({ url: "https://bank.example/", loading: false });
 });
@@ -128,6 +129,40 @@ it("gives up on a server that never answers, and Stop shows the page that is sti
     await vi.advanceTimersByTimeAsync(120_000);
     expect(await w.state()).toMatchObject({ url: "http://localhost:5173/", stands: true, arriving: true, failed: null });
   } finally { vi.useRealTimers(); }
+});
+
+it("asks again for what was asked for in the moment before another page came", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/a"), turn = () => new Promise(done => setImmediate(done));
+  page.starts("http://localhost:5173/a");
+  await w.open("http://localhost:5173/b");
+  await turn();
+  page.calls.length = 0;
+  // The first one's stop says nothing about the second.
+  page.settles();
+  expect(await w.state()).toMatchObject({ url: "http://localhost:5173/b", loading: true, arriving: true });
+  page.comes("http://localhost:5173/a");
+  page.emit("page-title-updated", {}, "A", true);
+  expect(page.calls).toEqual(["stop"]);
+  expect(await w.state()).toMatchObject({ url: "http://localhost:5173/b", title: "", loading: true, arriving: true, stands: true });
+  await turn();
+  expect(page.calls).toEqual(["stop", "load http://localhost:5173/b"]);
+  // What stands is the page that came.
+  w.tab().stop();
+  expect(await w.state()).toMatchObject({ url: "http://localhost:5173/a", title: "A", loading: false, arriving: false, stands: true });
+  // What started by itself in time isn't asked for twice.
+  await w.open("http://localhost:5173/c");
+  await turn();
+  page.starts("http://localhost:5173/c");
+  page.calls.length = 0;
+  page.comes("http://localhost:5173/c");
+  await turn();
+  expect(page.calls).toEqual([]);
+  // So does the toolbar's Reload.
+  page.starts("http://localhost:5173/d");
+  w.tab().reload(false);
+  page.comes("http://localhost:5173/d");
+  await turn();
+  expect(page.calls).toEqual(["reload", "stop", "reload"]);
 });
 
 it("takes no address that isn't a page's, and `0.0.0.0` for that computer", async () => {
