@@ -16,6 +16,7 @@ import { closeActivityForSession } from "../features/agent/session-close-lifecyc
 import { ActionsCtx, type SessionsActions } from "../features/agent/sessions-context";
 import { useChatSession } from "../features/agent/sessions-hooks";
 import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
+import { startFileRuns } from "../features/command-runs/file-runs";
 import { commandRuns, startCommandRuns } from "../features/command-runs/runs";
 import { setActiveBridge } from "../platform/bridge/active-bridge";
 import { cloudWorkspaceKey, isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
@@ -215,6 +216,7 @@ const actions = {
 } satisfies Partial<SessionsActions>;
 await loadAgents(actions.listAgents);
 startCommandRuns();
+startFileRuns();
 Object.assign(window, { commandRunsFixture: {
   sent, print: (data: string) => { for (const shell of shells.values()) if (!shell.end) print(shell, data); }, runs: commandRuns, terminals: () => useTerminalStore.getState().sessions, shells: () => [...shells.values()].map(({ sessionId, cwd, shown, end }) => ({ sessionId, cwd, shown, end })),
   file: (content: string | null) => { readme = content; triggerGitRefresh(folder); },

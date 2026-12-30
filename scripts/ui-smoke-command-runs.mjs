@@ -115,9 +115,20 @@ export async function runCommandRunsSmoke({ page, check, harnessBase }) {
   await expect(inFile).toContainText("http://localhost:5173/");
   const going = () => page.evaluate(() => window.commandRunsFixture.shells().length);
   check("the command goes on while the preview is left", (await going()) === 1 && (await runsSent()).length === 1, JSON.stringify(await runsSent()));
-  await page.evaluate(() => window.commandRunsFixture.file("# Web\n"));
+  const file = (command) => page.evaluate((text) => window.commandRunsFixture.file(`# Web\n\n\`\`\`bash\n${text}\n\`\`\`\n`), command);
+  await file("echo chosen");
   await expect(inFile).toHaveCount(0);
-  await expect.poll(going).toBe(0);
-  check("a command that is taken out of the file ends", (await box.count()) === 0);
+  await page.waitForTimeout(600);
+  await files.locator(".zeros-md-codeblock").hover();
+  await files.getByRole("button", { name: "Run" }).hover();
+  await page.mouse.down();
+  await file("echo other");
+  await expect(files.locator(".zeros-md-codeblock")).toContainText("echo other");
+  await page.waitForTimeout(600);
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  check("a press runs nothing when the file changes its command meanwhile", (await runsSent()).length === 1, JSON.stringify(await runsSent()));
+  await files.getByRole("button", { name: "Run" }).click();
+  await expect(inFile).toContainText("Exited with code 0");
   check("no page error", errors.length === 0, errors.join("\n"));
 }

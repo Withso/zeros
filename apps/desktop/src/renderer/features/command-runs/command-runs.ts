@@ -2,10 +2,12 @@ import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { TerminalCommandOutput, type TerminalCommandEnd, type TerminalCommandState } from "@zeros/protocol/terminal-command";
 import type { PtyCommandReply, PtyDataEvent, PtyExitEvent } from "../../platform/pty";
 
-/** One command in a text: `source` is the chat, `part` the message in it. The text is part of it, so that a changed reply never
- * shows what another command printed. */
+/** One command in a text: `source` is the chat, `part` the message in it, or a workspace's files and one of them. The text is part of
+ * it, so that a changed one never shows what another command printed. */
 export interface CommandBlock { source: string; part: string; index: number; text: string }
-export const commandBlockKey = ({ source, part, index, text }: CommandBlock): string => JSON.stringify([source, part, index, text]);
+/** What tells two commands apart: not the blanks at the ends of their lines, which an editor takes out. */
+export const commandWords = (text: string): string => text.replace(/(?<!\\)[ \t]+$/gm, "").trim();
+export const commandBlockKey = ({ source, part, index, text }: CommandBlock): string => JSON.stringify([source, part, index, commandWords(text)]);
 
 /** Where a command runs. `here`: on this Mac, for a workspace that isn't. */
 export interface CommandPlace { folder: string; cwd: string; here?: true }
@@ -110,7 +112,7 @@ export class CommandRuns {
   private readonly runs = new Map<string, CommandRun>();
   private readonly outputs = new Map<string, CommandRunOutput>();
   private readonly bySession = new Map<string, string>();
-  private readonly listeners = new Map<string, Set<() => void>>();
+  private readonly listeners = new Map<string | null, Set<() => void>>();
   private readonly places = new Map<string, () => void>();
   private readonly waits = new Map<string, AbortController>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -120,9 +122,14 @@ export class CommandRuns {
   constructor(private readonly ports: CommandPorts) {}
 
   get(key: string): CommandRun | undefined { return this.runs.get(key); }
+  /** Those of a text, or of everything whose source starts so. */
+  of(source: string, part?: string): CommandRun[] {
+    return [...this.runs.values()].filter(({ block }) => part === undefined ? block.source.startsWith(source) : block.source === source && block.part === part);
+  }
   output(key: string): CommandRunOutput | undefined { return this.outputs.get(key); }
 
-  subscribe(key: string, listener: () => void): () => void {
+  /** `null`: every run. */
+  subscribe(key: string | null, listener: () => void): () => void {
     const listeners = this.listeners.get(key) ?? new Set();
     this.listeners.set(key, listeners.add(listener));
     return () => {
@@ -185,7 +192,7 @@ export class CommandRuns {
   }
 
   data({ sessionId, data, command, commandEnd, clear }: PtyDataEvent): void {
-    const run = command || commandEnd ? this.of(sessionId) : undefined;
+    const run = command || commandEnd ? this.ofSession(sessionId) : undefined;
     if (run && isUnstartedRun(run)) {
       if (!this.asked.has(run.key)) void this.attach(run.key);
       return;
@@ -200,7 +207,7 @@ export class CommandRuns {
   }
 
   exit({ sessionId, reason }: PtyExitEvent): void {
-    const run = this.of(sessionId);
+    const run = this.ofSession(sessionId);
     if (!run || run.away || run.phase === "starting") return;
     // The way to it broke, and there may be another one.
     if (reason === "host-lost") {
@@ -229,7 +236,7 @@ export class CommandRuns {
     this.places.clear(); this.timers.clear(); this.waits.clear(); this.asked.clear();
   }
 
-  private of(sessionId: string): CommandRun | undefined {
+  private ofSession(sessionId: string): CommandRun | undefined {
     return this.runs.get(this.bySession.get(sessionId) ?? "");
   }
 
@@ -249,7 +256,7 @@ export class CommandRuns {
       this.places.set(cwd, this.ports.follow(cwd, resumed => this.check(cwd, resumed)));
     }
     this.save();
-    for (const listener of [...this.listeners.get(key) ?? []]) listener();
+    for (const listener of [...this.listeners.get(key) ?? [], ...this.listeners.get(null) ?? []]) listener();
   }
 
   /** Writes down what a reload brings back: not the output, which its terminal still has. */
@@ -311,7 +318,7 @@ export class CommandRuns {
       return reply;
     }
     // Stopped or taken away before its terminal answered.
-    const now = "run" in command && !reply.refused ? this.of(reply.sessionId) : undefined;
+    const now = "run" in command && !reply.refused ? this.ofSession(reply.sessionId) : undefined;
     if ("run" in command && !reply.refused && (now?.id !== run.id || now.closed)) this.ports.hidden.end(reply.sessionId, run.cwd);
     return undefined;
   }

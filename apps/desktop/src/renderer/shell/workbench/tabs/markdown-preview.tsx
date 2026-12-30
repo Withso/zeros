@@ -72,7 +72,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
     }).map(segment => segment.type === "html"
       ? { ...segment, html: addHeadingFragments(segment.html, used) } : segment);
   }, [body, path, linked]);
-  const places = useFileRuns(runs, segments);
+  const { places, runs: running } = useFileRuns(runs, segments);
   const open = (event: SyntheticEvent) => {
     const file = linkedFile(event.target);
     if (!file || !onOpenFile) return;
@@ -110,7 +110,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
     >
       {segments.map((segment, index) =>
         segment.type === "code" ? (
-          <MarkdownCodeBlock key={index} code={segment.code} lang={segment.lang} open={segment.open} index={places[index]} runs={runs} />
+          <MarkdownCodeBlock key={index} code={segment.code} lang={segment.lang} open={segment.open} index={places[index]} runs={running} />
         ) : (
           <LocalLinkHtml key={index} className="zeros-md-prose" html={segment.html} />
         ),
