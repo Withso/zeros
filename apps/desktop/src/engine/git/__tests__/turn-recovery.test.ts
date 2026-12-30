@@ -101,7 +101,9 @@ describe("turn-recovery (crash janitor)", () => {
       summary: "edit", startedAt: 1000, preSnapshot, skippedFiles });
     persistedTurnTranscript("c1", "u1");
     await writeFile(file, "small");
-    expect(await settleOrphanRunningTurns(9000)).toBe(1);
+    const interrupted: { chatId: string; turnId: string }[] = [];
+    expect(await settleOrphanRunningTurns(9000, turn => interrupted.push(turn))).toBe(1);
+    expect(interrupted).toEqual([{ chatId: "c1", turnId: "u1" }]);
     await repairUnattributedFinishedTurns();
     expect(getTurn("c1", "u1")?.files).toMatchObject([{ path: "a.txt", status: "modified", tooLarge: true }]);
     expect(getTurn("c1", "u1", { resettableOnly: true })?.files).toEqual([]);

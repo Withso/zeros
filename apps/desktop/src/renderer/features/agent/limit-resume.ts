@@ -192,6 +192,7 @@ export function resumedMessageId(turnId: string): string {
 export interface LimitResumeHost {
   now(): number;
   settingOn(): boolean;
+  localWait?(chat: ChatThread, turnId: string, reset: number): void;
   /** Undefined while this window doesn't know the chat. */
   chat(chatId: string): ChatThread | undefined;
   session(chatId: string): AgentSessionState | undefined;
@@ -245,8 +246,10 @@ export class LimitResumes {
     const account = this.host.account(), cloud = isCloudWorkspace(chat.folder), lastStop = cloud ? this.host.lastStop(chat) : undefined;
     if (!chat.agentId || stop.resetsAt <= this.host.now() || this.host.closed(chat) || (cloud && (!account || lastStop === undefined))) return false;
     const saved = read();
-    return write({ ...saved, waits: { ...saved.waits, [chat.id]: { turnId: stop.prompt.id, resetsAt: stop.resetsAt, by,
+    const stored = write({ ...saved, waits: { ...saved.waits, [chat.id]: { turnId: stop.prompt.id, resetsAt: stop.resetsAt, by,
       agentId: chat.agentId, folder: chat.folder, ...(cloud ? { account, lastStop } : {}) } } });
+    if (stored && !cloud) this.host.localWait?.(chat, stop.prompt.steeredTurnId ?? stop.prompt.id, stop.resetsAt);
+    return stored;
   }
 
   /** The setting changed, or the app started. */

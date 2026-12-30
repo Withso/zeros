@@ -473,6 +473,7 @@ interface ActivePromptContext {
   terminalPublished?: boolean;
   /** Why the turn failed, for whoever hears that it is over. */
   failureKind?: AgentFailureKind;
+  workerFailure?: import("./local-orchestration/failure").WorkerFailure;
   cancelSettleTimer?: ReturnType<typeof setTimeout>;
   settledPlanRequests?: Map<string, PendingLocalPermission>;
   /** Captured at dispatch: a crash retires the execution before its failure is published. */
@@ -3139,7 +3140,7 @@ export class ZerosEngine {
     try {
       const { repairUnattributedFinishedTurns, settleOrphanRunningTurns } =
         await import("./git/turn-recovery");
-      const settled = await settleOrphanRunningTurns(Date.now());
+      const settled = await settleOrphanRunningTurns(Date.now(), turn => this.localOrchestration?.service.onTurnInterrupted(turn));
       if (settled > 0) {
         console.log(`[Zeros] settled ${settled} orphaned running turn(s)`);
       }
@@ -3504,6 +3505,9 @@ export class ZerosEngine {
   }
 
   private async stopEngine(): Promise<void> {
+    // Disposing providers can itself end their prompts. Queue those ends for
+    // the next deliberate open before any provider starts shutting down.
+    this.localOrchestration?.service?.close();
     const transfers = stopGitTransfers(), refreshes = stopIndexRefreshes();
     this.snapshotWarmStopped = true;
     this.stopSettingsNotices?.();
@@ -5952,6 +5956,15 @@ export class ZerosEngine {
             if (preambleLine) console.info(preambleLine);
             const replayAtDispatch = this.sessionLoadResponses.get(msg.sessionId);
             activePrompt.providerBinaryPath = this.agents.providerBinaryOverridePath(msg.agentId, msg.sessionId) ?? undefined;
+            if (!activePrompt.cancelledByUser && activePrompt.chatId && client.kind === "local" && !isLocalOrchestrationReceiver(client)) {
+              const batch = this.localOrchestration?.service.interruptionsForPrompt(activePrompt.chatId);
+              if (batch) {
+                providerPrompt = [{ type: "text", text: batch.text + "\n\n" }, ...providerPrompt];
+                this.localPresentations.set(batch.messageId, batch.presentation);
+                this.recordLocalUserMessage(msg.agentId, msg.sessionId, [], batch.messageId, Date.now(), activePrompt.turnId);
+                batch.settle(true);
+              }
+            }
             const promptArgs = [msg.agentId, msg.sessionId, providerPrompt, activePrompt.turnId] as const;
             const dispatchPrompt = () => {
               if (desktop) return this.agents.prompt(...promptArgs, undefined, undefined, reservation, desktop);
@@ -6055,6 +6068,8 @@ export class ZerosEngine {
               const rawMessage = redactLogSecrets((err instanceof AgentFailureError ? err.rawMessage : undefined) ??
                 failure?.message ?? (err instanceof Error ? err.message : String(err)));
               this.broadcast(createMessage({ type: "AGENT_AGENT_STDERR", source: "engine", agentId: msg.agentId, line: rawMessage }));
+              const message = sanitizeProviderDisplayText(failure?.message ?? rawMessage).slice(0, 8000) || "The agent stopped before confirming completion.";
+              activePrompt.workerFailure = { message, kind: failure?.kind, limitResetsAt: failure?.limitResetsAt };
               const notification: SessionNotification = {
                 sessionId: msg.sessionId,
                 update: {
@@ -6062,7 +6077,7 @@ export class ZerosEngine {
                   noticeId: `turn-failure-${activePrompt.turnId}-${msg.id}`,
                   severity: "error",
                   recoverable: false,
-                  message: sanitizeProviderDisplayText(failure?.message ?? rawMessage).slice(0, 8000) || "The agent stopped before confirming completion.",
+                  message,
                   rawMessage,
                   ...(startupCode ? { code: startupCode }
                     : failure?.providerCode === CURSOR_MCP_SERVERS_BLOCKED || failure?.providerCode === PROVIDER_OUTAGE_CODE
@@ -8786,6 +8801,15 @@ export class ZerosEngine {
       // stays readable during a Design territory transition.
       const startedAt = Date.now();
       const dispatch = async () => {
+        if (op === "local.chatOpened" || op === "local.limitWait") {
+          if (client.kind !== "local" || hostRelay || typeof params.chatId !== "string" ||
+              getChatLocation(params.chatId)?.folder !== params.folder) return null;
+          const service = this.localOrchestration?.service;
+          if (op === "local.chatOpened") await service?.onChatOpened(params.chatId);
+          else if (typeof params.turnId === "string" && typeof params.reset === "number")
+            service?.onLimitWait(params.chatId, params.turnId, params.reset);
+          return null;
+        }
         if (op === "acp.runtime" || op === "acp.discoverModels") {
           if (client.kind !== "local" || typeof params.agentId !== "string") throw new Error("ACP Settings require the Local desktop");
           const workspaceId = params.workspaceId;
@@ -9752,7 +9776,7 @@ export class ZerosEngine {
     // After the prompt handler has released the turn, so a note for a
     // follower that just went idle can start its next turn.
     setImmediate(() =>
-      local.service.onTurnTerminal({ chatId, turnId: prompt.turnId, status: state }),
+      local.service.onTurnTerminal({ chatId, turnId: prompt.turnId, status: state, ...(state === "failed" && { failure: prompt.workerFailure }) }),
     );
   }
 

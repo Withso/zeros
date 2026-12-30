@@ -16,15 +16,25 @@ const LABELS = {
 } as const;
 
 export function LocalNoteRow({ note }: { note: LocalMessageNote }) {
+  if (note.alsoStopped?.length) return <>
+    <NoteRow note={note} />
+    {note.alsoStopped.map(ref => <NoteRow key={ref.chatId} note={{ ...note, ...ref }} />)}
+  </>;
   return note.elsewhere ? <WorkOverRows work={note.elsewhere} /> : <NoteRow note={note} />;
 }
 
 function NoteRow({ note }: { note: LocalMessageNote }) {
   const links = useLocalLinks();
-  const detail = note.event === "done" ? note.status : note.cardTitle;
+  const done = note.event === "done";
+  const label = !done ? LABELS[note.event]
+    : note.status === "failed" ? "Chat failed"
+    : note.status === "start_failed" ? "Chat couldn’t start"
+    : note.status === "cancelled" || note.status === "interrupted" ? "Chat stopped"
+    : LABELS.done;
+  const detail = done ? note.reason ?? (label === LABELS.done ? note.status : undefined) : note.cardTitle;
   // A check's name is text from GitHub: it never becomes a link.
   const check = note.event === "check";
-  const related = links.enabled && detail && !check
+  const related = links.enabled && detail && !check && !done
     ? [...new Set(localLinkSpans(detail, links.scheme).map((span) => span.href))].filter((href) => href !== note.link)
     : [];
   const [name, rest] = check && detail ? splitNoteDetail(detail) : [detail, ""];
@@ -36,8 +46,8 @@ function NoteRow({ note }: { note: LocalMessageNote }) {
       {check
         ? <GitPullRequest className="text-fg2 size-3 shrink-0" aria-hidden="true" />
         : <Terminal className="text-fg2 size-3 shrink-0" aria-hidden="true" />}
-      <span className="text-fg1 text-reading leading-5">{LABELS[note.event]}</span>
-      {!check && <LocalLinkPill href={note.link} fallback={note} />}
+      <span className="text-fg1 text-reading leading-5">{label}</span>
+      {!check && (note.link ? <LocalLinkPill href={note.link} fallback={note} /> : <span className="min-w-0 truncate">{note.title}</span>)}
       {related.map((href) => <LocalLinkPill key={href} href={href} />)}
       {name && (
         <span data-tool-preview="" className="text-fg3 min-w-0 truncate">

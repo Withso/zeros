@@ -87,6 +87,7 @@ function persistedTurnMessages(
  *  must not strand the others (they'd stay phantom "live" turns forever). */
 export async function settleOrphanRunningTurns(
   endedAt: number,
+  interrupted?: (turn: { chatId: string; turnId: string }) => void,
 ): Promise<number> {
   const rows = listRunningTurns();
   for (const row of rows) {
@@ -125,6 +126,7 @@ export async function settleOrphanRunningTurns(
       /* attribution is best-effort; the settle below must still happen */
     }
     if (row.preSnapshot && !post) skippedFiles.push({ path: "" });
+    interrupted?.({ chatId: row.chatId, turnId: row.turnId });
     finishTurn(row.chatId, row.turnId, {
       endedAt,
       stopReason: null,

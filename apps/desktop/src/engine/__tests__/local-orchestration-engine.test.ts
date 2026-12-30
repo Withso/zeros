@@ -16,7 +16,8 @@ import { ZerosEngine } from "../index";
 import { setAgentControlAvailability } from "../agent-control/availability";
 import { closeZerosDb, setZerosDbPathForTesting } from "../db";
 import { upsertChat, type ChatRow } from "../db/chats";
-import { isHumanStopped, localSharesForChats, recordHumanStop } from "../db/local-orchestration";
+import { AgentFailureError } from "../agents/types";
+import { upsertLocalFollow, isHumanStopped, localSharesForChats, recordHumanStop } from "../db/local-orchestration";
 import { listChatMessagesAfterOrd } from "../db/messages";
 import { engineRuntimeDir } from "../db/paths";
 import { upsertRepoByRoot } from "../db/projects";
@@ -276,6 +277,49 @@ describe("Zeros Local CLI in the engine", () => {
       .toContainEqual(expect.objectContaining(row));
     await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
     expect(JSON.stringify(prompt.mock.calls[0])).toContain(`${picture}/plan.png`);
+  });
+
+  it.each(["open", "send"])("a restored chat receives its interruption only on %s", async action => {
+    const { state, repo } = setup(31_115);
+    for (const chatId of ["p", "worker"]) upsertChat(chatRow(chatId, repo));
+    state.sessionAgent.set("exec-p", "claude");
+    state.sessionChat.set("exec-p", "p");
+    state.conversationExecution.set("p", "exec-p");
+    const prompt = vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    const { client } = renderer();
+    state.router.register(client);
+    upsertLocalFollow({ followerChatId: "p", targetChatId: "worker", turnId: "work", events: ["done"] });
+    state.localOrchestration!.service.onTurnInterrupted({ chatId: "worker", turnId: "work" });
+    expect(prompt).not.toHaveBeenCalled();
+    const open = { type: "WORKSPACE_REQUEST", id: "open", source: "browser", timestamp: 1, op: "local.chatOpened",
+      params: { chatId: "p", folder: repo } } as EngineMessage;
+    await state.handleMessage(action === "open" ? open : {
+      type: "AGENT_PROMPT", id: "human", source: "browser", timestamp: 1, sessionId: "exec-p", agentId: "claude",
+      userMessageId: "user-p", prompt: [{ type: "text", text: "Next task" }],
+    } as EngineMessage, client);
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    await state.handleMessage(open, client);
+    expect(prompt).toHaveBeenCalledOnce();
+    const body = JSON.stringify(prompt.mock.calls[0]![2]);
+    expect(body).toContain("Zeros closed");
+    if (action === "send") expect(body).toContain("Next task");
+    const messages = listChatMessagesAfterOrd("p", 0, 10).map(row => JSON.parse(row.payload));
+    expect(messages.filter(row => row.localNote)).toMatchObject([{ localNote: { status: "interrupted", chatId: "worker" } }]);
+  });
+
+  it("keeps the worker note and the lead's own error when both hit the same limit", async () => {
+    const { state, repo } = setup(31_116);
+    for (const chatId of ["p", "worker"]) upsertChat(chatRow(chatId, repo));
+    vi.spyOn(state.agents, "newSession").mockResolvedValueOnce({ executionId: "child", sessionId: "child" })
+      .mockResolvedValueOnce({ executionId: "parent", sessionId: "parent" });
+    const limit = "Codex rate limit: You’ve hit your usage limit. Try again at 4:30 PM.";
+    const prompt = vi.spyOn(state.agents, "prompt").mockRejectedValue(new AgentFailureError({ kind: "rate-limited", message: limit }));
+    upsertLocalFollow({ followerChatId: "p", targetChatId: "worker", turnId: "work", events: ["done"] });
+    await state.localOrchestration!.ports.startTurn({ chatId: "worker", agentId: "claude", folder: repo, env: {}, text: "work", turnId: "work" });
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(2));
+    const messages = listChatMessagesAfterOrd("p", 0, 10).map(row => JSON.parse(row.payload));
+    expect(messages).toContainEqual(expect.objectContaining({ localNote: expect.objectContaining({ reason: limit }) }));
+    expect(messages).toContainEqual(expect.objectContaining({ kind: "error_notice", message: limit }));
   });
 
   it("shares links the user writes and lifts the user's Stop", async () => {

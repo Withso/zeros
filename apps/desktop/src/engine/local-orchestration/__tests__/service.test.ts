@@ -682,6 +682,134 @@ describe("Local CLI messages", () => {
 });
 
 describe("Local CLI waiting and following", () => {
+
+  const worker = () => call(parent, "chat.create", { message: "work", notify: true })
+    .then(result => ok<{ chatId: string; turnId: string }>(result));
+
+  it("quotes a bounded, scrubbed failure and warns against repeating scheduled work", async () => {
+    const job = await worker();
+    ports.setLive(job.chatId, null);
+    const reset = Date.now() + 60_000;
+    service.onTurnTerminal({ ...job, status: "failed", failure: { kind: "rate-limited", limitResetsAt: reset,
+      message: 'Codex rate limit: stop "now"\n/Users/private/work token=abc https://user:pass@host/path ' + "log ".repeat(200) } });
+    service.onLimitWait(job.chatId, job.turnId, reset);
+    await new Promise(resolve => setImmediate(resolve));
+    const note = ports.steered[0]!;
+    expect(note.text).toContain(JSON.stringify(note.presentation!.localNote!.reason));
+    expect(note.text).toContain(new Date(reset).toISOString());
+    expect(note.text).toContain("automatically");
+    expect(note.text).not.toMatch(/private|abc|pass@/);
+    expect(note.presentation?.localNote).toMatchObject({ status: "failed", failureKind: "usage_limit" });
+    expect(note.presentation!.localNote!.reason!.length).toBeLessThanOrEqual(400);
+  });
+
+  it("gives a waiting lead the missing program error before removing the chat", async () => {
+    let ready!: () => void;
+    ports.workspaceReadiness = () => new Promise(resolve => { ready = () => resolve("ready"); });
+    ports.startOutcome = () => ({ kind: "failed", code: "UNAVAILABLE", message: "Agent not installed" });
+    const { chat } = ok<{ chat: { chatId: string } }>(await call(parent, "workspace.create", {
+      repo: "current", chat: { message: "work", notify: true },
+    }));
+    const wait = call(parent, "chat.wait", { targets: [{ chat: chat.chatId }], until: "done" });
+    await new Promise(resolve => setImmediate(resolve));
+    ready();
+    expect(ok(await wait)).toMatchObject({ results: [{ failure: expect.stringContaining("missing_program") }] });
+    expect(ports.steered).toEqual([]);
+  });
+
+  it("never promises a resume without confirmation for the same chat and turn", async () => {
+    const job = await worker();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const reset = Date.now() + 60_000;
+      service.onTurnTerminal({ ...job, status: "failed", failure: { message: "Usage limit", limitResetsAt: reset } });
+      service.onLimitWait("s", job.turnId, reset);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(ports.steered).toHaveLength(1);
+      expect(ports.steered[0]!.text).not.toContain("automatically");
+      expect(ports.steered[0]!.text).toContain("Do not retry");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("reports failed setup even though no turn started", async () => {
+    vi.spyOn(ports as LocalOrchestrationPorts, "workspaceReadiness").mockResolvedValue("setup_failed");
+    ok(await call(parent, "workspace.create", { repo: "current", chat: { message: "work", notify: true } }));
+    expect(ports.started).toHaveLength(0);
+    expect(ports.steered[0]?.presentation?.localNote).toMatchObject({ status: "start_failed", reason: "Workspace setup failed" });
+  });
+
+  it.each(["message.send", "chat.create"])("reports a late %s launch failure once, without linking a removed tab", async command => {
+    const args = { ...(command === "message.send" && { chat: "s" }), message: "work", notify: true };
+    const failed = { kind: "failed", message: "Please sign in", code: "UNAVAILABLE", failureKind: "auth-required" } as const;
+    ports.startOutcome = () => failed;
+    expect((await call(parent, command, args, "fast")).ok).toBe(false);
+    expect(ports.steered).toHaveLength(0);
+    let finish!: () => void;
+    ports.startTurn = () => new Promise(resolve => { finish = () => resolve(failed); });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const request = call(parent, command, args, "slow");
+      await vi.advanceTimersByTimeAsync(6000);
+      ok(await request);
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ports.steered).toHaveLength(1);
+      const note = ports.steered[0]!;
+      expect(note.presentation?.localNote).toMatchObject({ status: "start_failed", failureKind: "sign_in", reason: "Please sign in" });
+      if (command === "chat.create") {
+        expect(note.text).not.toContain("://chat/");
+        expect(note.presentation?.localNote?.link).toBe("");
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("gives the active wait the answer without also steering the lead", async () => {
+    const job = await worker();
+    const waiting = call(parent, "chat.wait", { targets: [{ chat: job.chatId }], until: "done" });
+    await new Promise(resolve => setImmediate(resolve));
+    ports.setLive(job.chatId, null);
+    service.onTurnTerminal({ ...job, status: "completed" });
+    expect(ok(await waiting)).toMatchObject({ timedOut: false });
+    expect(ports.steered).toHaveLength(0);
+  });
+
+  it("defers a worker failure caused by shutting down the engine", async () => {
+    const job = await worker();
+    ports.setLive("p", null);
+    ports.started.length = 0;
+    service.close();
+    service.onTurnTerminal({ ...job, status: "failed", failure: { message: "Transport closed" } });
+    expect(ports.started).toHaveLength(0);
+    const restarted = new LocalOrchestrationService(ports);
+    await restarted.onChatOpened("p");
+    expect(ports.started[0]?.presentation?.localNote?.status).toBe("interrupted");
+  });
+
+  it.each(["open", "send", "stop"])("queues three interruptions across restart until %s", async action => {
+    const jobs = [await worker(), await worker(), await worker()];
+    ports.setLive("p", null);
+    ports.started.length = 0;
+    for (const job of jobs) service.onTurnInterrupted(job);
+    expect(ports.started).toHaveLength(0);
+    const restarted = new LocalOrchestrationService(ports);
+    if (action === "stop") restarted.onHumanStop("p");
+    let prompt;
+    if (action === "send") {
+      ports.setLive("p", "human");
+      restarted.onUserMessagePersisted({ chatId: "p", messageId: "human", text: "hello", human: true });
+      prompt = restarted.interruptionsForPrompt("p");
+      expect(prompt?.presentation.localNote.alsoStopped).toHaveLength(2);
+    } else await restarted.onChatOpened("p");
+    await new Promise(resolve => setImmediate(resolve));
+    const expected = action === "stop" ? 0 : 1;
+    expect(ports.started).toHaveLength(action === "open" ? 1 : 0);
+    await restarted.onChatOpened("p");
+    await new Promise(resolve => setImmediate(resolve));
+    const sent = [...ports.steered, ...ports.started, ...(prompt ? [prompt] : [])];
+    expect(sent).toHaveLength(expected);
+    if (expected) for (const job of jobs) expect(sent[0]!.text).toContain(job.chatId);
+  });
+
   it("returns when the awaited turn ends", async () => {
     const created = ok<{ chatId: string; turnId: string }>(await call(parent, "chat.create", { message: "work" }));
     const waiting = call(parent, "chat.wait", { targets: [{ chat: created.chatId }], until: "done", timeoutMs: 5_000 });

@@ -443,6 +443,16 @@ describe("Local link identity and presentation", () => {
     expect(note).toContain("Run: tests");
     expect(note).not.toContain("The actual body");
     expect(note).not.toContain("data-role=");
+
+    for (const [status, label] of [["failed", "Chat failed"], ["start_failed", "Chat couldn’t start"], ["cancelled", "Chat stopped"]]) {
+      const html = render(h(TextMessage, { message: { ...message, localNote: { ...ref, event: "done", status,
+        link: "", reason: "Failed in zeros-dev://chat/claude" } }, ctx }));
+      expect(html).toContain(label);
+      expect(html).toContain(ref.title);
+      expect(html).toContain("Failed in zeros-dev://chat/claude");
+      expect(html).not.toContain("data-local-link-pill");
+    }
+
     const linkedNote = render(h(TextMessage, {
       message: { ...message, localNote: { ...ref, event: "permission", cardTitle: "Run: zeros local chat status zeros-dev://chat/claude" } }, ctx,
     }));

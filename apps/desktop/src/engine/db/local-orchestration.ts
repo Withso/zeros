@@ -366,6 +366,7 @@ export function insertLocalNotification(input: {
   eventKey: string;
   text: string;
   note?: LocalMessageNote;
+  state?: "pending" | "retired";
   now?: number;
 }): LocalNotificationRow | null {
   const now = input.now ?? Date.now();
@@ -374,7 +375,7 @@ export function insertLocalNotification(input: {
     .prepare(
       `INSERT OR IGNORE INTO local_orchestration_notifications
          (id, follower_chat_id, source_chat_id, event, event_key, state, text, note_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -382,6 +383,7 @@ export function insertLocalNotification(input: {
       input.sourceChatId,
       input.event,
       input.eventKey,
+      input.state ?? "pending",
       input.text,
       input.note ? JSON.stringify(input.note) : null,
       now,
@@ -394,7 +396,7 @@ export function insertLocalNotification(input: {
     sourceChatId: input.sourceChatId,
     event: input.event,
     eventKey: input.eventKey,
-    state: "pending",
+    state: input.state ?? "pending",
     text: input.text,
     note: input.note ?? null,
     createdAt: now,
