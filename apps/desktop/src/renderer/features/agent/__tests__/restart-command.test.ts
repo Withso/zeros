@@ -38,7 +38,7 @@ function harness({ agentId = "claude", commands = [], result = "restarted", atta
     cloudComputerV2: false, isCloudWorkspace: () => false, hasPendingTextAttachmentDelivery: () => false, composerAttachmentsReading: () => false,
     transcriptAttachesRef: { current: new Set() }, transcriptParkedChatRef: { current: null }, dispatch: vi.fn(),
     useSessionsStore: { getState: () => ({ sessions: { chat: { transcriptState: "resident" } } }) },
-    serializeComposerState: () => ({ displayText: text, attachments, segments: [] }),
+    serializeComposerState: () => ({ displayText: text, attachments, segments: [] }), followSent: vi.fn(),
     // The first thing past the commands: whatever gets here goes to the agent as text.
     useWorkspaceStore: { getState: () => { throw reached; } },
   };

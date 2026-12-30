@@ -410,6 +410,15 @@ it("takes a terminal's text as a file that looks as in a Local chat, and sends i
   expect(w.acted).toEqual([{ do: "save", operationId: expect.any(String), text: "Why does this fail?", files: [{ attachmentId: id, name: "terminal-output.txt", mimeType: "text/plain", size: 19 }] }]);
 });
 
+it("puts such a text behind words that are selected in the box, and loses none of them", async () => {
+  const w = world(), at = await open(w);
+  await at.type("Fix the login and the menu");
+  act(() => { at.box().commands.selectAll(); });
+  await act(async () => deliverTextAttachmentToChat(chatId, log()));
+  await at.settle();
+  expect([at.pills(), at.box().getText().trim(), at.drafts.get(chatId)?.text.trim()]).toEqual([["npm test"], "Fix the login and the menu", "Fix the login and the menu"]);
+});
+
 it("lets the person take such a text out again", async () => {
   const w = world(), at = await open(w);
   await act(async () => deliverTextAttachmentToChat(chatId, log()));
@@ -487,6 +496,20 @@ it("adds words of the chat to the box, and only while that shows and its compute
   await older.leave();
 });
 
+it("offers nothing over selected words while the person may only read there", async () => {
+  const w = world(), at = await open(w), box = await popup(), read = h.bridge as object;
+  const may = (...rights: string[]) => { h.bridge = { ...read, host: () => ({ name: "studio", grant: { repositories: { web: rights } } }), rows: { subscribe: () => () => {}, view: () => [{ ...target, repository: { repositoryId: "web" } }] } }; return at.change({}); };
+  expect(box()).toBeDefined();
+  await may("read");
+  await act(async () => { deliverTextAttachmentToChat(chatId, log()); });
+  await append("src/a.ts:L1");
+  await at.settle();
+  expect([box(), !!at.parent.querySelector("[data-remote-no-agents]"), at.pills(), w.did]).toEqual([undefined, true, [], []]);
+  // What came for the chat meanwhile waits for the right to come back.
+  await may("read", "run-agent");
+  expect([!!box(), at.pills(), at.box().getText().trim(), w.did]).toEqual([true, ["npm test"], "src/a.ts:L1", ["attach terminal-output.txt"]]);
+});
+
 it("sends a reply at once beside what stands in the box, and a long quote as a file", async () => {
   const w = world(), at = await open(w), box = await popup();
   await at.type("Not done yet");
@@ -514,4 +537,91 @@ it("holds a reply back while the agent asks something, and answers a waiting pla
   await at.again();
   await act(async () => { went = await box()!.reply("Three tries", "Make it five"); });
   expect([went, w.acted.length, h.asks.answered]).toEqual([true, 1, [{ decision: "deny" }]]);
+});
+
+/** "First" with its picture, which is still going up until `arrive`. */
+async function sending(w: World, before?: (at: Awaited<ReturnType<typeof open>>) => Promise<void>) {
+  let arrive!: () => void;
+  const at = await open(w);
+  await before?.(at);
+  w.slow = new Promise(resolve => { arrive = resolve; });
+  await at.pick(file("plan.png", "image/png"));
+  await at.type("First");
+  await at.send();
+  expect(w.acted).toEqual([]);
+  return { at, arrive: () => act(async () => { arrive(); w.slow = null; await new Promise(resolve => setTimeout(resolve, 60)); }) };
+}
+const said = (w: World) => w.acted.map(action => action.do === "save" ? [action.text, ...action.files?.map(({ name }) => name) ?? []] : action);
+
+it("sends nothing twice when something is added and typed while the message before still goes", async () => {
+  const w = world(), { at, arrive } = await sending(w);
+  await act(async () => { deliverTextAttachmentToChat(chatId, log()); });
+  await at.type("and why?");
+  await arrive();
+  expect([said(w), at.box().getText().trim(), at.pills()]).toEqual([[["First", "plan.png"]], "and why?", ["npm test"]]);
+  expect(at.drafts.get(chatId)).toMatchObject({ text: expect.stringMatching(/^\s*and why\?$/), files: [{ name: "terminal-output.txt" }] });
+  await at.send();
+  expect([said(w), at.box().getText(), at.pills(), w.did]).toEqual([[["First", "plan.png"], ["and why?", "terminal-output.txt"]], "", [], ["attach plan.png", "attach terminal-output.txt"]]);
+});
+
+it("keeps what was typed while a message still went, though the person has left that chat", async () => {
+  const w = world(), { at, arrive } = await sending(w);
+  await at.type(" and why?");
+  await at.leave();
+  await arrive();
+  expect([said(w), at.drafts.get(chatId)]).toEqual([[["First", "plan.png"]], { text: "and why?" }]);
+  // And once the person is back, with the message still going.
+  const later = world(), { at: then, arrive: go } = await sending(later);
+  await then.type(" and why?");
+  await then.leave();
+  const back = await then.again();
+  await back.type("Also: ");
+  await go();
+  expect([said(later), back.box().getText().replace(/\s+/g, " "), back.pills(), back.drafts.get(chatId)?.text.replace(/\s+/g, " ")]).toEqual([[["First", "plan.png"]], "Also: and why?", [], "Also: and why?"]);
+});
+
+it("empties a box that was opened again while its message still went", async () => {
+  const w = world(), { at, arrive } = await sending(w);
+  await at.leave();
+  const again = await at.again();
+  expect([again.box().getText().trim(), again.pills()]).toEqual(["First", ["plan.png"]]);
+  await arrive();
+  expect([said(w), again.box().getText(), again.pills(), again.drafts.get(chatId)]).toEqual([[["First", "plan.png"]], "", [], undefined]);
+});
+
+it("leaves a waiting message or an earlier one alone that the box shows once a message is out", async () => {
+  const waiting = { ...world(), view: { ...EMPTY, messages: [{ operationId: CHAT, text: "One plan", cut: false, sender: null, state: "unsent" as const }] } }, first = await sending(waiting);
+  await act(async () => first.at.named("Edit")!.click());
+  await first.at.settle();
+  await first.arrive();
+  expect([said(waiting), first.at.box().getText(), first.at.drafts.get(chatId)]).toEqual([[["First", "plan.png"]], "One plan", undefined]);
+  await first.at.leave();
+
+  useSessionsStore.setState({ sessions: { [chatId]: { messages: [{ id: "a", kind: "text", role: "user", text: "Earlier words", createdAt: 1 }] } } as never });
+  onTestFinished(() => useSessionsStore.setState({ sessions: {} }));
+  const w = world(), at = await open(w), { queues } = h.bridge as { queues: { act: (...input: unknown[]) => Promise<void> } }, save = queues.act;
+  let arrive!: () => void;
+  queues.act = async (...input) => { await new Promise<void>(resolve => { arrive = resolve; }); await save(...input); };
+  await at.type("First");
+  await at.send();
+  await act(async () => { at.box().chain().selectAll().deleteSelection().run(); });
+  await act(async () => { at.box().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })); });
+  await at.settle();
+  expect(at.box().getText()).toBe("Earlier words");
+  await act(async () => arrive());
+  await at.settle();
+  expect([said(w), at.box().getText()]).toEqual([[["First"]], "Earlier words"]);
+});
+
+it("leaves only what came since in the draft behind a waiting message that is changed meanwhile", async () => {
+  const w = { ...world(), view: { ...EMPTY, messages: [{ operationId: CHAT, text: "One plan", cut: false, sender: null, state: "unsent" as const }] } }, { at, arrive } = await sending(w);
+  await at.type(" and why?");
+  await act(async () => at.named("Edit")!.click());
+  await at.settle();
+  expect(at.box().getText()).toBe("One plan");
+  await arrive();
+  expect([at.box().getText(), at.drafts.get(chatId)?.text.trim()]).toEqual(["One plan", "and why?"]);
+  await act(async () => { at.box().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await at.settle();
+  expect([said(w), at.box().getText().trim(), at.pills(), at.drafts.get(chatId)?.text.trim(), at.drafts.get(chatId)?.files]).toEqual([[["First", "plan.png"]], "and why?", [], "and why?", undefined]);
 });

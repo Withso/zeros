@@ -223,8 +223,12 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
 
   const ask = useRemoteAsk(chatId), plan = useAskedPlan(chat, ask.prompt);
   const clear = () => { composer.clear(); draftRef.current(); };
-  /** Gone from the box where it was sent, though the person may have left that one and come back. */
-  const sent = useLatestCallback((from?: string) => { if (from === chatId && !editingRef.current) composer.clear(); });
+  /** Gone from the box where it was sent, though the person may have left that one and come back. What came since stays. */
+  const sent = useLatestCallback((from?: string) => {
+    if (from !== chatId || composer.takeOutSent()?.shown || editingRef.current || recallRef.current?.shown()) return;
+    if (queues?.drafts.get(chatId)) showEarlier();
+    else composer.clear();
+  });
   useEffect(() => subscribeSends(sent), [sent]);
   /** A plan that waits is answered first, as on this Mac: a message refuses it, and "Approve" takes along what is written. */
   const submit = async (decision: "allow" | "deny" = "deny") => {
@@ -240,6 +244,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
     if (isNew && !connected) return void toast.info(firstWaits(host, machine));
     if (isNew && !agent) return;
+    composer.followSent();
     await dispatchMessage(text, typed.attachments, decision);
   };
   /** `beside`: what stands in the box isn't what goes. */

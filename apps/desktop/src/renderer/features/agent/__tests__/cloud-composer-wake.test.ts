@@ -50,7 +50,7 @@ function callbacks(sourceFile: ts.SourceFile, names: readonly string[]) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
 }
-const composerCode = callbacks(ast, ["parkComposerTurn", "parkUnreadableTranscriptSend", "runSend", "handleSend", "drainParkedTurns"]);
+const composerCode = callbacks(ast, ["parkComposerTurn", "parkUnreadableTranscriptSend", "releaseSent", "runSend", "handleSend", "drainParkedTurns"]);
 let pendingSubmissionEffect: ts.Expression | undefined;
 ast.forEachChild(function findPendingSubmissionEffect(node) {
   if (ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect" &&
@@ -92,7 +92,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
   const failureNotice = vi.fn();
   let cancellation = 0, sequence = 0;
   const sending = new Set<string>();
-  const workspace = { chats: [{ id: "chat", folder, agentId: "codex" }], pendingAutoSend: {} as Record<string, number>,
+  const workspace = { chatComposerDrafts: {} as Record<string, { json: object | null }>, chats: [{ id: "chat", folder, agentId: "codex" }], pendingAutoSend: {} as Record<string, number>,
     parkedTurns: {} as Record<string, Array<{ id: string; text: string; attachments: unknown[]; json?: object | null }>> };
   const account = { me: {
     user: { id: "nonstaff-member", email: "fixture@example.test", displayName: null, staffRole: null },
@@ -150,7 +150,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
   const draft = { displayText: "Inspect this attachment", json: { type: "doc", content: [{ type: "paragraph" }] },
     attachments: [{ id: "image", name: "image.png", kind: "image", mimeType: "image/png", size: 10, data: "", validation: { ok: true } }],
     segments: [{ type: "text", text: "Inspect this attachment" }] };
-  let current: any = draft;
+  let current: any = draft, taken: any;
   const clear = vi.fn(() => { current = { ...draft, displayText: "", attachments: [], segments: [], json: {} }; });
   const dispatch = vi.fn(), localSend = vi.fn(async () => {}), cloudError = vi.fn();
   const composer: any = { ...lifecycle, getFollowUpBehavior, hasDesignFrameAttachmentSelection, chatId: "chat", readOnly: false, cloudComputerV2: cloud, chatThread: workspace.chats[0], workspaceProvisioning: false,
@@ -165,10 +165,12 @@ function harness(cloud = true, status = "stopped", resident = true) {
     useSessionsStore: { getState: () => store }, useWorkspaceStore: { getState: () => workspace }, transcriptParkedChatRef: { current: null },
     serializeComposerState: () => current, sendPastPermission: () => "send", planReview: null, parkedPlanReview: null, setDismissedPlanReview: vi.fn(),
     bareInlineSlashCommand: () => null, sentSlashCommands: [],
-    composerLiveRef: { current: null }, dispatch, recordWorkspaceActivity: vi.fn(), agentsList: null, envForChat: () => ({}),
+    composerLiveRef: { current: { text: "", attachments: [], json: null } }, dispatch, recordWorkspaceActivity: vi.fn(), agentsList: null, envForChat: () => ({}),
     setCloudSendPreparing: vi.fn(), setSendPreparing: vi.fn(), encodeComposerAttachments: encoding.run, reportSkippedAttachments: vi.fn(),
     expandMentionsInText: (text: string) => text, browserPickerSelection: null, toMessageSegments: () => draft.segments, isSubmittedComposerDocument, sendClearsChatDraft,
-    clearComposer: clear, clearComposerEditor: clear, pendingSendScrollCountRef: { current: 0 }, sendInFlightRef: { current: false }, startCloudSubmitSpan: () => vi.fn(), toast: toasts,
+    clearComposer: clear, clearComposerEditor: clear, composerEditor: { isDestroyed: false }, setLiveChatDraft: vi.fn(),
+    // What leaves the box and what stays is the editor's, see composer-box-content.test.ts.
+    followSent: () => { taken = current; }, takeOutSent: () => current === taken ? (clear(), { left: null, shown: true }) : { left: current, shown: true }, pendingSendScrollCountRef: { current: 0 }, sendInFlightRef: { current: false }, startCloudSubmitSpan: () => vi.fn(), toast: toasts,
     appendComposerContent, parkedTurnContent: (d: { json?: object | null; attachments: unknown[] }) => ({ json: d.json ?? null, attachments: d.attachments }),
     serializeComposerContent: (content: { json: { text?: string } | null }) => ({ isEmpty: false, displayText: content.json?.text ?? "", json: content.json,
       attachments: [], segments: [{ type: "text", text: content.json?.text ?? "" }] }),
@@ -285,6 +287,10 @@ describe("cloud composer readiness queue", () => {
         expect(h.clear).not.toHaveBeenCalled();
         expect(h.dispatch).not.toHaveBeenCalledWith({ type: "CLEAR_CHAT_DRAFT", chatId: "chat" });
         expect(h.composer.serializeComposerState().displayText).toBe("New text while saving");
+        const left = { text: "New text while saving", attachments: [], json: { text: "New text while saving" } };
+        expect(h.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "SET_CHAT_DRAFT", chatId: "chat", draft: left });
+        expect(h.composer.setLiveChatDraft).toHaveBeenCalledWith("chat", left);
+        expect(h.composer.composerLiveRef.current).toEqual(left);
       } else {
         expect(h.clear).toHaveBeenCalledOnce();
         expect(h.composer.serializeComposerState().displayText).toBe("");
@@ -294,6 +300,33 @@ describe("cloud composer readiness queue", () => {
     } finally { https.resolve(); await sending; }
     expect(h.clear).toHaveBeenCalledTimes(edited ? 0 : 1);
     expect(h.composer.serializeComposerState().displayText).toBe(edited ? "New text while saving" : "Next prompt while HTTPS is pending");
+  });
+  it.each([false, true])("keeps what a Local chat gets while its file is read, as its draft (chat closed meanwhile: %s)", async closed => {
+    const h = harness(false, "ready"), read = deferred(), before = { json: { text: "what the closed chat saved" } };
+    encoding.run.mockImplementation(async () => { await read.promise; return { blocks: [], bubbleAttachments: [], bubbleAttachmentById: new Map(), skipped: [] }; });
+    const sending = h.send(); await vi.advanceTimersByTimeAsync(0);
+    h.type("And this one");
+    if (closed) {
+      h.composer.composerEditor.isDestroyed = true;
+      h.composer.composerLiveRef.current = { text: "", attachments: [], json: before.json };
+      h.composer.useWorkspaceStore.getState().chatComposerDrafts.chat = before;
+    }
+    read.resolve(); await sending;
+    expect(h.composer.session.sendPrompt).toHaveBeenCalledExactlyOnceWith(h.draft.displayText, h.draft.displayText, ...Array(7).fill(expect.toSatisfy(() => true)));
+    const left = { text: "And this one", attachments: [], json: { text: "And this one" } };
+    expect(h.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "SET_CHAT_DRAFT", chatId: "chat", draft: left });
+    expect(h.composer.setLiveChatDraft).toHaveBeenCalledTimes(closed ? 0 : 1);
+  });
+  it("leaves a draft alone that another composer of the chat saved while the message went", async () => {
+    const h = harness(false, "ready"), read = deferred();
+    encoding.run.mockImplementation(async () => { await read.promise; return { blocks: [], bubbleAttachments: [], bubbleAttachmentById: new Map(), skipped: [] }; });
+    const sending = h.send(); await vi.advanceTimersByTimeAsync(0);
+    h.type("And this one");
+    h.composer.composerEditor.isDestroyed = true;
+    h.composer.useWorkspaceStore.getState().chatComposerDrafts.chat = { json: { text: "Newer" } };
+    read.resolve(); await sending;
+    expect(h.composer.session.sendPrompt).toHaveBeenCalledOnce();
+    expect(h.dispatch).not.toHaveBeenCalled();
   });
   it("reports a transcript reply committed even when delivery fails afterwards, and keeps the saved draft", async () => {
     const h = harness(true, "ready");
