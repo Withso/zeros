@@ -12,7 +12,13 @@ import { useRepositoryRemote } from "../features/repositories/use-repository-rem
 import { formatCompactAge } from "../features/agent/format-age";
 import { readParkedCloudPlan } from "../features/agent/cloud-plan-review";
 import { useOptionalAgentSessions } from "../features/agent/sessions-hooks";
-import { useSessionsStore, useAnyChatWorking, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
+import {
+  awaitingKindOfChat,
+  firstAwaitingChat,
+  useSessionsStore,
+  useAnyChatWorking,
+  useAnyChatWorkingActivity,
+} from "../features/agent/sessions-store";
 import { useRemoteActivity } from "../features/remote-hosts/remote-activity";
 import { useRemotePreview } from "../features/remote-hosts/remote-preview";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
@@ -77,16 +83,26 @@ export function SidebarWorkspaceHoverCard({
   const liveTurn = useCloudLiveTurn(workspace.path);
   const settledCloud = cloud && activity === null && liveTurn !== "working";
   const cloudWaitingId = useCloudWaitingChat(liveTurn === "waiting" ? chatIds : null);
-  const waitingId = useSessionsStore(({ sessions }) => paired ? null :
-    chatIds.find(id => sessions[id]?.pendingQuestions?.length) ?? cloudWaitingId ??
-    chatIds.find(id => sessions[id]?.pendingPermission) ??
-    (cloud ? chatIds.find(id => sessions[id] && readParkedCloudPlan(workspace.path, sessions[id].messages)) : null) ?? null);
+  const waitingId = useSessionsStore(state => {
+    if (paired) return null;
+    const waiting = firstAwaitingChat(state, chatIds)?.id ?? cloudWaitingId;
+    if (waiting || !cloud) return waiting;
+    return chatIds.find(id => {
+      const slot = state.sessions[id];
+      return slot && readParkedCloudPlan(workspace.path, slot.messages);
+    }) ?? null;
+  });
   const chat = useWorkspaceStore(state => sidebarPreviewChat(workspace, chatIds, state.chats, { skipUntitled: settledCloud, waitingId }));
   const chatId = chat?.id;
   const sessions = useOptionalAgentSessions();
   const said = useSessionsStore(state => {
-    const slot = chat ? state.sessions[chat.id] : undefined;
-    return slot ? sidebarSessionPreview(slot, workspace.path, settledCloud, chatId === cloudWaitingId) : "";
+    if (!chatId) return "";
+    const slot = state.sessions[chatId];
+    return slot ? sidebarSessionPreview(slot, workspace.path, {
+      kind: awaitingKindOfChat(state, chatId),
+      settled: settledCloud,
+      cloudWaiting: chatId === cloudWaitingId,
+    }) : "";
   });
   // A computer's chats usually aren't loaded here.
   const remote = useRemotePreview(paired ? workspace.path : null), remoteTurn = useRemoteActivity(workspace.path);

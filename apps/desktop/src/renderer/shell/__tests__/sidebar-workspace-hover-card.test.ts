@@ -38,8 +38,10 @@ vi.mock("../../features/agent/sessions-hooks", () => {
   const actions = { hydrateChat: mocks.hydrate };
   return { useOptionalAgentSessions: () => actions };
 });
-vi.mock("../../features/agent/sessions-store", () => ({
-  useSessionsStore: (selector: (state: { sessions: Record<string, unknown> }) => unknown) => selector({ sessions: mocks.sessions }),
+vi.mock("../../features/agent/sessions-store", async importOriginal => ({
+  ...await importOriginal<typeof import("../../features/agent/sessions-store")>(),
+  useSessionsStore: (selector: (state: { sessions: Record<string, unknown>; askingChats: Set<string> }) => unknown) =>
+    selector({ sessions: mocks.sessions, askingChats: new Set() }),
   useAnyChatWorking: () => false,
   useAnyChatWorkingActivity: () => mocks.activity,
 }));
@@ -264,6 +266,56 @@ describe("sidebar workspace hover activity", () => {
     slot.pendingQuestions.shift();
     await show(target);
     expect(host.textContent).not.toContain("Fix the checks");
+  });
+
+  const planReview = { request: { toolCall: { title: "ExitPlanMode", rawInput: { plan: "# Use <Button> for login" } } } };
+  const approval = { request: { toolCall: unfinished } };
+  const question = (blocking: boolean) => ({ request: { blocking, questions: [{ prompt: "Which browser?" }] } });
+
+  it("keeps a Cloud approval visible when the latest saved item is an async question", async () => {
+    seed(cloudPath);
+    const asyncAsk = { ...unfinished, toolCallId: "async", title: "request_user_input", toolKind: "question",
+      status: "completed", rawInput: { questions: [{ question: "Which browser?" }] } };
+    mocks.sessions.titled = { messages: [unfinished, asyncAsk], pendingPermission: approval, pendingQuestions: [question(false)] };
+    mocks.liveTurn = "waiting";
+    mocks.waitingId = "titled";
+    await show(workspace(cloudPath, cloudPath, "main", "org-1"));
+    expect(host.textContent).toContain(unfinished.title);
+    expect(host.textContent).not.toContain("Which browser?");
+  });
+
+  it.each([
+    [false, approval, unfinished.title],
+    [false, planReview, "Use <Button> for login"],
+    [true, approval, "Which browser?"],
+    [true, planReview, "Which browser?"],
+  ] as const)("respects the row priority for blocking=%s and %o", async (blocking, pendingPermission, expected) => {
+    const target = workspace("local", "/personal", "main", null);
+    seed(target.path);
+    mocks.sessions.titled = { messages: [unfinished], pendingPermission, pendingQuestions: [question(blocking)] };
+    await show(target);
+    const line = host.querySelector("div.truncate");
+    expect(line?.textContent).toBe(expected);
+    expect(line?.childElementCount).toBe(0);
+  });
+
+  it.each([
+    ["Personal", "/personal", null],
+    ["organization Local", "/org", "org-1"],
+    ["Cloud", cloudPath, "org-1"],
+  ])("prefers an approval in another %s chat over a plan, until a question blocks", async (_, path, owner) => {
+    const target = workspace(path, path, "main", owner);
+    seed(path);
+    mocks.activity = "running";
+    mocks.sessions.titled = { messages: [], pendingPermission: planReview };
+    mocks.sessions.untitled = { messages: [unfinished], pendingPermission: approval };
+    await show(target);
+    expect(mocks.hydrate).toHaveBeenCalledExactlyOnceWith("untitled");
+    expect(host.textContent).toContain(unfinished.title);
+    expect(time()).toBe(new Date(untitledAt).toISOString());
+    mocks.sessions.titled = { messages: [], pendingPermission: planReview, pendingQuestions: [question(true)] };
+    await show(target);
+    expect(host.textContent).toContain("Fix the checksWhich browser?");
   });
 
   it("reads the pending plan but leaves a permission's command in place", async () => {

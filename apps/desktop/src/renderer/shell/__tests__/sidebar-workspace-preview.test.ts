@@ -108,6 +108,17 @@ describe("saved questions and plans", () => {
     expect(sidebarPreviewText([{ ...plan, title: "Expand permissions" }])).toBe("Expand permissions");
   });
 
+  it.each([
+    ["Fix the login page.\n\n```bash\n# rm old build\n```", "Fix the login page."],
+    ["---\n\nFix **login**.\nMore details", "Fix login."],
+    ["```bash\npnpm build\npnpm test\n```", "pnpm build"],
+    ["Preface\n\nRelease steps\n-------------\n\n## Later", "Release steps"],
+    ["# Use <Button> for **login**", "Use <Button> for login"],
+  ])("extracts a plain title from plan blocks in %s", (plan, title) => {
+    const saved = { ...tool, title: "ExitPlanMode", toolKind: "switch_mode", rawInput: { plan } } as const;
+    expect(sidebarPreviewText([saved])).toBe(title);
+  });
+
   it("preserves the existing title of a connected tool approval", () => {
     const approval = { prompt: "Allow this?", presentation: "one_click_approval" };
     expect(sidebarPreviewText([{ ...tool, title: "Browser use", rawInput: { questions: [approval] } }])).toBe("Browser use");

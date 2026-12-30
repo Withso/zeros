@@ -4,7 +4,8 @@ import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { Lexer, type Token } from "marked";
 import { readParkedCloudPlan } from "../features/agent/cloud-plan-review";
 import { questionPromptsFromToolInput } from "../features/agent/pending-question-tools";
-import { isCursorPlan, isPlanReviewRequest, readPlan } from "../features/agent/renderers/plan-body";
+import type { ChatAwaitingKind } from "../features/agent/sessions-store";
+import { isCursorPlan, readPlan } from "../features/agent/renderers/plan-body";
 import { readQuestionStamp, type AgentMessage, type AgentSessionState, type AgentToolMessage } from "../features/agent/use-agent-session";
 import { toolPresentationReady } from "../features/agent/renderers/tool-readiness";
 import { nativeToolTitle } from "../features/agent/renderers/native-tool-presentation";
@@ -37,17 +38,20 @@ export function sidebarPreviewChat(
 
 function plainTokens(tokens: Token[]): string {
   return tokens.map(token => {
-    if (token.type === "html") return "";
     if ("tokens" in token && token.tokens) return plainTokens(token.tokens);
     return "text" in token ? token.text : " ";
   }).join("");
 }
 
 function planTitle(plan: string): string {
-  const heading = /^[ \t]{0,3}#{1,6}[ \t]+(.+)$/m.exec(plan);
-  const line = heading ? heading[1].replace(/[ \t]+#+[ \t]*$/, "")
-    : plan.trimStart().split(/\r?\n/, 1)[0].replace(/^(?:[-*+>]|\d+[.)])\s+/, "");
-  return plainTokens(Lexer.lexInline(line));
+  const blocks = Lexer.lex(plan);
+  const heading = blocks.find(block => block.type === "heading");
+  if (heading) return plainTokens([heading]);
+  for (const block of blocks) {
+    const text = plainTokens(block.type === "list" ? block.items.slice(0, 1) : [block]).trim();
+    if (text) return text.split("\n", 1)[0];
+  }
+  return "";
 }
 
 function oneLine(text: string): string {
@@ -74,18 +78,29 @@ function toolPreview(tool: AgentToolMessage): string {
   return nativeToolTitle(tool) ?? tool.title;
 }
 
-export function sidebarSessionPreview(slot: AgentSessionState, path: string, settled: boolean, cloudWaiting: boolean): string {
-  for (const { request } of slot.pendingQuestions ?? []) {
-    const question = request.questions.find(q => q.presentation !== "one_click_approval" && q.prompt.trim());
-    if (question) return oneLine(question.prompt);
+export function sidebarSessionPreview(
+  slot: AgentSessionState,
+  path: string,
+  { kind, settled, cloudWaiting }: { kind: ChatAwaitingKind; settled: boolean; cloudWaiting: boolean },
+): string {
+  if (kind === "approval") {
+    // An async question can also be the newest saved message.
+    const title = slot.pendingPermission?.request.toolCall.title;
+    if (slot.pendingQuestions?.length && title) return oneLine(title);
+    return sidebarPreviewText(slot.messages, { settled });
   }
-  const permission = slot.pendingPermission?.request;
-  if (permission && isPlanReviewRequest(permission)) {
-    const plan = readPlan(permission.toolCall.rawInput);
+  if (kind === "input") {
+    for (const { request } of slot.pendingQuestions) {
+      const question = request.questions.find(q => q.presentation !== "one_click_approval" && q.prompt.trim());
+      if (question) return oneLine(question.prompt);
+    }
+  }
+  if (kind === "plan") {
+    const plan = readPlan(slot.pendingPermission?.request.toolCall.rawInput);
     if (plan) return oneLine(planTitle(plan));
   }
   // Only a live wait for this chat distinguishes a cold question from a stopped call.
-  if (cloudWaiting && !permission) {
+  if (cloudWaiting && !slot.pendingPermission) {
     let first = "";
     let plan: string | null = null;
     for (let i = slot.messages.length - 1; i >= 0; i--) {
