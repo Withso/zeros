@@ -455,15 +455,23 @@ it("shows the pins as they are once the page has marked them, and nothing it mar
 });
 
 it("takes few pictures of a page that goes on loading something", async () => {
-  const { frame } = await mount(CART), began = performance.now();
-  for (let count = 0; count < 60; count += 1) { await says(frame, { loading: count % 2 === 0 }); await later(5); }
-  await says(frame, { url: "http://localhost:5173/pay" });
-  const most = 1 + (performance.now() - began) / 250;
-  expect([did("picture").length > 0, did("picture").length <= most]).toEqual([true, true]);
-  // The last one is of what is there now.
-  const taken = did("picture").length;
-  await later(300);
-  expect(did("picture").length).toBe(taken + 1);
+  const { frame } = await mount(CART), pictures = () => did("picture").length;
+  // A clock of its own: on a slow computer the last wait was over before the page had changed.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const passes = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
+    for (let count = 0; count < 60; count += 1) { await says(frame, { loading: count % 2 === 0 }); await passes(5); }
+    await says(frame, { url: "http://localhost:5173/pay" });
+    // 300 ms have passed: one at once, and one 250 ms later.
+    expect(pictures()).toBe(2);
+    await passes(190);
+    expect(pictures()).toBe(2);
+    // The last one is of what is there now.
+    await passes(20);
+    expect(pictures()).toBe(3);
+    await passes(1_000);
+    expect(pictures()).toBe(3);
+  } finally { vi.useRealTimers(); }
 });
 
 it("hears of a page that stands still only what was asked of it", async () => {
