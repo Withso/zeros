@@ -35,6 +35,21 @@ describe("a message that computer had no room for", () => {
   });
 });
 
+describe("a message whose file can't go", () => {
+  const stuck = (problem: string, change: object = {}) => ({ ...view("unsent") as object, problem, ...change }) as never;
+  it("says so while its computer is away too, where it would otherwise promise to send by itself", () => {
+    expect(waitingHere(stuck("file-gone"), "studio", false, { reconnects: true })).toBe("Its file is no longer on this Mac. Attach it again.");
+    // What that computer said last may be over once it is back.
+    expect(waitingHere(stuck("no-space"), "studio", false, { reconnects: true })).toBe("Sends by itself when studio is back");
+  });
+  it("names what the person can do", () => {
+    expect(["file-not-sent", "attachments-full", "no-space-here", "files-full", "storage-locked", "attachment-missing"].map(reason => refusalText(reason, "studio"))).toEqual([
+      "This file didn’t reach that computer. Send it again.", "This workspace already holds 1 GB of sent files. Start a new workspace to send more.", "There is no space left on this Mac. Make some room there, then try again.",
+      "1 GB of files already waits on this Mac. Send or delete some first.", "Unlock this Mac’s keychain, then try again.", "A file isn’t on that computer any more. Attach it again.",
+    ]);
+  });
+});
+
 describe("an archive on another computer", () => {
   const person = (name: string | null, agent: boolean) => ({ person: { accountId: "a", name }, agent }) as never;
   it("names whose work it would stop", () => {

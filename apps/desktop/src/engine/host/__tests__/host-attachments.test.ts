@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { RemoteDirectorySchema } from "@zeros/protocol/remote-directory";
 import { ATTACHMENT_LIMITS, type AttachmentPiece, type MessageAttachments } from "../../../../shared/remote-attachment-contract";
+import { UPLOADS_PER_DEVICE } from "../../../../shared/remote-checkout-contract";
 import { getWorkspaceById } from "../../git/state";
 import { HostAttachments } from "../attachments";
 import { HostWorkspaceBindings } from "../bindings";
@@ -188,6 +189,19 @@ it("keeps a workspace's files to 1 GB, asked before the first piece", async () =
   expect(await c.files.attach(c.at, c.me, fileOf(PNG, { size: ATTACHMENT_LIMITS.fileBytes - PNG.length }).piece(0, 0), () => true)).toMatchObject({ state: "receiving" });
 });
 
+it("says when it has no place for one more, and only then, so an app waits instead of giving up", async () => {
+  const c = await checkout(), first = fileOf(PNG), begin = (who = c.me, { piece } = fileOf(PNG)) => c.files.attach(c.at, who, piece(0, 5), () => true);
+  expect(await begin(c.me, first)).toMatchObject({ state: "receiving" });
+  for (let i = 1; i < UPLOADS_PER_DEVICE; i++) expect(await begin()).toMatchObject({ state: "receiving" });
+  await expect(begin()).rejects.toMatchObject({ code: "uploads-full" });
+  expect([c.rows().length, c.staged().length]).toEqual([UPLOADS_PER_DEVICE, 2 * UPLOADS_PER_DEVICE]);
+  // One that has its place, or can't lie here at all, is another matter.
+  expect(await c.files.attach(c.at, c.me, first.piece(0, 5), () => false)).toBeNull();
+  expect(await c.files.attach(c.at, { ...c.me, controllerId: randomUUID() }, fileOf(PNG).piece(0, 5), () => false)).toBeNull();
+  for (let i = 0; i < UPLOADS_PER_DEVICE; i++) expect(await begin({ ...c.me, controllerId: randomUUID() })).toMatchObject({ state: "receiving" });
+  await expect(begin({ ...c.me, controllerId: randomUUID() })).rejects.toMatchObject({ code: "uploads-full" });
+});
+
 it("gives the place of a file whose app went away to the next one", async () => {
   const c = await checkout(), minutes = (count: number) => { c.clock.now += count * 60_000; };
   const other = { ...c.me, controllerId: randomUUID() }, third = { ...c.me, controllerId: randomUUID() };
@@ -198,7 +212,7 @@ it("gives the place of a file whose app went away to the next one", async () => 
   // An app that quit four times in the middle of a file.
   const left: Awaited<ReturnType<typeof begin>>[] = [];
   for (let i = 0; i < 4; i++) { left.push(await begin()); minutes(1); }
-  expect((await begin()).answer).toBeNull();
+  await expect(begin()).rejects.toMatchObject({ code: "uploads-full" });
   expect(c.rows()).toHaveLength(4);
   minutes(6.5);
   // The oldest has been waiting for ten minutes. A file that is still on its way keeps its place.
@@ -220,7 +234,7 @@ it("gives the place of a file whose app went away to the next one", async () => 
   minutes(15);
   for (const { piece } of others) expect(await c.files.attach(c.at, other, piece(5, 9), () => true)).toMatchObject({ state: "receiving" });
   const before = c.rows();
-  expect((await begin(other)).answer).toBeNull();
+  await expect(begin(other)).rejects.toMatchObject({ code: "uploads-full" });
   expect(c.rows()).toEqual(before);
   // And no more go than one needs, though more have waited so long.
   const last = await begin();

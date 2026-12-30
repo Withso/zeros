@@ -1,10 +1,8 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { parseRemoteScopedId, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
-import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { ATTACHMENT_LIMITS } from "../../../../shared/remote-attachment-contract";
 import { activeRemoteHostBridge, type RemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
-import { NOT_CONNECTED } from "./remote-chat-words";
 import { useTakesFiles } from "./use-takes-files";
 
 const chatOf = (chatId: string | null) => { try { return parseRemoteScopedId(chatId); } catch { return null; } };
@@ -37,10 +35,3 @@ export function useAddsToChat(chatId: string | null, as: "words" | "file", activ
 
 /** How many files one message of this chat can have. */
 export const filesPerMessage = (chatId: string): number => chatOf(chatId) ? ATTACHMENT_LIMITS.perMessage : Infinity;
-
-/** Says so where a file can't go to this chat now, because its computer isn't there. */
-export function isAwayFromChat(chatId: string): boolean {
-  if (!chatOf(chatId) || activeRemoteHostBridge()?.connected(chatId)) return false;
-  toast.info(NOT_CONNECTED);
-  return true;
-}

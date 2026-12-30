@@ -676,17 +676,15 @@ it("does nothing with a pick while another tab is in front, and still has the no
   expect([note()!.textContent!.includes("Make it larger"), did("part").length, shown()]).toEqual([true, 1, false]);
 });
 
-it("keeps the note where its chat's computer is offline, and says so in today's words", async () => {
+it("adds a note to the chat while its computer is offline, where it waits like any other file", async () => {
   const { frame } = await annotates();
   await says(frame, { url: "https://docs.example/", title: "Docs", loaded: 2 });
   await emit(REMOTE_PAGE_PICKER_EVENT, { tab: frame, origin: "https://docs.example", keys: true, said: [JSON.stringify({ type: "zeros:picker:single-selected", payload: pick("#title", { href: "https://docs.example/" }) })] });
   await writes("Like this one");
   await away();
   await press("Add to chat");
-  expect([note()!.textContent!.includes("Like this one"), hasPendingFileDelivery(CHAT)]).toEqual([true, false]);
-  await reach({ connected: true });
-  await press("Add to chat");
   expect([note(), hasPendingFileDelivery(CHAT)]).toEqual([null, true]);
+  expect((await staged()).at(-1)).toEqual([expect.stringMatching(/\.txt$/), expect.stringContaining("Like this one")]);
 });
 
 it("takes a page's word for nothing: no ⌥ click into the chat, no keys it doesn't have, no letters that aren't a pick", async () => {
