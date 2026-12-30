@@ -381,6 +381,42 @@ describe("Annotate session", () => {
       expect(lines(await sent())).toEqual(["selector: #one", "text: Buy", "selector: #two", "text: Sell"]);
     });
 
+    it("asks only its own page about a note that stays open, and hears no other page's answer", async () => {
+      const note = save(part("a", "#one", "Buy"));
+      act(() => session.startEdit(note, null));
+      const asked = open(), goes = (url: string) => { pageUrl = url; draw(); }, asks = () => vi.mocked(webview.setPins).mock.calls.at(-1)![0].map(({ id }) => id);
+      says(asked, ["#one"]);
+      const settings = "http://localhost:3000/settings";
+      goes(settings);
+      expect([session.note?.noteId, asks()]).toEqual([note.id, []]);
+      says(asked, [null]);
+      says(asked, ["#other"]);
+      const [saved] = annotateNotesFor(SCOPE);
+      for (const items of [saved!.items, session.note!.baseItems]) expect(items).toEqual([expect.objectContaining({ selector: "#one" })]);
+      expect(saved!.items[0]).not.toHaveProperty("missing");
+      goes(PAGE);
+      expect(asks()).toEqual([asked]);
+      says(asked, ["#two"]);
+      goes(settings);
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["selector: #two", "text: Buy", "note: place noted earlier, not checked again"]);
+    });
+
+    it("takes no answer about another page, which can come before the new address does", async () => {
+      const note = save(part("a", "#one", "Buy"));
+      const from = (page: string | undefined, place: string | null) => act(() => session.onPinsStatus([{ id: note.id, found: place !== null, places: [place] }], page));
+      from("http://localhost:3000/settings", null);
+      from("http://localhost:3000/settings", "#other");
+      from("not a page", null);
+      expect([annotateNotesFor(SCOPE)[0]!.items[0], session.missingNoteIds.size]).toEqual([expect.objectContaining({ selector: "#one" }), 0]);
+      expect(annotateNotesFor(SCOPE)[0]!.items[0]).not.toHaveProperty("missing");
+      // The same page at another place of it. A page of Zeros' own has no address.
+      from(`${PAGE}#menu`, "#two");
+      expect(annotateNotesFor(SCOPE)[0]!.items[0]).toMatchObject({ selector: "#two" });
+      from(undefined, "#three");
+      expect(annotateNotesFor(SCOPE)[0]!.items[0]).toMatchObject({ selector: "#three" });
+    });
+
     it("names no place that the page, loaded again, hasn't said yet", async () => {
       const [first, second] = [save(part("a", "#one", "Buy")), save(part("b", "#two", "Sell"))];
       const turns = (loading: boolean) => { pageLoading = loading; picksNow([], "reset"); };

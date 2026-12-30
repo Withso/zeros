@@ -836,7 +836,7 @@ describe("Annotate finds a part again", () => {
     expect(await during(5_000)).toBe(0);
     $("h1").insertAdjacentHTML("afterend", "<button>Order salt</button>");
     await flush();
-    expect(lastSent("pins-status").pins).toEqual([{ id: "n1", found: true, places: [expect.stringMatching(/nth-of-type\(2\)$/)] }]);
+    expect(lastSent("pins-status")).toMatchObject({ page: location.href, pins: [{ id: "n1", found: true, places: [expect.stringMatching(/nth-of-type\(2\)$/)] }] });
     fromParent("rest", { on: false });
     expect(await during(100)).toBeGreaterThan(0);
     // Annotate that starts anew looks again, whatever was said before.
@@ -846,6 +846,24 @@ describe("Annotate finds a part again", () => {
     fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector: "h1", tag: "h1", text: "Sales" }] }] });
     await flush();
     expect(await during(2_000)).toBeGreaterThan(0);
+  });
+
+  it("says once more where its picks stand when somebody sees the page again, because nobody heard it before", async () => {
+    await pickIn(cards("Bread", "Cakes"), "section:nth-of-type(2) button");
+    fromParent("rest", { on: true });
+    $("section").insertAdjacentHTML("beforebegin", "<section><h2>Offers</h2></section>");
+    await flush();
+    const [heard, place] = [sent("picks-changed").length, lastPicks()[0]!.selector];
+    expect(place).toContain("section:nth-of-type(3)");
+    fromParent("rest", { on: false });
+    await flush();
+    expect([sent("picks-changed").length, lastSent("picks-changed").reason, lastPicks().map(({ selector }) => selector)]).toEqual([heard + 1, "resolved", [place]]);
+    // Nothing is picked, so there is nothing to say.
+    fromParent("clear-selections");
+    fromParent("rest", { on: true });
+    fromParent("rest", { on: false });
+    await flush();
+    expect(sent("picks-changed")).toHaveLength(heard + 1);
   });
 
   it("a note saved by an earlier version stays by its place and words, or by its words alone", async () => {
