@@ -4,7 +4,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { MAX_RESUMABLE_BYTES } from "../../../shared/remote-checkout-contract";
+import { MAX_RESUMABLE_BYTES, UPLOADS_PER_DEVICE } from "../../../shared/remote-checkout-contract";
 import { digestAt, fileContent, type CheckoutContent } from "./checkout";
 import { noSpaceLeft } from "./file-problem";
 
@@ -21,7 +21,7 @@ export type UploadDeclaration = {
 };
 
 export const UPLOAD_LIMITS = Object.freeze({
-  perController: 4,
+  perController: UPLOADS_PER_DEVICE,
   total: 8,
   stagedBytes: 1024 * 1024 * 1024,
   /** Free space left on the volume once every staged upload is complete. */
@@ -122,8 +122,9 @@ export class HostCheckoutUploads {
   }
 
   /** Whose uploads leave no room for this new one: its own device's, or everybody's together. `disk`: they are few enough, but the disk can't hold them all. */
-  full(upload: Pick<UploadDeclaration, "controllerId" | "size">): "theirs" | "all" | "disk" | null {
-    return this.ensureRoot() ? this.crowded(this.sweep(), upload) : null;
+  full(upload: Pick<UploadDeclaration, "uploadId" | "controllerId" | "size">): "theirs" | "all" | "disk" | null {
+    const sessions = this.ensureRoot() ? this.sweep() : null;
+    return sessions && !sessions.has(upload.uploadId) ? this.crowded(sessions, upload) : null;
   }
 
   private crowded(sessions: Sessions, { controllerId, size }: Pick<UploadDeclaration, "controllerId" | "size">): "theirs" | "all" | "disk" | null {

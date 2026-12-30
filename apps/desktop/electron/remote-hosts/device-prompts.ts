@@ -2,6 +2,7 @@ import type { RemoteAgentSpeed } from "@zeros/protocol/remote-agents";
 import type { DevicePrompt } from "@zeros/protocol/workspace-client";
 import type { MessageFile } from "../../shared/remote-attachment-contract";
 import type { RemoteCallResult, RemoteHostEventView, RemoteScope } from "./controller";
+import { isRefused } from "./prompt-uploads";
 import { WorkspaceStorageError, type StoredPromptQueue } from "./workspace-storage";
 
 export interface DevicePromptChat { hostId: string; workspaceId: string; chatId: string }
@@ -59,7 +60,13 @@ export interface DevicePromptsDeps {
   /** The chats on this host that have saved prompts, after opening their workspaces. */
   saved(hostId: string): Promise<DevicePromptChat[]>;
   connected(hostId: string): boolean;
-  attach(chat: DevicePromptChat): Promise<{ follow(): Promise<RemoteCallResult>; deliver(retryId?: string): Promise<RemoteCallResult> } | null>;
+  attach(chat: DevicePromptChat): Promise<{ follow(): Promise<RemoteCallResult>; deliver(retryId?: string, there?: ReadonlySet<string>): Promise<RemoteCallResult> } | null>;
+  /** Resolves once these files are on their computer, as far as they have a copy here. */
+  bring(chat: DevicePromptChat, files: readonly MessageFile[]): Promise<RemoteCallResult>;
+  /** A message named them, and no longer does. */
+  letGo(chat: DevicePromptChat, files: readonly MessageFile[]): void;
+  /** Whether one of them has no copy here. */
+  missing(chat: DevicePromptChat, files: readonly MessageFile[]): boolean;
   unqueue(chat: DevicePromptChat, operationId: string): Promise<RemoteCallResult>;
   /** Answers with the name of the message it sent. */
   change(chat: DevicePromptChat, replaces: string, text: string, files?: readonly MessageFile[]): Promise<RemoteCallResult & { operationId?: string }>;
@@ -69,6 +76,8 @@ export interface DevicePromptsDeps {
 
 const refuse = (reason: string): RemoteCallResult => ({ ok: false, reason });
 const keyOf = ({ hostId, workspaceId, chatId }: DevicePromptChat) => `${hostId}/${workspaceId}/${chatId}`;
+const filesOf = async (queue: StoredPromptQueue, scope: RemoteScope, operationId: string): Promise<readonly MessageFile[]> =>
+  (await queue.list(scope)).find(message => message.operationId === operationId)?.files ?? [];
 
 /**
  * The prompts this device keeps for chats on other computers: saved, edited
@@ -89,12 +98,16 @@ export class DevicePrompts {
     try {
       let done: boolean | string = true;
       if (action.do === "save") {
-        const { do: _, ...prompt } = action;
+        const { do: _, ...prompt } = action, had = await filesOf(queue, scope, action.operationId);
         await queue.putUnsent(scope, prompt, live);
+        this.deps.letGo(chat, had);
       } else if (action.do === "cancel") done = await this.cancel(state, scope, queue, action.operationId, live);
       else if (action.do === "change" || action.do === "steer") done = await this.handOver(state, scope, queue, action);
-      else if (action.do === "dismiss") done = await queue.removeUncertain(scope, action.operationId, live) || await queue.dismissFailedDraft(scope, action.operationId, live);
-      else if (action.do === "retry") state.retry = action.operationId;
+      else if (action.do === "dismiss") {
+        done = await queue.removeUncertain(scope, action.operationId, live) || await queue.dismissFailedDraft(scope, action.operationId, live);
+        // The reason goes with the last one that came back. The next message can wait for its files for minutes.
+        if (done && !(await queue.failedDrafts(scope)).length) state.problem = undefined;
+      } else if (action.do === "retry") state.retry = action.operationId;
       if (!live()) return refuse("host-changed");
       if (done !== true) return refuse(done || "superseded");
       if (action.do !== "list" || !known) void this.send(state);
@@ -163,7 +176,11 @@ export class DevicePrompts {
   }
 
   private async cancel(state: ChatState, scope: RemoteScope, queue: StoredPromptQueue, operationId: string, live: () => boolean): Promise<boolean | string> {
-    if (await queue.cancelUnsent(scope, operationId, live)) return true;
+    const files = await filesOf(queue, scope, operationId);
+    if (await queue.cancelUnsent(scope, operationId, live)) {
+      this.deps.letGo(state.chat, files);
+      return true;
+    }
     // Also one that this device doesn't know: sent from another one, or forgotten here.
     if (!live()) return false;
     state.removing.add(operationId);
@@ -190,6 +207,8 @@ export class DevicePrompts {
         state.joins.set(operationId, action.turnId);
         await this.publish(state);
       }
+      const brought = action.do === "change" && action.files?.length ? await this.deps.bring(chat, action.files) : undefined;
+      if (brought && !brought.ok) return brought.reason ?? "failed";
       const reply = action.do === "change" ? await this.deps.change(chat, operationId, action.text, action.files) : await this.deps.steer(chat, operationId, action.turnId);
       // An agent takes it only once its command has ended. The host says then what became of it.
       unanswered = action.do === "steer" && !reply.ok && (reply.reason === "uncertain" || reply.reason === "outcome-unknown");
@@ -243,7 +262,20 @@ export class DevicePrompts {
     for (;;) {
       const { retry } = state;
       state.retry = undefined;
-      const reply = await attached.deliver(retry);
+      const files = await this.filesOfNext(state, retry), brought = files.length ? await this.deps.bring(state.chat, files) : undefined;
+      // Taken out or taken back meanwhile.
+      if (brought?.reason === "superseded") continue;
+      if (brought && !brought.ok) {
+        if (!this.deps.connected(hostId)) return;
+        if (isRefused(brought.reason)) await this.comesBack(state, files);
+        return stop(brought);
+      }
+      const there = new Set(files.map(file => file.attachmentId)), reply = await attached.deliver(retry, there);
+      if (reply.reason === "files-first") {
+        // It was given another one meanwhile. Otherwise nothing more is known of it here, as once its workspace is taken away.
+        if ((await this.filesOfNext(state, retry)).some(file => !there.has(file.attachmentId))) continue;
+        return stop(refuse("not-available"));
+      }
       if (reply.reason === "unknown-operation" && retry === undefined) break;
       if (!reply.ok) return stop(reply);
       state.problem = undefined;
@@ -252,6 +284,23 @@ export class DevicePrompts {
     }
     state.problem = undefined;
     await this.publish(state);
+  }
+
+  /** Of the message that goes next. They go before it. */
+  private async filesOfNext({ chat }: ChatState, retry: string | undefined): Promise<readonly MessageFile[]> {
+    const next = await this.next(chat);
+    return next && !next.held && (next.state === "unsent" || next.operationId === retry) && next.files || [];
+  }
+
+  /** The person changes it, sends it again or lets go of it. */
+  private async comesBack({ chat }: ChatState, files: readonly MessageFile[]): Promise<void> {
+    const scope = this.deps.scope(chat), next = await this.next(chat);
+    if (scope && next && String(next.files?.map(file => file.attachmentId)) === String(files.map(file => file.attachmentId))) await this.deps.queue()?.returnUnsent(scope, next.operationId);
+  }
+
+  private async next(chat: DevicePromptChat) {
+    const scope = this.deps.scope(chat);
+    return scope && (await this.deps.queue()?.list(scope))?.find(message => message.state !== "waiting");
   }
 
   private async removedOf({ chat }: ChatState): Promise<readonly string[]> {
@@ -265,13 +314,15 @@ export class DevicePrompts {
   }
 
   private async view(state: ChatState, scope: RemoteScope, queue: StoredPromptQueue): Promise<DevicePromptsView> {
-    const [prompts, failed] = [await queue.list(scope), await queue.failedDrafts(scope)];
+    const [prompts, failed] = [await queue.list(scope), await queue.failedDrafts(scope)], { chat } = state;
+    // While its computer isn't there nobody else could say so.
+    const problem = state.problem ?? (!this.deps.connected(chat.hostId) && prompts.some(({ state, files }) => state === "unsent" && files && this.deps.missing(chat, files)) ? "file-gone" : undefined);
     return {
       prompts: prompts.map(({ receiptHeld: _, ...prompt }) => {
         const joins = state.joins.get(prompt.operationId);
         return { ...prompt, ...(joins && { joins }) };
       }), failed: [...failed], deviceId: scope.deviceId,
-      ...(state.problem === undefined ? {} : { problem: state.problem }),
+      ...(problem === undefined ? {} : { problem }),
     };
   }
 

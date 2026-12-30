@@ -61,17 +61,17 @@ export function useRemoteEditBox(chatId: string | undefined, active: boolean, pr
   const offersCommand = useRemoteCommandFilter(provider, agent?.commands ?? undefined);
   return useMemo(() => place && {
     cwd: remoteWorkspaceKey(place), originUrl: null, availableCommands: agent?.commands ?? [], offersCommand,
-    ...remoteBox(takesFiles, connected),
+    ...remoteBox(takesFiles),
     // Those that the message came with stay on its computer with it.
     onAttachmentsRemoved: files => { for (const file of files) if (!file.id.startsWith(RECONSTRUCTED_ATTACHMENT_ID_PREFIX)) takeAway(remoteWorkspaceKey(place), messageFile(file).attachmentId); },
-  }, [connected, place, takesFiles, agent?.commands, offersCommand]);
+  }, [place, takesFiles, agent?.commands, offersCommand]);
 }
 
 /** Sends this in the place of a sent message, and everything after it. False: its files can't go, and the person knows why. */
 export async function resendRemoteMessage(chatId: string, messageId: string, text: string, attachments: readonly ComposerAttachment[]): Promise<boolean> {
   const bridge = activeRemoteHostBridge(), place = parseRemoteScopedId(chatId);
   if (!bridge || !place) throw remoteUnavailableError();
-  const files = await sentFiles(remoteWorkspaceKey(place), attachments);
+  const files = await sentFiles(remoteWorkspaceKey(place), attachments, { there: true });
   if (!files) return false;
   await bridge.rewind(chatId, messageId, text, files);
   return true;

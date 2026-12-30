@@ -36,7 +36,7 @@ export class HostAttachments {
   async attach(at: AttachmentPlace, sender: Owner, piece: AttachmentPiece, authorize: () => boolean): Promise<AttachmentProgress | null> {
     const { attachmentId, name, mimeType, size, digest, offset } = piece;
     // Before anything is looked up: from there to its row nothing else runs, so the same piece twice is one file, and 1 GB stays 1 GB.
-    if (!offset && !this.row(attachmentId)) await this.makeRoom(sender.controllerId, size);
+    if (!offset && !this.row(attachmentId)) await this.makeRoom(sender.controllerId, piece);
     const known = this.row(attachmentId);
     if (known) {
       if (!this.theirs(known, at, sender) || known.name !== name || known.mime_type !== mimeType || known.size !== size || known.digest !== digest) return null;
@@ -61,6 +61,9 @@ export class HostAttachments {
     // Of one that was here before something can still lie in the checkout. What can't be deleted now keeps its row, and the clean-up finds it.
     else if (full) await this.take(at, this.row(attachmentId) ?? row).catch(() => undefined);
     if (full) throw full;
+    // Its app waits until one of the others is there.
+    const others = !progress && this.files.full(sender.controllerId, piece);
+    if (others && others !== "disk") throw new AttachmentRefused("uploads-full");
     if (progress?.state !== "attached") return progress;
     const isLeaving = () => this.leaving.has(attachmentId);
     if (!isLeaving() && this.db.prepare("UPDATE host_attachments SET placed = 1 WHERE attachment_id = ?").run(attachmentId).changes) return progress;
@@ -133,11 +136,11 @@ export class HostAttachments {
   }
 
   /** An app that quits in the middle of a file leaves its pieces here, and only so many fit. */
-  private async makeRoom(controllerId: string, size: number): Promise<void> {
+  private async makeRoom(controllerId: string, piece: AttachmentPiece): Promise<void> {
     const idle = this.db.prepare<unknown[], Row>(`SELECT * FROM host_attachments WHERE placed = 0 AND unsent_since <= ?
       ORDER BY sender_controller = ? DESC, unsent_since`).all(this.now() - IDLE_MS, controllerId);
     for (const row of idle) {
-      const full = this.files.full(controllerId, size);
+      const full = this.files.full(controllerId, piece);
       if (!full) return;
       if (full !== "theirs" || row.sender_controller === controllerId) await this.letGo(row);
     }
