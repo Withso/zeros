@@ -77,18 +77,34 @@ const TERMINAL = "[ -t 0 ] && [ -t 1 ] && [ -t 2 ] || exec <>/dev/tty >&0 2>&0";
 /** Said last, whoever ends the command. Nothing of ours shows up in what \`set -x\` says. */
 const QUIET = (first: string) => `{ ${first}; builtin set +xv; } 2>/dev/null`;
 
+/** What the command wants done at the shell's exit is done at a real one, whose code is then the command's. `own`: that it set
+ * something. `leave`: bash says a word when it leaves. Zsh would tell a function nothing about the shell's own, except for this
+ * way to set it, which its subshells get as well. */
+const EXIT_TRAP = {
+  bash: { set: (text: string) => `builtin trap ${shellQuote(text)} EXIT`, own: 'case $(builtin trap -p EXIT) in ""|*__zcmd_end*) false;; esac', gone: "builtin trap - EXIT",
+    leave: 'builtin eval "set -- $(builtin trap -p EXIT)"; exec 9>&2 2>/dev/null; builtin trap "exec 2>&9 9>&-; ( builtin exit $__zcmd_code ); $3" EXIT' },
+  zsh: { set: (text: string) => `builtin trap - EXIT; () { setopt localoptions posixtraps; TRAPEXIT() { (( ZSH_SUBSHELL )) || { ${text}; }; }; }`, own: "(( ! ${+functions[TRAPEXIT]} ))", gone: "unfunction TRAPEXIT",
+    leave: "unsetopt checkjobs" },
+};
+
 /** For bash and zsh. `letGo`: what else the shell takes back at the end. `again`: the shell that follows one that the command
  * left. */
-const around = (mark: (what: string) => string, letGo: string, again: string) => `
+const around = (trap: typeof EXIT_TRAP.bash, mark: (what: string) => string, letGo: string, again: string) => `
 __zcmd_flags=$-
 __zcmd_end() {
   # Whoever stops it may still send the signal, which would end a shell that has no word for it.
-  { builtin set +euxv; builtin trap : USR2; builtin trap - EXIT; ${letGo}; } 2>/dev/null
+  { builtin set +euxv; builtin trap : USR2; ${letGo}; } 2>/dev/null
   if [ "\${__zcmd_stop-}" ]; then
     __zcmd_code=130
     # A program that doesn't end keeps the end from being said, and is then ended with this shell.
     { /bin/sh -c ${shellQuote(END_PROGRAMS)} || { for __zcmd_job in $(builtin jobs -p); do builtin kill -TERM -- "-$__zcmd_job"; done; builtin wait; }; } 2>/dev/null
   fi
+  if ${trap.own}; then
+    [ -z "\${__zcmd_stop-}" ] || builtin trap "" INT
+    exit() { builtin exit "$@" 2>/dev/null; }
+    ${trap.leave}; builtin exit "$__zcmd_code"
+  fi
+  { ${trap.gone}; } 2>/dev/null
   ${TERMINAL}
   # Zsh says a code as it was asked for, such as -1.
   builtin printf '${mark("%s")}' "$(( __zcmd_code & 255 ))"
@@ -105,7 +121,7 @@ exit() {
   ${QUIET('__zcmd_code=${1-$?}; [ "${BASH_SUBSHELL-${ZSH_SUBSHELL-}}" = 0 ] || builtin exit "$__zcmd_code"')}
   __zcmd_end; __zcmd_again
 }
-builtin trap '${QUIET("__zcmd_code=$?")}; __zcmd_end; __zcmd_again' EXIT
+${trap.set(`${QUIET("__zcmd_code=$?")}; __zcmd_end; __zcmd_again`)}
 ${TERMINAL}
 `;
 
@@ -113,7 +129,7 @@ const ZSH_PLACES = [1, 2, 3, 4, 5, 6];
 
 /** `prompt`: read as the first of its files, or run by a shell that ends with it. */
 function zshText(mark: (what: string) => string, again: string, prompt: boolean): string {
-  const run = `${around(mark, ":", again)}
+  const run = `${around(EXIT_TRAP.zsh, mark, ":", again)}
 TRAPUSR2() { [ -z "\${__zcmd_stop-}" ] || return 0; __zcmd_stop=1; return 143; }
 {
   builtin printf '${mark("start")}'
@@ -126,7 +142,7 @@ TRAPUSR2() { [ -z "\${__zcmd_stop-}" ] || return 0; __zcmd_stop=1; return 143; }
   TRY_BLOCK_ERROR=0 TRY_BLOCK_INTERRUPT=0
   ${prompt ? `# What it says before a prompt where the last line has no end. It did so before the command.
   [[ -o promptsp && -o promptcr ]] && print -nP -- "\${PROMPT_EOL_MARK-%B%S%#%s%b}\${(l:COLUMNS-1:):-}"$'\\r \\r'` : "__zcmd_again"}
-  unfunction exit; unfunction -m '__zcmd_*'; unset -m '__zcmd_*'
+  unfunction -m exit TRAPEXIT '__zcmd_*'; unset -m '__zcmd_*'
 }`;
   // What a first prompt sets up, such as a folder's own variables.
   if (!prompt) return `for __zcmd_hook in precmd "\${precmd_functions[@]}"; do (( \${+functions[$__zcmd_hook]} )) && "$__zcmd_hook"; done${run}`;
@@ -159,7 +175,7 @@ __zcmd_unhook() {
   case $(__zcmd_kind) in *'=""') builtin unset PROMPT_COMMAND;; esac
 }
 __zcmd_unhook
-${around(mark, stopKey ? "builtin trap - DEBUG TSTP; builtin set +T" : ":", again)}
+${around(EXIT_TRAP.bash, mark, stopKey ? "builtin trap - DEBUG TSTP; builtin set +T" : ":", again)}
 # An older bash ends with a signal that it got back.
 __zcmd_term='__zcmd_stop=1; [ -z "$(builtin trap -p INT)" ] || builtin trap - INT; builtin kill -INT $$'
 builtin trap "$__zcmd_term" USR2
