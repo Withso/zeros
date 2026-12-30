@@ -1,3 +1,4 @@
+import { LOCAL_INTERRUPTION_PREFIX } from "../../../shared/turn-failure";
 import type { ChatSlots } from "./chat-slots";
 import { randomBytes } from "node:crypto";
 import {
@@ -8,7 +9,7 @@ import {
 import { REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES } from "@zeros/protocol/remote-agents";
 import { openZerosDb } from "../db";
 import {
-  flushStreamingChatMessages, LOCAL_INTERRUPTION_PREFIX, observeStoredMessages, TURN_OPENING_ANY_USER_ORD_SQL, TURN_OPENING_ORD_SQL, type PersistedMessageRow,
+  flushStreamingChatMessages, observeStoredMessages, TURN_OPENING_ANY_USER_ORD_SQL, TURN_OPENING_ORD_SQL, type PersistedMessageRow,
 } from "../db/messages";
 import type { HostPathRoots } from "./agent-updates";
 import { projectHistoryRow, type HistoryProtection, type RunningTurn } from "./stored-history-row";

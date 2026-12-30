@@ -376,6 +376,7 @@ import { BootPhaseTimer } from "./boot-phase-timer";
 import { startStartupMaintenance } from "./startup-maintenance";
 import {
   startTurn as startTurnRow,
+  attachTurnSnapshot,
   finishTurn as finishTurnRow,
   updateTurnUsage,
   getTurn as getTurnRow,
@@ -5850,6 +5851,7 @@ export class ZerosEngine {
                 activePrompt.startedAt,
               );
             }
+            turnCtx = this.recordTurnStart(msg.sessionId, msg.userMessageId, activePrompt.startedAt);
             this.localUserMessagePersisted(msg.sessionId, activePrompt.turnId, msg.prompt, client, msg.bubble);
             preamble.mark("persist");
             const drive = driveFolders();
@@ -5860,12 +5862,7 @@ export class ZerosEngine {
                 chatId: activePrompt.chatId ?? undefined, turnId: activePrompt.turnId, author: msg.agentId,
               }).catch(() => undefined);
             }
-            // Record this turn: snapshot the work tree BEFORE the agent runs.
-            turnCtx = await this.beginTurn(
-              msg.sessionId,
-              msg.userMessageId,
-              activePrompt.startedAt,
-            );
+            turnCtx = await this.beginTurn(turnCtx);
             // The pre-turn worktree snapshot. Scales with the repo, not the
             // prompt — the phase most likely to own a slow preamble.
             preamble.mark("snapshot");
@@ -8345,21 +8342,12 @@ export class ZerosEngine {
     );
   }
 
-  // ── Turn recording (v13: footer / per-turn changes / reset) ──────────
-  //
-  // A turn = one prompt() round-trip. beginTurn snapshots the work tree BEFORE
-  // the agent runs (so "pre" is the state before this turn's edits) and records
-  // a running row; finishTurn snapshots AFTER, attributes the changed files from
-  // THIS turn's own tool calls, and finalizes the row. Both are best-effort —
-  // they must NEVER throw into or delay-fail the live prompt path.
-
-  /** Begin recording a turn. Returns null when the session isn't chat-bound or
-   *  has no folder (nothing to record / snapshot). */
-  private async beginTurn(
+  /** Persist the running row before Drive or Git can yield. A crash here still needs a retryable turn. */
+  private recordTurnStart(
     sessionId: string,
-    userMessageId?: string,
-    startedAt: number = Date.now(),
-  ): Promise<TurnSnapshotContext | null> {
+    userMessageId: string | undefined,
+    startedAt: number,
+  ): TurnSnapshotContext | null {
     try {
       const chatId = this.sessionChat.get(sessionId);
       if (!chatId) return null;
@@ -8395,6 +8383,23 @@ export class ZerosEngine {
       }
       const startIndex = msgs.length;
       const agentId = this.sessionAgent.get(sessionId) ?? null;
+      startTurnRow({
+        chatId, turnId, folder, agentId, summary, startedAt, preSnapshot: null,
+        workspaceId: loc?.workspaceId ?? resolveWorkspaceIdForFolder(folder),
+      });
+      return {
+        sessionId, chatId, turnId, folder, root: folder, workspaceId: loc?.workspaceId ?? null,
+        startIndex, startedAt, pre: null, skippedFiles: [], beforeUntracked: [], isGit: false,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async beginTurn(turn: TurnSnapshotContext | null): Promise<TurnSnapshotContext | null> {
+    if (!turn) return null;
+    const { chatId, turnId, startedAt, sessionId, folder } = turn;
+    try {
       const isGit = await isGitWorkTree(folder);
       // Anchor everything at the worktree TOP, not the (possibly sub-)folder:
       // `git add -A` from a subdir with the empty scratch index would capture
@@ -8430,36 +8435,17 @@ export class ZerosEngine {
       }
       if (isGit && !pre) skippedFiles.push({ path: "" });
       const beforeUntracked = savedUntracked(untracked);
-      startTurnRow({
-        chatId,
-        turnId,
-        // A new workspace's first turn can start before its chat's cached id
-        // is filled in; resolve the folder so the turn is still its workspace's.
-        workspaceId: loc?.workspaceId ?? resolveWorkspaceIdForFolder(folder),
-        // Store the worktree root — all turn paths/snapshots are relative to it,
-        // and reset/diff (service.ts) run their git ops in this directory.
-        folder: root,
-        agentId,
-        summary,
-        startedAt,
-        preSnapshot: pre, skippedFiles, beforeUntracked,
-      });
-      const checkpoint: TurnSnapshotContext = {
-        sessionId,
-        chatId,
-        turnId,
-        folder,
-        root,
-        workspaceId: loc?.workspaceId ?? null,
-        startIndex,
-        startedAt,
-        pre, skippedFiles, beforeUntracked: beforeUntracked ?? [],
-        isGit,
+      if (isGit && !attachTurnSnapshot({
+        chatId, turnId, startedAt, folder: root, preSnapshot: pre, skippedFiles, beforeUntracked,
+      })) return null;
+      const checkpoint = {
+        ...turn, root, pre, skippedFiles, beforeUntracked: beforeUntracked ?? [], isGit,
       };
       this.latestTurnCheckpoints.set(sessionId, checkpoint);
       return checkpoint;
     } catch {
-      return null;
+      // A failed capture must still let the provider's real ending settle the row.
+      return turn;
     }
   }
 

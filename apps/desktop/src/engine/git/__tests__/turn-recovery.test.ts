@@ -122,6 +122,23 @@ describe("turn-recovery (crash janitor)", () => {
     expect(transcript()).toMatchObject([{ id: "u1" }, { id: "saved", message: saved.message }]);
   });
 
+  it.each([
+    ["answer", { kind: "text", role: "agent", text: "partial" }, true],
+    ["tool invocation", { kind: "tool", status: "in_progress" }, true],
+    ["child output", { kind: "text", role: "agent", text: "partial", parentToolId: "child" }, false],
+    ["another turn", { kind: "text", role: "agent", text: "partial", turnId: "other" }, false],
+    ["late tool result", { kind: "tool", status: "completed" }, false],
+  ] as const)("only replaces a failed attempt after new work on this turn (%s)", async (_, event, resumed) => {
+    openTurn("u1");
+    const saved = { ...failure, id: "saved", message: "First attempt failed" };
+    upsertChatMessagesBulk("c1", [
+      { msgId: saved.id, kind: saved.kind, createdAt: 2, payload: JSON.stringify(saved) },
+      { msgId: "later", kind: event.kind, createdAt: 3, payload: JSON.stringify({ id: "later", turnId: "u1", ...event }) },
+    ]);
+    await settleOrphanRunningTurns(5000);
+    expect(transcript().filter(row => row.kind === "error_notice")).toMatchObject(resumed ? [saved, failure] : [saved]);
+  });
+
   it("does not append an older orphan's error to a newer turn or backfill a historical failure", async () => {
     openTurn("u1");
     openTurn("u2");

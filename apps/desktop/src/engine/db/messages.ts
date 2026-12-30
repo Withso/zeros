@@ -19,9 +19,6 @@ import { searchableMessageText as extractContent, literalMessageSearch } from "@
 import { openZerosDb } from "./index";
 import { isChatErased, nextRev, recordTombstone } from "./sync";
 
-/** Local crash notices stay off the shared transcript. The host supplies its own interruption. */
-export const LOCAL_INTERRUPTION_PREFIX = "notice-local-interruption-";
-
 export interface PersistedMessage {
   msgId: string;
   kind: string;

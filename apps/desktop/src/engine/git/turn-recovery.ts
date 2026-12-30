@@ -20,7 +20,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { observedFiles } from "@zeros/protocol/turns";
-import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
+import { isProviderWorkEvent, isTurnFailureNotice, LOCAL_INTERRUPTION_PREFIX } from "../../../shared/turn-failure";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import {
   finishTurn,
@@ -32,7 +32,7 @@ import {
   type TurnRow,
   type UnattributedTurn,
 } from "../db/turns";
-import { getChatMessagesFrom, LOCAL_INTERRUPTION_PREFIX, upsertChatMessage } from "../db/messages";
+import { getChatMessagesFrom, upsertChatMessage } from "../db/messages";
 import { getChatLocation } from "../db/chats";
 import {
   TURN_ATTRIBUTION_REPAIR_CURSOR,
@@ -86,15 +86,17 @@ function recordInterruption(row: TurnRow, messages: AgentMessage[], createdAt: n
   // A newer prompt can already be durable while its pre-snapshot has no turn row yet.
   const opening = messages[0];
   if (opening?.kind !== "text" || opening.role !== "user" || opening.id !== row.turnId) return;
+  let failed = false;
   for (const message of messages) {
     if (message.kind === "text" && message.role === "user" && !message.steeredTurnId && message !== opening) return;
-    if (message.kind === "error_notice" && message.severity === "error" &&
-        !message.recoverable && !message.parentToolId && !isQuietTranscriptNotice(message) &&
-        (!message.turnFailure || message.turnFailure.turnId === row.turnId)) return;
+    if (message.turnId && message.turnId !== row.turnId) continue;
+    if (isTurnFailureNotice(message, row.turnId)) failed = true;
+    else if (failed && isProviderWorkEvent(message)) failed = false;
   }
+  if (failed) return;
 
   const notice: AgentMessage = {
-    id: LOCAL_INTERRUPTION_PREFIX + row.turnId,
+    id: LOCAL_INTERRUPTION_PREFIX + row.turnId + "-" + createdAt,
     kind: "error_notice",
     message: "Zeros closed before this turn finished.",
     severity: "error",
