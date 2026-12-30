@@ -210,13 +210,14 @@ it("keeps the page while the connection comes back, and loads it again after its
   await reach({ connected: false, recovering: true });
   expect([end(), instead(), did("hide")]).toEqual([["Reconnecting", true, false], null, []]);
   await reach({ connected: true });
-  expect([end(), did("reload")]).toEqual([["studio-linux", false, true], []]);
+  expect([end(), did("reload", "renew")]).toEqual([["studio-linux", false, true], []]);
   await away();
   expect([instead(), did("hide").length > 0]).toEqual(["studio-linux is offline. The page loads again when it’s back.", true]);
   // Nothing is tried on this Mac instead.
   expect([did("open").length, native.others.filter(command => command.startsWith("browser:"))]).toEqual([1, []]);
   await reach({ connected: true });
-  expect([instead(), did("reload").length]).toEqual([null, 1]);
+  // By itself: only the person's own Reload counts like a click.
+  expect([instead(), did("reload", "renew").map(({ do: it }) => it)]).toEqual([null, ["renew"]]);
 });
 
 it("asks again, not all the time, for what its computer couldn't give while it was away", async () => {
@@ -233,7 +234,7 @@ it("asks again, not all the time, for what its computer couldn't give while it w
     expect(did("again").length).toBe(3);
     await says(frame);
     await act(async () => { vi.advanceTimersByTime(60_000); });
-    expect(did("again", "reload").length).toBe(3);
+    expect(did("again", "reload", "renew").length).toBe(3);
   } finally { vi.useRealTimers(); }
 });
 
@@ -243,7 +244,7 @@ it("leaves a public site alone while the computer is away", async () => {
   await away();
   expect(instead()).toBeNull();
   await reach({ connected: true });
-  expect(did("reload", "again")).toEqual([]);
+  expect(did("reload", "renew", "again")).toEqual([]);
 });
 
 it("stands a globe over one sentence in place of the page, whatever keeps it away", async () => {

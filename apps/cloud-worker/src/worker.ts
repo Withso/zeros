@@ -59,6 +59,7 @@ import { configureGitIdentity } from "./credentials/git-identity";
 import { commandRunner } from "./workspace/commands";
 import { Terminals, type TerminalPeople, withoutApi } from "./terminals/service";
 import { TERMINAL_CLIENT_FRAME_TYPES } from "@zeros/protocol/cloud-v2-terminal";
+import { TERMINAL_COMMANDS_CAPABILITY } from "@zeros/protocol/terminal-command";
 import { DIRECT_GITHUB_CAPABILITY, DIRECT_READ_REFUSED_CODE, DirectGithubPrReadParamsSchema, isDirectGithubFrame, isDirectReadFrame } from "@zeros/protocol/cloud-v2-reads";
 import { readDirectGithubPr } from "./github/direct-pr-read.js";
 import { ClosedFailure, classOf, closedFailure, errorCode, failureLine, tagged } from "./sharing/closed-failure";
@@ -2003,7 +2004,7 @@ export class CloudWorker {
     return createMessage({ type: "ENGINE_READY", source: "engine", version: "0.0.0", root: "", framework: "cloud", port: 0,
       protocolVersion: PROTOCOL_VERSION, minProtocolVersion: MIN_SUPPORTED_PROTOCOL, instanceId: this.instanceId,
       capabilities: [...(this.reviews?.enabled ? ["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY] : []), CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, SYNC_CAPABILITY, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY,
-        MCP_SERVER_OUTPUT_CAPABILITY, ...(this.directGithubEnabled ? [DIRECT_GITHUB_CAPABILITY] : [])] });
+        MCP_SERVER_OUTPUT_CAPABILITY, TERMINAL_COMMANDS_CAPABILITY, ...(this.directGithubEnabled ? [DIRECT_GITHUB_CAPABILITY] : [])] });
   }
   private async touchCheckout(): Promise<void> {
     await this.checkoutRefresh?.touch();

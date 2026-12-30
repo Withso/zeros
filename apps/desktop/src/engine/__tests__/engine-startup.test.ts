@@ -73,7 +73,7 @@ function fixture() {
     pendingPermissionRequests: new Map(),
     agents: { revokeSessionTools: vi.fn(), dispose: vi.fn() },
     workspace: { stopDesignPreviews: vi.fn() },
-    pty: { killAll: vi.fn() }, terminals: { clear: vi.fn() }, watcher: { stop: vi.fn() },
+    commands: { dispose: vi.fn() }, pty: { killAll: vi.fn() }, terminals: { clear: vi.fn() }, watcher: { stop: vi.fn() },
     removePortFile: vi.fn(), clearBusy: vi.fn(),
   });
 }

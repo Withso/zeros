@@ -1,5 +1,5 @@
 import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteWorkspaceKey, type RemoteDestination, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
-import { IDLE_TERMINAL_LINE, TERMINAL_BUFFER, TERMINAL_PAGE, TerminalLimitError, terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
+import { IDLE_TERMINAL_LINE, TERMINAL_BUFFER, TERMINAL_PAGE, TerminalLimitError, isTerminalLimit, terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import { notifyRemoteRouter, type RemoteTerminalPort, type RemoteWireRecord } from "./remote-router";
 import type { RemoteHostAgents, TerminalAgent } from "./remote-host-agents";
 import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
@@ -254,8 +254,7 @@ export class RemoteTerminals implements RemoteTerminalPort {
     const { operation, params } = change;
     const { ok, reason, result, error } = await this.host.operate({ kind: "workspace", ...session.target }, operation, params);
     if (ok) return result;
-    if (operation === "PTY_CREATE" && reason === "failed" &&
-      (error?.code === "workspace-terminal-limit" || error?.code === "host-terminal-limit")) {
+    if (operation === "PTY_CREATE" && reason === "failed" && isTerminalLimit(error?.code)) {
       throw new TerminalLimitError(error.code, this.host.host(session.target.hostId)?.name);
     }
     if (reason === "unsupported") throw remoteUnsupportedError(operation);
