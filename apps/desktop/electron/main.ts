@@ -103,7 +103,7 @@ import {
   getMainWindow,
   setMainWindow,
   setLocalNavigationWindowOpener,
-  openMainWindowForNavigation,
+  tellWindow,
   emitEvent,
   whenRendererReady,
 } from "./ipc/events";
@@ -192,6 +192,7 @@ import { removeEmptyLegacyDesignFolder } from "./legacy-design-folder";
 import { CHANNELS, isChannel, type Channel } from "../src/engine/runtime";
 import { migrateElectronIdentity } from "./migrate-identity";
 import { installFileMediaProtocol, registerFileMediaProtocolPrivileges } from "./file-media-protocol";
+import { guardHtmlFrames } from "./html-frames";
 import { guardArtifactFrames, installArtifactProtocol, registerArtifactProtocolPrivileges } from "./artifact-protocol";
 import {
   installDesignProtocol,
@@ -976,6 +977,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
     return { action: "deny" };
   });
   guardArtifactFrames(win.webContents);
+  guardHtmlFrames(win.webContents);
   win.webContents.on("will-navigate", (event, url) => {
     // Allow only the app's own document (dev server / packaged file://).
     if (isAppDocumentUrl(url)) return;
@@ -1963,8 +1965,7 @@ app.whenReady().then(async () => {
         return notification;
       },
       open(binding) {
-        openMainWindowForNavigation();
-        void whenRendererReady().then(() => emitEvent("open-account-sessions", binding));
+        tellWindow("open-account-sessions", binding);
       },
     });
     const authSecurityMonitor = new WorkOSDesktopSecurityMonitor({
@@ -2173,10 +2174,11 @@ app.whenReady().then(async () => {
   app.on("activate", () => { ensureMainWindow(); });
   setLocalNavigationWindowOpener(() => {
     const target = ensureMainWindow();
-    if (!target) return;
+    if (!target) return false;
     if (target.isMinimized()) target.restore();
     target.show();
     target.focus();
+    return true;
   });
 });
 

@@ -61,12 +61,14 @@ import {
   BROWSER_NOTES,
   addAnnotateNote,
   annotateDraftFor,
+  annotateEditOf,
   annotateNotesFor,
   annotateScreenshot,
   deleteAnnotateNote,
   rememberAnnotateScreenshot,
   restoreAnnotateNotes,
   setAnnotateDraft,
+  setAnnotateEdit,
   setAnnotateMultiEdit,
   takeAnnotateNotes,
   updateAnnotateNote,
@@ -164,6 +166,8 @@ interface Options {
   place?: AnnotateNotesPlace;
   /** The chat that gets them. */
   chat?: () => string | null;
+  /** Annotate can end here without the person, so what they changed in a saved note is kept as well. */
+  keepsEdits?: boolean;
 }
 
 const chatInFront = () => useWorkspaceStore.getState().activeChatId;
@@ -207,6 +211,7 @@ export function useAnnotateSession({
   onNavigate,
   place = BROWSER_NOTES,
   chat = chatInFront,
+  keepsEdits = false,
 }: Options) {
   const { pages } = place;
   const pageKey = pages.key(pageUrl);
@@ -337,6 +342,14 @@ export function useAnnotateSession({
     setNoteHasText(false);
     liveSegmentsRef.current = null;
   }, [segmentsOf, detachRegions, commitNote]);
+
+  const keepEdit = useCallback((current: AnnotateNoteDraftState) => {
+    const { scope: currentScope, place: kept } = optionsRef.current;
+    const saved = keepsEdits && annotateNotesFor(currentScope, kept).find((entry) => entry.id === current.noteId);
+    const segments = segmentsOf(current);
+    if (!saved || JSON.stringify(segments) === JSON.stringify(saved.segments)) return;
+    setAnnotateEdit(saved.id, { segments, items: mergeItems(current.baseItems, pickItemsRef.current) });
+  }, [keepsEdits, segmentsOf]);
 
   const openNewNote = useCallback(
     (
@@ -472,7 +485,10 @@ export function useAnnotateSession({
         } }],
       });
     }
-    if (!noteRef.current && annotateDraftFor(scope, pageUrl, place)) openNewNote([], null);
+    if (noteRef.current) return;
+    const changed = annotateNotesFor(scope, place).find((entry) => entry.pageUrl === pageKey && annotateEditOf(entry.id));
+    if (changed) startEdit(changed, null);
+    else if (annotateDraftFor(scope, pageUrl, place)) openNewNote([], null);
     // Runs when the page or the mode changes, not on every URL echo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [annotating, pageKey, scope]);
@@ -481,14 +497,18 @@ export function useAnnotateSession({
   useEffect(() => {
     if (annotating) return;
     const current = noteRef.current;
-    if (current) stashNote(current, pickItemsRef.current);
+    if (current) {
+      keepEdit(current);
+      stashNote(current, pickItemsRef.current);
+    }
     setPinPreview(null);
     setChromeSpaceHeld(false);
     chromeSpaceRef.current = false;
-  }, [annotating, stashNote]);
+  }, [annotating, keepEdit, stashNote]);
   useEffect(
     () => () => {
       const current = noteRef.current;
+      if (current) keepEdit(current);
       if (!current || current.mode !== "new") return;
       const segments = segmentsOf(current);
       if (!segmentsHaveText(segments)) return;
@@ -497,7 +517,7 @@ export function useAnnotateSession({
         items: mergeItems(current.baseItems, pickItemsRef.current),
       }, optionsRef.current.place);
     },
-    [segmentsOf],
+    [keepEdit, segmentsOf],
   );
 
   // ── Pins ─────────────────────────────────────────────────
@@ -532,10 +552,12 @@ export function useAnnotateSession({
       const current = noteRef.current;
       if (current) stashNote(current, pickItemsRef.current);
       webviewRef.current.clearSelectedElements();
+      const { segments, items } = annotateEditOf(target.id) ?? target;
+      setAnnotateEdit(target.id, null);
       keyRef.current += 1;
       liveSegmentsRef.current = null;
       setPinPreview(null);
-      setNoteHasText(segmentsHaveText(target.segments));
+      setNoteHasText(segmentsHaveText(segments));
       setNote({
         key: keyRef.current,
         mode: "edit",
@@ -543,9 +565,9 @@ export function useAnnotateSession({
         noteId: target.id,
         number: target.number,
         pageUrl: target.pageUrl,
-        baseItems: target.items,
-        segments: target.segments,
-        anchor: rect ?? noteItemsInOrder(target.segments, target.items)[0]?.rect ?? null,
+        baseItems: items,
+        segments,
+        anchor: rect ?? noteItemsInOrder(segments, items)[0]?.rect ?? null,
       });
     },
     [stashNote],

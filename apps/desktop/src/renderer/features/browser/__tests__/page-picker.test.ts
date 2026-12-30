@@ -53,7 +53,7 @@ async function elsewhere(url = PAGE): Promise<World> {
   const made = {} as World, tab = "zeros-browser-elsewhere:1", where = { current: { clientWidth: 800, clientHeight: 600 } as HTMLElement };
   let set: { live?: boolean; active?: boolean } = { live: true, active: true }, loaded = 1;
   function Probe() {
-    made.page = useRemotePicker(tab, where, { url, arriving: false, loaded } as RemotePageState, { active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
+    made.page = useRemotePicker(tab, where, { url, arriving: false, loaded } as RemotePageState, { current: false }, { active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
     return null;
   }
   made.draw = async change => { set = { ...set, ...change }; await act(async () => root.render(createElement(Probe))); };
@@ -176,8 +176,8 @@ describe.each([["a frame of the window", frame], ["a page of another computer", 
   });
 });
 
-/** Something else than a web page: no address and no origin, only whoever shows it knows it. */
-it("asks for neither a web address nor an origin, and leaves it to the page's side who is heard", async () => {
+/** Something else than a web page, that only whoever shows it knows. */
+it("leaves it to the page's side who is heard, and asks for no origin around pins, Space and pictures", async () => {
   const posts: string[] = [], captured: unknown[] = [], documents = { current: 0 };
   let hear: Parameters<PickerPage["listen"]>[0] = () => {}, picker!: ReturnType<typeof usePagePicker>;
   const page: PickerPage = {

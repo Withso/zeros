@@ -196,6 +196,7 @@ export function elementItemAsSelection(
     altKey: false,
     hasShadowRoot: item.hasShadowRoot,
     href: item.href,
+    ...(item.text ? { text: item.text } : {}),
     ...(screenshot ? { screenshot } : {}),
     ...(item.missing ? { missing: true } : {}),
   };

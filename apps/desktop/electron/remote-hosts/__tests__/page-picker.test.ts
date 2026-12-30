@@ -10,22 +10,29 @@ import { PagePicker } from "../page-picker";
 const URL = "http://localhost:5173/cart", say = (op: string, more = {}) => ({ type: `zeros:picker:${op}`, ...more });
 function page(url = URL) {
   const heard: string[][] = [], mains: string[] = [];
-  let window = new JSDOM("<a id=picker name=picker>x</a>", { runScripts: "outside-only", pretendToBeVisual: true }).window, gone: (() => void)[] = [], asks = 0, forged: unknown, kept = 0;
-  const contents = {
+  let window = new JSDOM("<a id=picker name=picker>x</a>", { runScripts: "outside-only", pretendToBeVisual: true }).window, gone: (() => void)[] = [], asks = 0, forged: unknown, kept = 0, waiting = 0, loads = false, late = false;
+  const held: (() => void)[] = [];
+  const contents = Object.assign(Object.create({ isLoadingMainFrame: () => loads }) as { isLoadingMainFrame: () => boolean }, {
     getURL: () => url, isDestroyed: () => false,
     mainFrame: { executeJavaScript: async (code: string) => { mains.push(code); } },
-    // As Electron's: what waits there fails when its page goes.
-    executeJavaScriptInIsolatedWorld: (world: number, [{ code }]: [{ code: string }]) => {
+    // As Electron's: what is asked for while a page loads runs when that is over, in whatever is there then.
+    executeJavaScriptInIsolatedWorld: (world: number, [script]: [{ code: string }]) => {
       expect([0, 999]).not.toContain(world);
+      return contents.isLoadingMainFrame() || late ? new Promise(done => { held.push(() => done(contents.runs(script))); }) : contents.runs(script);
+    },
+    // What waits there fails when its page goes.
+    runs: ({ code }: { code: string }): Promise<unknown> => {
       if (code.startsWith("new Promise")) asks += 1;
       const said = forged && code.startsWith("new Promise") ? forged : window.eval(code) as unknown;
       forged = undefined;
-      return Promise.race([Promise.resolve(said).then(answer => { if (Array.isArray(answer)) kept = Math.max(kept, answer.length); return answer; }), new Promise((_, fail) => { gone.push(() => fail(new Error("gone"))); })]);
+      const listens = code.includes("Symbol.for");
+      if (listens) waiting += 1;
+      return Promise.race([Promise.resolve(said).then(answer => { if (listens) waiting -= 1; if (Array.isArray(answer)) kept = Math.max(kept, answer.length); return answer; }), new Promise((_, fail) => { gone.push(() => fail(new Error("gone"))); })]);
     },
-  };
+  });
   const picker = new PagePicker(contents as unknown as WebContents, said => heard.push(said));
   const speaks = (data: unknown, source: unknown = window) => window.dispatchEvent(new window.MessageEvent("message", { data, source: source as never }));
-  return { picker, heard, mains, speaks, forges: (answer: unknown) => { forged = answer; }, kept: () => kept, asks: () => asks, window: () => window, all: () => heard.flat().map(text => JSON.parse(text) as { type: string }), goes: (next = URL) => { url = next; window = new JSDOM("", { runScripts: "outside-only" }).window; picker.left(); for (const fail of gone) fail(); gone = []; } };
+  return { picker, heard, mains, speaks, forges: (answer: unknown) => { forged = answer; }, kept: () => kept, asks: () => asks, waiting: () => waiting, window: () => window, loads: (now: boolean) => { loads = now; }, loading: () => contents.isLoadingMainFrame(), late: (now: boolean) => { late = now; }, arrive: () => { for (const run of held.splice(0)) run(); }, all: () => heard.flat().map(text => JSON.parse(text) as { type: string }), goes: (next = URL) => { url = next; window = new JSDOM("", { runScripts: "outside-only" }).window; picker.left(); for (const fail of gone) fail(); gone = []; } };
 }
 const settle = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); });
@@ -120,6 +127,57 @@ it("lets go of a page that goes, and starts anew with the next", async () => {
   picker.load();
   await settle();
   expect(mains.length).toBe(2);
+});
+
+it("hears the next page after one in which something happened while that came", async () => {
+  const { picker, speaks, goes, loads, arrive, all } = page();
+  picker.load();
+  await settle();
+  // Loaded anew, and scrolled meanwhile.
+  loads(true);
+  speaks(say("page-scroll", { y: 1 }));
+  await settle(50);
+  speaks(say("page-scroll", { y: 2 }));
+  await settle(50);
+  goes();
+  loads(false);
+  picker.load();
+  arrive();
+  await settle();
+  speaks(say("single-selected"));
+  await settle(50);
+  expect(all()).toEqual([{ type: "zeros:picker:page-scroll", y: 1 }, { type: "zeros:picker:page-scroll", y: 2 }, { type: "zeros:picker:single-selected" }]);
+});
+
+it("takes nothing for a page that has gone, however late its listener gets to the next one", async () => {
+  for (const first of [true, false]) {
+    const { picker, speaks, goes, late, arrive, all, asks, waiting } = page();
+    late(true);
+    picker.load();
+    late(false);
+    goes();
+    if (first) { arrive(); await settle(); }
+    picker.load();
+    await settle();
+    if (!first) { arrive(); await settle(); }
+    for (let y = 1; y < 4; y += 1) { speaks(say("page-scroll", { y })); await settle(50); }
+    expect([all().map(said => (said as unknown as { y: number }).y), asks(), waiting()]).toEqual([[1, 2, 3], 5, 1]);
+    picker.left();
+  }
+});
+
+it("speaks with a page that never finishes loading", async () => {
+  const { picker, speaks, loads, loading, window, all } = page(), got: unknown[] = [];
+  Object.assign(window(), { postMessage: (message: unknown) => got.push(message) });
+  loads(true);
+  picker.load();
+  picker.say(say("activate"));
+  await settle();
+  speaks(say("ready"));
+  await settle();
+  expect([JSON.parse(JSON.stringify(got)), all()]).toEqual([[say("activate")], [say("ready")]]);
+  // To everybody else it still loads.
+  expect(loading()).toBe(true);
 });
 
 it("tells the picker what the app says, as data", async () => {

@@ -4,11 +4,13 @@ import {
   deliverFilesToChat,
   type ComposerFileDeliveryOutcome,
 } from "../agent/composer-file-attachment-delivery";
+import { annotatePageLine, parseHtmlPage } from "./annotate-html-page";
 import { toast } from "../../shared/ui/primitives/elements";
 import type { SelectedElement } from "./use-iframe-webview";
 
 /** Format one element as the multi-line block an agent can turn into concrete
- * diffs: identity, selector, URL, shadow-DOM note and computed styles. */
+ * diffs: identity, selector, page, shadow-DOM note and computed styles. The
+ * element of an HTML page brings its words, which stand in the file as they are. */
 export function elementBlock(el: SelectedElement, fallbackUrl: string): string {
   const styleLines = el.styles
     ? Object.entries(el.styles)
@@ -24,7 +26,8 @@ export function elementBlock(el: SelectedElement, fallbackUrl: string): string {
   return (
     `${heading}\n` +
     `  selector: ${el.selector}\n` +
-    `  url: ${el.href || fallbackUrl}` +
+    `  ${annotatePageLine(fallbackUrl, el.href)}` +
+    (el.text && parseHtmlPage(fallbackUrl) ? `\n  text: ${el.text}` : "") +
     (el.hasShadowRoot ? "\n  note: inside shadow-DOM" : "") +
     (el.missing ? "\n  note: no longer on the page" : "") +
     (styleLines ? `\n  computed styles:\n${styleLines}` : "")

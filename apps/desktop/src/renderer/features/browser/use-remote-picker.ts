@@ -10,22 +10,34 @@ import type { AnnotateSession } from "./use-annotate-session";
 import { usePagePicker, type PagePickerOptions, type PickerPage, type PickerPress } from "./use-iframe-webview";
 import { askRemotePage } from "./use-remote-page";
 
-/** What it says when it has marked something else. */
-const MARKS = /"zeros:picker:(picks-changed|pins-status)"/;
-const parsed = (text: string): unknown => { try { return JSON.parse(text); } catch { return null; } };
+/** What it says when it has marked something else, or shows another part of the page. */
+const MARKS = /^zeros:picker:(picks-changed|pins-status|page-scroll)$/;
+/** What it says when the person did something in the page, or left Annotate there. */
+const DONE = /^zeros:picker:(single-selected|batch-selected|picks-changed|pin-hover|pin-click|pins-status|region-drag|space-held|exited)$/;
+/** What it says to what this window asks of it, and for how long that may take. */
+const ANSWERS: Record<string, readonly string[] | undefined> = {
+  "move-pick": ["picks-changed"], "set-pins": ["pins-status"], "press-at": ["picks-changed", "single-selected", "pin-click"], "flush-batch": ["picks-changed", "batch-selected"],
+}, ANSWER_MS = 1_000;
+const parsed = (text: string): { type?: unknown } | null => { try { return JSON.parse(text) as { type?: unknown } | null; } catch { return null; } };
 
-/** `hostRef`: where the page lies, as wide as what it is laid out for. */
-export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | null>, { url, arriving, loaded }: RemotePageState, options: PagePickerOptions) {
+/** `hostRef`: where the page lies, as wide as what it is laid out for. `still`: a picture stands there instead. Nobody can do
+ * anything in the page then, so it is heard only on what it was asked. */
+export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | null>, { url, arriving, loaded }: RemotePageState, still: RefObject<boolean>, options: PagePickerOptions) {
   const latest = useRef({ url, loaded });
   latest.current = { url, loaded };
   const marks = useRef(new Set<() => void>());
   const onMarks = useCallback((listener: () => void) => { marks.current.add(listener); return () => { marks.current.delete(listener); }; }, []);
-  const keys = useRef(false), hear = useRef<Parameters<PickerPage["listen"]>[0] | null>(null), documents = useRef(0);
+  const keys = useRef(false), hear = useRef<Parameters<PickerPage["listen"]>[0] | null>(null), documents = useRef(0), asked = useRef(new Map<unknown, number>()), collects = useRef(false);
   const page = useMemo<PickerPage>(() => ({
     viewport: () => ({ width: hostRef.current?.clientWidth ?? 0, height: hostRef.current?.clientHeight ?? 0 }),
     keys: () => ({ windowFocused: keys.current, frameFocused: keys.current }),
     post: message => {
       if (!latest.current.loaded || !isPickerPageUrl(latest.current.url)) return;
+      const op = String(message.type).slice("zeros:picker:".length);
+      if (op === "press-at" && message.shift) collects.current = true;
+      // ⇧ also comes up after a capital letter, which asks for nothing.
+      if (op !== "flush-batch" || collects.current) for (const answer of ANSWERS[op] ?? []) asked.current.set(`zeros:picker:${answer}`, performance.now() + ANSWER_MS);
+      if (op === "flush-batch") collects.current = false;
       void askRemotePage({ do: "say", tab, message });
       for (const changed of marks.current) changed();
     },
@@ -40,11 +52,13 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
     const stop = nativeListen<RemotePagePicks>(REMOTE_PAGE_PICKER_EVENT, heard => {
       if (heard?.tab !== tab) return;
       keys.current = heard.keys;
-      if (isPickerSenderOrigin(heard.origin)) for (const text of heard.said) hear.current?.(parsed(text), heard.origin);
-      if (heard.said.some(text => MARKS.test(text))) for (const changed of marks.current) changed();
+      if (!isPickerSenderOrigin(heard.origin)) return;
+      const said = heard.said.map(parsed).filter(message => !still.current || !DONE.test(String(message?.type)) || performance.now() < (asked.current.get(message?.type) ?? 0));
+      for (const message of said) hear.current?.(message, heard.origin);
+      if (said.some(message => MARKS.test(String(message?.type)))) for (const changed of marks.current) changed();
     });
     return () => void stop.then(unlisten => unlisten());
-  }, [tab]);
+  }, [tab, still]);
 
   const isLoading = arriving || !loaded, { pageLoaded, ...picker } = usePagePicker(page, documents, isLoading, options);
   const fresh = useRef(pageLoaded);
@@ -89,9 +103,10 @@ export function useStillPin({ hostRef, rect, still, stay, leave }: {
 
 /** A press on the page that stands still does what it does in the live page: a drag frames a part of it for the same note,
  * and one that goes nowhere picks what is there. */
-export function useStillPress({ hostRef, onRegionDrag, pageScroll, pressAt }: { hostRef: RefObject<HTMLElement | null>; pressAt: (at: PickerPress) => void } & Pick<AnnotateSession, "onRegionDrag" | "pageScroll">) {
+export function useStillPress({ hostRef, still, onRegionDrag, pageScroll, pressAt }: { hostRef: RefObject<HTMLElement | null>; still: boolean; pressAt: (at: PickerPress) => void } & Pick<AnnotateSession, "onRegionDrag" | "pageScroll">) {
   const over = useRef(() => {});
   useEffect(() => () => over.current(), []);
+  useEffect(() => { if (!still) over.current(); }, [still]);
   return (from: { clientX: number; clientY: number; shiftKey: boolean; altKey: boolean }): void => {
     const host = hostRef.current;
     if (!host) return;

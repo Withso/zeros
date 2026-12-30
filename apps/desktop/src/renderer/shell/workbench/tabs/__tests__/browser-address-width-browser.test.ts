@@ -125,10 +125,22 @@ it("gives a short name no more than it needs, and says Reconnecting in the same 
   const short = await look({ width: 640, name: "m1" }), long = await look({ width: 640 });
   expect([short.name, long.name, short.address > long.address + 60]).toEqual(["whole", "whole", true]);
   expect(await look({ width: 640, reconnecting: true })).toMatchObject({ name: "whole", overlaps: [] });
-  expect(await look({ width: 240, reconnecting: true })).toMatchObject({ name: "gone", overlaps: [] });
   // A long path gives way before the computer's name, and the port never does.
   for (const width of [640, 520, 440]) expect(await look({ width, url: `http://localhost:5173/${"orders/".repeat(20)}` })).toMatchObject({ host: true, path: false, overlaps: [] });
   expect((await look({ width: 640, url: `http://localhost:5173/${"orders/".repeat(20)}` })).name).toBe("whole");
   // Long addresses give way to nothing but the field's end.
   expect(await look({ width: 400, url: "https://a-very-long-name-of-a-public-site.example.com/path" })).toMatchObject({ overlaps: [] });
+});
+
+it("keeps Reconnecting in sight at every width, and lets the address give way: its path, and then the rest", async () => {
+  for (const url of ["http://localhost:5173/", "http://localhost:5173/cart", `http://localhost:5173/${"orders/".repeat(20)}`]) {
+    const looks = [];
+    for (let width = 640; width >= 200; width -= 20) looks.push({ width, ...await look({ width, url, reconnecting: true }) });
+    // Below 340 the whole field is narrower than the word, and below 260 it has room for nothing.
+    expect(looks.filter(({ width, name, overlaps, middle }) => (width >= 340 && name !== "whole") || (width >= 260 && name === "gone") || overlaps.length > 0 || Math.abs(middle) >= 0.6)).toEqual([]);
+    // Nothing of the port is missing while there is still a path.
+    expect(looks.filter(({ host, path }) => !host && path && url.length > "http://localhost:5173/".length)).toEqual([]);
+  }
+  // The computer is there again: its name keeps the rule it had.
+  expect(await look({ width: 340 })).toMatchObject({ name: "gone", host: true });
 });

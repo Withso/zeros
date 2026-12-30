@@ -1207,7 +1207,7 @@ export function useIframeWebview(
 export interface PickerPress { x: number; y: number; shift: boolean; alt: boolean }
 
 /** The page a picker is in: a frame of this window, or a page that main has. What it is, and whom it hears, only this side
- * knows: it needs neither a web address nor an origin. */
+ * knows. An element it names still has to be of a page with an origin (picker-message-guard.ts). */
 export interface PickerPage {
   /** Its unscaled size, which clamps the geometry it reports. */
   viewport: () => PickerViewport;

@@ -167,7 +167,7 @@ describe("the rail's profile menu", () => {
 });
 
 describe("the menu bar's Help menu in the renderer", () => {
-  it("accepts only its three items", async () => {
+  it("accepts only the items that need the window", async () => {
     let deliver!: (payload: unknown) => void;
     mocks.listen.mockImplementation(async (_event: string, handler: (payload: unknown) => void) => { deliver = handler; return () => {}; });
     const handler = vi.fn();
@@ -175,13 +175,12 @@ describe("the menu bar's Help menu in the renderer", () => {
     expect(mocks.listen).toHaveBeenCalledWith("menu-help", expect.any(Function));
     for (const item of ["shortcuts", "feedback", "whats-new", "quit", undefined]) deliver({ item });
     deliver(null);
-    expect(handler.mock.calls).toEqual([["shortcuts"], ["feedback"], ["whats-new"]]);
+    expect(handler.mock.calls).toEqual([["shortcuts"], ["feedback"]]);
   });
 
   it("opens the same dialogs as the rail's profile menu", () => {
     const wiring = SHELL.slice(SHELL.indexOf("void onMenuHelp("), SHELL.indexOf("void onMenuHelp(") + 300);
     expect(wiring).toContain('if (item === "shortcuts") setPalette("shortcuts");');
     expect(wiring).toContain("if (isFeedbackConfigured()) setFeedbackOpen(true);");
-    expect(wiring).toContain("else openChangelog();");
   });
 });

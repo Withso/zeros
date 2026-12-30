@@ -15,12 +15,13 @@ const PAUSE_MS = 16, LETTERS_PER_MS = 2_000;
 const DRAWN = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))", DRAWN_MS = 250;
 const SAYS = /^zeros:picker:(ready|exited|toggle-request|single-selected|batch-selected|picks-changed|space-held|pin-hover|pin-click|pins-status|region-drag|page-scroll|capture-ready|regions-escape|region-key)$/;
 
-/** Waits in the page until there is something to tell. A symbol, because the names of a page's elements are the window's too. */
-const LISTEN = `new Promise(done => {
+/** Waits in the page until there is something to tell. One waits at a time: what a page before this one still sends ends with
+ * nothing. A symbol, because the names of a page's elements are the window's too. */
+const listenTo = (page: number) => `new Promise(done => {
   const key = Symbol.for("zeros-picker");
   (window[key] ??= (() => {
     const said = [];
-    let letters = 0, wake = null;
+    let letters = 0, wake = null, last = 0;
     const give = () => { if (wake && said.length) { wake(said.splice(0)); wake = null; letters = 0; } };
     window.addEventListener("message", ({ source, data }) => {
       if (source !== window || typeof data?.type !== "string" || !${SAYS}.test(data.type) || said.length >= ${MESSAGES}) return;
@@ -30,13 +31,20 @@ const LISTEN = `new Promise(done => {
       said.push(text);
       give();
     }, true);
-    return next => { wake = next; give(); };
-  })())(done);
+    return (page, next) => {
+      if (page < last) return next([]);
+      last = page;
+      wake?.([]);
+      wake = next;
+      give();
+    };
+  })())(${page}, done);
 })`;
 
 export class PagePicker {
   /** The page that is listened to. */
-  private page: object | null = null;
+  private page: number | null = null;
+  private pages = 0;
 
   constructor(private readonly contents: WebContents, private readonly hears: (said: string[]) => void) {}
 
@@ -44,7 +52,7 @@ export class PagePicker {
   load(): void {
     const { contents } = this;
     if (contents.isDestroyed() || !pickerAllowedForUrl(contents.getURL())) return;
-    if (!this.page) void this.listen(this.page = {});
+    if (!this.page) void this.listen(this.page = this.pages += 1);
     // No gesture of the person's: the page could take it for its own.
     void contents.mainFrame.executeJavaScript(PICKER_SCRIPT, false).catch(() => {});
   }
@@ -55,22 +63,31 @@ export class PagePicker {
   /** Only where its picker is: to any other page it would be a message of nobody's. */
   say(message: object): void {
     if (!this.page) return;
-    void this.contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `window.postMessage(${JSON.stringify(message)}, "*")` }]).catch(() => {});
+    void this.run(`window.postMessage(${JSON.stringify(message)}, "*")`).catch(() => {});
   }
 
   async drawn(): Promise<void> {
     if (!this.page) return;
     let late: NodeJS.Timeout | undefined;
     await Promise.race([
-      this.contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: DRAWN }]).catch(() => {}),
+      this.run(DRAWN).catch(() => {}),
       new Promise(done => { late = setTimeout(done, DRAWN_MS); }),
     ]);
     clearTimeout(late);
   }
 
-  private async listen(page: object): Promise<void> {
+  /** In the page that is there now. Electron keeps a script for such a world until the page has loaded: one that never finishes
+   * would never get it, and one that is on its way would get what was meant for this one. For that it asks the contents'
+   * own method, which says for this one call that nothing loads. */
+  private run(code: string): Promise<unknown> {
+    const contents: Partial<Pick<WebContents, "isLoadingMainFrame">> & Omit<WebContents, "isLoadingMainFrame"> = this.contents;
+    contents.isLoadingMainFrame = () => false;
+    try { return contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]); } finally { delete contents.isLoadingMainFrame; }
+  }
+
+  private async listen(page: number): Promise<void> {
     while (this.page === page && !this.contents.isDestroyed()) {
-      const answer: unknown = await this.contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: LISTEN }]).catch(() => null);
+      const answer: unknown = await this.run(listenTo(page)).catch(() => null);
       if (this.page !== page) return;
       if (!Array.isArray(answer)) { this.page = null; return; }
       const said = answer.filter((text): text is string => typeof text === "string").slice(0, MESSAGES);

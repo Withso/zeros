@@ -7,6 +7,7 @@ import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type RemotePageState } fro
 import { clearPendingFileDeliveriesForTesting, hasPendingFileDelivery, registerLiveChatFileStager } from "../../../features/agent/composer-file-attachment-delivery";
 import { annotateDraftFor, annotateNotesFor, resetAnnotateNotesForTesting, setAnnotateMultiEdit } from "../../../features/browser/annotate-notes-store";
 import { browserFrameName } from "../../../features/browser/browser-frame-name";
+import { browserFloatKey, dockBrowserTab, floatBrowserTab, registerBrowserFloatSlot } from "../../../features/browser/browser-float-store";
 import { publishNativeSurfaceOverlayIntent } from "../../../shared/ui/native-surface-overlay";
 import { BrowserNoticeStack } from "../../../features/browser/browser-notice-stack";
 import { browserNoticeTabHost, resetBrowserNoticesForTests } from "../../../features/browser/browser-notice-store";
@@ -321,6 +322,10 @@ const picks = (tab: string, selector: string, change?: object) => hears(tab, "si
 const told = () => did("say").map(({ message }) => (message as { type: string }).type.slice("zeros:picker:".length));
 const note = () => host.querySelector<HTMLElement>("[data-annotate-note]:not([aria-hidden])");
 const writes = async (words: string) => { const field = note()!.querySelector<HTMLElement>("[contenteditable]")!; await act(async () => { field.append(document.createTextNode(words)); field.dispatchEvent(new InputEvent("input", { bubbles: true })); }); await flush(); };
+/** ↑ in a note without words: the element around the one that is picked. */
+const steps = async () => { await act(async () => { note()!.querySelector("[contenteditable]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })); }); await flush(); };
+const space = (type: "keydown" | "keyup") => act(async () => { document.body.dispatchEvent(new KeyboardEvent(type, { key: " ", bubbles: true })); });
+const later = (ms: number) => act(async () => { await new Promise(done => setTimeout(done, ms)); });
 /** What reached the box of the chat, in letters. */
 async function staged() {
   const got: Array<[string, string]> = [], files: File[] = [];
@@ -390,27 +395,117 @@ it("shows in the still page what its picker marks, and gives the live one to who
   const { frame, shown } = await annotates(), still = () => host.querySelector("[data-browser-page-picture]")!.getAttribute("src");
   await picks(frame, "#title");
   native.answers.picture = "data:image/png;base64,MOVED";
+  await steps();
   await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick("#row", { tag: "div" })] });
+  await later(300);
   expect([note()!.textContent!.includes("div"), still(), shown()]).toEqual([true, "data:image/png;base64,MOVED", false]);
   // While one is taken the page may change again.
   const gives: ((picture: string) => void)[] = [];
   native.answers.picture = undefined;
   Object.defineProperty(native.answers, "picture", { configurable: true, get: () => new Promise(done => gives.push(done)) });
+  await later(300);
   for (const selector of ["#a", "#b", "#c"]) await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick(selector)] });
   expect(gives).toHaveLength(1);
   gives[0]!("data:image/png;base64,ONE");
   await flush();
-  expect([gives.length, still()]).toEqual([2, "data:image/png;base64,ONE"]);
+  expect([gives.length, still()]).toEqual([1, "data:image/png;base64,ONE"]);
+  await later(300);
+  expect(gives).toHaveLength(2);
   gives[1]!("data:image/png;base64,TWO");
   await flush();
   expect([gives.length, still()]).toEqual([2, "data:image/png;base64,TWO"]);
-  const key = (type: string) => act(async () => { document.body.dispatchEvent(new KeyboardEvent(type, { key: " ", bubbles: true })); });
-  await key("keydown");
+  await space("keydown");
   expect([shown(), note() !== null, told().at(-1)]).toEqual([true, true, "space-hold"]);
-  await key("keyup");
+  await space("keyup");
   gives.at(-1)!("data:image/png;base64,THREE");
   await flush();
   expect([shown(), still(), note() !== null]).toEqual([false, "data:image/png;base64,THREE", true]);
+});
+
+it("takes few pictures of a page that stands still, and none that nobody sees", async () => {
+  const { tab, tabs, frame, show } = await annotates("http://localhost:6006/"), pictures = () => did("picture").filter(({ drawn }) => drawn).length;
+  await picks(frame, "#title");
+  native.asked.length = 0;
+  const began = performance.now();
+  // Each time it says that its picker is new, it is told what to mark.
+  const marks = async (times: number) => { for (let count = 0; count < times; count += 1) { await hears(frame, "ready"); await later(5); } };
+  await marks(100);
+  const most = 1 + (performance.now() - began) / 250;
+  expect([pictures() > 0, pictures() <= most]).toEqual([true, true]);
+  await later(300);
+  await show(tabs()[1]!.id);
+  native.asked.length = 0;
+  await marks(20);
+  await later(300);
+  expect(pictures()).toBe(0);
+  // Seen again it's shown as it is now.
+  await show(tab.id);
+  await later(300);
+  expect(pictures()).toBe(1);
+  // The same goes for a window that nobody sees.
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  await marks(3);
+  expect(pictures()).toBe(1);
+  hidden.mockReturnValue(false);
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(pictures()).toBe(2);
+});
+
+it("shows the pins as they are once the page has marked them, and nothing it marks unasked", async () => {
+  const { frame } = await changes(""), pictures = () => did("picture").length;
+  await later(300);
+  const marked = pictures();
+  await hears(frame, "pins-status", { pins: [] });
+  await later(50);
+  expect(pictures()).toBe(marked + 1);
+  await later(1_000);
+  await hears(frame, "pins-status", { pins: [] });
+  await later(50);
+  expect(pictures()).toBe(marked + 1);
+});
+
+it("takes few pictures of a page that goes on loading something", async () => {
+  const { frame } = await mount(CART), began = performance.now();
+  for (let count = 0; count < 60; count += 1) { await says(frame, { loading: count % 2 === 0 }); await later(5); }
+  await says(frame, { url: "http://localhost:5173/pay" });
+  const most = 1 + (performance.now() - began) / 250;
+  expect([did("picture").length > 0, did("picture").length <= most]).toEqual([true, true]);
+  // The last one is of what is there now.
+  const taken = did("picture").length;
+  await later(300);
+  expect(did("picture").length).toBe(taken + 1);
+});
+
+it("hears of a page that stands still only what was asked of it", async () => {
+  const { frame, shown } = await changes(""), [saved] = annotateNotesFor(scope), words = note()!.textContent, pictures = did("picture").length;
+  await press("Save note");
+  await picks(frame, "#total", { tag: "b" });
+  const before = note()!.textContent, taken = did("picture").length;
+  expect([before === words, taken > pictures]).toEqual([false, true]);
+  const rect = { x: 100, y: 100, width: 20, height: 20 };
+  for (const [op, more] of [
+    ["single-selected", { payload: pick("#a", { tag: "i" }) }], ["batch-selected", { elements: [pick("#a", { tag: "i" })], click: { x: 1, y: 1 } }],
+    ["picks-changed", { reason: "resolved", active: -1, picks: [] }], ["picks-changed", { reason: "toggle", active: 0, picks: [pick("#a", { tag: "i" })] }],
+    ["pin-hover", { id: saved!.id, rect }], ["pin-click", { id: saved!.id, rect }], ["space-held", { held: true }], ["exited", {}],
+    ["region-drag", { phase: "move", rect: LAMP, scroll: { x: 0, y: 0 } }], ["region-drag", { phase: "end", rect: LAMP, scroll: { x: 0, y: 0 } }],
+  ] as const) {
+    await hears(frame, op, more);
+    expect([frames(), host.querySelector("[data-annotate-region-draft]")]).toEqual([[], null]);
+    expect([op, note()?.textContent, host.querySelector("[data-annotate-pin-preview]"), button(LEAVE) !== undefined, shown(), did("picture").length]).toEqual([op, before, null, true, false, taken]);
+  }
+  await steps();
+  expect(told().at(-1)).toBe("move-pick");
+  await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick("#row", { tag: "div" })] });
+  expect(note()!.textContent).toContain("div");
+  // An answer that comes much later is none.
+  await later(1_050);
+  await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick("#row", { tag: "span" })] });
+  expect(note()!.textContent).not.toContain("span");
+  // Space gives the page back, and with it its word.
+  await space("keydown");
+  await hears(frame, "exited");
+  expect([note(), button(LEAVE)]).toEqual([null, undefined]);
+  await space("keyup");
 });
 
 it("picks what the person presses beside a note, and gives the page back with Escape. The words stay", async () => {
@@ -420,11 +515,26 @@ it("picks what the person presses beside a note, and gives the page back with Es
   expect(shown()).toBe(false);
   await pressBeside();
   expect([did("say").at(-1), note() !== null, shown()]).toEqual([{ do: "say", tab: frame, message: { type: "zeros:picker:press-at", x: 500, y: 320, shift: false, alt: false } }, true, false]);
-  await picks(frame, "#total", { colorIndex: 1 });
-  expect([note()!.textContent!.includes("Make it larger"), shown()]).toEqual([true, false]);
+  await picks(frame, "#total", { tag: "strong", colorIndex: 1 });
+  expect([note()!.textContent!.includes("Make it larger"), note()!.textContent!.includes("strong"), shown()]).toEqual([true, true, false]);
+  // With ⇧ the picks go into the note once it is up, however long that takes.
+  await later(1_050);
   await pointer("pointerdown", 900, 400, picture(), { shiftKey: true });
   await pointer("pointerup", 900, 400, picture(), { shiftKey: true });
   expect(did("say").at(-1)!.message).toMatchObject({ x: 500, y: 320, shift: true });
+  const both = [pick("#total", { tag: "strong", colorIndex: 1 }), pick("#price", { tag: "em", colorIndex: 2 })];
+  await later(1_050);
+  await hears(frame, "batch-selected", { elements: both, click: { x: 50, y: 70 } });
+  expect(note()!.textContent).not.toContain("em");
+  const lift = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift" })); });
+  await lift();
+  await hears(frame, "batch-selected", { elements: both, click: { x: 50, y: 70 } });
+  expect([note()!.textContent!.includes("em"), told().at(-1)]).toEqual([true, "flush-batch"]);
+  // A capital letter in the note is no question.
+  await later(1_050);
+  await lift();
+  await hears(frame, "batch-selected", { elements: [pick("#a", { tag: "sup" })], click: { x: 50, y: 70 } });
+  expect(note()!.textContent).not.toContain("sup");
   await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
   await flush();
   expect([note(), shown(), told().includes("clear-selections")]).toEqual([null, true, false]);
@@ -481,8 +591,13 @@ it("keeps a note's words when its page loads anew, goes away, or the person may 
     () => says(frame, { loading: true, arriving: true }),
     // So quickly that nobody saw it go.
     () => says(frame, { loaded: 7 }),
-    () => away(),
-    () => says(frame, { refused: { why: "full-terminal-required" }, loaded: 9 }),
+    // Its computer is away, and then what stood of it goes.
+    async () => {
+      await away();
+      expect([note()!.textContent!.includes("words"), instead() !== null, shown()]).toEqual([true, true, false]);
+      await says(frame, { stands: false, refused: { why: "offline" }, loaded: 0 });
+    },
+    () => says(frame, { stands: false, refused: { why: "full-terminal-required" }, loaded: 0 }),
   ].entries()) {
     await says(frame, { loaded: index + 2 });
     await picks(frame, "#title");
@@ -491,9 +606,98 @@ it("keeps a note's words when its page loads anew, goes away, or the person may 
     expect([note(), JSON.stringify(annotateDraftFor(scope, CART)?.segments).includes(`words ${index}`)]).toEqual([null, true]);
     await reach({ connected: true });
   }
-  expect(button(LEAVE)).toBeUndefined();
+  native.asked.length = 0;
   await says(frame, { loaded: 10 });
-  expect([button(LEAVE) !== undefined, told().at(-1) === "activate" || told().includes("activate"), shown()]).toEqual([true, true, note() === null]);
+  expect([button(LEAVE) !== undefined, told().includes("activate"), shown()]).toEqual([true, true, true]);
+});
+
+/** A saved note, open and changed. */
+async function changes(words: string) {
+  setAnnotateMultiEdit(true);
+  const at = await annotates();
+  await picks(at.frame, "#title");
+  await writes("Make it larger");
+  await press("Save note");
+  const [saved] = annotateNotesFor(scope);
+  await hears(at.frame, "pin-click", { id: saved!.id, rect: { x: 100, y: 100, width: 20, height: 20 } });
+  await writes(words);
+  return at;
+}
+const saves = () => annotateNotesFor(scope).map(({ segments }) => segments.map(part => part.type === "text" ? part.text : "").join("").replace(/\s+/g, " ").trim());
+
+it("leaves a saved note that is being changed open while its page is away, as in this Mac's own tabs", async () => {
+  const { frame, shown } = await changes(" and blue");
+  for (const [index, goes] of [
+    () => away(),
+    () => says(frame, { stands: false, refused: { why: "full-terminal-required" }, loaded: 0 }),
+    () => says(frame, { stands: false, failed: -102, loaded: 0 }),
+    () => says(frame, { arriving: true, loading: true, stands: false, loaded: 0 }),
+  ].entries()) {
+    await goes();
+    expect([note()!.textContent!.includes("and blue"), shown()]).toEqual([true, false]);
+    // What stands under the note is the page that came, and not the one that went.
+    native.answers.picture = `data:image/png;base64,ANEW${index}`;
+    await reach({ connected: true });
+    await says(frame, { loaded: index + 2 });
+    expect(host.querySelector("[data-browser-page-picture]")!.getAttribute("src")).toBe(native.answers.picture);
+    expect([note()!.textContent!.includes("Make it larger and blue"), saves(), shown()]).toEqual([true, ["Make it larger"], false]);
+  }
+  await press("Save note");
+  expect([note(), saves(), shown()]).toEqual([null, ["Make it larger and blue"], true]);
+});
+
+it("puts a pin's preview away with its page", async () => {
+  const { frame } = await changes("");
+  await press("Save note");
+  const [saved] = annotateNotesFor(scope), preview = () => host.querySelector("[data-annotate-pin-preview]");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await hears(frame, "pin-hover", { id: saved!.id, rect: { x: 100, y: 100, width: 20, height: 20 } });
+    expect(preview()).not.toBeNull();
+    await away();
+    await act(async () => { vi.advanceTimersByTime(250); });
+    expect([preview(), button(LEAVE) !== undefined]).toEqual([null, true]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("has the changed words of a saved note again after Annotate went off by itself", async () => {
+  const { tab, frame } = await changes(" and blue"), key = browserFloatKey(scope, tab.id), slot = document.body.appendChild(document.createElement("div"));
+  const rights = (web: string[]) => reach({ connected: true, grant: { repositories: { web } } });
+  for (const [ends, again] of [
+    [async () => { await act(async () => { floatBrowserTab({ scope, tabId: tab.id, viewport: null }); registerBrowserFloatSlot(key, slot); }); await flush(); }, async () => { await act(async () => { dockBrowserTab(key); registerBrowserFloatSlot(key, null); }); await flush(); }],
+    [() => rights(["read", "terminal"]), () => rights(["read", "terminal", "run-agent"])],
+    // The page itself says so, while Space gives it back.
+    [async () => { await space("keydown"); await hears(frame, "exited"); await space("keyup"); }, async () => {}],
+  ] as const) {
+    native.asked.length = 0;
+    await ends();
+    expect([note(), button(LEAVE), told().filter(op => op === "activate" || op === "deactivate").at(-1), saves()]).toEqual([null, undefined, "deactivate", ["Make it larger"]]);
+    await again();
+    // It doesn't begin again without the person.
+    expect(button(LEAVE)).toBeUndefined();
+    await press(ANNOTATE);
+    expect(note()!.textContent).toContain("Make it larger and blue");
+  }
+  // Its tab was put away meanwhile, with the workspace for one.
+  await act(async () => root.render(null));
+  const { frame: other } = await mount(CART);
+  await says(other);
+  await press(ANNOTATE);
+  expect(note()!.textContent).toContain("Make it larger and blue");
+  // Put aside by the person they are gone, as today.
+  await act(async () => { note()!.querySelector("[contenteditable]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await flush();
+  await press(LEAVE);
+  await press(ANNOTATE);
+  expect([note(), saves()]).toEqual([null, ["Make it larger"]]);
+  slot.remove();
+});
+
+it("doesn't open a saved note again that wasn't changed", async () => {
+  await changes("");
+  await press(LEAVE);
+  await press(ANNOTATE);
+  expect([note(), saves()]).toEqual([null, ["Make it larger"]]);
 });
 
 // A frame over a part of the page. The first one is drawn in the live page, whose picker says where it is.
@@ -573,6 +777,41 @@ it("frames another part in the still picture for the same note", async () => {
   await pointer("pointerup", 900, 400, picture(), { button: 2 });
   expect(told()).not.toContain("press-at");
   expect([frames().length, host.querySelector("[data-annotate-region-draft]"), note() !== null, button(LEAVE) !== undefined]).toEqual([2, null, true, true]);
+});
+
+it("shows the page where it scrolled to by itself, with the frame over the same part", async () => {
+  const { frame } = await framed();
+  await later(600);
+  native.answers.picture = "data:image/png;base64,FURTHER";
+  await hears(frame, "page-scroll", { x: 0, y: 40 });
+  await later(300);
+  expect([frames(), picture().getAttribute("src")]).toEqual([[[100, 20, 300, 200]], "data:image/png;base64,FURTHER"]);
+});
+
+it("lets go of a frame that is being drawn when its page goes", async () => {
+  const { frame } = await changes(" and blue"), draft = () => host.querySelector("[data-annotate-region-draft]");
+  await drags(picture(), [500, 300], [600, 400], false);
+  expect(draft()).not.toBeNull();
+  native.asked.length = 0;
+  await says(frame, { stands: false, failed: -102, loaded: 0 });
+  await pointer("pointermove", 400 + 620, 80 + 420);
+  expect(draft()).toBeNull();
+  await pointer("pointerup", 400 + 620, 80 + 420);
+  expect([frames(), did("part"), note()!.textContent!.includes("and blue")]).toEqual([[], [], true]);
+});
+
+it("keeps a frame's picture with the changed words of a saved note when Annotate goes off by itself", async () => {
+  const { frame } = await changes(" and blue"), rights = (web: string[]) => reach({ connected: true, grant: { repositories: { web } } });
+  await drags(picture(), [500, 300], [600, 400]);
+  await readies(frame);
+  const thumbs = () => host.querySelectorAll("[data-annotate-region-thumb]").length;
+  expect([frames().length, thumbs()]).toEqual([1, 1]);
+  await rights(["read", "terminal"]);
+  expect([note(), frames(), button(LEAVE)]).toEqual([null, [], undefined]);
+  await rights(["read", "terminal", "run-agent"]);
+  await press(ANNOTATE);
+  // As after every load, the frame itself has left the page.
+  expect([note()!.textContent!.includes("and blue"), thumbs(), frames()]).toEqual([true, 1, []]);
 });
 
 it("lets go of a frame with its page, and gives the live page to who holds Space", async () => {

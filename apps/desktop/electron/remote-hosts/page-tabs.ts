@@ -203,6 +203,8 @@ export class Tab {
   private asked = 0;
   private asks: NodeJS.Timeout | null = null;
   private late: NodeJS.Timeout | null = null;
+  /** Until its page counts as loaded even though it isn't, as in this Mac's own tabs. */
+  private loads: NodeJS.Timeout | null = null;
   private telling = false;
   private icons = 0;
   /** What the toolbar did last and hasn't begun, and what the page held back. `to`: the address it asks for. */
@@ -225,6 +227,9 @@ export class Tab {
   /** Said of each page that comes, and of one that goes. Its picker goes with it. */
   private set stands(stands: boolean) {
     this.picker?.left();
+    if (this.loads) clearTimeout(this.loads);
+    this.loads = stands && !this.over ? setTimeout(() => this.settles(!this.state.arriving), LATE_MS) : null;
+    this.loads?.unref();
     this.set({ stands, loaded: 0 });
   }
 
@@ -379,10 +384,7 @@ export class Tab {
       // It asked for something that isn't a page, a file to save for one, and shows what it showed before.
       this.set({ loading: false, ...(this.state.arriving && this.stays()), arriving: false, ...history() });
       if (this.stands && !this.state.favicon) this.icon(contents, []);
-      if (this.stands && !this.state.loaded) {
-        this.set({ loaded: this.pages += 1 });
-        this.inject();
-      }
+      this.settles();
     });
     contents.on("page-title-updated", (_event, title, own) => {
       if (!own || !mine()) return;
@@ -595,6 +597,12 @@ export class Tab {
   }
   inspect(): boolean { this.contents?.openDevTools({ mode: "detach" }); return !!this.contents; }
   color(to: PageAppearance): Promise<boolean> { this.appearance = to; return this.dressed?.appearance(to) ?? Promise.resolve(true); }
+  private settles(over = false): void {
+    if (!this.stands || this.state.loaded) return;
+    this.set({ loaded: this.pages += 1, ...(over && { loading: false }) });
+    this.inject();
+  }
+
   /** Its picker, also when it lost it. */
   inject(): void { if (this.state.loaded) this.picker?.load(); }
   say(message: object): void { this.picker?.say(message); }
@@ -700,6 +708,7 @@ export class Tab {
     this.turn += 1;
     if (this.waits) clearTimeout(this.waits);
     if (this.asks) clearTimeout(this.asks);
+    if (this.loads) clearTimeout(this.loads);
     this.waitFor(false);
     this.lift();
     this.leavesFull();

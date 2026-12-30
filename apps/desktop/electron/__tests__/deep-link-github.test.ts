@@ -75,11 +75,8 @@ describe("zeros:// GitHub App callback", () => {
     expect(completeGithubAppConnection).not.toHaveBeenCalled();
   });
 
-  // On a cold launch main.ts creates the window inside the same whenReady turn,
-  // so the connected/error events are no longer covered by the pre-window
-  // buffer. Completion must wait for the renderer or they are sent into a
-  // document that cannot receive them.
-  it("waits for the renderer before completing, so its events are deliverable", async () => {
+  // On a cold launch main still prepares the stored connection beside the loading page.
+  it("waits for a loading renderer before completing", async () => {
     const order: string[] = [];
     whenRendererReady.mockImplementationOnce(async () => {
       order.push("renderer-ready");

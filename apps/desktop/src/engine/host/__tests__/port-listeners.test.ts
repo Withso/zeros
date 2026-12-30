@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -139,6 +140,56 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("w
     // A container's port is held by one of root's many programs, and Zeros may be another.
     await other([script, "host", "run"]);
     expect(await owner((await other(["-e", mine])).port)).toBe("theirs");
+  }, 30_000);
+});
+
+/** In this folder, something ends while Node lists it, right before this name. Node looks at it again, which throws, and what else it had read with it is lost. */
+function endsWhileListed(where: string, before: string) {
+  const real = fs.opendirSync, GONE = "999999999";
+  fs.opendirSync = ((path: string, options: { bufferSize: number }) => {
+    if (path !== where) return real(path, options);
+    const names = readdirSync(path);
+    names.splice(names.indexOf(before), 0, GONE);
+    let ready: string[] = [];
+    return {
+      readSync() {
+        if (!ready.length) {
+          const piece = names.splice(0, options.bufferSize), gone = piece.indexOf(GONE);
+          ready = gone < 0 ? piece : piece.slice(0, gone);
+          if (gone >= 0) throw Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT", syscall: "lstat", path: join(path, GONE) });
+        }
+        return ready.length ? { name: ready.shift()! } : null;
+      },
+      closeSync() {},
+    };
+  }) as unknown as typeof real;
+  syncBuiltinESMExports();
+  const over = () => { fs.opendirSync = real; syncBuiltinESMExports(); };
+  cleanups.push(over);
+  return over;
+}
+
+describe.runIf(process.platform === "linux")("a program that ends, or a file that closes, while they are listed", () => {
+  it("doesn't hide whose a port is, nor what a workspace runs", async () => {
+    const cwd = folder(), child = spawn(process.execPath, ["-e", SERVER], { cwd, env: { ON: "127.0.0.1" }, stdio: ["ignore", "pipe", "inherit"] }), pid = String(child.pid);
+    cleanups.push(() => child.kill("SIGKILL"));
+    const port = await new Promise<number>(resolve => child.stdout.once("data", (line: Buffer) => resolve(Number(line))));
+    const own = createServer();
+    cleanups.push(() => own.close());
+    await new Promise<void>(resolve => own.listen(0, "127.0.0.1", resolve));
+    for (const [where, before] of [["/proc", pid], [`/proc/${pid}/fd`, "0"], ["/proc", String(process.pid)], [`/proc/${process.pid}/fd`, "0"]] as const) {
+      const over = endsWhileListed(where, before);
+      expect([where, (await new PortListeners().look(port, 4))?.owner, (await new PortListeners().look((own.address() as AddressInfo).port, 4))?.owner, (await portSystem()!.inside(cwd)).map(row => row.port)]).toEqual([where, "theirs", "zeros", [port]]);
+      over();
+    }
+  }, 30_000);
+
+  it("still says no when a folder can't be listed at all", async () => {
+    const { port } = await serve("127.0.0.1"), real = fs.opendirSync;
+    cleanups.push(() => { fs.opendirSync = real; syncBuiltinESMExports(); });
+    fs.opendirSync = (() => { throw Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE", syscall: "opendir" }); }) as unknown as typeof real;
+    syncBuiltinESMExports();
+    expect((await new PortListeners().look(port, 4))?.owner).toBe("unknown");
   }, 30_000);
 });
 
