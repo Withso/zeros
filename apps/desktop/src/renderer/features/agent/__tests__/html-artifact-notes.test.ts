@@ -105,6 +105,12 @@ it("doesn't offer it in a chart", async () => {
     message: { id: "chart", rawOutput: visualizationPrefix + JSON.stringify({ version: 1, title: "Report", columns: ["Count"], rows: [[2]], blocks: [{ kind: "table" }] }) } as AgentToolMessage,
     ctx: { chatId: "chat-of-the-card" } as RendererContext }))));
   await vi.waitFor(() => expect(host.querySelector("iframe")).not.toBeNull());
+  expect(words("Expand")!.disabled).toBe(true);
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      source: host.querySelector("iframe")!.contentWindow, data: { type: "zeros-visualization", height: 420, state: {} },
+    }));
+  });
   await press(words("Expand"));
   expect([large() !== null, inLarge("Toggle Annotate Mode")]).toEqual([true, null]);
 });
