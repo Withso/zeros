@@ -52,7 +52,17 @@ export async function runCommandRunsSmoke({ page, check, harnessBase }) {
   };
   await page.waitForTimeout(600);
   const held = await again(async (stop) => { await stop.hover(); await page.mouse.down(); await expect(second.getByRole("status")).toHaveText("Exited with code 1"); await page.waitForTimeout(600); await page.mouse.up(); });
-  const late = await again(async () => { await expect(second.getByRole("status")).toHaveText("Exited with code 1"); await page.mouse.down(); await page.mouse.up(); });
+  // In the page, as the next question from here can come too late for "just after its end".
+  const late = await again(() => second.evaluate((element) => new Promise((resolve) => {
+    const look = () => {
+      if (element.dataset.commandRun !== "ended") return requestAnimationFrame(look);
+      const button = element.previousElementSibling.querySelector('button[aria-label="Run"]');
+      button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      resolve();
+    };
+    look();
+  })));
   check("a press on Stop starts nothing when the command ends under it", held === 1 && late === 1, JSON.stringify({ held, late }));
   await second.getByRole("button", { name: "Open terminal" }).click();
   const terminal = page.locator('[data-terminal-session][aria-hidden="false"]');
