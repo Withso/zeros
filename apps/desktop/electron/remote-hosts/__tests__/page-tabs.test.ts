@@ -641,8 +641,28 @@ it("keeps a page that stands aside in the window, laid out as it was, and gives 
   expect([lies(), w.shown.size, w.window.webContents.focus.mock.calls.length, page.calls.filter(call => call.startsWith("load")).length]).toEqual([{ x: 1199, y: 799, width: 800, height: 700 }, 1, 1, 1]);
   w.window.emit("resize");
   expect(lies()).toMatchObject({ x: 1199, y: 799 });
+  // It fills the window, whatever the app shows in its place.
+  page.emit("enter-html-full-screen");
+  expect(lies()).toEqual({ x: 0, y: 0, width: 1200, height: 800 });
+  page.emit("leave-html-full-screen");
   w.tab().show({ bounds, scale: 1 });
   expect(lies()).toEqual(bounds);
   w.tab().hide(true);
   expect(w.shown.size).toBe(0);
+});
+
+it("puts no picker where no page is, and has no picture of one that goes while it's drawn", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/"), scripts = () => page.calls.filter(call => call === "script").length;
+  page.starts("http://localhost:5173/");
+  page.url = "http://localhost:5173/";
+  w.tab().inject();
+  expect(scripts()).toBe(0);
+  page.comes("http://localhost:5173/");
+  page.settles();
+  w.tab().inject();
+  expect([scripts(), await w.tab().picture(true)]).toEqual([2, "data:picture"]);
+  const picture = w.tab().picture(true);
+  page.gone = true;
+  page.emit("destroyed");
+  expect(await picture).toBeNull();
 });

@@ -10,7 +10,7 @@ import { PagePicker } from "../page-picker";
 const URL = "http://localhost:5173/cart", say = (op: string, more = {}) => ({ type: `zeros:picker:${op}`, ...more });
 function page(url = URL) {
   const heard: string[][] = [], mains: string[] = [];
-  let window = new JSDOM("<a id=picker name=picker>x</a>", { runScripts: "outside-only", pretendToBeVisual: true }).window, gone: (() => void)[] = [], asks = 0;
+  let window = new JSDOM("<a id=picker name=picker>x</a>", { runScripts: "outside-only", pretendToBeVisual: true }).window, gone: (() => void)[] = [], asks = 0, forged: unknown, kept = 0;
   const contents = {
     getURL: () => url, isDestroyed: () => false,
     mainFrame: { executeJavaScript: async (code: string) => { mains.push(code); } },
@@ -18,12 +18,14 @@ function page(url = URL) {
     executeJavaScriptInIsolatedWorld: (world: number, [{ code }]: [{ code: string }]) => {
       expect([0, 999]).not.toContain(world);
       if (code.startsWith("new Promise")) asks += 1;
-      return Promise.race([Promise.resolve(window.eval(code) as unknown), new Promise((_, fail) => { gone.push(() => fail(new Error("gone"))); })]);
+      const said = forged && code.startsWith("new Promise") ? forged : window.eval(code) as unknown;
+      forged = undefined;
+      return Promise.race([Promise.resolve(said).then(answer => { if (Array.isArray(answer)) kept = Math.max(kept, answer.length); return answer; }), new Promise((_, fail) => { gone.push(() => fail(new Error("gone"))); })]);
     },
   };
   const picker = new PagePicker(contents as unknown as WebContents, said => heard.push(said));
   const speaks = (data: unknown, source: unknown = window) => window.dispatchEvent(new window.MessageEvent("message", { data, source: source as never }));
-  return { picker, heard, mains, speaks, asks: () => asks, window: () => window, all: () => heard.flat().map(text => JSON.parse(text) as { type: string }), goes: (next = URL) => { url = next; window = new JSDOM("", { runScripts: "outside-only" }).window; picker.left(); for (const fail of gone) fail(); gone = []; } };
+  return { picker, heard, mains, speaks, forges: (answer: unknown) => { forged = answer; }, kept: () => kept, asks: () => asks, window: () => window, all: () => heard.flat().map(text => JSON.parse(text) as { type: string }), goes: (next = URL) => { url = next; window = new JSDOM("", { runScripts: "outside-only" }).window; picker.left(); for (const fail of gone) fail(); gone = []; } };
 }
 const settle = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); });
@@ -60,7 +62,7 @@ it("hears only the page itself, and only what a picker says", async () => {
 });
 
 it("passes on only so much, however much a page says", async () => {
-  const { picker, speaks, heard, all } = page();
+  const { picker, speaks, heard, all, kept } = page();
   picker.load();
   await settle();
   speaks(say("ready", { text: "a".repeat(600_000) }));
@@ -71,13 +73,32 @@ it("passes on only so much, however much a page says", async () => {
   await settle();
   expect(all()).toHaveLength(1);
   await settle(20);
-  expect(all().length).toBeLessThanOrEqual(65);
+  expect([all().length <= 65, kept()]).toEqual([true, 64]);
   // Large ones keep it waiting for longer.
   await settle(1_000);
   heard.length = 0;
   let sent = 0;
   for (let ms = 0; ms < 1_000; ms += 10) { speaks(say("picks-changed", { text: "a".repeat(400_000) })); sent += 1; await settle(10); }
   expect([sent, heard.flat().join("").length < 3_000_000, heard.length > 1]).toEqual([100, true, true]);
+});
+
+it("counts again what a page's process gives, which may say anything", async () => {
+  for (const [answer, letters, goesOn] of [
+    [[1, null, { type: "zeros:picker:ready" }, "ready"], [5], true], [Array(1_000).fill("ready"), [64 * 5], true], [["a".repeat(600_000)], [], true], ["ready", [], false], [{ length: 1, 0: "ready" }, [], false],
+  ] as const) {
+    const { picker, heard, forges, asks, speaks } = page();
+    forges(answer);
+    picker.load();
+    await settle(1_000);
+    expect([heard.map(said => said.join("").length), asks() > 1]).toEqual([letters, goesOn]);
+    // Put in anew, its picker is heard again.
+    heard.length = 0;
+    picker.load();
+    speaks(say("ready"));
+    await settle(500);
+    expect(heard).toHaveLength(1);
+    picker.left();
+  }
 });
 
 it("lets go of a page that goes, and starts anew with the next", async () => {

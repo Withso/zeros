@@ -442,6 +442,12 @@ it("shows a saved note at its pin for as long as the pointer is there, and opens
     await pointer("pointermove", 400 + 610, 80 + 400);
     await act(async () => { vi.advanceTimersByTime(250); });
     expect([preview(), shown()]).toEqual([null, true]);
+    // Off the window altogether.
+    await hears(frame, "pin-hover", { id: saved!.id, rect });
+    await pointer("pointermove", 400 + 110, 80 + 110);
+    await pointer("pointerleave", 0, 0, document.documentElement);
+    await act(async () => { vi.advanceTimersByTime(250); });
+    expect([preview(), shown()]).toEqual([null, true]);
     await hears(frame, "pin-hover", { id: saved!.id, rect });
     await pointer("pointerdown", 400 + 110, 80 + 110, host.querySelector("[data-browser-page-picture]")!);
   } finally { vi.useRealTimers(); }
@@ -501,6 +507,8 @@ it("takes a page's word for nothing: no ⌥ click into the chat, no keys it does
   await says(frame);
   await picks(frame, "#title");
   await hears(frame, "toggle-request", {}, false);
+  // A page that is closed off, or none of the web's, isn't one that has a picker.
+  for (const origin of ["null", "file://", "chrome-error://chromewebdata"]) await emit(REMOTE_PAGE_PICKER_EVENT, { tab: frame, origin, keys: true, said: ['{"type":"zeros:picker:toggle-request"}'] });
   expect([note(), button(LEAVE)]).toEqual([null, undefined]);
   await hears(frame, "toggle-request");
   expect(button(LEAVE)).toBeDefined();
@@ -510,6 +518,20 @@ it("takes a page's word for nothing: no ⌥ click into the chat, no keys it does
   expect([note(), button(LEAVE) !== undefined]).toEqual([null, true]);
   await picks(frame, "#title", { altKey: true });
   expect([note() !== null, hasPendingFileDelivery(CHAT)]).toEqual([true, false]);
+});
+
+it("tells its picker nothing while no page is there, and has the note also without a picture", async () => {
+  const { frame } = await annotates();
+  // Main has no answer for a page that goes.
+  native.answers.part = null;
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  await press("Add to chat");
+  expect([note(), (await staged()).map(([name]) => name.endsWith(".png"))]).toEqual([null, [false]]);
+  native.asked.length = 0;
+  await says(frame, { loaded: 0, loading: true, arriving: true });
+  await press(LEAVE);
+  expect(told()).toEqual([]);
 });
 
 it("offers it only where a page is, and not to somebody who can't write in the chat", async () => {
