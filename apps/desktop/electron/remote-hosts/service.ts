@@ -355,6 +355,7 @@ export interface RemoteHostsServiceDeps {
 const ACCESS_GONE: ReadonlySet<string> = new Set(["relay-pass-revoked", "relay-room-expired", "relay-ended"]);
 /** How long a Connect waits, each time, for the host to hear that Zeros lists this device. */
 const EXPIRY_CHECK_MS = 60_000;
+const FILES_QUIET_MS = 60_000;
 /** Between two questions to Zeros about computers whose names are about to go. */
 const ZEROS_ASK_MS = 5 * 60_000;
 const LISTED_WAITS_MS = [500, 1_000, 2_000, 4_000];
@@ -528,10 +529,28 @@ export class RemoteHostsService {
     change: ({ hostId, workspaceId, chatId }, replaces, text, files) => this.promptOperation(hostId, "AGENT_PROMPT", { kind: "workspace", hostId, workspaceId }, { chatId, prompt: text, ...(files && { attachments: files.map(file => file.attachmentId) }), replaces }),
     // Its computer takes the waiting message's own words and files, whatever is said here.
     steer: ({ hostId, workspaceId, chatId }, replaces, turnId) => this.promptOperation(hostId, "AGENT_STEER", { kind: "workspace", hostId, workspaceId }, { chatId, turnId, prompt: "Send now", replaces }),
-    changed: (chat, view) => { this.emitFrom(this.generation, { kind: "prompts", ...chat, ...view }); },
+    changed: (chat, view) => {
+      this.emitFrom(this.generation, { kind: "prompts", ...chat, ...view });
+      this.sweepFiles();
+    },
   });
+  private filesSweep?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly deps: RemoteHostsServiceDeps) {}
+
+  /**
+   * A file goes once no message names it any more. Edit takes a message back
+   * before the box has saved what it holds, so this waits until nothing
+   * changed for a minute. After a quit it is done at the next start.
+   */
+  private sweepFiles(): void {
+    clearTimeout(this.filesSweep);
+    this.filesSweep = setTimeout(async () => {
+      try { await this.current()?.openPromptFiles()?.sweep(); }
+      catch { /* Every file stays while a message, or their folder, can't be read. The next change tries again. */ }
+    }, FILES_QUIET_MS);
+    this.filesSweep.unref();
+  }
 
   private async promptOperation(hostId: string, operation: string, destination: RemoteDestination, params: unknown): Promise<RemoteCallResult & { operationId?: string }> {
     const caller = this.ownerCaller();
@@ -585,7 +604,10 @@ export class RemoteHostsService {
     if (!account || !host || !queue) return refuse("not-connected");
     const chat = { accountId: account, hostId, profileId: host.profileId, workspaceId, chatId };
     try {
-      if (action.do === "keep-draft") await queue.keepDraft(chat, saysSomething(action.text, action.files) ? { text: action.text, files: action.files } : null, live);
+      if (action.do === "keep-draft") {
+        await queue.keepDraft(chat, saysSomething(action.text, action.files) ? { text: action.text, files: action.files } : null, live);
+        this.sweepFiles();
+      }
       const kept = action.do === "draft" ? await queue.draft(chat) : null;
       return live() ? { ok: true, result: { text: null, ...kept } } : refuse("host-changed");
     } catch (error) {
@@ -1045,6 +1067,7 @@ export class RemoteHostsService {
     this.localOnly = localOnly;
     this.history.start();
     this.names.start();
+    this.sweepFiles();
   }
 
   /**
@@ -1479,6 +1502,7 @@ export class RemoteHostsService {
     clearInterval(this.networkTimer);
     this.networkTimer = undefined;
     clearTimeout(this.expiry);
+    clearTimeout(this.filesSweep);
     // A pairing waiting on the owner's answer is answered no; shutdown below stops every pairing at whatever step it is.
     const pairings = [...this.pairings.values()];
     this.pairings.clear();
@@ -2661,7 +2685,7 @@ export class RemoteHostsService {
     const pairs = (input: RelayConfirmation, given: Pick<RelayPairInput, "invitation" | "source" | "label" | "pendingAlias">) => controller.pairRelay({ ...given, ...input, replace: async hostId => {
       // Anything less than the host's own word or Zeros' may pass: its messages wait here and its turns run on.
       const { state, cause } = controller.status(hostId).reading ?? {};
-      return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || this.hasNoAccess(hostId) || await this.removedAtZeros(hostId)) && this.forget(caller, hostId).ok;
+      return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || this.hasNoAccess(hostId) || await this.removedAtZeros(hostId)) && this.forgetPairing(caller, hostId).ok;
     } });
     const own = async (machineId: string): Promise<PairOutcome> => {
       const input = await named();
@@ -2672,7 +2696,7 @@ export class RemoteHostsService {
       if (!paired.ok || run.generation !== this.generation) return paired;
       // Setup there waits for the Yes, but not for ever. Then it has taken this device off again.
       const { hostId } = paired.host, reply = await this.connect(caller, hostId), { state, cause = "" } = controller.status(hostId).reading ?? {};
-      return !reply.ok && (state === "access-revoked" || ACCESS_GONE.has(cause)) && this.forget(caller, hostId).ok ? { ok: false, reason: "not-seen" } : paired;
+      return !reply.ok && (state === "access-revoked" || ACCESS_GONE.has(cause)) && this.forgetPairing(caller, hostId).ok ? { ok: false, reason: "not-seen" } : paired;
     };
     const outcome = "ssh" in request
       ? controller.pair({ ...confirmation, controllerName: request.controllerName, ssh: { ...request.ssh }, sshPin: { ...request.sshPin } })
@@ -2778,8 +2802,15 @@ export class RemoteHostsService {
     return controller.abandonPairing(alias) ? { ok: true } : refuse("not-pending");
   }
 
-  /** Forgets a paired host: its record, SSH pin and device key. The window hears the new host list. */
+  /** The person removes a computer. The files that wait here for it go too. */
   forget(caller: RemoteHostsCaller, hostId: string, pairing?: string): RemoteCallResult {
+    const reply = this.forgetPairing(caller, hostId, pairing);
+    if (reply.ok) this.current()?.clearFiles(hostId);
+    return reply;
+  }
+
+  /** Forgets a paired host: its record, SSH pin and device key. The window hears the new host list. */
+  private forgetPairing(caller: RemoteHostsCaller, hostId: string, pairing?: string): RemoteCallResult {
     const refused = this.refusal(caller);
     if (refused) return refused;
     const controller = this.current();

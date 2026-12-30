@@ -135,6 +135,24 @@ function notifySessionRetired(session: RetiredSession): void {
   }
 }
 
+/** `signedOut`: a person signed this account out here. `held`: somebody signed in here, and these accounts are signed in now. */
+export type AccountsLeft = { signedOut: string } | { held: readonly string[] };
+const accountsLeftListeners = new Set<(left: AccountsLeft) => void>();
+/** Only what a person did here. A sign-in that ran out, or that was ended from elsewhere, only retires its session. */
+export function onMainAccountsLeft(listener: (left: AccountsLeft) => void): () => void {
+  accountsLeftListeners.add(listener);
+  return () => { accountsLeftListeners.delete(listener); };
+}
+
+function notifyAccountsLeft(signedOut?: string): void {
+  try {
+    const held = listSignedInAccountsForMain().map(({ accountId }) => accountId);
+    // It signed in anew while its sign-out was under way.
+    if (signedOut !== undefined && held.includes(signedOut)) return;
+    for (const listener of accountsLeftListeners) listener(signedOut === undefined ? { held } : { signedOut });
+  } catch { console.warn("[auth] accounts-left listener failed"); }
+}
+
 async function drainSessionRetirementsForQuit(): Promise<void> {
   if (!pendingRetirements.size) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -247,6 +265,7 @@ export async function persistWorkOSSession(
     if (tokens.accountId !== next.accountId || tokens.sessionId !== next.sessionId) notifySessionRetired(tokens);
   }
   notifySessionChanged();
+  notifyAccountsLeft();
   for (const tokens of retired) void revokeRetiredSession(tokens);
 }
 
@@ -562,20 +581,30 @@ export function onMainSignOutFailed(listener: () => void): () => void {
   return () => { signOutFailedListeners.delete(listener); };
 }
 
+/** The account whose sign-in is stored here. */
+function storedAccount(): string | null {
+  try { return readTokenSnapshot()?.tokens.accountId ?? null; }
+  catch { return null; }
+}
+
 async function signOutWorkOS(scope: "current" | "all"): Promise<boolean> {
+  // Before the work below: it asks for a token, and a sign-in that was ended elsewhere is gone after that.
+  const leaving = storedAccount();
   await Promise.race([Promise.allSettled([...beforeSignOutListeners].map(listener => listener())),
     new Promise(resolve => setTimeout(resolve, 5_000))]);
-  let outcome: { cleared: boolean; revoked: boolean } | null = null;
+  let outcome: { cleared: boolean; revoked: boolean; account: string | null } | null = null;
   try {
     outcome = await clearWorkOSSession(scope);
   } finally {
     if (!outcome?.cleared) for (const listener of signOutFailedListeners) listener();
   }
+  // Also where it ran out just now, so that nothing was left to clear.
+  for (const account of new Set([leaving, outcome.account])) if (account !== null) notifyAccountsLeft(account);
   if (scope === "all" && !outcome.revoked) throw new Error("Signed out on this device. Could not sign out other devices. Sign in again to retry.");
   return true;
 }
 
-async function clearWorkOSSession(scope: "current" | "all"): Promise<{ cleared: boolean; revoked: boolean }> {
+async function clearWorkOSSession(scope: "current" | "all"): Promise<{ cleared: boolean; revoked: boolean; account: string | null }> {
   const rawAtStart = getSecret(TOKENS_KEY);
   const snapshot = parseStoredTokenSnapshot(rawAtStart);
   const session = await getValidSessionForMain().catch(() => null);
@@ -586,7 +615,8 @@ async function clearWorkOSSession(scope: "current" | "all"): Promise<{ cleared: 
       console.warn("[auth] WorkOS revoke unavailable");
     }
   }
-  return { cleared: clearCapturedSession(rawAtStart, snapshot, scope), revoked };
+  const cleared = clearCapturedSession(rawAtStart, snapshot, scope);
+  return { cleared, revoked, account: snapshot?.tokens.accountId ?? null };
 }
 
 export const authClearSession: CommandHandler = async (args) => {
@@ -757,6 +787,7 @@ async function signOutParkedAccount(accountId: string): Promise<boolean> {
     revocable = tokens ?? null;
     writeParkedSession(accountId, null);
   }, SESSION_LOCK_OPTIONS);
+  notifyAccountsLeft(accountId);
   const tokens = revocable as WorkOSStoredTokens | null;
   if (tokens) {
     const revoked = await requestWorkOSDesktopRevocation("current", tokens.accessToken, controlPlaneFetch).catch(() => false);

@@ -92,6 +92,8 @@ import { useInstantViewSwitch } from "@/renderer/shared/ui/use-instant-view-swit
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import { FileNoPreviewActions } from "./file-no-preview-actions";
 import { useShortcutText } from "@/renderer/state/shortcuts";
+import { useAddsToChat } from "@/renderer/features/remote-hosts/adds-to-chat";
+import { useWorkspaceStore } from "@/renderer/state/store";
 import { useWorkspaceDispatch } from "@/renderer/state/workspace-store";
 import {
   useOpenFileInWorkbench,
@@ -339,6 +341,7 @@ export function FileViewer({
   reviewComments = false,
 }: FileViewerProps) {
   const viewerRef = useRef<HTMLDivElement | null>(null);
+  const addsToChat = useAddsToChat(useWorkspaceStore((state) => state.activeChatId), "words", active);
   const [bodyElement, setBodyElement] = useState<HTMLDivElement | null>(null);
   const [mediaActionsContainer, setMediaActionsContainer] = useState<HTMLSpanElement | null>(null);
   const editorPreferences = useFileEditorPreferences();
@@ -1148,7 +1151,7 @@ export function FileViewer({
                 />
               </div>
             )}
-            <AddToChatPopup root={bodyElement} active={active && !skillSource} path={path} />
+            <AddToChatPopup root={bodyElement} active={active && !skillSource && addsToChat} path={path} />
           </div>
           {bodyTrailing}
         </div>

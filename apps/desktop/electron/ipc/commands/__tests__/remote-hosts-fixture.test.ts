@@ -18,6 +18,7 @@ vi.mock("../auth-session", () => ({
   getSessionUserForMain: () => null,
   onMainAuthSessionChanged: () => {},
   onMainAuthSessionRetired: () => {},
+  onMainAccountsLeft: () => {},
   getValidAccessTokenForMain: async () => null,
   onBeforeMainSignOut: () => {},
   onMainSignOutFailed: () => {},

@@ -83,6 +83,7 @@ export type LocalStartTurnOutcome =
 
 /** How the receiving chat shows an input the provider gets as `text`. */
 export interface LocalMessagePresentation {
+  waitedForSetup?: boolean;
   displayText: string;
   localFrom?: LocalMessageChatRef;
   localNote?: LocalMessageNote;

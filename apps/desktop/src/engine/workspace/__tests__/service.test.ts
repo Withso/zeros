@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
+import { SetupManager } from "../../git/setup-runner";
 import { runSessionId } from "@zeros/protocol/run-actions";
 import { FileSearchPageSchema } from "@zeros/protocol/file-search";
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
@@ -6800,6 +6801,121 @@ describe("WorkspaceService", () => {
     await new Promise(resolve => setImmediate(resolve));
     expect(fetch).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first rerun pending while its command lookup outlasts a second successful run", async () => {
+    commitSetupFixture();
+    await svc.handle("settings.write", { layer: "repo", repoRoot: dir, patch: { scripts: { setup: "make deps" } } });
+    const { workspaceId } = await createWorkspace({ repoRoot: dir, repoSlug: "svcrepo" });
+    const manager = new SetupManager({} as import("../../pty/service").PtyService, () => {});
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const lookup = vi.spyOn(git, "resolveSetupCommand").mockImplementationOnce(async () => { await held; return "make deps"; });
+    const start = vi.fn(() => { updateWorkspace(workspaceId, { setupState: "passed" }); });
+    svc.setSetupRunner(start);
+    const rerun = () => svc.handle("workspace.rerunSetup", { workspaceId });
+    const first = rerun();
+    try {
+      expect(lookup).toHaveBeenCalledOnce();
+      await rerun();
+      expect(start).toHaveBeenCalledOnce();
+      expect(manager.agentSetup(workspaceId, svc.pendingSetup.get(workspaceId))).toEqual({ state: "starting", command: "make deps" });
+    } finally {
+      release();
+      await first;
+      lookup.mockRestore();
+    }
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(manager.agentSetup(workspaceId, svc.pendingSetup.get(workspaceId))).toEqual({ state: "passed" });
+  });
+
+  it.each(["passed", null] as const)("announces a setup request immediately during admission after %s", async setupState => {
+    commitSetupFixture();
+    await svc.handle("settings.write", { layer: "repo", repoRoot: dir, patch: { scripts: { setup: "make deps" } } });
+    const { workspaceId } = await createWorkspace({ repoRoot: dir, repoSlug: "svcrepo" });
+    updateWorkspace(workspaceId, { setupState });
+    const manager = new SetupManager({} as import("../../pty/service").PtyService, () => {});
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    svc.setSetupRunner(() => held);
+    const request = svc.handle("workspace.rerunSetup", { workspaceId });
+    try {
+      expect(manager.agentSetup(workspaceId, svc.pendingSetup.get(workspaceId))).toEqual({ state: "starting", command: "make deps" });
+    } finally {
+      release();
+      await request;
+    }
+    expect(svc.pendingSetup.has(workspaceId)).toBe(false);
+  });
+
+  it.each(["passed", "failed", "stopped"] as const)("keeps automatic setup pending when a manual run %s before submodules arrive", async ended => {
+    commitSetupFixture();
+    execFileSync("git", ["branch", "topic"], { cwd: dir });
+    await svc.handle("settings.write", { layer: "repo", repoRoot: dir, patch: { scripts: { setup: "make deps" } } });
+    const manager = new SetupManager({} as import("../../pty/service").PtyService, () => {});
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    svc.setSubmoduleFetcher(() => held);
+    const start = vi.fn((id: string) => { updateWorkspace(id, { setupState: ended }); });
+    svc.setSetupRunner(start);
+    const { workspaceId } = await svc.handle("workspace.createFromBranch", { repoRoot: dir, branchName: "topic", repoSlug: "svcrepo" }) as { workspaceId: string };
+    const status = () => manager.agentSetup(workspaceId, svc.pendingSetup.get(workspaceId));
+    try {
+      await svc.handle("workspace.rerunSetup", { workspaceId });
+      expect(start).toHaveBeenCalledOnce();
+      expect(status()).toEqual({ state: "starting", command: "make deps" });
+    } finally {
+      release();
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+    }
+    expect(status()).toEqual({ state: ended });
+    expect(svc.pendingSetup.has(workspaceId)).toBe(false);
+  });
+
+  it("stops announcing creation's setup once the workspace came back and somebody ran it", async () => {
+    commitSetupFixture();
+    execFileSync("git", ["branch", "topic"], { cwd: dir });
+    await svc.handle("settings.write", { layer: "repo", repoRoot: dir, patch: { scripts: { setup: "make deps" } } });
+    const manager = new SetupManager({} as import("../../pty/service").PtyService, () => {});
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    svc.setSubmoduleFetcher(() => held);
+    const start = vi.fn((id: string) => { updateWorkspace(id, { setupState: "passed" }); });
+    svc.setSetupRunner(start);
+    const { workspaceId } = await svc.handle("workspace.createFromBranch", { repoRoot: dir, branchName: "topic", repoSlug: "svcrepo" }) as { workspaceId: string };
+    const status = () => manager.agentSetup(workspaceId, svc.pendingSetup.get(workspaceId));
+    try {
+      await svc.handle("workspace.archive", { workspaceId, stashUncommitted: true });
+      const { setupRestoreId } = await svc.handle("workspace.restore", { workspaceId }) as { setupRestoreId: string };
+      expect(status()).toEqual({ state: "not_run" });
+      expect(await svc.handle("workspace.rerunSetup", { workspaceId, setupRestoreId })).toMatchObject({ ok: true });
+      expect(svc.pendingSetup.has(workspaceId)).toBe(true);
+      expect(status()).toEqual({ state: "passed" });
+    } finally {
+      release();
+      await vi.waitFor(() => expect(svc.pendingSetup.has(workspaceId)).toBe(false));
+    }
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it("recognizes a branch checkout awaiting submodules before setup is scheduled", async () => {
+    commitSetupFixture();
+    execFileSync("git", ["branch", "topic"], { cwd: dir });
+    await svc.handle("settings.write", { layer: "repo", repoRoot: dir, patch: { scripts: { setup: "make deps" } } });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    svc.setSubmoduleFetcher(() => held);
+    const start = vi.fn();
+    svc.setSetupRunner(start);
+    const { workspaceId } = await svc.handle("workspace.createFromBranch", { repoRoot: dir, branchName: "topic", repoSlug: "svcrepo" }) as { workspaceId: string };
+    try {
+      expect(svc.pendingSetup.has(workspaceId)).toBe(true);
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    expect(svc.pendingSetup.has(workspaceId)).toBe(false);
   });
 
   it.each(["code", "design"] as const)("offers setup without starting it after restoring a %s workspace", async kind => {

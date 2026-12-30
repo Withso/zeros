@@ -298,6 +298,26 @@ describe("a clean-up that has to wait for the check of the checkout", () => {
     expect(await c.files.attach(c.at, c.me, file.piece(9), () => true)).toMatchObject({ state: "attached" });
   });
 
+  it.each([false, true])("leaves none behind when it is sent again while it is deleted, and the disk is full just then (can't be deleted either: %s)", async stuck => {
+    const c = await checkout(), f = fileOf(PNG), { attachments } = c.port, deps = attachments["deps"], proven = deps.proven.bind(deps), full = Object.assign(new Error("full"), { code: "ENOSPC" });
+    const lies = () => existsSync(join(c.path, folder, f.attachmentId, "plan.png"));
+    await c.files.attach(c.at, c.me, f.piece(), () => true);
+    let go!: () => void;
+    const held = new Promise<void>(done => { go = done; });
+    const look = vi.spyOn(deps, "proven").mockImplementationOnce(async at => { await held; return proven(at); });
+    const taken = c.files.detach(c.at, c.me, f.attachmentId);
+    vi.spyOn(attachments, "receive").mockRejectedValueOnce(full);
+    // It can't be deleted then either: the clean-up finds it later.
+    if (stuck) look.mockRejectedValueOnce(new Error("busy"));
+    await expect(c.files.attach(c.at, c.me, f.piece(), () => true)).rejects.toBe(full);
+    go();
+    await taken;
+    expect([lies(), c.rows()]).toEqual([stuck, stuck ? [f.attachmentId] : []]);
+    c.clock.now += 8 * 24 * 60 * 60_000;
+    await c.files.prune();
+    expect([lies(), c.rows()]).toEqual([false, []]);
+  });
+
   it("looks at each file again when its turn comes: one that runs again, or is whole by then, isn't idle", async () => {
     const c = await checkout(), next4 = async () => { minutes(c, 1); return half(c); };
     const [first, runs, whole, last] = [await next4(), await next4(), await next4(), await next4()];

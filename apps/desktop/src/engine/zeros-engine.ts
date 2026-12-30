@@ -180,6 +180,7 @@ import {
   stopZerosBrowserAction,
 } from "./browser/browser-tool-client";
 import { CodeReviewAgentTools } from "./agents/code-review-tools";
+import { setupPromptNote } from "@zeros/protocol/workspace-read-tools";
 import { WorkspaceReadToolAdmissions } from "./agents/workspace-read-tools";
 import { readLocalTerminalOutput } from "./pty/agent-output";
 import { agentDiff } from "./git/agent-diff";
@@ -363,6 +364,7 @@ import {
   takenBackSince,
   upsertChatMessagesBulk,
   windowChatMessages,
+  isFirstChatPrompt,
   WINDOW_MAX_ROWS,
 } from "./db/messages";
 import { BootPhaseTimer } from "./boot-phase-timer";
@@ -442,6 +444,7 @@ interface PendingLocalPermission {
 
 /** Local renderer reloads preserve agent work; re-adoption uses this engine-owned record. */
 interface ActivePromptContext {
+  waitedForSetup?: boolean;
   ownerSettled?: OwnerClaim["settled"];
   sessionId: string;
   agentId: string;
@@ -1907,6 +1910,19 @@ export class ZerosEngine {
       (folder) => this.localOrchestration?.service.workspaceLinkForFolder(folder) ?? null,
     );
     const backendOpts: Omit<AgentGatewayOptions, "projectRoot"> = {
+      setupNotice: (sessionId, turnId) => {
+        const active = this.activePromptContexts.get(sessionId);
+        if (!active?.chatId || active.waitedForSetup || active.turnId !== turnId) return "";
+        try {
+          if (!isFirstChatPrompt(active.chatId, turnId)) return "";
+          const id = this.workspaceIdForAgentSession(sessionId);
+          const setup = id && this.setup.agentSetup(id, this.workspace.pendingSetup.get(id));
+          return setup ? setupPromptNote([setup]) : "";
+        } catch {
+          // A failed status read must not hold up a message.
+          return "";
+        }
+      },
       ...(this.localRuntimeClocks ? {
         localRuntimeClocks: this.localRuntimeClocks,
         localRuntimeIdle: this.localRuntimeIdle.bind(this),
@@ -5781,6 +5797,7 @@ export class ZerosEngine {
             promptReceivedAt,
           );
           const activePrompt: ActivePromptContext = {
+            waitedForSetup: !!msg.userMessageId && this.localPresentations.get(msg.userMessageId)?.waitedForSetup,
             sessionId: msg.sessionId,
             agentId: msg.agentId,
             chatId: this.sessionChat.get(msg.sessionId) ?? null,
@@ -9135,6 +9152,9 @@ export class ZerosEngine {
           result: reply,
         }),
       );
+      const created = op === "workspace.create" ? result as CreatedWorkspace | null : null;
+      const setupSettled = created?.setupCommand && created.automation !== "off"
+        ? this.workspace.holdSetup(created.workspaceId, { command: created.setupCommand }) : undefined;
       if (!editing) respond();
       // Kick off BACKGROUND setup for a freshly-created workspace: the
       // worktree already exists (create returned), so a slow `pnpm install` runs
@@ -9142,7 +9162,6 @@ export class ZerosEngine {
       // cloud use the same repo-code-task boundary; client placement does not
       // change the repository automation contract.
       if (op === "workspace.create") {
-        const created = result as CreatedWorkspace | null;
         if (created && created.automation !== "off") {
           // Gate on any pending LATE SEED PASS first (a seed scan cut short at
           // create time completes in the background — see worktree.ts). The
@@ -9179,7 +9198,7 @@ export class ZerosEngine {
                 `[setup] failed to start for ${created.workspaceId}:`,
                 err,
               ),
-            );
+            ).finally(setupSettled);
         }
       }
       // Cross-device live sync: tell the other clients a list changed
@@ -9503,6 +9522,11 @@ export class ZerosEngine {
           setupLog: () => {
             for (const owner of owners) {
               const info = this.setup.info(owner as string);
+              if (owner) {
+                const status = this.setup.agentSetup(owner, this.workspace.pendingSetup.get(owner));
+                const state = status?.state ?? info.state;
+                if (state) return { ...info, setup: { state, exitCode: status?.exitCode } };
+              }
               if (info.log) return info;
             }
             return null;

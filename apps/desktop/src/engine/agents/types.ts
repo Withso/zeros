@@ -278,6 +278,7 @@ export interface McpRemoteServerRegistration<T extends "http" | "sse"> {
 // ── Gateway construction shape (drop-in with AgentSessionManager) ──
 
 export interface AgentGatewayOptions {
+  setupNotice?: (sessionId: string, turnId: string) => string;
   /** Only the Local desktop engine owns these clocks. */
   localRuntimeIdle?: (executionId: string, resumeId: string) => boolean;
   localRuntimeClocks?: import("./local-runtime-idle").LocalRuntimeClocks;

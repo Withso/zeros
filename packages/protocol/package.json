@@ -25,6 +25,7 @@
     "./remote-rewinds": "./src/remote-rewinds.ts",
     "./remote-chat-agent": "./src/remote-chat-agent.ts",
     "./remote-adding": "./src/remote-adding.ts",
+    "./remote-previews": "./src/remote-previews.ts",
     "./remote-scripts": "./src/remote-scripts.ts",
     "./remote-repositories": "./src/remote-repositories.ts",
     "./remote-authority": "./src/remote-authority.ts",

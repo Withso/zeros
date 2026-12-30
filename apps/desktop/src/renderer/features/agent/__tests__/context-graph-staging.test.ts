@@ -46,6 +46,7 @@ vi.mock("../../../platform/runtime", () => ({
   onNativeBeforeQuit: () => () => {},
   prepareNativeAttachmentFile: async () => null,
   isNativeRuntime: () => true,
+  nativeListen: async () => () => {},
 }));
 
 import { AttachmentNode } from "../composer-editor/nodes";

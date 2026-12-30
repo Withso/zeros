@@ -57,7 +57,9 @@ export class HostAttachments {
     let full: unknown;
     const progress = await this.files.receive(at, sender.controllerId, fileOf(row), offset, Buffer.from(piece.base64, "base64"), authorize)
       .catch((error: unknown) => { if (noSpaceLeft(error)) full = error; return null; });
-    if (!progress && (!known || full)) this.forget(attachmentId);
+    if (!progress && !known) this.forget(attachmentId);
+    // Of one that was here before something can still lie in the checkout. What can't be deleted now keeps its row, and the clean-up finds it.
+    else if (full) await this.take(at, this.row(attachmentId) ?? row).catch(() => undefined);
     if (full) throw full;
     if (progress?.state !== "attached") return progress;
     const isLeaving = () => this.leaving.has(attachmentId);

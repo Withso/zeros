@@ -104,6 +104,8 @@ import {
   resetAuthQuitForTests,
   listSignedInAccountsForMain,
   MAX_SIGNED_IN_ACCOUNTS,
+  onBeforeMainSignOut,
+  onMainAccountsLeft,
   onMainAuthSessionChanged,
   onMainAuthSessionRetired,
   persistWorkOSSession,
@@ -437,6 +439,91 @@ describe("WorkOS desktop multi-account sessions", () => {
       expect(left).toEqual([[account(1), true], [account(1), false], [account(2), false], [account(3), false], [account(4), false]]);
       expect(signedIn()).toEqual(["user-5@example.test (active)"]);
     } finally { off(); }
+  });
+
+  describe("tells a click on Sign out from a sign-in that ended by itself", () => {
+    const left: unknown[] = [];
+    let off = () => {};
+    beforeEach(() => { left.length = 0; off = onMainAccountsLeft(who => { left.push(who); }); });
+    afterEach(() => off());
+    const ranOut = () => mocks.refresh.mockResolvedValue({ status: "terminal", reason: "invalid_grant" });
+
+    it("says who signed out: the active account, a parked one, and everywhere", async () => {
+      await signIn(1); await signIn(2); await signIn(3);
+      left.length = 0;
+      // Said as soon as the sign-in is gone here, not after a slow answer from elsewhere.
+      let answer!: (value: boolean) => void;
+      mocks.revoke.mockImplementationOnce(() => new Promise<boolean>(done => { answer = done; }));
+      const parked = authClearSession({ accountId: account(1) }, {} as never);
+      await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
+      expect(left).toEqual([{ signedOut: account(1) }]);
+      answer(true); await parked;
+      await authClearSession({}, {} as never);
+      mocks.revoke.mockResolvedValue(false);
+      await expect(authSignOutEverywhere({}, {} as never)).rejects.toThrow(/other devices/);
+      expect(left).toEqual([{ signedOut: account(1) }, { signedOut: account(3) }, { signedOut: account(2) }]);
+    });
+
+    it.each([["here", authClearSession], ["everywhere", authSignOutEverywhere]])("says who signed out %s though the work before it finds the sign-in ended elsewhere", async (_where, signOut) => {
+      await signIn(1, { expiresAt: Date.now() - 1 });
+      left.length = 0;
+      ranOut();
+      // As the local command device does, which is taken off with the token of the session.
+      const stop = onBeforeMainSignOut(async () => { await getValidSessionForMain(); });
+      try { await Promise.resolve(signOut({}, {} as never)).catch(() => {}); } finally { stop(); }
+      expect([signedIn(), left]).toEqual([[], [{ signedOut: account(1) }]]);
+    });
+
+    it("says so also when the sign-in turns out to have run out as the person clicks", async () => {
+      await signIn(1, { expiresAt: Date.now() - 1 });
+      left.length = 0;
+      ranOut();
+      await authClearSession({}, {} as never);
+      expect(left).toEqual([{ signedOut: account(1) }]);
+      await signIn(2, { expiresAt: Date.now() - 1 }); await signIn(3);
+      left.length = 0;
+      await authClearSession({ accountId: account(2) }, {} as never);
+      expect(left).toEqual([{ signedOut: account(2) }]);
+    });
+
+    it("says nothing when a sign-in runs out, is ended from elsewhere, or is only switched", async () => {
+      await signIn(1); await signIn(2);
+      left.length = 0;
+      await switchWorkOSAccount(account(1)); await switchWorkOSAccount(account(2));
+      expect(clearWorkOSSessionAfterServerRevocation({ accountId: account(2), sessionId: "session_2" })).toBe(true);
+      await switchWorkOSAccount(account(1));
+      await signIn(1, { session: "session_1_next", expiresAt: Date.now() - 1 });
+      left.length = 0;
+      ranOut();
+      await getValidSessionForMain();
+      expect([signedIn(), left]).toEqual([[], []]);
+    });
+
+    it("says nothing when signing out failed, or the same account signed in anew meanwhile", async () => {
+      await signIn(1);
+      left.length = 0;
+      mocks.replaceSecretIfUnchanged.mockImplementationOnce(() => { throw new Error("disk"); });
+      await expect(authClearSession({}, {} as never)).rejects.toThrow("disk");
+      let answer!: (value: boolean) => void;
+      mocks.revoke.mockImplementationOnce(() => new Promise<boolean>(done => { answer = done; }));
+      const clearing = authClearSession({}, {} as never);
+      await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
+      await signIn(1, { session: "session_1_next" });
+      left.length = 0;
+      answer(true); await clearing;
+      expect([signedIn(), left]).toEqual([["user-1@example.test (active)"], []]);
+    });
+
+    it("says who is signed in here once somebody signs in", async () => {
+      await signIn(1);
+      expect(left).toEqual([{ held: [account(1)] }]);
+      ranOut();
+      await signIn(1, { session: "session_1_next", expiresAt: Date.now() - 1 });
+      await getValidSessionForMain();
+      left.length = 0;
+      await signIn(2); await signIn(3);
+      expect(left).toEqual([{ held: [account(2)] }, { held: [account(3), account(2)] }]);
+    });
   });
 
   it("retires an evicted parked sign-in without retiring retained accounts", async () => {

@@ -9,6 +9,7 @@ import { REMOTE_BASE_OPERATIONS } from "@zeros/protocol/remote-operation-catalog
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { AttachmentPiece, MessageFile } from "../../../shared/remote-attachment-contract";
 import { AgentChat } from "../features/agent/agent-chat";
+import { deliverTextAttachmentToChat } from "../features/agent/composer-text-attachment-delivery";
 import { ActionsCtx, type SessionsActions } from "../features/agent/sessions-context";
 import { useChatSession } from "../features/agent/sessions-hooks";
 import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
@@ -153,7 +154,7 @@ const hosts = (): RemoteHostView[] => [{ hostId: HOST, name: "studio-linux", hos
 const refused = async () => ({ ok: false, reason: "not-available" });
 const commands = {
   list: async () => ({ enabled: true, hosts: hosts() }), operate, read, connect: refused, answer: async (_host: string, _request: unknown, response: object) => { calls.push(`answer ${JSON.stringify(response)}`); return ok(); }, resync: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused, history: refused,
-  prompts: async (_chat: unknown, action: { do: string; text?: string; modeId?: string; operationId?: string }) => {
+  prompts: async (_chat: unknown, action: { do: string; text?: string; modeId?: string; operationId?: string; files?: MessageFile[] }) => {
     if (interruption && action.do === "save") {
       calls.push(JSON.stringify(action));
       if (query.has("slow")) await new Promise<void>(resolve => window.addEventListener("release-save", () => resolve(), { once: true }));
@@ -163,7 +164,7 @@ const commands = {
       deliver({ kind: "message", operationId: action.operationId, turnId, sender, text: action.text, state: "running" });
       return ok({ prompts: [], failed: [], deviceId: DEVICE });
     }
-    if (action.do === "save") calls.push(`save ${JSON.stringify({ text: action.text, modeId: action.modeId })}`);
+    if (action.do === "save") calls.push(`save ${JSON.stringify({ text: action.text, files: action.files?.map(({ name }) => name), modeId: action.modeId })}`);
     return ok({ prompts: [], failed: [], deviceId: DEVICE });
   },
   open: async () => ok({ scope: { placement: "remote", accountId: ME, owner: "personal", ownerId: ME, projectId: "web", repositoryId: "web", workspaceId: WORKSPACE, chatId: WORKSPACE,
@@ -207,7 +208,7 @@ const actions = {
 } satisfies Partial<SessionsActions>;
 await loadAgents(actions.listAgents);
 const away = () => bridge.apply({ kind: "hosts", enabled: true, hosts: hosts().map(host => ({ ...host, connected: false })) });
-Object.assign(window, { goingBack: { calls, pages, release, away, over: () => { deliver({ kind: "done", turnId: id(1_000 + turns), stopReason: "end_turn" }); }, compacted: () => { compaction = "done"; bridge.apply({ kind: "event", hostId: HOST, stream: id(20), seq: seq += 1, order: { bootId: id(21), sequence: sequence += 1 }, event: { kind: "queue", workspaceId: WORKSPACE, chatId: CHAT, paused: null } } as never); }, tooLate: () => { late = true; }, hers: () => { back(4, PRIYA); } } });
+Object.assign(window, { goingBack: { calls, pages, release, away, terminal: () => deliverTextAttachmentToChat(chatId, { sourceKey: "terminal:1", name: "terminal-output.txt", label: "pnpm test upload", text: "$ pnpm test upload\n1 failed" }), over: () => { deliver({ kind: "done", turnId: id(1_000 + turns), stopReason: "end_turn" }); }, compacted: () => { compaction = "done"; bridge.apply({ kind: "event", hostId: HOST, stream: id(20), seq: seq += 1, order: { bootId: id(21), sequence: sequence += 1 }, event: { kind: "queue", workspaceId: WORKSPACE, chatId: CHAT, paused: null } } as never); }, tooLate: () => { late = true; }, hers: () => { back(4, PRIYA); } } });
 
 function Chat() {
   const chat = useWorkspaceStore(state => state.chats.find(row => row.id === chatId))!;
