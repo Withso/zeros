@@ -1,7 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The signs of components in the new Design tab (a staff switch, off by
-// default): the main component, a variant and an instance carry their own
+// In Design, the main component, a variant and an instance carry their own
 // sign at the name, in Layers and on the card, and the sign of a selected
 // instance leads to its main.
 // DESIGN_COMPONENT_SIGNS_SHOTS=<dir> saves pictures for review.
@@ -113,6 +112,6 @@ export async function runDesignComponentSignsSmoke({ page, check }) {
   await label("pricing.html").waitFor();
   await showVariant("compact");
   await expect(label("pricing.html")).toContainText("Chat composer/Compact");
-  check("without the switch the signs are today's",
-    await label("pricing.html").locator("svg.lucide-component").count() === 1 && await label("pricing.html").getByRole("img").count() === 0);
+  await expect(label("pricing.html").getByRole("img", sign("Variant"))).toHaveCount(1);
+  check("The variant has its sign without an opt-in", true);
 }

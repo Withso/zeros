@@ -2945,7 +2945,6 @@ export class WorkspaceService {
        * decides whether history changes; the engine retires its live context. */
       withConversationMutation?: ConversationBarrier;
       previewAdmission?: DesignCatalogAdmission;
-      configureDrive?: (enabled: boolean) => Promise<unknown>;
       /** What the engine last read about each open pull request; this Mac's window only. */
       pullRequestReadings?: () => WorkspacePullRequest[];
       setPullRequestOrganizations?: (organizationIds: readonly string[]) => void;
@@ -2960,8 +2959,6 @@ export class WorkspaceService {
     const hostLocalResources = opts.hostLocalResources ?? !remote;
     if (op.startsWith("drive.")) {
       const local = !remote && hostLocalResources;
-      if (local && op === "drive.configure" && typeof params.enabled === "boolean" && opts.configureDrive)
-        return opts.configureDrive(params.enabled);
       return handleDrive(op, params, local);
     }
     const lifecycleMutationWorkspaceId = this.lifecycleMutationWorkspaceId(

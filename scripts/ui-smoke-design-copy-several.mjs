@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): ⌘D and Delete take all
+// The new Design tab: ⌘D and Delete take all
 // that is selected in several frames, as one change with one Undo, which also
 // brings back what was selected.
 // DESIGN_COPY_SHOTS=<dir> saves pictures for review.

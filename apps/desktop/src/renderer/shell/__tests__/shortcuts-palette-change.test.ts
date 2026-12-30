@@ -8,9 +8,6 @@ import { loadShortcuts, useShortcut } from "../../state/shortcuts";
 import { ShortcutsPalette } from "../shortcuts-palette";
 import { useShortcutsHotkey } from "../use-shortcuts-hotkey";
 
-const mocks = vi.hoisted(() => ({ newDesignTab: false }));
-vi.mock("../../features/settings/internal-features", () => ({ useInternalFeatureActive: () => mocks.newDesignTab }));
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 Element.prototype.scrollIntoView ??= () => {};
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as never;
@@ -44,7 +41,6 @@ beforeEach(() => {
   damaged = false;
   repaired = false;
   settingsOpened = 0;
-  mocks.newDesignTab = false;
   searchFiles.mockClear();
   vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   Object.assign(window, {
@@ -504,14 +500,6 @@ describe("the words after a name", () => {
     expect(words("attach-files")).toBe("");
     await click(button("View"));
     expect(words("toggle-sidebar")).toBe("In Design: Bold");
-    // The Design tab that most people have uses other keys.
-    expect(words("toggle-both-sides")).toBe("");
-  });
-
-  it("know the new Design tab", async () => {
-    mocks.newDesignTab = true;
-    await open();
-    await click(button("View"));
     expect(words("toggle-both-sides")).toBe("In Design: Show only the canvas");
   });
 

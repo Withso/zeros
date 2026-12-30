@@ -91,7 +91,6 @@ import {
 import {
   selectActiveFolder,
   selectChatToRestoreForFolder,
-  useActivePage,
   useActiveRepoId,
   useChats,
   useCreateWorkspaceProjectId,
@@ -229,7 +228,7 @@ import { connectNextChatNeedingYou } from "./next-chat-needs-you";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
 import { resolveRepoWorkspaceDestination, workspaceLabel } from "./workspace-tabs";
 import { Surface } from "@/renderer/shared/ui/layout/surface";
-import { useInternalFeatureActive } from "../features/settings/internal-features";
+import { useShellPage } from "./use-shell-page";
 import { useBotsAvailable } from "../features/bots/bots-page";
 
 // --- CONSTANTS ---
@@ -343,7 +342,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   }, [hidden]);
   const activeResolution = useActiveWorkspace();
   const chats = useChats();
-  const activePage = useActivePage();
+  const { activePage, driveAvailable } = useShellPage();
   const activeRepoId = useActiveRepoId();
   const createWorkspaceProjectId = useCreateWorkspaceProjectId();
   const {
@@ -1070,7 +1069,6 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   // Bots fills the column with its own list, as Settings does with its nav.
   const canPeek = activePage !== "settings" && activePage !== "bots" && activePage !== "drive" && !docked;
   const botsAvailable = useBotsAvailable();
-  const driveAvailable = useInternalFeatureActive("drive");
   const railPage: RailPage =
     effectiveActivePage === "dashboard" || effectiveActivePage === "customize" || effectiveActivePage === "bots" || effectiveActivePage === "drive" || effectiveActivePage === "settings"
       ? effectiveActivePage
@@ -1431,8 +1429,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
           lights sit in its first 80px (trafficLightPosition in
           electron/main.ts), the panel-left toggle right after them. Open, it
           spans the sidebar so resources, Back and Forward end at its edge;
-          collapsed, they follow the toggle. A cached Internal eligibility
-          hint reserves the resource slot before live role revalidation. */}
+          collapsed, they follow the toggle. Reserve the native resource slot
+          while Electron is attaching the bridge. */}
       {windowControls && createPortal(
         <div
           data-tauri-drag-region

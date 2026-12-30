@@ -1940,8 +1940,6 @@ export class ZerosEngine {
           this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["chats"] }))),
         resolveWorkspace: (id) => this.workspace.designAgentWorkspace(id),
         workspaceIdForCwd: (cwd) => this.workspace.workspaceIdForCwd(cwd),
-        // Not finished: agents keep the long list of tools without this switch.
-        ...(process.env.ZEROS_DESIGN_AGENT_TOOLS === "1" ? { agents: this.workspace.designAgents } : {}),
         onChanged: (workspaceId) =>
           this.router.broadcast(
             createMessage({
@@ -8812,9 +8810,6 @@ export class ZerosEngine {
           ? JSON.stringify([client.kind, client.accountUserId ?? this.clientAccount.get(client.id) ?? (client.kind === "local" ? this.ownerAccountSub : undefined), client.authorityEpoch, client.kind === "local" ? this.localCatalogBindingEpoch ?? 0 : undefined]) : "";
         if (pinned) assertPageScope();
         return this.workspace.handle(op,params,{hostLocalResources:client.kind==="local",remote:hostRelay,
-          ...(op === "drive.configure" && client.kind === "local" && !hostRelay
-            ? { configureDrive: (enabled: boolean) => this.driveRuntime.configure(enabled) }
-            : {}),
           ...(op === "gh.prObserved" && client.kind === "local" && !hostRelay
             ? { pullRequestReadings: () => this.pullRequests.watch.observations() }
             : {}),

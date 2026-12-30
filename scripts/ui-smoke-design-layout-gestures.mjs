@@ -14,7 +14,7 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
   );
   const hero = runtime.locator('[data-oid="home-hero"]');
   const heading = runtime.locator('[data-oid="home-heading"]');
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   const select = (id) =>
     editLayer(page, page.locator(`[data-design-sidebar-panel] [data-design-layer-id="${id}"]`));
   await select("home-hero");
@@ -29,11 +29,11 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
     .getByRole("button", { name: "Independent padding", exact: true })
     .click();
   await showPropertiesTab(page);
-  const padding = layout.getByLabel("Left", { exact: true });
+  const padding = layout.getByLabel("Left padding", { exact: true });
   await padding.fill("21.7");
   await padding.press("Enter");
   await expect(padding).toHaveValue("22");
-  const scrubLabel = layout.getByRole("button", { name: "Scrub Left", exact: true });
+  const scrubLabel = layout.getByRole("button", { name: "Scrub Left padding", exact: true });
   await page.keyboard.down("Shift");
   const start = await pressDesignScrub(page, scrubLabel);
   await page.mouse.move(
@@ -75,13 +75,13 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
 
   await select("home-heading");
   await layout
-    .getByRole("button", { name: /^Width sizing: / })
+    .getByRole("combobox", { name: "Width sizing", exact: true })
     .click();
   await expect(
-    page.getByRole("menuitemradio", { name: "Hug", exact: true }),
+    page.getByRole("option", { name: "Hug", exact: true }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("menuitemradio", { name: "Fill", exact: true }),
+    page.getByRole("option", { name: "Fill", exact: true }),
   ).toBeVisible();
   await page.keyboard.press("Escape");
   const dragTo = async (target) => {
@@ -282,20 +282,20 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
     });
   });
   await layout
-    .getByRole("button", { name: /^Width sizing: / })
+    .getByRole("combobox", { name: "Width sizing", exact: true })
     .click();
   await page
-    .getByRole("menuitemradio", { name: "Fill", exact: true })
+    .getByRole("option", { name: "Fill", exact: true })
     .click();
   await expect
     .poll(() => heading.evaluate((el) => getComputedStyle(el).flexGrow))
     .toBe("1");
   await expect.poll(designTransactions).toBe(beforeSizing + 1);
   await layout
-    .getByRole("button", { name: /^Width sizing: / })
+    .getByRole("combobox", { name: "Width sizing", exact: true })
     .click();
   await page
-    .getByRole("menuitemradio", { name: "Fixed", exact: true })
+    .getByRole("option", { name: "Fixed", exact: true })
     .click();
   await expect
     .poll(() => heading.evaluate((el) => getComputedStyle(el).flexGrow), {
@@ -606,7 +606,8 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
     });
   await page.locator("[data-design-canvas-viewport]").focus();
   await page.keyboard.press("ArrowRight");
-  await expect.poll(placeOf).toBe("0,1px");
+  // Arrows reorder children within a flex row, leaving pixel offsets unset.
+  await expect.poll(placeOf).toBe("1,");
   await page.evaluate(() =>
     window.__zerosHarnessDesignSurface.measurement.hold("design.history.undo"),
   );
@@ -618,12 +619,12 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
   );
   const behind = await designFrameElementBox(runtime.owner(), runtime.locator('[data-oid="home-action"]'));
   await dragTo({ x: behind.x + behind.width * 0.8, y: behind.y + behind.height / 2 });
-  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowLeft");
   await page.evaluate(() =>
     window.__zerosHarnessDesignSurface.measurement.release("design.history.undo"),
   );
-  await expect.poll(placeOf).toBe("2,1px");
-  await expect.poll(children).toBe("home-copy,home-action,home-heading");
+  await expect.poll(placeOf).toBe("1,");
+  await expect.poll(children).toBe("home-copy,home-heading,home-action");
   await expect
     .poll(() => heading.evaluate((el) => [el.style.order, el.style.translate, el.style.zIndex].join()))
     .toBe(",,");
@@ -652,7 +653,9 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
         styles: { opacity: "0.5" }, scope: "auto", responsiveContext: "base", stateContext: "default" }],
     });
   });
-  await page.mouse.move(held.x - 60, held.y + held.height / 2, { steps: 4 });
+  // Keep the drag in the flex row at the current fit zoom.
+  const beforeCopy = await designFrameElementBox(runtime.owner(), runtime.locator('[data-oid="home-copy"]'));
+  await page.mouse.move(beforeCopy.x + beforeCopy.width * 0.2, beforeCopy.y + beforeCopy.height / 2, { steps: 4 });
   await page.mouse.up();
   const written = () =>
     page.evaluate(() => {

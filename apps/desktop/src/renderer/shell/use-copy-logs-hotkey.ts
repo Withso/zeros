@@ -1,20 +1,4 @@
-// ──────────────────────────────────────────────────────────
-// useCopyLogsHotkey — ⇧⌘L copies recent app logs (INTERNAL)
-// ──────────────────────────────────────────────────────────
-//
-// An INTERNAL feature (Settings → Internal → "Copy logs"): ⇧⌘L copies
-// the scrubbed recent-log tail — the exact JSONL a feedback submission
-// shares (`logs_recent`, ~500 KB cap, secret-scrubbed in main) — to the
-// clipboard, for pasting into a debugging chat without the feedback
-// round-trip.
-//
-// The keydown listener only ATTACHES while
-// `useInternalFeatureActive("copyLogs")`
-// holds — allowlisted account AND flag on. For everyone else the chord
-// is completely inert (no listener, no preventDefault, no trace), and
-// this shortcut is deliberately ABSENT from the ⌥⌘/ shortcuts catalog
-// and the Help menu, so it is undiscoverable. Do not add it there.
-//
+// Copies the same scrubbed log tail used by feedback, on a native client.
 // ⇧⌘L is free app-wide (⌘L alone belongs to the browser-tab element
 // picker, a different chord). Like ⌥⌘/ and ⌥⌘F this fires inside
 // editable surfaces too — the chord types nothing, and logs are most
@@ -22,8 +6,7 @@
 
 import { useEffect } from "react";
 
-import { nativeInvoke } from "../platform/runtime";
-import { useInternalFeatureActive } from "../features/settings/internal-features";
+import { nativeInvoke, useNativeRuntime } from "../platform/runtime";
 import { toast } from "../shared/ui/primitives/elements";
 import { copyToClipboardWithFallback } from "../shared/lib/clipboard";
 import { matchesShortcutLetter } from "../shared/lib/shortcut-letter";
@@ -101,11 +84,9 @@ export async function copyRecentLogsToClipboard(): Promise<void> {
   }
 }
 
-/** ⇧⌘L anywhere copies recent app logs — while the internal gate holds
- *  (see header). Mounted once in ShellRouter beside the other global
- *  chords. */
+/** Mounted once in ShellRouter alongside the other desktop shortcuts. */
 export function useCopyLogsHotkey(): void {
-  const active = useInternalFeatureActive("copyLogs");
+  const { ready: active } = useNativeRuntime();
   useEffect(() => {
     if (!active) return;
     const handler = (event: KeyboardEvent) => {

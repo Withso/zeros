@@ -496,8 +496,11 @@ export async function runDesignContextMenuPositioningSmoke({
   await frame.locator("iframe[data-design-document-ready]").waitFor();
   const point = await designCanvasPoint(page, { selector: '[data-design-frame="pricing.html"]' });
   await page.mouse.click(point.x, point.y, { button: "right" });
-  const menu = page.getByRole("menu", { name: "Layers under pointer" });
+  const menu = page.getByRole("menu", { name: "Design", exact: true });
   await expect(menu).toBeVisible();
+  // Opened by the pointer, the menu itself has the keys and marks no row yet.
+  await expect(menu).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("menuitem").first()).toBeFocused();
   await menu.evaluate((node) =>
     Promise.all(node.getAnimations().map((animation) => animation.finished)),
@@ -516,12 +519,12 @@ export async function runDesignContextMenuPositioningSmoke({
       .poll(async () => Math.round((await menu.boundingBox()).y - before.y))
       .toBe(Math.round(frameAfter.y - frameBefore.y));
     check(
-      "Design hit-stack menu follows its frame when the canvas moves",
+      "Design right-click menu follows its frame when the canvas moves",
       true,
     );
   } catch (error) {
     check(
-      "Design hit-stack menu follows its frame when the canvas moves",
+      "Design right-click menu follows its frame when the canvas moves",
       false,
       String(error),
     );
@@ -540,10 +543,10 @@ export async function runDesignContextMenuPositioningSmoke({
         );
       })
       .toBe(true);
-    check("Design hit-stack menu stays inside the resized window", true);
+    check("Design right-click menu stays inside the resized window", true);
   } catch (error) {
     check(
-      "Design hit-stack menu stays inside the resized window",
+      "Design right-click menu stays inside the resized window",
       false,
       String(error),
     );

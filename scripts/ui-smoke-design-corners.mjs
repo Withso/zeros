@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): the page and the zoom
+// The new Design tab: the page and the zoom
 // are plain words in the upper corners of the canvas, with two icons.
 // DESIGN_CORNER_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
@@ -82,6 +82,7 @@ export async function runDesignCornersSmoke({ page, check }) {
   check("themes still open with their key", true);
 
   await open("");
-  check("with the switch off the toolbar is as it was", await page.locator("[data-design-corner]").count() === 0 &&
-    await page.locator("[data-design-system-trigger]").count() === 1 && await page.locator("[data-design-theme-trigger]").count() === 1);
+  await expect(corner("left")).toBeVisible();
+  await expect(corner("right")).toBeVisible();
+  check("Both corners are present without an opt-in", true);
 }

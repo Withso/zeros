@@ -6,7 +6,8 @@ import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { DesignFieldOriginsContext, designFieldOrigins } from "../design-field-origins";
 import type { DesignStyleOriginsContext } from "../design-style-origins";
-import { DesignTypographySection } from "../design-typography-editor";
+import { DesignCardContext } from "../design-inspector-kit";
+import { DesignTypographyRows, DesignTypographySection } from "../design-typography-editor";
 
 vi.stubGlobal("CSS", { supports: () => false });
 
@@ -22,19 +23,22 @@ const layer = (authoredStyles: NonNullable<DesignRuntimeNodeDetails["authoredSty
 });
 
 /** The Font and Weight cells under the filter of the layer's group `name`. */
-function cells(node: DesignRuntimeNodeDetails, name: string) {
+function cells(node: DesignRuntimeNodeDetails, name: string, panel: boolean) {
   const unfiltered = designFieldOrigins([node], originsContext, null);
   const group = unfiltered.styledBy!.groups.find((candidate) => candidate.name.includes(name))!;
+  const props = {
+    details: node,
+    textLayer: true,
+    isAuthored: () => true,
+    renderField: () => null,
+    onCommit: () => {},
+  };
   const html = renderToStaticMarkup(
     createElement(TooltipProvider, null,
       createElement(DesignFieldOriginsContext.Provider, { value: designFieldOrigins([node], originsContext, group.key) },
-        createElement(DesignTypographySection, {
-          details: node,
-          textLayer: true,
-          isAuthored: () => true,
-          renderField: () => null,
-          onCommit: () => {},
-        }))),
+        panel
+          ? createElement(DesignCardContext.Provider, { value: "panel" }, createElement(DesignTypographyRows, props))
+          : createElement(DesignTypographySection, props))),
   );
   const font = html.match(/<div[^>]*data-design-font-family=""[^>]*>/)![0];
   const weight = html.match(/<button[^>]*aria-label="Weight"[^>]*>/)![0];
@@ -44,15 +48,15 @@ function cells(node: DesignRuntimeNodeDetails, name: string) {
 describe("Font and Weight under the Styled-by filter", () => {
   const node = layer({ "font-family": { ...fromClass("brand"), value: "Inter" }, "font-weight": { ...fromClass("heavy"), value: "600" } });
 
-  it("take part in the filter as retained fields without becoming card fields", () => {
-    const brand = cells(node, "brand");
+  it.each([false, true])("filter both fields independently without making them card fields (full panel %s)", (panel) => {
+    const brand = cells(node, "brand", panel);
     expect(brand.font).toContain('data-design-filter-property="font-family"');
     expect(brand.font).not.toContain("data-design-filter-out");
     expect(brand.font).not.toContain("data-design-style-property");
     expect(brand.weight).toContain('data-design-filter-property="font-weight"');
     expect(brand.weight).toContain("data-design-filter-out");
     expect(brand.weight).not.toContain("data-design-style-property");
-    const heavy = cells(node, "heavy");
+    const heavy = cells(node, "heavy", panel);
     expect(heavy.font).toContain("data-design-filter-out");
     expect(heavy.weight).not.toContain("data-design-filter-out");
   });

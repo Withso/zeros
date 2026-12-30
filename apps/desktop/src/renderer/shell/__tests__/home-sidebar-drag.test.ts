@@ -15,7 +15,8 @@ it("keeps a drag inside the column's floor and window cap", () => {
   expect(appSidebarDragBounds(280, 1400)).toEqual({ min: 280, max: 420 });
   // A narrow window caps the column at 100vw − 620.
   expect(appSidebarDragBounds(220, 900)).toEqual({ min: 220, max: 280 });
-  expect(appSidebarDragBounds(280, 840)).toEqual({ min: 280, max: 280 });
+  expect(appSidebarDragBounds(280, 840)).toEqual({ min: 220, max: 220 });
+  expect(appSidebarDragBounds(280, 880)).toEqual({ min: 260, max: 260 });
 });
 
 /** jsdom's CSS parser rewrites clamp(); compare through the same parser. */
@@ -88,7 +89,16 @@ it("renders a saved width below the floor at the floor", () => {
   // Saved 256, floor 280: the clamp holds the column at 280 before any drag.
   expect(getHomeSidebarWidthForTests()).toBe(256);
   expect(column.style.width).toBe(parsed("width", appSidebarWidthCss(256, 280)));
-  expect(column.dataset.column).toBe("clamp(280px, 256px, calc(100vw - 620px))");
+  expect(column.dataset.column).toBe("clamp(220px, 280px, calc(100vw - 620px))");
+});
+
+it("does not replace the saved width when the narrow window gives a drag no room", () => {
+  vi.stubGlobal("innerWidth", 840);
+  const { handle } = mount(280);
+  pointer(handle, "pointerdown", 48 + 220);
+  pointer(window, "pointermove", 48 + 290);
+  pointer(window, "pointerup", 48 + 290);
+  expect(getHomeSidebarWidthForTests()).toBe(256);
 });
 
 it("moves the title bar segment with the column while dragging", () => {

@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "./drive-platform";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +16,7 @@ beforeEach(async () => {
   repoRoot = join(root, "project");
   mkdirSync(repoRoot);
   vi.stubEnv("ZEROS_DATA_DIR", root);
-  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  setDrivePlatform("darwin");
   setZerosDbPathForTesting(join(root, "zeros.db"));
   upsertRepoByRoot({ repoRoot });
   drive = await openDriveStore()!.project(projectForRoot(repoRoot)!.canonicalId);
@@ -53,7 +54,7 @@ it("checks local authority even with a version id, ownership and the switch", as
   expect(await call("read", { versionId: file.saved!.id })).toMatchObject({
     available: false,
   });
-  vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+  setDrivePlatform("linux");
   expect(await call("get")).toEqual({ available: false, reason: "off" });
 });
 it("pages, searches text and names, and delivers counter deltas", async () => {

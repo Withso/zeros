@@ -124,6 +124,8 @@ describe("pulling a corner point", () => {
     await key("keyup", "Shift");
     await key("keydown", "Alt", { altKey: true });
     expect(lit("pulled")).toEqual(["top-left"]);
+    expect(point().getAttribute("aria-valuenow")).toBe("30");
+    expect(point("top-right").getAttribute("aria-valuenow")).toBe("10");
     expect(previews.show).toHaveBeenLastCalledWith(expect.objectContaining({
       styles: { "border-top-left-radius": "30px", "border-top-right-radius": "10px", "border-bottom-right-radius": "10px", "border-bottom-left-radius": "10px" },
     }));
