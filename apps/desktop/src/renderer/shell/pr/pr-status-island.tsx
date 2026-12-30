@@ -71,6 +71,7 @@ import { GitStatusCard } from "./git-status-card";
 import {
   deriveGitStatus,
   derivePrIslandState,
+  prMarkKind,
   PR_CHECKING_STATE,
   isActionDisabledByIslandClaim,
   isActionGatedWhileAgentWorking,
@@ -1018,14 +1019,11 @@ export function PrStatusIsland({
     return () => window.clearTimeout(timer);
   }, [observing, stabilityKey, rawKind, dataAt]);
 
-  // Publish the rendered (stabilized) kind for the top bar's workspace tabs. It
-  // is retained after unmount; a null derivation clears it, so a stale kind can't
-  // outrank the row's fresher persisted state.
-  const islandKind = island?.kind ?? null;
+  const islandKind = inputs && derived ? prMarkKind(derived.kind, inputs, waitForAllChecks) : island?.kind ?? null;
   const githubAt = data?.githubAt ?? 0;
   const isDerived = derived !== null;
   useEffect(() => {
-    if (prNumber != null) {
+    if (prNumber != null && islandKind !== undefined) {
       // Only a Local pull request has a second reader.
       publishPrIslandKind(workspace.id, prNumber, islandKind, local ? { at: githubAt, derived: isDerived } : undefined);
     }
