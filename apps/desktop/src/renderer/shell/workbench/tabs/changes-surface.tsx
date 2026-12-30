@@ -54,6 +54,7 @@ import { inWorkspaceFolder } from "@/renderer/state/workspace-repositories";
 import { useActiveWorkspace } from "@/renderer/state/use-active-workspace";
 import { useGithubReview } from "@/renderer/features/code-review/use-github-review";
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
+import { useRepositoryOrigin } from "../../../features/repositories/use-repository-remote";
 import { parseRemote } from "../../pr/github-url";
 import { resolveReviewProvider } from "../../pr/review-provider";
 import { Input, Tooltip } from "@/renderer/shared/ui/primitives";
@@ -128,8 +129,9 @@ export const ChangesWorkbenchSurface = React.memo(
     // The same live refresh bus as the File tabs: agent turn-end / git
     // writes / editor saves re-pull the list, the PR row, and the open diff.
     const gitRefresh = useGitRefreshKey(cwd, changesTarget, active);
+    const { remoteUrl } = useRepositoryOrigin(project?.repoRoot, project?.originUrl ?? null, active);
     const githubReview = useGithubReview({
-      workspaceId: resolveReviewProvider(parseRemote(project?.originUrl)?.host ?? "github.com") ? changesTarget : undefined,
+      workspaceId: resolveReviewProvider(parseRemote(remoteUrl)?.host ?? "github.com") ? changesTarget : undefined,
       prNumber: workspace?.prNumber, cwd, active, localComparison: true,
     });
     // The Local main folder might not be a git repo yet — offer Initialize /

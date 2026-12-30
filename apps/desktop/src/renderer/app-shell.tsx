@@ -115,7 +115,7 @@ import { openRemoteWorkspace } from "./features/remote-hosts/open-remote-workspa
 import { toggleBothSides, useBothSidesToggle } from "./shell/both-sides";
 import { useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { useMenuAppCommands } from "./shell/menu-app-commands";
-import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
+import { useGitShortcutKeys, useGitShortcutTarget } from "./shell/use-git-shortcut-keys";
 import { useRemoteCheckout } from "./shell/pr/remote-checkout";
 import { repositoryOriginUrl } from "./shell/workbench/repository-switcher";
 import { ShellFrame } from "./shell/shell-frame";
@@ -764,7 +764,7 @@ function ShellRouter() {
         : null,
     [workspaceToolsAvailable, gitShortcutWorkspace, computer, active.workspace, active.project?.originUrl],
   );
-  useGitShortcutKeys(gitShortcutTarget);
+  useGitShortcutKeys(useGitShortcutTarget(gitShortcutTarget, activePage === "workspace"));
 
   // Toggle theme flips the resolved variant, not the stored mode: with the OS in
   // dark mode, "system" and "dark" look identical, so cycling modes could look dead.

@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
+import { repositoryRemoteUrl } from "../../features/repositories/use-repository-remote";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import {
   Check,
@@ -212,7 +213,7 @@ export function CreateFromSource({
     [catalog, branches, repoRoot],
   );
   const selected = value ?? defaultBase;
-  const originUrl = remote?.isGitHub ? remote.url : null;
+  const originUrl = remote?.isGitHub ? repositoryRemoteUrl(remote) : null;
   const offGithub = remote ? "This repository's remote isn't on GitHub" : "This repository isn't on GitHub";
   const requestedTab =
     tab ??
