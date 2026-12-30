@@ -370,9 +370,9 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   // The page lies above everything the window draws, so it steps aside for whatever of the app is in its place, and stands
   // still under a note.
   const { note, pinPreview } = annotate, noted = annotating && annotatable && !annotate.spaceHeld && (note?.open === true || pinPreview !== null);
-  const { still, picture: stillPicture } = useRemotePageStill({ tab: frameName, wanted: noted, hostRef: pageRef, onMarks: picker.onMarks });
-  standsStill.current = still;
   const visible = !!url && instead === null && (floating ? floatResting : active);
+  const { still, picture: stillPicture } = useRemotePageStill({ tab: frameName, wanted: noted, seen: visible, hostRef: pageRef, onMarks: picker.onMarks });
+  standsStill.current = still;
   const shown = useRemotePagePlace({ tab: frameName, shown: visible && (floating || !noticeLayout.spread), aside: still, hostRef: pageRef, width: floating ? floatViewport.width : undefined });
   const lastPicture = useRemotePagePicture({ tab: frameName, page: stands && !arriving ? `${url}\u0000${loading}` : null, shown: shown || still });
   const picture = stillPicture ?? lastPicture;

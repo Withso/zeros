@@ -156,33 +156,36 @@ export function useRemotePagePlace({ tab, shown: wanted, aside = false, hostRef,
 
 /** A page whose picture doesn't come stands still without a new one. */
 const STILL_MS = 400;
+/** From one picture of it to the next: a page can give a reason for one at any time. */
+const AGAIN_MS = 250;
 /** The picture goes on lying under the page, until that is surely back. */
 const BACK_MS = 150;
 const LIVE = { still: false, picture: null as string | null };
 
 /** Stands the page still for as long as `wanted`: it shows until a picture of it can take its place. That one follows what its
- * picker marks (`onMarks`), and its size. */
-export function useRemotePageStill({ tab, wanted, hostRef, onMarks }: {
-  tab: string; wanted: boolean; hostRef: RefObject<HTMLElement | null>; onMarks: (listener: () => void) => () => void;
+ * picker marks (`onMarks`), and its size, for as long as somebody sees it (`seen`). */
+export function useRemotePageStill({ tab, wanted, seen, hostRef, onMarks }: {
+  tab: string; wanted: boolean; seen: boolean; hostRef: RefObject<HTMLElement | null>; onMarks: (listener: () => void) => () => void;
 }): typeof LIVE {
-  const [now, setNow] = useState(LIVE);
+  const [now, setNow] = useState(LIVE), sees = useRef(seen), goOn = useRef(() => {});
+  sees.current = seen;
   useEffect(() => {
     if (!wanted) return;
-    let over = false, taking = false, again = false;
+    let over = false, taking = false, again = false, pause: ReturnType<typeof setTimeout> | undefined;
     const stand = (picture: string | null) => { if (!over) setNow(before => ({ still: true, picture: picture ?? before.picture })); };
     const late = setTimeout(stand, STILL_MS, null);
     const take = async () => {
-      if (taking) { again = true; return; }
+      if (taking || !sees.current || document.hidden) { again = true; return; }
       taking = true;
-      do {
-        again = false;
-        const taken = await askRemotePage<string | null>({ do: "picture", tab, drawn: true });
-        if (taken) await decoded(taken);
-        clearTimeout(late);
-        stand(taken || null);
-      } while (again && !over);
-      taking = false;
+      again = false;
+      const taken = await askRemotePage<string | null>({ do: "picture", tab, drawn: true });
+      if (taken) await decoded(taken);
+      clearTimeout(late);
+      stand(taken || null);
+      if (!over) pause = setTimeout(() => { taking = false; goOn.current(); }, AGAIN_MS);
     };
+    const more = goOn.current = () => { if (again) void take(); };
+    document.addEventListener("visibilitychange", more);
     void take();
     const stop = onMarks(() => void take()), host = hostRef.current;
     let width = host?.clientWidth, height = host?.clientHeight;
@@ -195,12 +198,16 @@ export function useRemotePageStill({ tab, wanted, hostRef, onMarks }: {
     if (host) sizes.observe(host);
     return () => {
       over = true;
+      goOn.current = () => {};
+      document.removeEventListener("visibilitychange", more);
       clearTimeout(late);
+      clearTimeout(pause);
       stop();
       sizes.disconnect();
       setNow(({ picture }) => ({ still: false, picture }));
     };
   }, [tab, wanted, hostRef, onMarks]);
+  useEffect(() => { if (seen) goOn.current(); }, [seen]);
   const { still, picture } = now;
   useEffect(() => {
     if (still || !picture) return;
@@ -218,7 +225,7 @@ async function decoded(picture: string): Promise<void> {
 
 /** What the page looks like, for the moments something of the app lies over it. */
 export function useRemotePagePicture({ tab, page, shown }: { tab: string; page: string | null; shown: boolean }): string | null {
-  const [picture, setPicture] = useState<string | null>(null), of = useRef<string | null>(null);
+  const [picture, setPicture] = useState<string | null>(null), of = useRef<string | null>(null), next = useRef(0);
   useEffect(() => {
     if (page === null) {
       of.current = null;
@@ -227,12 +234,17 @@ export function useRemotePagePicture({ tab, page, shown }: { tab: string; page: 
     }
     if (shown && of.current === page) return;
     let over = false;
-    void askRemotePage<string | null>({ do: "picture", tab }).then(taken => {
+    const take = async () => {
+      next.current = performance.now() + AGAIN_MS;
+      const taken = await askRemotePage<string | null>({ do: "picture", tab });
       if (over || !taken) return;
       of.current = page;
       setPicture(taken);
-    });
-    return () => { over = true; };
+    };
+    const wait = next.current - performance.now();
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    if (wait > 0) soon = setTimeout(() => void take(), wait); else void take();
+    return () => { over = true; clearTimeout(soon); };
   }, [tab, page, shown]);
   return picture;
 }

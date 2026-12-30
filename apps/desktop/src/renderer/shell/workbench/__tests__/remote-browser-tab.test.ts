@@ -325,6 +325,7 @@ const writes = async (words: string) => { const field = note()!.querySelector<HT
 /** ↑ in a note without words: the element around the one that is picked. */
 const steps = async () => { await act(async () => { note()!.querySelector("[contenteditable]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })); }); await flush(); };
 const space = (type: "keydown" | "keyup") => act(async () => { document.body.dispatchEvent(new KeyboardEvent(type, { key: " ", bubbles: true })); });
+const later = (ms: number) => act(async () => { await new Promise(done => setTimeout(done, ms)); });
 /** What reached the box of the chat, in letters. */
 async function staged() {
   const got: Array<[string, string]> = [], files: File[] = [];
@@ -386,16 +387,20 @@ it("shows in the still page what its picker marks, and gives the live one to who
   native.answers.picture = "data:image/png;base64,MOVED";
   await steps();
   await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick("#row", { tag: "div" })] });
+  await later(300);
   expect([note()!.textContent!.includes("div"), still(), shown()]).toEqual([true, "data:image/png;base64,MOVED", false]);
   // While one is taken the page may change again.
   const gives: ((picture: string) => void)[] = [];
   native.answers.picture = undefined;
   Object.defineProperty(native.answers, "picture", { configurable: true, get: () => new Promise(done => gives.push(done)) });
+  await later(300);
   for (const selector of ["#a", "#b", "#c"]) await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick(selector)] });
   expect(gives).toHaveLength(1);
   gives[0]!("data:image/png;base64,ONE");
   await flush();
-  expect([gives.length, still()]).toEqual([2, "data:image/png;base64,ONE"]);
+  expect([gives.length, still()]).toEqual([1, "data:image/png;base64,ONE"]);
+  await later(300);
+  expect(gives).toHaveLength(2);
   gives[1]!("data:image/png;base64,TWO");
   await flush();
   expect([gives.length, still()]).toEqual([2, "data:image/png;base64,TWO"]);
@@ -405,6 +410,47 @@ it("shows in the still page what its picker marks, and gives the live one to who
   gives.at(-1)!("data:image/png;base64,THREE");
   await flush();
   expect([shown(), still(), note() !== null]).toEqual([false, "data:image/png;base64,THREE", true]);
+});
+
+it("takes few pictures of a page that stands still, and none that nobody sees", async () => {
+  const { tab, tabs, frame, show } = await annotates("http://localhost:6006/"), pictures = () => did("picture").filter(({ drawn }) => drawn).length;
+  await picks(frame, "#title");
+  native.asked.length = 0;
+  const began = performance.now();
+  // Each time it says that its picker is new, it is told what to mark.
+  const marks = async (times: number) => { for (let count = 0; count < times; count += 1) { await hears(frame, "ready"); await later(5); } };
+  await marks(100);
+  const most = 1 + (performance.now() - began) / 250;
+  expect([pictures() > 0, pictures() <= most]).toEqual([true, true]);
+  await later(300);
+  await show(tabs()[1]!.id);
+  native.asked.length = 0;
+  await marks(20);
+  await later(300);
+  expect(pictures()).toBe(0);
+  // Seen again it's shown as it is now.
+  await show(tab.id);
+  await later(300);
+  expect(pictures()).toBe(1);
+  // The same goes for a window that nobody sees.
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  await marks(3);
+  expect(pictures()).toBe(1);
+  hidden.mockReturnValue(false);
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(pictures()).toBe(2);
+});
+
+it("takes few pictures of a page that goes on loading something", async () => {
+  const { frame } = await mount(CART), began = performance.now();
+  for (let count = 0; count < 60; count += 1) { await says(frame, { loading: count % 2 === 0 }); await later(5); }
+  await says(frame, { url: "http://localhost:5173/pay" });
+  const most = 1 + (performance.now() - began) / 250;
+  expect([did("picture").length > 0, did("picture").length <= most]).toEqual([true, true]);
+  // The last one is of what is there now.
+  const taken = did("picture").length;
+  await later(300);
+  expect(did("picture").length).toBe(taken + 1);
 });
 
 it("hears of a page that stands still only what was asked of it", async () => {
