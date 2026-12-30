@@ -626,6 +626,7 @@ export const remoteHostsPage: CommandHandler = async (args, event) => {
     case "forward": tab?.forward(); return !!tab;
     case "reload": case "hard-reload": tab?.reload(asked.do === "hard-reload"); return !!tab;
     case "renew": tab?.renew(); return !!tab;
+    case "visit": tab?.visit(); return !!tab;
     case "stop": tab?.stop(); return !!tab;
     case "again": tab?.again(); return !!tab;
     case "stay": case "leave": tab?.goOn(asked.do === "leave"); return !!tab;

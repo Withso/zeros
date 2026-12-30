@@ -224,14 +224,18 @@ function terminalWrite(frame: unknown): TerminalWrite | null {
   return write?.type === "PTY_WRITE" && typeof write.sessionId === "string" && typeof write.data === "string"
     ? write as TerminalWrite : null;
 }
+function startsCommand(frame: unknown): frame is { id: string; sessionId: string } {
+  const create = frame as { type?: unknown; id?: unknown; sessionId?: unknown; command?: { run?: unknown } } | null;
+  return create?.type === "PTY_CREATE" && typeof create.id === "string" && typeof create.sessionId === "string" && typeof create.command?.run === "string";
+}
 const gitActions = new Set<string>(CLOUD_V2_CLIENT_OPERATIONS.filter(op => op.startsWith("git.") && op !== "git.status"));
 function personInput(frame: unknown, write: TerminalWrite | null): boolean {
   if (write) return write.source === "browser" && typeof write.id === "string" && Number.isFinite(write.timestamp) &&
     !!write.sessionId && !!write.data && (write.inputSource === "user" || write.inputSource === undefined);
-  const request = frame as { type?: unknown; id?: unknown; op?: unknown; params?: { fetch?: unknown }; command?: { run?: unknown } } | null;
+  const request = frame as { type?: unknown; id?: unknown; op?: unknown; params?: { fetch?: unknown } } | null;
   if (!request || typeof request.id !== "string" || !request.id || request.id.length > 256) return false;
   if (request.type === "AGENT_PROMPT" || request.type === "AGENT_STEER") return true;
-  if (request.type === "PTY_CREATE") return typeof request.command?.run === "string";
+  if (request.type === "PTY_CREATE") return startsCommand(frame);
   if (request.type !== "WORKSPACE_REQUEST" || typeof request.op !== "string") return false;
   if (request.op === "git.repoBranchCatalog") return request.params?.fetch === true;
   return request.op === "file.write" || request.op === "workspace.prepareGithub" || request.op === "workspace.rerunSetup" || gitActions.has(request.op);
@@ -1602,6 +1606,12 @@ export class CloudV2Relay implements PromptReceiptSink {
     if (await this.authorized(room, null, false, kind) !== "allowed" || !room.clients.has(clientId)) return;
     if (answer) { send(ws, answer); return; }
     if (room.ready && room.worker) { await this.forward(room, room.worker, clientId, frame); return; }
+    // Once a machine is there, nobody may wait for this command any more.
+    if (startsCommand(frame)) {
+      const { id, sessionId } = frame;
+      send(ws, { type: "PTY_EXIT", source: "engine", id: randomUUID(), timestamp: Date.now(), sessionId, requestId: id, exitCode: null, signal: null });
+      return;
+    }
     const queue = room.queued.get(clientId) ?? [];
     if (queue.length >= MAX_QUEUED_FRAMES) {
       if (terminalWrite(frame)) this.metrics.count(room.workspace.id, "terminalRejected");

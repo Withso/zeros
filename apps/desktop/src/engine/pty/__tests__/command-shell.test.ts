@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { stopTerminalCommand, TerminalCommand } from "@zeros/protocol/terminal-command";
+import { TERMINAL_PROMPT_MARK_COMMAND } from "@zeros/protocol/terminal-keyboard";
 import { commandShellLaunch, shellQuote, TERMINAL_COMMAND_STOP_KEY, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
 import { spawnPty } from "../../host/host-pty";
 import { configureInteractiveShell } from "../shell-setup";
@@ -66,7 +67,7 @@ function terminal(shell: string, options: { command?: string; home?: string; lim
     ended: () => until("the end of the command", () => !!command.end),
     prints: (text: string) => until(`"${text}"`, () => shown.includes(text)),
     /** As the owner of the shell does it. */
-    stop() { stopTerminalCommand(command, { signal: () => { if (options.limited && linux) pty.write(TERMINAL_COMMAND_STOP_KEY); else process.kill(pty.pid, TERMINAL_COMMAND_STOP_SIGNAL); }, write: data => pty.write(data), kill: () => { killed = true; endTerminalPrograms(pty.pid); } }); },
+    stop() { stopTerminalCommand(command, { signal: () => { if (options.limited && linux) pty.write(TERMINAL_COMMAND_STOP_KEY); else try { process.kill(pty.pid, TERMINAL_COMMAND_STOP_SIGNAL); } catch { /* it is over */ } }, write: data => pty.write(data), kill: () => { killed = true; endTerminalPrograms(pty.pid); } }); },
     async close() { if (closed !== undefined) return;
       // What was typed last is still on its way, and must not reach a terminal that opens next.
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -146,10 +147,11 @@ for (const shell of shells) {
         await it.ended();
         const server = Number(/server (\d+)/.exec(it.output)![1]);
         // A slow computer still throws away what is typed after the key.
-        const presses = async (after: string) => {
-          it.pty.write("\x03");
+        const answers = async (after: string) => {
           await expect.poll(() => { if (!it.shown.includes(`${after}-prompt`)) it.pty.write(`echo ${after}''-prompt\r`); return it.shown; }, { interval: 300, timeout: 10_000 }).toContain(`${after}-prompt`);
         };
+        const presses = async (after: string) => { it.pty.write("\x03"); await answers(after); };
+        await answers("the");
         await presses("first");
         it.pty.write("sleep 30\r");
         await new Promise(resolve => setTimeout(resolve, 300));
@@ -182,12 +184,102 @@ for (const shell of shells) {
           await it.ended();
           expect(it.command.end).toEqual({ exitCode });
           // A terminal shows what is typed before the prompt twice. Only what stands between the two words was printed.
-          it.pty.write(fish ? "echo from-(math 0+1); functions -a | string match '__zeros_*' | string match -v __zeros_term | string match -v __zeros_prompt_mark; set -n | string match '__zeros*'; functions -q exit; echo exit-$status\r"
-            : "echo from-$((0+1)); typeset -f | grep -E '__zeros_(end|again|kind)|^exit'; typeset -p | grep __zeros_; echo exit-$((0+1))\r");
+          // `_` is a shell's own last word.
+          it.pty.write(fish ? "echo from-(math 0+1); functions -a | string match '__zcmd_*' | string match -v __zcmd_term; set -n | string match '__zcmd_*'; functions -q exit; echo exit-$status\r"
+            : "echo from-$((0+1)); typeset -f | grep -E '__zcmd_|^exit'; typeset -p | grep __zcmd_ | grep -v ' _='; trap | grep EXIT; echo exit-$((0+1))\r");
           await it.until("the answer", () => /exit-\d/.test(it.shown));
           expect(/from-1\r\n([^]*)$/.exec(it.shown)?.[1]).toMatch(/^exit-1/);
         } finally { await it.close(); }
       }
+    });
+
+    it("leaves the app's own marks and hooks in the shell", async () => {
+      // As the app's own files for zsh do it. Bash gets it from the environment, fish as an argument.
+      const folder = home({ ".zshrc": `__zeros_mark() { ${TERMINAL_PROMPT_MARK_COMMAND}; }; precmd_functions+=(__zeros_mark)\n` });
+      const it = terminal(shell, { command: fish ? "set -gx PATH /first $PATH" : "export PATH=/first:$PATH", home: folder, env: { ZEROS_GIT_AUTH_HELPER: "/git/helper", PATH: "/git:/usr/bin:/bin" } });
+      try {
+        await it.ended();
+        const marks = () => it.shown.split("\x1b]133;A").length;
+        await it.until("the first prompt's mark", () => marks() > 1);
+        const before = marks();
+        it.pty.write("true\r");
+        await it.until("the next prompt's mark", () => marks() > before);
+        it.pty.write(fish ? "echo path-$PATH[1]\r" : "echo path-${PATH%%:*}\r");
+        await it.prints("path-/first");
+      } finally { await it.close(); }
+    });
+
+    it("counts the programs that it starts in the background from one", async ({ expect }) => {
+      const ended = await run(shell, `sleep 377 & sleep 378 &\nsleep 0.3; kill %2 && kill %1 && echo both ended`);
+      expect(ended).toMatchObject({ output: expect.stringContaining("both ended\n"), exitCode: 0 });
+      // Only zsh says the numbers here. It also says at once when a program ends, before or after the last words.
+      expect(ended.output).toMatch(name === "zsh" ? /^\[1\] \d+\n\[2\] \d+\n/ : /^both ended/);
+      const { output } = await run(shell, `${fish ? "jobs >/dev/null" : "jobs"}; echo none`);
+      expect(output).toBe("none\n");
+    });
+
+    it.skipIf(fish)("runs what the command wants done at its exit, and says its code after that", async ({ expect }) => {
+      for (const [command, exitCode] of [["trap 'echo cleaned' EXIT\necho did", 0], ["trap 'echo cleaned' EXIT; echo did; exit 3", 3], ["set -e; trap 'echo cleaned' EXIT; echo did; false; echo not this", 1],
+        ["trap 'code=$?; echo cleaned >&2; exit $((code + 1))' EXIT; echo did; exit 3", 4], ["word=$(trap 'echo cleaned' EXIT; echo did); (exit 3); echo \"$word\" | cat", 0]] as const)
+        expect({ command, ...await run(shell, command) }).toMatchObject({ command, output: "did\ncleaned\n", exitCode });
+      // Where the shell leaves by itself, and the command says the code on its way out.
+      for (const [command, exitCode] of [["set -e\ntrap 'echo cleaned; exit 5' EXIT\necho did\nfalse\necho not this", 5], ["set -e\nclean() { code=$?; echo cleaned; exit $code; }\ntrap clean EXIT\necho did\nsh -c 'exit 3'\necho not this", 3]] as const)
+        expect({ command, ...await run(shell, command) }).toMatchObject({ command, output: "did\ncleaned\n", exitCode });
+      // Undone by the command itself.
+      expect(await run(shell, "trap 'echo cleaned' EXIT; echo did; trap - EXIT")).toMatchObject({ output: "did\n", exitCode: 0 });
+      const stopped = await run(shell, "trap 'echo cleaned' EXIT; echo did; sleep 30; echo not this", { during: async it => { await it.prints("did"); it.stop(); } });
+      expect(stopped).toMatchObject({ output: expect.stringMatching(/did\n[^]*cleaned\n/), stopped: true, killed: false });
+      expect(stopped.output).not.toContain("not this");
+      // The key of the stop comes while that goes on already, and doesn't cut it short.
+      const slow = await run(shell, "trap 'sleep 0.4; echo cleaned' EXIT; echo did; while :; do :; done", { during: async it => { await it.prints("did"); it.stop(); } });
+      expect(slow).toMatchObject({ output: expect.stringContaining("cleaned\n"), exitCode: 130, killed: false });
+    });
+
+    it.skipIf(fish)("leaves no program behind when it leaves for what the command wants done at its exit", async ({ expect }) => {
+      const server = `sh -c 'trap "" HUP; echo $$ >server; while :; do sleep 0.1; done' &\nwhile [ ! -s server ]; do sleep 0.1; done`;
+      for (const [command, output, exitCode] of [[`trap 'echo cleaned' EXIT; ${server}; echo did; (exit 3)`, "did\ncleaned\n", 3], [`trap 'echo cleaned; exit 5' EXIT; ${server}; echo did; exit 3`, "did\ncleaned\n", 5],
+        [`trap 'x=$(exit 1); kill -KILL $!; echo $?' EXIT; ${server}; echo did`, "did\n0\n", 0]] as const) {
+        const ended = await run(shell, command), id = Number(readFileSync(path.join(ended.folder, "server"), "utf8"));
+        const alive = () => { try { process.kill(id, 0); return true; } catch { return false; } }, left = alive();
+        if (left) process.kill(id, "SIGKILL");
+        expect({ command, ...ended, left }).toMatchObject({ command, output: expect.stringMatching(new RegExp(`${output}$`)), exitCode, left: false });
+      }
+    });
+
+    it("is a terminal that closes without a word when the person leaves it", async ({ expect }) => {
+      const own = "trap 'echo mine' EXIT\n";
+      for (const folder of [home(), home({ ".bash_profile": own, ".zshrc": own }), home({ ".zshrc": "emulate sh\n" })]) {
+        const it = terminal(shell, { command: "echo did", home: folder });
+        try {
+          await it.ended();
+          it.pty.write("echo still th''ere\r");
+          await it.prints("still there");
+          it.pty.write("exit\r");
+          await it.until("the shell's exit", () => it.closed !== undefined);
+          expect(it.shown).not.toMatch(/not found|__zcmd/);
+        } finally { await it.close(); }
+      }
+    });
+
+    it.skipIf(!linux || fish)("leaves no file of ours open", async ({ expect }) => {
+      const { output } = await run(shell, "ls -l /proc/$$/fd /proc/self/fd");
+      expect(output).toContain("/dev/pts/");
+      expect(output).not.toMatch(/zeros\./);
+    });
+
+    it.skipIf(fish)("runs where the person's files have an alias for exit", async ({ expect }) => {
+      const folder = home({ ".bash_profile": "shopt -s expand_aliases; alias exit='echo mine'\n", ".zshrc": "alias exit='echo mine'\n" });
+      expect(await run(shell, "echo did\nexit 3", { home: folder })).toMatchObject({ output: "did\nmine 3\n", exitCode: 0 });
+    });
+
+    it.skipIf(name !== "zsh")("runs after the first prompt is worked out, which may erase what stands there", async ({ expect }) => {
+      const it = terminal(shell, { command: "echo did", home: home({ ".zshrc": "setopt promptsubst; PROMPT='$(print erased >/dev/tty)> '\n" }) });
+      try {
+        await it.ended();
+        await it.prints("erased");
+        expect(it.shown.replace(/[^]*?(erased|did)[^]*/, "$1")).toBe("erased");
+        expect(it.output).toBe("did\n");
+      } finally { await it.close(); }
     });
 
     it("stops every line at once, also when the program takes Ctrl+C itself", async ({ expect }) => {
@@ -372,7 +464,7 @@ for (const bash of shells.filter(shell => shell.endsWith("bash"))) describe.conc
     try {
       await it.ended();
       expect(it.command.end).toEqual({ exitCode: 5 });
-      it.pty.write("echo $PWD-$LEFT; set | grep -c __zeros_command; trap; echo $PROMPT_COMMAND | grep -c zeros; echo do''ne\r");
+      it.pty.write("echo $PWD-$LEFT; set | grep -c __zcmd_; trap; echo $PROMPT_COMMAND | grep -cE 'zeros|zcmd'; echo do''ne\r");
       await it.prints("done");
       expect(it.shown).toMatch(/\/usr-there\r\n0\r\n[^]*\r\n0\r\ndone/);
       expect(it.shown).not.toContain("DEBUG");

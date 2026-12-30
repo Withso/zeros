@@ -2179,6 +2179,7 @@ describe("a served host runs the providers' own sessions", () => {
       const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
       const destination = workspaceDestination(workspaceId), size = { cols: 80, rows: 24 };
       const { terminalId } = await a.operate("PTY_CREATE", destination, { ...size, command: "npm test" });
+      expect(await a.read("PTY_LIST", workspaceId, { terminalId, command: true })).toEqual({ ok: true, result: { terminalId, output: "", next: 0, gap: false, start: "pending" } });
       print(`\x1b]7717;${token};start\x07ok\r\n`);
       expect(await a.read("PTY_LIST", workspaceId)).toEqual({ ok: true, result: { terminals: [] } });
       const output = { terminalId, output: "ok\r\n", next: 4, gap: false };

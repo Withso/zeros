@@ -20,7 +20,8 @@ const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-
 const RESUMED_LINE = "\r\n\x1b[2m--- Previous terminal session restored. Starting new shell... ---\x1b[0m";
 function harness(cwd = folder, engine = "new-engine", visible = true, commandsRan = true) {
   const term = { write: vi.fn(), writeln: vi.fn(), focus: vi.fn() };
-  const row = { id: "shell", resumePending: true };
+  const row: { id: string; resumePending?: boolean; adopting?: { output: string; gone?: true } } = { id: "shell", resumePending: true };
+  const adopted = vi.fn(() => { row.adopting = undefined; });
   const context: any = {
     hostRef: { current: null }, captureDeferredFocus: () => () => false,
     term, sessionId: "shell", cwd, visible, visibleRef: { current: visible }, xtermRef: { current: term },
@@ -31,7 +32,7 @@ function harness(cwd = folder, engine = "new-engine", visible = true, commandsRa
     attachOnly: false, ephemeral: false, loginProvider: undefined, initialCommand: undefined, agentId: null, replayOnMiss: undefined,
     ptyTerminals: vi.fn(async () => []), ptyCreate: vi.fn(async () => ({ cols: 80, rows: 24, reattached: false })), ptyResize: vi.fn(),
     setReadPending: vi.fn(), setReadFailure: vi.fn(), setHasScrollback: vi.fn(), markExited: vi.fn(), markAlive: vi.fn(),
-    useTerminalStore: { getState: () => ({ sessions: [row] }) }, isCloudWorkspace, parseCloudWorkspaceKey, managed: true,
+    useTerminalStore: { getState: () => ({ sessions: [row], adopted }) }, isCloudWorkspace, parseCloudWorkspaceKey, managed: true,
     cloudWorkspaceDocument: () => ({ status: "ready", capabilities: { canWrite: true }, deletedAt: null, error: null }),
     cloudCommandsRan: new Set(commandsRan ? ["shell"] : []), RESUMED_LINE,
     createOutputRef: { current: null }, localOutputRef: { current: undefined },
@@ -41,6 +42,7 @@ function harness(cwd = folder, engine = "new-engine", visible = true, commandsRa
   };
   vm.runInNewContext(code, context);
   context.row = row;
+  context.adopted = adopted;
   return context;
 }
 describe("cloud terminal resume", () => {
@@ -164,5 +166,47 @@ describe("cloud terminal resume races", () => {
     h.term.write.mockImplementation((data: string) => order.push(data));
     await h.actions.spawn(h.term, true);
     expect(order).toEqual([RESUMED_LINE, "prompt$ "]);
+  });
+});
+
+describe("a terminal that started with a command", () => {
+  const adopting = (cwd: string, gone?: true) => {
+    const h = harness(cwd);
+    Object.assign(h.row, { resumePending: false, adopting: { output: "1 passed\r\n", ...(gone && { gone }) } });
+    h.createdRef.current = false;
+    h.reconnectPendingRef.current = false;
+    return h;
+  };
+  it.each([folder, "/local/worktree"])("attaches to it once, with everything it printed (%s)", async cwd => {
+    const h = adopting(cwd);
+    h.ptyCreate.mockResolvedValue({ cols: 80, rows: 24, reattached: true, replay: "1 passed\r\n$ " });
+    await h.actions.spawn(h.term, false);
+    expect(h.ptyCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "shell", cwd, show: true }));
+    expect(h.ptyCreate.mock.calls[0][0]).not.toHaveProperty("restore");
+    expect(h.adopted).toHaveBeenCalledExactlyOnceWith("shell");
+    h.createdRef.current = false;
+    await h.actions.spawn(h.term, false);
+    expect(h.ptyCreate.mock.calls[1][0]).not.toHaveProperty("show");
+  });
+  it("shows what is left of one that ended in the meantime, and opens no other shell in its place", async () => {
+    const h = adopting("/local/worktree");
+    h.ptyCreate.mockResolvedValue({ missing: true });
+    await h.actions.spawn(h.term, false);
+    expect(h.ptyCreate).toHaveBeenCalledOnce();
+    expect(h.term.write).toHaveBeenCalledWith("1 passed\r\n");
+    expect(h.term.writeln).toHaveBeenCalledWith(expect.stringContaining("press any key to restart"));
+    expect([h.markExited.mock.calls, h.adopted.mock.calls.length]).toEqual([[["shell"]], 1]);
+  });
+  it("doesn't ask for one that is known to be gone", async () => {
+    const h = adopting(folder, true);
+    await h.actions.spawn(h.term, false);
+    expect(h.ptyCreate).not.toHaveBeenCalled();
+    expect(h.term.write).toHaveBeenCalledWith("1 passed\r\n");
+  });
+  it("keeps asking for it while its engine doesn't answer", async () => {
+    const h = adopting("/local/worktree");
+    h.ptyCreate.mockRejectedValue(new Error("offline"));
+    await h.actions.spawn(h.term, false);
+    expect(h.row.adopting).toBeDefined();
   });
 });

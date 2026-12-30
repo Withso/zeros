@@ -139,6 +139,7 @@ import { FirstTokenLatency } from "../shared/first-token-latency";
 import {
   answerMcpElicitation,
   buildMcpElicitationQuestion,
+  codexFullAccessElicitation,
   deliveredQuestionOutcome,
   isMcpElicitationResponse,
   mcpElicitationAuditInput,
@@ -252,6 +253,14 @@ const CANCELLED_PERMISSION_RESPONSE = {
   outcome: { outcome: "cancelled" },
 } as RequestPermissionResponse;
 
+// Children inherit their parent's policy and can outlive it. Retain a
+// tracked child's own policy even when another parent turn starts.
+function usesGranularPolicy(session: CodexSession, threadId: unknown): boolean {
+  const thread = typeof threadId === "string" ? threadId : session.threadId;
+  if (session.activeTurns.has(thread)) return session.granularThreads.has(thread);
+  return (session.turnActive || thread !== session.threadId) && typeof session.activeTurnSettings?.approvalPolicy === "object";
+}
+
 /** Who decides what this session's Codex asks. The person where the checker of its mode couldn't. */
 function reviewerFor(session: Pick<CodexSession, "policyRequirements" | "modeId" | "checkFailed" | "threadModel">, model: string | undefined): { approvalsReviewer?: CodexApprovalsReviewer } {
   return codexApprovalsReviewer(session.policyRequirements, model ?? session.threadModel, session.checkFailed ? "ask" : session.modeId);
@@ -291,7 +300,7 @@ const CODEX_MODES: SessionMode[] = [
   {
     id: "full-access",
     name: "Full Access",
-    description: "Auto-approve everything (danger-full-access).",
+    description: "Run without permission prompts. Connected tools can still ask questions.",
   },
   {
     id: "read-only",
@@ -448,6 +457,7 @@ export interface CodexSession {
   /** Settings belong to one prompt and runtime, including its pending ACK.
    * A queued config change must never continue on a successor's turn id. */
   activeTurnSettings?: {
+    approvalPolicy?: CodexApprovalPolicy;
     runtime: CodexAppServerHandle;
     turnId?: string;
     terminal?: CodexSession["idleTurn"];
@@ -470,6 +480,7 @@ export interface CodexSession {
    *  parent turn left subagent turns running, so tool calls kept
    *  streaming after the UI showed STOPPED BY USER. */
   activeTurns: Map<string, string>;
+  granularThreads: Set<string>;
   /** On a remote host: the commands that each thread's running turn started, by item. */
   turnCommands: Map<string, { turnId: string; items: Set<string> }>;
   /** A collab SUBAGENT thread (any thread ≠ the session's parent thread)
@@ -1740,8 +1751,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
         return { stopReason: "cancelled", response: { stopReason: "cancelled" } };
       }
     }
-    const { approvalPolicy, sandboxPolicy } = modePolicyFor(session.modeId);
-
     // 2026-05-28: per-turn model + reasoning effort. The composer's
     // ModelPill / EffortPill write to chat.model / chat.effort which
     // flow through envForChat → session.env at session creation. The
@@ -1842,6 +1851,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
           }
         }
         const reviewer = reviewerFor(session, dispatchModel);
+        const { approvalPolicy, sandboxPolicy } = codexModePolicy(session.modeId, session.policyRequirements, reviewer);
+        turnSettings.approvalPolicy = approvalPolicy;
         turnSettings.reviewer = reviewer.approvalsReviewer;
         session.reviewers.add(reviewer.approvalsReviewer);
         return session.runtime.runTurn(
@@ -1895,9 +1906,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
           serviceTier: reviewFast ?? (reviewModel === chatModel ? fastTier : null),
         };
         const reviewer = reviewerFor(session, reviewModel ?? undefined);
+        const { approvalPolicy } = codexModePolicy(session.modeId, session.policyRequirements, reviewer);
+        turnSettings.approvalPolicy = approvalPolicy;
         turnSettings.reviewer = reviewer.approvalsReviewer;
         session.reviewers.add(reviewer.approvalsReviewer);
-        await session.runtime.requestTyped("thread/settings/update", { ...reviewSettings, ...reviewer });
+        await session.runtime.requestTyped("thread/settings/update", { ...reviewSettings, approvalPolicy, ...reviewer });
         if (model) session.threadModel = model;
         try {
           return await session.runtime.runReview(
@@ -2449,6 +2462,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const { runtime } = session, { approvalsReviewer } = reviewerFor(session, session.activeTurnSettings?.model);
     if (!approvalsReviewer) return true;
     const told = await Promise.all(turns.map(async ([threadId, turnId]) => {
+      // Never let Codex's checker decide a granular turn's blocked commands.
+      if (approvalsReviewer !== "user" && usesGranularPolicy(session, threadId)) return true;
       try {
         await runtime.requestTyped("turn/settings/update", { threadId, turnId, approvalsReviewer }, { timeoutMs: 5_000 });
       } catch {
@@ -3100,7 +3115,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
     // A thread/start or turn/start outside the managed allow-lists fails as a
     // configuration error, so the mode is bounded before either is sent.
-    const policyRequirements = await policyRequirementsRead;
+    const managed = await policyRequirementsRead;
+    // Other computers retain their existing string policies, including never in Full access.
+    const policyRequirements = this.ctx.onHost ? {
+      ...managed,
+      allowedApprovalPolicies: managed?.allowedApprovalPolicies?.filter(value => typeof value === "string") ?? ["untrusted", "on-request", "never"],
+    } : managed;
     const startMode = resolveCodexMode(initialMode, policyRequirements);
     const localAllowed = codexLocalSessionsAllowed(policyRequirements);
     if (!startMode || !localAllowed) {
@@ -3143,9 +3163,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
           // developerInstructions rides along so a resumed thread keeps (or,
           // for pre-native sessions, gains) the workspace orientation on the
           // proper channel.
+          const reviewer = codexApprovalsReviewer(policyRequirements, opts.env?.OPENAI_MODEL, startMode);
           const params: ThreadResumeParams = {
             threadId: opts.resumeThreadId,
             excludeTurns: true,
+            ...(startMode === "full-access" && !this.ctx.onHost
+              ? { approvalPolicy: codexModePolicy(startMode, policyRequirements, reviewer).approvalPolicy } : {}),
             // A rested execution must prove the exact saved turn before sending.
             // Include its receipt in resume so waking needs no second round trip.
             ...(opts.idleOwner ? { initialTurnsPage: lastTurnPage(opts.idleOwner.idleTurn) } : {}),
@@ -3158,11 +3181,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
             ...(opts.systemInstruction
               ? { developerInstructions: opts.systemInstruction }
               : {}),
-            ...codexApprovalsReviewer(
-              policyRequirements,
-              requireExplicitModel(opts.env, "OPENAI_MODEL") !== null ? opts.env!.OPENAI_MODEL : null,
-              startMode,
-            ),
+            ...reviewer,
           };
           const result = await resumeCodexThread(runtime, params);
           if (opts.idleOwner) {
@@ -3363,6 +3382,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       steerReceipts: supportsCodexSteerReceipts(runtime.cliVersion) ? new CodexSteerReceipts() : undefined,
       activeTurnId: null,
       activeTurns: new Map(),
+      granularThreads: new Set(),
       turnCommands: new Map(),
       sawCollabTurns: false,
       cancelRequested: false,
@@ -3552,6 +3572,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     //     codex side is gone.
     session.activeTurnId = null;
     session.activeTurns.clear();
+    session.granularThreads.clear();
     session.backgroundStopOperations.clear();
     session.backgroundRefreshEpoch += 1;
     this.clearBackgroundTaskPoll(session);
@@ -4133,7 +4154,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
         session.restoringIdleTurn = false;
       }
       const known = session.activeTurns.get(threadId) === turnId;
-      if (!known) session.activeTurns.set(threadId, turnId);
+      if (!known) {
+        session.activeTurns.set(threadId, turnId);
+        if (typeof session.activeTurnSettings?.approvalPolicy === "object") session.granularThreads.add(threadId);
+        else session.granularThreads.delete(threadId);
+      }
       if (!known && session.backgroundWaiting) {
         this.emitBackgroundTasks(session);
       }
@@ -4215,8 +4240,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
           session.turnCommands.delete(p.threadId);
           if (p.turn.status === "interrupted") void this.endCommands(session, p.threadId, commands.items);
         }
-        if (p.turn?.id && session.activeTurns.get(p.threadId) === p.turn.id)
+        if (p.turn?.id && session.activeTurns.get(p.threadId) === p.turn.id) {
           session.activeTurns.delete(p.threadId);
+          session.granularThreads.delete(p.threadId);
+        }
         if (p.threadId === session.threadId && p.turn?.id === session.activeTurnId)
           session.activeTurnId = null;
         void this.refreshBackgroundTasks(session);
@@ -4254,6 +4281,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     request: CodexApprovalRequest,
   ): void {
     session.translator.disallowTurnRetry();
+    if (usesGranularPolicy(session, request.params.threadId)) {
+      session.runtime.respondToPermission(request.permissionId, defaultMethodResponse(request.method, "decline"));
+      return;
+    }
     if (request.method === "item/commandExecution/requestApproval" && startsHidden(session, request.params.cwd)) {
       session.runtime.respondToPermission(request.permissionId, { decision: "decline" });
       return;
@@ -4425,6 +4456,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
         });
       }
       return;
+    }
+    if (request.method === "mcpServer/elicitation/request" && usesGranularPolicy(session, request.params.threadId)) {
+      const response = codexFullAccessElicitation(request.params);
+      if (response) {
+        session.runtime.respondToUserInput(request.questionId, response);
+        return;
+      }
     }
     const canonical = mapCodexQuestionToCanonical(
       session.zerosSessionId,
@@ -4884,7 +4922,8 @@ export function buildThreadStartParams(
 ): CodexThreadStartParams {
   const model = env?.OPENAI_MODEL;
   const exact = requireExplicitModel(env, "OPENAI_MODEL");
-  const { approvalPolicy, sandboxMode } = modePolicyFor(modeId);
+  const reviewer = codexApprovalsReviewer(requirements, model, modeId);
+  const { approvalPolicy, sandboxMode } = codexModePolicy(modeId, requirements, reviewer);
   return {
     cwd,
     // Codex refuses a profile together with a sandbox mode.
@@ -4900,7 +4939,7 @@ export function buildThreadStartParams(
     ...(exact !== null ? { allowProviderModelFallback: false } : {}),
     ...(systemInstruction ? { developerInstructions: systemInstruction } : {}),
     approvalPolicy,
-    ...codexApprovalsReviewer(requirements, model ?? null, modeId),
+    ...reviewer,
   };
 }
 
@@ -5000,7 +5039,9 @@ export interface CodexModePolicy {
  *  unknown variant 'workspace-write', expected one of
  *  'dangerFullAccess', 'readOnly', 'externalSandbox', 'workspaceWrite'`.
  */
-export function modePolicyFor(modeId: CodexModeId): CodexModePolicy { return codexModePolicy(modeId); }
+export function modePolicyFor(modeId: CodexModeId, requirements?: CodexPolicyRequirements | null): CodexModePolicy {
+  return codexModePolicy(modeId, requirements);
+}
 
 /** Translate Zeros' ChatEffort wire value (set in
  *  ZEROS_THINKING_EFFORT by `envForChatSettings`) onto the Codex

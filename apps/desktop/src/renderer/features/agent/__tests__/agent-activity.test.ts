@@ -4,6 +4,7 @@ import {
   agentExecutionActivity,
   chatAgentActivity,
   chatCompacting,
+  chatTurnFailed,
   chatWorkingActivity,
   cloudSendInFlight,
   combinedAgentActivity,
@@ -24,6 +25,41 @@ const waiting = {
     { taskId: "task-1", name: "Tests", startedAt: 200, updatedAt: 200 },
   ],
 };
+
+describe("Claude turn endings", () => {
+  const prompt = { id: "u1", kind: "text", role: "user", text: "Check", createdAt: 1 } as const;
+  const notice = { id: "e", kind: "error_notice", severity: "error", recoverable: false, message: "Stopped", createdAt: 2 } as const;
+  const background = { ...notice, code: "claude-background-failed" };
+  const recovered = { ...notice, id: "r", code: "claude-background-recovered", recoverable: true, severity: "warning" } as const;
+  const answer = { ...prompt, role: "agent", id: "a", text: "Done" } as const;
+  const done: AgentSessionState = { ...BLANK, agentId: "claude", status: "ready", foregroundTurnId: prompt.id, lastStopReason: "end_turn" };
+
+  it.each(["blocking_limit", "prompt_too_long"] as const)("counts %s even without a saved error", lastStopReason => {
+    expect(chatTurnFailed({ ...done, lastStopReason })).toBe(true);
+  });
+
+  it.each(["claude-background-failed", "claude-background-transport-closed"])("honors %s after a successful foreground turn", code => {
+    expect(chatTurnFailed({ ...done, messages: [prompt, answer, { ...background, code }] })).toBe(true);
+  });
+
+  it("follows recovery and later failures across steers of the same turn", () => {
+    const steer = { ...prompt, id: "s", steeredTurnId: prompt.id };
+    const failed = { ...done, turnFailed: true, error: "Stopped", lastStopReason: null };
+    expect(chatTurnFailed({ ...failed, messages: [prompt, notice, steer, answer] })).toBe(false);
+    expect(chatTurnFailed({ ...failed, messages: [prompt, notice, recovered] })).toBe(false);
+    expect(chatTurnFailed({ ...done, messages: [prompt, recovered, background] })).toBe(true);
+  });
+
+  it("ignores child errors, recoverable notices, and outcomes belonging to another turn", () => {
+    for (const other of [{ parentToolId: "child" }, { recoverable: true }, { turnId: "old" },
+      { turnFailure: { turnId: "old", kind: "protocol-error" } }]) {
+      expect(chatTurnFailed({ ...done, messages: [prompt, { ...background, ...other }] })).toBe(false);
+    }
+    expect(chatTurnFailed({ ...done, messages: [{ ...prompt, id: "old" }, background, prompt] })).toBe(false);
+    expect(chatTurnFailed({ ...done, turnFailed: true, messages: [prompt, notice, { ...answer, turnId: "old" }] })).toBe(true);
+    expect(chatTurnFailed({ ...done, messages: [prompt, notice] })).toBe(false);
+  });
+});
 
 describe("shared transcript and tab activity", () => {
   it.each([["claude", "local_bash"], ["opencode", "opencode_shell"]])("counts a surviving %s command for quit and updates after Stop", (agentId, taskType) => {

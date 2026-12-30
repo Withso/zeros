@@ -46,13 +46,13 @@ export interface AnnotateRegionPicture {
   drawn: boolean;
 }
 
-function regionElementLine(element: AnnotateRegionElement, index: number, withText: boolean): string {
+function regionElementLine(element: AnnotateRegionElement, index: number): string {
   const heading = element.componentName
     ? `${element.componentName} (<${element.tag}>)`
     : `<${element.tag}>`;
   return (
     `    ${index + 1}. ${heading}\n       selector: ${element.selector}` +
-    (withText && element.text ? `\n       text: ${element.text}` : "") +
+    (element.text ? `\n       text: ${element.text}` : "") +
     (element.hasShadowRoot ? "\n       note: inside shadow-DOM" : "")
   );
 }
@@ -75,8 +75,7 @@ export function regionBlock(
   const elements = item.elements ?? [];
   if (elements.length > 0) {
     lines.push("  elements under it:");
-    const withText = parseHtmlPage(url) !== null;
-    elements.forEach((element, index) => lines.push(regionElementLine(element, index, withText)));
+    elements.forEach((element, index) => lines.push(regionElementLine(element, index)));
   }
   return lines.join("\n");
 }
