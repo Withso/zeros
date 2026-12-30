@@ -330,6 +330,9 @@ export function CodeEditor({
     pendingChanges.current = [];
     liveValue.current = value;
     lineBreak.current = firstLineBreak(value);
+    // A hidden CodeMirror draws all that a change spans: every line of a replaced file. Taken as in view it draws one
+    // window of it, and its next measurement knows better.
+    (view as unknown as { viewState: { inView: boolean } }).viewState.inView = true;
     if (liveUpdates && !reset) {
       view.dispatch({
         changes: liveChanges(view.state.doc, incoming),

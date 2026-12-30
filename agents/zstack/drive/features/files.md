@@ -7,9 +7,10 @@ and diff editors, and explicit or automatic saves through the active runtime.
 **File options** contains **Save file**, **Discard changes**, **Diff view**,
 **Line numbers**, **Word wrap**, **Git blame** (source view only; the row is
 absent in Diff view), **Auto save** and **Keybindings** (Default or Vim;
-disabled in Diff view). A Markdown file's header has one
-button that shows the other view: **Show preview** or **Show code**. Saving
-changes the workspace file; it does not commit it.
+disabled in Diff view). The header of a Markdown, CSV or
+TSV file has one button that shows the other view: **Show preview** or **Show
+code**. A CSV or TSV file opens as a table, or as text with the reason above it.
+Saving changes the workspace file; it does not commit it.
 
 **Drive.** With Auto save on, prepend a unique line and wait for the saved state.
 Turn Auto save off, edit again and observe **Unsaved changes**. Switch tabs and
