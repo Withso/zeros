@@ -1041,7 +1041,7 @@ function DashboardCardMetadata({
       {display.lineChanges && (
         <DashboardLineChanges workspace={row.workspace} active={active} />
       )}
-      {display.cost && <DashboardCost />}
+      {display.cost && <DashboardCost workspace={row.workspace} active={active} />}
       {display.owner && (
         <span className="ml-auto max-w-24 truncate" title={ownerName}>
           {ownerName}

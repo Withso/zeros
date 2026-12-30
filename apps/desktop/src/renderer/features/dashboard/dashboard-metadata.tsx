@@ -24,6 +24,7 @@ import {
   projectInitial,
   RepositoryIcon,
 } from "../repositories/repository-icon";
+import { formatAgentCost } from "../../shared/lib/format-agent-cost";
 import { cn } from "../../shared/ui/cn";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { machineAway } from "../../shell/sidebar-workspace-row-meta";
@@ -139,13 +140,39 @@ export function DashboardLineChanges({
   );
 }
 
-export function DashboardCost() {
-  // Per-turn usage and file-changing turn lists cannot establish a workspace
-  // total. Missing billing data must never be presented as zero or a partial sum.
+function useDashboardCloudWorkspace(path: string, active: boolean) {
+  const cloud = isCloudWorkspace(path);
+  const snapshot = useCallback(() => {
+    const target = parseCloudWorkspaceKey(path);
+    return target ? cloudWorkspaceDocument(target) : undefined;
+  }, [path]);
+  return useSyncExternalStore(
+    active && cloud ? subscribeCloudWorkspaces : inert,
+    snapshot,
+    snapshot,
+  );
+}
+
+export function DashboardCost({
+  workspace,
+  active,
+}: {
+  workspace: Workspace;
+  active: boolean;
+}) {
+  const cost = useDashboardCloudWorkspace(workspace.path, active)?.agentCost;
+  // Only turns with a reported cost count toward the total, so disclose that limit on hover.
+  const label = cost
+    ? `${cost.estimated ? "Estimated agent" : "Agent"} cost, where the agent reported one`
+    : isCloudWorkspace(workspace.path)
+      ? "No agent cost reported yet"
+      : workspace.placement === "remote"
+        ? "Workspace cost unavailable"
+        : "Home shows a total for Cloud workspaces only";
   return (
-    <Tooltip label="Workspace cost unavailable">
-      <span className="text-fg3" aria-label="Cost unavailable">
-        —
+    <Tooltip label={label}>
+      <span className="text-fg3" aria-label={cost ? undefined : "Cost unavailable"}>
+        {cost ? formatAgentCost(cost.totalUsd) : "—"}
       </span>
     </Tooltip>
   );
@@ -160,16 +187,7 @@ export function DashboardPlacement({
   machine?: DashboardRow["machine"];
   active: boolean;
 }) {
-  const cloud = isCloudWorkspace(workspace.path);
-  const snapshot = useCallback(() => {
-    const target = parseCloudWorkspaceKey(workspace.path);
-    return target ? cloudWorkspaceDocument(target) : undefined;
-  }, [workspace.path]);
-  const document = useSyncExternalStore(
-    active && cloud ? subscribeCloudWorkspaces : inert,
-    snapshot,
-    snapshot,
-  );
+  const document = useDashboardCloudWorkspace(workspace.path, active);
   if (machine) {
     const away = machineAway(machine), label = away ? `${machine.name} · ${away}` : machine.name;
     return (
@@ -178,7 +196,7 @@ export function DashboardPlacement({
       </Tooltip>
     );
   }
-  if (!cloud) return null;
+  if (!isCloudWorkspace(workspace.path)) return null;
   const label = `Cloud${document ? ` · ${document.status.replaceAll("_", " ")}` : " workspace"}`;
   return (
     <Tooltip label={label}>
