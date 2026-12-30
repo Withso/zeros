@@ -69,6 +69,7 @@ const RESUME_EXPIRES_MS = 24 * 60 * 60_000;
 const stoppedSince = (error: unknown) => httpStatus(error) === 409 && (error as { code?: unknown }).code === "workspace_stopped";
 const refusal = (error: unknown) => [401, 403].includes(httpStatus(error))
   ? "This message wasn't sent. Check your cloud access and retry."
+  : httpStatus(error) === 413 ? "This message is too large."
   : "This message wasn't accepted. Retry to send it again.";
 const AGENT_NAMES = { claude: "Claude", codex: "Codex", cursor: "Cursor" } as const;
 /** 409 agent_login_required (never inboxed): the sender connects their own account, or (Creator pays) the Creator must.

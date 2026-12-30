@@ -467,16 +467,17 @@ export function createApp(
     );
   }
 
-  // Cap ordinary request bodies BEFORE auth or handlers can inspect them.
-  // Feedback's larger ceiling is installed only after authentication below:
-  // an anonymous caller must not make the service buffer a multi-MiB body.
+  // Larger bodies are limited by their routes after authentication, so
+  // anonymous requests cannot make us buffer them. Stop keeps the default.
+  const promptPath = /^\/v1\/cloud-v2\/workspaces\/[0-9a-fA-F-]{36}\/prompts$/;
   const defaultBodyLimit = bodyLimit({ maxSize: 256 * 1024 });
   const pushBodyLimit = bodyLimit({ maxSize: 4096, onError: c =>
     c.json({ error: { code: "payload_too_large", message: "Request is too large." } }, 413) });
   const feedbackBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024 });
   app.use("/v1/*", async (c, next) => {
     if (c.req.path.startsWith("/v1/ios/push/")) return pushBodyLimit(c, next);
-    if (feedbackRoutes.some(({ path }) => c.req.path === path) || (c.req.method === "POST" && isLocalCommandResultPath(c.req.path))) {
+    if (feedbackRoutes.some(({ path }) => c.req.path === path) ||
+        (c.req.method === "POST" && (isLocalCommandResultPath(c.req.path) || promptPath.test(c.req.path)))) {
       await next();
       return;
     }
