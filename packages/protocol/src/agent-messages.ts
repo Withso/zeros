@@ -163,8 +163,8 @@ export interface LocalMessageNote extends LocalMessageChatRef {
   status?: string;
   reason?: string;
   failureKind?: "sign_in" | "usage_limit" | "missing_program" | "other";
-  /** Other interrupted Local chats reported in this same message. */
-  alsoStopped?: LocalMessageChatRef[];
+  /** Other Local outcomes deferred until the same open. Older entries share the first row's status. */
+  alsoStopped?: (LocalMessageChatRef & Pick<LocalMessageNote, "status" | "reason" | "failureKind">)[];
   /** `question`/`permission`: the waiting card. `check`: the title says which checks, on which pull request. */
   cardId?: string;
   cardKind?: string;
@@ -562,7 +562,7 @@ function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource
       (message.turnSummary == null || isTurnSummary(message.turnSummary)) &&
       [message.localFrom, message.localNote].every(ref => ref == null || isRecord(ref) && isLocalChatRef(ref) &&
         optionalStrings(ref, ["status", "reason", "failureKind", "cardId", "cardKind", "cardTitle"]) &&
-        optionalArray(ref.alsoStopped, isLocalChatRef));
+        optionalArray(ref.alsoStopped, item => isRecord(item) && isLocalChatRef(item) && optionalStrings(item, ["status", "reason", "failureKind"])));
     case "thinking": return isString(message.text);
     case "tool": return isString(message.title) &&
       (source === "local" ? optionalStrings(message, ["toolCallId", "status"]) :

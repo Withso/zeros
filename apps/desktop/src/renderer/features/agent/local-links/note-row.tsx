@@ -18,7 +18,9 @@ const LABELS = {
 export function LocalNoteRow({ note }: { note: LocalMessageNote }) {
   if (note.alsoStopped?.length) return <>
     <NoteRow note={note} />
-    {note.alsoStopped.map(ref => <NoteRow key={ref.chatId} note={{ ...note, ...ref }} />)}
+    {note.alsoStopped.map(ref => <NoteRow key={ref.chatId} note={ref.status
+      ? { ...ref, event: "done" }
+      : { ...note, ...ref }} />)}
   </>;
   return note.elsewhere ? <WorkOverRows work={note.elsewhere} /> : <NoteRow note={note} />;
 }

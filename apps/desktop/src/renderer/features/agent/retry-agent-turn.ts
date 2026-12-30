@@ -264,6 +264,7 @@ export async function retryAgentTurn(
       prompt.autoAction,
     ];
     if (wakeIntent) sendArgs[9] = wakeIntent;
+    if (request.resumeAs) sendArgs[13] = request.resumeAs.id;
     await deps.sessions.sendPrompt(...sendArgs);
   } finally {
     pending.delete(chatId);

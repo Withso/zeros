@@ -83,6 +83,7 @@ import { chatChangeTargets } from "../../state/chat-change-targets";
 import { TranscriptRereads, transcriptNoticeReader } from "./transcript-rereads";
 import { CloudCatchUp, isCloudCatchUp } from "./cloud-catch-up";
 import { mergeStreamingWindow } from "./cloud-stream-gap";
+import { isResumedMessageId } from "../../../../shared/resumed-message";
 import type { LocalToolFrame } from "../../../../shared/local-tool-output";
 import { LocalToolResults } from "./local-tool-results";
 import { chatInView, subscribeChatsInView } from "./chat-unread";
@@ -2716,6 +2717,7 @@ export function AgentSessionsProvider({
       preferredFollowUp = "queue",
       onCommitted,
       admitEdit,
+      localResumeId,
     ) => {
       // First, before queue admission, the optimistic bubble, credential
       // preparation or any bridge dispatch. Throwing keeps the composer draft.
@@ -2741,6 +2743,8 @@ export function AgentSessionsProvider({
       if (cloudTarget && !hasCloudWorkspaceAccountAccess(cloudTarget.organizationId))
         throw new Error("Cloud workspace run access is required to send a message");
       const cloudSend = cloudComputerV2 && cloudTarget !== null;
+      // A Local follow names the resumed turn before it starts, including when it passes through the queue.
+      const resumeId = cloudTarget ? undefined : localResumeId ?? (flushBubbleId && isResumedMessageId(flushBubbleId) ? flushBubbleId : undefined);
       if (admitEdit) {
         if (!bridge || !original?.agentId || cloudSend && !cloudPrompts.available(chatId)) throw new Error("Edited message wasn't sent");
         await prepareForSend(chatId, wakeIntent);
@@ -2823,7 +2827,7 @@ export function AgentSessionsProvider({
         entrySlot.status !== "streaming"
       ) {
         const message: AgentTextMessage = {
-          id: flushBubbleId ?? replacementId ?? `user-${crypto.randomUUID()}`,
+          id: flushBubbleId ?? replacementId ?? resumeId ?? `user-${crypto.randomUUID()}`,
           kind: "text",
           role: "user",
           text: displayText ?? text,
@@ -2899,7 +2903,7 @@ export function AgentSessionsProvider({
           ...queueFacts,
         })
       ) {
-        const bubbleId = replacementId ?? `queued-${Date.now()}-${Math.random()
+        const bubbleId = replacementId ?? resumeId ?? `queued-${Date.now()}-${Math.random()
           .toString(36)
           .slice(2, 8)}`;
         const presentation = replacementId ? "active-turn" : cloudSend ? "follow-up" : queuedPromptPresentation({
@@ -2991,7 +2995,7 @@ export function AgentSessionsProvider({
           : null;
         if (slot?.agentId && park && ensureSessionRef.current) {
           const bubbleId =
-            flushBubbleId ?? replacementId ??
+            flushBubbleId ?? replacementId ?? resumeId ??
             `queued-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           if (!flushBubbleId) {
             const presentation = replacementId ? "active-turn" : cloudSend ? "follow-up" : queuedPromptPresentation({
@@ -3248,7 +3252,7 @@ export function AgentSessionsProvider({
           : undefined;
         const userMessage: AgentTextMessage = {
           id: flushedCloud?.retryAdmission ? `user-${crypto.randomUUID()}`
-            : replacementId ?? admissionPlaceholder?.id ?? (cloudSend && flushBubbleId ? flushBubbleId : `user-${crypto.randomUUID()}`),
+            : replacementId ?? resumeId ?? admissionPlaceholder?.id ?? (cloudSend && flushBubbleId ? flushBubbleId : `user-${crypto.randomUUID()}`),
           kind: "text",
           role: "user",
           text: displayText ?? text,

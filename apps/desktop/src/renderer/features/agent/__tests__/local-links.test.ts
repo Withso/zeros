@@ -453,6 +453,13 @@ describe("Local link identity and presentation", () => {
       expect(html).not.toContain("data-local-link-pill");
     }
 
+    const batch = render(h(TextMessage, {
+      message: { ...message, localNote: { ...ref, event: "done", status: "failed", reason: "Usage limit",
+        alsoStopped: [{ ...ref, chatId: "other", status: "completed" }] } }, ctx,
+    }));
+    expect(batch).toContain("Chat finished");
+    expect(batch.match(/Usage limit/g)).toHaveLength(1);
+
     const linkedNote = render(h(TextMessage, {
       message: { ...message, localNote: { ...ref, event: "permission", cardTitle: "Run: zeros local chat status zeros-dev://chat/claude" } }, ctx,
     }));
