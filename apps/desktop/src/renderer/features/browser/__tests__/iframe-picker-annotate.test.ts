@@ -690,6 +690,8 @@ describe("Annotate finds a part again", () => {
     ["is gone when another row, made of plain boxes, says the same with the same words beside it", boxes(["Rye", "Open"], ["Oat", "Late"], ["Spelt", "Open"]), "body > div > div:nth-of-type(2) b", boxes(["Rye", "Late"], ["Oat", "Open"], ["Spelt", "Open"]), null],
     ["moves with its row when the only word like it moved along", orders(["Rye", "Open"], ["Lemon cake", "Late"]), "tr:nth-of-type(2) span", orders(["Spelt", "Open"], ["Rye", "Open"], ["Lemon cake", "Late"]), "tr:nth-of-type(3) span"],
     ["moves when its words name it by themselves", `<p>Rye</p><p>${LONG}</p>`, "p:nth-of-type(2)", `<p>Spelt</p><p>Rye</p><p>${LONG}</p>`, "p:nth-of-type(3)"],
+    ["is gone when the entry that took its place in a plain list says the same", "<h3>Lemon cake</h3><p><b>Late</b></p><h3>Rye</h3><p>Open</p>", "b", "<h3>Rye</h3><p><b>Late</b></p><h3>Oat</h3><p>Open</p>", null],
+    ["is found by its id when everything around it is new", `<h1>Sales</h1><p>Bread</p><p><button id="order">Order flour</button></p>`, "button", `<h1>Sales, week 12</h1><p><button id="order">Order flour</button></p>`, "button"],
     ["is gone with its numbered step, when the next one takes its number", steps("Mix", "Knead", "Bake"), "#step-2 h3", steps("Mix", "Bake"), null],
     ["is gone as a numbered step, when the next one takes its number", steps("Mix", "Knead", "Bake"), "#step-2", steps("Mix", "Bake"), null],
     ["moves with its step to another number", steps("Mix", "Knead"), "#step-2 h3", steps("Weigh", "Mix", "Knead"), "#step-3 h3"],

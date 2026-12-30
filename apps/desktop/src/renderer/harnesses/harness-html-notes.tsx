@@ -29,7 +29,7 @@ const PAGE = `<!doctype html><html><head><link rel="stylesheet" href="bakery.css
   <p class="over">Weekly report</p><h1>Bakery sales</h1><p id="intro">Bread sold best on Saturday. Cakes were quiet until the weekend.</p>
   <table><thead><tr><th>Item</th><th>Sold</th><th>Change</th></tr></thead>
   <tbody><tr><td>Sourdough</td><td>412</td><td>+12%</td></tr><tr><td>Croissant</td><td>388</td><td>+4%</td></tr><tr><td>Lemon cake</td><td>71</td><td>−9%</td></tr></tbody></table>
-  <p><button onclick="document.title='ran'">Order flour</button></p></main></body></html>`;
+  <p><button id="order" onclick="document.title='ran'">Order flour</button></p></main></body></html>`;
 const CSS = `body{margin:0;font:15px/1.6 system-ui;background:floralwhite;color:black}main{max-width:560px;margin:40px auto;padding:0 24px}
   .over{margin:0;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:sienna}h1{margin:4px 0 8px;font-size:30px}
   table{width:100%;margin:20px 0;border-collapse:collapse}th,td{padding:8px 0;border-bottom:1px solid wheat;text-align:left}button{padding:8px 14px;border:0;border-radius:8px;background:sienna;color:white;font:inherit}`;
