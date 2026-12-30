@@ -66,7 +66,7 @@ function lastSent(op: string): Record<string, unknown> {
   return all[all.length - 1];
 }
 
-type Pick = { tag: string; colorIndex: number; missing: boolean; selector: string; text?: string; hasShadowRoot: boolean };
+type Pick = { tag: string; colorIndex: number; mark: number; missing: boolean; selector: string; text?: string; hasShadowRoot: boolean };
 function lastPicks(): Pick[] {
   return lastSent("picks-changed").picks as Pick[];
 }
@@ -253,6 +253,43 @@ describe("Annotate picking: click and ⇧ click", () => {
     key("keyup", "Shift");
     fromParent("flush-batch");
     expect(sent("batch-selected")).toHaveLength(1);
+  });
+
+  it("numbers its marks, and each keeps its number while it follows its part", async () => {
+    const marks = () => lastPicks().map((p) => p.mark);
+    click($("button"));
+    await flush();
+    const [first] = marks();
+    expect([Number.isSafeInteger(first), (lastSent("single-selected").payload as Pick).mark]).toEqual([true, first]);
+    click($("input"), { shiftKey: true });
+    await flush();
+    const [, second] = marks();
+    expect([marks()[0], second > first]).toEqual([first, true]);
+    key("keyup", "Shift");
+    expect((lastSent("batch-selected").elements as Pick[]).map((p) => p.mark)).toEqual([first, second]);
+    // Up to the form, and the page puts something before it.
+    key("keydown", "ArrowUp");
+    await flush();
+    $("form").before(document.createElement("form"));
+    await flush();
+    expect([lastPicks().map((p) => p.tag), marks()]).toEqual([["button", "form"], [first, second]]);
+    // Dropped and picked again is another one, in the same colour.
+    click($("button"), { shiftKey: true });
+    click($("button"), { shiftKey: true });
+    await flush();
+    expect([lastPicks().map((p) => p.colorIndex), marks()[0], marks()[1] > second]).toEqual([[1, 0], second, true]);
+  });
+
+  it("takes the numbers back from the window, and goes on after them", async () => {
+    const held = (selector: string, mark: unknown) => ({ selector, tag: "button", text: "Continue", colorIndex: 0, click: { x: 1, y: 1 }, mark }), later = Date.now() + 1e6;
+    fromParent("set-picks", { picks: [held("form button", later), held("#gone", 7), held("#older", undefined), held("#other", "7")] });
+    await flush();
+    const [found, gone, older, other] = lastPicks().map((p) => p.mark);
+    expect([found, gone]).toEqual([later, 7]);
+    click($("input"), { shiftKey: true });
+    await flush();
+    expect(new Set([found, gone, older, other, lastPicks()[4].mark]).size).toBe(5);
+    expect(lastPicks()[4].mark).toBeGreaterThan(later);
   });
 
   it("keeps a parent and its child picked together", async () => {

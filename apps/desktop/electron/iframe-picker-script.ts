@@ -22,8 +22,9 @@
 //   picks-changed {picks, reason, active, page}
 //                                   every pick-list change the page makes
 //                                   itself (coalesced); each pick carries
-//                                   colorIndex (0-7), text and missing; page: the
-//                                   address that this is about, here and in every other
+//                                   colorIndex (0-7), text, missing and mark, the
+//                                   number that stays its own; page: the address
+//                                   that this is about, here and in every other
 //   space-held {held}               Space pauses / resumes picking
 //   pin-hover {id|null, rect?}, pin-click {id, rect?}  rect: the pin's
 //                                   viewport box
@@ -130,8 +131,10 @@ export const PICKER_SCRIPT = `
   var spaceHeld = false;
   // Ordered picks. The order is the parent's selectedElements order, so
   // remove-selection-at and fork indices address the same pick. Each pick is
-  // { el, click, colorIndex, payload, selector, tag, text, around, version, missing, lastTry, misses, box }.
+  // { el, click, colorIndex, mark, payload, selector, tag, text, around, version, missing, lastTry, misses, box }.
   var picks = [];
+  // Each pick gets the next number and keeps it. By the clock, so that the picker of a later document never gives one again.
+  var lastMark = Date.now();
   // The pick ↑/↓ act on: the last one added or moved.
   var activePick = -1;
   var litPick = -1;
@@ -1107,6 +1110,7 @@ export const PICKER_SCRIPT = `
       el: null,
       click: { x: point.x, y: point.y },
       colorIndex: colorIndex,
+      mark: ++lastMark,
       payload: null,
       selector: "",
       tag: "",
@@ -1148,6 +1152,7 @@ export const PICKER_SCRIPT = `
     }
     var out = Object.assign({}, p.payload);
     out.colorIndex = p.colorIndex;
+    out.mark = p.mark;
     out.missing = Boolean(p.missing);
     return out;
   }
@@ -1222,7 +1227,10 @@ export const PICKER_SCRIPT = `
     }
     flushPicksPost();
     var payload = buildPickPayload(target, point, alt);
-    if (!alt || !isLocalDevPage()) payload.colorIndex = picks.length > 0 ? picks[0].colorIndex : 0;
+    if (!alt || !isLocalDevPage()) {
+      payload.colorIndex = picks.length > 0 ? picks[0].colorIndex : 0;
+      if (picks.length > 0) payload.mark = picks[0].mark;
+    }
     postToParent("single-selected", { payload: payload });
     scheduleRender();
   }
@@ -1316,10 +1324,13 @@ export const PICKER_SCRIPT = `
     for (var i = 0; Array.isArray(list) && i < list.length && picks.length < MAX_PICKS; i++) {
       var raw = list[i];
       if (!raw || typeof raw.selector !== "string" || raw.selector.length > 8192 || !raw.click) continue;
+      var mark = Number.isSafeInteger(raw.mark) && raw.mark > 0 ? raw.mark : ++lastMark;
+      lastMark = Math.max(lastMark, mark);
       picks.push({
         el: null,
         click: { x: Number(raw.click.x) || 0, y: Number(raw.click.y) || 0 },
         colorIndex: Math.floor(Number(raw.colorIndex)) || 0,
+        mark: mark,
         payload: raw,
         selector: raw.selector,
         tag: typeof raw.tag === "string" ? raw.tag : "",

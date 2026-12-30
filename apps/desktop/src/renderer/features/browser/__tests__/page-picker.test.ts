@@ -43,7 +43,7 @@ async function frame(url = PAGE): Promise<World> {
   Object.defineProperties(node, { clientWidth: { value: 800 }, clientHeight: { value: 600 }, offsetWidth: { value: 800 }, offsetHeight: { value: 600 } });
   node.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }) as DOMRect;
   node.contentWindow!.postMessage = ((message: Record<string, unknown>) => { made.posts.push(message); }) as never;
-  made.hears = (data, origin = new URL(url).origin, source = node.contentWindow) => act(async () => { window.dispatchEvent(new MessageEvent("message", { data, origin, source: source as Window })); });
+  made.hears = (data, origin = new URL(url).origin, source = node.contentWindow) => act(async () => { for (const one of [data].flat()) window.dispatchEvent(new MessageEvent("message", { data: one, origin, source: source as Window })); });
   made.anew = () => act(async () => made.page.reload!());
   await act(async () => { node.dispatchEvent(new Event("load")); });
   return made;
@@ -58,7 +58,7 @@ async function elsewhere(url = PAGE): Promise<World> {
   }
   made.draw = async change => { set = { ...set, ...change }; await act(async () => root.render(createElement(Probe))); };
   Object.defineProperty(made, "posts", { get: () => native.asked.flatMap(([, args]) => args.do === "say" ? [args.message] : []) });
-  made.hears = (message, origin = new URL(url).origin) => act(async () => native.hears({ tab, origin, keys: true, said: [JSON.stringify(message)] }));
+  made.hears = (message, origin = new URL(url).origin) => act(async () => native.hears({ tab, origin, keys: true, said: [message].flat().map(one => JSON.stringify(one)) }));
   made.anew = async () => { loaded += 1; await made.draw({}); };
   await made.draw({});
   return made;
@@ -137,30 +137,46 @@ describe.each([["a frame of the window", frame], ["a page of another computer", 
 
   it("keeps what was picked on another page as it was, and takes the page's word for its own, whichever marks go or come", async () => {
     const SHOP = "http://localhost:3000/shop", now = () => world.page.selectedElements.map(({ selector, href, unchecked }) => [selector, href === PAGE, unchecked === true]);
-    const at = (page: string, ...marks: Array<[string, number]>) => marks.map(([selector, colorIndex]) => pick(selector, { colorIndex, href: page }));
+    // Its number tells which one it is, whatever stands in its place now.
+    const at = (page: string, ...marks: Array<[string, number, number]>) => marks.map(([selector, colorIndex, mark]) => pick(selector, { colorIndex, mark, href: page }));
     const says = (reason: string, page: string, list: object[], active = list.length - 1) => world.hears({ type: "zeros:picker:picks-changed", reason, active, picks: list, page });
     await on();
-    await says("toggle", PAGE, at(PAGE, ["#a", 0], ["#b", 1], ["#c", 2]));
+    await says("toggle", PAGE, at(PAGE, ["#a", 0, 1], ["#b", 1, 2], ["#c", 2, 3]));
     await vi.waitFor(() => expect(world.page.selectedElements.every(({ screenshot }) => screenshot)).toBe(true));
     const taken = native.asked.filter(([, { rect }]) => rect).length;
-    await says("resolved", SHOP, at(SHOP, ["#a4", 0], ["#b4", 1], ["#c4", 2]));
+    await says("resolved", SHOP, at(SHOP, ["#a4", 0, 1], ["#b4", 1, 2], ["#c4", 2, 3]));
     expect(now()).toEqual([["#a", true, true], ["#b", true, true], ["#c", true, true]]);
     // The person drops the second one, adds one of this page, and goes to the part around that.
-    await says("toggle", SHOP, at(SHOP, ["#a4", 0], ["#c4", 2], ["#d", 1]));
+    await says("toggle", SHOP, at(SHOP, ["#a4", 0, 1], ["#c4", 2, 3], ["#d", 1, 4]));
     expect(now()).toEqual([["#a", true, true], ["#c", true, true], ["#d", false, false]]);
-    await says("move", SHOP, at(SHOP, ["#a4", 0], ["#c4", 2], ["#row", 1]));
-    await world.hears({ type: "zeros:picker:batch-selected", elements: at(SHOP, ["#a4", 0], ["#c4", 2], ["#row", 1]), click: { x: 1, y: 1 }, page: SHOP });
+    await says("move", SHOP, at(SHOP, ["#a4", 0, 1], ["#c4", 2, 3], ["#row", 1, 4]));
+    await world.hears({ type: "zeros:picker:batch-selected", elements: at(SHOP, ["#a4", 0, 1], ["#c4", 2, 3], ["#row", 1, 4]), click: { x: 1, y: 1 }, page: SHOP });
     expect(now()).toEqual([["#a", true, true], ["#c", true, true], ["#row", false, false]]);
     // An arrow key moves the frame of the first one here. That is no word about where it was picked.
-    await says("move", SHOP, at(SHOP, ["#table", 0], ["#c4", 2], ["#row", 1]), 0);
+    await says("move", SHOP, at(SHOP, ["#table", 0, 1], ["#c4", 2, 3], ["#row", 1, 4]), 0);
     expect(now()).toEqual([["#a", true, true], ["#c", true, true], ["#row", false, false]]);
     // Of what isn't there, no picture is taken.
     expect(native.asked.filter(([, { rect }]) => rect).length - taken).toBeLessThanOrEqual(3);
-    await says("resolved", PAGE, at(PAGE, ["#a2", 0], ["#c2", 2], ["#x", 1]));
+    await says("resolved", PAGE, at(PAGE, ["#a2", 0, 1], ["#c2", 2, 3], ["#x", 1, 4]));
     expect(now()).toEqual([["#a2", true, false], ["#c2", true, false], ["#row", false, true]]);
     // A click starts over, also with the colour of the first.
-    await says("click", SHOP, at(SHOP, ["#e", 0]));
+    await says("click", SHOP, at(SHOP, ["#e", 0, 5]));
     expect(now()).toEqual([["#e", false, false]]);
+  });
+
+  it("tells marks apart by their number alone, and takes one without for new", async () => {
+    const SHOP = "http://localhost:3000/shop", now = () => world.page.selectedElements.map(({ selector, screenshot, unchecked }) => [selector, screenshot, unchecked === true]);
+    const says = (reason: string, page: string, ...list: object[]) => ({ type: "zeros:picker:picks-changed", reason, active: list.length - 1, picks: list, page });
+    await on();
+    await world.hears(says("click", PAGE, pick("#a", { mark: 1 })));
+    expect(now()).toEqual([["#a", "data:image/png;base64,AAAA", false]]);
+    native.shot = "data:image/png;base64,SHOP";
+    // Both before the window draws again. The second one stands elsewhere by then, and reads like the first of the other page.
+    await world.hears([says("toggle", SHOP), says("toggle", SHOP, pick("#rye", { mark: 2, href: SHOP })), says("resolved", SHOP, pick("#rye2", { mark: 2, href: SHOP }))]);
+    expect(now()).toEqual([["#rye2", "data:image/png;base64,SHOP", false]]);
+    await world.hears(says("resolved", PAGE, pick("#a", { mark: 2 }), pick("#b", { colorIndex: 1, mark: 2 }), pick("#c", { colorIndex: 2, mark: "2" })));
+    // Each number stands for one, and what isn't a number for none.
+    expect(now().map(([selector, , unchecked]) => [selector, unchecked])).toEqual([["#rye2", true], ["#b", false], ["#c", false]]);
   });
 
   it("follows the page with what Canvas has picked", async () => {
@@ -174,10 +190,10 @@ describe.each([["a frame of the window", frame], ["a page of another computer", 
   it("takes no picture of a part that is on another page", async () => {
     await on();
     native.shot = null;
-    await world.hears({ ...picks("click", "#title"), page: PAGE });
+    await world.hears({ ...picks("click"), picks: [pick("#title", { mark: 1 })], page: PAGE });
     native.shot = "data:image/png;base64,SHOP";
     native.asked.length = 0;
-    await world.hears({ ...picks("resolved", "#row"), page: "http://localhost:3000/shop" });
+    await world.hears({ ...picks("resolved"), picks: [pick("#row", { mark: 1 })], page: "http://localhost:3000/shop" });
     expect([picked(), native.asked.filter(([, { rect }]) => rect)]).toEqual([[["#title", undefined]], []]);
   });
 

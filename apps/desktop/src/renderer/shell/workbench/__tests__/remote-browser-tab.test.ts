@@ -615,9 +615,9 @@ it("takes the picture of a part where it stands in the page that loaded again, h
 
 it.each([false, true])("leaves an open note to the page it was made on, and asks that one again once it is back (back: %s)", async (back) => {
   const { frame } = await annotates(), shop = "http://localhost:5173/shop";
-  const at = (selector: string, page: string) => hears(frame, "picks-changed", { reason: "resolved", active: 0, picks: [pick(selector, { href: page })], page });
+  const at = (selector: string, page: string) => hears(frame, "picks-changed", { reason: "resolved", active: 0, picks: [pick(selector, { href: page, mark: 1 })], page });
   const sought = () => did("say").map(({ message }) => message as { type: string; picks: Array<{ selector: string }> }).filter(({ type }) => type === "zeros:picker:set-picks").map(({ picks }) => picks.map(({ selector }) => selector));
-  await picks(frame, "#title");
+  await picks(frame, "#title", { mark: 1 });
   await writes("Make it larger");
   // With Space the person goes on in the page, which loads nothing. Its row 4 reads the same.
   await space("keydown");

@@ -24,13 +24,14 @@ import { browserChatTitle, openChatFromBrowserCard } from "./browser-element-cha
 import { CHAT_UNAVAILABLE_COPY } from "./browser-notice-copy";
 import {
   ANNOTATE_NOTE_ITEMS_MAX,
-  annotateElementsOf,
+  annotateElementsOfPage,
   annotateId,
   annotateItemsAt,
   annotatePinSpec,
   annotatePinTargets,
   elementItemFromPick,
   noteItemsInOrder,
+  ofItsPage,
   reconcilePickIds,
   segmentItemIds,
   segmentsHaveText,
@@ -643,16 +644,16 @@ export function useAnnotateSession({
     };
     if (annotating) {
       for (const entry of pageNotes) {
-        if (entry.id !== noteRef.current?.noteId) ask(annotatePinSpec(entry), annotateElementsOf(noteItemsInOrder(entry.segments, entry.items)));
+        if (entry.id !== noteRef.current?.noteId) ask(annotatePinSpec(entry), annotateElementsOfPage(noteItemsInOrder(entry.segments, entry.items), entry.pageUrl));
       }
       // The open note names these without a live pick on the page.
-      const open = annotateElementsOf(openItems ?? []);
+      const open = annotateElementsOfPage(openItems ?? [], pageKey ?? "");
       if (open.length > 0) ask({ id: openNotePin(noteKey), number: 1, quiet: true, targets: annotatePinTargets(open) }, open);
     }
     const question = JSON.stringify([annotating, [...askedRef.current], specs.map(({ targets, ...spec }) => [spec, targets.map(({ selector: _place, ...part }) => part)])]);
     setPins(specs, question === questionRef.current);
     questionRef.current = question;
-  }, [annotating, pageNotes, setPins, note?.noteId, noteKey, openItems]);
+  }, [annotating, pageNotes, pageKey, setPins, note?.noteId, noteKey, openItems]);
 
   const onPinsStatus = useCallback((pins: PickerPinStatus[], page?: string) => {
     // A page can change its content before this window hears of its new address.
@@ -1048,10 +1049,10 @@ export function useAnnotateSession({
     [note?.baseItems, pickItems],
   );
 
-  /** The page in front hasn't found a part again yet: its place isn't sent. On a page that isn't open, nobody can look for it. */
+  /** The page in front hasn't found a part again yet: its place isn't sent. For one of a page that isn't open, nobody can look. */
   const toSend = useCallback((ofPage: string, items: AnnotateItem[]) => items.map((item) => {
     if (item.kind !== "element") return item;
-    if (pages.key(ofPage) === pageKey) return said.has(item.id) ? item : { ...item, selector: "" };
+    if (pages.key(ofPage) === pageKey && ofItsPage(item, ofPage)) return said.has(item.id) ? item : { ...item, selector: "" };
     return [...placesSaid].some((there) => there.has(item.id)) ? item : { ...item, unchecked: true };
   }), [pages, pageKey, said]);
 

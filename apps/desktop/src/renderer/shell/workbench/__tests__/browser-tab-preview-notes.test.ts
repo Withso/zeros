@@ -84,8 +84,10 @@ async function open(scope: string, from = ORIGIN) {
   const asked: Array<Record<string, unknown>> = [];
   vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(((message: Record<string, unknown>) => { asked.push(message); }) as never);
   /** What the picker in the page says. */
-  const hears = async (op: string, more: object) => {
-    await act(async () => window.dispatchEvent(new MessageEvent("message", { source: frame.contentWindow, origin: from, data: { type: `zeros:picker:${op}`, ...more } })));
+  const hears = (op: string, more: object) => hearsAtOnce([op, more]);
+  /** All of it before the window draws again. */
+  const hearsAtOnce = async (...said: Array<[string, object]>) => {
+    await act(async () => { for (const [op, more] of said) window.dispatchEvent(new MessageEvent("message", { source: frame.contentWindow, origin: from, data: { type: `zeros:picker:${op}`, ...more } })); });
     await settle();
   };
   const note = (url: string) => {
@@ -104,7 +106,7 @@ async function open(scope: string, from = ORIGIN) {
     return item.kind === "element" ? item.selector : null;
   };
   const noted = async (url: string) => { let id = ""; await act(async () => { id = note(url); }); await settle(); return id; };
-  return { tab, now, goes, noted, says, host, asked, hears };
+  return { tab, now, goes, noted, says, host, asked, hears, hearsAtOnce };
 }
 
 it.each([["Local", LOCAL], ["Cloud", CLOUD]])("takes the word of the preview in front for where a note's part stands, and of no other page (%s)", async (_place, scope) => {
@@ -137,7 +139,7 @@ it("goes with a cloud preview to its next page, and hears nothing of the old one
 // A note that is being written, while the app in the page goes on without loading.
 
 const pick = (from: string, path: string, selector: string, change: object = {}) => ({
-  selector, tag: "button", componentName: null, rect: { x: 10, y: 20, width: 90, height: 30 }, click: { x: 12, y: 22 }, altKey: false, hasShadowRoot: false, href: `${from}${path}`, colorIndex: 0, text: "Edit", ...change,
+  selector, tag: "button", componentName: null, rect: { x: 10, y: 20, width: 90, height: 30 }, click: { x: 12, y: 22 }, altKey: false, hasShadowRoot: false, href: `${from}${path}`, colorIndex: 0, mark: 1, text: "Edit", ...change,
 });
 const openNote = () => document.querySelector<HTMLElement>("[data-annotate-note]:not([aria-hidden])");
 const writes = async (words: string) => {
@@ -202,7 +204,7 @@ it.each(PAGES.flatMap((page) => [true, false].flatMap((saved) => [false, true].m
     await writes("Make it larger");
   }
   await goes(SHOP);
-  const total = pick(from, SHOP, "#total", { colorIndex: shift && !saved ? 1 : 0, text: "Total" }), page = `${from}${SHOP}`;
+  const total = pick(from, SHOP, "#total", { colorIndex: shift && !saved ? 1 : 0, mark: 2, text: "Total" }), page = `${from}${SHOP}`;
   if (shift) {
     // With ⇧ its picker keeps what it had, so it names that as well: what it took for the note's part here.
     const all = saved ? [total] : [pick(from, SHOP, "tr:nth-of-type(4) > button"), total];
@@ -213,4 +215,59 @@ it.each(PAGES.flatMap((page) => [true, false].flatMap((saved) => [false, true].m
     await hears("single-selected", { payload: total });
   }
   expect(await sends(host, saved ? /Send$/ : /^Add to chat$/)).toEqual(["selector: #edit", `url: ${from}${CART}`, NOT_CHECKED, "selector: #total", `url: ${from}${SHOP}`]);
+});
+
+it.each(PAGES.flatMap((page) => [false, true].map((shift) => [...page, shift] as const)))("keeps a new mark of the other page, and the note's own, when the page says more before the window draws again (%s, from %s at %s, with ⇧: %s)", async (_place, scope, from, shift) => {
+  const { goes, hears, hearsAtOnce, host } = await open(scope, from), page = `${from}${SHOP}`;
+  await hears("picks-changed", { reason: "click", active: 0, picks: [pick(from, CART, "#edit")], page: `${from}${CART}` });
+  await writes("Make it larger");
+  await goes(SHOP);
+  await hears("picks-changed", { reason: "resolved", active: 0, picks: [pick(from, SHOP, "tr:nth-of-type(4) > button")], page });
+  // It has the first colour as well, and reads the same.
+  const rye = (row: number) => ({ active: 0, picks: [pick(from, SHOP, `tr:nth-of-type(${row}) > button`, { mark: 2 })], page });
+  if (shift) await hearsAtOnce(["picks-changed", { reason: "toggle", active: -1, picks: [], page }], ["picks-changed", { reason: "toggle", ...rye(1) }]);
+  else await hearsAtOnce(["picks-changed", { reason: "click", ...rye(1) }], ["single-selected", { payload: rye(1).picks[0] }], ["picks-changed", { reason: "resolved", ...rye(2) }]);
+  // With ⇧ the person took the note's own out.
+  expect(await sends(host, /^Add to chat$/)).toEqual(shift
+    ? ["selector: tr:nth-of-type(1) > button", `url: ${page}`]
+    : ["selector: #edit", `url: ${from}${CART}`, NOT_CHECKED, "selector: tr:nth-of-type(2) > button", `url: ${page}`]);
+});
+
+it.each(PAGES)("adds what is clicked on the other page also where the note's own part stood (%s)", async (_place, scope, from) => {
+  const { goes, hears, host } = await open(scope, from), page = `${from}${SHOP}`, there = pick(from, SHOP, "#edit", { mark: 2 });
+  await hears("picks-changed", { reason: "click", active: 0, picks: [pick(from, CART, "#edit")], page: `${from}${CART}` });
+  await writes("Make it larger");
+  await goes(SHOP);
+  await hears("picks-changed", { reason: "click", active: 0, picks: [there], page });
+  await hears("single-selected", { payload: there });
+  expect(await sends(host, /^Add to chat$/)).toEqual(["selector: #edit", `url: ${from}${CART}`, NOT_CHECKED, "selector: #edit", `url: ${page}`]);
+});
+
+it.each(PAGES.flatMap((page) => (["⇧", "two clicks", "saved", "saved and opened"] as const).map((how) => [...page, how] as const)))("says of a mark of the other page that it wasn't checked, once the note's own page is back (%s, from %s at %s, %s)", async (_place, scope, from, how) => {
+  const { goes, hears, host, now, asked } = await open(scope, from), first = pick(from, CART, "#edit"), saved = how.startsWith("saved");
+  const total = pick(from, SHOP, "#total", { colorIndex: 1, mark: 2, text: "Total" }), last = pick(from, SHOP, "#last", { mark: 3, text: "Last" });
+  if (saved) {
+    let id = "";
+    await act(async () => {
+      const made = addAnnotateNote(scope, { pageUrl: now().url!, segments: [{ type: "text", text: "Make it larger " }, { type: "item", itemId: "a" }, { type: "item", itemId: "b" }], items: [{ ...first, kind: "element", id: "a" }, { ...total, kind: "element", id: "b" }] });
+      id = made.ok ? made.note.id : "";
+    });
+    await settle();
+    if (how === "saved and opened") await hears("pin-click", { id, rect: null });
+  } else {
+    await hears("picks-changed", { reason: "click", active: 0, picks: [first], page: `${from}${CART}` });
+    await writes("Make it larger");
+    await goes(SHOP);
+    if (how === "⇧") await hears("picks-changed", { reason: "toggle", active: 1, picks: [first, total], page: `${from}${SHOP}` });
+    else for (const one of [{ ...total, colorIndex: 0 }, last]) await hears("picks-changed", { reason: "click", active: 0, picks: [one], page: `${from}${SHOP}` });
+    await goes(CART);
+  }
+  // The cart has something like it, so it answers for all that it is asked about.
+  const rows = (parts: unknown[]) => parts.map((_part, index) => `li:nth-of-type(${index + 3}) > button`);
+  const pins = asked.filter(({ type }) => type === "zeros:picker:set-pins").at(-1)?.pins as Array<{ id: string; targets: unknown[] }> | undefined;
+  await hears("pins-status", { pins: (pins ?? []).map(({ id, targets }) => ({ id, found: true, places: rows(targets) })), page: `${from}${CART}` });
+  if (how === "⇧") await hears("picks-changed", { reason: "resolved", active: 1, picks: [{ ...first, selector: rows([1])[0] }, { ...total, selector: "li:nth-of-type(9)", href: first.href }], page: `${from}${CART}` });
+  if (how === "two clicks") await hears("picks-changed", { reason: "resolved", active: 0, picks: [{ ...last, selector: "li:nth-of-type(9)", href: first.href }], page: `${from}${CART}` });
+  const there = (selector: string) => [`selector: ${selector}`, `url: ${from}${SHOP}`, NOT_CHECKED];
+  expect(await sends(host, saved ? /Send$/ : /^Add to chat$/)).toEqual([`selector: ${rows([1])[0]}`, `url: ${from}${CART}`, ...there("#total"), ...how === "two clicks" ? there("#last") : []]);
 });

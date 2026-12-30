@@ -1,3 +1,4 @@
+import { maybeSameMark } from "./annotate-model";
 import type { SelectedElement } from "./use-iframe-webview";
 
 const SCREENSHOT_MAX = 2 * 1024 * 1024;
@@ -19,9 +20,9 @@ export function reusePickerScreenshots(
 ): SelectedElement[] {
   return next.map((element) => {
     const same = previous.filter((prior) =>
-      found && element.text
+      maybeSameMark(prior, element) && (found && element.text
         ? samePart(prior, element)
-        : prior.selector === element.selector && sameRect(prior.rect, element.rect),
+        : prior.selector === element.selector && sameRect(prior.rect, element.rect)),
     );
     return same.length === 1 && same[0].screenshot ? { ...element, screenshot: same[0].screenshot } : { ...element };
   });

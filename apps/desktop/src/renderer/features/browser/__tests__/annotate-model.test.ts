@@ -134,11 +134,27 @@ describe("reconcilePickIds", () => {
   });
 });
 
+describe("reconcilePickIds with numbered marks", () => {
+  const PAGE = "https://a.test/orders", at = (selector: string, mark: number, href = PAGE) => ({ selector, colorIndex: 0, mark, href });
+  const ids = (reason: string, ...next: Array<ReturnType<typeof at>>) => { let n = 0; return reconcilePickIds(["1"], [at("#a", 1)], next, reason, () => `new-${++n}`); };
+
+  it("goes by the number, wherever the part stands now", () => {
+    expect(ids("resolved", at("#b", 1))).toEqual(["1"]);
+    expect(ids("toggle", at("#a", 2), at("#b", 1))).toEqual(["new-1", "1"]);
+    expect(ids("resolved", at("#b", 2))).toEqual(["new-1"]);
+  });
+
+  it("knows a part that is clicked again, and not one of another page", () => {
+    expect(ids("click", at("#a", 2, `${PAGE}#top`))).toEqual(["1"]);
+    expect(ids("click", at("#a", 2, "https://a.test/stock"))).toEqual(["new-1"]);
+  });
+});
+
 describe("annotatePinSpec", () => {
   const note = (items: AnnotateNote["items"]): AnnotateNote => ({
     id: "n1",
     number: 3,
-    pageUrl: "http://localhost:3000/",
+    pageUrl: "http://localhost:3000/login",
     segments: [{ type: "text", text: "x" }, ...items.map((item) => ({ type: "item" as const, itemId: item.id }))],
     items,
     createdAt: 0,
@@ -154,6 +170,15 @@ describe("annotatePinSpec", () => {
     for (const around of ["", "|li Bread Buy"]) {
       expect(annotatePinSpec(note([{ ...element("a"), around }]))?.targets).toEqual([{ selector: "#a", tag: "button", text: "Continue", around }]);
     }
+  });
+
+  it("asks the note's page about nothing that was picked on another one", () => {
+    const own = (href: string, pageUrl = "http://localhost:3000/login?a") => (annotatePinSpec({ ...note([{ ...element("a"), href }]), pageUrl })?.targets.length ?? 0) === 1;
+    expect(annotatePinSpec(note([element("a"), { ...element("b"), href: "http://localhost:3000/stock" }]))?.targets.map(({ selector }) => selector)).toEqual(["#a"]);
+    // A preview says its own origin, which changes, and sometimes its capability.
+    for (const href of ["http://localhost:3000/login?a", "http://localhost:3000/login?a=#top", "https://preview.example.test/login?a&__zsr_cap=word"]) expect(own(href), href).toBe(true);
+    for (const href of ["http://localhost:3000/login", "http://localhost:3000/login?a=1", "https://preview.example.test/?a"]) expect(own(href), href).toBe(false);
+    expect([own("https://a.test/", "https://a.test/"), own("https://b.test/", "https://a.test/"), own("", "note.html")]).toEqual([true, false, true]);
   });
 
   it("pins a region note on its region, and nothing for a note without items", () => {

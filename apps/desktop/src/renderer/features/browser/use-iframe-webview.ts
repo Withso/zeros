@@ -51,7 +51,7 @@ import {
   type PickerRegionKey,
   type PickerViewport,
 } from "./picker-message-guard";
-import { annotatePageKey } from "./annotate-model";
+import { annotatePageKey, maybeSameMark } from "./annotate-model";
 import {
   onlyHistoryStep,
   reconcileObservedIframeHistory,
@@ -114,6 +114,8 @@ export interface SelectedElement {
   devicePixelRatio?: number;
   /** Annotate pick colour (index into ANNOTATE_PICK_COLORS). */
   colorIndex?: number;
+  /** The picker's own number for it, which stays with it. */
+  mark?: number;
   /** Leading page text, used to find the element again after a reload. */
   text?: string;
   /** What tells it from parts that read the same; empty when none did. For the picker only, never for the agent. */
@@ -1254,13 +1256,12 @@ export interface PickerPage {
 function picksOfTheirPage(said: string | undefined, shown: readonly SelectedElement[], picks: SelectedElement[]): SelectedElement[] {
   const page = said && annotatePageKey(said);
   if (!page) return picks;
-  let from = 0;
-  // The picker keeps their order and colours, and adds at the end.
+  const elsewhere = new Map(shown.filter(({ href }) => annotatePageKey(href) !== page).map((pick) => [pick.mark, pick]));
   return picks.map((pick) => {
-    const at = shown.findIndex(({ colorIndex }, i) => i >= from && colorIndex === pick.colorIndex);
-    if (at < 0) return pick;
-    from = at + 1;
-    return annotatePageKey(shown[at].href) === page ? pick : { ...shown[at], unchecked: true };
+    const known = pick.mark === undefined ? undefined : elsewhere.get(pick.mark);
+    // A number stands for one of them.
+    elsewhere.delete(pick.mark);
+    return known ? { ...known, unchecked: true } : pick;
   });
 }
 
@@ -1714,10 +1715,9 @@ export function usePagePicker(
         });
         if (!update) return;
         const shown = selectedElementsRef.current;
-        // A click starts over, so nothing in it is from before.
-        if (annotatesRef.current && update.reason !== "click") update.picks = picksOfTheirPage(of, shown, update.picks);
+        if (annotatesRef.current) update.picks = picksOfTheirPage(of, shown, update.picks);
         const same = update.reason === "resolved" && update.picks.length === shown.length &&
-          update.picks.every(({ tag, colorIndex }, i) => tag === shown[i].tag && colorIndex === shown[i].colorIndex);
+          update.picks.every((pick, i) => pick.tag === shown[i].tag && pick.colorIndex === shown[i].colorIndex && maybeSameMark(pick, shown[i]));
         if (behind && !same) return;
         soughtRef.current = null;
         const generation = documentGenerationRef.current;
