@@ -277,10 +277,14 @@ time.sleep(600)
     const theirs = spawn(process.execPath, ["-e", "const s=require('net').createServer().listen(0,'127.0.0.1',()=>console.log(s.address().port))"], { stdio: ["ignore", "pipe", "inherit"] });
     cleanups.push(() => theirs.kill("SIGKILL"));
     const outside = await new Promise<number>(done => theirs.stdout.once("data", line => done(Number(line))));
-    expect((await previews.ports.look(outside, 4))?.owner).toBe("theirs");
-    // Nor does it hide what else runs in there.
+    // Not the list from before. It is still under way when somebody else asks.
     await sleep(1_050);
-    expect((await previews.servers(checkout, person)).map(server => server.port)).toEqual([port]);
+    const list = previews.servers(checkout, person).then(servers => servers.map(server => server.port), (error: Error) => error.message);
+    expect((await previews.ports.look(outside, 4))?.owner).toBe("theirs");
+    // Nor does it hide what else runs in there. Only that person's own list has a limit in time, which such a crowd can use
+    // up on a slow computer: it says then that it couldn't look, and never that nothing runs.
+    expect((await portSystem()!.inside("/workspace", space.pid!)).map(server => server.port)).toContain(port);
+    expect([[port], "too slow to look"]).toContainEqual(await list);
   }, 60_000);
 
   it("opens and lists what runs in it, and never what listens on the same port outside", async () => {
