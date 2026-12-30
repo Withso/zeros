@@ -540,9 +540,8 @@ describe.runIf(process.platform === "linux")("every socket counts for as long as
       expect([sockets() - before, previews.connections.size]).toEqual([0, 0]);
     }
     const kept = Array.from({ length: 200 }, () => a.open(hung.port, { family: 4 }));
-    await pause(50);
+    await vi.waitFor(() => expect(kept.filter(id => a.kinds(id)[0] === "refused")).toHaveLength(200 - PREVIEW_HOST_LIMITS.person), 5_000);
     expect([sockets() - before <= PREVIEW_HOST_LIMITS.person, previews.connections.size]).toEqual([true, PREVIEW_HOST_LIMITS.person]);
-    expect(kept.filter(id => a.kinds(id)[0] === "refused")).toHaveLength(200 - PREVIEW_HOST_LIMITS.person);
     // Nor does one stay when the line drops, or while it is only being looked at.
     a.channel.close();
     expect([sockets() - before, previews.connections.size]).toEqual([0, 0]);
