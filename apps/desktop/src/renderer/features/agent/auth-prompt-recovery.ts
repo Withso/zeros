@@ -41,15 +41,35 @@ export class AuthPromptRecovery {
   }
 }
 
-export function lastUserPrompt(
-  messages: readonly AgentMessage[],
-): AgentTextMessage | undefined {
+const isSentPrompt = (message: AgentMessage | null | undefined): message is AgentTextMessage =>
+  message?.kind === "text" && message.role === "user" && !message.queued;
+
+/** The newest user row, also when it is another chat's note that joined the running turn. */
+export function newestUserRow(messages: readonly AgentMessage[]): AgentTextMessage | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message.kind === "text" && message.role === "user" && !message.queued)
-      return message;
+    if (isSentPrompt(message)) return message;
   }
   return undefined;
+}
+
+/** The message Retry and Resume send again. A turn that another chat's note joined still belongs to the person's own
+ * message in it. `opening`: the turn's first message, when it lies outside `messages`. */
+export function lastUserPrompt(
+  messages: readonly AgentMessage[],
+  opening?: AgentMessage | null,
+): AgentTextMessage | undefined {
+  const newest = newestUserRow(messages);
+  if (!newest) return isSentPrompt(opening) ? opening : undefined;
+  const turnId = newest.localNote && newest.steeredTurnId;
+  if (!turnId) return newest;
+  const isOwn = (message: AgentMessage | null | undefined): message is AgentTextMessage =>
+    isSentPrompt(message) && !message.localNote && !message.localFrom && (message.steeredTurnId ?? message.id) === turnId;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (isOwn(message)) return message;
+  }
+  return isOwn(opening) ? opening : newest;
 }
 
 // Compatibility for already-persisted provider failures. Ordinary assistant

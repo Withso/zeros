@@ -118,6 +118,35 @@ it("resumes the chat on screen", async () => {
   expect(agent()).toEqual(RESUMED);
 });
 
+/** Another chat ended while this one worked, and its note joined the running turn. */
+const joinedNote = (steeredTurnId: string): AgentMessage => ({ id: "note", kind: "text", role: "user", text: "Chat finished", createdAt: START + 2, steeredTurnId,
+  localNote: { chatId: "child", title: "Research", agentId: "codex", link: "zeros://chat/child", event: "done", status: "completed" } });
+
+it("keeps a turn's failure with the person's own message when another chat's note joined it", async () => {
+  useSessionsStore.setState({ sessions: { chat: { ...live, status: "ready", messages: [] } } });
+  await mount();
+  await act(async () => actions.setRetainedChatIds(["chat"]));
+  vi.mocked(RuntimeClient.prototype.request).mockImplementationOnce(async (message) => {
+    const { messages } = useSessionsStore.getState().sessions.chat!;
+    expect((message as unknown as Request).type).toBe("AGENT_PROMPT");
+    useSessionsStore.getState().patchSession("chat", { messages: [...messages, joinedNote(messages[0]!.id)] });
+    return { type: "AGENT_PROMPT_FAILED", agentId: "claude", sessionId: "live", executionId: "live", error: "The agent stopped" } as never;
+  });
+  await act(async () => actions.sendPrompt("chat", "Fix the race"));
+  const [own, note] = useSessionsStore.getState().sessions.chat!.messages;
+  expect(own).toMatchObject({ text: "Fix the race", recoveryFailure: { message: expect.stringContaining("The agent stopped") } });
+  expect(note).toEqual(joinedNote(own!.id));
+});
+
+it("resumes the person's own message when another chat's note joined the turn", async () => {
+  useSessionsStore.setState({ sessions: { chat: { ...live, messages: [...stopped.slice(0, 2), joinedNote("turn"), stopped[2]!] } } });
+  await mount();
+  await act(async () => actions.setRetainedChatIds(["chat"]));
+  expect(getLimitResumes()!.wait("chat")).toBe(true);
+  await pass(RESET - START + 3 * LIMIT_RESUME_TICK_MS);
+  expect(agent()).toEqual(RESUMED);
+});
+
 it("ends the wait when the person stops the chat, also after a restart", async () => {
   useSessionsStore.setState({ sessions: { chat: live } });
   await mount();
