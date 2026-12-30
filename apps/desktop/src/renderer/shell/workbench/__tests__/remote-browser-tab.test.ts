@@ -880,7 +880,7 @@ it("sends the part of the picture that the person framed, and what was in it, wh
 });
 
 it("cuts nothing from a picture that has the app's own marks in it", async () => {
-  const mark = { box: { x: 47, y: 57, width: 206, height: 36 }, look: { border: "2px solid rgb(51, 92, 255)", background: "url(x)" }, text: "h1" };
+  const mark = { box: { x: 47, y: 57, width: 206, height: 36 }, look: { border: "2px solid black", background: "url(x)" }, text: "h1" };
   Object.assign(native, { marks: null });
   const { frame } = await annotates();
   native.answers.part = parts;

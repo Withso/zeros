@@ -963,7 +963,7 @@ describe("Annotate regions", () => {
       await stand(2);
       const { still, scroll, marks } = lastSent("stood") as { still: number; scroll: object; marks: Array<{ box: object; look: Record<string, string>; text: string }> };
       expect([shows(), still, scroll, marks.map(({ box, text }) => ({ box, text }))]).toEqual(["0", 2, { x: 0, y: 40 }, [{ box: { x: 47, y: 137, width: 306, height: 38 }, text: "" }, { box: { x: 35, y: 185, width: 20, height: 20 }, text: "1" }]]);
-      expect([channels(marks[0]!.look.background!), marks[0]!.look.zIndex, marks[1]!.look.color, marks[1]!.look.borderRadius]).toEqual([hexChannels(ANNOTATE_PICK_COLORS[0], 0.14), "2", "rgb(255, 255, 255)", "999px"]);
+      expect([channels(marks[0]!.look.background!), marks[0]!.look.zIndex, marks[1]!.look.color!.match(/\d+/g), marks[1]!.look.borderRadius]).toEqual([hexChannels(ANNOTATE_PICK_COLORS[0], 0.14), "2", ["255", "255", "255"], "999px"]);
       Object.defineProperty(window, "scrollY", { value: 0, configurable: true });
       // Space makes them faint, once the page itself is there again.
       fromParent("space-hold", { held: true });
