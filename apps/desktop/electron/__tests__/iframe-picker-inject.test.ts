@@ -413,7 +413,7 @@ describe("the closed-off frames of HTML files and artifacts", () => {
       { name: CARD, url: ARTIFACT },
       { name: "zeros-browser-a", url: "https://example.com/" },
     ]);
-    guardHtmlFrames(env.win.webContents as never);
+    guardHtmlFrames(env.win.webContents as never, () => {});
     registerIframePickerCommands({ mainWindow: env.win as never });
     const emit = (event: string, ...args: unknown[]) => {
       for (const [name, listener] of env.win.webContents.on.mock.calls as unknown as [string, (...args: unknown[]) => void][])

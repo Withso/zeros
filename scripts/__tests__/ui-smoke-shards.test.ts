@@ -52,6 +52,8 @@ const originalOrder = [
   "remote-return",
   "review-checks",
   "html-page-frames",
+  "html-notes",
+  "html-notes-card",
   "claude-runtime-ui",
   "codex-runtime-ui",
   "shared-default-model",

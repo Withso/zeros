@@ -125,6 +125,8 @@ export const scenarioRegistry = [
   fresh("remote-return", "remote-return", "runRemoteReturnSmoke", 1440, 900),
   fresh("review-checks", "review-checks", "runReviewChecksSmoke", 900, 600),
   fresh("html-page-frames", "html-page-frames", "runHtmlPageFramesSmoke", 1280, 900),
+  fresh("html-notes", "html-notes", "runHtmlNotesSmoke", 1280, 860),
+  fresh("html-notes-card", "html-notes", "runHtmlNotesCardSmoke", 1280, 860),
   fresh("claude-runtime-ui", "claude-runtime-ui", "runClaudeRuntimeUiSmoke", 1280, 950),
   fresh("codex-runtime-ui", "codex-runtime-ui", "runCodexRuntimeUiSmoke", 1280, 950),
   fresh("shared-default-model", "shared-default-model", "runSharedDefaultModelSmoke", 1280, 950),

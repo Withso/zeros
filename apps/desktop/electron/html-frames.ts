@@ -20,8 +20,9 @@ function inHtmlFile(frame: WebFrameMain | null): boolean {
 }
 
 /** The page of an HTML file never leaves its frame, and no frame in it goes anywhere. The frame may run Zeros' own
- * script, so a document from elsewhere must not get in. The app's own changes to the page raise no navigation here. */
-export function guardHtmlFrames(contents: WebContents): void {
+ * script, so a document from elsewhere must not get in. The app's own changes to the page raise no navigation here.
+ * An artifact may leave its page: `left` hears of it at once, long before the next page has loaded. */
+export function guardHtmlFrames(contents: WebContents, left: (frameName: string) => void): void {
   contents.on("frame-created", (_event, { frame }) => {
     if (!frame || frame.parent !== contents.mainFrame) return;
     const { name, frameTreeNodeId } = frame, kind = htmlFrameKind(name);
@@ -33,15 +34,27 @@ export function guardHtmlFrames(contents: WebContents): void {
   contents.on("will-frame-navigate", details => {
     if (inHtmlFile(details.frame)) details.preventDefault();
   });
-  contents.on("did-frame-navigate", (_event, _url, _code, _status, isMainFrame, processId, routingId) => {
+  contents.on("did-frame-navigate", (_event, url, _code, _status, isMainFrame, processId, routingId) => {
     const known = isMainFrame ? undefined : frames.get(webFrameMain.fromId(processId, routingId)?.frameTreeNodeId ?? -1);
     if (!known) return;
     known.loads += 1;
     known.left?.();
+    if (!DOCUMENTS[known.kind].test(url)) left(known.name);
   });
 }
 
 export const isHtmlFrame = (frame: WebFrameMain): boolean => frames.has(frame.frameTreeNodeId);
+
+/** The name of the frame whose page has the keyboard, also when a frame inside that page has it. */
+export function htmlFrameWithKeyboard(contents: WebContents): string | null {
+  try {
+    for (let at = contents.focusedFrame; at; at = at.parent) {
+      const known = frames.get(at.frameTreeNodeId);
+      if (known) return known.name;
+    }
+  } catch { /* A frame that is gone has no parent to read. */ }
+  return null;
+}
 
 export function currentHtmlFrame(contents: WebContents, name: unknown): WebFrameMain | null {
   return contents.mainFrame.framesInSubtree.find(frame =>

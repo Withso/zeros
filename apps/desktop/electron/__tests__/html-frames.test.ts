@@ -33,11 +33,13 @@ function app() {
   const mainFrame = frame("", "zeros://app/index.html", null);
   mainFrame.framesInSubtree = [mainFrame];
   const contents = { mainFrame, on: (event: string, listener: (...args: never[]) => void) => listeners.set(event, listener) };
-  guardHtmlFrames(contents as never);
+  const left: string[] = [];
+  guardHtmlFrames(contents as never, name => left.push(name));
   const emit = (event: string, ...args: unknown[]) => listeners.get(event)!(...(args as never[]));
   return {
     contents: contents as never,
     mainFrame,
+    left,
     add(name: string, url = "", parent = mainFrame) {
       const made = frame(name, url, parent);
       mainFrame.framesInSubtree.push(made);
@@ -186,6 +188,18 @@ describe("the picker in a closed-off frame", () => {
     expect(inject).toHaveBeenCalledTimes(4);
   });
 
+  it("says when an artifact went elsewhere by itself, under the name the app gave it", () => {
+    const window = app();
+    const card = window.add(CARD, ARTIFACT), browser = window.add("zeros-browser-a", "https://example.com/");
+    // The app shows another document there.
+    window.commit(card, `zeros-artifact://artifact/${"b".repeat(64)}`);
+    window.commit(browser, "https://example.com/next");
+    expect(window.left).toEqual([]);
+    card.name = "renamed";
+    for (const url of ["https://example.com/", "about:blank", "data:text/html,x"]) window.commit(card, url);
+    expect(window.left).toEqual([CARD, CARD, CARD]);
+  });
+
   it("finds a frame by the name it was made with", () => {
     const window = app();
     const card = window.add(CARD, ARTIFACT);
@@ -198,7 +212,8 @@ describe("the picker in a closed-off frame", () => {
 it("guards the frames of every main window before it loads anything", () => {
   const main = readFileSync("apps/desktop/electron/main.ts", "utf8");
   const create = main.slice(main.indexOf("function createMainWindow"), main.indexOf("setupDeepLink();"));
-  const guard = create.search(/^ {2}guardHtmlFrames\(win\.webContents\);$/m);
+  const guard = create.search(/^ {2}guardHtmlFrames\(win\.webContents, frameName => emitEvent\("html-frame-left", \{ frameName \}\)\);$/m);
   expect(guard).toBeGreaterThan(0);
   expect(guard).toBeLessThan(create.search(/win\.load(URL|File)\(/));
+  expect(create).toMatch(/^ {2}listenForAnnotateKey\(win\);$/m);
 });

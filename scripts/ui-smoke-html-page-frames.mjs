@@ -1,16 +1,5 @@
-import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
-import { build } from "esbuild";
-
-/** What main runs in the app and in the page: the dev server doesn't hand out main's own files. */
-async function mainScripts() {
-  const { outputFiles: [bundle] } = await build({
-    stdin: { contents: 'export * from "./html-frame-alone-script"; export { PICKER_SCRIPT } from "./iframe-picker-script";',
-      resolveDir: fileURLToPath(new URL("../apps/desktop/electron", import.meta.url)) },
-    bundle: true, format: "esm", write: false,
-  });
-  return import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString("base64")}`);
-}
+import { htmlFrameMainScripts } from "./ui-smoke/html-frame-main.mjs";
 
 const ELSEWHERE = "https://elsewhere.invalid/";
 const say = (words) => `top.postMessage('${words}','*')`;
@@ -47,7 +36,7 @@ const attacks = {
 };
 
 export async function runHtmlPageFramesSmoke({ page, check, harnessBase }) {
-  const { PICKER_SCRIPT, HTML_FRAME_BACK_SCRIPT, htmlFrameAloneScript } = await mainScripts();
+  const { PICKER_SCRIPT, HTML_FRAME_BACK_SCRIPT, htmlFrameAloneScript } = await htmlFrameMainScripts();
   await page.route(`${ELSEWHERE}**`, (route) => route.fulfill({
     contentType: "text/html", body: `<script>${say(`RAN ${decodeURIComponent(new URL(route.request().url()).pathname.slice(1))}`)}</script>`,
   }));
@@ -172,6 +161,13 @@ export async function runHtmlPageFramesSmoke({ page, check, harnessBase }) {
   const [now, then] = [await page.locator('[data-frame="now"]').screenshot(), await page.locator('[data-frame="before"]').screenshot()];
   check("the page looks as it did", now.equals(then));
 
+  // As in a browser: the page's own colour fills the frame, and a page without one is white.
+  const colours = { body: "body{margin:40px;background:#fdf8f1}", "whole page": "html{background:#fdf8f1}", none: "", white: "html{background:#fff}" };
+  await show(await page.evaluate((all) => Promise.all(Object.entries(all).map(async ([id, css]) => ({ id, html: await window.htmlFrames.cleaned(`<style>${css}</style>`) }))), colours));
+  for (const id of Object.keys(colours)) await expect.poll(() => inFrame(id).locator("meta").count()).toBeGreaterThan(0);
+  const [body, whole, none, white] = await Promise.all(Object.keys(colours).map((id) => page.locator(`[data-frame="${id}"]`).screenshot()));
+  check("the page's own background fills the frame, and without one it is white", body.equals(whole) && none.equals(white) && !white.equals(whole));
+
   // A picture shows the page alone, also under a note and a menu, and in a dialog.
   for (const dialog of [false, true]) {
     const where = dialog ? "in a dialog" : "in Files";
@@ -203,4 +199,18 @@ export async function runHtmlPageFramesSmoke({ page, check, harnessBase }) {
   await page.evaluate(await aloneScript());
   await page.evaluate(() => { document.querySelector("[data-menu]").insertAdjacentHTML("afterend", '<i id="late" style="position:fixed;top:150px;left:150px;width:40px;height:40px;z-index:9999"></i>'); });
   check("a picture with something new over the page is told apart", await page.evaluate(HTML_FRAME_BACK_SCRIPT) === false);
+
+  // What lies over the page without a position of its own steps aside as well.
+  await page.evaluate(() => {
+    const note = document.querySelector("[data-note]");
+    document.querySelectorAll("[data-note] ~ div, [data-menu], #late").forEach((node) => node.remove());
+    note.replaceWith(...["translate:0 -60px", "scale:1.01;margin-top:-60px", "rotate:1deg;margin-top:-60px", "filter:blur(1px);margin-top:-60px", "backdrop-filter:blur(1px);margin-top:-60px", "isolation:isolate;margin-top:-60px", "will-change:transform;margin-top:-60px", "perspective:9px;margin-top:-60px", "clip-path:inset(1px);margin-top:-60px", "contain:paint;margin-top:-60px"]
+      .map((style) => { const over = document.createElement("div"); over.style.cssText = `${style};width:300px;height:40px;background:red`; over.dataset.over = ""; return over; }));
+  });
+  const over = page.locator("[data-over]");
+  const total = await over.count();
+  await page.evaluate(await aloneScript());
+  const aside = await page.locator("[data-over][data-html-frame-aside]").count();
+  await page.evaluate(HTML_FRAME_BACK_SCRIPT);
+  check("so does what is lifted by an effect", aside === total && total === 10, `${aside} of ${total}`);
 }

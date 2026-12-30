@@ -329,13 +329,15 @@ export interface AnnotateToolbarProps {
 /** The whole toolbar row while Annotate is on: leave, one hint line, Send
  * with the note count once there are notes, and the menu, whose last row
  * leaves too. While Space hands the page its clicks the row goes grey. */
-export function AnnotateBar({ session, pageUrl, onLeave, menuLabel, menuDisabled = false, menu }: {
+export function AnnotateBar({ session, pageUrl, onLeave, menuLabel, menuDisabled = false, menu, dense = false }: {
   session: AnnotateSession;
   pageUrl: string;
   onLeave: () => void;
   menuLabel: string;
   menuDisabled?: boolean;
   menu: React.ReactNode;
+  /** As low as the row of a file, whose place it takes. */
+  dense?: boolean;
 }) {
   const held = session.spaceHeld;
   const tone = held ? undefined : "accent";
@@ -345,7 +347,7 @@ export function AnnotateBar({ session, pageUrl, onLeave, menuLabel, menuDisabled
     <PanelHeader
       size="window"
       tone={held ? "muted" : "accent"}
-      className="@container px-1.5"
+      className={cn("@container px-1.5", dense && "h-9")}
       data-annotate-toolbar=""
     >
       <Tooltip label={ANNOTATE_LEAVE_LABEL} shortcut={leaveKeys}>
