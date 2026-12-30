@@ -5,7 +5,7 @@ import path from "node:path";
 import { CONTEXT_ATTACHMENTS_DIR, contextAttachmentPath } from "@zeros/protocol/attachment-policy";
 import type { AttachmentProgress } from "../../../shared/remote-attachment-contract";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
-import { digestAt, openedAt, regularPath, versionDigest, type CheckoutContent } from "./checkout";
+import { digestAt, openedAt, regularPath, trackedFiles, versionDigest, type CheckoutContent } from "./checkout";
 import type { HostCheckoutUploads } from "./checkout-uploads";
 import { noSpaceLeft } from "./file-problem";
 
@@ -150,11 +150,15 @@ export class HostCheckoutAttachments {
     } finally { closeSync(fd); }
   }
 
-  /** False: that checkout can't be proven now, or somebody wants the file after all, which `unwanted` says at the last moment. A file that is no longer the one that came stays where it is. */
+  /** False: that checkout can't be proven now, or somebody wants the file after all, which `unwanted` says at the last moment.
+   * A file that is no longer the one that came stays where it is, and so does one that Git tracks: somebody made it part of the work. */
   async remove(at: AttachmentPlace, file: AttachedFile, unwanted: () => boolean): Promise<boolean> {
     const checkout = await this.deps.proven(at);
     return !!checkout && withWorkspaceGitMutation(checkout.root, async () => {
-      if (!checkout.owned() || !unwanted()) return false;
+      // Without an answer it stays for now.
+      const tracked = await trackedFiles(checkout.root, [pathOf(file)], true).catch(() => null);
+      if (!tracked || !checkout.owned() || !unwanted()) return false;
+      if (tracked.length) return true;
       const fd = openAttached(checkout.root, file), full = path.join(checkout.root, pathOf(file));
       try {
         if (!checkout.current() || fd !== null && !openedAt(fd, full)) return false;

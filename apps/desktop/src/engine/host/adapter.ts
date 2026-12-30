@@ -185,6 +185,8 @@ export interface HostEnginePort {
     live?(turnId: string): boolean;
     observe(listener: (chatId: string, event: "stop" | "send" | "end") => void): () => void;
   };
+  /** These came with a message to that chat, which may still wait. Where chats are deleted with all they have, their files go too. */
+  filesCame?(native: string, chatId: string, ids: readonly string[]): void;
   openHistory?(notify: (event: RemoteHistoryEvent) => void): StoredChatHistory;
   /** From here on the agents and full terminals that start for the computer's own person have these `git` and `gh`. Absent: it starts none. */
   useGithub?(commands: HostGithubCommands | null): void;
@@ -4010,7 +4012,9 @@ export class HostAdapter {
         filesReady();
         const wrote = () => {
           this.personWrote(chatId, sender.accountId);
-          if (files.length) attachments!.send(operationId, files);
+          if (!files.length) return;
+          attachments!.send(operationId, files);
+          this.deps.port.filesCame?.(native, chatId, files);
         };
         if (replaces) {
           const placed = this.prompts.replace({ ...message, replaces }, wrote);

@@ -206,6 +206,14 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
     }).env;
   }
 
+  /** A note that can't be saved costs only that these stay here when the chat goes. */
+  filesCame(native: string, chatId: string, ids: readonly string[]) {
+    try {
+      const chat = this.resolve(native, chatId);
+      if (chat) this.chatFiles.note(chat.id, ids);
+    } catch { /* As said. */ }
+  }
+
   async startTurn(input: Start) {
     const { scope, sender, dispatch, nativeWorkspaceId: native, chatId, turnId } = input;
     const { accountId, ports, emit } = this.options;
@@ -236,8 +244,6 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
       },
       dispatch: () => {
         if (openZerosDb().prepare("SELECT 1 FROM chat_messages WHERE chat_id = ? AND msg_id = ?").get(chat.id, operation)) return false;
-        // Noted before the message counts as sent. A note that can't be saved costs only that its files stay here when the chat goes.
-        if (input.sent?.files.length) try { this.chatFiles.note(chat.id, input.sent.files.map(file => file.attachmentId)); } catch { /* As said. */ }
         if (!dispatch()) return false;
         this.started.set(turnId, { local: chat.id, operation, chat: chatId, native });
         return true;
