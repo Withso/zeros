@@ -77,7 +77,7 @@ import { registerIframeSessionCommands } from "./ipc/iframe-session";
 import { attachIframePageAsks } from "./ipc/iframe-page-asks";
 import { attachIframeFrameAsks } from "./ipc/iframe-frame-asks";
 import { registerTabDownloadCommands } from "./ipc/tab-downloads";
-import { registerIframePickerCommands } from "./ipc/iframe-picker";
+import { openLinkElsewhere, registerIframePickerCommands } from "./ipc/iframe-picker";
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
 import { cameFromHere } from "./elsewhere-frames";
@@ -104,7 +104,7 @@ import {
   getMainWindow,
   setMainWindow,
   setLocalNavigationWindowOpener,
-  openMainWindowForNavigation,
+  tellWindow,
   emitEvent,
   whenRendererReady,
 } from "./ipc/events";
@@ -166,6 +166,7 @@ import {
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
 import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices, sweepRemotePages, tidyMessageFiles } from "./ipc/commands/remote-hosts";
+import { namePagesByPort } from "./remote-hosts/page-warnings";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
@@ -192,6 +193,7 @@ import { removeEmptyLegacyDesignFolder } from "./legacy-design-folder";
 import { CHANNELS, isChannel, type Channel } from "../src/engine/runtime";
 import { migrateElectronIdentity } from "./migrate-identity";
 import { installFileMediaProtocol, registerFileMediaProtocolPrivileges } from "./file-media-protocol";
+import { guardHtmlFrames } from "./html-frames";
 import { guardArtifactFrames, installArtifactProtocol, registerArtifactProtocolPrivileges } from "./artifact-protocol";
 import {
   installDesignProtocol,
@@ -978,6 +980,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
     return { action: "deny" };
   });
   guardArtifactFrames(win.webContents);
+  guardHtmlFrames(win.webContents);
   win.webContents.on("will-navigate", (event, url) => {
     // Allow only the app's own document (dev server / packaged file://).
     if (isAppDocumentUrl(url)) return;
@@ -1140,7 +1143,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
 
   // Right-click menu; links that resolve back into the app document get no
   // link actions. Identical in dev and prod.
-  setupContextMenu(win, { isAppUrl: isAppDocumentUrl });
+  setupContextMenu(win, { isAppUrl: isAppDocumentUrl, openElsewhere: openLinkElsewhere });
   installMediaSaveNotices(win, (item, contents, frame) => browserDownloads?.tabs.isAppDownload(item, contents, frame) ?? true);
 
   return win;
@@ -1223,6 +1226,7 @@ app.whenReady().then(async () => {
     }
   }
   setupDockBrand();
+  namePagesByPort();
   sweepRemotePages();
 
   setGithubTokenStore(githubSelectedTokenStore);
@@ -1971,8 +1975,7 @@ app.whenReady().then(async () => {
         return notification;
       },
       open(binding) {
-        openMainWindowForNavigation();
-        void whenRendererReady().then(() => emitEvent("open-account-sessions", binding));
+        tellWindow("open-account-sessions", binding);
       },
     });
     const authSecurityMonitor = new WorkOSDesktopSecurityMonitor({
@@ -2187,10 +2190,11 @@ app.whenReady().then(async () => {
   app.on("activate", () => { ensureMainWindow(); });
   setLocalNavigationWindowOpener(() => {
     const target = ensureMainWindow();
-    if (!target) return;
+    if (!target) return false;
     if (target.isMinimized()) target.restore();
     target.show();
     target.focus();
+    return true;
   });
 });
 

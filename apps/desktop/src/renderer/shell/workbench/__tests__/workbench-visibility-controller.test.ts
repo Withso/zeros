@@ -58,19 +58,21 @@ describe("workbench collapse requests", () => {
   });
 
   it("collapses the column only when a tab starts floating", () => {
-    const toggle = body(
-      read("apps/desktop/src/renderer/shell/workbench/tabs/browser-tab.tsx"),
-      "const toggleFloat = () => {",
-      "\n  };\n",
-    );
-    const dock = toggle.indexOf("dockBrowserTab(floatKey)");
-    const earlyReturn = toggle.indexOf("return;", dock);
-    const float = toggle.indexOf("floatBrowserTab({");
-    const collapse = toggle.indexOf("requestWorkbenchCollapse();");
-    expect(dock).toBeGreaterThan(0);
-    expect(earlyReturn).toBeGreaterThan(dock);
-    expect(float).toBeGreaterThan(earlyReturn);
-    expect(collapse).toBeGreaterThan(float);
+    const source = read("apps/desktop/src/renderer/shell/workbench/tabs/browser-tab.tsx");
+    const start = "const toggleFloat = () => {";
+    // One for a page of this Mac, one for a page of another computer.
+    const toggles = source.split(start).slice(1).map((rest) => body(start + rest, start, "\n  };\n"));
+    expect(toggles).toHaveLength(2);
+    for (const toggle of toggles) {
+      const dock = toggle.indexOf("dockBrowserTab(floatKey)");
+      const earlyReturn = toggle.indexOf("return;", dock);
+      const float = toggle.indexOf("floatBrowserTab({");
+      const collapse = toggle.indexOf("requestWorkbenchCollapse();");
+      expect(dock).toBeGreaterThan(0);
+      expect(earlyReturn).toBeGreaterThan(dock);
+      expect(float).toBeGreaterThan(earlyReturn);
+      expect(collapse).toBeGreaterThan(float);
+    }
   });
 
   it("lets the shell change the column only while workspace tools are available, except a tab restoring its own", () => {

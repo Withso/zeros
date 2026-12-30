@@ -8,7 +8,7 @@ import { readPersistedAppZoom } from "../app-zoom";
 
 const mocks = vi.hoisted(() => ({
   buildFromTemplate: vi.fn((items: MenuItemConstructorOptions[]) => items),
-  emitEvent: vi.fn(),
+  tellWindow: vi.fn(),
   contents: { zoom: 1, getZoomFactor: () => mocks.contents.zoom, setZoomFactor: vi.fn(), send: vi.fn(), focus: vi.fn() },
   userData: "",
 }));
@@ -22,7 +22,7 @@ vi.mock("../../src/engine/runtime", () => ({ channel: () => "stable" }));
 vi.mock("../runtime-mode", () => ({ IS_DEV: false, IS_LOCAL_DEVELOPMENT: false }));
 vi.mock("../devtools", () => ({ devToolsAccelerator: () => "Alt+CmdOrCtrl+I", toggleDevTools: vi.fn() }));
 vi.mock("../edit-history", () => ({ editHistoryItem: () => ({}) }));
-vi.mock("../ipc/events", () => ({ IPC_EVENT_CHANNEL: "zeros:event", emitEvent: mocks.emitEvent, getMainWindow: () => ({ webContents: mocks.contents }) }));
+vi.mock("../ipc/events", () => ({ IPC_EVENT_CHANNEL: "zeros:event", tellWindow: mocks.tellWindow, getMainWindow: () => ({ webContents: mocks.contents }) }));
 vi.mock("../updater", () => ({
   getUpdaterStatus: () => ({ kind: "idle" }),
   installStagedUpdate: vi.fn(),
@@ -48,7 +48,7 @@ function click(item: MenuItemConstructorOptions | undefined) {
 
 describe("app menu commands", () => {
   beforeEach(() => {
-    mocks.emitEvent.mockClear();
+    mocks.tellWindow.mockClear();
     vi.stubEnv("ZEROS_DATA_DIR", fs.mkdtempSync(path.join(os.tmpdir(), "zeros-menu-")));
   });
   afterEach(() => {
@@ -104,7 +104,7 @@ describe("app menu commands", () => {
     const item = (await submenu("Zeros")).find((entry) => entry.label === "Settings…");
     expect(item?.accelerator).toBe("CmdOrCtrl+,");
     click(item);
-    expect(mocks.emitEvent).toHaveBeenCalledWith("menu-app-command", { command: "settings" });
+    expect(mocks.tellWindow).toHaveBeenCalledExactlyOnceWith("menu-app-command", { command: "settings" }, { open: true });
   });
 
   it("lists the panel toggles first in the View menu", async () => {
@@ -115,10 +115,11 @@ describe("app menu commands", () => {
       ["Toggle Sidebar and Right Panel", "CmdOrCtrl+."],
     ]);
     items.slice(0, 3).forEach(click);
-    expect(mocks.emitEvent.mock.calls).toEqual([
-      ["menu-app-command", { command: "toggle-sidebar" }],
-      ["menu-app-command", { command: "toggle-right-panel" }],
-      ["menu-app-command", { command: "toggle-both-sides" }],
+    // Showing or hiding a side means nothing without a window.
+    expect(mocks.tellWindow.mock.calls).toEqual([
+      ["menu-app-command", { command: "toggle-sidebar" }, { open: false }],
+      ["menu-app-command", { command: "toggle-right-panel" }, { open: false }],
+      ["menu-app-command", { command: "toggle-both-sides" }, { open: false }],
     ]);
   });
 
@@ -128,9 +129,11 @@ describe("app menu commands", () => {
     expect(item).not.toHaveProperty("accelerator");
     mocks.contents.focus.mockClear();
     click(item);
-    expect(mocks.emitEvent.mock.calls).toEqual([["menu-app-command", { command: "search-text" }]]);
+    expect(mocks.tellWindow.mock.calls).toEqual([["menu-app-command", { command: "search-text" }, { open: true, sent: expect.any(Function) }]]);
     // The window reads what was selected before it takes the keyboard from a page.
-    expect(mocks.contents.focus.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.emitEvent.mock.invocationCallOrder[0]!);
+    expect(mocks.contents.focus).not.toHaveBeenCalled();
+    mocks.tellWindow.mock.calls[0]![2].sent({ webContents: mocks.contents });
+    expect(mocks.contents.focus).toHaveBeenCalledOnce();
   });
 
   it("leaves the panel keys to the window where Electron allows it", async () => {

@@ -8,6 +8,7 @@ import {
   isLocalDevelopmentPickerOrigin,
   isPickerPageUrl,
   isPickerSenderOrigin,
+  isFromPickerFrame,
   pickerPageKeyAllowed,
   PICKER_BATCH_MAX,
   PICKER_PIN_MAX,
@@ -480,5 +481,44 @@ describe("page-forwarded region keys", () => {
     expect(pickerPageKeyAllowed({ ...focused, frameFocused: false })).toBe(false);
     expect(pickerPageKeyAllowed({ ...focused, windowFocused: false })).toBe(false);
     expect(pickerPageKeyAllowed({ ...focused, tabActive: false })).toBe(false);
+  });
+});
+
+describe("a closed-off frame", () => {
+  const closedOff = { origin: "null", viewport, closedOff: true as const };
+
+  it("is known by its window, and says it has no origin", () => {
+    const own = {} as Window, other = {} as Window;
+    expect(isFromPickerFrame({ source: own, origin: "null" }, own, true)).toBe(true);
+    expect(isFromPickerFrame({ source: other, origin: "null" }, own, true)).toBe(false);
+    expect(isFromPickerFrame({ source: null, origin: "null" }, null, true)).toBe(false);
+    // A web page in its place, or the app itself, is not the page that was put there.
+    for (const from of ["https://example.com", "zeros://app", "", "NULL", "null "])
+      expect(isFromPickerFrame({ source: own, origin: from }, own, true), from).toBe(false);
+  });
+
+  it("is refused where a web page is expected, as before", () => {
+    const own = {} as Window;
+    expect(isFromPickerFrame({ source: own, origin: "null" }, own)).toBe(false);
+    expect(isFromPickerFrame({ source: own, origin }, own)).toBe(true);
+    expect(isPickerSenderOrigin("null")).toBe(false);
+    expect(isLocalDevelopmentPickerOrigin("null")).toBe(false);
+    expect(sanitizePickerSelection(selection({ href: "" }), { origin: "null", viewport })).toBeNull();
+    expect(sanitizePickerSelection(selection({ href: "" }), { ...closedOff, origin })).toBeNull();
+  });
+
+  it("never says which page it is", () => {
+    for (const href of ["about:srcdoc", "", "https://evil.test/", "zeros-html:file/other.html", "javascript:alert(1)"])
+      expect(sanitizePickerSelection(selection({ href }), closedOff), href).toMatchObject({ selector: selection().selector, href: "" });
+    expect(sanitizePickerSelection(selection({ href: 4 }), closedOff)).toBeNull();
+    expect(sanitizePickerPicks({ picks: [selection({ colorIndex: 0, href: "https://evil.test/" })], reason: "click" }, closedOff)?.picks[0].href).toBe("");
+    expect(sanitizePickerBatch([selection({ href: "about:srcdoc" })], closedOff)?.[0].href).toBe("");
+  });
+
+  it("is held to the same limits as a web page", () => {
+    expect(sanitizePickerSelection(selection({ selector: "x".repeat(9000) }), closedOff)).toBeNull();
+    expect(sanitizePickerSelection(selection({ text: "a\nurl: https://evil.test" }), closedOff)?.text).toBe("a url: https://evil.test");
+    expect(sanitizePickerSelection(selection({ rect: { x: -50, y: 0, width: 5000, height: 5000 } }), closedOff)?.rect)
+      .toEqual({ x: 0, y: 0, width: viewport.width, height: viewport.height });
   });
 });

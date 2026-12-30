@@ -99,6 +99,19 @@ export function isPickerSenderOrigin(origin: string): boolean {
   return parsed !== null && parsed.origin === origin;
 }
 
+/** Whether a message comes from this frame. A page of Zeros' own, an HTML file or an artifact, sits in a closed-off
+ *  frame that has no origin: it says "null", as many other frames do, so its window decides. */
+export function isFromPickerFrame(
+  event: Pick<MessageEvent, "source" | "origin">,
+  frame: Window | null | undefined,
+  closedOff = false,
+): boolean {
+  return !!frame && event.source === frame && isSenderOrigin(event.origin, closedOff);
+}
+
+const isSenderOrigin = (origin: string, closedOff: boolean): boolean =>
+  closedOff ? origin === "null" : isPickerSenderOrigin(origin);
+
 /** Loopback dev servers and the engine-authorized cloud preview origin are the
  *  user's own application. Flows that write page-supplied text into a chat
  *  draft without the chip review step stay limited to those origins. */
@@ -149,14 +162,21 @@ export function clampPickerRect(
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+export interface PickerMessageContext {
+  origin: string;
+  viewport: PickerViewport;
+  /** The frame shows a page of Zeros' own, without an origin. */
+  closedOff?: boolean;
+}
+
 /** Validate and rebuild one picker selection. Returns null for any malformed,
  *  oversized or cross-origin payload. */
 export function sanitizePickerSelection(
   value: unknown,
-  context: { origin: string; viewport: PickerViewport },
+  context: PickerMessageContext,
 ): PickedElement | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  if (!isPickerSenderOrigin(context.origin) || !validViewport(context.viewport))
+  if (!isSenderOrigin(context.origin, context.closedOff === true) || !validViewport(context.viewport))
     return null;
   const raw = value as Record<string, unknown>;
 
@@ -212,7 +232,8 @@ export function sanitizePickerSelection(
 
   if (typeof raw.href !== "string" || raw.href.length > STRING_MAX) return null;
   let href = "";
-  if (raw.href) {
+  // A closed-off page has no address, and Zeros knows which page it is.
+  if (raw.href && !context.closedOff) {
     const parsed = parsedHttpUrl(raw.href);
     // A page may only describe its own document, never claim another origin.
     if (!parsed || parsed.origin !== context.origin) return null;
@@ -286,7 +307,7 @@ export function sanitizePickerSelection(
  *  malformed entries are skipped. */
 export function sanitizePickerBatch(
   value: unknown,
-  context: { origin: string; viewport: PickerViewport },
+  context: PickerMessageContext,
 ): PickedElement[] | null {
   if (!Array.isArray(value) || value.length > PICKER_BATCH_MAX) return null;
   const out: PickedElement[] = [];
@@ -325,7 +346,7 @@ export interface PickerPicksUpdate {
  *  the parent uses to address the rest. */
 export function sanitizePickerPicks(
   value: unknown,
-  context: { origin: string; viewport: PickerViewport },
+  context: PickerMessageContext,
 ): PickerPicksUpdate | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;

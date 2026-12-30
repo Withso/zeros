@@ -84,7 +84,6 @@ import { onAppPaletteRequest, requestTextSearch } from "./shell/palette-requests
 import { FileSearch } from "./shell/file-search/file-search";
 import { selectedWords } from "./shell/file-search/selected-words";
 import { useFileSearchRequest } from "./shell/file-search/use-file-search-request";
-import { openChangelog } from "./features/update/changelog";
 import {
   nextWorkbenchColumnState,
   onWorkbenchCollapseRequest,
@@ -808,8 +807,7 @@ function ShellRouter() {
     let unlisten: (() => void) | null = null;
     void onMenuHelp((item) => {
       if (item === "shortcuts") setPalette("shortcuts");
-      else if (item === "feedback") { if (isFeedbackConfigured()) setFeedbackOpen(true); }
-      else openChangelog();
+      else if (isFeedbackConfigured()) setFeedbackOpen(true);
     }).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;

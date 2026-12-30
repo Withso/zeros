@@ -46,7 +46,7 @@ import React, {
 import { useOpenChatPreviewInWorkbench } from "@/renderer/shell/workbench/use-open-browser";
 import { handleWorkspaceLoopback } from "../../platform/workspace-links";
 import { WorkspaceLinkFolder, useWorkspaceLinkRef } from "../../platform/workspace-link-origin";
-import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
+import { workspaceOnThisComputer } from "../../platform/cloud-workspace-access";
 import { useOpenChatFileInWorkbench, warmChatFileInWorkbench } from "@/renderer/shell/workbench/use-open-file";
 import { chatFileOpenCwd } from "@/renderer/shell/workbench/direct-file-open";
 import {
@@ -1992,7 +1992,7 @@ function AgentChatBody({
   const warmBoundaryPreview = useCallback(() => {}, []);
   const openBoundaryPreview = useCallback(
     (port: ExecutionBoundaryPortStatus) => {
-      if (!workspacePreviewAvailable(chatThread?.folder ?? "")) return;
+      if (!workspaceOnThisComputer(chatThread?.folder ?? "")) return;
       if (isCloudWorkspace(chatThread?.folder)) {
         if (!cloudPreviewsActive || !chatId || !session.executionId) return;
         dispatch({ type: "ADD_WORKBENCH_TAB", scope: chatThread?.folder, tab: createBrowserTab({
@@ -5721,7 +5721,7 @@ function AgentChatBody({
               onFiles: (files) => void handleFileInput(files),
             },
             pills: editToolbarPills,
-            ports: workspacePreviewAvailable(chatFolder ?? "") && (!isCloudWorkspace(chatFolder) || cloudPreviewsActive)
+            ports: workspaceOnThisComputer(chatFolder ?? "") && (!isCloudWorkspace(chatFolder) || cloudPreviewsActive)
               ? { snapshot: session.boundaryPorts, onOpenPort: openBoundaryPreview, onIntent: warmBoundaryPreview }
               : undefined,
             tools: {

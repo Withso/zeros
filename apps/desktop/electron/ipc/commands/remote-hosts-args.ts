@@ -44,6 +44,16 @@ export const ReadArgs = z.object({
   if (listed ? args.destination !== undefined : args.destination?.kind !== kind) context.addIssue({ code: "custom", message: "destination" });
   if (!HOST_READ_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
 });
+const page = z.strictObject({ tab: z.string().min(1).max(320) });
+/** A page of a connected computer in a Browser tab. */
+export const PageArgs = z.discriminatedUnion("do", [
+  page.extend({ do: z.literal("open"), ...HostArgs.shape, workspaceId: uuid, url: z.string().min(1).max(64 * 1024) }),
+  page.extend({ do: z.literal("show"), bounds: z.strictObject({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), scale: z.number().min(0.05).max(5) }),
+  page.extend({ do: z.enum(["hide", "cover", "picture", "back", "forward", "reload", "hard-reload", "stop", "again", "stay", "leave", "closing", "close", "inspect", "trust"]) }),
+  page.extend({ do: z.literal("color"), to: z.enum(["light", "dark", "system"]) }),
+  page.extend({ do: z.literal("sign-in"), origin: z.string().max(2_048), username: z.string().max(1_024), password: z.string().max(1_024) }),
+  z.strictObject({ do: z.literal("permission"), id: z.string().max(128), allow: z.boolean(), kinds: z.array(z.string().max(32)).max(4) }),
+]);
 export const ForgetArgs = HostArgs.extend({ pairing: z.string().regex(/^[0-9a-f]{32}$/).optional() });
 export const WorkspaceArgs = z.object({ hostId: uuid, workspaceId: uuid }).strict();
 /** More than a message may have, so that one too long to send isn't lost. */
@@ -136,4 +146,5 @@ export const REMOTE_HOSTS_ARGS: Record<string, z.ZodType> = {
   remote_hosts_uncertain_status: UncertainArgs, remote_hosts_uncertain_retry: UncertainArgs, remote_hosts_uncertain_dismiss: UncertainArgs,
   remote_hosts_ssh_identity: IdentityArgs, remote_hosts_ssh_scan: ScanArgs, remote_hosts_pair_recover: RecoverArgs,
   remote_hosts_mac_access: MacArgs, remote_hosts_remove_machine: RemoveMachineArgs, remote_hosts_github: GithubArgs, remote_hosts_local_devices: LocalDevicesArgs, remote_hosts_consent_answer: ConsentAnswerArgs, remote_hosts_handout: HandoutArgs,
+  remote_hosts_page: PageArgs,
 };

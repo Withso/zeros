@@ -799,6 +799,10 @@ jobs:
         if: runner.os == 'macOS'
         run: pnpm exec vitest run apps/desktop/electron/__tests__/open-apps-macos.test.ts
 
+      - name: Bring the window forward for a menu item
+        # Only a real window system minimises a window or puts one in front of it.
+        run: pnpm exec vitest run apps/desktop/electron/__tests__/menu-real-window.test.ts
+
       - name: Copy files whose names differ only in case
         run: pnpm exec vitest run apps/desktop/src/engine/git/__tests__/snapshot-reuse.test.ts -t "names that differ only in case"
 

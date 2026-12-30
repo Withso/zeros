@@ -84,7 +84,7 @@ import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS, type HostUpdate } from "@zeros/protocol/remote-host-update";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ, type OperationCatalog } from "@zeros/protocol/remote-operation-catalog";
-import { PREVIEW_READS, PreviewHostFrameSchema, type PreviewAppFrame } from "@zeros/protocol/remote-previews";
+import { PREVIEW_READS, PREVIEW_SERVER_READS, PreviewHostFrameSchema, type PreviewAppFrame } from "@zeros/protocol/remote-previews";
 import { PageLine, PageRefused } from "./page-line";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
@@ -608,6 +608,7 @@ const READ_RESULTS = {
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
   "hostGithub.projects": HOST_GITHUB_READS["hostGithub.projects"].result,
   "hostGithub.show": HOST_GITHUB_READS["hostGithub.show"].result,
+  "previews.servers": PREVIEW_SERVER_READS["previews.servers"].result,
   "handout.open": HANDOUT_READS["handout.open"].result,
   "handout.press": HANDOUT_READS["handout.press"].result,
   "handout.answer": HANDOUT_READS["handout.answer"].result,

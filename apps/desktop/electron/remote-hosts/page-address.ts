@@ -42,7 +42,7 @@ export interface PublicDeps {
 
 /** A connection from this Mac. Its name is looked up once, and only an address that was checked is connected to. */
 export async function connectPublic(name: string, port: number, { lookup = host => resolve(host, { all: true }), dial = connect, waitMs = 20_000 }: PublicDeps = {}): Promise<Socket> {
-  const found = isIP(name) ? [{ address: name, family: isIP(name) }] : await lookup(name).catch(() => { throw new PageRefused("closed"); });
+  const found = isIP(name) ? [{ address: name, family: isIP(name) }] : await lookup(name).catch(() => { throw new PageRefused("no-name"); });
   // Also when only one of them leads inside: which one is taken isn't sure.
   if (!found.length || !found.every(({ address }) => open(address))) throw new PageRefused("address");
   const checked: LookupFunction = (_, options, done) => options.all ? done(null, found) : done(null, found[0]!.address, found[0]!.family);

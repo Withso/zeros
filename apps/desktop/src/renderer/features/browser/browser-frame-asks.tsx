@@ -165,6 +165,9 @@ function listen<T>(
   };
 }
 
+const answerFramePermission = (answer: { id: string; allow: boolean; kinds: readonly BrowserFrameMediaKind[] }) =>
+  nativeInvoke<boolean>("browser:frame-permission-answer", { ...answer });
+
 /** Opens a popup's address in a preview tab of `scope`, reusing one already
  * showing it. Nothing opens where Browser is unavailable (cloud). */
 function openPopupInPreviewTab(scope: string, url: string): boolean {
@@ -186,12 +189,14 @@ export function useIframeFrameAsks(input: {
   scope: string | undefined;
   pageUrl: string;
   reload: () => void;
+  /** Hands main the answer about camera and microphone. */
+  answer?: (ask: { id: string; allow: boolean; kinds: readonly BrowserFrameMediaKind[] }) => Promise<unknown>;
 }): void {
   const host = useBrowserTabNoticeHost();
-  const { electron, frameName, scope, pageUrl, reload } = input;
-  const latest = useRef({ scope, pageUrl });
+  const { electron, frameName, scope, pageUrl, reload, answer: tell = answerFramePermission } = input;
+  const latest = useRef({ scope, pageUrl, tell });
   useEffect(() => {
-    latest.current = { scope, pageUrl };
+    latest.current = { scope, pageUrl, tell };
   });
 
   useEffect(() => {
@@ -206,11 +211,7 @@ export function useIframeFrameAsks(input: {
     };
     const answer = (ask: BrowserFramePermissionAsk, allow: boolean) => {
       if (allow) show(ask, true);
-      void nativeInvoke<boolean>("browser:frame-permission-answer", {
-        id: ask.id,
-        allow,
-        kinds: ask.kinds,
-      })
+      void latest.current.tell({ id: ask.id, allow, kinds: ask.kinds })
         .catch(() => false)
         // Main settles the ask (and every tab's card) itself; an ask that was
         // already gone leaves nothing to answer here either.

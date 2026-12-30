@@ -78,6 +78,7 @@ const RETRYABLE_CAPTURE_ERRORS: ReadonlySet<string> = new Set([
   "capture already in progress",
   "capture budget exceeded",
   "capture pixel budget exceeded",
+  "capture covered",
 ]);
 export const REGION_CAPTURE_RETRIES = 2;
 export const REGION_CAPTURE_RETRY_MS = 350;

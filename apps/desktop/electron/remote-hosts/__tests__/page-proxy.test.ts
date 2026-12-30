@@ -117,13 +117,35 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     }
   }, 60_000);
 
-  it("carries an upload to its end whose server answered at once, and tells of one that nobody took", async () => {
-    const w = await world(), port = await web("const g=globalThis;if(q.url==='/got')return r.end(String(g.got));if(q.url==='/gone')return q.socket.destroy();g.got=0;q.on('data',b=>{g.got+=b.length});r.statusCode=202;r.end('thanks')");
+  it("carries an upload to its end whose server answered at once", async () => {
+    const w = await world(), port = await web("const g=globalThis;if(q.url==='/got')return r.end(String(g.got));g.got=0;q.on('data',b=>{g.got+=b.length});r.statusCode=202;r.end('thanks')");
     expect(await uploads(w, `http://localhost:${port}/up`, 5_000_000)).toMatch(/ 202 [^]*thanks$/);
     await vi.waitFor(async () => expect(await body(await w.go(`http://localhost:${port}/got`))).toBe("5000000"));
-    const said = uploads(w, `http://localhost:${port}/gone`, 30_000_000).catch((error: Error) => error.message);
-    await vi.waitFor(() => expect(w.refused).toEqual([`${port} server`]), 5_000);
-    expect(await said).toBeDefined();
+  }, 30_000);
+
+  it("tells of an upload that nobody took, whether its server had read all of it so far or left some unread", async () => {
+    const w = await world(), port = await web("const g=globalThis;if(q.url==='/break'){g.held.destroy();return r.end()}if(q.url==='/ends')return q.once('data',()=>q.socket.destroy());g.held=q.socket;g.held.pause()"), at = `http://localhost:${port}`;
+    const upload = (path: string) => {
+      const socket = connect(w.proxy.port, "127.0.0.1");
+      socket.write(`POST ${at}${path} HTTP/1.1\r\nHost: localhost\r\nProxy-Authorization: ${w.word}\r\nContent-Length: 4000000\r\n\r\n`);
+      after(() => socket.destroy());
+      let text = "";
+      socket.on("error", () => {}).on("data", data => { text += String(data); });
+      return { sends: (bytes: number) => socket.write(Buffer.alloc(bytes)), hears: () => vi.waitFor(() => expect(text).toMatch(/^HTTP\/1\.1 502 Not Opened\r\n/), 5_000) };
+    };
+    // Its server has read the only piece there is, so it just ends.
+    const before = upload("/ends");
+    before.sends(1);
+    await vi.waitFor(() => expect(w.refused).toEqual([`${port} failed`]), 5_000);
+    before.sends(3_999_999);
+    await before.hears();
+    // More than its server reads: when that goes, the rest lies there unread, and the system says so.
+    const middle = upload("/holds"), sent = () => w.there.sent.flat().reduce((sum, part) => sum + (part.kind === "data" ? part.bytes.length : 0), 0), then = sent();
+    middle.sends(4_000_000);
+    await vi.waitFor(() => expect(sent() - then).toBeGreaterThan(400_000), 5_000);
+    await body(await w.go(`${at}/break`));
+    await vi.waitFor(() => expect(w.refused).toEqual([`${port} failed`, `${port} server`]), 5_000);
+    await middle.hears();
   }, 30_000);
 
   it("passes on each piece of an answer that never ends, and ends it there when the page leaves", async () => {
