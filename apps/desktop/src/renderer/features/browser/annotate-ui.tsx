@@ -630,6 +630,7 @@ function PinPreview({ session, size }: { session: AnnotateSession; size: { width
         MENU_SURFACE_RADIUS,
       )}
       style={position}
+      onPointerDown={(event) => event.stopPropagation()}
       onPointerEnter={session.keepPinPreview}
       onPointerLeave={session.closePinPreviewSoon}
     >
@@ -675,8 +676,9 @@ export function AnnotateFrameLayer({ session, around = false }: { session: Annot
       data-annotate-layer=""
       data-capturing={session.capturing || undefined}
       // A region screenshot shows the page alone: everything here steps
-      // aside for its few frames (opacity, so the note keeps focus).
-      className={cn("pointer-events-none absolute inset-0 z-dropdown", session.capturing && "opacity-0")}
+      // aside for its few frames (opacity, so the note keeps focus). One of a
+      // native page never has what this window draws.
+      className={cn("pointer-events-none absolute inset-0 z-dropdown", session.capturing && !around && "opacity-0")}
     >
       <div
         aria-hidden="true"

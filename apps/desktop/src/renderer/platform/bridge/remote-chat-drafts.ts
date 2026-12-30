@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MessageFilesSchema, saysSomething, type MessageFile } from "../../../../shared/remote-attachment-contract";
+import { ATTACHMENT_LIMITS, draftFiles, MessageFilesSchema, saysSomething, type MessageFile } from "../../../../shared/remote-attachment-contract";
 import { RemoteRefusedError } from "./remote-unavailable";
 
 /** Without a text and a file it is removed. */
@@ -23,6 +23,8 @@ export class RemoteChatDrafts {
   /** What an earlier start left of these is in `drafts`, so writing over it loses nothing. */
   private readonly loaded = new Set<string>();
   private readonly unsaved = new Set<string>();
+  /** What is saved of a draft that has more files than a message can have, until the box says what stays. */
+  private readonly saves = new WeakMap<RemoteDraft, RemoteDraft>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private saving = Promise.resolve();
 
@@ -80,7 +82,7 @@ export class RemoteChatDrafts {
         if (this.loads.get(chatKey) !== asked) return;
         this.loaded.add(chatKey);
         const written = this.drafts.get(chatKey);
-        if (earlier) this.drafts.set(chatKey, written ? draftOf([earlier.text, written.text].filter(Boolean).join("\n\n"), [...earlier.files ?? [], ...written.files ?? []]) : earlier);
+        if (earlier) this.drafts.set(chatKey, written ? this.joined(earlier, written) : earlier);
         if (this.unsaved.has(chatKey)) this.timer ??= setTimeout(() => void this.save(), SAVE_DELAY_MS);
       });
       // Asked again when the chat is shown again.
@@ -90,13 +92,24 @@ export class RemoteChatDrafts {
     return load;
   }
 
+  /** Main keeps no more files than a message can have, and else nothing of the draft. So the earlier ones are all saved, and of those since what has room. */
+  private joined(earlier: RemoteDraft, written: RemoteDraft): RemoteDraft {
+    const text = [earlier.text, written.text].filter(Boolean).join("\n\n"), before = earlier.files ?? [], since = written.files ?? [];
+    /** Each file once. The box counts on its own standing last, and whole. */
+    const without = (files: readonly MessageFile[], others: readonly MessageFile[]) => files.filter(file => !others.some(({ attachmentId }) => attachmentId === file.attachmentId));
+    const draft = draftOf(text, [...without(before, since), ...since]);
+    this.saves.set(draft, draftOf(text, [...before, ...draftFiles(without(since, before), ATTACHMENT_LIMITS.perMessage - before.length)]));
+    return draft;
+  }
+
   /** Resolves once everything that could be saved is. */
   save(): Promise<void> {
     clearTimeout(this.timer);
     this.timer = undefined;
     const saves = [...this.unsaved].filter(chatKey => this.loaded.has(chatKey)).map(async chatKey => {
+      const draft = this.drafts.get(chatKey) ?? NONE;
       this.unsaved.delete(chatKey);
-      try { await this.ask(chatKey, { do: "keep-draft", ...this.drafts.get(chatKey) ?? NONE }); }
+      try { await this.ask(chatKey, { do: "keep-draft", ...this.saves.get(draft) ?? draft }); }
       // It is still in this window, and saved with the next letter.
       catch { this.unsaved.add(chatKey); }
     });

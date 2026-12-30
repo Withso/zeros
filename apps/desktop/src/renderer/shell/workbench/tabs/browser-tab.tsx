@@ -7,6 +7,7 @@ import React, {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react";
@@ -134,7 +135,9 @@ import {
   useAnnotateCardNotice,
 } from "../../../features/browser/annotate-ui";
 import { useDesignModeKeys } from "../../../features/browser/use-design-mode-keys";
-import { useRemotePicker, useStillPin } from "../../../features/browser/use-remote-picker";
+import type { AnnotatePoint } from "../../../features/browser/annotate-region";
+import { useRemotePicker, useStillPin, useStillPress, type StandingPicture } from "../../../features/browser/use-remote-picker";
+import { RemotePageMarks, RemotePageStillPicture } from "../../../features/browser/remote-page-still";
 import { useAddsToChat } from "../../../features/remote-hosts/adds-to-chat";
 import {
   useAnnotateSession,
@@ -353,13 +356,18 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   const annotates = useAddsToChat(activeChatId, "file", active);
   const annotatable = isPickerPageUrl(url) && stands && instead === null, pickable = annotates && isPickerPageUrl(url) && !floating;
   const pins = useRef({ event: (_event: AnnotatePinEvent) => {}, status: (_pins: PickerPinStatus[]) => {} });
-  const standsStill = useRef(false);
-  const picker = useRemotePicker(frameName, pageRef, state, standsStill, { active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found) => pins.current.status(found) });
+  const regions = useRef<AnnotateRegionHandlers | null>(null), standsStill = useRef<StandingPicture | null>(null), lastBare = useRef(0), scrolled = useRef<AnnotatePoint | null>(null);
+  const picker = useRemotePicker(frameName, pageRef, state, standsStill, {
+    active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found) => pins.current.status(found),
+    onRegionDrag: (drag) => regions.current?.onRegionDrag(drag), onPageScroll: (scroll) => { scrolled.current = scroll; if (!standsStill.current) regions.current?.onPageScroll(scroll); },
+    onRegionsEscape: () => regions.current?.onRegionsEscape(), onRegionKey: (key) => regions.current?.onRegionKey(key),
+  });
   const annotating = pickable && picker.designModeActive;
   const annotate = useAnnotateSession({
     scope, active, annotating, pageUrl: url, webview: picker, dispatch, onNavigate: navigate, keepsEdits: true,
     tabFrame: () => rootRef.current?.closest("[data-workbench-frame]") ?? rootRef.current,
   });
+  regions.current = annotate;
   useAnnotateCardNotice(annotate);
   const { designModeActive, setDesignMode } = picker, { closePinPreviewSoon } = annotate;
   // A page that is gone doesn't say any more that the pointer left a pin.
@@ -368,14 +376,25 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   useDesignModeKeys({ enabled: active && pickable && (annotatable || annotating), on: picker.designModeActive, toggle: () => picker.setDesignMode(!picker.designModeActive), root: () => rootRef.current, escape: annotate.escape });
 
   // The page lies above everything the window draws, so it steps aside for whatever of the app is in its place, and stands
-  // still under a note.
-  const { note, pinPreview } = annotate, noted = annotating && annotatable && !annotate.spaceHeld && (note?.open === true || pinPreview !== null);
+  // still under a note and under what is drawn on it.
+  const { note, pinPreview, onRegionDrag, onPageScroll } = annotate, [holds, hold] = useReducer((count: number, by: 1 | -1) => count + by, 0);
+  const noted = annotating && annotatable && !annotate.spaceHeld && (note?.open === true || pinPreview !== null || annotate.regions.length > 0 || holds > 0);
   const visible = !!url && instead === null && (floating ? floatResting : active);
-  const { still, picture: stillPicture } = useRemotePageStill({ tab: frameName, wanted: noted, seen: visible, hostRef: pageRef, onMarks: picker.onMarks });
-  standsStill.current = still;
-  const shown = useRemotePagePlace({ tab: frameName, shown: visible && (floating || !noticeLayout.spread), aside: still, hostRef: pageRef, width: floating ? floatViewport.width : undefined });
+  const { ready, picture: stillPicture, number, marks, scroll, stood, bare } = useRemotePageStill({ tab: frameName, wanted: noted, seen: visible, held: holds > 0 || annotate.regionMoving, hostRef: pageRef, onMarks: picker.onMarks });
+  const { shown, stood: still } = useRemotePagePlace({ tab: frameName, shown: visible && (floating || !noticeLayout.spread), aside: ready, hostRef: pageRef, width: floating ? floatViewport.width : undefined });
+  // A note stays open while its computer is away. What is moved in it then is cut from the last picture that the person saw.
+  if (still && marks) lastBare.current = number; else if (shown) lastBare.current = 0;
+  standsStill.current = still ? { number, bare } : instead && lastBare.current ? { number: 0, bare: async () => lastBare.current } : null;
+  useEffect(() => { if (still) stood(); }, [still, stood]);
+  // What is drawn over the picture is as far down as that is, and a drag that the page can't end any more is over.
+  useLayoutEffect(() => {
+    const now = still ? scroll : scrolled.current;
+    if (now) onPageScroll(now);
+  }, [still, scroll, onPageScroll]);
+  const idle = useRef(true);
+  idle.current = holds === 0;
+  useEffect(() => { if (still && idle.current) onRegionDrag({ phase: "cancel", rect: { x: 0, y: 0, width: 0, height: 0 }, scroll: { x: 0, y: 0 } }); }, [still, onRegionDrag]);
   const lastPicture = useRemotePagePicture({ tab: frameName, page: stands && !arriving ? `${url}\u0000${loading}` : null, shown: shown || still });
-  const picture = stillPicture ?? lastPicture;
   const onPin = useStillPin({ hostRef: pageRef, rect: pinPreview?.rect ?? null, still: still && pinPreview !== null, stay: annotate.keepPinPreview, leave: annotate.closePinPreviewSoon });
   pins.current = { event: annotate.onPinEvent, status: annotate.onPinsStatus };
 
@@ -429,11 +448,13 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   };
   const startPageNavRef = useRef<BrowserStartPageNav | null>(null);
   const covered = () => { if (visible && !shown && !still) dismissNativeBrowserOverlay(); };
+  const stillPress = useStillPress({ hostRef: pageRef, page: state.loaded, gone: !noted, hold, onRegionDrag, pageScroll: annotate.pageScroll, pressAt: picker.pressAt });
   const pressed = (at: React.PointerEvent) => {
-    if (!still) return covered();
+    // Its picture also takes a press in the moment in which the page comes or goes.
+    if (!ready && (!shown || !stillPicture || annotate.spaceHeld)) return covered();
+    if (at.button !== 0 || !number) return;
     if (pinPreview && onPin(at)) annotate.startEdit(pinPreview.note, pinPreview.rect);
-    // A new note's words stay. What was changed in an old one would be lost.
-    else if (note?.open && note.mode === "new") annotate.escape();
+    else stillPress(at);
   };
   const page = (
     <div
@@ -444,7 +465,9 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
       onPointerDown={pressed}
       onWheel={covered}
     >
-      {(!shown || stillPicture) && picture && instead === null ? <img data-browser-page-picture="" src={picture} alt="" className="absolute inset-0 size-full object-fill" draggable={false} /> : null}
+      {instead !== null ? null : stillPicture ? <RemotePageStillPicture picture={stillPicture} still={still} />
+        : !shown && lastPicture ? <img data-browser-page-picture="" src={lastPicture} alt="" className={cn("absolute inset-0 size-full object-fill", still && "cursor-crosshair")} draggable={false} /> : null}
+      {stillPicture && marks && instead === null ? <RemotePageMarks marks={marks} /> : null}
       {annotating ? <AnnotateFrameLayer session={annotate} around /> : null}
       {instead ? <InsteadOfRemotePage instead={instead} computer={computer} slow={arriving && computer.reach === "here" && isLoopbackUrl(url)} retrying={arriving} onRetry={reload} /> : null}
     </div>

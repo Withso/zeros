@@ -800,6 +800,18 @@ describe("Annotate finds a part again", () => {
     expect(sent("picks-changed")).toEqual([]);
   });
 
+  it("looks for a part again where it stood last, when the page moved it before", async () => {
+    const page = (...before: string[]) => `<h1>Sales</h1>${before.map((text) => `<p>${text}</p>`).join("")}<p><button>Order flour</button></p>`;
+    const { tag, text = "", around, selector } = await pickIn(page("Bread"), "button");
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector, tag, text, around }] }] });
+    await flush();
+    $("h1").insertAdjacentHTML("afterend", "<p>Rolls</p>");
+    await flush();
+    show(page("Cakes", "Tarts"));
+    await vi.advanceTimersByTimeAsync(1200);
+    expect((lastSent("pins-status").pins as Array<{ found: boolean }>).map(({ found }) => found)).toEqual([true]);
+  });
+
   it("a note saved by an earlier version stays by its place and words, or by its words alone", async () => {
     show(rows("Baguette", "Sourdough", "Croissant", LONG) + images("bread"));
     const target = (selector: string, tag: string, text: string) => ({ selector, tag, text });
@@ -1001,6 +1013,281 @@ describe("Annotate regions", () => {
     expect(sent("picks-changed")).toHaveLength(0);
     // The hover box hides while the region is drawn.
     expect(visibleLayers("3")).toHaveLength(0);
+  });
+
+  describe("on a picture that the parent shows in the page's place", () => {
+    let under: Element | null = null, own: Element | null = null;
+    const at = (from: () => Element | null) => ({ value: from, configurable: true });
+    beforeEach(() => { under = own = null; Object.defineProperty(document, "elementFromPoint", at(() => under)); setRect(document.documentElement, 0, 0, 1024, 768); });
+    afterEach(() => { delete (document as unknown as Record<string, unknown>).elementFromPoint; });
+    /** The parent takes a picture. */
+    const stand = async (still: number, bare = true) => { fromParent("stand", { still, bare }); await flush(); fromParent("stand-kept", { still }); await flush(); };
+    const press = async (el: Element | null, more: object = {}) => {
+      under = el;
+      const before = sent("single-selected").length, answers = sent("picks-changed").length + sent("pin-click").length;
+      fromParent("press-at", { x: 60, y: 210, still: 1, ...more });
+      await flush();
+      // It always answers, so that nobody waits for it.
+      expect(sent("picks-changed").length + sent("pin-click").length).toBeGreaterThan(answers);
+      return sent("single-selected").length > before;
+    };
+    const payload = () => lastSent("single-selected").payload as { tag: string; click: object; rect: object; altKey?: boolean };
+
+    it("takes a press on it like one on the page", async () => {
+      await stand(1);
+      expect([await press($("button")), lastPicks().map(({ tag }) => tag), payload().click]).toEqual([true, ["button"], { x: 60, y: 210 }]);
+      await press($("input"), { shift: true, y: 150 });
+      expect(lastPicks().map(({ tag }) => tag)).toEqual(["button", "input"]);
+      await press($("input"), { shift: true, y: 150 });
+      expect(lastPicks().map(({ tag }) => tag)).toEqual(["button"]);
+      await press($("button"), { alt: true });
+      expect(payload().altKey).toBe(true);
+      // Into an open part of the page's own, as deep as the pointer sees.
+      const outer = document.body.appendChild(document.createElement("div")), inner = outer.attachShadow({ mode: "open" }).appendChild(document.createElement("i"));
+      Object.defineProperty(outer.shadowRoot!, "elementFromPoint", at(() => inner));
+      setRect(outer, 40, 190, 100, 60);
+      setRect(inner, 40, 190, 90, 50);
+      await stand(2);
+      await press(outer, { still: 2 });
+      expect(lastPicks().map(({ tag }) => tag)).toEqual(["i"]);
+      // And what the page puts into such a part.
+      const slotted = outer.appendChild(document.createElement("em"));
+      inner.replaceWith(document.createElement("slot"));
+      setRect(slotted, 40, 190, 90, 50);
+      await stand(3);
+      await press(slotted, { still: 3 });
+      expect(lastPicks().map(({ tag }) => tag)).toEqual(["em"]);
+    });
+
+    it("notes first what is in sight, and stops when it takes too long", async () => {
+      document.body.insertAdjacentHTML("afterbegin", `<section>${"<p></p>".repeat(50)}</section>`.repeat(40));
+      for (const part of document.querySelectorAll("section, p")) setRect(part, 0, 5_000, 800, 20);
+      let ms = 0;
+      const now = vi.spyOn(performance, "now").mockImplementation(() => ms += 1), rect = Element.prototype.getBoundingClientRect;
+      const reads = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return rect.call(this); });
+      fromParent("stand", { still: 1, bare: true });
+      await flush();
+      expect(reads.mock.calls.length).toBeLessThan(1_500);
+      reads.mockRestore();
+      now.mockRestore();
+      fromParent("stand-kept", { still: 1 });
+      expect(await press($("button"))).toBe(true);
+    });
+
+    it("picks what goes on inside, turns or grows, and says where it was on the picture", async () => {
+      $("form").insertAdjacentHTML("beforeend", "<i></i><b>1</b>");
+      setRect($("i"), 200, 250, 14, 14);
+      setRect($("b"), 230, 250, 10, 14);
+      await stand(1);
+      setRect($("i"), 197, 247, 20, 20);
+      $("b").outerHTML = "<b>2</b>";
+      setRect($("b"), 230, 250, 18, 14);
+      setRect($("form"), 40, 100, 380, 240);
+      expect(await press($("form"), { x: 60, y: 280 })).toBe(true);
+      expect([payload().rect, lastSent("single-selected").still]).toEqual([{ x: 40, y: 100, width: 380, height: 200 }, 1]);
+      // The turning one itself as well, and beside it.
+      expect([await press($("i"), { x: 205, y: 255 }), await press($("form"), { x: 220, y: 255 })]).toEqual([true, true]);
+      // The number that came anew wasn't on the picture.
+      expect([await press($("b"), { x: 235, y: 255 }), await press($("b"), { x: 246, y: 255 })]).toEqual([false, false]);
+    });
+
+    it("picks nothing where something else stood on the picture", async () => {
+      const put = (markup: string, ...box: [number, number, number, number]) => { document.body.insertAdjacentHTML("beforeend", markup); const el = document.body.lastElementChild!; setRect(el, ...box); return el as HTMLElement; };
+      const toast = put("<aside>Saved</aside>", 40, 190, 200, 60), snow = put('<s style="pointer-events:none"></s>', 55, 205, 10, 10), faint = put('<u style="opacity:0"></u>', 40, 190, 200, 60);
+      await stand(1);
+      // It was under the message, which has gone since: in any of the ways in which one goes.
+      for (const [goes, back] of [
+        [() => rects.delete(toast), () => setRect(toast, 40, 190, 200, 60)], [() => setRect(toast, 40, 400, 200, 60), () => setRect(toast, 40, 190, 200, 60)],
+        [() => { toast.style.visibility = "hidden"; }, () => { toast.style.visibility = ""; }], [() => { toast.style.opacity = "0"; }, () => { toast.style.opacity = ""; }],
+        [() => { toast.style.pointerEvents = "none"; }, () => { toast.style.pointerEvents = ""; }], [() => toast.remove(), () => document.body.append(toast)],
+      ]) {
+        goes();
+        expect(await press($("button"))).toBe(false);
+        back();
+        expect(await press($("button"))).toBe(true);
+      }
+      // What lets the pointer through, or can't be seen, was never what the person pressed.
+      snow.remove();
+      expect(await press($("button"))).toBe(true);
+      expect(await press(faint)).toBe(true);
+      faint.style.opacity = "1";
+      expect(await press(faint)).toBe(false);
+      faint.remove();
+      expect(await press($("button"))).toBe(true);
+      // The page went down by a banner's height. What is under the press now was elsewhere then.
+      setRect($("button"), 50, 240, 120, 32);
+      setRect($("input"), 50, 180, 300, 32);
+      expect([await press($("input")), await press($("form"))]).toEqual([false, false]);
+      // Nor what came anew, nor anything on a picture that nobody knows.
+      setRect($("button"), 50, 200, 120, 32);
+      expect([await press(put("<dialog></dialog>", 0, 0, 800, 600)), await press($("button"), { still: 7 }), await press($("button"), { still: undefined }), await press(null)]).toEqual([false, false, false, false]);
+      expect(await press($("button"))).toBe(true);
+    });
+
+    it("knows what was cut off on the picture", async () => {
+      document.body.insertAdjacentHTML("beforeend", '<div id="log" style="overflow-x:auto;overflow-y:auto"><p>1</p><p>2</p></div><nav style="overflow-y:hidden"><a>Pay</a></nav>');
+      setRect($("#log"), 450, 520, 300, 60);
+      const [first, second] = document.querySelectorAll("p");
+      setRect(first!, 450, 470, 300, 40);
+      setRect(second!, 450, 530, 300, 40);
+      setRect($("nav"), 450, 100, 300, 0);
+      setRect($("a"), 450, 100, 300, 200);
+      await stand(1);
+      // A line above the pane that shows only the last ones covered nobody.
+      setRect(first!, 450, 410, 300, 40);
+      expect(await press($("ul"), { x: 600, y: 490 })).toBe(true);
+      expect(await press(second!, { x: 600, y: 550 })).toBe(true);
+      // What was folded together wasn't there to be pressed, although it had its size.
+      setRect($("nav"), 450, 100, 300, 200);
+      expect(await press($("a"), { x: 700, y: 250 })).toBe(false);
+    });
+
+    it("takes a thing for certain only where it was before the picture and after it", async () => {
+      fromParent("stand", { still: 1, bare: true });
+      await flush();
+      setRect($("button"), 50, 215, 120, 32);
+      fromParent("stand-kept", { still: 1 });
+      expect([await press($("button"), { y: 205 }), await press($("form"), { y: 205 }), await press($("button"), { y: 240 }), await press($("button"), { y: 225 })]).toEqual([false, false, false, true]);
+      // Its number is told only for one that the parent has.
+      fromParent("stand", { still: 2, bare: true });
+      await flush();
+      expect(await press($("button"), { y: 225 })).toBe(true);
+      expect(lastSent("single-selected").still).toBe(1);
+      // The last three are known.
+      for (const still of [2, 3, 4]) await stand(still);
+      expect([await press($("button"), { still: 1 }), await press($("button"), { still: 2, y: 225 })]).toEqual([false, true]);
+    });
+
+    it("gives a pin its press where it stood", async () => {
+      fromParent("set-pins", { pins: [{ id: "note-1", number: 1, targets: [{ selector: "button", tag: "button", text: "Continue" }] }] });
+      await flush();
+      const host = overlayRoot!.host, pin = layers().find((layer) => layer.textContent === "1")!;
+      Object.defineProperty(overlayRoot!, "elementFromPoint", at(() => own));
+      own = pin;
+      setRect(pin, 35, 185, 20, 20);
+      await stand(1);
+      await press(host, { x: 40, y: 190 });
+      expect(sent("pin-click").map(({ id }) => id)).toEqual(["note-1"]);
+      await press(host, { x: 60, y: 210 });
+      // It has moved on, and the page is under the press.
+      setRect(pin, 35, 285, 20, 20);
+      expect(await press($("form"), { x: 45, y: 190 })).toBe(false);
+      // A frame's shield is nobody's.
+      own = null;
+      await press(host, { x: 40, y: 190 });
+      expect(sent("pin-click")).toHaveLength(1);
+    });
+
+    it("takes its marks off the page while the parent shows them, and tells what they are", async () => {
+      // While they are in the picture nothing may be cut from that, and its number isn't told.
+      await stand(9, false);
+      expect([await press($("button"), { still: 9 }), lastSent("single-selected").still]).toEqual([true, undefined]);
+      fromParent("set-pins", { pins: [{ id: "note-1", number: 1, targets: [{ selector: "button", tag: "button", text: "Continue" }] }] });
+      click($("input"));
+      await flush();
+      const shows = () => (overlayRoot!.host as HTMLElement).style.getPropertyValue("opacity") || "1";
+      const box = visibleLayers("2")[0]!, pin = layers().find((layer) => layer.textContent === "1")!;
+      setRect(box, 47, 137, 306, 38);
+      setRect(pin, 35, 185, 20, 20);
+      const frame = document.body.appendChild(document.createElement("iframe"));
+      setRect(frame, 100, 320, 300, 150);
+      await flush();
+      setRect(visibleLayers("1")[0]!, 100, 320, 300, 150);
+      await stand(1, false);
+      expect([shows(), lastSent("stood").still]).toEqual(["1", 1]);
+      Object.defineProperty(window, "scrollY", { value: 40, configurable: true });
+      await stand(2);
+      const { still, scroll, marks } = lastSent("stood") as { still: number; scroll: object; marks: Array<{ box: object; look: Record<string, string>; text: string }> };
+      expect([shows(), still, scroll, marks.map(({ box, text }) => ({ box, text }))]).toEqual(["0", 2, { x: 0, y: 40 }, [{ box: { x: 47, y: 137, width: 306, height: 38 }, text: "" }, { box: { x: 35, y: 185, width: 20, height: 20 }, text: "1" }]]);
+      expect([channels(marks[0]!.look.background!), marks[0]!.look.zIndex, marks[1]!.look.color!.match(/\d+/g), marks[1]!.look.borderRadius]).toEqual([hexChannels(ANNOTATE_PICK_COLORS[0], 0.14), "2", ["255", "255", "255"], "999px"]);
+      Object.defineProperty(window, "scrollY", { value: 0, configurable: true });
+      // Space makes them faint, once the page itself is there again.
+      fromParent("space-hold", { held: true });
+      expect(shows()).toBe("0");
+      fromParent("stand", { still: 0, bare: false });
+      await flush();
+      expect(shows()).toBe("0.35");
+      fromParent("space-hold", { held: false });
+      expect([shows(), await press($("button"))]).toEqual(["1", false]);
+      await stand(3);
+      fromParent("deactivate");
+      expect(shows()).toBe("1");
+      // Outside of the mode there are none.
+      await stand(4);
+      expect(lastSent("stood")).toMatchObject({ still: 4, marks: [] });
+    });
+
+    it("names what a frame held on the picture", async () => {
+      await stand(1);
+      setRect($("input"), 50, 340, 300, 32);
+      setRect($(".bz-lbl"), 50, 145, 60, 20);
+      $("button").remove();
+      const names = async (rect: object, still?: number) => { fromParent("capture-prepare", { requestId: `r${sent("capture-ready").length}`, rect, still }); await flush(); return (lastSent("capture-ready").elements as Array<{ tag: string }>).map(({ tag }) => tag); };
+      const part = { x: 45, y: 138, width: 320, height: 100 };
+      expect([await names(part, 1), (overlayRoot!.host as HTMLElement).style.getPropertyValue("visibility")]).toEqual([["input"], ""]);
+      expect([await names(part, 9), await names(part)]).toEqual([[], ["span"]]);
+      under = $("form");
+      expect(await names({ x: 360, y: 150, width: 20, height: 20 }, 1)).toEqual(["form"]);
+    });
+
+    it("isn't any of this in a page that stands for itself, nor outside of the mode", async () => {
+      await stand(1);
+      fromParent("space-hold", { held: true });
+      under = $("button");
+      const answers = () => sent("picks-changed").length + sent("single-selected").length;
+      let before = answers();
+      fromParent("press-at", { x: 60, y: 210, still: 1 });
+      await flush();
+      expect(answers()).toBe(before);
+      fromParent("space-hold", { held: false });
+      fromParent("press-at", { x: "60", y: 210, still: 1 });
+      fromParent("deactivate");
+      before = answers();
+      fromParent("press-at", { x: 60, y: 210, still: 1 });
+      await flush();
+      expect(answers()).toBe(before);
+      expect(sent("ready").every((message) => !("still" in message))).toBe(true);
+    });
+  });
+
+  it("paints a drag's box itself where the page lies over the parent, as the parent says, and nowhere else", async () => {
+    const drag = () => { mouse("mousedown", $("form"), 60, 110); mouse("mousemove", $("form"), 200, 250, { buttons: 1 }); };
+    drag();
+    await flush();
+    expect(visibleLayers("4")).toHaveLength(0);
+    key("keydown", "Escape");
+    fromParent("activate", { dragSize: { color: "red", "font-size": "11px" } });
+    click($("input"));
+    await flush();
+    drag();
+    const [box] = visibleLayers("4"), size = box.firstElementChild as HTMLElement;
+    const at = (el: HTMLElement, ...names: string[]) => names.map((name) => el.style.getPropertyValue(name));
+    // The colour that the region gets: the pick holds the first one.
+    expect(channels(box.style.getPropertyValue("border-top-color"))).toEqual(hexChannels(ANNOTATE_PICK_COLORS[1]));
+    expect(channels(box.style.getPropertyValue("background-color"))).toEqual(hexChannels(ANNOTATE_PICK_COLORS[1], 0.06));
+    expect([at(box, "border-top-width", "border-top-style", "left", "top", "width", "height"), size.textContent, at(size, "color", "font-size", "top", "bottom")]).toEqual([
+      ["2px", "dashed", "60px", "110px", "140px", "140px"], "140 × 140", ["red", "11px", "100%", "auto"],
+    ]);
+    // At the page's foot its size stands inside. It follows at once, without another message.
+    mouse("mousemove", $("form"), 220, window.innerHeight - 10, { buttons: 1 });
+    await flush();
+    expect([visibleLayers("4").length, size.textContent, at(size, "top", "bottom")]).toEqual([1, `160 × ${window.innerHeight - 120}`, ["auto", "4px"]]);
+    mouse("mouseup", $("form"), 220, 260);
+    expect(visibleLayers("4")).toHaveLength(0);
+    // Space, Escape and the end of the mode take it away as well.
+    for (const over of [() => key("keydown", " "), () => key("keydown", "Escape"), () => fromParent("deactivate")]) {
+      drag();
+      expect(visibleLayers("4")).toHaveLength(1);
+      over();
+      await flush();
+      expect(visibleLayers("4")).toHaveLength(0);
+      key("keyup", " ");
+    }
+    // Whoever paints it itself says nothing of it.
+    fromParent("activate");
+    drag();
+    await flush();
+    expect(visibleLayers("4")).toHaveLength(0);
   });
 
   it("keeps the page from seeing a drag's moves", async () => {

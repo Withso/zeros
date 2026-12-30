@@ -6,7 +6,7 @@ import { openZerosDb } from "./index";
 export type ChatFiles = {
   /** Of the chats that were deleted. An archived one is still there, and so is one whose messages were taken back. */
   deleted(): { chatId: string; ids: string[] }[];
-  /** A chat that is still there and has this file too: it was sent there as well, or that chat goes on from the one that had it. */
+  /** A chat that is still there and has this file too, or can have it: it was sent there as well, or that chat goes on from one that had it. */
   other(workspaceId: string, id: string): string | null;
   note(chatId: string, ids: readonly string[]): void;
   forget(chatId: string): void;
@@ -28,9 +28,12 @@ export function chatFiles(accountId: string): ChatFiles {
     other(workspaceId, id) {
       const db = openZerosDb();
       return (db.prepare(`SELECT ${chat} ${notes} AND instr(value, @id) AND EXISTS (SELECT 1 FROM chats WHERE id = ${chat})`).pluck().get({ ...range, id }) ??
-        db.prepare(`SELECT c.id FROM chats c JOIN chat_messages m ON m.chat_id = c.id
-          WHERE c.folder = (SELECT path FROM workspaces WHERE canonical_id = @workspaceId)
-            AND m.kind = 'text' AND json_extract(m.payload, '$.role') = 'user' AND instr(m.payload, @id)`).pluck().get({ workspaceId, id }) ?? null) as string | null;
+        // A fork and an attached transcript tell what the other chat had, but only by its name. Which chat a transcript was of, or a
+        // fork that is gone, isn't kept. Such a file stays: one too many costs a little space, one too few costs somebody their picture.
+        db.prepare(`SELECT c.id FROM chats c WHERE c.folder = (SELECT path FROM workspaces WHERE canonical_id = @workspaceId) AND (
+          c.source_chat_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM chats WHERE id = c.source_chat_id)
+          OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.chat_id = c.id AND m.kind = 'text' AND json_extract(m.payload, '$.role') = 'user' AND (instr(m.payload, @id)
+            OR m.payload GLOB '*.concise.txt"*' OR m.payload GLOB '*.full.txt"*' OR m.payload GLOB '*.handoff.txt"*')))`).pluck().get({ workspaceId, id }) ?? null) as string | null;
     },
     note(chatId, ids) {
       const db = openZerosDb();

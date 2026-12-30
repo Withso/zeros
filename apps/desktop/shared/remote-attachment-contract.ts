@@ -42,6 +42,15 @@ export const MessageFileSchema = z.strictObject(file);
 export type MessageFile = z.infer<typeof MessageFileSchema>;
 /** Empty: none is left of those that a message had. */
 export const MessageFilesSchema = z.array(MessageFileSchema).max(ATTACHMENT_LIMITS.perMessage).refine(files => distinct(files.map(row => row.attachmentId))).readonly();
+/** What a draft keeps of them: as many as a message can have. Of more than that the last pictures are left out, and never the
+ * words that belong to them, which stand behind them. */
+export function draftFiles(files: MessageFile[], most: number = ATTACHMENT_LIMITS.perMessage): MessageFile[] {
+  const over = files.length - most;
+  if (over <= 0) return files;
+  const left = new Set(files.filter(file => file.mimeType.startsWith("image/")).slice(-over));
+  return files.filter(file => !left.has(file)).slice(0, most);
+}
+
 /** Where a message's file lies in its workspace. */
 export const messageFilePath = ({ attachmentId, name }: Pick<MessageFile, "attachmentId" | "name">) => contextAttachmentPath(attachmentId, attachmentFileName(name));
 

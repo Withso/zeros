@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { BotOff } from "lucide-react";
 import { bareInlineSlashCommand } from "@zeros/protocol/builtin-commands";
 import { parseRemoteScopedId, parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
-import type { MessageFile } from "../../../../shared/remote-attachment-contract";
+import { ATTACHMENT_LIMITS, draftFiles, type MessageFile } from "../../../../shared/remote-attachment-contract";
 import { copyToClipboard } from "@/renderer/shared/lib/clipboard";
 import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
 import { TooltipProvider } from "@/renderer/shared/ui/primitives";
@@ -51,7 +51,7 @@ import { useHandoutAsks } from "./handout-approval";
 import { agentNeedsHelp, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useAgentsAskedAgain, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
 import { useRemoteBoxDeliveries } from "./remote-box-deliveries";
-import { boxContent, boxFiles, draftFiles, sentFiles, takeAway } from "./remote-box-files";
+import { boxContent, boxFiles, sentFiles, takeAway } from "./remote-box-files";
 import { AGENT_WROTE, CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remoteBox } from "./letters-only";
 import { remotePromptFits } from "./remote-create";
@@ -214,7 +214,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const late = useRef(false);
   /** `front`: what stands in the draft before the box's own, and isn't in the box yet. */
   const keep = (typed: ComposerSerialized | null, front?: Required<RemoteDraft>) => {
-    const text = !typed || typed.isEmpty ? "" : typed.displayText, own = boxFiles(typed?.attachments ?? []), files = draftFiles([...front?.files ?? [], ...own]);
+    const text = !typed || typed.isEmpty ? "" : typed.displayText, before = front?.files ?? [], own = boxFiles(typed?.attachments ?? []), files = [...before, ...draftFiles(own, ATTACHMENT_LIMITS.perMessage - before.length)];
     queues?.drafts.set(chatId, [front?.text, text].filter(Boolean).join("\n\n"), files);
     mine.current = front ? { text, files: own.filter(file => files.includes(file)) } : queues?.drafts.get(chatId);
   };

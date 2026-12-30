@@ -49,10 +49,10 @@ const page = z.strictObject({ tab: z.string().min(1).max(320) });
 export const PageArgs = z.discriminatedUnion("do", [
   page.extend({ do: z.literal("open"), ...HostArgs.shape, workspaceId: uuid, url: z.string().min(1).max(64 * 1024) }),
   page.extend({ do: z.literal("show"), bounds: z.strictObject({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), scale: z.number().min(0.05).max(5), aside: z.literal(true).optional() }),
-  page.extend({ do: z.literal("picture"), drawn: z.literal(true).optional() }),
-  page.extend({ do: z.enum(["hide", "cover", "back", "forward", "reload", "hard-reload", "renew", "stop", "again", "stay", "leave", "closing", "close", "inspect", "trust", "inject"]) }),
+  page.extend({ do: z.literal("still"), than: z.number().int().nonnegative().optional() }),
+  page.extend({ do: z.enum(["hide", "cover", "picture", "back", "forward", "reload", "hard-reload", "renew", "stop", "again", "stay", "leave", "closing", "close", "inspect", "trust", "inject"]) }),
   page.extend({ do: z.literal("say"), message: z.looseObject({ type: z.string().regex(/^zeros:picker:[a-z-]{1,32}$/) }) }),
-  page.extend({ do: z.literal("part"), rect: z.strictObject({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), fit: z.boolean() }),
+  page.extend({ do: z.literal("part"), rect: z.strictObject({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), fit: z.boolean(), still: z.number().int().nonnegative().optional() }),
   page.extend({ do: z.literal("color"), to: z.enum(["light", "dark", "system"]) }),
   page.extend({ do: z.literal("sign-in"), origin: z.string().max(2_048), username: z.string().max(1_024), password: z.string().max(1_024) }),
   z.strictObject({ do: z.literal("permission"), id: z.string().max(128), allow: z.boolean(), kinds: z.array(z.string().max(32)).max(4) }),

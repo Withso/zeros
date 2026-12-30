@@ -327,6 +327,22 @@ describe("Annotate session", () => {
       expect(annotateNotesFor(SCOPE)).toBe(before);
     });
 
+    it("asks the page only when there is something new to ask", () => {
+      const news = () => vi.mocked(webview.setPins).mock.calls.filter(([, told]) => !told).length;
+      const note = save(part("a", "li:nth-of-type(2) > button", "Buy"));
+      const asked = news();
+      // It said this itself, and would answer for ever if two tabs with the page don't agree.
+      says(note.id, ["li:nth-of-type(3) > button"]);
+      expect([news(), vi.mocked(webview.setPins).mock.calls.at(-1)![0][0].targets[0].selector]).toEqual([asked, "li:nth-of-type(3) > button"]);
+      picksNow([{ ...pick("#h2", 0), text: "Cakes" }], "click");
+      type("Red ");
+      picksNow([{ ...pick("#h2", 0), text: "Cakes" }, { ...pick("#p", 1), text: "Fresh" }], "toggle");
+      // Each pick brings a webview of its own here.
+      expect(news()).toBe(0);
+      save(part("b", "li:nth-of-type(3) > button", "Buy"));
+      expect(news()).toBe(1);
+    });
+
     it("does the same for a saved note that is open, whose words changed", async () => {
       const note = save(part("a", "li:nth-of-type(2) > button", "Buy"));
       act(() => session.startEdit(note, null));
