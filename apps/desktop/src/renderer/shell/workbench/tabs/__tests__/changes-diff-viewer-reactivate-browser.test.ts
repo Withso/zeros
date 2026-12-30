@@ -99,3 +99,20 @@ it.each(["local", "cloud"])("remembers hidden comments on reload and restores th
     await page.close();
   }
 }, 90_000);
+
+it.each(["local", "cloud"])("hides a resolved discussion after opening an empty reply in %s", async (placement) => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-review-comment-nav.html?${placement}`);
+    const thread = page.locator('[data-review-thread="workspace:t1"]');
+    await thread.getByRole("button", { name: "Reply" }).click();
+    await thread.getByRole("textbox").waitFor();
+    await thread.getByRole("button", { name: "Resolve", exact: true }).click();
+    await thread.getByRole("button", { name: "Expand resolved discussion" }).waitFor();
+    await page.getByRole("button", { name: "View options" }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Hide comments" }).click();
+    await expect.poll(() => thread.count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 90_000);

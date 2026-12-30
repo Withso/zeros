@@ -85,6 +85,13 @@ class FixtureBridge extends WorkspaceRuntimeClient {
       threads = [...threads, created];
       result = created;
     }
+    if (request.op === "codeReview.setResolved") {
+      const input = request.params as { threadId: string; resolved: boolean };
+      threads = threads.map((entry) => entry.id !== input.threadId ? entry : {
+        ...entry, version: entry.version + 1, resolved: input.resolved,
+      });
+      result = threads.find((entry) => entry.id === input.threadId);
+    }
     if (request.op === "codeReview.editComment") {
       const input = request.params as { threadId: string; commentId: string; body: string };
       threads = threads.map((entry) => entry.id !== input.threadId ? entry : {
