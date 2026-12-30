@@ -3,7 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
 import { REMOTE_PAGE_PICKER_EVENT, type RemotePagePart, type RemotePagePicks, type RemotePageState } from "../../../../shared/remote-pages";
 import { nativeListen } from "../../platform/runtime";
 import type { AnnotateRect } from "./annotate-model";
-import { isPickerPageUrl, isPickerSenderOrigin } from "./picker-message-guard";
+import { clampPoint } from "./annotate-region";
+import { regionSizeLook } from "./annotate-region-layer";
+import { PICKER_REGION_MIN, isPickerPageUrl, isPickerSenderOrigin, type PickerRegionDrag } from "./picker-message-guard";
+import type { AnnotateSession } from "./use-annotate-session";
 import { usePagePicker, type PagePickerOptions, type PickerPage } from "./use-iframe-webview";
 import { askRemotePage } from "./use-remote-page";
 
@@ -28,6 +31,7 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
     },
     listen: next => { hear.current = next; return () => { hear.current = null; }; },
     inject: () => void askRemotePage({ do: "inject", tab }),
+    dragSize: regionSizeLook,
     capture: async (rect, fit) => await askRemotePage<RemotePagePart>({ do: "part", tab, rect, fit }) || {},
     // Its page is somebody else's, so an ⌥ click is looked at before it's in the chat, like any other.
     isOwnApp: () => false,
@@ -50,7 +54,7 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
     documents.current += 1;
     if (loaded) fresh.current();
   }, [loaded]);
-  return { ...picker, state: { isLoading }, onMarks };
+  return { ...picker, state: { isLoading, document: loaded }, onMarks };
 }
 
 const within = ({ x, y, width, height }: AnnotateRect, host: HTMLElement | null, { clientX, clientY }: { clientX: number; clientY: number }) => {
@@ -81,4 +85,54 @@ export function useStillPin({ hostRef, rect, still, stay, leave }: {
     };
   }, [hostRef, rect, still, stay, leave]);
   return at => !!rect && within(rect, hostRef.current, at);
+}
+
+/** A press on the page that stands still: a drag frames a part of it for the same note, as its picker does in the live page.
+ * One that goes nowhere is a click. */
+export function useStillPress({ hostRef, onRegionDrag, pageScroll }: { hostRef: RefObject<HTMLElement | null> } & Pick<AnnotateSession, "onRegionDrag" | "pageScroll">) {
+  const over = useRef(() => {});
+  useEffect(() => () => over.current(), []);
+  return (from: { clientX: number; clientY: number }, click: () => void): void => {
+    const host = hostRef.current;
+    if (!host) return;
+    over.current();
+    const box = host.getBoundingClientRect(), size = { width: host.clientWidth, height: host.clientHeight };
+    const at = ({ clientX, clientY }: { clientX: number; clientY: number }) => clampPoint({ x: Math.round(clientX - box.left), y: Math.round(clientY - box.top) }, size);
+    const start = at(from);
+    let end = start, drags = false;
+    const tell = (phase: PickerRegionDrag["phase"]) => {
+      if (drags) onRegionDrag({ phase, rect: { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y), width: Math.abs(end.x - start.x), height: Math.abs(end.y - start.y) }, scroll: pageScroll.get() });
+    };
+    const move = (event: PointerEvent) => {
+      end = at(event);
+      drags ||= Math.hypot(end.x - start.x, end.y - start.y) >= PICKER_REGION_MIN;
+      tell("move");
+    };
+    const up = (event: PointerEvent) => {
+      move(event);
+      const { width, height } = { width: Math.abs(end.x - start.x), height: Math.abs(end.y - start.y) };
+      stop(width >= PICKER_REGION_MIN && height >= PICKER_REGION_MIN ? "end" : "cancel");
+      if (!drags) click();
+    };
+    const cancel = () => stop("cancel");
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !drags) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      cancel();
+    };
+    const stop = (phase: "end" | "cancel") => {
+      over.current = () => {};
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", cancel, true);
+      window.removeEventListener("keydown", key, true);
+      tell(phase);
+    };
+    over.current = cancel;
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", cancel, true);
+    window.addEventListener("keydown", key, true);
+  };
 }

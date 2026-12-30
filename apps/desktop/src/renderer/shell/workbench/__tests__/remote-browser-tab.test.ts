@@ -336,7 +336,17 @@ async function annotates(...urls: string[]) {
   /** In its place, over the window. */
   return { ...at, shown: () => { const last = did("show", "hide").at(-1); return last?.do === "show" && !last.aside; } };
 }
-const pointer = (type: string, x: number, y: number, target: Element = document.body) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })); });
+const pointer = (type: string, x: number, y: number, target: Element = document.body, more: MouseEventInit = {}) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, ...more })); });
+const picture = () => host.querySelector("[data-browser-page-picture]")!;
+/** From one point to another, in the page's own pixels, and let go there. */
+const drags = async (target: Element, [x, y]: [number, number], [toX, toY]: [number, number], lets = true) => {
+  await pointer("pointerdown", 400 + x, 80 + y, target);
+  await pointer("pointermove", 400 + (x + toX) / 2, 80 + (y + toY) / 2, target);
+  await pointer("pointermove", 400 + toX, 80 + toY, target);
+  if (lets) await pointer("pointerup", 400 + toX, 80 + toY, target);
+  await flush();
+};
+const pressBeside = () => drags(picture(), [500, 320], [502, 321]);
 
 it("puts a note on a picked element into the chat with its picture, while the page stands still", async () => {
   const { frame, shown } = await annotates();
@@ -408,8 +418,7 @@ it("gives the page back when the person presses beside a new note, whose words s
   await picks(frame, "#title");
   await writes("Make it larger");
   expect(shown()).toBe(false);
-  await pointer("pointerdown", 900, 400, host.querySelector("[data-browser-page-picture]")!);
-  await flush();
+  await pressBeside();
   expect([note(), shown(), told().includes("clear-selections")]).toEqual([null, true, false]);
   await picks(frame, "#total", { colorIndex: 1 });
   expect([note()!.textContent!.includes("Make it larger"), shown()]).toEqual([true, false]);
@@ -454,7 +463,7 @@ it("shows a saved note at its pin for as long as the pointer is there, and opens
   await flush();
   expect([note()!.getAttribute("aria-label"), shown()]).toEqual(["Note 1", false]);
   // Beside a note that is being changed, a press loses nothing.
-  await pointer("pointerdown", 900, 400, host.querySelector("[data-browser-page-picture]")!);
+  await pressBeside();
   expect(note()).not.toBeNull();
 });
 
@@ -477,6 +486,119 @@ it("keeps a note's words when its page loads anew, goes away, or the person may 
   expect(button(LEAVE)).toBeUndefined();
   await says(frame, { loaded: 10 });
   expect([button(LEAVE) !== undefined, told().at(-1) === "activate" || told().includes("activate"), shown()]).toEqual([true, true, note() === null]);
+});
+
+// A frame over a part of the page. The first one is drawn in the live page, whose picker says where it is.
+
+/** Where the frames are, as the app draws them over the picture. */
+const frames = () => [...host.querySelectorAll<HTMLElement>("[data-annotate-region]")].map(({ style }) => [style.left, style.top, style.width, style.height].map(parseFloat));
+/** Its picker takes its own marks away, and says what is there. */
+const readies = async (tab: string, elements: object[] = []) => {
+  await act(async () => { await new Promise(done => setTimeout(done, 50)); });
+  const asks = did("say").map(({ message }) => message as { type: string; requestId?: string }).filter(({ type }) => type === "zeros:picker:capture-prepare");
+  await hears(tab, "capture-ready", { requestId: asks.at(-1)!.requestId, elements });
+};
+const drag = (tab: string, phase: string, rect: object, scroll = { x: 0, y: 0 }) => hears(tab, "region-drag", { phase, rect, scroll });
+const LAMP = { x: 100, y: 60, width: 300, height: 200 };
+async function framed(...urls: string[]) {
+  const at = await annotates(...urls);
+  await drag(at.frame, "move", { ...LAMP, width: 200 });
+  await drag(at.frame, "end", LAMP);
+  await readies(at.frame, [{ selector: "#lamp", tag: "img", text: "" }]);
+  return at;
+}
+
+it("frames a part of the page for a note, which goes to the chat as a picture", async () => {
+  const { frame, shown } = await annotates();
+  // Its page lies over the app, so its picker draws the frame while it grows, and is told how.
+  expect(did("say").map(({ message }) => message as { type: string; dragSize?: object }).find(({ type }) => type === "zeros:picker:activate")!.dragSize).toHaveProperty("color");
+  await drag(frame, "move", { ...LAMP, width: 200 });
+  expect([note(), shown(), did("part")]).toEqual([null, true, []]);
+  await drag(frame, "end", LAMP);
+  // Now the app has it: over the still page, before its note is there.
+  expect([shown(), frames(), note(), picture() !== null]).toEqual([false, [[100, 60, 300, 200]], null, true]);
+  await readies(frame, [{ selector: "#lamp", tag: "img", text: "" }]);
+  expect([did("part").at(-1), note() !== null, told().at(-1)]).toEqual([{ do: "part", tab: frame, rect: LAMP, fit: true }, true, "capture-done"]);
+  // The keys of its tools work in the page only while a frame is there.
+  expect(did("say").map(({ message }) => message).filter(message => (message as { type: string }).type === "zeros:picker:set-regions").at(-1)).toMatchObject({ live: 1 });
+  await writes("Make it larger");
+  await press("Add to chat");
+  expect([note(), frames(), shown()]).toEqual([null, [], true]);
+  const [image, words] = await staged();
+  expect([image, words![1].includes("Make it larger"), words![1].includes("#lamp"), words![1].includes("300")]).toEqual([["region-1.png", "image/png"], true, true, true]);
+});
+
+it("moves a frame and draws in it while the page stands still", async () => {
+  const { frame, shown } = await framed(), region = () => host.querySelector("[data-annotate-region]")!;
+  await drags(region(), [150, 100], [190, 130]);
+  expect(frames()).toEqual([[140, 90, 300, 200]]);
+  await readies(frame);
+  expect([did("part").at(-1)!.rect, note() !== null, shown()]).toEqual([{ ...LAMP, x: 140, y: 90 }, true, false]);
+  await press("Rectangle");
+  await drags(region(), [20, 20], [120, 90]);
+  expect([region().querySelectorAll("path").length, frames(), note() !== null]).toEqual([1, [[140, 90, 300, 200]], true]);
+  await press("Undo");
+  expect(region().querySelectorAll("path").length).toBe(0);
+});
+
+it("frames another part in the still picture for the same note", async () => {
+  const { frame, shown } = await framed();
+  await hears(frame, "page-scroll", { x: 0, y: 40 });
+  expect(frames()).toEqual([[100, 20, 300, 200]]);
+  native.asked.length = 0;
+  await pointer("pointerdown", 400 + 700, 80 + 400, picture());
+  await pointer("pointermove", 400 + 600, 80 + 300, picture());
+  const draft = host.querySelector<HTMLElement>("[data-annotate-region-draft]")!;
+  expect([draft.style.left, draft.style.width, draft.textContent, note() !== null]).toEqual(["600px", "100px", "100 × 100", true]);
+  // It ends at the page's edge, and over the note as well.
+  await pointer("pointerup", 400 + 2_000, 80 + 450, note()!);
+  await readies(frame);
+  expect([frames(), host.querySelector("[data-annotate-region-draft]"), did("part").at(-1)!.rect, shown(), host.querySelectorAll("[data-annotate-region-thumb]").length]).toEqual([
+    [[100, 20, 300, 200], [700, 400, 300, 50]], null, { x: 700, y: 400, width: 300, height: 50 }, false, 2,
+  ]);
+  // Esc takes back one that isn't finished, a thin one is none, and another button does nothing.
+  await drags(picture(), [500, 300], [600, 400], false);
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await pointer("pointerup", 400 + 650, 80 + 420, picture());
+  await drags(picture(), [500, 300], [600, 303]);
+  await pointer("pointerdown", 900, 400, picture(), { button: 2 });
+  await pointer("pointerup", 900, 400, picture(), { button: 2 });
+  expect([frames().length, host.querySelector("[data-annotate-region-draft]"), note() !== null, button(LEAVE) !== undefined]).toEqual([2, null, true, true]);
+});
+
+it("lets go of a frame with its page, and gives the live page to who holds Space", async () => {
+  const { tab, tabs, frame, show, shown } = await framed("http://localhost:6006/"), key = (type: string) => act(async () => { document.body.dispatchEvent(new KeyboardEvent(type, { key: " ", bubbles: true })); });
+  await writes("Make it larger");
+  await key("keydown");
+  expect([shown(), frames().length]).toEqual([true, 1]);
+  await key("keyup");
+  await flush();
+  expect(shown()).toBe(false);
+  await show(tabs()[1]!.id);
+  await drag(frame, "end", { ...LAMP, y: 300 });
+  await show(tab.id);
+  expect([frames().length, note() !== null, shown()]).toEqual([1, true, false]);
+  await says(frame, { loaded: 2 });
+  expect([frames(), note(), shown(), JSON.stringify(annotateDraftFor(scope, CART)?.segments).includes("Make it larger")]).toEqual([[], null, true, true]);
+  // The next one joins those words.
+  await drag(frame, "end", LAMP);
+  await readies(frame);
+  expect([note()!.textContent!.includes("Make it larger"), host.querySelectorAll("[data-annotate-region-thumb]").length]).toEqual([true, 2]);
+  await says(frame, { refused: { why: "full-terminal-required" }, loaded: 0, stands: false });
+  expect([frames(), note()]).toEqual([[], null]);
+});
+
+it("takes no frame from a page that isn't one, and has the note also when its page says nothing or no picture comes", async () => {
+  const { frame, shown } = await annotates();
+  for (const rect of [{ ...LAMP, width: 3 }, { ...LAMP, width: -5 }, { ...LAMP, x: Number.MAX_VALUE }, { x: 2_000, y: 60, width: 300, height: 200 }, {}]) await drag(frame, "end", rect);
+  expect([frames(), shown()]).toEqual([[], true]);
+  native.answers.part = { error: "capture unavailable" };
+  await drag(frame, "end", LAMP);
+  await act(async () => { await new Promise(done => setTimeout(done, 600)); });
+  expect([note() !== null, shown()]).toEqual([true, false]);
+  await writes("Make it larger");
+  await press("Add to chat");
+  expect((await staged()).map(([name]) => name.endsWith(".png"))).toEqual([false]);
 });
 
 it("does nothing with a pick while another tab is in front, and still has the note afterwards", async () => {

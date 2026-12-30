@@ -105,7 +105,8 @@ export interface AnnotateWebview {
   lightPick: (index: number | null) => void;
   setPins: (pins: readonly AnnotatePinSpec[]) => void;
   highlightPin: (id: string | null) => void;
-  state: { isLoading: boolean };
+  /** `document`: counts its loads, where one can be over before it was seen. */
+  state: { isLoading: boolean; document?: number };
   setRegions: (live: number, colors: readonly number[]) => void;
   captureRegion: (rect: AnnotateRect) => Promise<RegionCaptureResult | null>;
 }
@@ -375,10 +376,10 @@ export function useAnnotateSession({
   // A region belongs to the document it was drawn on: a load, another page
   // or the end of Annotate takes it off the page. This runs before the picks
   // below, so a reload's empty pick list finds no region left on the page.
-  const pageLoading = webview.state.isLoading;
+  const { isLoading: pageLoading, document: pageDocument } = webview.state;
   useEffect(() => {
     detachRegions();
-  }, [annotating, pageLoading, pageKey, detachRegions]);
+  }, [annotating, pageLoading, pageDocument, pageKey, detachRegions]);
 
   useEffect(() => {
     if (!annotating) {

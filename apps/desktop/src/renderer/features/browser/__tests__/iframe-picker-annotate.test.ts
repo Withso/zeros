@@ -808,6 +808,46 @@ describe("Annotate regions", () => {
     expect(visibleLayers("3")).toHaveLength(0);
   });
 
+  it("paints a drag's box itself where the page lies over the parent, as the parent says, and nowhere else", async () => {
+    const drag = () => { mouse("mousedown", $("form"), 60, 110); mouse("mousemove", $("form"), 200, 250, { buttons: 1 }); };
+    drag();
+    await flush();
+    expect(visibleLayers("4")).toHaveLength(0);
+    key("keydown", "Escape");
+    fromParent("activate", { dragSize: { color: "rgb(1, 2, 3)", "font-size": "11px" } });
+    click($("input"));
+    await flush();
+    drag();
+    const [box] = visibleLayers("4"), size = box.firstElementChild as HTMLElement;
+    const at = (el: HTMLElement, ...names: string[]) => names.map((name) => el.style.getPropertyValue(name));
+    // The colour that the region gets: the pick holds the first one.
+    expect(channels(box.style.getPropertyValue("border-top-color"))).toEqual(hexChannels(ANNOTATE_PICK_COLORS[1]));
+    expect(channels(box.style.getPropertyValue("background-color"))).toEqual(hexChannels(ANNOTATE_PICK_COLORS[1], 0.06));
+    expect([at(box, "border-top-width", "border-top-style", "left", "top", "width", "height"), size.textContent, at(size, "color", "font-size", "top", "bottom")]).toEqual([
+      ["2px", "dashed", "60px", "110px", "140px", "140px"], "140 × 140", ["rgb(1, 2, 3)", "11px", "100%", "auto"],
+    ]);
+    // At the page's foot its size stands inside. It follows at once, without another message.
+    mouse("mousemove", $("form"), 220, window.innerHeight - 10, { buttons: 1 });
+    await flush();
+    expect([visibleLayers("4").length, size.textContent, at(size, "top", "bottom")]).toEqual([1, `160 × ${window.innerHeight - 120}`, ["auto", "4px"]]);
+    mouse("mouseup", $("form"), 220, 260);
+    expect(visibleLayers("4")).toHaveLength(0);
+    // Space, Escape and the end of the mode take it away as well.
+    for (const over of [() => key("keydown", " "), () => key("keydown", "Escape"), () => fromParent("deactivate")]) {
+      drag();
+      expect(visibleLayers("4")).toHaveLength(1);
+      over();
+      await flush();
+      expect(visibleLayers("4")).toHaveLength(0);
+      key("keyup", " ");
+    }
+    // Whoever paints it itself says nothing of it.
+    fromParent("activate");
+    drag();
+    await flush();
+    expect(visibleLayers("4")).toHaveLength(0);
+  });
+
   it("keeps the page from seeing a drag's moves", async () => {
     const seen: string[] = [];
     for (const type of ["mousemove", "pointermove"]) {

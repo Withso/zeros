@@ -134,7 +134,7 @@ import {
   useAnnotateCardNotice,
 } from "../../../features/browser/annotate-ui";
 import { useDesignModeKeys } from "../../../features/browser/use-design-mode-keys";
-import { useRemotePicker, useStillPin } from "../../../features/browser/use-remote-picker";
+import { useRemotePicker, useStillPin, useStillPress } from "../../../features/browser/use-remote-picker";
 import { useAddsToChat } from "../../../features/remote-hosts/adds-to-chat";
 import {
   useAnnotateSession,
@@ -352,18 +352,24 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   const annotates = useAddsToChat(activeChatId, "file", active);
   const annotatable = isPickerPageUrl(url) && stands && instead === null, pickable = annotates && annotatable && !floating;
   const pins = useRef({ event: (_event: AnnotatePinEvent) => {}, status: (_pins: Array<{ id: string; found: boolean }>) => {} });
-  const picker = useRemotePicker(frameName, pageRef, state, { active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found) => pins.current.status(found) });
+  const regions = useRef<AnnotateRegionHandlers | null>(null);
+  const picker = useRemotePicker(frameName, pageRef, state, {
+    active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found) => pins.current.status(found),
+    onRegionDrag: (drag) => regions.current?.onRegionDrag(drag), onPageScroll: (scroll) => regions.current?.onPageScroll(scroll),
+    onRegionsEscape: () => regions.current?.onRegionsEscape(), onRegionKey: (key) => regions.current?.onRegionKey(key),
+  });
   const annotating = pickable && picker.designModeActive;
   const annotate = useAnnotateSession({
     scope, active, annotating, pageUrl: url, webview: picker, dispatch, onNavigate: navigate,
     tabFrame: () => rootRef.current?.closest("[data-workbench-frame]") ?? rootRef.current,
   });
+  regions.current = annotate;
   useAnnotateCardNotice(annotate);
   useDesignModeKeys({ enabled: active && pickable, on: picker.designModeActive, toggle: () => picker.setDesignMode(!picker.designModeActive), root: () => rootRef.current, escape: annotate.escape });
 
   // The page lies above everything the window draws, so it steps aside for whatever of the app is in its place, and stands
-  // still under a note.
-  const { note, pinPreview } = annotate, noted = annotating && !annotate.spaceHeld && (note?.open === true || pinPreview !== null);
+  // still under a note and under what is drawn on it.
+  const { note, pinPreview } = annotate, noted = annotating && !annotate.spaceHeld && (note?.open === true || pinPreview !== null || annotate.regions.length > 0);
   const { still, picture: stillPicture } = useRemotePageStill({ tab: frameName, wanted: noted, hostRef: pageRef, onMarks: picker.onMarks });
   const visible = !!url && instead === null && (floating ? floatResting : active);
   const shown = useRemotePagePlace({ tab: frameName, shown: visible && (floating || !noticeLayout.spread), aside: still, hostRef: pageRef, width: floating ? floatViewport.width : undefined });
@@ -426,11 +432,13 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   };
   const startPageNavRef = useRef<BrowserStartPageNav | null>(null);
   const covered = () => { if (visible && !shown && !still) dismissNativeBrowserOverlay(); };
+  const stillPress = useStillPress({ hostRef: pageRef, onRegionDrag: annotate.onRegionDrag, pageScroll: annotate.pageScroll });
   const pressed = (at: React.PointerEvent) => {
     if (!still) return covered();
+    if (at.button !== 0) return;
     if (pinPreview && onPin(at)) annotate.startEdit(pinPreview.note, pinPreview.rect);
     // A new note's words stay. What was changed in an old one would be lost.
-    else if (note?.open && note.mode === "new") annotate.escape();
+    else if (note?.open) stillPress(at, () => { if (note.mode === "new") annotate.escape(); });
   };
   const page = (
     <div
@@ -441,7 +449,7 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
       onPointerDown={pressed}
       onWheel={covered}
     >
-      {(!shown || stillPicture) && picture && instead === null ? <img data-browser-page-picture="" src={picture} alt="" className="absolute inset-0 size-full object-fill" draggable={false} /> : null}
+      {(!shown || stillPicture) && picture && instead === null ? <img data-browser-page-picture="" src={picture} alt="" className={cn("absolute inset-0 size-full object-fill", still && "cursor-crosshair")} draggable={false} /> : null}
       {annotating ? <AnnotateFrameLayer session={annotate} around /> : null}
       {instead ? <InsteadOfRemotePage instead={instead} computer={computer} slow={arriving && computer.reach === "here" && isLoopbackUrl(url)} retrying={arriving} onRetry={reload} /> : null}
     </div>

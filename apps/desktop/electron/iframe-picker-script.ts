@@ -39,8 +39,10 @@
 //   region-key {key: "pen"|"ellipse"|"rect"|"arrow"|"undo"}
 //                                   P O R A or ⌘Z while regions are drawn
 // Parent → picker:
-//   activate, deactivate, clear-selections, remove-selection-at {index},
+//   activate {dragSize?}, deactivate, clear-selections, remove-selection-at {index},
 //   flush-batch, fork-request        (unchanged; removals are not echoed)
+//                                   dragSize: the page lies over the parent, so a
+//                                   drag's box is painted here, its size in this CSS
 //   move-pick {direction: "up"|"down", add, index?}
 //   space-hold {held}               Space forwarded from the app chrome
 //   toggle-keys {keys}              the person's own keys for toggle-request
@@ -133,6 +135,10 @@ export const PICKER_SCRIPT = `
   // { x0, y0, x1, y1 } in viewport px while the press lasts.
   var regionDrag = null;
   var regionDragPostQueued = false;
+  // How the parent paints a drag's size, where the page lies over the parent
+  // and so has to paint the drag's box itself.
+  var dragSizeLook = null;
+  var dragBox = null;
   // Regions the parent draws on this page, and the colours its note's regions
   // use, so a new pick takes another colour.
   var regionsLive = 0;
@@ -1339,6 +1345,29 @@ export const PICKER_SCRIPT = `
     else setTimeout(run, 16);
   }
 
+  // As the parent paints it (annotate-region-layer.tsx), in the colour that
+  // the region will have.
+  function renderDrag() {
+    if (!dragSizeLook || !regionDrag) { hideLayer(dragBox); return; }
+    if (!ownLayer(dragBox)) {
+      dragBox = makeLayer({ "z-index": "4" });
+      if (!dragBox) return;
+      var text = document.createElement("div");
+      applyStyles(text, dragSizeLook);
+      applyStyles(text, { "position": "absolute", "right": "0", "margin": "0" });
+      dragBox.appendChild(text);
+    }
+    var c = pickColor(nextColorIndex());
+    var r = regionDragRect();
+    var inside = r.y + r.height + 24 > viewportSize().height;
+    applyStyles(dragBox, { "border": "2px dashed " + c, "background": tint(c, 0.06) });
+    applyStyles(dragBox.firstChild, inside
+      ? { "top": "auto", "bottom": "4px", "margin-top": "0" }
+      : { "top": "100%", "bottom": "auto", "margin-top": "4px" });
+    dragBox.firstChild.textContent = r.width + " × " + r.height;
+    placeLayer(dragBox, { left: r.x, top: r.y, width: r.width, height: r.height }, 0);
+  }
+
   function renderHover() {
     ensureHoverLayers();
     if (spaceHeld || regionDrag) { hideHover(); return; }
@@ -1368,6 +1397,7 @@ export const PICKER_SCRIPT = `
       placeLayer(p.box, r, 3);
     }
     renderHover();
+    renderDrag();
     syncShields();
     renderPins(now);
     var sx = window.scrollX || 0;
@@ -1450,7 +1480,9 @@ export const PICKER_SCRIPT = `
     regionDragPostQueued = true;
     var run = function() {
       regionDragPostQueued = false;
-      if (active && regionDrag) postRegionDrag("move");
+      if (!active || !regionDrag) return;
+      renderDrag();
+      postRegionDrag("move");
     };
     if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(run);
     else setTimeout(run, 16);
@@ -1462,6 +1494,7 @@ export const PICKER_SCRIPT = `
     hoverFrame = null;
     hoverFromKeys = false;
     scheduleRender();
+    renderDrag();
     postRegionDrag("move");
   }
 
@@ -1471,12 +1504,14 @@ export const PICKER_SCRIPT = `
     var r = regionDragRect();
     postRegionDrag(r.width >= DRAG_THRESHOLD && r.height >= DRAG_THRESHOLD ? "end" : "cancel");
     regionDrag = null;
+    renderDrag();
   }
 
   function cancelRegionDrag() {
     if (!regionDrag) return;
     postRegionDrag("cancel");
     regionDrag = null;
+    renderDrag();
   }
 
   function describeElement(el) {
@@ -2851,7 +2886,11 @@ export const PICKER_SCRIPT = `
     if (!d || typeof d.type !== "string") return;
     if (d.type.indexOf(MSG_PREFIX) !== 0) return;
     var op = d.type.slice(MSG_PREFIX.length);
-    if (op === "activate") activate();
+    if (op === "activate") {
+      if (dragBox) removeLayer(dragBox);
+      dragSizeLook = d.dragSize && typeof d.dragSize === "object" ? d.dragSize : null;
+      activate();
+    }
     else if (op === "toggle-keys") toggleKeys = d.keys;
     else if (op === "deactivate") deactivate();
     else if (op === "clear-selections") {

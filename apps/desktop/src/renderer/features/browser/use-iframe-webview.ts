@@ -1216,6 +1216,8 @@ export interface PickerPage {
   listen: (hear: (message: unknown, origin: string) => void) => () => void;
   /** Puts the newest picker in. */
   inject: () => void;
+  /** Where the page lies over everything this window draws: how its picker paints a drag's size (`regionSizeLook`). */
+  dragSize?: () => Record<string, string>;
   /** A picture of that part of it, in its CSS px. */
   capture: (rect: PickerCaptureRect, fit: boolean) => Promise<FrameCaptureShot<PickerCaptureRect>>;
   /** The person's own app, whose ⌥+click may write into a chat draft without a review. */
@@ -1350,13 +1352,13 @@ export function usePagePicker(
   /** Activate the picker and redraw this page's pins: a fresh document's
    *  picker starts with none, and deactivating clears them. */
   const activatePicker = useCallback(() => {
-    postToPicker("activate");
+    postToPicker("activate", page.dragSize ? { dragSize: page.dragSize() } : {});
     if (pinsRef.current.length > 0)
       postToPicker("set-pins", { pins: pinsRef.current });
     const regions = regionsRef.current;
     if (regions.live > 0 || regions.colors.length > 0)
       postToPicker("set-regions", { live: regions.live, colors: regions.colors });
-  }, [postToPicker]);
+  }, [page, postToPicker]);
 
   /** The page takes the keys of Design Mode itself while it has the keyboard. */
   const toggleShortcut = useShortcutStates().get("browser-design-mode")!;
