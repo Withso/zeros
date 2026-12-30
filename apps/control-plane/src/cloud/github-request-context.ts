@@ -41,7 +41,7 @@ export function cloudGithubRequestContext(deps: {
         ? await deps.verifications.workspaceAdmission(tx, workspaceId,
           { organizationId: expected.context.organizationId, userId: expected.context.actorUserId ?? expected.context.creatorUserId }, expected.generation) : undefined;
       const metadata = await deps.metadata.context(workspaceId, userId, tx, repository);
-      const context = options.forMerge ? { ...metadata, forMerge: true as const } : metadata;
+      const context = options.forMerge && !expected ? { ...metadata, merge: { revisionChanged: false } } : metadata;
       const scope = { organizationId: context.organizationId, userId: context.actorUserId ?? context.creatorUserId };
       let credential: CloudGithubCredentialSnapshot | null = null;
       // The credential row too: a renewal claimed since the opening read (GitHub may have retired the token) refuses it.

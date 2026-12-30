@@ -274,8 +274,8 @@ export function requestCloudGithubPr(
   input: Record<string, unknown>,
   repository?: CloudGithubPrRepository,
   /** `prepared`: a write whose preconditions were just checked against a fresh server read.
-   * `fresh`: a read that must start now rather than join one already in flight. */
-  mode: "prepared" | "fresh" | null = null,
+   * `fresh` and `merge-preflight`: reads that must start now rather than join one already in flight. */
+  mode: "prepared" | "fresh" | "merge-preflight" | null = null,
 ): Promise<unknown> {
   if (!CLOUD_GITHUB_PR_OPERATIONS.has(op) || !cloudGithubPrAvailable(target))
     return Promise.reject(
@@ -353,7 +353,8 @@ export function requestCloudGithubPr(
     context,
     parsed.data,
   ]);
-  const existing = !write && mode !== "fresh" && flights.get(flightKey);
+  const share = !write && mode === null;
+  const existing = share && flights.get(flightKey);
   if (existing) return existing;
   if (flights.size >= 256)
     return Promise.reject(new Error("GitHub is busy. Try again shortly."));
@@ -363,7 +364,7 @@ export function requestCloudGithubPr(
   const pending = transport()
     .then(({ cloudAccountRequest }) => {
       if (!current()) throw changed();
-      return cloudAccountRequest(
+      const send = () => cloudAccountRequest(
         `/v1/cloud-v2/workspaces/${target.workspaceId}/github`,
         CloudGithubPrResponseSchema,
         { body: repository ? { ...parsed.data, repository: repository.repository } : parsed.data, idempotencyKey: crypto.randomUUID() },
@@ -374,6 +375,16 @@ export function requestCloudGithubPr(
           ...(write ? { mutationReceipt: true } : {}),
         },
       );
+      if (op !== "gh.prGet" || mode !== "merge-preflight") return send();
+      // A wake can invalidate this read before Merge starts. Retry only the read, under the original scope.
+      return send().catch(async error => {
+        if (error?.code !== "github_authorization_changed" || !current()) throw error;
+        cloudRequestCensus.github(op);
+        const response = await send();
+        if (captured && captured.catalog === context && !samePresentation(captured.authority, response.authority))
+          throw error;
+        return response;
+      });
     })
     .then(async (response) => {
       if (write && (!current() || response.authorityCurrent === false)) {
@@ -477,7 +488,7 @@ export function requestCloudGithubPr(
       if (write) noteCloudGithubPrWrite();
       if (flights.get(flightKey) === pending) flights.delete(flightKey);
     });
-  if (!write && mode !== "fresh") flights.set(flightKey, pending);
+  if (share) flights.set(flightKey, pending);
   return pending;
 }
 
@@ -485,7 +496,8 @@ const prChanged = () => Object.assign(new Error("The pull request changed. Refre
 function prepareFromView(target: CloudWorkspaceTarget, op: string, input: Record<string, unknown>,
   repository: CloudGithubPrRepository | undefined, prNumber: number,
   clicked: Partial<Revision> & { connectionGeneration?: string }): Promise<unknown> {
-  return requestCloudGithubPr(target, "gh.prGet", { prNumber }, repository, "fresh").then(value => {
+  const mode = op === "gh.prMerge" ? "merge-preflight" : "fresh";
+  return requestCloudGithubPr(target, "gh.prGet", { prNumber }, repository, mode).then(value => {
     const pr = value as { headSha?: unknown; baseSha?: unknown } | null;
     // A mismatch needs the view to show the new revision first.
     if (pr?.headSha !== clicked.headSha || (clicked.baseSha !== undefined && pr?.baseSha !== clicked.baseSha)) throw prChanged();

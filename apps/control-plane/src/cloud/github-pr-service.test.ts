@@ -103,7 +103,7 @@ function fixture() {
   return {
     service: new CloudGithubPrService({ ...deps, open: async (workspaceId, userId, options) => {
       const captured = { ...await deps.context() };
-      if (options?.forMerge) captured.forMerge = true;
+      if (options?.forMerge) captured.merge = { revisionChanged: false };
       if (captured.workspaceId !== workspaceId || captured.creatorUserId !== userId)
         throw new HttpError(404, "not_found", "Cloud workspace not found.");
       const access = await deps.access();
@@ -345,13 +345,19 @@ describe("cloud PR service authority", () => {
     expect(deps.access).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
-  it("merges once after a stopped workspace wakes and echoes the authority the app read", async () => {
+  it("keeps a normal receipt when the checkout revision stays current", async () => {
+    const { service } = fixture();
+    await expect(service.execute("workspace", "creator", merge)).resolves.toEqual({
+      authority, result: { sha: "c".repeat(40) },
+    });
+  });
+  it("marks the echoed merge authority stale for older apps when a workspace woke before the request", async () => {
     const { service, fetch, setContext } = fixture();
     setContext({ revision: "stopped:1" });
     const read = await service.execute("workspace", "creator", { op: "gh.prGet", params: { prNumber: 7 } });
     setContext({ revision: "boot-2:2" });
     const reply = await service.execute("workspace", "creator", { ...merge, expected: read.authority });
-    expect(reply).toEqual({ authority: read.authority, result: { sha: "c".repeat(40) } });
+    expect(reply).toEqual({ authority: read.authority, authorityCurrent: false, result: { sha: "c".repeat(40) } });
     expect(fetch.mock.calls.filter(([, input]) => input?.method === "PUT")).toHaveLength(1);
   });
   it("keeps the checkout revision check for auto-merge", async () => {
@@ -376,11 +382,11 @@ describe("cloud PR service authority", () => {
       false,
     );
   });
-  it("merges across a restart during GitHub preflight", async () => {
+  it("marks a merge receipt stale when the checkout restarts during GitHub preflight", async () => {
     const { service, deps, setContext } = fixture();
     deps.repository.mockImplementationOnce(async () => setContext({ revision: "boot-2:2" }));
     const reply = await service.execute("workspace", "creator", merge);
-    expect(reply).toEqual({ authority, result: { sha: "c".repeat(40) } });
+    expect(reply).toEqual({ authority, authorityCurrent: false, result: { sha: "c".repeat(40) } });
   });
   it.each(["branch", "baseBranch", "access"])("fences %s changes that race a GitHub preflight", async change => {
     const { service, fetch, setContext, revoke } = fixture();

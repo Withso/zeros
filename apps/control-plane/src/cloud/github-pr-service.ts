@@ -26,7 +26,7 @@ export interface CloudGithubPrContext {
   headSha: string | null;
   revision: string;
   /** Request-local. Merge acts on the published commits even if the VM restarts. */
-  forMerge?: true;
+  merge?: { revisionChanged: boolean };
 }
 export interface CloudGithubPrAccess {
   api: CloudGithubApi;
@@ -68,7 +68,7 @@ const changed = () =>
   );
 
 export function githubCheckoutChanged(expected: CloudGithubPrContext, current: CloudGithubPrContext): boolean {
-  return (!expected.forMerge && current.revision !== expected.revision) ||
+  return (!expected.merge && current.revision !== expected.revision) ||
     current.branch !== expected.branch || current.baseBranch !== expected.baseBranch;
 }
 
@@ -77,6 +77,7 @@ export function assertCloudGithubPrContext(expected: CloudGithubPrContext, curre
     current.creatorUserId !== expected.creatorUserId || current.actorUserId !== expected.actorUserId ||
     current.authorityRevision !== expected.authorityRevision || (checkout && githubCheckoutChanged(expected, current)) ||
     (current.repositoryId && current.repositoryId !== expected.repositoryId)) throw changed();
+  if (expected.merge && current.revision !== expected.revision) expected.merge.revisionChanged = true;
 }
 
 /** What the requesting app understands beyond the first contract (X-Zeros-Client-Features). */
@@ -348,6 +349,9 @@ export class CloudGithubPrService {
         await this.deps.recordPr(context, remembered, access).catch(() => {});
       } else await this.deps.recordPr(context, remembered, access);
     }
+    // Older apps may already hold a newer checkout snapshot. Accept the write without republishing the old one.
+    if (request.op === "gh.prMerge" && (authority.contextRevision !== context.revision || context.merge?.revisionChanged))
+      return { authority, authorityCurrent: false, result };
     return { authority, result };
   }
 }

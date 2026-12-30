@@ -44,6 +44,7 @@ it("checks both branches across wake in the request and locked merge metadata wr
   row.metadata.head_sha = "b".repeat(40);
   await expect(normal.access.assertCurrent()).rejects.toMatchObject({ code: "github_authorization_changed" });
   await access.assertCurrent();
+  expect(context.merge?.revisionChanged).toBe(true);
   const identity = { repository: row.repository, repositoryId: row.repository_id };
   await store.repository(context, identity);
   const merged = { state: "merged", number: 7, headRepository: row.repository, headSha: head, mergedAt: 1 } as CloudGithubPullRequest;

@@ -459,6 +459,59 @@ describe("writes apply to the revision the clicked view shows", () => {
   const b = { ...pr, headSha: "d".repeat(40) };
   const shownA = { headSha: pr.headSha, baseSha: pr.baseSha };
 
+  const wakeRace = Object.assign(new Error("Workspace changed"), { code: "github_authorization_changed" });
+  const merge = { prNumber: 7, method: "squash", revision: shownA };
+
+  it("repeats only the Merge read when the VM wakes, then writes once against the fresh authority", async () => {
+    const result = { sha: "c".repeat(40) };
+    f.request.mockRejectedValueOnce(wakeRace).mockResolvedValueOnce({ authority, result: pr })
+      .mockResolvedValueOnce({ authority, result });
+    await expect(requestCloudGithubPr(target, "gh.prMerge", merge)).resolves.toEqual(result);
+    expect(ops()).toEqual(["gh.prGet", "gh.prGet", "gh.prMerge"]);
+    expect(f.request.mock.calls[2]![2].body).toMatchObject({ expected: authority, params: shownA });
+    expect(f.refresh).toHaveBeenCalledWith(target, "github_pr");
+    expect(f.forget).not.toHaveBeenCalled();
+  });
+
+  it.each(["head", "base", "sign-in"])("still refuses a changed %s after retrying the Merge read", async change => {
+    f.request.mockRejectedValueOnce(wakeRace).mockResolvedValueOnce({
+      authority: change === "sign-in" ? { ...authority, connectionGeneration: "other" } : authority,
+      result: change === "head" ? b : change === "base" ? { ...pr, baseSha: "e".repeat(40) } : pr,
+    });
+    await expect(requestCloudGithubPr(target, "gh.prMerge", {
+      ...merge, revision: { ...shownA, connectionGeneration: authority.connectionGeneration },
+    })).rejects.toThrow(/changed/i);
+    expect(ops()).toEqual(["gh.prGet", "gh.prGet"]);
+  });
+
+  it("keeps the last confirmed sign-in when the Merge view supplies only commits", async () => {
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    f.request.mockClear().mockRejectedValueOnce(wakeRace).mockResolvedValueOnce({
+      authority: { ...authority, connectionGeneration: "other" }, result: pr,
+    });
+    await expect(requestCloudGithubPr(target, "gh.prMerge", merge)).rejects.toBe(wakeRace);
+    expect(ops()).toEqual(["gh.prGet", "gh.prGet"]);
+  });
+
+  it("stops after the second refused Merge read and never repeats a write", async () => {
+    f.request.mockRejectedValue(wakeRace);
+    await expect(requestCloudGithubPr(target, "gh.prMerge", merge)).rejects.toBe(wakeRace);
+    expect(ops()).toEqual(["gh.prGet", "gh.prGet"]);
+    f.request.mockClear().mockResolvedValueOnce({ authority, result: pr });
+    await expect(requestCloudGithubPr(target, "gh.prMerge", merge)).rejects.toBe(wakeRace);
+    expect(ops()).toEqual(["gh.prGet", "gh.prMerge"]);
+  });
+
+  it("never retries another action, lost access or a Merge read from a retired account", async () => {
+    f.request.mockRejectedValueOnce(wakeRace)
+      .mockRejectedValueOnce(Object.assign(new Error("Denied"), { code: "github_cloud_access_denied" }))
+      .mockImplementationOnce(async () => { clearCloudGithubPr(target.organizationId); throw wakeRace; });
+    await expect(requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7, revision: shownA })).rejects.toBe(wakeRace);
+    await expect(requestCloudGithubPr(target, "gh.prMerge", merge)).rejects.toThrow("Denied");
+    await expect(requestCloudGithubPr(target, "gh.prMerge", merge)).rejects.toBe(wakeRace);
+    expect(ops()).toEqual(["gh.prGet", "gh.prGet", "gh.prGet"]);
+  });
+
   it("takes one fresh server read after the click and applies with exactly the clicked view's head and base", async () => {
     f.request.mockReset();
     f.request.mockResolvedValueOnce({ authority, result: pr }).mockResolvedValueOnce({ authority, result: { merged: true } });
