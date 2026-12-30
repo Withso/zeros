@@ -195,6 +195,7 @@ import { CHANNELS, isChannel, type Channel } from "../src/engine/runtime";
 import { migrateElectronIdentity } from "./migrate-identity";
 import { installFileMediaProtocol, registerFileMediaProtocolPrivileges } from "./file-media-protocol";
 import { guardHtmlFrames } from "./html-frames";
+import { listenForAnnotateKey } from "./html-frame-keys";
 import { guardArtifactFrames, installArtifactProtocol, registerArtifactProtocolPrivileges } from "./artifact-protocol";
 import {
   installDesignProtocol,
@@ -981,7 +982,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
     return { action: "deny" };
   });
   guardArtifactFrames(win.webContents);
-  guardHtmlFrames(win.webContents);
+  guardHtmlFrames(win.webContents, frameName => emitEvent("html-frame-left", { frameName }));
   win.webContents.on("will-navigate", (event, url) => {
     // Allow only the app's own document (dev server / packaged file://).
     if (isAppDocumentUrl(url)) return;
@@ -1022,6 +1023,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   installDevToolsGuard(win);
 
   guardWindowKeys(win);
+  listenForAnnotateKey(win);
 
   // Both reject when the load fails or its page crashes; did-fail-load and render-process-gone say so.
   const loadApp = () => {

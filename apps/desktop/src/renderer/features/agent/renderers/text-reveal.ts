@@ -31,6 +31,8 @@ export const UNDECIDED_STEP_LINES = 3;
 /** Blocks shown whole. A code block may release its lines in steps. */
 const ATOMIC = "pre, .zeros-md-codeblock, img, svg, hr, video, iframe, [data-reveal-unit]";
 const CODE = "pre, .zeros-md-codeblock";
+/** What a person put under a block: it shows with the block. */
+const ADDED = "[data-command-run]";
 const TEXT_BLOCK = "p, h1, h2, h3, h4, h5, h6, li, dt, dd";
 /** Block children that split a text block into several units. Inline media
  * (an image with its caption) stays in its paragraph's unit. */
@@ -39,6 +41,12 @@ export const INTERACTIVE_SELECTOR = "a[href], button, input, select, textarea, s
 
 export type UnitKind = "text" | "code" | "block" | "row";
 export interface UnitElement { el: Element; kind: UnitKind }
+
+/** Where a unit ends, with what was put under it. */
+export function unitBottom(el: Element): number {
+  const added = el.nextElementSibling;
+  return (added?.matches(ADDED) ? added : el).getBoundingClientRect().bottom;
+}
 
 /** The top-level reveal units of rendered markdown, in document order.
  * Header rows are not units of their own: they show with the first body row.
@@ -49,7 +57,7 @@ export function revealUnitElements(root: Element): UnitElement[] {
   const visit = (el: Element) => {
     for (let child = el.firstElementChild; child; child = child.nextElementSibling) {
       // A tool over the text (a table's copy button) is not part of it.
-      if (child.matches('[role="toolbar"]')) continue;
+      if (child.matches(`[role="toolbar"], ${ADDED}`)) continue;
       if (child.matches(ATOMIC)) units.push({ el: child, kind: child.matches(CODE) ? "code" : "block" });
       else if (child.matches("tr")) {
         if (!child.closest("thead")) units.push({ el: child, kind: "row" });

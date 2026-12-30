@@ -176,6 +176,8 @@ export interface RendererContext {
    *  Returns true when handled (caller preventDefaults); false lets the
    *  link open externally as usual. Wired by agent-chat. */
   openPrUrl?: (url: string) => boolean;
+  /** The commands in this chat's replies may run where terminals can open: not in a preview, an archive or for a reader. */
+  runsCommands?: boolean;
   /** Opens loopback links in this chat's workspace Browser tab. */
   openPreviewUrl?: (url: string) => boolean;
   warmFile?: (path: string) => void;
