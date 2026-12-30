@@ -27,7 +27,7 @@ const noted = (text: string, pageUrl = PAGE) => ({ pageUrl, segments: [{ type: "
 let root: Root, host: HTMLDivElement, session: AnnotateSession, kept: AnnotateNotesPlace, page: string, chat: string | null;
 const opened: string[] = [], sent: Array<[string, string]> = [], done: string[] = [];
 let webview = { selectedElements: [], picksMeta: { reason: "reset", activeIndex: -1 }, pageSpaceHeld: false, designModeActive: true, state: { isLoading: false },
-  ...Object.fromEntries(["setDesignMode", "clearSelectedElements", "removeSelectedElementAt", "movePick", "holdSpace", "lightPick", "setPins", "highlightPin", "setRegions", "captureRegion"].map(name => [name, vi.fn()])) } as unknown as AnnotateWebview;
+  ...Object.fromEntries(["setDesignMode", "clearSelectedElements", "removeSelectedElementAt", "findPicks", "pageHasKeys", "movePick", "holdSpace", "lightPick", "setPins", "highlightPin", "setRegions", "captureRegion"].map(name => [name, vi.fn()])) } as unknown as AnnotateWebview;
 
 function Probe() {
   session = useAnnotateSession({ scope: SCOPE, active: true, annotating: true, pageUrl: page, webview, tabFrame: () => host, dispatch: () => {}, onNavigate: to => opened.push(to), place: kept, chat: () => chat, onSent: to => done.push(to) });

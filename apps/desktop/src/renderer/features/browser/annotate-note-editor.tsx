@@ -182,7 +182,8 @@ function docHasText(editor: Editor): boolean {
 export interface AnnotateNoteEditorHandle {
   focus: () => void;
   /** Add a pill at the caret, or at the end when the field never had one. */
-  insertItem: (itemId: string) => void;
+  /** `quiet`: without taking the keyboard. */
+  insertItem: (itemId: string, quiet?: boolean) => void;
   removeItem: (itemId: string) => void;
   setSegments: (segments: readonly AnnotateSegment[]) => void;
   getSegments: () => AnnotateSegment[];
@@ -362,12 +363,13 @@ export const AnnotateNoteEditor = React.forwardRef<
     ref,
     () => ({
       focus: () => editor?.commands.focus(),
-      insertItem: (itemId) => {
+      insertItem: (itemId, quiet = false) => {
         if (!editor || editor.isDestroyed) return;
         if (docItemIds(editor).includes(itemId)) return;
         const chain = editor.chain();
         if (!editor.isFocused && editor.state.selection.from <= 1 && !docHasText(editor) && docItemIds(editor).length > 0) {
-          chain.focus("end");
+          if (quiet) chain.setTextSelection(editor.state.doc.content.size);
+          else chain.focus("end");
         }
         chain
           .insertContent([

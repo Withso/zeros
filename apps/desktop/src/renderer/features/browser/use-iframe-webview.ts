@@ -293,6 +293,8 @@ export interface UseIframeWebviewResult {
   /** Look for picks from before the page loaded again. */
   findPicks: (picks: readonly SelectedElement[]) => void;
   clearAltClickedElement: () => void;
+  /** Whether what the person types goes to the page. */
+  pageHasKeys: () => boolean;
   /** Why `selectedElements` last changed. */
   picksMeta: PickerPicksMeta;
   /** Space is handing the page its clicks (held in the page or the chrome). */
@@ -1884,8 +1886,11 @@ export function usePagePicker(
     [cancelPendingFork, postToPicker, documentGenerationRef],
   );
 
+  const pageHasKeys = useCallback(() => page.keys().frameFocused, [page]);
+
   return {
     pageLoaded,
+    pageHasKeys,
     designModeActive,
     selectedElements,
     altClickedElement,

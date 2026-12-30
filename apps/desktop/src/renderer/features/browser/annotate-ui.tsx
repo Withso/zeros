@@ -511,14 +511,15 @@ export function annotatePopoverPosition(
 
 function NotePopover({ session, size }: { session: AnnotateSession; size: { width: number; height: number } }) {
   const note = session.note;
-  const open = note?.open === true;
+  const takesKeys = note?.open === true && !note.quiet;
   const editorRef = session.editorRef;
   const sendKey = useSendKeyNames();
   // Esc hides the note without losing it; it comes back with the caret in it.
   React.useEffect(() => {
-    if (open) editorRef.current?.focus();
-  }, [open, editorRef]);
+    if (takesKeys) editorRef.current?.focus();
+  }, [takesKeys, editorRef]);
   if (!note) return null;
+  const { open } = note;
   const position = annotatePopoverPosition(session.noteAnchor, size, {
     width: NOTE_WIDTH,
     height: NOTE_HEIGHT,
@@ -556,7 +557,7 @@ function NotePopover({ session, size }: { session: AnnotateSession; size: { widt
           placeholder="Describe the change"
           label={editing ? `Note ${note.number}` : "Note"}
           litItemId={null}
-          autoFocus
+          autoFocus={!note.quiet}
           onChange={session.onNoteChange}
           onSubmit={session.submitNote}
           onEscape={session.escape}

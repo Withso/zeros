@@ -64,6 +64,8 @@ let webview: AnnotateWebview;
 let pageUrl = PAGE;
 let annotating = true;
 let pageLoading = false;
+/** What the person types goes to the page. */
+let pageHasKeys = () => false;
 const SHOT = "data:image/png;base64,AAAA";
 let capture: () => Promise<RegionCaptureResult | null>;
 
@@ -79,6 +81,7 @@ function makeWebview(selectedElements: SelectedElement[], reason: PicksChangeRea
     clearSelectedElements: vi.fn(() => setPicks([], "clear")),
     removeSelectedElementAt: vi.fn(),
     findPicks: vi.fn(),
+    pageHasKeys: () => pageHasKeys(),
     movePick: vi.fn(),
     holdSpace: vi.fn(),
     lightPick: vi.fn(),
@@ -180,6 +183,7 @@ beforeEach(() => {
   resetBrowserNoticesForTests();
   clearPendingFileDeliveriesForTesting();
   pageLoading = false;
+  pageHasKeys = () => false;
   capture = async () => ({
     screenshot: SHOT,
     box: { x: 20, y: 30, width: 100, height: 60 },
@@ -347,15 +351,74 @@ describe("Annotate session", () => {
     expect(annotateDraftFor(SCOPE, PAGE)).toBeNull();
   });
 
+  const frame = () => act(() => new Promise<void>((done) => { requestAnimationFrame(() => done()); }));
+
+  // A page can say at any time that it was clicked.
+  describe("while the person writes in another field of the app", () => {
+    let field2: HTMLTextAreaElement;
+    const h2 = pick("#h2", 0);
+    beforeEach(() => { field2 = document.body.appendChild(document.createElement("textarea")); });
+    afterEach(() => field2.remove());
+
+    it.each(["click", "single"] as const)("leaves the keyboard there when the page says that the note's part was clicked: %s", async (reason) => {
+      picksNow([h2], "click");
+      type("Bigger ");
+      await frame();
+      field2.focus();
+      picksNow([{ ...h2 }], reason);
+      await frame();
+      expect([document.activeElement, session.note?.open]).toEqual([field2, true]);
+      act(() => session.escape());
+      picksNow([{ ...h2 }], reason);
+      await frame();
+      expect([document.activeElement, session.note?.open]).toEqual([field2, false]);
+    });
+
+    it("leaves the keyboard there when the page brings a part, another one, or a note", async () => {
+      const saved = addAnnotateNote(SCOPE, { pageUrl: PAGE, segments: [{ type: "text", text: "First" }], items: [] });
+      field2.focus();
+      picksNow([h2], "click");
+      await frame();
+      expect([document.activeElement, itemIds().length]).toEqual([field2, 1]);
+      picksNow([h2, pick("#p", 1)], "toggle");
+      await frame();
+      expect([document.activeElement, itemIds().length]).toEqual([field2, 2]);
+      act(() => session.onPinEvent({ type: "click", id: saved.ok ? saved.note.id : "", rect: null }));
+      draw();
+      await frame();
+      expect([document.activeElement, session.note?.mode]).toEqual([field2, "edit"]);
+    });
+
+    it.each([
+      // Another process has the page, so this window still names the field.
+      ["in the page", () => { field2.focus(); pageHasKeys = () => true; }],
+      ["in Annotate's own bar", () => { host.querySelector<HTMLElement>("[data-annotate-toolbar] button")!.focus(); }],
+      ["nowhere", () => { field2.focus(); field2.blur(); }],
+    ])("takes the keyboard when it is %s", async (_where, put) => {
+      const bar = host.appendChild(document.createElement("div"));
+      bar.dataset.annotateToolbar = "";
+      bar.append(document.createElement("button"));
+      picksNow([h2], "click");
+      type("Bigger ");
+      await frame();
+      act(() => session.escape());
+      put();
+      picksNow([{ ...h2 }], "click");
+      await frame();
+      expect([document.activeElement === field(), session.note?.open]).toEqual([true, true]);
+      bar.remove();
+    });
+  });
+
   // The page says both after a click, and only the last one is seen when they come together.
   it.each(["click", "single"] as const)("gives the keyboard back to the note after a click on the part it has already, and not when its picture comes: %s", async (reason) => {
-    const frame = () => act(() => new Promise<void>((done) => { requestAnimationFrame(() => done()); }));
     const h2 = pick("#h2", 0);
     picksNow([h2], reason);
     type("Bigger");
     await frame();
     const inPage = document.body.appendChild(document.createElement("button"));
     inPage.focus();
+    pageHasKeys = () => document.activeElement === inPage;
     webview = { ...webview, selectedElements: [{ ...h2, screenshot: SHOT }] };
     draw();
     await frame();
@@ -712,6 +775,17 @@ describe("Annotate session regions", () => {
     expect(item).toMatchObject({ kind: "region", rect: { x: 20, y: 70, width: 100, height: 60 } });
     expect(regionMedia(id)).toMatchObject({ snapshot: SHOT, capturing: false, box: { x: 0, y: 0 } });
     expect(webview.setRegions).toHaveBeenLastCalledWith(1, [item!.colorIndex]);
+  });
+
+  it("leaves the keyboard in another field of the app, however the page brings the region", async () => {
+    const other = document.body.appendChild(document.createElement("textarea"));
+    other.focus();
+    for (const count of [1, 2]) {
+      await dragRegion();
+      await act(() => new Promise<void>((done) => { requestAnimationFrame(() => done()); }));
+      expect([document.activeElement, session.note?.open, regionItemIds().length]).toEqual([other, true, count]);
+    }
+    other.remove();
   });
 
   it("keeps what is under the region on its item", async () => {

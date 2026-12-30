@@ -94,6 +94,9 @@ import type {
 } from "./use-iframe-webview";
 import type { BrowserBottomCardProps } from "./browser-bottom-card";
 
+/** What of Annotate can have the keyboard. */
+const ANNOTATE_PARTS = "[data-annotate-layer], [data-annotate-toolbar]";
+
 /** Grace before a pin's preview closes, so the pointer can reach it. */
 export const ANNOTATE_PIN_PREVIEW_CLOSE_MS = 200;
 
@@ -106,6 +109,7 @@ export interface AnnotateWebview {
   clearSelectedElements: () => void;
   removeSelectedElementAt: (index: number) => void;
   findPicks: (picks: readonly SelectedElement[]) => void;
+  pageHasKeys: () => boolean;
   movePick: (direction: "up" | "down", add: boolean) => void;
   holdSpace: (held: boolean) => void;
   lightPick: (index: number | null) => void;
@@ -143,6 +147,8 @@ export interface AnnotateNoteDraftState {
   segments: AnnotateSegment[];
   /** Where the note opened, when no pick places it. */
   anchor: AnnotateRect | null;
+  /** The page opened it while the person wrote elsewhere: the keyboard stays there. */
+  quiet?: boolean;
 }
 
 export type AnnotateCard = Omit<BrowserBottomCardProps, "onClose" | "className"> & {
@@ -372,11 +378,17 @@ export function useAnnotateSession({
     setAnnotateEdit(saved.id, { segments, items: mergeItems(current.baseItems, pickItemsRef.current) });
   }, [keepsEdits, segmentsOf]);
 
+  // A page can say at any time that something was clicked in it. That must not take the keyboard out of another field of the app.
+  const mayTakeKeys = useCallback(() => {
+    const at = document.activeElement, part = at?.closest(ANNOTATE_PARTS);
+    return !at || at === document.body || webviewRef.current.pageHasKeys() || (!!part && !!optionsRef.current.tabFrame()?.contains(part));
+  }, []);
+
   const openNewNote = useCallback(
     (
       initialPills: AnnotateItem[],
       anchor: AnnotateRect | null,
-      options: { ownItems?: AnnotateItem[]; open?: boolean } = {},
+      options: { ownItems?: AnnotateItem[]; open?: boolean; quiet?: boolean } = {},
     ) => {
       const { scope: currentScope, pageUrl: currentPage } = optionsRef.current;
       const draft = annotateDraftFor(currentScope, currentPage, optionsRef.current.place);
@@ -402,6 +414,7 @@ export function useAnnotateSession({
         baseItems: mergeItems(draft?.items ?? [], options.ownItems ?? []),
         segments,
         anchor: anchor ?? draft?.items[0]?.rect ?? null,
+        quiet: options.quiet,
       });
     },
     [commitNote],
@@ -473,10 +486,11 @@ export function useAnnotateSession({
         setNote({
           ...current,
           open: current.open || added.length > 0,
+          quiet: added.length > 0 ? !mayTakeKeys() : current.quiet,
           baseItems: mergeItems(current.baseItems, frozen),
         });
       }
-      for (const item of added) editor?.insertItem(item.id);
+      for (const item of added) editor?.insertItem(item.id, !mayTakeKeys());
       return;
     }
     if (added.length > 0) {
@@ -484,18 +498,19 @@ export function useAnnotateSession({
       openNewNote(
         nextIds.map((id, index) => elementItemFromPick(picks[index], id)),
         active?.rect ?? null,
+        { quiet: !mayTakeKeys() },
       );
     }
     // picksMeta changes with every picks change; the picks are the trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [annotating, picks, openNewNote, stashNote]);
+  }, [annotating, picks, openNewNote, stashNote, mayTakeKeys]);
 
   // A click on a part the note has already adds no pill. It opens a closed note, and gives an open one the keyboard back.
   useEffect(() => {
-    if (!["click", "single"].includes(webview.picksMeta.reason)) return;
-    setNote((shown) => (shown && !shown.open ? { ...shown, open: true } : shown));
+    if (!["click", "single"].includes(webview.picksMeta.reason) || !mayTakeKeys()) return;
+    setNote((shown) => (shown && (!shown.open || shown.quiet) ? { ...shown, open: true, quiet: false } : shown));
     editorRef.current?.focus();
-  }, [webview.picksMeta]);
+  }, [webview.picksMeta, mayTakeKeys]);
 
   useEffect(() => {
     const away = awayRef.current, current = noteRef.current;
@@ -604,7 +619,7 @@ export function useAnnotateSession({
   }, []);
 
   const startEdit = useCallback(
-    (target: AnnotateNote, rect: AnnotateRect | null) => {
+    (target: AnnotateNote, rect: AnnotateRect | null, quiet = false) => {
       const current = noteRef.current;
       if (current) stashNote(current, pickItemsRef.current);
       webviewRef.current.clearSelectedElements();
@@ -624,6 +639,7 @@ export function useAnnotateSession({
         baseItems: items,
         segments,
         anchor: rect ?? noteItemsInOrder(segments, items)[0]?.rect ?? null,
+        quiet,
       });
     },
     [stashNote],
@@ -648,7 +664,7 @@ export function useAnnotateSession({
         ? annotateNotesFor(optionsRef.current.scope, optionsRef.current.place).find((entry) => entry.id === event.id)
         : undefined;
       if (event.type === "click") {
-        if (target) startEdit(target, event.rect);
+        if (target) startEdit(target, event.rect, !mayTakeKeys());
         return;
       }
       if (!target) {
@@ -658,7 +674,7 @@ export function useAnnotateSession({
       cancelPinClose();
       setPinPreview({ note: target, rect: event.rect });
     },
-    [startEdit, cancelPinClose, closePinPreviewSoon],
+    [startEdit, cancelPinClose, closePinPreviewSoon, mayTakeKeys],
   );
 
   // ── Regions: drag, screenshot, move, draw ───────────────
@@ -676,9 +692,9 @@ export function useAnnotateSession({
     if (!openAfterCaptureRef.current.delete(id)) return;
     const current = noteRef.current;
     if (current && !current.open && current.baseItems.some((item) => item.id === id)) {
-      commitNote({ ...current, open: true, segments: segmentsOf(current) });
+      commitNote({ ...current, open: true, quiet: !mayTakeKeys(), segments: segmentsOf(current) });
     }
-  }, [commitNote, segmentsOf]);
+  }, [commitNote, segmentsOf, mayTakeKeys]);
 
   /** Take one queued screenshot of a live region, where it is now. */
   const shootLiveRegion = useCallback(
@@ -789,14 +805,14 @@ export function useAnnotateSession({
       if (current) {
         if (!current.open) openAfterCaptureRef.current.add(item.id);
         commitNote({ ...current, baseItems: [...current.baseItems, item] });
-        editorRef.current?.insertItem(item.id);
+        editorRef.current?.insertItem(item.id, !mayTakeKeys());
       } else {
         openAfterCaptureRef.current.add(item.id);
-        openNewNote([item], viewportRect, { ownItems: [item], open: false });
+        openNewNote([item], viewportRect, { ownItems: [item], open: false, quiet: !mayTakeKeys() });
       }
       captureLiveRegion(item.id);
     },
-    [pageScroll, commitRegions, commitNote, openNewNote, captureLiveRegion],
+    [pageScroll, commitRegions, commitNote, openNewNote, captureLiveRegion, mayTakeKeys],
   );
 
   const onRegionDrag = useCallback(
