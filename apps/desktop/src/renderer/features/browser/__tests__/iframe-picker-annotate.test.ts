@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ANNOTATE_PICK_COLORS } from "../../../../../shared/annotate-colors";
 import { PICKER_SCRIPT } from "../../../../../electron/iframe-picker-script";
+import { sanitizePickerSelection } from "../picker-message-guard";
 
 // jsdom has no layout: every test element gets an explicit viewport rect.
 const rects = new WeakMap<Element, DOMRect>();
@@ -657,6 +658,107 @@ describe("Annotate parent controls", () => {
     expect(lastSent("pins-status").pins).toEqual([
       { id: "n1", found: false }, { id: "n2", found: true }, { id: "n3", found: false },
     ]);
+  });
+});
+
+describe("Annotate finds a part again", () => {
+  const rows = (...names: string[]) =>
+    `<table>${names.map((name) => `<tr><td>${name}</td><td>${name.length}</td><td><a>Edit</a><a>Delete</a></td></tr>`).join("")}</table>`;
+  const cards = (...names: string[]) =>
+    names.map((name) => `<section><h2>${name}</h2><div><button>Buy</button><button>More</button></div></section>`).join("");
+  const list = (...names: string[]) => `<ul>${names.map((name) => `<li>${name}</li>`).join("")}</ul>`;
+  const images = (...names: string[]) => `<div>${names.map((name) => `<img src="${name}.png?v=1">`).join("")}</div>`;
+  const many = (...first: string[]) => list(...first, ...Array.from({ length: 2_100 }, (_, i) => `Item ${i}`));
+
+  // What the page was, the part that was clicked, what the page is now, and where that part is now. Null: it is gone.
+  const cases: Array<[string, string, string, string, string | null]> = [
+    ["stays on a page that did not change", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td"],
+    ["moves with its row when one is added before", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Baguette", "Sourdough", "Croissant"), "tr:nth-of-type(3) td"],
+    ["is gone with its row", rows("Sourdough", "Croissant", "Lemon cake"), "tr:nth-of-type(2) td", rows("Sourdough", "Lemon cake"), null],
+    ["is gone when the words of a row changed, which may be another one", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Sourdough", "Brioche"), null],
+    ["stays when only the words beside it changed", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>5</i></p>", "p:nth-of-type(2) b", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>6</i></p>", "p:nth-of-type(2) b"],
+    ["moves with its card when every card has the same button", cards("Bread", "Cakes"), "section:nth-of-type(2) button", cards("Offers", "Bread", "Cakes"), "section:nth-of-type(3) button"],
+    ["is gone with its card when every card has the same button", cards("Bread", "Cakes", "Drinks"), "section:nth-of-type(2) button", cards("Bread", "Drinks"), null],
+    ["is gone with its card when one card is left", cards("Bread", "Cakes"), "section:nth-of-type(1) button", cards("Cakes"), null],
+    ["is gone when a second card with the same button comes before it", cards("Cakes"), "button", cards("Bread", "Cakes"), null],
+    ["is gone with its card, though each card has one heading", cards("Bread", "Cakes", "Drinks"), "section:nth-of-type(2) h2", cards("Bread", "Drinks"), null],
+    ["moves with its row when every row has the same links", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) a:nth-of-type(2)", rows("Baguette", "Sourdough", "Croissant"), "tr:nth-of-type(3) a:nth-of-type(2)"],
+    ["stays where the same words are twice in one list", list("Milk", "Milk"), "li:nth-of-type(2)", list("Milk", "Milk"), "li:nth-of-type(2)"],
+    ["is gone when nobody can say which of two it was", list("Milk", "Milk"), "li:nth-of-type(2)", list("Egg", "Milk", "Milk"), null],
+    ["is gone from its list when another list has the same words", list("Milk", "Egg") + list("Milk", "Salt"), "ul:nth-of-type(1) li", list("Egg") + list("Milk", "Salt"), null],
+    ["moves with a picture without words", images("bread", "cakes"), "img:nth-of-type(2)", images("offers", "bread", "cakes"), "img:nth-of-type(3)"],
+    ["is gone with a picture without words", images("bread", "cakes", "drinks"), "img:nth-of-type(2)", images("bread", "drinks"), null],
+    ["stays on a heading that was only reworded", "<main><h1>Bakery</h1><p>Open</p></main>", "h1", "<main><h1>Our bakery</h1><p>Open</p></main>", "h1"],
+    ["stays on a part with an id that was only reworded", '<ul><li>Rye</li><li id="oat">Oat</li></ul>', "#oat", '<ul><li>Spelt</li><li>Rye</li><li id="oat">Oat bread</li></ul>', "#oat"],
+    ["stays on a part that got a class and a box around it", "<p>Rye</p><p>Oat</p>", "p:nth-of-type(2)", '<p>Rye</p><div><p class="red">Oat</p></div>', "p.red"],
+    ["stays on words with a sign that the app does not keep", "<p>Rye</p><p>Oat\u0007bread</p>", "p:nth-of-type(2)", "<p>Rye</p><p>Oat\u0007bread</p>", "p:nth-of-type(2)"],
+    ["moves with its row in a form whose fields carry the names of its own parts", `<form><input name="parentElement"><input name="contains">${rows("Rye", "Oat")}</form>`, "tr:nth-of-type(2) a", `<form><input name="parentElement"><input name="contains">${rows("Spelt", "Rye", "Oat")}</form>`, "tr:nth-of-type(3) a"],
+    ["stays on a page that is too large to compare", many("Rye", "Oat"), "li:nth-of-type(2)", many("Rye", "Oat"), "li:nth-of-type(2)"],
+    ["is gone from a page that is too large to compare", many("Rye", "Oat"), "li:nth-of-type(2)", many("Spelt", "Rye", "Oat"), null],
+  ];
+
+  function show(markup: string) {
+    html(markup);
+    document.querySelectorAll("body *").forEach((el, i) => setRect(el, 20, 40 + i * 20, 100, 16));
+  }
+
+  // As the app holds it: past its guard.
+  async function pickIn(markup: string, selector: string) {
+    show(markup);
+    await flush();
+    click($(selector));
+    await flush();
+    const viewport = { width: 100_000, height: 100_000 };
+    const pick = sanitizePickerSelection(lastPicks()[0], { origin: location.origin, viewport });
+    parent.postMessage.mockClear();
+    return pick!;
+  }
+
+  it.each(cases)("a note that is open %s", async (_name, before, selector, after, now) => {
+    const pick = await pickIn(before, selector);
+    fromParent("deactivate");
+    show(after);
+    fromParent("activate");
+    fromParent("set-picks", { picks: [pick] });
+    await flush();
+    const [found] = lastPicks() as unknown as Array<{ missing: boolean; text?: string; rect: { y: number } }>;
+    if (now) expect([found.missing, found.rect.y, found.text]).toEqual([false, rects.get($(now))!.y, $(now).textContent!.replace("\u0007", " ")]);
+    else expect([found.missing, found.rect, found.text ?? ""]).toEqual([true, pick.rect, pick.text ?? ""]);
+  });
+
+  it.each(cases)("a note on a page that draws itself again %s", async (_name, before, selector, after, now) => {
+    await pickIn(before, selector);
+    show(after);
+    await flush();
+    const [found] = lastPicks() as unknown as Array<{ missing: boolean; rect: { y: number } }>;
+    expect([found.missing, ...(now ? [found.rect.y] : [])]).toEqual([!now, ...(now ? [rects.get($(now))!.y] : [])]);
+  });
+
+  it.each(cases)("a saved note %s", async (_name, before, selector, after, now) => {
+    const { tag, text = "", around, ...pick } = await pickIn(before, selector);
+    fromParent("deactivate");
+    show(after);
+    fromParent("activate");
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector: pick.selector, tag, text, around }] }] });
+    await flush();
+    expect(lastSent("pins-status").pins).toEqual([{ id: "n1", found: now !== null }]);
+    expect(visibleLayers("6").map((pin) => pin.style.getPropertyValue("top"))).toEqual(now ? [`${rects.get($(now))!.y - 15}px`] : []);
+  });
+
+  it("a note saved by an earlier version stays by its place and words, or by its words alone", async () => {
+    show(rows("Baguette", "Sourdough", "Croissant") + images("bread"));
+    const target = (selector: string, tag: string, text: string) => ({ selector, tag, text });
+    const targets = [
+      target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", "Baguette"),
+      target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", "Croissant"),
+      target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", "Brioche"),
+      target("tr:nth-of-type(2) > td:nth-of-type(3) > a:nth-of-type(1)", "a", "Edit"),
+      target("tr:nth-of-type(9) > td:nth-of-type(3) > a:nth-of-type(1)", "a", "Edit"),
+      target("img", "img", ""),
+    ];
+    fromParent("set-pins", { pins: targets.map((one, i) => ({ id: `n${i}`, number: i + 1, targets: [one] })) });
+    await flush();
+    expect((lastSent("pins-status").pins as Array<{ found: boolean }>).map(({ found }) => found)).toEqual([true, true, false, true, false, true]);
   });
 });
 

@@ -113,6 +113,8 @@ export interface SelectedElement {
   colorIndex?: number;
   /** Leading page text, used to find the element again after a reload. */
   text?: string;
+  /** What tells it from parts that read the same; empty when none did. For the picker only, never for the agent. */
+  around?: string;
   /** The page no longer has this element (reload, code change). */
   missing?: boolean;
 }
@@ -236,7 +238,7 @@ export interface AnnotatePinEvent {
 export interface AnnotatePinSpec {
   id: string;
   number: number;
-  targets: Array<{ selector: string; tag: string; text: string }>;
+  targets: Array<{ selector: string; tag: string; text: string; around?: string }>;
   /** A region's box in page document CSS px, for a note without elements. */
   rect?: { x: number; y: number; width: number; height: number };
 }

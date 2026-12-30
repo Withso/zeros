@@ -131,6 +131,7 @@ function item(value: unknown): AnnotateItem | null {
     tag: raw.tag,
     componentName: str(raw.componentName, 512) ? raw.componentName : null,
     text: str(raw.text, 512) ? raw.text : "",
+    ...(str(raw.around, 512) ? { around: raw.around } : {}),
     ...(styles ? { styles } : {}),
     hasShadowRoot: raw.hasShadowRoot,
     href: raw.href,

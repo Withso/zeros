@@ -28,6 +28,8 @@ export interface AnnotateElementItem {
   componentName: string | null;
   /** Leading text, used to find the element again. */
   text: string;
+  /** What tells it from parts that read the same. For the picker only. */
+  around?: string;
   styles?: Record<string, string>;
   hasShadowRoot: boolean;
   href: string;
@@ -173,6 +175,7 @@ export function elementItemFromPick(
     tag: pick.tag,
     componentName: pick.componentName ?? null,
     text: pick.text ?? "",
+    ...(pick.around !== undefined ? { around: pick.around } : {}),
     ...(pick.styles ? { styles: pick.styles } : {}),
     hasShadowRoot: pick.hasShadowRoot,
     href: pick.href,
@@ -205,12 +208,14 @@ export function elementItemAsSelection(
 interface PickIdentity {
   selector: string;
   colorIndex?: number;
+  missing?: boolean;
 }
 
 /** Give each page pick a stable id across a pick-list change. A pick moved
  * to its parent or child, or found again after a re-render, keeps its id in
  * place; otherwise picks match by colour and selector and the rest are new,
- * so a plain click starts over except for an element that is picked again. */
+ * so a plain click starts over except for an element that is picked again.
+ * What stands where a gone element was is another one. */
 export function reconcilePickIds(
   previousIds: readonly string[],
   previous: readonly PickIdentity[],
@@ -231,6 +236,7 @@ export function reconcilePickIds(
       (prior, i) =>
         !used.has(i) &&
         i < previousIds.length &&
+        (!prior.missing || pick.missing === true) &&
         prior.selector === pick.selector &&
         annotateColorIndex(prior.colorIndex) === annotateColorIndex(pick.colorIndex),
     );
@@ -324,7 +330,7 @@ export function annotatePinSpec(note: AnnotateNote): AnnotatePinSpec | null {
   const targets = items
     .filter((item): item is AnnotateElementItem => item.kind === "element")
     .slice(0, 16)
-    .map((item) => ({ selector: item.selector, tag: item.tag, text: item.text }));
+    .map(({ selector, tag, text, around }) => ({ selector, tag, text, ...(around !== undefined ? { around } : {}) }));
   if (targets.length > 0) return { id: note.id, number: note.number, targets };
   const region = items.find((item): item is AnnotateRegionItem => item.kind === "region");
   return region

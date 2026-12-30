@@ -83,7 +83,7 @@ export const PICKER_SCRIPT = `
   var MSG_PREFIX = ${JSON.stringify(MSG_PREFIX)};
   var PICK_COLORS = ${JSON.stringify(ANNOTATE_PICK_COLORS)};
   var SENTINEL = "__zerosPickerInstalled__";
-  var PICKER_VERSION = 20;
+  var PICKER_VERSION = 21;
   // Upgrade path: tear down older picker installs so fork handlers
   // stay in sync after hot reload / electron restart without
   // requiring a full page navigation. The page can define or replace the
@@ -111,7 +111,7 @@ export const PICKER_SCRIPT = `
   var spaceHeld = false;
   // Ordered picks. The order is the parent's selectedElements order, so
   // remove-selection-at and fork indices address the same pick. Each pick is
-  // { el, click, colorIndex, payload, selector, tag, text, missing, lastTry, misses, box }.
+  // { el, click, colorIndex, payload, selector, tag, text, around, missing, lastTry, misses, box }.
   var picks = [];
   // The pick ↑/↓ act on: the last one added or moved.
   var activePick = -1;
@@ -159,6 +159,9 @@ export const PICKER_SCRIPT = `
   // gone targets on a large page cannot stall it.
   var TEXT_SCAN_BUDGET = 2000;
   var FINGERPRINT_MAX = 120;
+  var AROUND_MAX = 512;
+  // A form's fields can stand in for its own properties, so a walk up may never end.
+  var BOXES_MAX = 64;
   var FRAME_SHIELD_MAX = 32;
   var PIN_MAX = 200;
   var PIN_TARGET_MAX = 20;
@@ -480,7 +483,8 @@ export const PICKER_SCRIPT = `
         out += " " + (node.nodeValue || "");
         nodes += 1;
       }
-      return out.replace(/\\s+/g, " ").trim().slice(0, FINGERPRINT_MAX);
+      // The parent keeps no control characters, and the words must still match when they come back.
+      return out.replace(/[\\s\\u0000-\\u001f\\u007f]+/g, " ").trim().slice(0, FINGERPRINT_MAX);
     } catch (e) {
       return "";
     }
@@ -504,23 +508,136 @@ export const PICKER_SCRIPT = `
     return Math.min(RESOLVE_RETRY_MAX_MS, RESOLVE_RETRY_MS * Math.pow(2, Math.max(0, (misses || 0) - 2)));
   }
 
-  // Find an element again after a reload or re-render: by selector first,
-  // then by tag and leading text.
+  // What tells parts without words from each other: a picture, a name, a drawing.
+  var LOOK_ATTRIBUTES = ["alt", "aria-label", "title", "name", "placeholder", "src", "href", "d"];
+  var LOOK_NODES = 16;
+  function lookOf(el) {
+    var out = "";
+    var inner = el.getElementsByTagName("*");
+    for (var i = -1; i < inner.length && i < LOOK_NODES && out.length < FINGERPRINT_MAX; i++) {
+      var node = i < 0 ? el : inner[i];
+      for (var j = 0; j < LOOK_ATTRIBUTES.length; j++) {
+        // An address differs at its end, and its query may be private.
+        var value = (node.getAttribute(LOOK_ATTRIBUTES[j]) || "").replace(/\\?[^#]*/, "").slice(-FINGERPRINT_MAX);
+        if (value) out += " " + value;
+      }
+    }
+    return out.replace(/[\\s|\\u0000-\\u001f\\u007f]+/g, " ").trim().slice(0, FINGERPRINT_MAX);
+  }
+
+  // Every element of a tag by its words, or by its look without words. Kept
+  // until the page changes, so that all picks and pins share one search.
+  var partsByTag = Object.create(null);
+  function forgetParts() {
+    partsByTag = Object.create(null);
+  }
+
+  // The elements that read the same. Null: too many to look at now.
+  function partsLike(tag, text, look) {
+    var parts = partsByTag[tag];
+    if (!parts) {
+      var list = document.getElementsByTagName(tag);
+      if (list.length > TEXT_SCAN_MAX) return null;
+      parts = Object.create(null);
+      for (var i = 0; i < list.length; i++) {
+        if (!takeTextScan()) return null;
+        if (isOwnNode(list[i])) continue;
+        var words = textFingerprint(list[i]);
+        var key = words ? "text " + words : "look " + lookOf(list[i]);
+        (parts[key] = parts[key] || []).push(list[i]);
+      }
+      partsByTag[tag] = parts;
+    }
+    return parts[text ? "text " + text : "look " + look] || [];
+  }
+
+  // What finds this part again, as one plain string: its look when it has no
+  // words. Unless no other part read the same, also "|", and the tag and words
+  // of the nearest box that tells it from the others.
+  function aroundOf(el, text) {
+    var look = text ? "" : lookOf(el);
+    var same = partsLike(el.tagName.toLowerCase(), text, look);
+    if (same && same.length === 1 && same[0] === el) return look;
+    var near = "";
+    var box = el;
+    for (var i = 0; i < BOXES_MAX; i++) {
+      box = box.parentElement;
+      if (!box || box === document.documentElement) break;
+      var words = textFingerprint(box);
+      if (!words || words === text) continue;
+      var tag = box.tagName.toLowerCase();
+      if (!near) near = tag + " " + words;
+      var boxes = same ? partsLike(tag, words, "") : null;
+      if (!boxes) break;
+      var telling = boxes.every(function(other) {
+        return other === box || !same.some(function(twin) { return other.contains(twin) && !box.contains(twin); });
+      });
+      if (telling) {
+        near = tag + " " + words;
+        break;
+      }
+    }
+    return look + "|" + near;
+  }
+
+  function isInBox(el, tag, words) {
+    var box = el;
+    for (var i = 0; i < BOXES_MAX && (box = box.parentElement); i++) {
+      if (box.tagName.toLowerCase() === tag && textFingerprint(box) === words) return true;
+    }
+    return false;
+  }
+
+  // Named by its id, or the only one of its kind at every step from the body:
+  // other words there are new words of the same part.
+  function isOnlyOne(el, selector) {
+    if (selector.indexOf(":nth-of-type(") !== -1 || document.querySelectorAll(selector).length !== 1) return false;
+    var steps = selector.split(" > ");
+    var named = /(^|[\\w-])#|\\[id=/.test(steps[0]);
+    for (var i = steps.length - 1; i >= 0; i--) {
+      if (i === 0 && named) return true;
+      for (var other = el.parentElement && el.parentElement.firstElementChild; other; other = other.nextElementSibling) {
+        if (other !== el && other.tagName === el.tagName) return false;
+      }
+      el = el.parentElement;
+    }
+    return !el || el === document.body || el === document.documentElement;
+  }
+
+  // Find a part again after a reload or re-render: by its words and what is
+  // around it, at its place or elsewhere. A note must never move to another
+  // part, so any doubt answers null: it is gone.
   function resolveTarget(t) {
-    var el = null;
-    if (t.selector) {
-      try { el = document.querySelector(t.selector); } catch (e) { el = null; }
+    if (!t.tag) return null;
+    var at = null;
+    try { at = t.selector ? document.querySelector(t.selector) : null; } catch (e) { at = null; }
+    if (at && (isOwnNode(at) || at.tagName.toLowerCase() !== t.tag)) at = null;
+    // Notes of earlier versions say nothing about what is around.
+    var known = typeof t.around === "string";
+    var cut = known ? t.around.indexOf("|") : -1;
+    var alone = known && cut === -1;
+    var look = !known ? "" : alone ? t.around : t.around.slice(0, cut);
+    var near = cut === -1 ? "" : t.around.slice(cut + 1);
+    var nearTag = near.slice(0, near.indexOf(" "));
+    var nearWords = near.slice(nearTag.length + 1);
+    var stays = Boolean(at) && textFingerprint(at) === t.text && (Boolean(t.text) || !known || lookOf(at) === look);
+    var here = stays && (!near || isInBox(at, nearTag, nearWords)) ? [at] : [];
+    var hits = t.text || known ? partsLike(t.tag, t.text, look) : here;
+    if (hits && near) {
+      var boxes = partsLike(nearTag, nearWords, "");
+      hits = boxes && hits.filter(function(el) {
+        return boxes.some(function(box) { return box !== el && box.contains(el); });
+      });
     }
-    if (el && !isOwnNode(el) && (!t.tag || el.tagName.toLowerCase() === t.tag)) return el;
-    if (!t.text || !t.tag) return null;
-    var list;
-    try { list = document.getElementsByTagName(t.tag); } catch (e) { return null; }
-    var max = Math.min(list.length, TEXT_SCAN_MAX);
-    for (var i = 0; i < max; i++) {
-      if (!takeTextScan()) return null;
-      if (!isOwnNode(list[i]) && textFingerprint(list[i]) === t.text) return list[i];
-    }
-    return null;
+    // Too many to compare, or nothing tells them apart: only its own place counts.
+    if (!hits || (cut !== -1 && !near)) hits = here;
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return !alone && hits.indexOf(at) !== -1 ? at : null;
+    return at && isOnlyOne(at, t.selector) ? at : null;
+  }
+
+  function findAgain(t) {
+    try { return resolveTarget(t); } catch (e) { return null; }
   }
 
   function deepActiveElement() {
@@ -783,6 +900,9 @@ export const PICKER_SCRIPT = `
 
   function buildPickPayload(target, point, altKey) {
     var r = target.getBoundingClientRect();
+    var text = textFingerprint(target);
+    var around;
+    try { around = aroundOf(target, text); } catch (e) { /* the page gets in the way */ }
     return {
       selector: buildSelector(target),
       tag: target.tagName.toLowerCase(),
@@ -801,7 +921,8 @@ export const PICKER_SCRIPT = `
       // rendered content, so the parent warns that the selector is brittle.
       hasShadowRoot: Boolean(target.shadowRoot) || insideShadowTree(target),
       href: (typeof location !== "undefined") ? location.href : "",
-      text: textFingerprint(target)
+      text: text,
+      around: around
     };
   }
 
@@ -842,12 +963,18 @@ export const PICKER_SCRIPT = `
     return -1;
   }
 
-  function setPickElement(p, el) {
-    p.el = el;
-    p.payload = buildPickPayload(el, p.click, false);
+  // What the parent holds is also what finds the part again.
+  function describePick(p) {
+    p.payload = buildPickPayload(p.el, p.click, false);
     p.selector = p.payload.selector;
     p.tag = p.payload.tag;
     p.text = p.payload.text;
+    p.around = p.payload.around;
+  }
+
+  function setPickElement(p, el) {
+    p.el = el;
+    describePick(p);
     p.missing = false;
     p.lastTry = 0;
     p.misses = 0;
@@ -863,6 +990,7 @@ export const PICKER_SCRIPT = `
       selector: "",
       tag: "",
       text: "",
+      around: null,
       missing: false,
       lastTry: 0,
       misses: 0,
@@ -894,7 +1022,7 @@ export const PICKER_SCRIPT = `
 
   function pickPayload(p) {
     if (!p.missing && p.el && p.el.isConnected) {
-      try { p.payload = buildPickPayload(p.el, p.click, false); } catch (e) { /* keep last */ }
+      try { describePick(p); } catch (e) { /* keep last */ }
     }
     var out = Object.assign({}, p.payload);
     out.colorIndex = p.colorIndex;
@@ -1024,8 +1152,8 @@ export const PICKER_SCRIPT = `
     });
   }
 
-  // A reload or re-render can replace a picked node. Find it again by
-  // selector, then text; until then it is reported missing and not drawn.
+  // A reload or re-render can replace a picked node. Until it is found again
+  // it is reported missing and not drawn.
   function refreshPick(p, now) {
     if (p.el && p.el.isConnected) {
       if (!p.missing) return false;
@@ -1034,7 +1162,7 @@ export const PICKER_SCRIPT = `
     }
     if (p.missing && now - p.lastTry < retryDelay(p.misses)) return false;
     p.lastTry = now;
-    var found = resolveTarget(p);
+    var found = findAgain(p);
     if (found && pickIndexOf(found) === -1) {
       p.el = found;
       p.missing = false;
@@ -1045,6 +1173,10 @@ export const PICKER_SCRIPT = `
     if (p.missing) return false;
     p.missing = true;
     return true;
+  }
+
+  function readAround(value) {
+    return typeof value === "string" && value.length <= AROUND_MAX ? value : null;
   }
 
   // The page loaded again: what was picked before is found like a re-rendered
@@ -1063,6 +1195,7 @@ export const PICKER_SCRIPT = `
         selector: raw.selector,
         tag: typeof raw.tag === "string" ? raw.tag : "",
         text: typeof raw.text === "string" ? raw.text.slice(0, FINGERPRINT_MAX) : "",
+        around: readAround(raw.around),
         missing: true,
         lastTry: 0,
         misses: 0,
@@ -1196,7 +1329,8 @@ export const PICKER_SCRIPT = `
           targets.push({
             selector: t.selector,
             tag: typeof t.tag === "string" && t.tag.length <= 128 ? t.tag.toLowerCase() : "",
-            text: typeof t.text === "string" ? t.text.slice(0, FINGERPRINT_MAX) : ""
+            text: typeof t.text === "string" ? t.text.slice(0, FINGERPRINT_MAX) : "",
+            around: readAround(t.around)
           });
         }
       }
@@ -1311,7 +1445,7 @@ export const PICKER_SCRIPT = `
         for (var j = 0; j < pin.targets.length; j++) {
           var el = pin.els[j];
           if ((!el || !el.isConnected) && retry) {
-            el = resolveTarget(pin.targets[j]);
+            el = findAgain(pin.targets[j]);
             pin.els[j] = el;
             tried = true;
           }
@@ -1876,6 +2010,7 @@ export const PICKER_SCRIPT = `
   function onMutations(records) {
     for (var i = 0; i < records.length; i++) {
       if (records[i].target !== hostEl) {
+        forgetParts();
         scheduleRender();
         return;
       }
@@ -1885,6 +2020,7 @@ export const PICKER_SCRIPT = `
   function activate() {
     if (active) return;
     active = true;
+    forgetParts();
     window.addEventListener("pointerdown", onPointerGuard, true);
     window.addEventListener("pointerup", onPointerGuard, true);
     window.addEventListener("mousedown", onMouseDown, true);
@@ -1962,6 +2098,7 @@ export const PICKER_SCRIPT = `
     if (picksPostTimer) { clearTimeout(picksPostTimer); picksPostTimer = null; }
     clearPicks();
     clearPinLayers();
+    forgetParts();
     pins = [];
     pinHighlightId = null;
     lastPinStatus = "";

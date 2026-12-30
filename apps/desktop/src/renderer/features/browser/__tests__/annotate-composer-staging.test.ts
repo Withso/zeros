@@ -28,6 +28,7 @@ const item = (id: string, tag: string): AnnotateElementItem => ({
   tag,
   componentName: null,
   text: "",
+  around: "|li Only the picker reads this",
   hasShadowRoot: false,
   href: "http://localhost:3000/login",
   rect: { x: 0, y: 0, width: 10, height: 10 },
@@ -64,6 +65,7 @@ describe("annotate notes in the chat composer", () => {
     const text = await read(files[1]);
     expect(text).toContain("Note 1 on [1: h2]");
     expect(text).toContain("Selected element: <h2>");
+    expect(text).not.toContain("Only the picker");
     expect(text).toContain("#a");
   });
 

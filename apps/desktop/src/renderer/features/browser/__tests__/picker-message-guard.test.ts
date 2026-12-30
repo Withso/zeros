@@ -318,6 +318,13 @@ describe("Annotate pick fields and messages", () => {
     expect(sanitizePickerSelection(selection({ missing: "yes" }), context)).toBeNull();
   });
 
+  it("keeps what is around a part as plain, bounded text, also when nothing else reads the same", () => {
+    expect(sanitizePickerSelection(selection({ around: "|li Bread\nBuy" }), context)?.around).toBe("|li Bread Buy");
+    expect(sanitizePickerSelection(selection({ around: "" }), context)?.around).toBe("");
+    expect(sanitizePickerSelection(selection(), context)).not.toHaveProperty("around");
+    for (const around of [4, null, {}, "x".repeat(513)]) expect(sanitizePickerSelection(selection({ around }), context)).toBeNull();
+  });
+
   it("validates a picks-changed snapshot whole", () => {
     const picks = [selection({ colorIndex: 0 }), selection({ colorIndex: 1, tag: "form" })];
     expect(sanitizePickerPicks({ picks, reason: "move", active: 1 }, context)).toMatchObject({

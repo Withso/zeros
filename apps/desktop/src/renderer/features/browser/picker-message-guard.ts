@@ -271,6 +271,12 @@ export function sanitizePickerSelection(
     if (cleaned === null) return null;
     text = cleaned.slice(0, PICK_TEXT_KEEP);
   }
+  let around: string | undefined;
+  if (raw.around !== undefined) {
+    const cleaned = cleanString(raw.around, PICK_TEXT_MAX);
+    if (cleaned === null) return null;
+    around = cleaned;
+  }
   if (raw.missing !== undefined && typeof raw.missing !== "boolean") return null;
 
   let styles: Record<string, string> | undefined;
@@ -299,6 +305,7 @@ export function sanitizePickerSelection(
     ...(devicePixelRatio !== undefined ? { devicePixelRatio } : {}),
     ...(colorIndex !== undefined ? { colorIndex } : {}),
     ...(text ? { text } : {}),
+    ...(around !== undefined ? { around } : {}),
     ...(raw.missing === true ? { missing: true } : {}),
   };
 }
