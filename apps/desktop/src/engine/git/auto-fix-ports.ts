@@ -20,9 +20,8 @@ const REFLOG_ENTRIES = 1_000;
 /** `AutoFix` over this engine's database, Git and chats. */
 export function autoFixPorts(host: {
   chats(): LocalEnginePorts | null;
-  /** The agent goes on in the background after its turn. */
-  worksInBackground(executionId: string): boolean;
-  agentsWork(workspaceId: string): boolean;
+  /** Whether an agent of this workspace works now, or went on in the background at some moment between the two times. */
+  agentsWorked(workspaceId: string, since: number, through: number): boolean;
   workspaceOfFolder(folder: string): string | null;
   look(pullRequest: string): Promise<boolean>;
   isNewest(pullRequest: string, headSha: string): Promise<boolean>;
@@ -44,7 +43,7 @@ export function autoFixPorts(host: {
     pushedHead,
     madeByPerson: async (workspace, commit) => {
       const at = await madeAt(workspace.path, commit);
-      return at !== null && !host.agentsWork(workspace.id) && !hasTurnDuring(workspace, at, at + 999);
+      return at !== null && !host.agentsWorked(workspace.id, at, at + 999) && !hasTurnDuring(workspace, at, at + 999);
     },
     chat: (chatId) => stateOf(chatId, host),
     chatWorkspace: (chatId) => {
@@ -76,12 +75,12 @@ async function madeAt(checkout: string, commit: string): Promise<number | null> 
 
 function stateOf(chatId: string, host: Parameters<typeof autoFixPorts>[0]): AutoFixChat {
   const chat = getChat(chatId), chats = host.chats();
-  if (!chat) return { state: "gone", turnId: null, working: false };
-  if (!chats) return { state: "later", turnId: null, working: false };
+  if (!chat) return { state: "gone", turnId: null };
+  if (!chats) return { state: "later", turnId: null };
   const live = chats.liveChat(chatId), turn = live.activeTurn;
-  const works = { turnId: turn?.turnId ?? null, working: turn !== null || (live.executionId !== null && host.worksInBackground(live.executionId)) };
-  if (chat.archived || !chat.agentId || !chats.agentConnection(chat.agentId).connected || !mayWork(chat, live.modeId)) return { ...works, state: "no-turn" };
-  return { ...works, state: turn?.cancelled || chats.pendingCards().some((card) => card.chatId === chatId) ? "later" : "ready" };
+  const turnId = turn?.turnId ?? null;
+  if (chat.archived || !chat.agentId || !chats.agentConnection(chat.agentId).connected || !mayWork(chat, live.modeId)) return { turnId, state: "no-turn" };
+  return { turnId, state: turn?.cancelled || chats.pendingCards().some((card) => card.chatId === chatId) ? "later" : "ready" };
 }
 
 function mayWork(chat: ChatRow, liveModeId: string | null): boolean {

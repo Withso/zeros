@@ -28,7 +28,7 @@ interface Chat extends AutoFixChat { workspaceId: string }
 
 function harness(workspaces = [workspace("ws")]) {
   const chats = new Map<string, Chat>(), told = new Map<string, string>();
-  const chat = (id: string, extra: Partial<Chat> = {}) => { chats.set(id, { state: "ready", turnId: null, working: false, workspaceId: "ws", ...extra }); return chats.get(id)!; };
+  const chat = (id: string, extra: Partial<Chat> = {}) => { chats.set(id, { state: "ready", turnId: null, workspaceId: "ws", ...extra }); return chats.get(id)!; };
   chat("chat");
   const h = {
     workspaces, chats, chat, connection: 1 as number | null, down: false, reads: 0,
@@ -47,7 +47,7 @@ function harness(workspaces = [workspace("ws")]) {
       checkout: async () => ({ branch: h.branch, publish: null }),
       assertCanPush: async () => { if (h.fork) throw new GitError({ code: "VALIDATION_FAILED", message: "This pull request's branch is in a fork." }); },
       pushedHead: async () => h.pushed,
-      chat: (id) => h.chats.get(id) ?? { state: "gone", turnId: null, working: false },
+      chat: (id) => h.chats.get(id) ?? { state: "gone", turnId: null },
       chatWorkspace: (id) => h.chats.get(id)?.workspaceId ?? null,
       madeByPerson: async (_workspace, commit) => h.own.has(commit),
       turnCommits: (_chat, turnId) => h.commits.get(turnId) ?? [],
@@ -61,7 +61,7 @@ function harness(workspaces = [workspace("ws")]) {
         if (answer === "told") {
           h.sent.push(note);
           const target = h.chats.get(note.chatId)!;
-          if (!note.join) Object.assign(target, { turnId: note.turnId, working: true });
+          if (!note.join) Object.assign(target, { turnId: note.turnId });
         }
         return answer;
       },
@@ -106,7 +106,7 @@ function harness(workspaces = [workspace("ws")]) {
   const turnEnds = async ({ push, kind = null, chatId = "chat" }: { push?: string; kind?: string | null; chatId?: string } = {}) => {
     const target = h.chats.get(chatId)!, turnId = target.turnId!;
     if (push) { h.head = h.pushed = push; runs(); }
-    Object.assign(target, { turnId: null, working: false });
+    Object.assign(target, { turnId: null });
     h.fix.turnEnded({ chatId, turnId, failureKind: kind });
     h.watch.turnEnded("ws");
     await vi.advanceTimersByTimeAsync(20_000);
@@ -192,7 +192,7 @@ describe("a check fails while Auto-fix is on", () => {
 
   it("joins the turn that runs", async () => {
     const h = await running();
-    Object.assign(h.chat("chat"), { turnId: "mine", working: true });
+    Object.assign(h.chat("chat"), { turnId: "mine" });
     h.fail();
     await minutes(3);
     expect(h.sent).toEqual([expect.objectContaining({ join: true, turnId: "mine" })]);
@@ -576,7 +576,7 @@ describe("the chat can't take it", () => {
 
   it("sends a kept note soon after the turn that was in the way ends", async () => {
     const h = await running();
-    Object.assign(h.chats.get("chat")!, { state: "later", turnId: "mine", working: true });
+    Object.assign(h.chats.get("chat")!, { state: "later", turnId: "mine" });
     h.fail();
     await minutes(3);
     h.chats.get("chat")!.state = "ready";
@@ -675,7 +675,7 @@ describe("never two turns for one failure", () => {
   it("after a restart in the middle of its turn, whose push still counts as the agent's", async () => {
     const h = await fixing();
     h.head = h.pushed = sha("b");
-    Object.assign(h.chats.get("chat")!, { turnId: null, working: false });
+    Object.assign(h.chats.get("chat")!, { turnId: null });
     h.runs();
     h.restart();
     await minutes(3);

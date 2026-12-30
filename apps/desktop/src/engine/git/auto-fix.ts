@@ -16,8 +16,6 @@ export interface AutoFixChat {
   state: "ready" | "later" | "no-turn" | "gone";
   /** The turn that runs. */
   turnId: string | null;
-  /** A turn runs, or the agent goes on in the background. */
-  working: boolean;
 }
 
 export interface AutoFixNote {

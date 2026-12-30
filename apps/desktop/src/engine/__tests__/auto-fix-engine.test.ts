@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initialAgentControlAvailability } from "@zeros/protocol/agent-control-rollout";
 import { AUTO_FIX_WORDS } from "../../../shared/auto-fix";
 import { setAgentControlAvailability } from "../agent-control/availability";
+import { ClaudeStreamTranslator } from "../agents/adapters/claude/translator";
 import { AgentFailureError } from "../agents/types";
 import { closeZerosDb } from "../db";
 import { upsertChat, type ChatRow } from "../db/chats";
@@ -29,7 +30,8 @@ import type { EngineMessage } from "../types";
 import type { WorkspaceService } from "../workspace/service";
 
 interface Internals {
-  agents: Record<"ensureAgent" | "newSession" | "prompt" | "steer" | "cancel", (...args: unknown[]) => Promise<unknown>> & { selectedAccountConnected(id: string): boolean };
+  agents: Record<"ensureAgent" | "newSession" | "prompt" | "steer" | "cancel", (...args: unknown[]) => Promise<unknown>> & { selectedAccountConnected(id: string): boolean; events: { onSessionUpdate(agentId: string, notification: unknown): void } };
+  clearAgentExecutionRoute(executionId: string): void;
   activeTurnSnapshots: Map<string, unknown>;
   activePromptContexts: Map<string, unknown>;
   pendingPermissionRequests: Map<string, unknown>;
@@ -128,6 +130,7 @@ afterEach(async () => {
   setStateRootForTesting(null);
   rmSync(root, { recursive: true, force: true });
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe("Auto-fix's note", () => {
@@ -205,12 +208,12 @@ describe("what a chat can take", () => {
     ["without an agent", "no-turn", { agentId: null }],
   ] as const)("a chat that is %s", (_name, state, extra) => {
     upsertChat(chatRow("chat", extra));
-    expect(ports.chat("chat")).toEqual({ state, turnId: null, working: false });
+    expect(ports.chat("chat")).toEqual({ state, turnId: null });
   });
 
   it("nothing while a question waits, the turn stops or the agent is signed out", () => {
     bind("chat", "mine");
-    expect(ports.chat("chat")).toEqual({ state: "ready", turnId: "mine", working: true });
+    expect(ports.chat("chat")).toEqual({ state: "ready", turnId: "mine" });
     engine.pendingPermissionRequests.set("card", { agentId: "claude", request: { sessionId: "exec-chat", options: [], toolCall: {} } });
     expect(ports.chat("chat").state).toBe("later");
     engine.pendingPermissionRequests.clear();
@@ -260,14 +263,62 @@ describe("who made the newest commit from here", () => {
     await expect(madeByPerson(theirs)).resolves.toBe(false);
   });
 
-  it("isn't the person while an agent goes on in the background", async () => {
-    const head = commit(repo, "background");
-    bind("chat");
-    engine.sessionWorkspace.set("exec-chat", "ws");
-    engine.sessionLoadResponses.set("exec-chat", { backgroundTasks: { tasks: [{}], activity: null } });
-    await expect(madeByPerson(head)).resolves.toBe(false);
-    engine.sessionLoadResponses.clear();
-    await expect(madeByPerson(head)).resolves.toBe(true);
+  /** What the agent's adapter reports, through the engine's own door. */
+  const report = (update: object) => engine.agents.events.onSessionUpdate("claude", { sessionId: "exec-chat", executionId: "exec-chat", update });
+  const background = (tasks: object[], state: "running" | "idle" | null = null) =>
+    report({ sessionUpdate: "background_tasks_update", tasks, waiting: false, activity: state && { state, startedAt: 1 } });
+  const inWorkspace = () => { bind("chat"); engine.sessionWorkspace.set("exec-chat", "ws"); };
+  const at = (ms: number) => vi.spyOn(Date, "now").mockReturnValue(ms);
+
+  it("is the person while Claude's process waits for the next message, and their push gives new tries", async () => {
+    const remote = path.join(root, "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "push", "-q", "origin", "main", "fix");
+    inWorkspace();
+    const start = Date.now() - 60_000;
+    at(start);
+    const claude = new ClaudeStreamTranslator({ sessionId: "exec-chat", emit: ({ update }) => report(update) });
+    const says = (event: object) => claude.feed(event as never);
+    claude.beginTurn(start);
+    says({ type: "system", subtype: "init", session_id: "s", model: "claude-haiku-4-5" });
+    says({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Pushed the fix." }], stop_reason: "end_turn" }, parent_tool_use_id: null });
+    at(start + 30_000);
+    says({ type: "result", subtype: "success", session_id: "s", is_error: false });
+    says({ type: "system", subtype: "session_state_changed", state: "idle" });
+    vi.mocked(Date.now).mockRestore();
+    expect(engine.sessionLoadResponses.get("exec-chat")).toMatchObject({ backgroundTasks: { tasks: [], activity: { state: "idle" } } });
+    turn(start, start + 30_000, { chatId: "chat" });
+    await on();
+    saveAutoFix({ ...getAutoFix(KEY)!, tries: 3, pausedAt: Date.now(), toldHead: git(repo, "rev-parse", "HEAD"), toldState: "skipped", toldChecks: ["test"] });
+    const mine = commit(repo, "mine");
+    git(repo, "push", "-q", "origin", "fix");
+    engine.pullRequests.autoFix.branchMoved(["ws"]);
+    await soon(() => expect(getAutoFix(KEY)).toMatchObject({ pushedHead: mine, tries: 0, pausedAt: null }));
+  });
+
+  it("isn't the person while the agent goes on in the background, or for what that made", async () => {
+    inWorkspace();
+    at(Date.now() - 5_000);
+    background([{ taskId: "1" }], "running");
+    vi.mocked(Date.now).mockRestore();
+    const theirs = commit(repo, "background");
+    await expect(madeByPerson(theirs)).resolves.toBe(false);
+    background([], "idle");
+    await expect(madeByPerson(theirs)).resolves.toBe(false);
+    await expect(madeByPerson(theirs, { id: "elsewhere" })).resolves.toBe(true);
+  });
+
+  it("isn't the person for what the agent made in the background before its process ended", async () => {
+    inWorkspace();
+    at(Date.now() - 5_000);
+    background([{ taskId: "1" }]);
+    vi.mocked(Date.now).mockRestore();
+    const theirs = commit(repo, "background");
+    engine.clearAgentExecutionRoute("exec-chat");
+    await expect(madeByPerson(theirs)).resolves.toBe(false);
+    vi.stubEnv("GIT_COMMITTER_DATE", new Date(Date.now() + 60_000).toISOString());
+    await expect(madeByPerson(commit(repo, "a minute later"))).resolves.toBe(true);
   });
 
   it("isn't known for a commit that came with a pull, and is the person for what they rebased, merged or amended", async () => {

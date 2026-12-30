@@ -77,6 +77,7 @@ import { CSSResolver } from "./css-resolver";
 import { CSSFileWriter } from "./css-writer";
 import type { FileWatcher } from "./watcher";
 import { SlowOperationReporter } from "./slow-operation-reporter";
+import { BackgroundWork } from "./background-work";
 import { EngineActivityHeartbeat } from "./engine-activity-heartbeat";
 import {
   repoLocalSettingsPath,
@@ -1042,6 +1043,7 @@ export class ZerosEngine {
   /** Last session metadata returned by new/load. An active session cannot be
    * handed to adapter.loadSession again (Codex would dispose its live thread),
    * so re-adoption replies from this engine-owned cache. */
+  private readonly backgroundWork = new BackgroundWork();
   private readonly sessionLoadResponses = new Map<
     string,
     LoadSessionResponse
@@ -1717,6 +1719,7 @@ export class ZerosEngine {
           this.sessionAgent.delete(sessionId);
           this.sessionMessages.delete(sessionId);
           this.sessionLoadResponses.delete(sessionId);
+          this.backgroundWork.ended(sessionId);
           this.detachedProviderBindings.delete(sessionId);
           this.exitedAgentExecutions.delete(sessionId);
           this.releasePromptContext(sessionId);
@@ -2126,6 +2129,7 @@ export class ZerosEngine {
               ...this.sessionLoadResponses.get(executionId),
               backgroundTasks: notification.update,
             });
+            this.backgroundWork.reported(executionId, notification.update, (id) => this.workspaceIdForAgentSession(id));
             const checkpoint = this.latestTurnCheckpoints.get(executionId);
             const activeTasks = notification.update.tasks;
             const ended = previous?.tasks.filter(task => !activeTasks.some(next => next.taskId === task.taskId));
@@ -2839,8 +2843,8 @@ export class ZerosEngine {
     };
     const autoFix: AutoFix = new AutoFix(autoFixPorts({
       chats: () => this.localOrchestration?.ports ?? null,
-      worksInBackground: (executionId) => this.activeAgentExecutions().has(executionId),
-      agentsWork: (workspaceId) => [...this.activeAgentExecutions()].some((id) => this.workspaceIdForAgentSession(id) === workspaceId),
+      agentsWorked: (workspaceId, since, through) => this.backgroundWork.ranDuring(workspaceId, since, through) ||
+        [...this.promptedExecutions()].some((id) => this.workspaceIdForAgentSession(id) === workspaceId),
       workspaceOfFolder: (folder) => this.workspace.workspaceIdForCwd(folder),
       look: (pullRequest) => watch.lookNow(pullRequest),
       isNewest: (pullRequest, headSha) => watch.isNewest(pullRequest, headSha),
@@ -4527,6 +4531,7 @@ export class ZerosEngine {
     this.sessionWorkspace.delete(executionId);
     this.sessionMessages.delete(executionId);
     this.sessionLoadResponses.delete(executionId);
+    this.backgroundWork.ended(executionId);
     this.latestTurnCheckpoints.delete(executionId);
     this.detachedProviderBindings.delete(executionId);
     this.exitedAgentExecutions.delete(executionId);
@@ -5525,6 +5530,7 @@ export class ZerosEngine {
               this.sessionWorkspace.delete(priorSessionId);
               this.sessionMessages.delete(priorSessionId);
               this.sessionLoadResponses.delete(priorSessionId);
+              this.backgroundWork.ended(priorSessionId);
               this.detachedProviderBindings.delete(priorSessionId);
               this.exitedAgentExecutions.delete(priorSessionId);
               // endSession may leave the prompt promise unsettled, so its finally
@@ -6492,6 +6498,7 @@ export class ZerosEngine {
               this.sessionWorkspace.delete(executionId);
               this.sessionMessages.delete(executionId);
               this.sessionLoadResponses.delete(executionId);
+              this.backgroundWork.ended(executionId);
               this.detachedProviderBindings.delete(executionId);
               this.exitedAgentExecutions.delete(executionId);
               // A wedged adapter is still owned by the cancel-settle watchdog.
@@ -10685,8 +10692,12 @@ export class ZerosEngine {
       !pendingLocalNotifications(chat).length;
   }
 
+  private promptedExecutions(): Set<string> {
+    return new Set([...this.promptSessions, ...[...this.activePrompts].map(prompt => prompt.sessionId)]);
+  }
+
   private activeAgentExecutions(): Set<string> {
-    const executions = new Set([...this.promptSessions, ...[...this.activePrompts].map(prompt => prompt.sessionId)]);
+    const executions = this.promptedExecutions();
     for (const [executionId, response] of this.sessionLoadResponses) {
       if (!this.sessionAgent.has(executionId)) continue;
       const background = response.backgroundTasks;
