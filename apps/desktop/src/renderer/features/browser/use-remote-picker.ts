@@ -138,10 +138,10 @@ export function useStillPin({ hostRef, rect, still, stay, leave }: {
 
 /** A press on the page that stands still does what it does in the live page: a drag frames a part of it for the same note,
  * and one that goes nowhere picks what is there. `hold`: 1 as it begins and -1 once it is done, so that the page stands still
- * until then. `gone`: the page is, or the person uses it. */
-export function useStillPress({ hostRef, gone, hold, onRegionDrag, pageScroll, pressAt }: { hostRef: RefObject<HTMLElement | null>; gone: boolean; hold: (by: 1 | -1) => void; pressAt: (at: PickerPress) => Promise<void> } & Pick<AnnotateSession, "onRegionDrag" | "pageScroll">) {
+ * until then. `page`: the document it began on. `gone`: that is, or the person uses it. */
+export function useStillPress({ hostRef, page, gone, hold, onRegionDrag, pageScroll, pressAt }: { hostRef: RefObject<HTMLElement | null>; page: number; gone: boolean; hold: (by: 1 | -1) => void; pressAt: (at: PickerPress) => Promise<void> } & Pick<AnnotateSession, "onRegionDrag" | "pageScroll">) {
   const over = useRef(() => {});
-  useEffect(() => () => over.current(), []);
+  useEffect(() => () => over.current(), [page]);
   useEffect(() => { if (gone) over.current(); }, [gone]);
   return (from: { clientX: number; clientY: number; shiftKey: boolean; altKey: boolean }): void => {
     const host = hostRef.current;

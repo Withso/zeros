@@ -445,7 +445,7 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   };
   const startPageNavRef = useRef<BrowserStartPageNav | null>(null);
   const covered = () => { if (visible && !shown && !still) dismissNativeBrowserOverlay(); };
-  const stillPress = useStillPress({ hostRef: pageRef, gone: !noted, hold, onRegionDrag, pageScroll: annotate.pageScroll, pressAt: picker.pressAt });
+  const stillPress = useStillPress({ hostRef: pageRef, page: state.loaded, gone: !noted, hold, onRegionDrag, pageScroll: annotate.pageScroll, pressAt: picker.pressAt });
   const pressed = (at: React.PointerEvent) => {
     // Its picture also takes a press in the moment in which the page comes or goes.
     if (!ready && (!shown || !stillPicture || annotate.spaceHeld)) return covered();

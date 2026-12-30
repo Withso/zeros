@@ -714,27 +714,28 @@ it("cuts what is sent from the picture the person saw, and says where the page l
 
 it("puts a page aside only once the button is up that went down in it, and not when it was laid anew by then", async () => {
   const w = world(), { page } = await w.open("http://localhost:5173/"), bounds = { x: 400, y: 80, width: 800, height: 600 };
-  const lies = () => w.opened.at(-1)!.bounds.at(-1) as typeof bounds, mouse = (type: string, more: object = {}) => page.emit("before-mouse-event", {}, { type, button: "left", modifiers: [], ...more });
+  const lies = () => w.opened.at(-1)!.bounds.at(-1) as typeof bounds, mouse = (type: string, more: object = {}) => page.emit("before-mouse-event", {}, { type, button: "left", ...more });
   let went: boolean | null = null;
   const aside = () => { went = null; void w.tab().show({ bounds, scale: 1, aside: true }).then(done => { went = done; }); return settle(); }, settle = () => new Promise(done => setTimeout(done, 20));
   w.tab().show({ bounds, scale: 1 });
   mouse("mouseDown");
   await aside();
-  mouse("mouseMove", { modifiers: ["leftbuttondown"] });
+  // A move says which button is down, and nothing else.
+  mouse("mouseMove");
   mouse("mouseUp", { button: "right" });
   await settle();
   expect([went, lies()]).toEqual([null, bounds]);
   mouse("mouseUp");
-  await settle();
-  expect([went, lies().x]).toEqual([true, 1_199]);
+  // The page is told of it only after this.
+  expect([went, lies()]).toEqual([null, bounds]);
+  await vi.waitFor(() => expect([went, lies().x]).toEqual([true, 1_199]));
   w.tab().show({ bounds, scale: 1 });
   mouse("mouseDown");
   await aside();
   w.tab().show({ bounds, scale: 1 });
   // Let go where the page didn't hear of it.
-  mouse("mouseMove");
-  await settle();
-  expect([went, lies()]).toEqual([false, bounds]);
+  mouse("mouseMove", { button: "none" });
+  await vi.waitFor(() => expect([went, lies()]).toEqual([false, bounds]));
   // Another button never keeps it.
   mouse("mouseDown", { button: "right" });
   await aside();

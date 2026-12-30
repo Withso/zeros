@@ -10,6 +10,8 @@ export interface PageStill<Image> { number: number; image: Image; laid: { width:
 const KEPT = 3;
 /** In pixels, and as many places as are told one by one. */
 const TILE = 32, PLACES = 64;
+/** Of 255. A graphics card may draw the same page a little differently, and nobody can tell less than this apart. */
+const SEEN = 4;
 
 export class PageStills<Image extends PageImage> {
   private kept: Array<PageStill<Image>> = [];
@@ -31,6 +33,11 @@ export function differences(before: PageImage, now: PageImage): CaptureRect[] {
   const a = before.toBitmap(), b = now.toBitmap();
   if (a.equals(b)) return [];
   if (a.length !== width * height * 4 || b.length !== a.length) return whole;
+  const alike = (from: number, to: number) => {
+    if (a.compare(b, from, to, from, to) === 0) return true;
+    for (let at = from; at < to; at += 1) if (Math.abs(a[at]! - b[at]!) >= SEEN) return false;
+    return true;
+  };
   const found: CaptureRect[] = [];
   /** The same place goes on in the next row. */
   const add = (run: CaptureRect) => {
@@ -45,10 +52,7 @@ export function differences(before: PageImage, now: PageImage): CaptureRect[] {
     for (let x = 0; x < width; x += TILE) {
       const right = Math.min(x + TILE, width);
       let same = true;
-      for (let line = y; line < bottom && same; line += 1) {
-        const from = line * row + x * 4, to = line * row + right * 4;
-        same = a.compare(b, from, to, from, to) === 0;
-      }
+      for (let line = y; line < bottom && same; line += 1) same = alike(line * row + x * 4, line * row + right * 4);
       if (same) end(x); else if (start < 0) start = x;
     }
     end(width);

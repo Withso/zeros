@@ -983,6 +983,14 @@ it("lets go of a frame that is being drawn when its page goes", async () => {
   expect(draft()).toBeNull();
   await pointer("pointerup", 400 + 620, 80 + 420);
   expect([frames(), did("part"), note()!.textContent!.includes("and blue")]).toEqual([[], [], true]);
+  // Also when it is there again at once, as another document.
+  await says(frame);
+  await drags(picture(), [500, 300], [600, 400], false);
+  expect(draft()).not.toBeNull();
+  await says(frame, { loaded: 2 });
+  await pointer("pointermove", 400 + 620, 80 + 420);
+  await pointer("pointerup", 400 + 620, 80 + 420);
+  expect([draft(), frames()]).toEqual([null, []]);
 });
 
 it("keeps a frame's picture with the changed words of a saved note when Annotate goes off by itself", async () => {

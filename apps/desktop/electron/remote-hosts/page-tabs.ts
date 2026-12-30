@@ -425,10 +425,10 @@ export class Tab {
       // Its own link or form. What that was, only the page can say, and does so next.
       this.heldAt = performance.now();
     });
-    // Told before the page has it. One that is let go outside of it, or that something else ended, shows with the next move.
-    contents.on("before-mouse-event", (_event, { type, button, modifiers }) => {
+    // Told before the page has it. A move names the button that is down, so one that nobody told of its end shows with the next.
+    contents.on("before-mouse-event", (_event, { type, button }) => {
       if (type === "mouseDown") this.pressed ||= button === "left";
-      else if (type === "mouseUp" ? button === "left" : type === "mouseMove" && !modifiers?.includes("leftbuttondown")) this.letGo();
+      else if (type === (button === "left" ? "mouseUp" : "mouseMove")) this.letGo();
     });
     contents.on("enter-html-full-screen", () => { if (mine()) { const seen = this.onScreen(); this.full = true; if (seen) this.lay(); else this.leavesFull(); } });
     contents.on("leave-html-full-screen", () => {
@@ -664,7 +664,11 @@ export class Tab {
     const mine = this.laying += 1;
     if (place.aside && this.place && !this.place.aside) {
       do {
-        if (this.pressed) await new Promise<void>(done => { this.lets.push(done); });
+        if (this.pressed) {
+          await new Promise<void>(done => { this.lets.push(done); });
+          // By then the page has it too.
+          await this.picker?.scrolled(true);
+        }
         await this.picker?.heard();
         if (mine !== this.laying) return false;
       } while (this.pressed);
