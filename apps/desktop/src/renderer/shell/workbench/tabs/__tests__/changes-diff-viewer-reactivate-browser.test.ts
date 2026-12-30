@@ -66,3 +66,36 @@ it("does not rebuild unchanged diffs when a retained viewer is hidden and shown"
   expect(hidden.mutations + shown.mutations).toBeLessThanOrEqual(8);
   await page.close();
 }, 90_000);
+
+it.each(["local", "cloud"])("remembers hidden comments on reload and restores them on navigation or posting in %s", async (placement) => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-review-comment-nav.html?${placement}`);
+    const menu = page.getByRole("button", { name: "View options" });
+    const hide = page.getByRole("menuitemcheckbox", { name: "Hide comments" });
+    const threads = page.locator("[data-review-thread]");
+    await threads.first().waitFor();
+    await menu.click();
+    await hide.click();
+    await threads.first().waitFor({ state: "detached" });
+    await page.reload();
+    await menu.waitFor();
+    expect(await menu.getAttribute("aria-pressed")).toBe("true");
+    await page.locator('[data-testid="changes-diff-header"]').first().waitFor();
+    await menu.click();
+    expect(await hide.getAttribute("aria-checked")).toBe("true");
+    expect(await page.getByRole("button", { name: /Next comment/ }).count()).toBe(0);
+    await page.getByRole("menuitem", { name: /^Next comment/ }).click();
+    await page.locator('[data-review-revealed="src/review/long-file.ts:6"]').waitFor();
+    await threads.first().waitFor();
+    await menu.click();
+    await hide.click();
+    await page.getByRole("button", { name: "Comment on src/review/long-file.ts" }).click();
+    await page.getByRole("textbox", { name: "Comment on file" }).fill("Please add an example.");
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await page.getByText("Please add an example.").waitFor();
+    expect(await menu.getAttribute("aria-pressed")).toBeNull();
+  } finally {
+    await page.close();
+  }
+}, 90_000);

@@ -16,11 +16,13 @@ import { ChangesDiffViewer } from "../shell/workbench/tabs/changes-diff-viewer";
 import type { ChangedFile } from "../shell/workbench/tabs/changes-parse";
 import type { WorkspaceFileDiffQuery } from "../shell/workspace-file-data-cache";
 import { TooltipProvider } from "../shared/ui/primitives";
+import { setPrefs } from "../shared/theme/store";
 
-const rootPath = "/local/review-nav";
 const params = new URLSearchParams(location.search);
-if (params.get("theme") === "light") document.documentElement.classList.remove("dark");
-else document.documentElement.classList.add("dark");
+const rootPath = params.has("cloud")
+  ? "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"
+  : "/local/review-nav";
+if (params.has("theme")) setPrefs({ mode: params.get("theme") === "light" ? "light" : "dark" });
 const workspace = { id: rootPath, path: rootPath, repoRoot: rootPath, repoSlug: "review-nav", baseBranch: "main" } as Workspace;
 const longPath = "src/review/long-file.ts";
 const shortPath = "src/review/short-file.ts";
@@ -66,6 +68,7 @@ class FixtureBridge extends WorkspaceRuntimeClient {
   override statusForWorkspace() { return "connected" as const; }
   override onWorkspaceStatusChange(_folder: string, callback: () => void) { callback(); return () => {}; }
   override supportsEngineCapability() { return true; }
+  override requestConnected = this.request;
   override async request<T extends BridgeMessage = BridgeMessage>(message: Partial<BridgeMessage> & { type: string }): Promise<T> {
     const request = message as { op?: string; params?: Record<string, unknown> };
     let result: unknown = {};
@@ -76,6 +79,12 @@ class FixtureBridge extends WorkspaceRuntimeClient {
       result = { workspaceId: rootPath, threads, partial: false, viewerActorId: VIEWER };
     if (request.op === "file.tree")
       result = { files: ["src/review/long-file.ts", "src/review/short-file.ts", "src/app.ts", "src/app.test.ts", "README.md"] };
+    if (request.op === "codeReview.create") {
+      const input = request.params as { anchor: CodeReviewThread["anchor"]; body: string };
+      const created = { ...thread(`t${threads.length + 1}`, input.anchor.path, input.anchor.endLine, input.body), anchor: input.anchor };
+      threads = [...threads, created];
+      result = created;
+    }
     if (request.op === "codeReview.editComment") {
       const input = request.params as { threadId: string; commentId: string; body: string };
       threads = threads.map((entry) => entry.id !== input.threadId ? entry : {
@@ -85,7 +94,7 @@ class FixtureBridge extends WorkspaceRuntimeClient {
       result = threads.find((entry) => entry.id === input.threadId);
     }
     (window as unknown as { __requests: unknown[] }).__requests.push(request);
-    return { type: "WORKSPACE_RESPONSE", result } as unknown as T;
+    return { type: "WORKSPACE_RESPONSE", op: request.op, result } as unknown as T;
   }
 }
 (window as unknown as { __requests: unknown[] }).__requests = [];
@@ -100,8 +109,13 @@ const queryForFile = (file: ChangedFile): WorkspaceFileDiffQuery => ({ workspace
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing renderer root");
 Object.assign(root.style, { position: "absolute", inset: "0", width: "760px", height: "640px", overflow: "hidden" });
-root.className = "bg-bg1";
-createRoot(root).render(
+root.className = "bg-bg1 flex flex-col";
+const toolbar = document.createElement("div");
+toolbar.className = "h-9 shrink-0";
+const stream = document.createElement("div");
+stream.className = "relative min-h-0 flex-1";
+root.append(toolbar, stream);
+createRoot(stream).render(
   <TooltipProvider>
     <DiffWorkerPoolProvider>
       <ChangesDiffViewer
@@ -114,7 +128,7 @@ createRoot(root).render(
         ownerKey={rootPath}
         refreshKey={0}
         queryForFile={queryForFile}
-        toolbarContainer={null}
+        toolbarContainer={toolbar}
       />
     </DiffWorkerPoolProvider>
   </TooltipProvider>,

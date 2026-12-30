@@ -87,7 +87,7 @@ import { DiscardDialog } from "./discard-file";
 import { FileViewer } from "./file-viewer";
 import { ChangesDiffViewer } from "./changes-diff-viewer";
 import { withoutListPatches } from "./changes-diff-data";
-import { useHideWhitespace } from "./hide-whitespace-store";
+import { useHideWhitespace } from "./changes-view-preferences";
 import { useFilesSidebarFraction } from "./files-sidebar-width";
 import { useSidebarResizeDrag } from "./use-sidebar-drag";
 import { useResizeHint } from "../../use-resize-hint";
