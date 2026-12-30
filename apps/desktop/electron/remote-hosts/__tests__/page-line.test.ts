@@ -9,7 +9,9 @@ import { lineThere, serveThere } from "./page-world";
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 const serve = (script: string) => serveThere(`const s=require('net').createServer({allowHalfOpen:true},c=>{c.on('error',()=>{});${script}}).listen(0,'127.0.0.1',()=>console.log(s.address().port))`, clean => cleanups.push(clean));
-const text = async (connection: PageConnection) => { let all = ""; for await (const bytes of connection) all += String(bytes); return all; };
+// By its events: `for await` also destroys what it has read to the end, in some versions of Node.
+const read = async (connection: PageConnection) => { const all: Buffer[] = []; connection.on("data", (piece: Buffer) => all.push(piece)); await once(connection, "end"); return Buffer.concat(all); };
+const text = async (connection: PageConnection) => String(await read(connection));
 const why = (connection: PageConnection) => once(connection, "error").then(([error]) => (error as { reason: string }).reason);
 
 // A Windows computer offers no pages yet.
@@ -38,9 +40,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     let held = -1;
     await vi.waitFor(() => { const before = held; held = said(); expect(held).toBe(before); }, { interval: 200, timeout: 8_000 });
     expect(held * 3 / 4).toBeLessThan(bytes.length);
-    const back: Buffer[] = [];
-    for await (const piece of echo) back.push(piece as Buffer);
-    expect(Buffer.concat(back).equals(bytes)).toBe(true);
+    expect((await read(echo)).equals(bytes)).toBe(true);
     // Nothing a page chose is packed together with what it can't see.
     expect(w.sent.flat().some(part => part.kind === "data" && part.packed)).toBe(false);
   }, 30_000);
