@@ -135,9 +135,11 @@ TRAPUSR2() { [ -z "\${__zcmd_stop-}" ] || return 0; __zcmd_stop=1; return 143; }
 if [ "$__zcmd_zdotdir" ]; then ZDOTDIR=$__zcmd_zdotdir; else unset ZDOTDIR; fi; unset __zcmd_zdotdir
 __zcmd_run=${shellQuote(run)}
 # After all that a first prompt does, whatever the person's files make of its hooks, and not within a line that they ask for.
+# A prompt may erase what stands there when it is first worked out, so that comes before the command as well.
 # Zsh counts what is around a program among its jobs. For the first ones of the command to be 1, 2 and so on, others keep the
 # places until it runs.
-zmodload zsh/sched && sched +0 '[[ -o monitor ]] && __zcmd_jobs=1; unsetopt monitor; ${ZSH_PLACES.map(() => "/bin/sleep 3 &").join(" ")}
+zmodload zsh/sched && sched +0 'zle 2>/dev/null || { : "\${(%%)PROMPT}"; } always { TRY_BLOCK_ERROR=0; }
+[[ -o monitor ]] && __zcmd_jobs=1; unsetopt monitor; ${ZSH_PLACES.map(() => "/bin/sleep 3 &").join(" ")}
 (( \${+__zcmd_jobs} )) && setopt monitor; zle 2>/dev/null || builtin eval "$__zcmd_run"'
 [[ ! -f \${ZDOTDIR:-$HOME}/.zshenv ]] || source "\${ZDOTDIR:-$HOME}/.zshenv"`;
 }

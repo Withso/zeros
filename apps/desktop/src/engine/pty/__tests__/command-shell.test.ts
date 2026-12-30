@@ -218,6 +218,16 @@ for (const shell of shells) {
       expect(output).toBe("none\n");
     });
 
+    it.skipIf(name !== "zsh")("runs after the first prompt is worked out, which may erase what stands there", async ({ expect }) => {
+      const it = terminal(shell, { command: "echo did", home: home({ ".zshrc": "setopt promptsubst; PROMPT='$(print erased >/dev/tty)> '\n" }) });
+      try {
+        await it.ended();
+        await it.prints("erased");
+        expect(it.shown.replace(/[^]*?(erased|did)[^]*/, "$1")).toBe("erased");
+        expect(it.output).toBe("did\n");
+      } finally { await it.close(); }
+    });
+
     it("stops every line at once, also when the program takes Ctrl+C itself", async ({ expect }) => {
       const stop = (text: string) => async (it: ReturnType<typeof terminal>) => { await it.prints(text); await new Promise(resolve => setTimeout(resolve, 100)); it.stop(); };
       expect(await run(shell, "echo go; sleep 30\necho after", { during: stop("go\r\n") })).toMatchObject({ output: expect.stringMatching(/^go\n\^C\n*$/), stopped: true });
