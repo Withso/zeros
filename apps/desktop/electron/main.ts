@@ -165,6 +165,7 @@ import {
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
 import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices, sweepRemotePages, tidyMessageFiles } from "./ipc/commands/remote-hosts";
+import { namePagesByPort } from "./remote-hosts/page-warnings";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
@@ -1220,6 +1221,7 @@ app.whenReady().then(async () => {
     }
   }
   setupDockBrand();
+  namePagesByPort();
   sweepRemotePages();
 
   setGithubTokenStore(githubSelectedTokenStore);
