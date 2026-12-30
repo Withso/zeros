@@ -91,6 +91,7 @@ export interface Project {
   /** Last confirmed folder inspection. Absent in older boot caches. */
   isGitRepository?: boolean;
   hasCommits?: boolean;
+  publishOfferPending?: true;
   addedAt: number;
   /** A cloud repository group whose workspaces all come from one project the
    * person named: that project's name. Labels only; never groups or joins. */
@@ -125,6 +126,10 @@ function normalizeProjectList(projects: Project[]): {
     if (isRemoteProject(project)) {
       changed = true;
       continue;
+    }
+    if (project.originUrl && project.publishOfferPending) {
+      delete project.publishOfferPending;
+      changed = true;
     }
     const root = normalizeProjectRoot(project.repoRoot);
     const existing = byRoot.get(root);
@@ -205,6 +210,24 @@ function saveProjects(projects: Project[]): void {
   if (projects.length > 0) {
     setSetting(BACKUP_KEY, projects);
   }
+}
+
+// Git setup survives a failed workspace creation and the Create page can unmount before retry.
+export function rememberPublishOffer(owner: Project): void {
+  const projects = loadStoredProjects();
+  const project = projects.find(p => p.id === owner.id && p.repoRoot === owner.repoRoot);
+  if (!project || project.originUrl || project.publishOfferPending) return;
+  project.publishOfferPending = true;
+  saveProjects(projects);
+}
+
+export function takePublishOffer(owner: Project): boolean {
+  const projects = loadStoredProjects();
+  const project = projects.find(p => p.id === owner.id && p.repoRoot === owner.repoRoot);
+  if (!project?.publishOfferPending || project.originUrl) return false;
+  delete project.publishOfferPending;
+  saveProjects(projects);
+  return true;
 }
 
 /** The engine already committed the move. Preserve the curated project id

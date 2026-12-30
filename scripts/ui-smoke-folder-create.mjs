@@ -49,6 +49,32 @@ const openFixture = async (page, query, confirm = true) => {
   }
 };
 
+async function checkPublishAfterRetry(page, check) {
+  await openCleanPage(page);
+  await page.evaluate(() => window.setFolderCreationFails(true));
+  const showCreate = page.getByRole("button", { name: "Show Create", exact: true });
+  const create = page.locator("section").getByRole("button", { name: "Create", exact: true });
+  const notice = page.getByText("To-do app has no remote", { exact: true });
+  await showCreate.click();
+  await page.getByRole("button", { name: "Choose project", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Open project", exact: true }).click();
+  await expect(page.getByText(gitSetupMessage)).toBeVisible();
+  await create.click();
+  await expect(page.getByText(/Couldn't create workspace: Workspace creation failed/)).toBeVisible();
+  await expect(notice).toHaveCount(0);
+
+  await page.evaluate(() => window.setFolderCreationFails(false));
+  await showCreate.click();
+  await expect(page.getByText(gitSetupMessage)).toHaveCount(0);
+  await create.click();
+  await expect(notice).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish to GitHub", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.folderWorkspaceRequests.filter(({ op }) =>
+    op === "git.initInPlace",
+  ).length)).toBe(1);
+  check("Retrying a failed workspace offers Publish after success without initializing Git twice", true);
+}
+
 export async function runCreateProjectSelectionSmoke({ page, check }) {
   await openCleanPage(page,
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-folder-workspace.html?create`,
@@ -138,6 +164,8 @@ export async function runCreateProjectSelectionSmoke({ page, check }) {
   await expect.poll(async () => (await snapshot(page)).page).toBe("workspace");
   expect((await snapshot(page)).chats).toEqual(created.chats);
   check("Opening a project outside the composer still opens its workspace while Create is visible", true);
+
+  await checkPublishAfterRetry(page, check);
 
   const resetCreate = async () => {
     await openCleanPage(page);

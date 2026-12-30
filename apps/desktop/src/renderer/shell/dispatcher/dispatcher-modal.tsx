@@ -47,7 +47,7 @@ import {
   markWorkspaceSettling,
 } from "../../state/pending-workspaces";
 import { pendingWorkspaceIdentity } from "../../shared/lib/workspace-name";
-import type { Project } from "../../state/projects-store";
+import { rememberPublishOffer, takePublishOffer, type Project } from "../../state/projects-store";
 import { findProjectForFolder } from "../../state/workspace-resolution";
 import {
   useWorkspaceDispatch,
@@ -821,11 +821,10 @@ function ActiveDispatcherPage({
     setBusy(true);
     const baseBranch = base?.branch, { place } = section;
     let prepared: Awaited<ReturnType<typeof workspacePrepareCreate>>;
-    let offerPublish = false;
     try {
       if (nativeRuntime.ready || nativeRuntime.expectedElectron) {
         const folder = await prepareProjectFolder(project.repoRoot);
-        offerPublish = !!folder.initializedHere && !folder.originUrl;
+        if (folder.initializedHere && !folder.originUrl) rememberPublishOffer(project);
       }
       prepared = await workspacePrepareCreate({
         repoRoot: project.repoRoot,
@@ -877,7 +876,7 @@ function ActiveDispatcherPage({
       createdHere();
       if (chatId) {
         consumeDraft(payload);
-        if (offerPublish && addProject) offerGithubPublish(project, addProject.publishToGithub);
+        if (addProject && takePublishOffer(project)) offerGithubPublish(project, addProject.publishToGithub);
       } else {
         clearWorkspaceSettling(prepared.path);
         toast.success("Local workspace created", { description: "Open it from Local to continue. Your prompt is still in Create." });

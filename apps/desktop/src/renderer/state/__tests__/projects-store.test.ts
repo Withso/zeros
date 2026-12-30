@@ -11,7 +11,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { loadProjects, removeProject, upsertProject } from "../projects-store";
+import { loadProjects, rememberPublishOffer, removeProject, takePublishOffer, upsertProject } from "../projects-store";
 import { createComposerDraftKey, createComposerDrafts } from "../create-composer-drafts";
 
 class MemStorage {
@@ -66,6 +66,31 @@ it("retains inspected folder identity across reloads and unrelated project updat
   });
   expect(initialized.id).toBe(folder.id);
   expect(loadProjects()[0].isGitRepository).toBe(true);
+});
+
+it("keeps pending publish offers separate across retries and consumes each only once", () => {
+  const first = upsertProject({ repoRoot: "/first" });
+  const second = upsertProject({ repoRoot: "/second" });
+  rememberPublishOffer(first);
+  expect(takePublishOffer(second)).toBe(false);
+  rememberPublishOffer(second);
+  const retry = upsertProject({ repoRoot: first.repoRoot, isGitRepository: true, hasCommits: true });
+  expect(takePublishOffer(retry)).toBe(true);
+  expect(takePublishOffer(first)).toBe(false);
+  expect(takePublishOffer(second)).toBe(true);
+});
+
+it("retires a pending publish offer when the folder gains an origin or is replaced", () => {
+  const repoRoot = "/recipes";
+  const project = upsertProject({ repoRoot });
+  rememberPublishOffer(project);
+  upsertProject({ repoRoot, originUrl: "https://github.com/example/recipes" });
+  expect(takePublishOffer(project)).toBe(false);
+  removeProject(project.id, true);
+  const replacement = upsertProject({ repoRoot });
+  rememberPublishOffer(replacement);
+  expect(takePublishOffer(project)).toBe(false);
+  expect(takePublishOffer(replacement)).toBe(true);
 });
 
 it("drops stale commit state after another surface initializes Git", () => {
