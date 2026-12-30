@@ -4,10 +4,11 @@ import { useWorkspaceStore } from "@/renderer/state/store";
 import { deliverTextAttachmentToChat } from "../../features/agent/composer-text-attachment-delivery";
 import { isAwayFromChat } from "../../features/remote-hosts/adds-to-chat";
 import { useTerminalStore } from "./terminal-store";
-import { TERMINAL_OUTPUT_SOURCE, terminalOutputText, terminalSelectionText } from "./terminal-chat-output";
+import { TERMINAL_OUTPUT_SOURCE, terminalOutputText, terminalRunName, terminalSelectionText } from "./terminal-chat-output";
 
+/** A run on another computer has no session here, and one that came back with the app is called "Run" there. */
 export function terminalTitle(sessionId: string): string {
-  return useTerminalStore.getState().sessions.find((session) => session.id === sessionId)?.title || "Terminal";
+  return terminalRunName(sessionId) || useTerminalStore.getState().sessions.find((session) => session.id === sessionId)?.title || "Terminal";
 }
 
 /** A pill's file: the terminal's name, safe as a file name. */
