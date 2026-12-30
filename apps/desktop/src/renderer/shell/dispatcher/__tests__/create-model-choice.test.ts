@@ -15,6 +15,9 @@ const s = vi.hoisted(() => ({
   project: null as null | { id: string; name: string; repositories: { repository: string }[] },
   /** The cloud's list of projects, where it has one: Create opens the chosen one of them. */
   projects: null as null | { id: string; name: string; repositories: { repository: string }[] }[],
+  added: null as null | { id: string; name: string; repoRoot: string; repoSlug: string },
+  localMenu: null as null | { onSelect(id: string): void; onOpenProject(): void },
+  openProject: vi.fn(),
   menu: null as null | { onSelect(id: string): void; onNewProject?(): void },
   created: null as null | ((project: object) => void),
   chosen: null as string | null,
@@ -36,6 +39,7 @@ const s = vi.hoisted(() => ({
   machines: [] as object[],
 }));
 vi.mock("../agent-model-picker", () => ({ AgentModelPicker: (props: typeof s.picker) => { s.picker = props; return null; } }));
+vi.mock("../local-project-picker", () => ({ LocalProjectPicker: (props: NonNullable<typeof s.localMenu>) => { s.localMenu = props; return null; } }));
 vi.mock("../cloud-project-picker", async original => ({ ...(await original<object>()), CloudProjectPicker: (props: NonNullable<typeof s.menu>) => { s.menu = props; return null; } }));
 vi.mock("../cloud-computer-repository-picker", () => ({ CloudComputerRepositoryPicker: (props: NonNullable<typeof s.menu>) => { s.menu = props; return null; } }));
 vi.mock("../../../features/settings/cloud-project-page", () => ({ AddRepositoriesDialog: () => null, NewProjectDialog: ({ onCreated }: { onCreated: NonNullable<typeof s.created> }) => { s.created = onCreated; return null; } }));
@@ -55,8 +59,8 @@ vi.mock("../cloud-create-outcome", async original => ({ ...(await original<objec
 vi.mock("../../../platform/git", async original => ({ ...(await original<object>()),
   workspacePrepareCreate: async () => (await s.prepared, prepared), workspaceCreate: s.createLocal }));
 vi.mock("../../../state/use-organization-projects", () => {
-  const projects = ["one", "two"].map(id => ({ id, name: id, repoRoot: `/code/${id}`, repoSlug: id }));
-  return { useOrganizationProjects: () => ({ projects }) };
+  const projects = ["one", "two", "three"].map(id => ({ id, name: id, repoRoot: `/code/${id}`, repoSlug: id }));
+  return { useOrganizationProjects: () => ({ projects: s.added ? [...projects, s.added] : projects }) };
 });
 vi.mock("../../../features/team/cloud-workspace-pause", () => ({ useOrganizationCloudPaused: () => false, CloudWorkspacePausedNotice: () => null }));
 vi.mock("../../../features/team/team-store", async original => {
@@ -90,7 +94,7 @@ const agent = (id: string, change = {}) => ({ id, name: id, version: "1", descri
 const web: Row = { id: "acme/web", owner: "acme", name: "web", defaultBranch: "main" };
 let container: HTMLDivElement, root: Root | null = null;
 const load = async () => ({
-  ...(await import("../dispatcher-modal")), ...(await import("../../../shared/ui/primitives/tooltip")), ...(await import("../../../state/create-composer-drafts")),
+  ...(await import("../../../features/team/control-plane")), ...(await import("../dispatcher-modal")), ...(await import("../../../shared/ui/primitives/tooltip")), ...(await import("../../../state/create-composer-drafts")),
   ...(await import("../../../features/agent/model-catalog")), ...(await import("../../../features/agent/new-chat-defaults")), ...(await import("../create-placement")),
 });
 let app: Awaited<ReturnType<typeof load>>;
@@ -99,7 +103,7 @@ async function show(project: string | null = "one") {
   root ??= createRoot(container);
   const noop = () => {};
   act(() => root!.render(createElement(app.TooltipProvider, null,
-    createElement(app.DispatcherPage, { active: true, initialProjectId: project, onOpenProject: noop, onOpenGithubProject: noop, onQuickStart: noop }))));
+    createElement(app.DispatcherPage, { active: true, initialProjectId: project, onOpenProject: s.openProject, onOpenGithubProject: noop, onQuickStart: noop }))));
   await settle();
 }
 const leave = () => { act(() => root?.unmount()); root = null; };
@@ -135,6 +139,7 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   localStorage.clear();
+  s.added = null;
   s.settings.clear();
   s.settings.set("create:placement:v1", "local");
   Object.assign(s, { agents: [agent("claude"), agent("codex"), agent("cursor")], cloudAgents: [agent("claude"), agent("codex"), agent("cursor")], repositories: [web], project: null, projects: null, menu: null, created: null, chosen: null, unread: false, stale: false, organization: ORG, cloudFailed: false, noCloud: false, prepared: undefined, machines: [] });
@@ -248,6 +253,84 @@ it("brings each text back with its own model when the project changes, and takes
   expect([chosen(), text()]).toEqual([first, "For one"]);
   await show("two");
   expect([chosen(), text()]).toEqual([second, "For two"]);
+});
+
+async function pickLocal(id: string) {
+  await act(async () => s.localMenu!.onSelect(id));
+  await show(id);
+}
+
+it("takes a prompt through successive Local menu picks and back", async () => {
+  await show();
+  await write("/review the changes");
+  for (const id of ["two", "three", "one"]) {
+    await pickLocal(id);
+    expect(text(), id).toBe("/review the changes");
+    expect(app.createComposerDrafts.keysFor("local", "local").map(key => app.parseCreateComposerDraftKey(key)?.project)).toEqual([`/code/${id}`]);
+  }
+});
+
+it("moves the whole document including its image and linked folder", async () => {
+  await show();
+  await write("See this");
+  const local = (id: string) => app.createComposerDraftKey({ owner: "local", placement: "local", project: `/code/${id}` });
+  app.createComposerDrafts.set(local("one"), {
+    ...app.createComposerDrafts.get(local("one"))!.draft,
+    json: { type: "doc", content: [{ type: "paragraph", content: [
+      { type: "text", text: "See this" },
+      { type: "attachment", attrs: { attachmentId: "image", name: "plan.png", kind: "image" } },
+    ] }] },
+    attachments: [{ id: "image", name: "plan.png", kind: "image", mimeType: "image/png", size: 12,
+      data: "", sourceRecoveryId: "a".repeat(36), validation: { ok: true } }],
+    additionalDirectories: ["/shared"],
+  });
+  await pickLocal("two");
+  expect(app.createComposerDrafts.get(local("two"))?.draft).toMatchObject({
+    attachments: [{ id: "image", name: "plan.png", sourceRecoveryId: "a".repeat(36) }],
+    additionalDirectories: ["/shared"],
+  });
+  expect(app.createComposerDrafts.get(local("one"))).toBeUndefined();
+});
+
+it("leaves an older draft found from an empty box until it is edited", async () => {
+  await show("two");
+  await write("Parked");
+  leave();
+  await show();
+  await pickLocal("two");
+  expect(text()).toBe("Parked");
+  await pickLocal("three");
+  expect(text()).toBe("");
+  await pickLocal("two");
+  await write("Revised");
+  await pickLocal("one");
+  expect(text()).toBe("Revised");
+});
+
+it("starts fresh on a sidebar route and keeps both drafts when the destination is occupied", async () => {
+  await show();
+  await write("First");
+  await show("two");
+  await pickLocal("one");
+  await pickLocal("three");
+  expect(text()).toBe("");
+  await write("Third");
+  await pickLocal("one");
+  expect(text()).toBe("First");
+  await pickLocal("three");
+  expect(text()).toBe("Third");
+});
+
+it("takes the prompt to an added folder before it appears in the project list", async () => {
+  await show();
+  await write("For the new folder");
+  s.localMenu!.onOpenProject();
+  const added = { id: "new", repoRoot: "/elsewhere/new", name: "New", repoSlug: "new" };
+  s.added = added;
+  await act(async () => s.openProject.mock.lastCall![0].onSelect(added));
+  expect(text()).toBe("For the new folder");
+  const key = app.createComposerDraftKey({ owner: "local", placement: "local", project: added.repoRoot });
+  expect(app.createComposerDrafts.get(key)?.draft.text).toBe("For the new folder");
 });
 
 it("goes along to the cloud with its text, where the cloud has it", async () => {
@@ -525,6 +608,37 @@ it("keeps the words in the box when another repository is chosen before the proj
     app.createComposerDrafts.prune(() => true);
     s.chosen = null;
   }
+});
+
+for (const [name, list, picks] of [
+  ["projects", { projects: [shop, { ...site, repositories: [{ repository: "Acme/Web" }] }] }, [[site.id, "acme/web"], [shop.id, `project:${shop.id}`]]],
+  ["repositories while projects are loading", { repositories: [web, api], unread: true }, [[api.id, api.id], [web.id, web.id]]],
+  ["repositories", { repositories: [web, api] }, [[api.id, api.id], [web.id, web.id]]],
+] as const)
+  it(`takes the prompt between listed Cloud ${name} and back`, async () => {
+    s.settings.set("create:placement:v1", "cloud");
+    Object.assign(s, list);
+    const owner = app.createComposerDraftOwner({ backend: app.CONTROL_PLANE_URL, userId: "member", organizationId: ORG })!;
+    await show(null);
+    await write("Plan it");
+    for (const [id, project] of picks) {
+      await act(async () => s.menu!.onSelect(id));
+      await show(null);
+      expect([text(), texts()]).toEqual(["Plan it", ["Plan it"]]);
+      expect(app.createComposerDrafts.get(app.createComposerDraftKey({ owner, placement: "cloud", project }))?.draft.text).toBe("Plan it");
+    }
+  });
+
+it("takes a new prompt to a newly created Cloud project", async () => {
+  s.settings.set("create:placement:v1", "cloud");
+  s.projects = [site];
+  await show(null);
+  await write("For Pages");
+  await act(async () => s.menu!.onNewProject!());
+  s.projects = [site, pages];
+  await act(async () => s.created!(pages));
+  await show(null);
+  expect([s.chosen, text(), texts()]).toEqual([pages.id, "For Pages", ["For Pages"]]);
 });
 
 it("leaves words with their project when another one is chosen while theirs is there", async () => {
