@@ -61,7 +61,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
         views.push(contents);
         opened.push(entry);
         const bounds: unknown[] = [];
-        return { view: { webContents: contents, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async () => contents.close() };
+        return { view: { get webContents() { return contents.gone ? undefined : contents; }, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async () => contents.close() };
       },
     },
     closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
@@ -113,6 +113,7 @@ it("takes no address that isn't a page's, and `0.0.0.0` for that computer", asyn
 it("opens a closed-off workspace in a session of its own, also once it becomes one", async () => {
   const w = world();
   const { page } = await w.open("http://localhost:5173/");
+  w.tab().show(place);
   page.starts("http://localhost:5173/");
   page.comes("http://localhost:5173/");
   page.settles();
@@ -124,6 +125,7 @@ it("opens a closed-off workspace in a session of its own, also once it becomes o
   w.tabs.moved("studio", ["shop"]);
   await vi.waitFor(() => expect(w.views[1]?.calls).toContain("load http://localhost:5173/"));
   expect([w.opened.map(({ home }) => home.closedOff), page.gone]).toEqual([[undefined, "shop"], true]);
+  expect(w.shown.size).toBe(1);
 });
 
 it("says why there is no page: a right, the allowance, an address, or a server that doesn't answer", async () => {
@@ -222,6 +224,25 @@ it("lies over the window only while its tab shows it, keeps its width when it is
   expect([w.shown.size, w.window.webContents.focus.mock.calls.length, w.window.listenerCount("resize")]).toEqual([0, 1, 0]);
   page.emit("enter-html-full-screen");
   expect(w.shown.size).toBe(0);
+});
+
+it("keeps its place when its page closes itself, which brings back one that was there for a while and no other", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/"), clock = vi.spyOn(performance, "now");
+  try {
+    w.tab().show(place);
+    page.starts("http://localhost:5173/");
+    page.comes("http://localhost:5173/");
+    const now = performance.now();
+    clock.mockImplementation(() => now + 1_500);
+    page.close();
+    await vi.waitFor(() => expect(w.views[1]?.calls).toContain("load http://localhost:5173/"));
+    expect(w.shown.size).toBe(1);
+    w.views[1]!.starts("http://localhost:5173/");
+    w.views[1]!.comes("http://localhost:5173/");
+    w.views[1]!.close();
+    await w.state();
+    expect([w.views.length, w.shown.size, (await w.state()).loading]).toEqual([2, 0, false]);
+  } finally { clock.mockRestore(); }
 });
 
 it("asks before it leaves a page that isn't saved, whoever wanted to leave", async () => {

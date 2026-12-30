@@ -45,7 +45,7 @@ const WORDS: ReadonlySet<PageReason> = new Set([...RIGHTS, "paused", "offline", 
 const NUMBERS: Partial<Record<PageReason, number>> = { closed: -102, "no-name": -105 };
 const BROKEN = -100, STOPPED = -3, NO_TUNNEL = -111;
 /** A page that hangs doesn't keep its tab. */
-const CLOSE_MS = 1_500, WATCH_AGAIN_MS = 250, HELD_MS = 1_000, DOING_MS = 5_000, TITLE = 1_000;
+const CLOSE_MS = 1_500, WATCH_AGAIN_MS = 250, HELD_MS = 1_000, DOING_MS = 5_000, CAME_MS = 1_000, TITLE = 1_000;
 
 /** What several tabs of one computer share: nobody answers a site twice, and nothing here is shared with this Mac's own pages. */
 interface Site { signIn: SignInGate; certificates: LocalCertificateAllowance; asks: FramePermissionAsks }
@@ -147,6 +147,8 @@ export class Tab {
   /** Its server's own answer is there. */
   private stands = false;
   private missed: { port: number | null; why: PageRefused } | null = null;
+  /** What its tab said of the page that is still there while another is asked for. */
+  private before: Pick<RemotePageState, "url" | "title" | "favicon"> | null = null;
   private place: PagePlace | null = null;
   private window: PageWindow | null = null;
   private full = false;
@@ -162,6 +164,9 @@ export class Tab {
   private heldAt = -Infinity;
   private leaving = false;
   private refuseClose: (() => void) | null = null;
+  /** Its tab closes. */
+  private shuts = false;
+  private came = 0;
   private document = {};
   private state: RemotePageState;
 
@@ -169,16 +174,15 @@ export class Tab {
     this.state = { tab: name, url: "", title: "", favicon: null, loading: false, arriving: false, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null };
   }
 
-  private get contents(): WebContents | null {
-    const contents = this.page?.view.webContents;
-    return contents && !contents.isDestroyed() ? contents : null;
-  }
+  /** Null once it is gone. Its view then no longer names it. */
+  private contents: WebContents | null = null;
 
   open(url: string): void {
     // The same address again keeps what it says about it until there is an answer.
     const again = this.state.url === shown(url);
     if (this.state.refused) this.unsure = true;
     this.missed = null;
+    if (this.stands && !this.state.arriving) this.before = { url: this.state.url, title: this.state.title, favicon: this.state.favicon };
     this.set({ url: shown(url), loading: true, arriving: true, signIn: null, holds: false, ...(!again && { title: "", favicon: null, failed: null, refused: null }) });
     const turn = ++this.turn, current = () => turn === this.turn && !this.over;
     const go = () => { void this.contents?.loadURL(url).catch(() => {}); };
@@ -202,16 +206,17 @@ export class Tab {
     const page = await deps.pages.open({ account, hostId, ...(closedOff && { closedOff: workspaceId }) }, workspaceId, this.hooks);
     if (this.over) return void page.close();
     this.page = page;
-    this.listen(page.view.webContents);
-    this.dressed = deps.dress(page.view.webContents);
+    const contents = this.contents = page.view.webContents;
+    this.listen(contents);
+    this.dressed = deps.dress(contents);
     if (this.appearance) void this.dressed.appearance(this.appearance);
     this.lay();
   }
 
   private async drop(): Promise<void> {
     const { page } = this;
-    this.hide();
-    this.page = null;
+    this.lift();
+    this.page = this.contents = null;
     this.stands = false;
     await page?.close();
   }
@@ -267,6 +272,8 @@ export class Tab {
       if (!mine()) return;
       const missed = status === NOT_OPENED ? this.why(url) : null;
       this.stands = !missed;
+      this.before = null;
+      this.came = performance.now();
       this.icons += 1;
       this.set({ url: shown(url), title: "", ...(httpOrigin(url) !== httpOrigin(this.state.url) && { favicon: null }), arriving: false, failed: null, refused: null, ...history() });
       if (missed) this.says(missed);
@@ -290,8 +297,7 @@ export class Tab {
     contents.on("did-stop-loading", () => {
       if (!mine()) return;
       // It asked for something that isn't a page, a file to save for one, and shows what it showed before.
-      const stayed = this.state.arriving && this.stands && contents.getURL();
-      this.set({ loading: false, arriving: false, ...(stayed && { url: shown(stayed), refused: null, failed: null }), ...history() });
+      this.set({ loading: false, ...(this.state.arriving && this.stays()), arriving: false, ...history() });
       if (this.stands && !this.state.favicon) this.icon(contents, []);
     });
     contents.on("page-title-updated", (_event, title, own) => { if (own && mine()) this.set({ title: title.slice(0, TITLE) }); });
@@ -316,7 +322,17 @@ export class Tab {
       this.set({ loading: false, arriving: false });
       deps.tell(this.owner, "browser-frame-crashed", { frameName: this.name });
     });
-    contents.once("destroyed", () => { this.framesMoved(); if (this.page?.view.webContents === contents) { this.hide(); this.page = null; this.stands = false; this.set({ loading: false, arriving: false }); } });
+    contents.once("destroyed", () => {
+      this.framesMoved();
+      if (!mine()) return;
+      this.lift();
+      this.page = this.contents = null;
+      const closed = this.stands && !this.over && !this.shuts;
+      this.stands = false;
+      this.set({ loading: false, arriving: false });
+      // It closed itself, which in this Mac's own tabs a page can't. So it is there again, once.
+      if (closed && performance.now() - this.came > CAME_MS) this.open(this.state.url);
+    });
   }
 
   private framesMoved(): void { const { site } = this; if (site?.asks.pendingCount) site.asks.framesChanged(origin => this.tabs.showing(site, origin)); }
@@ -382,9 +398,17 @@ export class Tab {
     const contents = this.contents;
     this.doing = null;
     this.held = run;
+    this.shuts = false;
     this.refuseClose?.();
     // The address is the page's own again.
-    this.set({ holds: what, loading: contents?.isLoadingMainFrame() ?? false, arriving: false, ...(this.stands && contents && { url: shown(contents.getURL()) }) });
+    this.set({ holds: what, loading: contents?.isLoadingMainFrame() ?? false, arriving: false, ...this.stays() });
+  }
+
+  /** What was asked for didn't take the place of the page that is there. */
+  private stays(): Partial<RemotePageState> {
+    const { before } = this;
+    this.before = null;
+    return this.stands && before ? { ...before, failed: null, refused: null } : {};
   }
 
   /** The person's answer to what the page held back. */
@@ -421,7 +445,7 @@ export class Tab {
       const late = setTimeout(over, CLOSE_MS, true);
       this.refuseClose = () => over(false);
       contents.once("destroyed", () => over(true));
-      this.does(() => contents.close({ waitForBeforeUnload: true }), "tab");
+      this.does(() => { this.shuts = true; contents.close({ waitForBeforeUnload: true }); }, "tab");
     });
   }
 
@@ -442,13 +466,15 @@ export class Tab {
     this.tell();
   }
 
-  hide(): void {
-    this.place = null;
-    const { window, page } = this;
+  hide(): void { this.place = null; this.lift(); }
+
+  /** The next page lies where this one was. */
+  private lift(): void {
+    const { window, page, contents } = this;
     this.window = null;
     window?.off("resize", this.lay);
     if (!window || !page || window.isDestroyed()) return;
-    const focused = !page.view.webContents.isDestroyed() && page.view.webContents.isFocused();
+    const focused = contents && !contents.isDestroyed() && contents.isFocused();
     window.contentView.removeChildView(page.view);
     if (focused) window.webContents.focus();
   }
