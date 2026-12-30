@@ -143,6 +143,19 @@ it("keeps what it knew when a later look fails, and follows what starts and stop
   expect([rows(), instead()]).toEqual([["Storybooklocalhost:6006docsRunning"], null]);
 });
 
+it("waits for a computer that takes its time to say what runs, and asks once", async () => {
+  let answer = (_servers: object[]) => {};
+  there.servers = async () => { throw new RemoteRefusedError("failed"); };
+  await mount();
+  there.looks = 0;
+  there.servers = () => new Promise(done => { answer = done; });
+  await again();
+  for (let count = 0; count < 5; count += 1) await next();
+  expect(there.looks).toBe(1);
+  await act(async () => answer([BOOK]));
+  expect([rows(), instead()]).toEqual([["Storybooklocalhost:6006docsRunning"], null]);
+});
+
 it("tells who may open none why, without a list", async () => {
   there.servers = async () => { throw new RemoteRefusedError("full-terminal-required"); };
   await mount();

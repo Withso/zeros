@@ -199,7 +199,7 @@ it("waits until the page has drawn what it was told, and not for long", async ()
   await picker.drawn();
   picker.load();
   await settle();
-  let there = false;
+  let there: unknown = false;
   const frames: (() => void)[] = [];
   window().requestAnimationFrame = (run: () => void) => frames.push(run);
   void picker.drawn().then(() => { there = true; });
@@ -211,8 +211,61 @@ it("waits until the page has drawn what it was told, and not for long", async ()
   await settle();
   expect(there).toBe(true);
   // A page that nobody can see draws nothing.
-  there = false;
-  void picker.drawn().then(() => { there = true; });
+  void picker.drawn().then(() => { there = "late"; });
   await settle(1_000);
-  expect(there).toBe(true);
+  expect(there).toBe("late");
+});
+
+it("tells the picker of a picture and hears what it marks, from that picker alone", async () => {
+  const { picker, window, speaks } = page(), asked: unknown[] = [], pin = { box: { x: 1, y: 2, width: 20, height: 20 }, look: { color: "white" }, text: "1" };
+  expect(await picker.stand(1, true)).toBeUndefined();
+  picker.load();
+  await settle();
+  Object.assign(window(), { postMessage: (message: object) => asked.push(JSON.parse(JSON.stringify(message))) });
+  const stands = async (still: number, bare: boolean, answers: Array<[unknown, unknown?]>) => {
+    let got: unknown = "nothing";
+    void picker.stand(still, bare).then(answer => { got = answer; });
+    await settle();
+    for (const [data, source] of answers) speaks(data, source === undefined ? window() : source);
+    await settle();
+    return got;
+  };
+  const stood = (still: number, more = {}) => say("stood", { still, scroll: { x: 0, y: 340 }, marks: [pin, { box: "none" }], ...more });
+  expect(await stands(1, false, [[stood(1)]])).toEqual({ marks: [pin], scroll: { x: 0, y: 340 } });
+  expect(await stands(2, true, [[stood(1)], [stood(2), new JSDOM("").window], [say("ready", { still: 2 })]])).toBe("nothing");
+  expect(asked).toEqual([say("stand", { still: 1, bare: false }), say("stand", { still: 2, bare: true })]);
+  // It isn't waited for any longer, and nobody goes on listening for it.
+  await settle(1_000);
+  expect(await stands(3, true, [[stood(3, { scroll: { x: "0", y: null }, marks: 7 })]])).toEqual({ marks: [] });
+  expect(await stands(4, true, [[stood(4, { marks: [{ ...pin, text: "a".repeat(600_000) }] })]])).toBeUndefined();
+  // A page's process may answer anything.
+  for (const [answer, reads] of [[7, false], ["{", false], ["7", true], ["null", true], ["[]", true], [`["${"a".repeat(600_000)}"]`, false]] as const) {
+    const { picker, forges } = page();
+    picker.load();
+    await settle();
+    forges(answer);
+    expect(await picker.stand(1, true)).toEqual(reads ? { marks: [] } : undefined);
+    picker.left();
+  }
+});
+
+it("knows once everything is heard that a page said, and doesn't wait for one that never stops", async () => {
+  const { picker, speaks, heard } = page();
+  let known = 0;
+  const asks = () => { known = 0; void picker.heard().then(() => { known = heard.flat().length; }); };
+  await picker.heard();
+  picker.load();
+  await settle();
+  speaks(say("region-drag", { phase: "move" }));
+  await settle();
+  // It is told the next time that somebody listens.
+  speaks(say("region-drag", { phase: "end" }));
+  asks();
+  await settle();
+  expect(known).toBe(0);
+  await settle(40);
+  expect(known).toBe(2);
+  asks();
+  for (let turn = 0; turn < 100 && !known; turn += 1) { speaks(say("page-scroll")); await settle(5); speaks(say("page-scroll")); }
+  expect(known).toBeGreaterThan(2);
 });

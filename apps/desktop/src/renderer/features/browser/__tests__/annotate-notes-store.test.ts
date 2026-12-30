@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AnnotateElementItem } from "../annotate-model";
 import {
@@ -8,15 +8,19 @@ import {
   ANNOTATE_STORAGE_KEY,
   addAnnotateNote,
   annotateDraftFor,
+  annotateEditOf,
   annotateNotesFor,
+  annotateNotesSeen,
   annotateScreenshot,
   deleteAnnotateNote,
+  openAnnotateEdit,
   parseAnnotateStorage,
   rememberAnnotateScreenshot,
   resetAnnotateNotesForTesting,
   restoreAnnotateNotes,
   serializeAnnotateStorage,
   setAnnotateDraft,
+  setAnnotateEdit,
   takeAnnotateNotes,
   updateAnnotateNote,
   useAnnotateNotesStore,
@@ -88,6 +92,47 @@ describe("annotate notes store", () => {
     const numbers = annotateNotesFor(A).map((note) => note.number);
     expect(new Set(numbers).size).toBe(3);
     expect(numbers).toEqual([...numbers].sort((a, b) => a - b));
+  });
+
+  it("takes what was written last in a note, and first what is changed in front", () => {
+    const words = (text: string) => [{ type: "text" as const, text }], edit = (text: string, at: number) => ({ segments: words(text), items: [], at });
+    const saved = addAnnotateNote(A, { pageUrl: PAGE, segments: words("saved"), items: [] });
+    if (!saved.ok) throw new Error("not saved");
+    const { id, updatedAt } = saved.note, from = JSON.stringify(words("saved"));
+    const seen = (tabs: Array<{ text: string; at?: number; front?: true; from?: string }>, kept?: [string, number]) => {
+      setAnnotateEdit(id, kept ? edit(kept[0], updatedAt + kept[1]) : null);
+      const closes = tabs.map((tab) => openAnnotateEdit(id, { front: !!tab.front, read: () => ({ edit: edit(tab.text, tab.at === undefined ? 0 : updatedAt + tab.at), from: tab.from ?? from }) }));
+      const [note] = annotateNotesSeen(A);
+      for (const close of closes) close();
+      return note!.segments.map((part) => (part.type === "text" ? part.text : "")).join("");
+    };
+    expect(seen([{ text: "a", at: 1 }, { text: "b", at: 2 }])).toBe("b");
+    expect(seen([{ text: "b", at: 2 }, { text: "a", at: 1 }])).toBe("b");
+    expect(seen([{ text: "a", at: 1, front: true }, { text: "b", at: 2 }])).toBe("a");
+    expect(seen([{ text: "a", at: 1 }], ["kept", 2])).toBe("kept");
+    expect(seen([{ text: "a", at: 3 }], ["kept", 2])).toBe("a");
+    // Saved since: older words count only while they are in front.
+    expect(seen([{ text: "a", at: -1 }], ["kept", -2])).toBe("saved");
+    expect(seen([{ text: "a", at: -1, front: true }])).toBe("a");
+    // Open without a change says nothing.
+    expect(seen([{ text: "older", from: JSON.stringify(words("older")), front: true }])).toBe("saved");
+    expect(seen([{ text: "saved", front: true }, { text: "a", at: 1 }])).toBe("a");
+    setAnnotateEdit(id, edit("kept", updatedAt));
+    expect(annotateNotesSeen(A)[0]).not.toHaveProperty("at");
+  });
+
+  it("forgets what was kept of a note once newer words are saved, and only then", () => {
+    const words = (text: string) => ({ segments: [{ type: "text" as const, text }], items: [] });
+    const saved = addAnnotateNote(A, { pageUrl: PAGE, ...words("saved") });
+    if (!saved.ok) throw new Error("not saved");
+    const { id, updatedAt } = saved.note;
+    setAnnotateEdit(id, { ...words("kept"), at: updatedAt });
+    vi.spyOn(Date, "now").mockReturnValue(updatedAt + 5);
+    updateAnnotateNote(A, id, words("saved"));
+    expect([annotateNotesFor(A)[0]!.updatedAt, annotateEditOf(id)?.at]).toEqual([updatedAt, updatedAt]);
+    updateAnnotateNote(A, id, words("newer"));
+    vi.restoreAllMocks();
+    expect([annotateNotesFor(A)[0]!.updatedAt, annotateEditOf(id)]).toEqual([updatedAt + 5, null]);
   });
 
   it("keeps one draft per page and forgets it on null", () => {
