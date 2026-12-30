@@ -26,7 +26,8 @@ export function HtmlFileFrame({ html, title, name, frameRef, onLoad }: {
       title={title}
       srcDoc={html}
       className="block h-full w-full border-0"
-      style={{ background: "white" }}
+      // A page of the frame's own scheme lets the frame's ground through. In the dark app that would be white under a dark page.
+      style={{ background: "white", colorScheme: "light" }}
     />
   );
 }

@@ -168,6 +168,19 @@ export async function runHtmlPageFramesSmoke({ page, check, harnessBase }) {
   const [body, whole, none, white] = await Promise.all(Object.keys(colours).map((id) => page.locator(`[data-frame="${id}"]`).screenshot()));
   check("the page's own background fills the frame, and without one it is white", body.equals(whole) && none.equals(white) && !white.equals(whole));
 
+  // A page that only says that it is dark: a browser gives it dark ground and light text. The same page that says so itself
+  // looks the same, whatever the app's own colours are.
+  const texts = { dark: "", "dark with light text": "color:#eee;" };
+  const darkPages = Object.entries(texts).flatMap(([id, text]) => [[id, text], [`${id}, told`, `background:Canvas;color:CanvasText;${text}`]]);
+  for (const app of ["light", "dark"]) {
+    await page.evaluate((scheme) => { document.documentElement.style.colorScheme = scheme; }, app);
+    await show(await page.evaluate((all) => Promise.all(all.map(async ([id, css]) => ({ id, html: await window.htmlFrames.cleaned(`<style>:root{color-scheme:dark;${css}}</style><p>Hello</p>`) }))), darkPages));
+    for (const [id] of darkPages) await inFrame(id).locator("p").waitFor();
+    const shots = Object.fromEntries(await Promise.all(darkPages.map(async ([id]) => [id, await page.locator(`[data-frame="${id}"]`).screenshot()])));
+    check(`a dark page can be read in the ${app} app`, Object.keys(texts).every((id) => shots[id].equals(shots[`${id}, told`])));
+  }
+  await page.evaluate(() => { document.documentElement.style.colorScheme = ""; });
+
   // A picture shows the page alone, also under a note and a menu, and in a dialog.
   for (const dialog of [false, true]) {
     const where = dialog ? "in a dialog" : "in Files";

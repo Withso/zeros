@@ -118,10 +118,11 @@ export async function buildHtmlPreviewDocument(
   meta.setAttribute("content", HTML_PREVIEW_CSP);
   const charset = parsed.createElement("meta");
   charset.setAttribute("charset", "utf-8");
-  // An unstyled page reads as a browser draws it; the page's own CSS wins. The white is the frame's: here it would keep
-  // the background of the page's body from filling the frame.
+  // An unstyled page reads as a browser draws it; the page's own CSS wins, and one that asks for a dark page gets dark
+  // ground and light text together. The white is the frame's: here it would keep the background of the page's body from
+  // filling the frame.
   const base = parsed.createElement("style");
-  base.textContent = ":where(html){color:black;color-scheme:light}";
+  base.textContent = ":where(html){color-scheme:light}";
   parsed.head.prepend(charset, meta, base);
   return `<!doctype html>${parsed.documentElement.outerHTML}`;
 }
