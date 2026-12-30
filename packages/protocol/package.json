@@ -133,6 +133,8 @@
     "./computer-use-tools": "./src/computer-use-tools.ts",
     "./device-tools": "./src/device-tools.ts",
     "./terminal-clear": "./src/terminal-clear.ts",
+    "./terminal-command": "./src/terminal-command.ts",
+    "./terminal-command-shell": "./src/terminal-command-shell.ts",
     "./terminal-keyboard": "./src/terminal-keyboard.ts",
     "./terminal-scrollback": "./src/terminal-scrollback.ts",
     "./agent-control": "./src/agent-control.ts",

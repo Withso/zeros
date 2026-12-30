@@ -246,6 +246,28 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     expect(answer.complete).toBe(false);
   });
 
+  it("never passes half an answer off as a whole one when its length isn't known", async () => {
+    // Its end is all that says it's whole, so how the connection there ends has to arrive here.
+    const breaks: [string, (w: Awaited<ReturnType<typeof world>>) => void][] = [["reset", () => {}], ["stays", w => w.there.line.close()], ["stays", w => w.there.refuse("off")]];
+    const raw = (then: string) => serveThere(`const s=require('net').createServer(c=>{c.on('error',()=>{});c.once('data',()=>{c.write('HTTP/1.1 200 OK\\r\\n\\r\\nhalf');setTimeout(()=>{${then}},50)})}).listen(0,'127.0.0.1',()=>console.log(s.address().port))`, after);
+    const [reset, stays, ends] = await Promise.all([raw("c.resetAndDestroy()"), raw(""), raw("c.end(' and half')")]);
+    for (const [server, cut] of breaks) {
+      const w = await world(), port = server === "reset" ? reset : stays, answer = await w.go(`http://localhost:${port}/`);
+      answer.once("data", () => cut(w));
+      await expect(body(answer), server).rejects.toThrow();
+      expect(answer.complete).toBe(false);
+      // HTTPS and WebSockets: this Mac can't read what goes through, and the page has to hear it, too.
+      const other = await world(), { socket } = await other.tunnel(`localhost:${port}`), heard: string[] = [];
+      socket.on("error", (error: NodeJS.ErrnoException) => heard.push(error.code!)).on("end", () => heard.push("end")).once("data", () => cut(other)).write("x");
+      await once(socket, "close").catch(() => {});
+      await expect.poll(() => heard).toEqual(["ECONNRESET"]);
+    }
+    const w = await world(), answer = await w.go(`http://localhost:${ends}/`), { socket } = await w.tunnel(`localhost:${ends}`);
+    expect([await body(answer), answer.complete]).toEqual(["half and half", true]);
+    socket.write("x");
+    expect(await body(socket as unknown as IncomingMessage)).toMatch(/half and half$/);
+  });
+
   /** Answers with exactly these bytes, by the path's number, and ends its side `after` that many milliseconds. */
   const bytes = (answers: string[], ends: number) => serveThere(`let n=0;const s=require('net').createServer(c=>{n++;c.on('error',()=>{});c.once('data',d=>{c.write(Buffer.from(${JSON.stringify(answers)}[Number(/^\\S+ \\/(\\d+)/.exec(d)[1])].replace('#',n).replace('~','a'.repeat(3e5)),'latin1'));setTimeout(()=>c.end(),${ends})})}).listen(0,'127.0.0.1',()=>console.log(s.address().port))`, after);
 

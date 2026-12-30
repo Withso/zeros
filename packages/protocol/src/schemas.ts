@@ -1,6 +1,7 @@
 
 import { z } from "zod";
 import type { BridgeMessage } from "./messages";
+import { isTerminalCommandRequest } from "./terminal-command";
 
 /** Runtime discriminator allowlist for the BridgeMessage union. */
 export const KNOWN_MESSAGE_TYPES = [
@@ -573,6 +574,7 @@ function assertInboundPayload(env: Record<string, unknown>): void {
       if (env.outputOffset !== undefined && (!isUint(env.outputOffset) || !Number.isSafeInteger(env.outputOffset))) bad("outputOffset");
       if ((env.outputStream === undefined) !== (env.outputOffset === undefined)) bad("outputOffset");
       if (env.scrollbackBytes !== undefined && (!isUint(env.scrollbackBytes) || !Number.isSafeInteger(env.scrollbackBytes))) bad("scrollbackBytes");
+      if (env.command !== undefined && (!isTerminalCommandRequest(env.command) || env.ephemeral !== undefined || env.loginProvider !== undefined)) bad("command");
       break;
     case "PTY_WRITE":
       if (!isNonEmptyStr(env.sessionId)) bad("sessionId");
@@ -587,6 +589,7 @@ function assertInboundPayload(env: Record<string, unknown>): void {
       break;
     case "PTY_KILL":
       if (!isNonEmptyStr(env.sessionId)) bad("sessionId");
+      if (env.stop !== undefined && env.stop !== true) bad("stop");
       break;
     case "PTY_LIST":
       if (env.workspaceId !== undefined && !isStr(env.workspaceId))

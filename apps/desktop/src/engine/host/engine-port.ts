@@ -5,7 +5,7 @@ import type { HostGitActor } from "./git-actor";
 import { accountGitAuthor, hasGitAuthor, missingGitAuthor, writesCommit, type GitAuthor } from "./git-author";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { TerminalIsolation } from "./launch-decision";
-import { accountShell } from "./account-shell";
+import { accountShell, accountShellRuns } from "./account-shell";
 import type { HostGithubCommands } from "./github-commands";
 import type { HostSpaces } from "./spaces";
 import { HostCheckoutArchive } from "./checkout-archive";
@@ -1101,8 +1101,12 @@ export class RealHostEnginePort implements HostEnginePort {
     const proof = command.operation === "PTY_CREATE" ? await this.programCheckout(native, repository) : await this.ownedCheckout(native, repository, true);
     if (!proof || !authorized()) return null;
     const valid = () => this.sameWorktree(proof) && authorized();
-    if (command.operation === "PTY_CREATE") return this.terminals.open(scope, proof.path, command.params, valid,
-      scope.space ? { spawn: this.spaces!.shell(native, scope.space), readyMs: 60_000 } : scope.fullTerminal ? { spawn: accountShell(this.github) } : undefined);
+    if (command.operation === "PTY_CREATE") {
+      if ("terminalId" in command.params) return this.terminals.show(scope, command.params);
+      const { cols, rows } = command.params, first = "command" in command.params ? { command: command.params.command } : undefined;
+      return this.terminals.open(scope, proof.path, { cols, rows }, valid,
+        scope.space ? { spawn: this.spaces!.shell(native, scope.space), readyMs: 60_000, ...first } : scope.fullTerminal ? { spawn: accountShell(this.github), ...first } : first);
+    }
     if (command.operation === "PTY_LIST") return this.terminals.list(scope, command.params);
     return this.terminals.control(scope, command);
   }
@@ -1196,6 +1200,8 @@ export class RealHostEnginePort implements HostEnginePort {
   terminalConnection(id: string, connected: boolean) { this.terminals.connectionChanged(id, connected); }
   recheckTerminals() { this.terminals.recheck(); }
   readonly fullTerminalsEnabled = true;
+  /** Asked of the account's own shell. Closed spaces and separated shells always run Bash. */
+  readonly terminalCommandsEnabled = accountShellRuns();
   /** Zeros' own copies of the agents follow the versions it comes with. */
   keepAgentsCurrent() { this.installs?.keepCurrent(provider => !!this.sessions?.runs(provider)); }
 
