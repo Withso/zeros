@@ -11,6 +11,7 @@ import {
   chatAgentActivity,
   chatCompacting,
   chatWorkingActivity,
+  coldClaudeOutcome,
   cloudSendInFlight,
   combinedAgentActivity,
   workingActivity,
@@ -525,10 +526,12 @@ function reduceTranscriptUpdate(state: SessionsStoreState, chatId: string, notif
   if (notification.turnId && execution && execution !== (notification.executionId ?? notification.sessionId)) return state;
   if (slot.transcriptState !== "resident") {
     // Keep evicted transcripts absent; the engine owns their durable content.
-    const producesMessage = applyUpdate([], notification).length > 0;
-    if (slot.transcriptDirty && (slot.hasTranscript || !producesMessage)) return state;
+    const events = applyUpdate([], notification);
+    const outcome = coldClaudeOutcome(slot, events, notification.executionId ?? notification.sessionId);
+    if (!outcome && slot.transcriptDirty && (slot.hasTranscript || !events.length)) return state;
     return { ...state, sessions: { ...state.sessions, [chatId]: {
-      ...slot, transcriptDirty: true, hasTranscript: slot.hasTranscript || producesMessage,
+      ...slot, transcriptDirty: true, hasTranscript: slot.hasTranscript || events.length > 0,
+      ...(outcome ? { coldTurnOutcome: outcome } : {}),
     } } };
   }
   const recordedId = notification.update.sessionUpdate === "user_message_recorded"
@@ -1257,6 +1260,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
           failure: null,
           lastStopReason: null,
           turnFailed: false,
+          coldTurnOutcome: undefined,
           foregroundTurnId: upd.turnId ?? slot.foregroundTurnId,
           ...(slot.cloudPromptPending ? { cloudPromptPending: false } : {}),
           actingUserId: typeof upd.actingUserId === "string" ? upd.actingUserId : null,
