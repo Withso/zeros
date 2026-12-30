@@ -999,10 +999,13 @@ describe("a draft of an earlier start that comes late, while a waiting message i
   });
 
   it("keeps the words behind the pictures when there are more files than a message can have", async () => {
-    const { go, draft } = await late("", " and why?", notes(49));
+    const { at, go, draft } = await late("", " and why?", notes(49));
+    const kept = () => { const names = draft()[1] as string[]; return [names.length, names[0], names.slice(-2)]; };
     await go();
-    const names = draft()[1] as string[];
-    expect([names.length, names[0], names.slice(-2)]).toEqual([50, "plan.png", ["h2-48.png", "annotate-notes.txt"]]);
+    expect(kept()).toEqual([50, "plan.png", ["h2-48.png", "annotate-notes.txt"]]);
+    // The same once the box has them all.
+    await escape(at);
+    expect(kept()).toEqual([50, "plan.png", ["h2-48.png", "annotate-notes.txt"]]);
   });
 
   it("keeps all of it when that message doesn't go", async () => {
