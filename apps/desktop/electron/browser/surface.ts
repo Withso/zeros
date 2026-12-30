@@ -816,23 +816,29 @@ export function browserSurfaceCaptureDataUrl(
   return Buffer.byteLength(jpeg, "utf8") <= maximumBytes ? jpeg : null;
 }
 
-interface BrowserSurfaceCapturable {
+interface BrowserSurfaceCapturable<Image extends BrowserSurfaceCaptureImage = BrowserSurfaceCaptureImage> {
   capturePage(
     rect: undefined,
     options: { stayHidden: boolean; stayAwake: boolean },
-  ): Promise<BrowserSurfaceCaptureImage>;
+  ): Promise<Image>;
 }
 
 /** Chromium sometimes refuses the copy ("UnknownVizError") or never answers.
  * Callers keep the image they already have either way, so that is no capture
  * rather than a failed command. */
+export async function captureBrowserSurfaceImage<Image extends BrowserSurfaceCaptureImage>(
+  contents: BrowserSurfaceCapturable<Image>,
+): Promise<Image | null> {
+  return capturePageWithin(contents, () =>
+    contents.capturePage(undefined, { stayHidden: true, stayAwake: true }),
+  ).catch(() => null);
+}
+
 export async function captureBrowserSurface(
   contents: BrowserSurfaceCapturable,
   maximumBytes: number,
 ): Promise<string | null> {
-  const image = await capturePageWithin(contents, () =>
-    contents.capturePage(undefined, { stayHidden: true, stayAwake: true }),
-  ).catch(() => null);
+  const image = await captureBrowserSurfaceImage(contents);
   return image ? browserSurfaceCaptureDataUrl(image, maximumBytes) : null;
 }
 

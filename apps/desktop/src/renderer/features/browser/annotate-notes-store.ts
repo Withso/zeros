@@ -365,15 +365,19 @@ export function updateAnnotateNote(
 ): void {
   updateScope(place, scope, (value) => {
     if (!value.notes.some((entry) => entry.id === id)) return value;
+    // Saved again with the same words, it isn't newer than what another tab has of it.
+    const updatedAt = (entry: AnnotateNote) => JSON.stringify(entry.segments) === JSON.stringify(patch.segments) ? entry.updatedAt : Date.now();
     return {
       ...value,
       notes: value.notes.map((entry) =>
         entry.id === id
-          ? compactNote({ ...entry, ...patch, updatedAt: Date.now() })
+          ? compactNote({ ...entry, ...patch, updatedAt: updatedAt(entry) })
           : entry,
       ),
     };
   });
+  const saved = annotateNotesFor(scope, place).find((entry) => entry.id === id);
+  if (saved && (edits.get(id)?.at ?? 0) < saved.updatedAt) edits.delete(id);
 }
 
 export function deleteAnnotateNote(scope: string, id: string, place = BROWSER_NOTES): void {
@@ -385,12 +389,19 @@ export function deleteAnnotateNote(scope: string, id: string, place = BROWSER_NO
 }
 
 /** The notes as the person sees them: one that is being changed counts as it stands in its note, in any tab. One with nothing
- * left in it counts as it was saved. */
+ * left in it counts as it was saved. In more than one tab, what is changed in the one in front counts, and else what was written
+ * last, saved or not. */
 export function annotateNotesSeen(scope: string, place = BROWSER_NOTES): AnnotateNote[] {
   return annotateNotesFor(scope, place).map((entry) => {
-    const change = openEdits.get(entry.id)?.() ?? edits.get(entry.id);
+    const open = [...(openEdits.get(entry.id) ?? [])].sort((a, b) => Number(b.front) - Number(a.front))
+      .flatMap(({ read, front }) => { const seen = read(); return seen ? [{ ...seen, front }] : []; });
+    const saved = JSON.stringify(entry.segments);
+    const changed = open.filter(({ edit, from }) => JSON.stringify(edit.segments) !== from), kept = edits.get(entry.id);
+    const [last] = [...changed.map(({ edit }) => edit), ...(kept ? [kept] : [])].sort((a, b) => b.at - a.at);
+    const change = changed.find(({ front }) => front)?.edit
+      ?? (last && last.at >= entry.updatedAt ? last : open.find((one) => one.from === saved && !changed.includes(one))?.edit);
     if (!change) return entry;
-    const seen = compactNote({ ...entry, ...change });
+    const seen = compactNote({ ...entry, segments: change.segments, items: change.items });
     return seen.segments.some((part) => part.type === "item" || part.text.trim()) ? seen : entry;
   });
 }
@@ -468,15 +479,24 @@ export function setAnnotateDraft(
 
 // ── Changes to a saved note that wait to go on (memory only) ──
 
-type AnnotateEdit = Pick<AnnotateNote, "segments" | "items">;
+/** `at`: when it was written. */
+type AnnotateEdit = Pick<AnnotateNote, "segments" | "items"> & { at: number };
 const edits = new Map<string, AnnotateEdit>();
-const openEdits = new Map<string, () => AnnotateEdit | null>();
+/** One for each tab that has the note open, the last one in front first. */
+interface OpenAnnotateEdit {
+  /** What stands in it, and the words it was opened from, as JSON. */
+  read: () => { edit: AnnotateEdit; from: string | undefined } | null;
+  front: boolean;
+}
+const openEdits = new Map<string, OpenAnnotateEdit[]>();
 
-/** A saved note is open to be changed, and `read` says what stands in it. Returns what to call once it is closed. */
-export function openAnnotateEdit(noteId: string, read: () => AnnotateEdit | null): () => void {
-  openEdits.set(noteId, read);
+/** A saved note is open to be changed. Returns what to call once it is closed. */
+export function openAnnotateEdit(noteId: string, open: OpenAnnotateEdit): () => void {
+  openEdits.set(noteId, [open, ...(openEdits.get(noteId) ?? [])]);
   return () => {
-    if (openEdits.get(noteId) === read) openEdits.delete(noteId);
+    const others = (openEdits.get(noteId) ?? []).filter((entry) => entry !== open);
+    if (others.length > 0) openEdits.set(noteId, others);
+    else openEdits.delete(noteId);
   };
 }
 
