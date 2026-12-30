@@ -1068,7 +1068,6 @@ export function useIframeWebview(
   trustedOriginRef.current = trustedPreviewOrigin;
   const page = useMemo<PickerPage>(
     () => ({
-      url: () => historyRef.current[indexRef.current] ?? "",
       viewport: () => ({
         width: ref.current?.clientWidth ?? 0,
         height: ref.current?.clientHeight ?? 0,
@@ -1078,6 +1077,7 @@ export function useIframeWebview(
         frameFocused: document.activeElement === ref.current,
       }),
       post: (message) => {
+        if (!isPickerPageUrl(historyRef.current[indexRef.current] ?? "")) return;
         try {
           ref.current?.contentWindow?.postMessage(message, "*");
         } catch {
@@ -1087,7 +1087,7 @@ export function useIframeWebview(
       listen: (hear) => {
         const onMessage = (ev: MessageEvent) => {
           // Another window's or an extension's.
-          if (ref.current && ev.source === ref.current.contentWindow) hear(ev.data, ev.origin);
+          if (ref.current && ev.source === ref.current.contentWindow && isPickerSenderOrigin(ev.origin)) hear(ev.data, ev.origin);
         };
         window.addEventListener("message", onMessage);
         return () => window.removeEventListener("message", onMessage);
@@ -1203,15 +1203,16 @@ export function useIframeWebview(
   };
 }
 
-/** The page a picker is in: a frame of this window, or a page that main has. */
+/** The page a picker is in: a frame of this window, or a page that main has. What it is, and whom it hears, only this side
+ * knows: it needs neither a web address nor an origin. */
 export interface PickerPage {
-  url: () => string;
   /** Its unscaled size, which clamps the geometry it reports. */
   viewport: () => PickerViewport;
   /** Whether what the person types goes to it. */
   keys: () => { windowFocused: boolean; frameFocused: boolean };
+  /** Only to a page that may have a picker. */
   post: (message: Record<string, unknown>) => void;
-  /** Everything it hears is page input. */
+  /** Whoever speaks for that page and nobody else. Everything it hears is page input. */
   listen: (hear: (message: unknown, origin: string) => void) => () => void;
   /** Puts the newest picker in. */
   inject: () => void;
@@ -1341,7 +1342,7 @@ export function usePagePicker(
    *  `pageLoaded` re-sync it once it is. */
   const postToPicker = useCallback(
     (type: string, extra: Record<string, unknown> = {}) => {
-      if (isPickerPageUrl(page.url())) page.post({ type: MSG_PREFIX + type, ...extra });
+      page.post({ type: MSG_PREFIX + type, ...extra });
     },
     [page],
   );
@@ -1421,7 +1422,6 @@ export function usePagePicker(
    *  Mode. A forged message can only change this page's selection UI. */
   useEffect(() => {
     const onMessage = async (msg: unknown, origin: string) => {
-      if (!isPickerSenderOrigin(origin)) return;
       if (!isPickerMessage(msg)) return;
       const op = msg.type.slice(MSG_PREFIX.length);
       if (op === "ready") {

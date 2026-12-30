@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
 import { REMOTE_PAGE_PICKER_EVENT, type RemotePagePart, type RemotePagePicks, type RemotePageState } from "../../../../shared/remote-pages";
 import { nativeListen } from "../../platform/runtime";
 import type { AnnotateRect } from "./annotate-model";
+import { isPickerPageUrl, isPickerSenderOrigin } from "./picker-message-guard";
 import { usePagePicker, type PagePickerOptions, type PickerPage } from "./use-iframe-webview";
 import { askRemotePage } from "./use-remote-page";
 
@@ -18,11 +19,10 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
   const onMarks = useCallback((listener: () => void) => { marks.current.add(listener); return () => { marks.current.delete(listener); }; }, []);
   const keys = useRef(false), hear = useRef<Parameters<PickerPage["listen"]>[0] | null>(null), documents = useRef(0);
   const page = useMemo<PickerPage>(() => ({
-    url: () => latest.current.url,
     viewport: () => ({ width: hostRef.current?.clientWidth ?? 0, height: hostRef.current?.clientHeight ?? 0 }),
     keys: () => ({ windowFocused: keys.current, frameFocused: keys.current }),
     post: message => {
-      if (!latest.current.loaded) return;
+      if (!latest.current.loaded || !isPickerPageUrl(latest.current.url)) return;
       void askRemotePage({ do: "say", tab, message });
       for (const changed of marks.current) changed();
     },
@@ -36,7 +36,7 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
     const stop = nativeListen<RemotePagePicks>(REMOTE_PAGE_PICKER_EVENT, heard => {
       if (heard?.tab !== tab) return;
       keys.current = heard.keys;
-      for (const text of heard.said) hear.current?.(parsed(text), heard.origin);
+      if (isPickerSenderOrigin(heard.origin)) for (const text of heard.said) hear.current?.(parsed(text), heard.origin);
       if (heard.said.some(text => MARKS.test(text))) for (const changed of marks.current) changed();
     });
     return () => void stop.then(unlisten => unlisten());

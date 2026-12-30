@@ -19,11 +19,12 @@ vi.mock("../../../platform/runtime", async (importOriginal) => ({
 }));
 
 import type { RemotePageState } from "../../../../../shared/remote-pages";
-import { useIframeWebview, type UseIframeWebviewResult } from "../use-iframe-webview";
+import { useIframeWebview, usePagePicker, type PickerPage, type UseIframeWebviewResult } from "../use-iframe-webview";
 import { useRemotePicker } from "../use-remote-picker";
 
 const PAGE = "http://localhost:3000/cart";
-interface World { page: ReturnType<typeof useRemotePicker> & Partial<Pick<UseIframeWebviewResult, "reload">>; anew: () => Promise<void>; posts: Array<Record<string, unknown>>; hears: (message: unknown, origin?: string, source?: unknown) => Promise<void>; draw: (change: { live?: boolean; active?: boolean }) => Promise<void> }
+type Picker = Omit<ReturnType<typeof useRemotePicker>, "onMarks" | "state">;
+interface World { page: Picker & Partial<Pick<UseIframeWebviewResult, "reload">>; anew: () => Promise<void>; posts: Array<Record<string, unknown>>; hears: (message: unknown, origin?: string, source?: unknown) => Promise<void>; draw: (change: { live?: boolean; active?: boolean }) => Promise<void> }
 let root: Root, host: HTMLDivElement, world: World;
 const pins: unknown[] = [];
 
@@ -31,8 +32,9 @@ async function frame(url = PAGE): Promise<World> {
   const made = { posts: [] } as unknown as World;
   let set: { live?: boolean; active?: boolean } = { live: true, active: true };
   function Probe() {
-    made.page = useIframeWebview({ initialUrl: url, frameName: "zeros-browser-tab-1", active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
-    return createElement("iframe", { ref: made.page.ref, name: "zeros-browser-tab-1" });
+    const { ref, ...page } = useIframeWebview({ initialUrl: url, frameName: "zeros-browser-tab-1", active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
+    made.page = page;
+    return createElement("iframe", { ref, name: "zeros-browser-tab-1" });
   }
   made.draw = async change => { set = { ...set, ...change }; await act(async () => root.render(createElement(Probe))); };
   await made.draw({});
@@ -136,6 +138,32 @@ describe.each([["a frame of the window", frame], ["a page of another computer", 
     await world.hears({ type: "zeros:picker:pin-hover", id: "note-1", rect: { x: 790, y: 5, width: 20, height: 20 } });
     expect(pins).toEqual([{ type: "hover", id: "note-1", rect: { x: 790, y: 5, width: 10, height: 20 } }]);
   });
+});
+
+/** Something else than a web page: no address and no origin, only whoever shows it knows it. */
+it("asks for neither a web address nor an origin, and leaves it to the page's side who is heard", async () => {
+  const posts: string[] = [], captured: unknown[] = [], documents = { current: 0 };
+  let hear: Parameters<PickerPage["listen"]>[0] = () => {}, picker!: ReturnType<typeof usePagePicker>;
+  const page: PickerPage = {
+    viewport: () => ({ width: 800, height: 600 }), keys: () => ({ windowFocused: true, frameFocused: true }),
+    post: ({ type, requestId }) => {
+      posts.push(String(type).slice("zeros:picker:".length));
+      if (posts.at(-1) === "capture-prepare") hear({ type: "zeros:picker:capture-ready", requestId, elements: [] }, "null");
+    }, listen: next => { hear = next; return () => {}; }, inject: () => {}, isOwnApp: () => false,
+    capture: async rect => { captured.push(rect); return { dataUrl: "data:image/png;base64,AAAA", box: rect }; },
+  };
+  const Probe = () => { picker = usePagePicker(page, documents, false, { active: true, onPinEvent: event => pins.push(event) }); return null; };
+  await act(async () => root.render(createElement(Probe)));
+  await act(async () => picker.setDesignMode(true));
+  await act(async () => picker.setPins([{ id: "note-1", number: 1, targets: [] }]));
+  expect(posts).toEqual(expect.arrayContaining(["activate", "set-pins"]));
+  await act(async () => hear({ type: "zeros:picker:space-held", held: true }, "null"));
+  expect(picker.pageSpaceHeld).toBe(true);
+  await act(async () => hear({ type: "zeros:picker:pin-hover", id: "note-1", rect: null }, "null"));
+  expect(pins).toHaveLength(1);
+  let taken: unknown;
+  await act(async () => { taken = await picker.captureRegion({ x: 1, y: 2, width: 30, height: 40 }); });
+  expect([taken, captured]).toMatchObject([{ screenshot: "data:image/png;base64,AAAA", elements: [] }, [{ x: 1, y: 2, width: 30, height: 40 }]]);
 });
 
 describe("a frame of the window", () => {
