@@ -17,7 +17,12 @@ function press(init: KeyboardEventInit, target: Element = document.body) {
   return event;
 }
 
+function pointerDown(id: string) {
+  document.getElementById(id)!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+}
+
 function select(id = "answer") {
+  pointerDown(id);
   const range = document.createRange();
   range.selectNodeContents(document.getElementById(id)!);
   window.getSelection()!.removeAllRanges();
@@ -33,11 +38,12 @@ beforeEach(() => {
       <textarea id="reply"></textarea>
     </div>
     <div data-pane-root><div id="other" tabindex="0">Other pane</div></div>
+    <div role="tree"><div role="treeitem" id="file-row">file.ts</div></div>
     <div class="cm-content" id="file" tabindex="0"></div>
     <div class="xterm"><textarea id="terminal"></textarea></div>
     <div data-annotate-note><input id="note"></div>
     <div data-zeros-element-chip><textarea id="browser"></textarea></div>
-    <div data-design-workspace-surface tabindex="0" id="design"></div>`;
+    <div data-design-workspace-surface tabindex="0" id="design"><header id="design-header"></header></div>`;
   owns = true;
   focus.mockClear();
   stop = listenForMessageBoxKeys(document.getElementById("editor")!, () => owns, focus);
@@ -98,12 +104,23 @@ describe("message box keys", () => {
     expect(focus).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["file-row", "se"],
+    ["design-header", "t"],
+  ])("leaves typing after a press on %s alone even with an answer still selected", (id, keys) => {
+    select();
+    pointerDown(id);
+    expect(document.activeElement).toBe(document.body);
+    for (const key of keys) expect(press({ key }).defaultPrevented).toBe(false);
+    expect(focus).not.toHaveBeenCalled();
+    expect(window.getSelection()!.toString()).toBe("An answer");
+  });
+
   it("uses the last press for body focus and stops on leaving the pane", () => {
-    const answer = document.getElementById("answer")!;
-    answer.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    pointerDown("answer");
     press(type);
     expect(focus).toHaveBeenCalledOnce();
-    document.getElementById("design")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    pointerDown("design");
     press(type);
     press(command);
     expect(focus).toHaveBeenCalledOnce();

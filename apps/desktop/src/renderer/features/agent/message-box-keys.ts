@@ -40,12 +40,12 @@ export function listenForMessageBoxKeys(editor: HTMLElement, owns: () => boolean
     if (!startsComposition && !/^\S$/u.test(key)) return;
     const activeElement = document.activeElement;
     if (isFocusHeldElsewhere({ activeElement, paneRoot: pane }) || !available(target)) return;
-    const selection = selectedTextOwner(document);
-    const owner = selection ?? (activeElement === document.body && pressedInside ? pane : activeElement);
+    // An answer can stay selected after a press in Files or Design leaves focus on body.
+    const owner = activeElement === document.body ? (pressedInside ? pane : null) : activeElement;
     if (!owner || !pane.contains(owner) || owner.closest(RESERVED)) return;
     // Focus synchronously before Chromium dispatches text input. It must do
     // the insertion itself, including Option characters, dead keys and IME.
-    if (selection) document.getSelection()?.removeAllRanges();
+    if (selectedTextOwner(document)) document.getSelection()?.removeAllRanges();
     focus();
   };
   window.addEventListener("pointerdown", onPointerDown, true);
