@@ -622,7 +622,7 @@ it("gives a picture of a part of the page and of nothing beside it, however smal
   w.tab().show({ bounds: { x: 0, y: 0, width: 400, height: 250 }, scale: 0.5 });
   expect(await w.tab().part({ x: 100, y: 100, width: 200, height: 1_000 }, true)).toEqual({ dataUrl: "data:part", box: { x: 100, y: 100, width: 200, height: 400 } });
   // Something of the app lies over it: it's the same page.
-  w.tab().hide();
+  w.tab().hide(true);
   expect(await w.tab().part({ x: 0, y: 0, width: 50, height: 50 }, false)).toMatchObject({ dataUrl: "data:part" });
   expect(parts).toEqual([[{ x: 780, y: 10, width: 20, height: 40 }, false], [{ x: 50, y: 50, width: 100, height: 200 }, true], [{ x: 0, y: 0, width: 25, height: 25 }, false]]);
   expect(await w.tab().part({ x: 900, y: 0, width: 50, height: 50 }, false)).toEqual({});
@@ -643,6 +643,6 @@ it("keeps a page that stands aside in the window, laid out as it was, and gives 
   expect(lies()).toMatchObject({ x: 1199, y: 799 });
   w.tab().show({ bounds, scale: 1 });
   expect(lies()).toEqual(bounds);
-  w.tab().hide();
+  w.tab().hide(true);
   expect(w.shown.size).toBe(0);
 });
