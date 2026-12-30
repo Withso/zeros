@@ -426,6 +426,25 @@ describe("files that come with a message", () => {
       expect(await w.view()).toEqual({ here: [], failed: [] });
     });
 
+    it.each(["is taken away", "is another one now"])("don't go round for ever when their workspace %s between two messages", async what => {
+      const w = await desk(), service = w.service as unknown as { opened: Map<string, { bindingGeneration: number }>; deliverQueuedPrompt(...input: unknown[]): Promise<unknown> }, deliver = service.deliverQueuedPrompt.bind(service), key = `${HOST}/${w.workspaceId}`;
+      await w.offline();
+      for (const n of [1, 2]) { await w.put(n); await w.send(n, w.names(n)); }
+      let asked = 0;
+      service.deliverQueuedPrompt = async (...input) => {
+        if (++asked > 20) throw new Error("It never ends");
+        const reply = await deliver(...input);
+        // Its computer says so just as the first one is there, or a window opens it anew.
+        if (asked === 1 && what === "is taken away") service.opened.delete(key);
+        else if (asked === 1) service.opened.set(key, { ...service.opened.get(key)!, bindingGeneration: 2 });
+        return reply;
+      };
+      await w.connect();
+      await expect.poll(() => asked).toBeGreaterThan(1);
+      await w.service["prompts"].idle();
+      expect([asked, w.sends()]).toEqual([expect.toSatisfy((times: number) => times < 5), [id(1)]]);
+    });
+
     it("are said to be missing while their computer is away, and leave the word to it once it is there", async () => {
       const w = await desk();
       await w.offline();

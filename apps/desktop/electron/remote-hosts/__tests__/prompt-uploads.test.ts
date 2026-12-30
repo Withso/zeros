@@ -307,6 +307,68 @@ describe("the files on their way to a computer", () => {
     expect(sent).toEqual(["a ?", "b ?", "a ?"]);
   });
 
+  it.each([3, 4, 6])("come back when the line broke and their computer takes none of them after that, with %s on their way", async count => {
+    // Each next one is smaller, so three of them are half there. The others wait for a place.
+    let more = () => {}, refuses = false;
+    const { uploads, line, half, sent, file } = fixture(told => {
+      if (refuses && !told.endsWith("away")) return failed("host-operation-failed");
+      if (told.endsWith(" 0")) more();
+      if (told === "c 1") line.connected = false;
+      return undefined;
+    }), files = [18, 15, 12, 9, 6, 3].slice(0, count).map((chunks, at) => file("abcdef"[at]!, chunks)), first: Promise<RemoteCallResult>[] = [];
+    more = () => { const next = files[first.length]; if (next) first.push(uploads.bring(place, [next])); };
+    more();
+    await expect.poll(() => line.connected).toBe(false);
+    for (const one of files.slice(first.length)) uploads.begin(place, one);
+    expect([await Promise.all(first), half.size]).toEqual([first.map(() => ({ ok: false, reason: "not-connected" })), 3]);
+    Object.assign(line, { connected: true, limit: 200 });
+    refuses = true;
+    const from = sent.length;
+    uploads.connected(place.hostId);
+    expect(await Promise.all(files.map(one => uploads.bring(place, [one])))).toEqual(files.map(() => ({ ok: false, reason: "file-not-sent" })));
+    await expect.poll(() => half.size).toBe(0);
+    // Each is asked for once, and once more whenever one of the three gave its place back.
+    expect(sent.length - from).toBeLessThanOrEqual(4 * count);
+    // Nothing of that is left behind for the next one.
+    refuses = false;
+    expect(await uploads.bring(place, [file("g", 2)])).toEqual({ ok: true });
+  });
+
+  it("each end after so many tries, whatever their computer answers", async () => {
+    let seed = 9;
+    const random = (below: number) => (seed = seed * 16_807 % 2_147_483_647) % below;
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    // One that finds no place asks for eleven minutes. All else is a few tries for each.
+    const most = 200;
+    for (let day = 0; day < 100; day++) {
+      const moods = [undefined, lost, restart, attached, received(0), received(CHUNK), failed("host-operation-failed"), failed("uploads-full"), failed("no-space"), { ok: false, reason: "not-connected" }, { ok: true }];
+      // One mood for as long as a line holds, so that the same answer comes again and again. The last line holds for ever.
+      const last = random(3);
+      let breaks = 0, mood = random(6) ? undefined : moods[random(moods.length)];
+      const { uploads, line, sent, file } = fixture(() => {
+        const says = mood;
+        if (breaks < last && !random(20)) { line.connected = false; mood = moods[random(moods.length)]; }
+        return says;
+      }), ends = vi.fn(), count = 1 + random(4) + random(4);
+      line.taken = random(3) ? 0 : random(UPLOADS_PER_DEVICE + 1);
+      for (let at = 0; at < count; at++) {
+        // Often each next one is smaller, so more of them are half there.
+        void uploads.bring(place, [file(`f${at}`, random(4) ? 10 - at : 1 + random(4))]).then(ends);
+        for (let turns = random(60); turns; turns--) await Promise.resolve();
+      }
+      for (; breaks < 40 && uploads["uploads"].size; breaks++) {
+        line.connected = true;
+        line.limit = sent.length + most * count;
+        uploads.connected(place.hostId);
+        await vi.advanceTimersByTimeAsync(breaks < 3 ? 20 : 60 * 60_000);
+        if (sent.length > line.limit) expect.fail(`day ${day}: more than ${most * count} requests for ${count} files over one line, at the end ${sent.slice(-12).join(", ")}`);
+      }
+      await vi.advanceTimersByTimeAsync(10);
+      expect([day, uploads["uploads"].size, ends.mock.calls.length, vi.getTimerCount()]).toEqual([day, 0, count, 0]);
+    }
+  });
+
   it.each(["a 0", "a 1"])("come back at once and give their place back when their computer refuses the rest, from %s on", async at => {
     const { uploads, half, sent, file } = fixture(told => told === at ? failed("EIO") : undefined), b = uploads.bring(place, [file("b", 9)]);
     expect(await uploads.bring(place, [file("a", 3)])).toEqual({ ok: false, reason: "file-not-sent" });

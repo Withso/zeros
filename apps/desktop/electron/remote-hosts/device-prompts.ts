@@ -270,8 +270,12 @@ export class DevicePrompts {
         if (isRefused(brought.reason)) await this.comesBack(state, files);
         return stop(brought);
       }
-      const reply = await attached.deliver(retry, new Set(files.map(file => file.attachmentId)));
-      if (reply.reason === "files-first") continue;
+      const there = new Set(files.map(file => file.attachmentId)), reply = await attached.deliver(retry, there);
+      if (reply.reason === "files-first") {
+        // It was given another one meanwhile. Otherwise nothing more is known of it here, as once its workspace is taken away.
+        if ((await this.filesOfNext(state, retry)).some(file => !there.has(file.attachmentId))) continue;
+        return stop(refuse("not-available"));
+      }
       if (reply.reason === "unknown-operation" && retry === undefined) break;
       if (!reply.ok) return stop(reply);
       state.problem = undefined;

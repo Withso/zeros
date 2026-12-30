@@ -223,10 +223,10 @@ export class PromptUploads {
     return upload.lookups > MAX_LOOKUPS ? refuse("file-not-sent") : null;
   }
 
-  /** One that begins there may only have had no place. That ends once another one is there, or somebody else's file is. */
+  /** One that begins there may only have had no place. That ends once another one is there, or somebody else's file is. One that can't go itself is nothing to wait for. */
   private canWait(upload: Upload, reason: string | undefined): boolean {
     const now = performance.now(), full = reason === FULL ? upload.noPlace?.full ?? now : undefined;
     upload.noPlace = { full };
-    return full !== undefined ? now - full < NO_PLACE_MS : this.of(upload.place.hostId).some(({ noPlace }) => !noPlace);
+    return full !== undefined ? now - full < NO_PLACE_MS : !this.next(upload.place.hostId)?.noPlace;
   }
 }
