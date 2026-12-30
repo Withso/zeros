@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { remoteTargetForValue } from "@zeros/protocol/remote-host";
 import type { BrowserAppearance } from "@zeros/protocol/browser-tools";
-import { REMOTE_PAGE_EVENT, type RemotePageRect, type RemotePageState, type RemotePageStill } from "../../../../shared/remote-pages";
+import { REMOTE_PAGE_EVENT, type RemotePageMark, type RemotePageState, type RemotePageStill } from "../../../../shared/remote-pages";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { nativeInvoke, nativeListen } from "../../platform/runtime";
@@ -163,41 +163,55 @@ const STILL_MS = 400;
 const AGAIN_MS = 250;
 /** The picture goes on lying under the page, until that is surely back. */
 const BACK_MS = 150;
-/** `ready`: it can take the page's place. `number`: 0 while there is none. */
-const LIVE = { ready: false, picture: null as string | null, number: 0, scroll: undefined as RemotePageStill["scroll"] };
+/** For how long somebody waits for one without marks. */
+const BARE_MS = 2_000;
+/** `ready`: it can take the page's place. `number`: 0 while there is none. `marks`: what Annotate marks, to be shown over it. Null:
+ * that is in the picture, and no part of it may be sent. */
+const LIVE = { ready: false, picture: null as string | null, number: 0, marks: null as RemotePageMark[] | null, scroll: undefined as RemotePageStill["scroll"] };
 
 /** Stands the page still for as long as `wanted`: it shows until a picture of it can take its place. That one follows what its
  * picker marks (`onMarks`), and its size, for as long as somebody sees it (`seen`), but never under a hand that holds something
- * on it (`held`). `look` says where the page looks different now than on one of them, and shows that. Null: nobody knows. */
+ * on it (`held`). The first one has the marks in it, because the page is still in sight. `stood`: it isn't any more, so that the
+ * one without them can come. `bare`: the number of that. */
 export function useRemotePageStill({ tab, wanted, seen, held, hostRef, onMarks }: {
   tab: string; wanted: boolean; seen: boolean; held: boolean; hostRef: RefObject<HTMLElement | null>; onMarks: (listener: () => void) => () => void;
-}): typeof LIVE & { look: (than: number, drawn?: boolean) => Promise<RemotePageRect[] | null> } {
-  const [now, setNow] = useState(LIVE), goOn = useRef(() => {}), later = useRef<RemotePageStill | null>(null);
-  const latest = useRef({ seen, held, number: 0 });
-  latest.current = { seen, held, number: now.number };
+}): typeof LIVE & { stood: () => void; bare: () => Promise<number> } {
+  const [now, setNow] = useState(LIVE), goOn = useRef(() => {}), aside = useRef(() => {}), later = useRef<RemotePageStill | null>(null), waits = useRef<Array<(number: number) => void>>([]);
+  const latest = useRef({ seen, held, ...now });
+  latest.current = { seen, held, ...now };
   const stand = useCallback((next: RemotePageStill) => setNow(before => next.number < before.number ? before
-    : { ...before, number: next.number, picture: next.picture ?? before.picture, scroll: next.scroll }), []);
-  const look = useCallback(async (than: number, drawn = false) => {
-    const next = await askRemotePage<RemotePageStill | null>({ do: "still", tab, than, ...(drawn && { drawn }) });
-    if (!next) return null;
-    if (next.picture) await decoded(next.picture);
-    if (!latest.current.held) stand(next); else if (next.number >= (later.current?.number ?? 0)) later.current = next;
-    return next.changed;
+    : { ...before, number: next.number, picture: next.picture ?? before.picture, marks: next.marks ?? null, scroll: next.scroll }), []);
+  /** Whether it is one without marks. */
+  const look = useCallback(async () => {
+    const next = await askRemotePage<RemotePageStill | null>({ do: "still", tab, than: latest.current.number });
+    if (next?.picture) await decoded(next.picture);
+    // Also under a hand, as long as nothing of what is there could be sent.
+    if (next && latest.current.held && latest.current.marks) later.current = next; else if (next) stand(next);
+    return !!next?.marks;
   }, [tab, stand]);
+  const bare = useCallback(() => new Promise<number>(done => {
+    if (latest.current.marks) return done(latest.current.number);
+    waits.current.push(done);
+    setTimeout(done, BARE_MS, 0);
+  }), []);
+  useEffect(() => { if (now.marks) for (const done of waits.current.splice(0)) done(now.number); }, [now]);
+  const stood = useCallback(() => aside.current(), []);
   useEffect(() => {
     if (!wanted) return;
-    let over = false, taking = false, again = false, pause: ReturnType<typeof setTimeout> | undefined;
+    let over = false, taking = false, again = false, away = false, pause: ReturnType<typeof setTimeout> | undefined;
     const ready = () => { clearTimeout(late); if (!over) setNow(before => before.ready ? before : { ...before, ready: true }); };
     const late = setTimeout(ready, STILL_MS);
     const take = async () => {
       if (taking || !latest.current.seen || document.hidden) { again = true; return; }
       taking = true;
       again = false;
-      await look(latest.current.number, true);
+      const done = await look();
       ready();
-      if (!over) pause = setTimeout(() => { taking = false; goOn.current(); }, AGAIN_MS);
+      again ||= away && !done;
+      if (!over) pause = setTimeout(() => { taking = false; goOn.current(); }, away ? AGAIN_MS : 0);
     };
     const more = goOn.current = () => { if (again) void take(); };
+    aside.current = () => { away = true; void take(); };
     document.addEventListener("visibilitychange", more);
     void take();
     const stop = onMarks(() => void take()), host = hostRef.current;
@@ -211,7 +225,7 @@ export function useRemotePageStill({ tab, wanted, seen, held, hostRef, onMarks }
     if (host) sizes.observe(host);
     return () => {
       over = true;
-      goOn.current = () => {};
+      goOn.current = aside.current = () => {};
       document.removeEventListener("visibilitychange", more);
       clearTimeout(late);
       clearTimeout(pause);
@@ -232,7 +246,7 @@ export function useRemotePageStill({ tab, wanted, seen, held, hostRef, onMarks }
     const back = setTimeout(setNow, BACK_MS, LIVE);
     return () => clearTimeout(back);
   }, [ready, picture]);
-  return { ...now, look };
+  return { ...now, stood, bare };
 }
 
 async function decoded(picture: string): Promise<void> {

@@ -11,7 +11,7 @@ import { clampCaptureRegion, type CaptureRect } from "../iframe-picker-policy";
 import type { CapturedPart } from "../page-part-capture";
 import { PageRefused } from "./page-line";
 import { PagePicker } from "./page-picker";
-import { PageStills, differences } from "./page-stills";
+import { PageStills, alike } from "./page-stills";
 import type { PageTab, RemotePage, RemotePages } from "./remote-pages";
 
 /** The window's document that asked. Nobody else hears of its pages. */
@@ -208,6 +208,8 @@ export class Tab {
   private picker: PagePicker | null = null;
   private readonly stills = new PageStills<NativeImage>();
   private clears: NodeJS.Timeout | null = null;
+  /** What Annotate marks is off the page, and in the window over its picture. */
+  private bare = false;
   /** The left button went down in it and isn't up again. */
   private pressed = false;
   private lets: Array<() => void> = [];
@@ -302,6 +304,7 @@ export class Tab {
     this.lift();
     this.leavesFull();
     this.page = this.contents = this.laid = null;
+    this.bare = false;
     this.stills.clear();
     this.letGo();
     this.stands = false;
@@ -643,20 +646,17 @@ export class Tab {
   }
   async picture(): Promise<string | null> { return this.contents ? this.tabs.deps.picture(this.contents) : null; }
 
-  /** The picture that stands in its place. `than`: what is on that one isn't told again. `drawn`: with everything its picker was
-   * told to mark. */
-  async still(than?: number, drawn = false): Promise<RemotePageStill | null> {
-    const { contents } = this, { take, url } = this.tabs.deps.stills, scroll = await this.picker?.scrolled(drawn);
-    const image = contents && contents === this.contents ? await take(contents) : null, { laid } = this;
-    if (!image || !laid || contents !== this.contents) return null;
-    const seen = this.stills.at(than), { width, height } = image.getSize(), by = laid.width / width / laid.scale;
-    const known = seen && seen.laid.width === laid.width && seen.laid.height === laid.height && seen.laid.scale === laid.scale;
-    const changed = known ? differences(seen.image, image) : [{ x: 0, y: 0, width, height }];
-    if (seen && changed.length === 0) return { number: seen.number, changed, scroll };
-    const picture = url(image);
-    if (!picture) return null;
-    const { number } = this.stills.keep(image, laid);
-    return { number, picture, changed: changed.map(({ x, y, width, height }) => ({ x: x * by, y: y * by, width: width * by, height: height * by })), scroll };
+  /** The picture that stands in its place, with everything its picker was told to mark: on it while the page itself is still in
+   * sight, and else beside it. `than`: that one isn't told again when the page still looks the same. */
+  async still(than?: number): Promise<RemotePageStill | null> {
+    const { contents, bare } = this, { take, url } = this.tabs.deps.stills, number = this.stills.next(), stood = await this.picker?.stand(number, bare);
+    const image = contents && contents === this.contents && (stood || !bare) ? await take(contents) : null, { laid } = this;
+    if (!image || !laid || contents !== this.contents || bare !== this.bare) return null;
+    const seen = this.stills.at(than), same = seen && alike(seen.image, image), picture = same ? null : url(image);
+    if (!same && !picture) return null;
+    this.stills.keep({ number, image: same ? seen.image : image, laid });
+    this.say({ type: "zeros:picker:stand-kept", still: number });
+    return { number, ...(picture && { picture }), ...(bare && { marks: stood?.marks }), scroll: stood?.scroll };
   }
 
   /** `aside`: what somebody still holds or draws in it ends there first, and is heard. False: it was laid elsewhere by then. */
@@ -667,13 +667,19 @@ export class Tab {
         if (this.pressed) {
           await new Promise<void>(done => { this.lets.push(done); });
           // By then the page has it too.
-          await this.picker?.scrolled(true);
+          await this.picker?.drawn();
         }
         await this.picker?.heard();
         if (mine !== this.laying) return false;
       } while (this.pressed);
     }
+    if (!place.aside && this.bare) {
+      this.bare = false;
+      await this.picker?.stand(0, false);
+      if (mine !== this.laying) return false;
+    }
     this.place = place;
+    this.bare = !!place.aside;
     this.covered = false;
     if (this.clears) clearTimeout(this.clears);
     this.clears = place.aside ? null : setTimeout(() => this.stills.clear(), STILLS_MS);
@@ -696,7 +702,8 @@ export class Tab {
     if (this.full) return;
     this.lift();
     if (covered) return;
-    this.stills.clear();
+    // A note can stay open without its page. What is framed for it then is cut from what the person saw of that last.
+    this.stills.keepLast();
     this.dressed?.outOfSight();
   }
 

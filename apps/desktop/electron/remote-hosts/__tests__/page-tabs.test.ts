@@ -19,8 +19,18 @@ class Contents extends EventEmitter {
   emulated: number | null = null;
   popup: ((details: { url: string }) => { action: string }) | null = null;
   says: ((said: string[]) => void) | null = null;
+  /** What its picker was told of the pictures: a number, and with a minus the one whose marks go off the page. */
+  stands: unknown[] = [];
+  /** What it says to that. Null: nothing. */
+  stood: (() => string) | null = () => JSON.stringify([{ x: 0, y: 40 }, [{ box: { x: 1, y: 2, width: 20, height: 20 }, look: {}, text: "1" }]]);
   /** Its picker's world. */
-  executeJavaScriptInIsolatedWorld(_world: number, [{ code }]: [{ code: string }]) { return code.startsWith("new Promise") ? new Promise(done => { this.says = done; }) : Promise.resolve(); }
+  executeJavaScriptInIsolatedWorld(_world: number, [{ code }]: [{ code: string }]) {
+    const [, still, bare] = /"zeros:picker:stand", still: (\d+), bare: (\w+)/.exec(code) ?? [];
+    if (still) { this.stands.push(bare === "true" ? -still : +still); return this.stood ? Promise.resolve(this.stood()) : new Promise(() => {}); }
+    const kept = /stand-kept","still":(\d+)/.exec(code);
+    if (kept) this.stands.push(`kept ${kept[1]}`);
+    return code.startsWith("new Promise") ? new Promise(done => { this.says = done; }) : Promise.resolve();
+  }
   readonly mainFrame = { get origin() { return this.framesInSubtree[0]?.origin ?? "null"; }, framesInSubtree: [] as { origin: string }[], executeJavaScript: (code: string) => code.startsWith("new Promise") ? new Promise(done => { this.report = done; }) : Promise.resolve(void this.calls.push("script")) };
   report: ((said: unknown) => void) | null = null;
   readonly navigationHistory = { canGoBack: () => true, canGoForward: () => false, goBack: () => { this.calls.push("back"); }, goForward: () => { this.calls.push("forward"); } };
@@ -683,33 +693,68 @@ it("keeps a page that stands aside in the window, laid out as it was, and gives 
   page.emit("enter-html-full-screen");
   expect(lies()).toEqual({ x: 0, y: 0, width: 1200, height: 800 });
   page.emit("leave-html-full-screen");
-  w.tab().show({ bounds, scale: 1 });
+  await w.tab().show({ bounds, scale: 1 });
   expect(lies()).toEqual(bounds);
   w.tab().hide(true);
   expect(w.shown.size).toBe(0);
 });
 
-it("cuts what is sent from the picture the person saw, and says where the page looks different by now", async () => {
+it("cuts what is sent from the picture the person saw, on which nothing is marked", async () => {
   let page = "ABCDEFGHIJKL";
   const cuts: unknown[] = [], w = world({ stills: { take: async () => looks(page), url: image => `data:${letters(image)}`, cut: (image, region, fit) => { cuts.push([letters(image), region, fit]); return { ok: true, dataUrl: "data:cut" }; } } });
-  await w.open("http://localhost:5173/cart");
-  const bounds = { x: 0, y: 0, width: 800, height: 600 }, all = [{ x: 0, y: 0, width: 800, height: 600 }];
+  const { page: there } = await w.open("http://localhost:5173/cart");
+  const bounds = { x: 0, y: 0, width: 800, height: 600 }, scroll = { x: 0, y: 40 }, marks = [{ box: { x: 1, y: 2, width: 20, height: 20 }, look: {}, text: "1" }];
+  there.starts("http://localhost:5173/cart");
+  there.comes("http://localhost:5173/cart");
+  there.settles();
+  await w.tab().show({ bounds, scale: 1 });
+  // The page itself is in sight, and goes on showing them.
+  expect(await w.tab().still()).toEqual({ number: 1, picture: "data:ABCDEFGHIJKL", scroll });
   await w.tab().show({ bounds, scale: 1, aside: true });
-  expect(await w.tab().still()).toEqual({ number: 1, picture: "data:ABCDEFGHIJKL", changed: all, scroll: undefined });
-  expect(await w.tab().still(1)).toEqual({ number: 1, changed: [], scroll: undefined });
+  expect(await w.tab().still(1)).toEqual({ number: 2, marks, scroll });
   page = "ABCDEFxHIJKL";
-  expect(await w.tab().still(1)).toMatchObject({ number: 2, picture: "data:ABCDEFxHIJKL", changed: [{ x: 400, y: 192, width: 208, height: 208 }] });
+  expect(await w.tab().still(2)).toEqual({ number: 3, picture: "data:ABCDEFxHIJKL", marks, scroll });
+  expect(there.stands).toEqual([1, "kept 1", -2, "kept 2", -3, "kept 3"]);
   page = "nothing here";
-  // The person still sees the first one.
-  expect(await w.tab().part({ x: 400, y: 200, width: 100, height: 50 }, true, 1)).toEqual({ dataUrl: "data:cut", box: { x: 400, y: 200, width: 100, height: 50 } });
+  // The person still sees the one before.
+  expect(await w.tab().part({ x: 400, y: 200, width: 100, height: 50 }, true, 2)).toEqual({ dataUrl: "data:cut", box: { x: 400, y: 200, width: 100, height: 50 } });
   expect(cuts).toEqual([["ABCDEFGHIJKL", { x: 800, y: 400, width: 200, height: 100 }, true]]);
-  // Three of them are kept, and none once the tab is out of sight.
+  // Three of them are kept. Once the page is out of sight it's only the last, for a note that stays open.
   await w.tab().still();
   await w.tab().still();
-  expect(await w.tab().part({ x: 0, y: 0, width: 10, height: 10 }, true, 1)).toEqual({});
-  expect((await w.tab().still(1))!.changed).toEqual(all);
+  const has = async (still: number) => "dataUrl" in await w.tab().part({ x: 0, y: 0, width: 10, height: 10 }, true, still);
+  expect([await has(2), await has(3), await has(5)]).toEqual([false, true, true]);
+  w.tab().hide(true);
+  expect(await has(3)).toBe(true);
   w.tab().hide(false);
-  expect(await w.tab().part({ x: 0, y: 0, width: 10, height: 10 }, true, 4)).toEqual({});
+  expect([await has(4), await has(5)]).toEqual([false, true]);
+  // Its marks are back before it is.
+  let laid = false;
+  there.stood = () => { expect(w.opened.at(-1)!.bounds.at(-1)).not.toEqual(bounds); laid = true; return "[]"; };
+  expect(await w.tab().show({ bounds, scale: 1 })).toBe(true);
+  expect([laid, there.stands.at(-1), w.opened.at(-1)!.bounds.at(-1)]).toEqual([true, 0, bounds]);
+  // Asked for once.
+  await w.tab().show({ bounds, scale: 1 });
+  expect(there.stands.filter(still => still === 0)).toHaveLength(1);
+  w.tabs.close(at.tab);
+});
+
+it("has no picture for certain without a word of the picker, and none that belongs to another place", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/"), bounds = { x: 0, y: 0, width: 800, height: 600 };
+  page.starts("http://localhost:5173/");
+  page.comes("http://localhost:5173/");
+  page.settles();
+  await w.tab().show({ bounds, scale: 1 });
+  page.stood = null;
+  // Its own look is enough while it is in sight.
+  expect(await w.tab().still()).toEqual({ number: 1, picture: "data:page........", scroll: undefined });
+  await w.tab().show({ bounds, scale: 1, aside: true });
+  expect(await w.tab().still(1)).toBeNull();
+  let answer = (_said: string) => {};
+  page.executeJavaScriptInIsolatedWorld = () => new Promise(done => { answer = done as typeof answer; });
+  const picture = w.tab().still(1), back = w.tab().show({ bounds, scale: 1 });
+  answer("[]");
+  expect([await picture, await back]).toEqual([null, true]);
 });
 
 it("puts a page aside only once the button is up that went down in it, and not when it was laid anew by then", async () => {
@@ -734,7 +779,7 @@ it("puts a page aside only once the button is up that went down in it, and not w
   await settle();
   expect([went, lies()]).toEqual([null, bounds]);
   await vi.waitFor(() => expect([went, lies().x]).toEqual([true, 1_199]));
-  w.tab().show({ bounds, scale: 1 });
+  await w.tab().show({ bounds, scale: 1 });
   mouse("mouseDown");
   await aside();
   w.tab().show({ bounds, scale: 1 });
@@ -757,8 +802,8 @@ it("puts no picker where no page is, and has no picture of one that goes while i
   page.settles();
   w.tab().inject();
   w.tab().show(place);
-  expect([scripts(), (await w.tab().still(undefined, true))?.picture]).toEqual([2, "data:page........"]);
-  const picture = w.tab().still(undefined, true);
+  expect([scripts(), (await w.tab().still())?.picture]).toEqual([2, "data:page........"]);
+  const picture = w.tab().still();
   page.gone = true;
   page.emit("destroyed");
   expect(await picture).toBeNull();

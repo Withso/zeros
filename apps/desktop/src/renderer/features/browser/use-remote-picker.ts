@@ -1,6 +1,6 @@
 // Annotate in a page that main has: what this window's own pages do (use-iframe-webview.ts), only that its picker speaks to main.
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
-import { REMOTE_PAGE_PICKER_EVENT, type RemotePagePart, type RemotePagePicks, type RemotePageRect, type RemotePageState } from "../../../../shared/remote-pages";
+import { REMOTE_PAGE_PICKER_EVENT, type RemotePagePart, type RemotePagePicks, type RemotePageState } from "../../../../shared/remote-pages";
 import { nativeListen } from "../../platform/runtime";
 import type { AnnotateRect } from "./annotate-model";
 import { clampPoint } from "./annotate-region";
@@ -18,12 +18,12 @@ const DONE = /^zeros:picker:(single-selected|batch-selected|picks-changed|pin-ho
 const ANSWERS: Record<string, readonly string[] | undefined> = {
   "move-pick": ["picks-changed"], "set-pins": ["pins-status"], "press-at": ["picks-changed", "single-selected", "pin-click"], "flush-batch": ["picks-changed", "batch-selected"],
 }, ANSWER_MS = 1_000;
-/** A press that picks nothing isn't answered. */
+/** A page that is busy doesn't answer a press. */
 const PRESS_MS = 300;
-const overlaps = (a: RemotePageRect, b: RemotePageRect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-/** The picture that stands in the page's place. `look`: where the page looks different now than on picture `than`. */
-export interface StandingPicture { number: number; look: (than: number, drawn?: boolean) => Promise<RemotePageRect[] | null> }
-const parsed = (text: string): { type?: unknown } | null => { try { return JSON.parse(text) as { type?: unknown } | null; } catch { return null; } };
+/** The picture that stands in the page's place. `bare`: the one that parts are cut from, because nothing is marked on it. 0: there
+ * is none. */
+export interface StandingPicture { number: number; bare: () => Promise<number> }
+const parsed = (text: string): { type?: unknown; still?: unknown } | null => { try { return JSON.parse(text) as { type?: unknown } | null; } catch { return null; } };
 
 /** `hostRef`: where the page lies, as wide as what it is laid out for. `still`: a picture stands there instead. Nobody can do
  * anything in the page then, so it is heard only on what it was asked. */
@@ -33,8 +33,8 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
   const marks = useRef(new Set<() => void>());
   const onMarks = useCallback((listener: () => void) => { marks.current.add(listener); return () => { marks.current.delete(listener); }; }, []);
   const keys = useRef(false), hear = useRef<Parameters<PickerPage["listen"]>[0] | null>(null), documents = useRef(0), asked = useRef(new Map<unknown, number>()), collects = useRef(false);
-  /** The picture that was pressed on last, and who waits for what the page says to it. */
-  const pressedOn = useRef(0), answered = useRef(() => {});
+  /** The picture on which everything is where the picker said last, and who waits for what it says to a press. */
+  const saidOf = useRef(0), answered = useRef(() => {});
   const page = useMemo<PickerPage>(() => ({
     viewport: () => ({ width: hostRef.current?.clientWidth ?? 0, height: hostRef.current?.clientHeight ?? 0 }),
     keys: () => ({ windowFocused: keys.current, frameFocused: keys.current }),
@@ -42,7 +42,6 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
       if (!latest.current.loaded || !isPickerPageUrl(latest.current.url)) return;
       const op = String(message.type).slice("zeros:picker:".length);
       if (op === "press-at" && message.shift) collects.current = true;
-      if (op === "move-pick") pressedOn.current = 0;
       // ⇧ also comes up after a capital letter, which asks for nothing.
       if (op !== "flush-batch" || collects.current) for (const answer of ANSWERS[op] ?? []) asked.current.set(`zeros:picker:${answer}`, performance.now() + ANSWER_MS);
       if (op === "flush-batch") collects.current = false;
@@ -52,8 +51,11 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
     listen: next => { hear.current = next; return () => { hear.current = null; }; },
     inject: () => void askRemotePage({ do: "inject", tab }),
     dragSize: regionSizeLook,
-    // What was picked on a picture is sent as it was there.
-    capture: async (rect, fit) => await askRemotePage<RemotePagePart>({ do: "part", tab, rect, fit, ...(!fit && still.current && pressedOn.current && { still: pressedOn.current }) }) || {},
+    // What the person sees is sent, so nobody asks the page itself while a picture stands in its place.
+    capture: async (rect, fit, of) => {
+      const from = of ?? (still.current && (saidOf.current || await still.current.bare()));
+      return from === 0 ? {} : await askRemotePage<RemotePagePart>({ do: "part", tab, rect, fit, ...(from && { still: from }) }) || {};
+    },
     // Its page is somebody else's, so an ⌥ click is looked at before it's in the chat, like any other.
     isOwnApp: () => false,
   }), [hostRef, tab, still]);
@@ -63,7 +65,10 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
       keys.current = heard.keys;
       if (!isPickerSenderOrigin(heard.origin)) return;
       const said = heard.said.map(parsed).filter(message => !still.current || !DONE.test(String(message?.type)) || performance.now() < (asked.current.get(message?.type) ?? 0));
-      for (const message of said) hear.current?.(message, heard.origin);
+      for (const message of said) {
+        saidOf.current = Number.isSafeInteger(message?.still) ? message!.still as number : 0;
+        hear.current?.(message, heard.origin);
+      }
       if (said.some(message => ANSWERS["press-at"]!.includes(String(message?.type).slice("zeros:picker:".length)))) answered.current();
       if (said.some(message => MARKS.test(String(message?.type)))) for (const changed of marks.current) changed();
     });
@@ -79,30 +84,19 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
     if (loaded) fresh.current();
   }, [loaded]);
   const { captureRegion, pressAt: press } = picker;
-  /** A press on the picture does what it does in the page, where that still looks the same, and nothing anywhere else. */
-  const pressAt = useCallback(async (at: PickerPress) => {
-    const seen = still.current, changed = seen && await seen.look(seen.number);
-    if (!changed || !still.current) return;
-    pressedOn.current = seen.number;
-    await new Promise<void>(done => {
+  /** A press on the picture does what it does in the page, with what stood there on it. */
+  const pressAt = useCallback(async (at: Omit<PickerPress, "still">) => {
+    const number = still.current?.number;
+    if (number) await new Promise<void>(done => {
       answered.current = done;
       setTimeout(done, PRESS_MS);
-      press({ ...at, changed });
+      press({ ...at, still: number });
     });
   }, [press, still]);
-  /** What stands in a part of the picture now is what is sent of it, whatever the page does meanwhile. The page gives the same
-   * without its marks, and what is in there, as long as it still looks that way. Null: the page itself is in sight. */
   const sees = useCallback((rect: AnnotateRect) => {
-    const seen = still.current;
-    if (!seen?.number) return null;
-    const cut = askRemotePage<RemotePagePart>({ do: "part", tab, rect, fit: true, still: seen.number });
-    return async () => {
-      const live = await captureRegion(rect), { dataUrl, box } = await cut || {};
-      if (!dataUrl || live?.screenshot === dataUrl) return live;
-      const changed = live?.screenshot ? await seen.look(seen.number, true) : null;
-      return changed && !changed.some(part => overlaps(part, rect)) ? live : { screenshot: dataUrl, box, elements: [] };
-    };
-  }, [captureRegion, still, tab]);
+    const taken = still.current?.bare().then(number => number ? captureRegion(rect, number) : { elements: [] });
+    return taken ? () => taken : null;
+  }, [captureRegion, still]);
   return { ...picker, pressAt, sees, state: { isLoading, document: loaded }, onMarks };
 }
 
@@ -139,7 +133,7 @@ export function useStillPin({ hostRef, rect, still, stay, leave }: {
 /** A press on the page that stands still does what it does in the live page: a drag frames a part of it for the same note,
  * and one that goes nowhere picks what is there. `hold`: 1 as it begins and -1 once it is done, so that the page stands still
  * until then. `page`: the document it began on. `gone`: that is, or the person uses it. */
-export function useStillPress({ hostRef, page, gone, hold, onRegionDrag, pageScroll, pressAt }: { hostRef: RefObject<HTMLElement | null>; page: number; gone: boolean; hold: (by: 1 | -1) => void; pressAt: (at: PickerPress) => Promise<void> } & Pick<AnnotateSession, "onRegionDrag" | "pageScroll">) {
+export function useStillPress({ hostRef, page, gone, hold, onRegionDrag, pageScroll, pressAt }: { hostRef: RefObject<HTMLElement | null>; page: number; gone: boolean; hold: (by: 1 | -1) => void; pressAt: (at: Omit<PickerPress, "still">) => Promise<void> } & Pick<AnnotateSession, "onRegionDrag" | "pageScroll">) {
   const over = useRef(() => {});
   useEffect(() => () => over.current(), [page]);
   useEffect(() => { if (gone) over.current(); }, [gone]);

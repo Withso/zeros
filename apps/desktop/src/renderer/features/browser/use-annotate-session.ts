@@ -112,7 +112,7 @@ export interface AnnotateWebview {
   state: { isLoading: boolean; document?: number };
   setRegions: (live: number, colors: readonly number[]) => void;
   captureRegion: (rect: AnnotateRect) => Promise<RegionCaptureResult | null>;
-  /** Where a picture stands in the page's place: what stands in a part of it now. Null while the page itself is in sight. */
+  /** Where a picture stands in the page's place: what is in a part of it. Null while the page itself is in sight. */
   sees?: (rect: AnnotateRect) => (() => Promise<RegionCaptureResult | null>) | null;
 }
 
@@ -674,9 +674,7 @@ export function useAnnotateSession({
           return elements.length > 0 ? { ...rest, elements } : rest;
         });
       }
-      // The picture that is there stays until a new one has come.
-      if (result.screenshot) await setRegionSnapshot(id, result.screenshot, box);
-      else setRegionCapturing(id, false);
+      await setRegionSnapshot(id, result.screenshot, box);
       openNoteAfterCapture(id);
     },
     [pageScroll, patchNoteItem, openNoteAfterCapture],

@@ -617,7 +617,7 @@ export const remoteHostsPage: CommandHandler = async (args, event) => {
     }
     case "hide": case "cover": tab?.hide(asked.do === "cover"); return !!tab;
     case "picture": return await tab?.picture() ?? null;
-    case "still": return await tab?.still(asked.than, asked.drawn) ?? null;
+    case "still": return await tab?.still(asked.than) ?? null;
     case "back": tab?.back(); return !!tab;
     case "forward": tab?.forward(); return !!tab;
     case "reload": case "hard-reload": tab?.reload(asked.do === "hard-reload"); return !!tab;

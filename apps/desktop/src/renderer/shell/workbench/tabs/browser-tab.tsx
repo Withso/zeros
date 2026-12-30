@@ -137,6 +137,7 @@ import {
 import { useDesignModeKeys } from "../../../features/browser/use-design-mode-keys";
 import type { AnnotatePoint } from "../../../features/browser/annotate-region";
 import { useRemotePicker, useStillPin, useStillPress, type StandingPicture } from "../../../features/browser/use-remote-picker";
+import { RemotePageMarks } from "../../../features/browser/remote-page-marks";
 import { useAddsToChat } from "../../../features/remote-hosts/adds-to-chat";
 import {
   useAnnotateSession,
@@ -355,7 +356,7 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   const annotates = useAddsToChat(activeChatId, "file", active);
   const annotatable = isPickerPageUrl(url) && stands && instead === null, pickable = annotates && isPickerPageUrl(url) && !floating;
   const pins = useRef({ event: (_event: AnnotatePinEvent) => {}, status: (_pins: Array<{ id: string; found: boolean }>) => {} });
-  const regions = useRef<AnnotateRegionHandlers | null>(null), standsStill = useRef<StandingPicture | null>(null), scrolled = useRef<AnnotatePoint | null>(null);
+  const regions = useRef<AnnotateRegionHandlers | null>(null), standsStill = useRef<StandingPicture | null>(null), lastBare = useRef(0), scrolled = useRef<AnnotatePoint | null>(null);
   const picker = useRemotePicker(frameName, pageRef, state, standsStill, {
     active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found) => pins.current.status(found),
     onRegionDrag: (drag) => regions.current?.onRegionDrag(drag), onPageScroll: (scroll) => { scrolled.current = scroll; if (!standsStill.current) regions.current?.onPageScroll(scroll); },
@@ -379,9 +380,12 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   const { note, pinPreview, onRegionDrag, onPageScroll } = annotate, [holds, hold] = useReducer((count: number, by: 1 | -1) => count + by, 0);
   const noted = annotating && annotatable && !annotate.spaceHeld && (note?.open === true || pinPreview !== null || annotate.regions.length > 0 || holds > 0);
   const visible = !!url && instead === null && (floating ? floatResting : active);
-  const { ready, picture: stillPicture, number, scroll, look } = useRemotePageStill({ tab: frameName, wanted: noted, seen: visible, held: holds > 0 || annotate.regionMoving, hostRef: pageRef, onMarks: picker.onMarks });
+  const { ready, picture: stillPicture, number, marks, scroll, stood, bare } = useRemotePageStill({ tab: frameName, wanted: noted, seen: visible, held: holds > 0 || annotate.regionMoving, hostRef: pageRef, onMarks: picker.onMarks });
   const { shown, stood: still } = useRemotePagePlace({ tab: frameName, shown: visible && (floating || !noticeLayout.spread), aside: ready, hostRef: pageRef, width: floating ? floatViewport.width : undefined });
-  standsStill.current = still ? { number, look } : null;
+  // A note stays open while its computer is away. What is moved in it then is cut from the last picture that the person saw.
+  if (still && marks) lastBare.current = number; else if (shown) lastBare.current = 0;
+  standsStill.current = still ? { number, bare } : instead && lastBare.current ? { number: 0, bare: async () => lastBare.current } : null;
+  useEffect(() => { if (still) stood(); }, [still, stood]);
   // What is drawn over the picture is as far down as that is, and a drag that the page can't end any more is over.
   useLayoutEffect(() => {
     const now = still ? scroll : scrolled.current;
@@ -463,6 +467,7 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
       onWheel={covered}
     >
       {(!shown || stillPicture) && picture && instead === null ? <img data-browser-page-picture="" src={picture} alt="" className={cn("absolute inset-0 size-full object-fill", still && "cursor-crosshair")} draggable={false} /> : null}
+      {stillPicture && marks && instead === null ? <RemotePageMarks marks={marks} /> : null}
       {annotating ? <AnnotateFrameLayer session={annotate} around /> : null}
       {instead ? <InsteadOfRemotePage instead={instead} computer={computer} slow={arriving && computer.reach === "here" && isLoopbackUrl(url)} retrying={arriving} onRetry={reload} /> : null}
     </div>

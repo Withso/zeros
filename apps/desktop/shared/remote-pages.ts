@@ -55,13 +55,20 @@ export interface RemotePagePart {
   error?: string;
 }
 
+/** Something that Annotate marks: a box, a name or a pin, and its CSS. */
+export interface RemotePageMark {
+  box: RemotePageRect;
+  look: Partial<Record<"zIndex" | "border" | "borderRadius" | "background" | "color" | "font" | "padding" | "textAlign" | "whiteSpace" | "overflow" | "textOverflow" | "boxShadow", string>>;
+  text: string;
+}
+
 /** The picture that stands in the page's place while the page goes on behind it. */
 export interface RemotePageStill {
   number: number;
   /** Not there where the page still looks as on the one that it was compared with. */
   picture?: string;
-  /** Where it looks different than on that one. Everywhere, when that one is no longer known. */
-  changed: RemotePageRect[];
+  /** What Annotate marks on it. It isn't in the picture then, so that a part of that can be sent. Not there: it is in it. */
+  marks?: RemotePageMark[];
   /** How far the page was scrolled. */
   scroll?: { x: number; y: number };
 }

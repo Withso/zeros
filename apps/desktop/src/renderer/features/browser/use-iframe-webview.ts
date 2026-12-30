@@ -1204,7 +1204,7 @@ export function useIframeWebview(
 }
 
 /** A click on the picture that is shown in a page's place, in the page's CSS px. */
-export interface PickerPress { x: number; y: number; shift: boolean; alt: boolean; /** Where the page looks different than on the picture that was pressed. Nothing that reaches there is picked. */ changed?: readonly PickerCaptureRect[] }
+export interface PickerPress { x: number; y: number; shift: boolean; alt: boolean; /** The picture's number. What didn't stand there on it isn't picked. */ still: number }
 
 /** The page a picker is in: a frame of this window, or a page that main has. What it is, and whom it hears, only this side
  * knows. An element it names still has to be of a page with an origin (picker-message-guard.ts). */
@@ -1221,8 +1221,8 @@ export interface PickerPage {
   inject: () => void;
   /** Where the page lies over everything this window draws: how its picker paints a drag's size (`regionSizeLook`). */
   dragSize?: () => Record<string, string>;
-  /** A picture of that part of it, in its CSS px. */
-  capture: (rect: PickerCaptureRect, fit: boolean) => Promise<FrameCaptureShot<PickerCaptureRect>>;
+  /** A picture of that part of it, in its CSS px. `still`: cut from that picture of it. */
+  capture: (rect: PickerCaptureRect, fit: boolean, still?: number) => Promise<FrameCaptureShot<PickerCaptureRect>>;
   /** The person's own app, whose ⌥+click may write into a chat draft without a review. */
   isOwnApp: (origin: string) => boolean;
 }
@@ -1789,7 +1789,7 @@ export function usePagePicker(
   );
 
   const captureRegion = useCallback(
-    async (rect: PickerCaptureRect): Promise<RegionCaptureResult | null> => {
+    async (rect: PickerCaptureRect, still?: number): Promise<RegionCaptureResult | null> => {
       if (!designModeActiveRef.current) return null;
       const generation = documentGenerationRef.current;
       const requestId = `capture-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1799,7 +1799,12 @@ export function usePagePicker(
           if (pendingCapturesRef.current.delete(requestId)) resolve(null);
         }, REGION_CAPTURE_READY_MS);
       });
-      postToPicker("capture-prepare", { requestId, rect });
+      postToPicker("capture-prepare", { requestId, rect, ...(still && { still }) });
+      if (still) {
+        // The picture is there already: nothing has to be out of its way.
+        const [elements, { dataUrl, box }] = await Promise.all([ready, page.capture(rect, true, still)]);
+        return { screenshot: dataUrl, box, elements: elements ?? [] };
+      }
       // The page answers after its overlays are off screen; this window's own
       // layer over the page needs its frames too.
       const [elements] = await Promise.all([ready, afterFrames(2)]);

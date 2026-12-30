@@ -38,13 +38,20 @@
 //   regions-escape                  Escape with regions on the page
 //   region-key {key: "pen"|"ellipse"|"rect"|"arrow"|"undo"}
 //                                   P O R A or ⌘Z while regions are drawn
+//   stood {still, scroll, marks: [{box, look, text}]}
+//                                   the answer to stand, once drawn: every box, name and
+//                                   pin in sight, in viewport px, and its CSS
+//   While a bare picture shows, every message names it in still: the rects are those on it.
 // Parent → picker:
 //   activate {dragSize?}, deactivate, clear-selections, remove-selection-at {index},
 //   flush-batch, fork-request        (unchanged; removals are not echoed)
 //                                   dragSize: the page lies over the parent, so a
 //                                   drag's box is painted here, its size in this CSS
-//   press-at {x, y, shift, alt, changed}  a click on the picture shown in this page's place; what
-//                                   reaches into a place that has changed since is not picked
+//   stand {still, bare}             a picture numbered still is about to be taken, to show in this
+//                                   page's place; bare: without the marks, which the answer tells.
+//                                   0: the page itself shows again
+//   stand-kept {still}              the parent has it
+//   press-at {x, y, shift, alt, still}  a click on that picture: picks what stood there on it
 //   move-pick {direction: "up"|"down", add, index?}
 //   space-hold {held}               Space forwarded from the app chrome
 //   toggle-keys {keys}              the person's own keys for toggle-request
@@ -55,7 +62,8 @@
 //   set-regions {live, colors}      how many regions the parent draws on
 //                                   this page, and the colours its note's
 //                                   regions take (picks skip them)
-//   capture-prepare {requestId, rect}, capture-done {requestId}
+//   capture-prepare {requestId, rect, still?}, capture-done {requestId}
+//                                   still: the region is cut from that picture
 //
 // Idempotency: the IIFE checks for a sentinel on `window` and
 // no-ops if a previous activation is already mounted. This makes
@@ -788,7 +796,8 @@ export const PICKER_SCRIPT = `
   }
 
   function buildPickPayload(target, point, altKey) {
-    var r = target.getBoundingClientRect();
+    var seen = bareStill && bareStill.at.get(target);
+    var r = seen ? seen.box : target.getBoundingClientRect();
     return {
       selector: buildSelector(target),
       tag: target.tagName.toLowerCase(),
@@ -817,7 +826,7 @@ export const PICKER_SCRIPT = `
   var parentWindow = window.parent;
   function postToParent(type, data) {
     try {
-      parentWindow.postMessage(Object.assign({ type: MSG_PREFIX + type }, data || {}), "*");
+      parentWindow.postMessage(Object.assign({ type: MSG_PREFIX + type }, bareStill ? { still: bareStill.still } : {}, data || {}), "*");
     } catch (e) { /* */ }
   }
 
@@ -1090,9 +1099,9 @@ export const PICKER_SCRIPT = `
   // The part of an element that its clipping ancestors (scroll panes,
   // overflow:hidden boxes) leave on screen, or null when none is. An absolute
   // element escapes the ancestors below its containing block and a fixed one
-  // escapes them all, as in layout.
+  // escapes them all, as in layout. place: where it and they stood on a picture.
   var CLIP_DEPTH_MAX = 64;
-  function clippedRect(el, r) {
+  function clippedRect(el, r, place) {
     var left = r.left;
     var top = r.top;
     var right = r.left + r.width;
@@ -1103,7 +1112,8 @@ export const PICKER_SCRIPT = `
     var needsPositioned = own === "absolute";
     var cur = el;
     for (var depth = 0; depth < CLIP_DEPTH_MAX; depth++) {
-      cur = parentOf(cur);
+      if (place) place = place.up;
+      cur = place === undefined ? parentOf(cur) : place && place.el;
       if (!cur || cur === document.body || cur === document.documentElement) break;
       var cs;
       try { cs = window.getComputedStyle(cur); } catch (e) { break; }
@@ -1114,7 +1124,7 @@ export const PICKER_SCRIPT = `
         var clipX = (cs.overflowX || "visible") !== "visible";
         var clipY = (cs.overflowY || "visible") !== "visible";
         if (clipX || clipY) {
-          var a = cur.getBoundingClientRect();
+          var a = place ? place.box : cur.getBoundingClientRect();
           if (clipX) { left = Math.max(left, a.left); right = Math.min(right, a.right); }
           if (clipY) { top = Math.max(top, a.top); bottom = Math.min(bottom, a.bottom); }
         }
@@ -1420,6 +1430,11 @@ export const PICKER_SCRIPT = `
     }
   }
 
+  function showHost(transition) {
+    if (!hostEl) return;
+    applyStyles(hostEl, { "opacity": bare ? "0" : spaceHeld ? "0.35" : "1", "transition": transition });
+  }
+
   function setSpaceHeld(next) {
     if (spaceHeld === next) return;
     spaceHeld = next;
@@ -1431,12 +1446,7 @@ export const PICKER_SCRIPT = `
     } else {
       applyCursor();
     }
-    if (hostEl) {
-      applyStyles(hostEl, {
-        "opacity": spaceHeld ? "0.35" : "1",
-        "transition": reducedMotion() ? "none" : "opacity 120ms ease-out"
-      });
-    }
+    showHost(reducedMotion() ? "none" : "opacity 120ms ease-out");
     scheduleRender();
     postToParent("space-held", { held: spaceHeld });
   }
@@ -1529,8 +1539,13 @@ export const PICKER_SCRIPT = `
   // What a region shows: the outermost elements wholly inside it, or, when it
   // sits inside one element, the innermost element around it. Bounded, so a
   // huge page costs no more than REGION_SCAN_MAX boxes.
-  function regionElements(r) {
+  function regionElements(r, still) {
     var TOL = 2;
+    var boxOf = function(el) {
+      if (!still) return visibleRect(el);
+      var place = still.at.get(el);
+      return place && place.on ? place.box : null;
+    };
     var right = r.x + r.width;
     var bottom = r.y + r.height;
     var all = [];
@@ -1541,7 +1556,7 @@ export const PICKER_SCRIPT = `
     for (var i = 0; i < max; i++) {
       var el = all[i];
       if (isOwnNode(el) || SKIP_CHILD_TAGS[el.tagName.toLowerCase()]) continue;
-      var b = visibleRect(el);
+      var b = boxOf(el);
       if (!b || b.width < 1 || b.height < 1) continue;
       if (b.left >= r.x - TOL && b.top >= r.y - TOL &&
           b.left + b.width <= right + TOL && b.top + b.height <= bottom + TOL) {
@@ -1570,7 +1585,7 @@ export const PICKER_SCRIPT = `
     } catch (e) { around = null; }
     for (var guard2 = 0; around && guard2 < 1000; guard2++) {
       if (isOwnNode(around)) { around = null; break; }
-      var a = visibleRect(around);
+      var a = boxOf(around);
       if (a && a.left <= r.x + TOL && a.top <= r.y + TOL &&
           a.left + a.width >= right - TOL && a.top + a.height >= bottom - TOL) break;
       around = parentOf(around);
@@ -1587,7 +1602,12 @@ export const PICKER_SCRIPT = `
   // The parent screenshots the region with Zeros' own boxes and pins out of
   // the way, and names the elements it showed. The answer waits two frames
   // so the hidden overlays are off screen.
-  function prepareCapture(requestId, rect) {
+  function prepareCapture(requestId, rect, still) {
+    if (still) {
+      var known = stillAt(still);
+      postToParent("capture-ready", { requestId: requestId, elements: known ? regionElements(rect, known) : [] });
+      return;
+    }
     if (captureHideTimer) clearTimeout(captureHideTimer);
     captureRequestId = requestId;
     if (hostEl) hostEl.style.setProperty("visibility", "hidden", "important");
@@ -1704,29 +1724,189 @@ export const PICKER_SCRIPT = `
     commitPick(target, { x: e.clientX, y: e.clientY }, e.shiftKey, e.altKey);
   }
 
-  // A press on the picture that the parent shows in this page's place.
-  function touchesAny(node, rects) {
-    if (!Array.isArray(rects)) return false;
-    var box = node.getBoundingClientRect();
-    return rects.some(function(r) {
-      return r && r.x < box.right && box.left < r.x + r.width && r.y < box.bottom && box.top < r.y + r.height;
+  // ── A picture in this page's place ──────────────────────
+  // The parent may show a picture of this page while the page goes on. Where
+  // everything stands is noted with each one, so that a press on it picks what
+  // stood there, however much moves or changes inside that, or nothing.
+  var STILLS_KEPT = 3;
+  // What isn't reached by then isn't noted, and so isn't picked.
+  var NOTE_MS = 12;
+  var MARKS_MAX = 400;
+  var MARK_LOOK = [
+    "zIndex", "border", "borderRadius", "background", "color", "font", "padding",
+    "textAlign", "whiteSpace", "overflow", "textOverflow", "boxShadow"
+  ];
+  // The newest first: { still, bare, at: Map(element, place), pins: Map(id, box) }.
+  // A place is { el, up, box, end, on, clear }: the place of the box around it,
+  // its box before that picture was taken and after, whether it could be
+  // pressed, and whether it was fully see-through.
+  var stills = [];
+  // The newest that the parent has without the marks: it cuts from that one.
+  var bareStill = null;
+  // The marks are off the page, and the parent shows them over its picture.
+  var bare = false;
+
+  function stillAt(number) {
+    return stills.filter(function(known) { return known.still === number; })[0] || null;
+  }
+
+  function holds(r, p, by) {
+    return Boolean(r) && p.x >= r.left - by && p.x < r.left + r.width + by &&
+      p.y >= r.top - by && p.y < r.top + r.height + by;
+  }
+
+  // As it is drawn: what a shadow tree puts into its slots is inside those.
+  function drawnChildren(el) {
+    if (el.shadowRoot) return el.shadowRoot.children;
+    var put = el.tagName === "SLOT" && el.assignedElements ? el.assignedElements() : [];
+    return put.length > 0 ? put : el.children;
+  }
+
+  function seeThrough(el) {
+    for (var cur = el; cur; cur = parentOf(cur)) {
+      if (window.getComputedStyle(cur).opacity === "0") return true;
+    }
+    return false;
+  }
+
+  function takesPress(cs) {
+    return cs.visibility !== "hidden" && cs.visibility !== "collapse" && cs.pointerEvents !== "none";
+  }
+
+  function notePlaces(still) {
+    var size = viewportSize();
+    var until = performance.now() + NOTE_MS;
+    var note = { still: still, bare: bare, at: new Map(), pins: new Map() };
+    var next = document.documentElement ? [{ el: document.documentElement, up: null, late: false }] : [];
+    // What is out of sight comes last. It may still hold something that isn't.
+    var late = [];
+    for (var count = 1; next.length > 0 || late.length > 0; count++) {
+      if (count % 64 === 0 && performance.now() > until) break;
+      var one = next.pop() || late.pop();
+      var el = one.el, up = one.up, r = visibleRect(el);
+      if (el === hostEl) continue;
+      if (r) {
+        var sized = r.width > 0 && r.height > 0;
+        var off = r.left >= size.width || r.top >= size.height || r.left + r.width <= 0 || r.top + r.height <= 0;
+        if (sized && off && !one.late) { one.late = true; late.push(one); continue; }
+        var cs = window.getComputedStyle(el);
+        up = {
+          el: el, up: up, box: r, end: r, on: sized && !off && takesPress(cs),
+          clear: Boolean(up && up.clear) || cs.opacity === "0"
+        };
+        note.at.set(el, up);
+      }
+      var inside = drawnChildren(el);
+      for (var i = inside.length - 1; i >= 0; i--) next.push({ el: inside[i], up: up, late: false });
+    }
+    for (var j = 0; j < pins.length; j++) {
+      var box = pins[j].node && visibleRect(pins[j].node);
+      if (box) note.pins.set(pins[j].id, box);
+    }
+    return note;
+  }
+
+  function markLook(style) {
+    var look = {};
+    for (var i = 0; i < MARK_LOOK.length; i++) {
+      if (style[MARK_LOOK[i]]) look[MARK_LOOK[i]] = style[MARK_LOOK[i]];
+    }
+    return look;
+  }
+
+  // The marks in sight, for the parent to paint. A frame's shield shows nothing.
+  function readMarks() {
+    var size = viewportSize();
+    var out = [];
+    var own = hostRoot ? hostRoot.children : [];
+    for (var i = 0; i < own.length && out.length < MARKS_MAX; i++) {
+      var el = own[i];
+      if (el.style.display === "none" || shields.some(function(shield) { return shield.node === el; })) continue;
+      var r = el.getBoundingClientRect();
+      if (r.left >= size.width || r.top >= size.height || r.left + r.width <= 0 || r.top + r.height <= 0) continue;
+      out.push({
+        box: { x: r.left, y: r.top, width: r.width, height: r.height },
+        look: markLook(el.style),
+        text: el.textContent
+      });
+    }
+    return out;
+  }
+
+  function nextFrame(run) {
+    if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(run);
+    else setTimeout(run, 16);
+  }
+
+  function stand(still, off) {
+    bare = off;
+    if (!still) { stills = []; bareStill = null; }
+    showHost("none");
+    scheduleRender();
+    // Drawn in the next frame, and there with the one after.
+    nextFrame(function() {
+      var marks = active ? readMarks() : [];
+      var scroll = { x: window.scrollX || 0, y: window.scrollY || 0 };
+      if (active && still) stills = [notePlaces(still)].concat(stills).slice(0, STILLS_KEPT);
+      nextFrame(function() { postToParent("stood", { still: still, scroll: scroll, marks: marks }); });
     });
   }
 
-  function pressAt(point, shift, alt, changed) {
+  function standKept(still) {
+    var known = stillAt(still);
+    if (!known) return;
+    known.at.forEach(function(place) { if (place.on) place.end = visibleRect(place.el); });
+    if (known.bare) bareStill = known;
+  }
+
+  // In sight there, and not cut off by anything around it.
+  function stoodAt(place, box, p, by) {
+    return place.on && holds(box, p, by) && holds(clippedRect(place.el, box, place), p, by);
+  }
+
+  // Whether this is what stood there on the picture: it did, and nothing that
+  // stood there with it has gone since, which could have been over it.
+  function stoodThere(el, p, known) {
+    var place = known.at.get(el);
+    if (!place || !stoodAt(place, place.box, p, 1) || !stoodAt(place, place.end, p, 1)) return false;
+    if (place.clear && !seeThrough(el)) return false;
+    var around = new Set();
+    for (var up = place; up; up = up.up) around.add(up.el);
+    var there = true;
+    known.at.forEach(function(other, node) {
+      if (!there || other.clear || around.has(node)) return;
+      if (!stoodAt(other, other.box, p, -1) && !stoodAt(other, other.end, p, -1)) return;
+      there = holds(visibleRect(node), p, 1) && takesPress(window.getComputedStyle(node)) && !seeThrough(node);
+    });
+    return there;
+  }
+
+  // The same for a pin, and that no pin which stood there has gone.
+  function pinsStoodThere(own, p, known) {
+    var there = true;
+    known.pins.forEach(function(box, id) {
+      var pin = pins.filter(function(one) { return one.id === id; })[0];
+      if (holds(box, p, -1) && !(pin && holds(visibleRect(pin.node), p, 1))) there = false;
+    });
+    return there && (!own || pins.some(function(pin) { return pin.node === own && holds(known.pins.get(pin.id), p, 1); }));
+  }
+
+  function pressAt(point, shift, alt, still) {
+    var known = stillAt(still);
     var el = document.elementFromPoint(point.x, point.y);
-    if (el && el === hostEl) {
-      // A pin hears its own click; a frame's shield picks nothing.
-      var own = hostRoot.elementFromPoint(point.x, point.y);
-      if (own && hostRoot.contains(own) && !touchesAny(own, changed)) own.click();
-      return;
-    }
+    // A pin hears its own click; a frame's shield picks nothing.
+    var own = el && el === hostEl ? hostRoot.elementFromPoint(point.x, point.y) || hostEl : null;
     for (var guard = 0; guard < 32 && el && el.shadowRoot; guard++) {
       var inner = el.shadowRoot.elementFromPoint(point.x, point.y);
       if (!inner || !el.shadowRoot.contains(inner)) break;
       el = inner;
     }
-    if (el && !touchesAny(el, changed)) commitPick(el, point, shift, alt);
+    if (el && known && pinsStoodThere(own, point, known)) {
+      if (own) { own.click(); return; }
+      if (stoodThere(el, point, known)) { commitPick(el, point, shift, alt); return; }
+    }
+    // The parent waits for an answer.
+    postPicks("resolved");
   }
 
   function onClick(e) {
@@ -2010,7 +2190,10 @@ export const PICKER_SCRIPT = `
     showOverlaysAfterCapture();
     pressOwner = "";
     spaceHeld = false;
-    if (hostEl) applyStyles(hostEl, { "opacity": "1" });
+    bare = false;
+    stills = [];
+    bareStill = null;
+    showHost("none");
     restoreCursor();
     removeRoot();
   }
@@ -2938,8 +3121,12 @@ export const PICKER_SCRIPT = `
     }
     else if (op === "press-at") {
       if (!active || spaceHeld || typeof d.x !== "number" || typeof d.y !== "number") return;
-      pressAt({ x: d.x, y: d.y }, d.shift === true, d.alt === true, d.changed);
+      pressAt({ x: d.x, y: d.y }, d.shift === true, d.alt === true, d.still);
     }
+    else if (op === "stand") {
+      if (typeof d.still === "number") stand(d.still, d.bare === true);
+    }
+    else if (op === "stand-kept") standKept(d.still);
     else if (op === "move-pick") {
       if (!active || spaceHeld) return;
       if (d.direction !== "up" && d.direction !== "down") return;
@@ -2977,7 +3164,7 @@ export const PICKER_SCRIPT = `
       prepareCapture(captureId, {
         x: Number(cr.x), y: Number(cr.y),
         width: Math.max(0, Number(cr.width)), height: Math.max(0, Number(cr.height))
-      });
+      }, d.still);
     }
     else if (op === "capture-done") {
       if (typeof d.requestId === "string" && d.requestId === captureRequestId) showOverlaysAfterCapture();
