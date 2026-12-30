@@ -26,6 +26,7 @@ import {
   revealUnitElements,
   tailHold,
   tailClosed,
+  unitBottom,
   type Cut,
   type MeasuredUnit,
   type ReleaseState,
@@ -39,7 +40,7 @@ import {
 export const RevealHeldContext = createContext<((id: string, held: boolean | null) => void) | null>(null);
 
 /** A block in the message changed its height by itself: a diagram took the
- * place of its code. */
+ * place of its code, or a command ran under it. */
 export const BLOCK_RESIZED_EVENT = "zeros-block-resized";
 
 /** A message this young when it first renders reveals from its start;
@@ -132,7 +133,7 @@ function measure(root: HTMLElement, state: RevealState, complete: boolean): void
   let holdTop = Infinity;
   const boxes = elements.map(({ el }) => el.getBoundingClientRect());
   const units: MeasuredUnit[] = elements.map(({ el, kind }, index) => {
-    const unit: MeasuredUnit = { kind, bottom: boxes[index].bottom - top };
+    const unit: MeasuredUnit = { kind, bottom: unitBottom(el) - top };
     if (index < elements.length - 1 || lastComplete || kind === "block" || kind === "row" ||
         (kind === "text" && hold.block)) return unit;
     const body = kind === "code" ? el.querySelector("code") ?? el.querySelector("pre") ?? el : el;

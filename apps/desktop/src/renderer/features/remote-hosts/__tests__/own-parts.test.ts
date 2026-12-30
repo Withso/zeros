@@ -13,6 +13,7 @@ const REPLACED = "To be replaced by the shared part: ";
 const OWN_PARTS: Record<string, string> = {
   "features/agent/renderers/handover-row.tsx": READS,
   "features/agent/sessions-provider.tsx": READS,
+  "features/browser/remote-page-still.tsx": "The page's picture under a note, and its marks. A page there is a view of its own over the window, so nothing can be drawn on it. This Mac's pages stand in the window.",
   "features/dashboard/dashboard-page.tsx": READS,
   "features/remote-hosts/handout-approval.tsx": "Another computer's question about work that a chat hands it, in the shared approval card. Only that computer can say it was answered.",
   "features/remote-hosts/remote-approvals.tsx": `${REPLACED}the approval card.`,

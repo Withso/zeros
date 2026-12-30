@@ -51,6 +51,8 @@ import {
 } from "./features/settings/migrate-legacy";
 import { AgentSessionsProvider } from "./features/agent/sessions-provider";
 import { startChatUnreadTracking } from "./features/agent/chat-unread";
+import { startFileRuns } from "./features/command-runs/file-runs";
+import { startCommandRuns } from "./features/command-runs/runs";
 import { requestAiChatTitle } from "./features/agent/chat-title";
 import { startChatTitleBackfill } from "./features/agent/chat-title-backfill";
 import { LimitResumeController } from "./features/agent/limit-resume-controller";
@@ -358,6 +360,13 @@ function HydrateAiApiKey() {
  *  app session (chat-unread.ts). */
 function ChatUnreadTracking() {
   useEffect(() => startChatUnreadTracking(), []);
+  return null;
+}
+
+/** Hears what the commands of replies and files print, for the whole app session. */
+function CommandRuns() {
+  useEffect(() => startCommandRuns(), []);
+  useEffect(() => startFileRuns(), []);
   return null;
 }
 
@@ -1260,6 +1269,7 @@ export function AppShellBody() {
           <LocalLinkNavigation readChat={rowToThread} />
           <CloudWorkspaceLifecycle />
           <ChatUnreadTracking />
+          <CommandRuns />
           <ChatTitleBackfill />
           <LimitResumeController />
           <McpSignInNotifications />

@@ -103,6 +103,23 @@ describe("useTextReveal", () => {
     expect(prose().style.maxHeight).toBe(end + ".0px");
   });
 
+  it("keeps a released block whole when what was run under it grows", () => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const bottom = Number(this.getAttribute("data-bottom") ?? HEIGHT);
+      return new DOMRect(0, this.hasAttribute("data-bottom") ? bottom - 20 : 0, 100, this.hasAttribute("data-bottom") ? 20 : HEIGHT);
+    });
+    render({ html: "<div class=\"zeros-md-codeblock\" data-bottom=\"20\"><pre><code>x</code></pre></div><p data-bottom=\"50\">Then, still</p>",
+      source: "```sh\nx\n```\n\nThen, still", phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("20.0px");
+    const box = Object.assign(document.createElement("div"), { innerHTML: "<button>Close</button>" });
+    box.dataset.commandRun = "running";
+    box.dataset.bottom = "70";
+    prose().querySelector("p")!.dataset.bottom = "100";
+    prose().firstElementChild!.after(box);
+    act(() => { box.dispatchEvent(new Event(BLOCK_RESIZED_EVENT, { bubbles: true })); });
+    expect(prose().style.maxHeight).toBe("70.0px");
+  });
+
   it("does not observe or measure a settled message", () => {
     const observe = vi.fn();
     vi.stubGlobal("ResizeObserver", class { observe = observe; disconnect() {} unobserve() {} });

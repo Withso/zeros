@@ -25,12 +25,37 @@ export async function withCaptureBudget(page: object, take: (budget: CaptureBudg
   finally { budget.busy = false; }
 }
 
-/** `fit`: a region is made smaller until it may be sent; an element isn't taken at all when it is too large. */
+/** A picture of a part, small enough to be sent. */
+export function packPart(img: NativeImage, fit: boolean): CapturedPart {
+  if (!fit) {
+    const dataUrl = img.toDataURL();
+    if (dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX) return { ok: false, error: "capture output budget exceeded" };
+    return { ok: true, dataUrl };
+  }
+  // A region: scaled to the output budget, then JPEG and smaller steps
+  // when a busy page's PNG is still too large.
+  const size = img.getSize();
+  let { width, height } = captureFitSize(size);
+  if (width < size.width) img = img.resize({ width, height, quality: "good" });
+  let dataUrl = img.toDataURL();
+  for (let step = 0; dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX && step < 4; step += 1) {
+    if (step > 0) {
+      width = Math.max(1, Math.floor(width * 0.75));
+      height = Math.max(1, Math.floor(height * 0.75));
+      img = img.resize({ width, height, quality: "good" });
+    }
+    dataUrl = `data:image/jpeg;base64,${img.toJPEG(85).toString("base64")}`;
+  }
+  if (dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX) return { ok: false, error: "capture output budget exceeded" };
+  return { ok: true, dataUrl };
+}
+
+/** `region` is in the points of the window or view it is taken of. `fit`: a region is made smaller until it may be sent; an element isn't taken at all when it is too large. */
 export async function capturePart(
-  { region, fit, zoom, take }: { region: CaptureRect; fit: boolean; zoom: number; take: (region: CaptureRect) => Promise<NativeImage> },
+  { region, fit, take }: { region: CaptureRect; fit: boolean; take: (region: CaptureRect) => Promise<NativeImage> },
   budget: CaptureBudget,
 ): Promise<CapturedPart> {
-  const scale = Math.max(1, ...(screen?.getAllDisplays() ?? []).map(display => display.scaleFactor)) * Math.max(1, zoom);
+  const scale = Math.max(1, ...(screen?.getAllDisplays() ?? []).map(display => display.scaleFactor));
   const pixels = Math.ceil(region.width * scale) * Math.ceil(region.height * scale);
   const fitScale = captureFitScale(pixels, fit);
   if (fitScale === null || budget.pixels + pixels > CAPTURE_FIT_PIXELS_MAX)
@@ -38,28 +63,7 @@ export async function capturePart(
   budget.pixels += pixels;
   const capture = take(region);
   try {
-    let img = await captureWithin(capture);
-    if (!fit) {
-      const dataUrl = img.toDataURL();
-      if (dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX) return { ok: false, error: "capture output budget exceeded" };
-      return { ok: true, dataUrl };
-    }
-    // A region: scaled to the output budget, then JPEG and smaller steps
-    // when a busy page's PNG is still too large.
-    const size = img.getSize();
-    let { width, height } = captureFitSize(size);
-    if (width < size.width) img = img.resize({ width, height, quality: "good" });
-    let dataUrl = img.toDataURL();
-    for (let step = 0; dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX && step < 4; step += 1) {
-      if (step > 0) {
-        width = Math.max(1, Math.floor(width * 0.75));
-        height = Math.max(1, Math.floor(height * 0.75));
-        img = img.resize({ width, height, quality: "good" });
-      }
-      dataUrl = `data:image/jpeg;base64,${img.toJPEG(85).toString("base64")}`;
-    }
-    if (dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX) return { ok: false, error: "capture output budget exceeded" };
-    return { ok: true, dataUrl };
+    return packPart(await captureWithin(capture), fit);
   } catch (err) {
     if (err instanceof CapturePageTimeoutError) {
       budget.abandoned += 1;

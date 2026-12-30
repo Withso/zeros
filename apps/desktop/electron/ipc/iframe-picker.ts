@@ -619,11 +619,12 @@ async function performCaptureRegion(
     request.rect,
     frameBounds,
     win.getContentBounds(),
+    win.webContents.getZoomFactor?.() ?? 1,
   );
   if (!region) {
     return { ok: false, error: "clamped to empty rect" };
   }
-  return capturePart({ region, fit: request.fit === true, zoom: win.webContents.getZoomFactor?.() ?? 1, take: (part) => win.webContents.capturePage(part) }, budget);
+  return capturePart({ region, fit: request.fit === true, take: (part) => win.webContents.capturePage(part) }, budget);
 }
 
 export function registerIframePickerCommands(opts: {
