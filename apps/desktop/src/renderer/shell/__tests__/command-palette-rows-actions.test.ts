@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Workspace } from "../../platform/git";
+import type { ChatThread } from "../../state/store";
 import type { Project } from "../../state/projects-store";
 import {
   actionPaletteEntries,
+  messagePaletteEntries,
   openInPaletteEntries,
   paletteCapabilities,
   selectPaletteEntries,
@@ -137,6 +139,50 @@ describe("workspace rows", () => {
     });
     expect(entries.map((entry) => entry.label)).toEqual(["chatted", "committed", "old"]);
     expect(entries[0]?.timestamp).toBe(900);
+  });
+
+  it("ranks the exact workspace above messages and ignores matching text in unrelated rows", () => {
+    const url = "https://github.com/acme/widgets/pull/42";
+    const rows = [
+      workspace("boston", { prNumber: 42, prState: "ready", prUrl: url }),
+      workspace("other", { title: url, prNumber: 42, prUrl: url.replace("acme", "other") }),
+      workspace("unknown", { prNumber: 42 }),
+    ];
+    const entries = workspacePaletteEntries(rows, [], "active");
+    const message = messagePaletteEntries(
+      [{ chatId: "chat", msgId: "msg", line: url, createdAt: 1 }],
+      [{ id: "chat", folder: rows[0].path, title: "Login" } as ChatThread], rows, rows,
+    );
+    expect(message).toHaveLength(1);
+    const results = selectPaletteEntries([...message, ...entries], "all", url);
+    expect(results.map(entry => entry.group)).toEqual(["Workspaces", "Messages"]);
+    expect(results[0]).toMatchObject({ label: "boston", workspace: { pulls: [{ number: 42 }] } });
+    expect(selectPaletteEntries([...message, ...entries.filter(entry => entry.label !== "boston")], "all", url)).toEqual(message);
+    expect(selectPaletteEntries(entries, "all", "github.com/acme").map(entry => entry.label)).toEqual([url]);
+  });
+
+  it("finds a secondary Cloud repository by shorthand but skips another computer", () => {
+    const url = "https://github.com/acme/widgets/pull/42";
+    const repo = { repository: "acme/widgets", folder: "widgets", target: cloud.path + "/widgets",
+      branch: "fix", baseBranch: "main", prNumber: 42, prState: null, prUrl: url };
+    const entries = workspacePaletteEntries([
+      { ...cloud, repositories: [{ ...repo, repository: "acme/site", folder: "site", target: cloud.path + "/site", prUrl: null }, repo] },
+      workspace("remote", { placement: "remote", prNumber: 42, prUrl: url }),
+    ], [], "active");
+    expect(selectPaletteEntries(entries, "all", "ACME/widgets#42").map(entry => entry.label)).toEqual(["cloud"]);
+    expect(selectPaletteEntries(entries, "all", "acme/widget#42")).toEqual([]);
+  });
+
+  it("uses the origin only for missing links, including archived organization Local rows", () => {
+    const rows = [
+      workspace("legacy", { organizationId: "org", archivedAt: 1, prNumber: 42 }),
+      workspace("renamed", { archivedAt: 1, prNumber: 42, prUrl: "https://github.com/new/widgets/pull/42" }),
+    ];
+    const projects = [{ ...project, originUrl: "git@github.com:Acme/Widgets.git" }];
+    const find = (filter: "active" | "archived") =>
+      selectPaletteEntries(workspacePaletteEntries(rows, projects, filter), "workspaces", "acme/widgets#42");
+    expect(find("active")).toEqual([]);
+    expect(find("archived").map(entry => entry.label)).toEqual(["legacy"]);
   });
 
   it("finds a workspace by its pull request number, with or without #", () => {

@@ -15,6 +15,7 @@ import {
 } from "../features/settings/settings-section-availability";
 import type { Project } from "../state/projects-store";
 import type { OwnSection } from "../state/sidebar-sections";
+import { parsePrSearch, workspaceMatchesPr } from "./pr/pr-url-match";
 import { projectDisplayName } from "../state/project-identity";
 import type { ShortcutId } from "../../../shared/shortcut-table";
 import { shortcutText } from "../state/shortcuts";
@@ -1322,6 +1323,7 @@ export function selectPaletteEntries(
   category: PaletteCategory,
   query: string,
 ): PaletteEntry[] {
+  const pr = parsePrSearch(query);
   const words = foldSearchText(query).split(/\s+/).filter(Boolean);
   const phrase = words.join(" ");
   const searching = words.length > 0;
@@ -1345,6 +1347,11 @@ export function selectPaletteEntries(
   for (const entry of entries) {
     if (!everywhere && entry.category !== category) continue;
     if (!searching && (entry.searchOnly || (everywhere && entry.category === "design"))) continue;
+    if (pr && entry.target.type === "workspace") {
+      if (workspaceMatchesPr(pr, entry.target.workspace, entry.workspace?.project?.originUrl))
+        matches.push({ entry, index: matches.length, rank: -1 });
+      continue;
+    }
     let rank = !searching
       ? 0
       : entry.matched
