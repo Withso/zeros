@@ -176,8 +176,8 @@ describe.each([["a frame of the window", frame], ["a page of another computer", 
   });
 });
 
-/** Something else than a web page: no address and no origin, only whoever shows it knows it. */
-it("asks for neither a web address nor an origin, and leaves it to the page's side who is heard", async () => {
+/** Something else than a web page, that only whoever shows it knows. */
+it("leaves it to the page's side who is heard, and asks for no origin around pins, Space and pictures", async () => {
   const posts: string[] = [], captured: unknown[] = [], documents = { current: 0 };
   let hear: Parameters<PickerPage["listen"]>[0] = () => {}, picker!: ReturnType<typeof usePagePicker>;
   const page: PickerPage = {
