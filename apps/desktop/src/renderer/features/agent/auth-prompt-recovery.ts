@@ -61,7 +61,7 @@ export function newestUserRow(messages: readonly AgentMessage[]): AgentTextMessa
 }
 
 /** The message Retry and Resume send again. A turn that another chat's note joined still belongs to the person's own
- * message in it. `opening`: the turn's first message, when it lies outside `messages`. */
+ * message in it, or to Auto-fix's note that opened it. `opening`: the turn's first message, when it lies outside `messages`. */
 export function lastUserPrompt(
   messages: readonly AgentMessage[],
   opening?: AgentMessage | null,
@@ -71,7 +71,8 @@ export function lastUserPrompt(
   const turnId = newest.localNote && newest.steeredTurnId;
   if (!turnId) return newest;
   const isOwn = (message: AgentMessage | null | undefined): message is AgentTextMessage =>
-    isSentPrompt(message) && !message.localNote && !message.localFrom && (message.steeredTurnId ?? message.id) === turnId;
+    isSentPrompt(message) && !message.localFrom && !joinedAsNote(message) && (!message.localNote || isAutoFixNote(message)) &&
+    (message.steeredTurnId ?? message.id) === turnId;
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (isOwn(message)) return message;

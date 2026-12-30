@@ -57,6 +57,12 @@ describe("the turn of a note about a failed check, after it stopped", () => {
     expect(buttons([note("done"), failure("provider-error")])).toEqual([]);
   });
 
+  it("offers the same when another chat's note joined it", () => {
+    const joined = { ...note("done"), id: "joined", steeredTurnId: "note" } as AgentMessage;
+    expect(buttons([note("check"), joined, failure("provider-error")])).toEqual(["Retry"]);
+    expect(buttons([note("check"), joined, failure("rate-limited", RESET)])).toEqual([expect.stringMatching(/^Resume at /)]);
+  });
+
   it("offers to resume it when its usage limit resets", () => {
     expect(buttons([note("check"), failure("rate-limited", RESET)])).toEqual([expect.stringMatching(/^Resume at /)]);
   });

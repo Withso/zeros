@@ -488,6 +488,7 @@ describe("limitStop", () => {
     const check = prompt("note", { localNote: { chatId: "chat", title: "Fix", agentId: "claude", link: "zeros://chat/chat", event: "check" } });
     expect(module.limitStop(session([prompt("turn"), answer, { ...check, steeredTurnId: "turn" }, limit("turn", RESET)]))).toMatchObject({ prompt: { id: "turn" } });
     expect(module.limitStop(session([...stopped, check, limit("note", RESET)]))).toMatchObject({ prompt: { id: "note" } });
+    expect(module.limitStop(session([...stopped, check, note("note", "other"), limit("note", RESET)]))).toMatchObject({ prompt: check });
     // A note that joined the turn isn't the person's message. One that opened its own turn, or joined such a turn, is all there is.
     expect(module.limitStop(session([prompt("turn"), answer, note("turn"), limit("turn", RESET)]))).toMatchObject({ prompt: { id: "turn" }, events: [answer, limit("turn", RESET)] });
     expect(module.limitStop(session([...stopped, note(undefined, "own"), limit("own", RESET)]))).toMatchObject({ prompt: { id: "own" } });

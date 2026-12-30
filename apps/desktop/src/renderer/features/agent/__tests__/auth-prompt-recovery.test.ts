@@ -177,6 +177,7 @@ describe("the chat's last message", () => {
   const row = (id: string, patch: Partial<AgentTextMessage> = {}): AgentTextMessage => ({ id, kind: "text", role: "user", text: id, createdAt: 1, ...patch });
   const from = { chatId: "child", title: "Research", agentId: "codex", link: "zeros://chat/child" };
   const note = (id: string, steeredTurnId?: string) => row(id, { steeredTurnId, localNote: { ...from, event: "done", status: "completed" } });
+  const check = (steeredTurnId?: string) => row("check", { steeredTurnId, localNote: { ...from, event: "check" } });
   const own = row("own"), agent = row("agent", { localFrom: from }), other = row("other");
   it.each<[string, AgentTextMessage[], AgentTextMessage | undefined, string | undefined]>([
     ["the person's", [other, own], undefined, "own"],
@@ -189,6 +190,11 @@ describe("the chat's last message", () => {
     ["the note that opened the turn", [own, note("n")], undefined, "n"],
     ["the note, when a note opened the turn", [own, note("n"), note("m", "n")], undefined, "m"],
     ["the note, when another agent opened the turn", [own, agent, note("n", "agent")], undefined, "n"],
+    ["Auto-fix's note, when it opened the turn", [own, check(), note("n", "check")], undefined, "check"],
+    ["Auto-fix's note, outside the loaded part", [note("n", "check")], check(), "check"],
+    ["the person's in the turn that Auto-fix opened", [check(), row("steer", { steeredTurnId: "check" }), note("n", "check")], undefined, "steer"],
+    ["the person's, when both kinds of notes joined", [own, check("own"), note("n", "own"), check("own")], undefined, "own"],
+    ["the note, when Auto-fix only joined its turn", [note("n"), check("n"), note("m", "n")], undefined, "m"],
     ["the note, when the opening belongs to another turn", [note("n", "gone")], own, "n"],
     ["another agent's", [own, agent], own, "agent"],
     ["the opening of a long turn", [], own, "own"],

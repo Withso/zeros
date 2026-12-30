@@ -571,6 +571,13 @@ describe("a note of Auto-fix about a failed check", () => {
     expect(h.dependencies.publishChat).not.toHaveBeenCalled();
   });
 
+  it.each([["Retry", {}], ["Resume", { resumeAs: { id: "resume-1-note" } }]])("is asked for by %s also when another chat's note joined its turn", async (_name, extra) => {
+    const h = harness({ messages: [prompt, output, note, { ...joinedNote, id: "joined", steeredTurnId: note.id }] });
+    await retry(h, note, extra);
+    expect(h.dependencies.askAutoFix).toHaveBeenCalledExactlyOnceWith(source.id);
+    expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
+  });
+
   it("isn't asked for while the chat works, or once the person wrote again", async () => {
     const h = harness({ messages: [note] });
     h.sessions.getCloseActivity.mockReturnValue({ running: true, queuedCount: 0 });
