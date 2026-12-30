@@ -6,18 +6,20 @@ export interface HiddenPorts {
   storage: Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
   online(cwd: string): boolean;
   follow(cwd: string, listener: () => void): () => void;
-  /** Rejects when it can't be sent. */
-  kill(sessionId: string): Promise<void>;
+  /** Whether it is gone for certain. */
+  end(sessionId: string, cwd: string): Promise<boolean>;
 }
 
 export const HIDDEN_PREFIX = "zeros:command-terminals:";
 /** The computer itself ends what nobody asked about for this long. */
 const OWED_MS = 24 * 60 * 60_000;
+const AGAIN_MS = 10_000;
 
 export class HiddenSessions {
   private readonly sessions = new Map<string, Hidden>();
   private readonly places = new Map<string, () => void>();
   private readonly ending = new Set<string>();
+  private again: ReturnType<typeof setTimeout> | undefined;
   private window: string | undefined;
 
   constructor(private readonly ports: HiddenPorts) {}
@@ -71,22 +73,25 @@ export class HiddenSessions {
   }
 
   dispose(): void {
+    clearTimeout(this.again);
     for (const off of this.places.values()) off();
     this.places.clear();
   }
 
-  private async endNow(sessionId: string): Promise<void> {
+  private async endNow(sessionId: string, cwd: string): Promise<void> {
     this.ending.add(sessionId);
-    const sent = await this.ports.kill(sessionId).then(() => true, () => false);
+    const gone = await this.ports.end(sessionId, cwd).catch(() => false);
     this.ending.delete(sessionId);
-    if (sent && this.sessions.delete(sessionId)) this.settle();
+    if (gone && this.sessions.delete(sessionId)) return this.settle();
+    clearTimeout(this.again);
+    this.again = setTimeout(() => this.settle(), AGAIN_MS);
   }
 
   private settle(): void {
     for (const { sessionId, cwd, owed } of [...this.sessions.values()]) {
       if (owed === undefined || this.ending.has(sessionId)) continue;
       if (Date.now() - owed > OWED_MS) this.sessions.delete(sessionId);
-      else if (this.ports.online(cwd)) void this.endNow(sessionId);
+      else if (this.ports.online(cwd)) void this.endNow(sessionId, cwd);
     }
     const waiting = new Set([...this.sessions.values()].filter(hidden => hidden.owed !== undefined).map(hidden => hidden.cwd));
     for (const [cwd, off] of this.places) if (!waiting.has(cwd)) { this.places.delete(cwd); off(); }

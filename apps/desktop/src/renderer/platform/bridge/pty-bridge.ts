@@ -244,6 +244,18 @@ export function bridgePtyKill(
   return Promise.resolve();
 }
 
+/** Ends one that started with a command. True once its computer says that it is gone: a connection that died and that nobody
+ * noticed yet takes the message all the same. */
+export async function bridgePtyEnd(bridge: RuntimeClient, { sessionId, cwd }: { sessionId: string; cwd: string }): Promise<boolean> {
+  await bridgePtyKill(bridge, { sessionId });
+  const command = { attach: true as const };
+  if (remoteTerminals(sessionId)) return (await bridgePtyCommand(bridge, { sessionId, cwd, cols: 80, rows: 24, command })).refused === "not-found";
+  const reply = await bridge.requestConnected({ type: "PTY_CREATE", sessionId, cwd, command } as Partial<BridgeMessage> & { type: string }, 15_000) as unknown as PtyCreatedLike;
+  if (notFound(reply)) return true;
+  bridge.send({ type: "PTY_KILL", sessionId } as Partial<BridgeMessage> & { type: string });
+  return false;
+}
+
 /** Use the engine's resolved CLI so the embedded terminal runs the same binary; otherwise defer to the login shell PATH. */
 export async function bridgeResolveAgentBinary(
   bridge: RuntimeClient,

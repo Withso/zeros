@@ -2,14 +2,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { HIDDEN_PREFIX, HiddenSessions } from "../hidden-sessions";
 
-let online: Set<string>, killed: string[], deaf: boolean, followers: Map<string, () => void>;
+let online: Set<string>, killed: string[], deaf: boolean, silent: boolean, followers: Map<string, () => void>;
 const window_ = () => new HiddenSessions({
-  storage: localStorage, online: cwd => online.has(cwd), kill: async id => { killed.push(id); if (deaf) throw new Error("Not connected"); },
+  storage: localStorage, online: cwd => online.has(cwd), end: async id => { killed.push(id); if (deaf) throw new Error("Not connected"); return !silent; },
   follow: (cwd, listener) => { followers.set(cwd, listener); return () => { followers.delete(cwd); }; },
 });
 const sent = async () => { for (let i = 0; i < 5; i++) await null; };
 const written = (name: string) => JSON.parse(localStorage.getItem(HIDDEN_PREFIX + name) ?? "[]").map(({ sessionId }: { sessionId: string }) => sessionId);
-beforeEach(() => { localStorage.clear(); online = new Set(["/repo"]); killed = []; deaf = false; followers = new Map(); });
+beforeEach(() => { localStorage.clear(); online = new Set(["/repo"]); killed = []; deaf = silent = false; followers = new Map(); });
 
 it("writes down what a window has until it ended or somebody opened it", async () => {
   const one = window_();
@@ -72,6 +72,28 @@ it("stops trying after a day", async () => {
     one.end("a", "/repo");
     await sent();
     expect([killed, written("one"), followers.size]).toEqual([["a"], [], 0]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("tells it again until its computer says that it is gone", async () => {
+  vi.useFakeTimers();
+  try {
+    const one = window_();
+    one.own("one");
+    silent = true;
+    one.add("a", "/repo");
+    one.end("a", "/repo");
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect([killed, written("one")]).toEqual([["a", "a", "a"], ["a"]]);
+    silent = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([killed, written("one"), followers.size]).toEqual([["a", "a", "a", "a"], [], 0]);
+    silent = true;
+    one.end("b", "/repo");
+    await vi.advanceTimersByTimeAsync(0);
+    one.dispose();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(killed.slice(4)).toEqual(["b"]);
   } finally { vi.useRealTimers(); }
 });
 

@@ -6,7 +6,7 @@ vi.mock("../../../platform/pty", () => ({
   onPtyData: async () => () => {}, onPtyExit: async () => () => {},
   ptyCommand: async (args: { sessionId: string; command: object }) => { engine.asked.push(args); return { sessionId: args.sessionId, state: engine.answer }; },
 }));
-vi.mock("../../../platform/bridge/pty-bridge", async original => ({ ...await original<object>(), bridgePtyKill: (_bridge: unknown, { sessionId }: { sessionId: string }) => { engine.killed.push(sessionId); } }));
+vi.mock("../../../platform/bridge/pty-bridge", async original => ({ ...await original<object>(), bridgePtyEnd: async (_bridge: unknown, { sessionId }: { sessionId: string }) => { engine.killed.push(sessionId); return true; } }));
 vi.mock("../../../platform/bridge/active-bridge", async original => ({ ...await original<object>(), getActiveBridge: () => ({}) }));
 vi.mock("../place", () => ({ placeOnline: () => engine.online, placeGone: () => false, followPlace: () => () => {}, terminalIn: (_cwd: string, name: string) => name, wakePlace: async () => true }));
 

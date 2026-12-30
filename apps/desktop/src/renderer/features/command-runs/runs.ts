@@ -1,5 +1,5 @@
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
-import { bridgePtyKill } from "../../platform/bridge/pty-bridge";
+import { bridgePtyEnd } from "../../platform/bridge/pty-bridge";
 import { onPtyData, onPtyExit, ptyCommand, ptyStopCommand } from "../../platform/pty";
 import { onTerminalFoldersCleared } from "../../shell/terminal/terminal-store";
 import { onChatsDeleted } from "../../state/deleted-chats";
@@ -17,10 +17,9 @@ const hidden = new HiddenSessions({
   get storage() { return window.localStorage; },
   online: placeOnline,
   follow: (cwd, listener) => followPlace(cwd, listener),
-  kill: async sessionId => {
+  end: async (sessionId, cwd) => {
     const bridge = getActiveBridge();
-    if (!bridge) throw new Error("Not connected");
-    await bridgePtyKill(bridge, { sessionId });
+    return !!bridge && bridgePtyEnd(bridge, { sessionId, cwd });
   },
 });
 let owned = false;
