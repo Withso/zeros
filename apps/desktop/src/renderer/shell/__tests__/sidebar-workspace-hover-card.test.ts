@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   checkedOutBranch: vi.fn(),
   cloudStatus: vi.fn(),
   availability: vi.fn(),
+  waitingId: null as string | null,
+  hydrate: vi.fn(async (_id: string) => {}),
   chats: [] as unknown[],
   sessions: {} as Record<string, unknown>,
   activity: null as "running" | "waiting" | null,
@@ -32,7 +34,10 @@ vi.mock("../../state/workbench-availability", () => ({
   useWorkbenchAvailability: mocks.availability,
 }));
 vi.mock("../../features/team/organization-capabilities", () => ({ localWorkShowsEverywhere: () => false }));
-vi.mock("../../features/agent/sessions-hooks", () => ({ useOptionalAgentSessions: () => null }));
+vi.mock("../../features/agent/sessions-hooks", () => {
+  const actions = { hydrateChat: mocks.hydrate };
+  return { useOptionalAgentSessions: () => actions };
+});
 vi.mock("../../features/agent/sessions-store", () => ({
   useSessionsStore: (selector: (state: { sessions: Record<string, unknown> }) => unknown) => selector({ sessions: mocks.sessions }),
   useAnyChatWorking: () => false,
@@ -40,7 +45,7 @@ vi.mock("../../features/agent/sessions-store", () => ({
 }));
 vi.mock("../../features/remote-hosts/remote-preview", () => ({ useRemotePreview: (key: string | null) => { mocks.remotePreview(key); return key ? mocks.remote : { chat: null, messages: [] }; } }));
 vi.mock("../pr/remote-checkout", () => ({ useRemoteCheckout: () => mocks.computer }));
-vi.mock("../sidebar-cloud-live", () => ({ useCloudLiveTurn: () => mocks.liveTurn }));
+vi.mock("../sidebar-cloud-live", () => ({ useCloudLiveTurn: () => mocks.liveTurn, useCloudWaitingChat: () => mocks.waitingId }));
 vi.mock("../../features/repositories/use-repository-remote", () => ({ useRepositoryRemote: (_root: string, originUrl: string | null) => ({ remoteUrl: originUrl }) }));
 vi.mock("../../state/local-main-workspace", () => ({ isLocalMainWorkspace: () => false }));
 vi.mock("../../state/store", () => ({ useWorkspaceStore: (selector: (state: { chats: unknown[] }) => unknown) => selector({ chats: mocks.chats }) }));
@@ -114,6 +119,8 @@ beforeEach(() => {
   }));
   cloudStatuses.clear();
   connections.clear();
+  mocks.hydrate.mockClear();
+  mocks.waitingId = null;
   mocks.chats = [];
   mocks.sessions = {};
   mocks.activity = null;
@@ -231,6 +238,92 @@ describe("sidebar workspace hover activity", () => {
     };
   }
   const time = () => host.querySelector("time")?.getAttribute("datetime");
+
+  it.each([
+    ["Personal", "/personal", null],
+    ["organization Local", "/org", "org-1"],
+    ["Cloud", cloudPath, "org-1"],
+  ])("uses one waiting %s chat for the title, question and clock while work continues", async (_, path, owner) => {
+    seed(path);
+    mocks.activity = "running";
+    const target = workspace(path, path, "main", owner);
+    const prompt = "<b>Which API?</b> " + "x".repeat(250);
+    const ask = (prompt: string) => ({ request: { blocking: false, questions: [{ prompt }] } });
+    const slot = { messages: [unfinished], pendingQuestions: [ask("First?"), ask(prompt)] };
+    mocks.sessions.titled = slot;
+    await show(target, untitledAt);
+    expect(host.textContent).toContain("Fix the checksFirst?");
+    expect(time()).toBe(new Date(rowAt).toISOString());
+    expect(mocks.hydrate).toHaveBeenCalledExactlyOnceWith("titled");
+    slot.pendingQuestions.shift();
+    await show(target);
+    const line = host.querySelector("div.truncate");
+    expect(line?.textContent).toBe(prompt);
+    expect(line?.getAttribute("title")).toBe(prompt);
+    expect(line?.childElementCount).toBe(0);
+    slot.pendingQuestions.shift();
+    await show(target);
+    expect(host.textContent).not.toContain("Fix the checks");
+  });
+
+  it("reads the pending plan but leaves a permission's command in place", async () => {
+    const target = workspace("local", "/personal", "main", null);
+    seed(target.path);
+    const toolCall = { title: "ExitPlanMode", rawInput: { plan: "# Check contrast\nDetails" } };
+    mocks.sessions.untitled = { messages: [unfinished], pendingPermission: { request: { toolCall } } };
+    await show(target);
+    expect(host.textContent).toContain("Check contrast");
+    mocks.sessions.untitled = { messages: [unfinished], pendingPermission: { request: { toolCall: unfinished } } };
+    await show(target);
+    expect(host.textContent).toContain(unfinished.title);
+  });
+
+  it("reads only the waiting Cloud chat on cold hover and follows a change of waiting chat", async () => {
+    const target = workspace(cloudPath, cloudPath, "main", "org-1");
+    seed(cloudPath);
+    mocks.liveTurn = "waiting";
+    mocks.waitingId = "titled";
+    mocks.sessions = {};
+    await show(target, untitledAt);
+    expect(mocks.hydrate).toHaveBeenCalledExactlyOnceWith("titled");
+    const question = { ...unfinished, toolKind: "question", title: "User input",
+      rawInput: { questions: [{ prompt: "Should search find archived items?" }] } };
+    const stopped = { ...question, rawInput: { questions: [{ prompt: "Previous turn?" }] } };
+    const user = { kind: "text", role: "user", text: "Try again" };
+    const answered = { ...stopped, rawOutput: { zerosQuestion: { outcome: "answered" } } };
+    mocks.sessions.titled = { messages: [stopped, user, answered, question, unfinished] };
+    await show(target, untitledAt);
+    expect(host.textContent).toContain("Fix the checksShould search find archived items?");
+    expect(time()).toBe(new Date(rowAt).toISOString());
+    expect(mocks.hydrate).toHaveBeenCalledTimes(1);
+    mocks.waitingId = "untitled";
+    mocks.sessions.untitled = { messages: [{ ...question, rawInput: { questions: [{ question: "Next?" }] } }] };
+    await show(target);
+    expect(host.textContent).toContain("Next?");
+    expect(host.textContent).not.toContain("Should search");
+    mocks.liveTurn = mocks.waitingId = null;
+    await show(target);
+    expect(host.textContent).not.toContain("Should search");
+  });
+
+  it("reads a live Cloud plan before it is parked", async () => {
+    seed(cloudPath);
+    mocks.liveTurn = "waiting";
+    mocks.waitingId = "titled";
+    mocks.sessions.titled = { messages: [{ ...unfinished, toolKind: "switch_mode", title: "ExitPlanMode",
+      status: "pending", rawInput: { plan: "## Fix the tests" } }] };
+    await show(workspace(cloudPath, cloudPath, "main", "org-1"));
+    expect(host.textContent).toContain("Fix the checksFix the tests");
+  });
+
+  it("finds a parked Cloud plan even after its turn ended", async () => {
+    seed(cloudPath);
+    mocks.chats.push({ id: "recent", folder: cloudPath, title: "Other chat", updatedAt: untitledAt });
+    mocks.sessions.titled = { messages: [{ ...unfinished, toolKind: "switch_mode", title: "ExitPlanMode",
+      status: "pending", rawInput: { plan: "## Fix the tests" }, rawOutput: { zerosPlanReview: "review" } }] };
+    await show(workspace(cloudPath, cloudPath, "main", "org-1"));
+    expect(host.textContent).toContain("Fix the checksFix the tests");
+  });
 
   it.each([
     ["a stopped", () => { cloudStatuses.set(cloudPath, "stopped"); }],

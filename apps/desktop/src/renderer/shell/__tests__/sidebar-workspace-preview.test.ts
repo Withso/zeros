@@ -89,3 +89,32 @@ describe("latest activity preview", () => {
     expect(sidebarPreviewText([])).toBe("");
   });
 });
+
+describe("saved questions and plans", () => {
+  const tool = { id: "ask", kind: "tool", toolCallId: "ask", title: "AskUserQuestion",
+    toolKind: "question", status: "completed", createdAt: 1, updatedAt: 2 } as const;
+
+  it.each(["AskUserQuestion", "request_user_input"])("keeps the words of %s until the next message", title => {
+    const answered = { ...tool, title, rawInput: { questions: [{ question: "Which\nAPI?" }, { question: "Next?" }] } };
+    expect(sidebarPreviewText([answered], { settled: true })).toBe("Which API?");
+    expect(sidebarPreviewText([answered, text("Continuing")])).toBe("Continuing");
+  });
+
+  it("uses the first heading or first line without rendering plan markup", () => {
+    const plan = { ...tool, title: "ExitPlanMode", toolKind: "switch_mode" } as const;
+    const preview = (body: string) => sidebarPreviewText([{ ...plan, rawInput: { plan: body } }]);
+    expect(preview("Preface\n## Check **contrast** in [light](url) and `dark` ##\n# Later")).toBe("Check contrast in light and dark");
+    expect(preview("\n  - **Add checks**\nNext")).toBe("Add checks");
+    expect(sidebarPreviewText([{ ...plan, title: "Expand permissions" }])).toBe("Expand permissions");
+  });
+
+  it("preserves the existing title of a connected tool approval", () => {
+    const approval = { prompt: "Allow this?", presentation: "one_click_approval" };
+    expect(sidebarPreviewText([{ ...tool, title: "Browser use", rawInput: { questions: [approval] } }])).toBe("Browser use");
+  });
+
+  it("skips incomplete internal names when older history lacks the input", () => {
+    expect(sidebarPreviewText([text("Earlier"), tool])).toBe("Earlier");
+    expect(sidebarPreviewText([text("Earlier"), { ...tool, title: "ExitPlanMode", toolKind: "switch_mode" }])).toBe("Earlier");
+  });
+});

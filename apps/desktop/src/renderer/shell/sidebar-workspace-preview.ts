@@ -1,7 +1,11 @@
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 
-import type { AgentMessage } from "../features/agent/use-agent-session";
+import { Lexer, type Token } from "marked";
+import { readParkedCloudPlan } from "../features/agent/cloud-plan-review";
+import { questionPromptsFromToolInput } from "../features/agent/pending-question-tools";
+import { isCursorPlan, isPlanReviewRequest, readPlan } from "../features/agent/renderers/plan-body";
+import { readQuestionStamp, type AgentMessage, type AgentSessionState, type AgentToolMessage } from "../features/agent/use-agent-session";
 import { toolPresentationReady } from "../features/agent/renderers/tool-readiness";
 import { nativeToolTitle } from "../features/agent/renderers/native-tool-presentation";
 import { hasUntitledChatName } from "../features/agent/pristine-chat";
@@ -18,16 +22,88 @@ export function sidebarPreviewChat(
   workspace: Workspace,
   chatIds: readonly string[],
   chats: readonly ChatThread[],
-  { skipUntitled = false }: { skipUntitled?: boolean } = {},
+  { skipUntitled = false, waitingId }: { skipUntitled?: boolean; waitingId?: string | null } = {},
 ): ChatThread | null {
   let latest: ChatThread | null = null;
   for (const chat of chats) {
     if (chat.archived || chat.kind === "terminal" || !chatIds.includes(chat.id) ||
-        !folderIsWithinRoot(chat.folder, workspace.path) ||
-        skipUntitled && hasUntitledChatName(chat)) continue;
+        !folderIsWithinRoot(chat.folder, workspace.path)) continue;
+    if (chat.id === waitingId) return chat;
+    if (skipUntitled && hasUntitledChatName(chat)) continue;
     if (!latest || chat.updatedAt > latest.updatedAt) latest = chat;
   }
   return latest;
+}
+
+function plainTokens(tokens: Token[]): string {
+  return tokens.map(token => {
+    if (token.type === "html") return "";
+    if ("tokens" in token && token.tokens) return plainTokens(token.tokens);
+    return "text" in token ? token.text : " ";
+  }).join("");
+}
+
+function planTitle(plan: string): string {
+  const heading = /^[ \t]{0,3}#{1,6}[ \t]+(.+)$/m.exec(plan);
+  const line = heading ? heading[1].replace(/[ \t]+#+[ \t]*$/, "")
+    : plan.trimStart().split(/\r?\n/, 1)[0].replace(/^(?:[-*+>]|\d+[.)])\s+/, "");
+  return plainTokens(Lexer.lexInline(line));
+}
+
+function oneLine(text: string): string {
+  return text.trim().replace(/\s+/g, " ").slice(0, 400);
+}
+
+function questionText(tool: AgentToolMessage): string {
+  const input = tool.rawInput as { questions?: { presentation?: unknown }[] } | null;
+  if (input?.questions?.[0]?.presentation === "one_click_approval") return "";
+  const prompt = questionPromptsFromToolInput(tool.rawInput)[0] ?? readQuestionStamp(tool.rawOutput)?.answers?.[0]?.prompt;
+  return typeof prompt === "string" ? prompt : "";
+}
+
+function toolPreview(tool: AgentToolMessage): string {
+  if (tool.toolKind === "question") {
+    const prompt = questionText(tool);
+    if (prompt || /^(AskUserQuestion|request_user_input)$/i.test(tool.title)) return prompt;
+  }
+  if (tool.toolKind === "switch_mode" || isCursorPlan(tool)) {
+    const plan = readPlan(tool.rawInput);
+    if (plan) return planTitle(plan);
+    if (/^ExitPlanMode$/i.test(tool.title)) return "";
+  }
+  return nativeToolTitle(tool) ?? tool.title;
+}
+
+export function sidebarSessionPreview(slot: AgentSessionState, path: string, settled: boolean, cloudWaiting: boolean): string {
+  for (const { request } of slot.pendingQuestions ?? []) {
+    const question = request.questions.find(q => q.presentation !== "one_click_approval" && q.prompt.trim());
+    if (question) return oneLine(question.prompt);
+  }
+  const permission = slot.pendingPermission?.request;
+  if (permission && isPlanReviewRequest(permission)) {
+    const plan = readPlan(permission.toolCall.rawInput);
+    if (plan) return oneLine(planTitle(plan));
+  }
+  // Only a live wait for this chat distinguishes a cold question from a stopped call.
+  if (cloudWaiting && !permission) {
+    let first = "";
+    let plan: string | null = null;
+    for (let i = slot.messages.length - 1; i >= 0; i--) {
+      const message = slot.messages[i];
+      if (message.kind === "text" && message.role === "user" && !message.queued) break;
+      if (message.kind !== "tool" || message.parentToolId ||
+          (message.status !== "pending" && message.status !== "in_progress")) continue;
+      if (message.toolKind === "switch_mode") plan ??= readPlan(message.rawInput);
+      if (message.toolKind !== "question" || readQuestionStamp(message.rawOutput)) continue;
+      const prompt = questionText(message);
+      if (prompt) first = prompt;
+    }
+    if (first) return oneLine(first);
+    if (plan) return oneLine(planTitle(plan));
+  }
+  const parked = readParkedCloudPlan(path, slot.messages);
+  if (parked) return oneLine(planTitle(parked.text));
+  return sidebarPreviewText(slot.messages, { settled });
 }
 
 /** Plain, bounded text only: never mount a transcript or render provider HTML
@@ -50,11 +126,11 @@ export function sidebarPreviewText(
       text = message.text;
     } else if (message.kind === "tool" && toolPresentationReady(message) &&
         !(settled && (message.status === "pending" || message.status === "in_progress"))) {
-      text = nativeToolTitle(message) ?? message.title;
+      text = toolPreview(message);
     } else if (message.kind === "error_notice") {
       text = sanitizeProviderDisplayText(message.message);
     }
-    const preview = text.trim().replace(/\s+/g, " ").slice(0, 400);
+    const preview = oneLine(text);
     if (preview) return preview;
   }
   return "";
