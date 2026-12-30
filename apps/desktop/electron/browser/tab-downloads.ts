@@ -74,9 +74,10 @@ export class TabDownloads {
   /** The accounts of Cloud previews and of pages of other computers, also of
    * tabs that are closed by now. */
   private readonly accounts = new WeakMap<DownloadSource, Set<string>>();
-  /** Pages of other computers: whose tab each is, and whose each session. */
+  /** Pages of other computers: whose tab each is, and whose each session.
+   * Null: that person signed out. */
   private readonly pages = new WeakMap<WebContents, string>();
-  private readonly elsewhere = new WeakMap<Session, string>();
+  private readonly elsewhere = new Map<Session, string | null>();
   private readonly fromElsewhere = new WeakSet<DownloadSource>();
   /** The sites each tab showed lately, by its frame's name. The tab that
    * changed last comes last. By session, since `localhost:3000` is another
@@ -209,6 +210,8 @@ export class TabDownloads {
   leavePages(signedOut: boolean): void {
     for (const [key, tab] of [...this.tabs]) if (tab.elsewhere) this.leave(key);
     if (!signedOut) return;
+    // A click of the last moment: its file comes when the page is gone.
+    for (const session of this.elsewhere.keys()) this.elsewhere.set(session, null);
     for (const source of this.options.downloads.sources()) {
       if (this.fromElsewhere.has(source)) this.options.downloads.stopAll(source);
     }
@@ -242,6 +245,7 @@ export class TabDownloads {
     // Electron names no window for a page that is gone by the time the
     // server answers.
     if (session && this.elsewhere.has(session)) {
+      if (this.elsewhere.get(session) === null) return null;
       const known = contents ? this.pages.get(contents) : undefined;
       const frameName = known ?? this.lastWith(session, item.getInitiatorOrigin());
       if (!frameName) return null;

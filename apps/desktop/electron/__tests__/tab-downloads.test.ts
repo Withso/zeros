@@ -313,6 +313,16 @@ describe("a tab whose page runs on another computer", () => {
     // The tab goes on, with a new page.
     expect(starts(there, view1(there)).source).not.toBe(source);
   });
+
+  it("takes no file any more that was only on its way when the person signed out", () => {
+    const there = new EventEmitter(), contents = view1(there), late = (from?: EventEmitter) => starts(there, from, { url: "blob:http://localhost:3000/1" }).event.preventDefault.mock.calls.length;
+    page.tabs.leavePages(false);
+    expect([late(contents), late()]).toEqual([0, 0]);
+    page.tabs.leavePages(true);
+    expect([late(contents), late()]).toEqual([1, 1]);
+    expect(page.emitted).toEqual([]);
+    expect(late(view1(there))).toBe(0);
+  });
 });
 
 describe("clicks", () => {
