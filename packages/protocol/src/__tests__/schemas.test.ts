@@ -881,6 +881,18 @@ describe("parseBridgeMessage — trust-boundary validation", () => {
       expect(() => parseBridgeMessage({ ...b, ...fields })).toThrow(/output/);
   });
 
+  it("accepts a command on PTY_CREATE only as one to run, attach to or show, in a shared terminal", () => {
+    const b = { ...base, source: "browser" as const, type: "PTY_CREATE", sessionId: "s" };
+    for (const command of [{ run: "ls\npwd" }, { attach: true }, { show: true }])
+      expect(parseBridgeMessage({ ...b, command })).toMatchObject({ command });
+    for (const fields of [{ command: "ls" }, { command: { run: " " } }, { command: { run: "a\0b" } }, { command: { run: "ls", show: true } }, { command: { attach: false } }, { command: {} },
+      { command: { run: "ls" }, ephemeral: true }, { command: { run: "ls" }, ephemeral: true, loginProvider: "claude" }])
+      expect(() => parseBridgeMessage({ ...b, ...fields })).toThrow(/command/);
+    const kill = { ...b, type: "PTY_KILL" };
+    expect(parseBridgeMessage({ ...kill, stop: true })).toMatchObject({ stop: true });
+    expect(() => parseBridgeMessage({ ...kill, stop: false })).toThrow(/stop/);
+  });
+
   it("accepts a scrollback size on PTY_CREATE only as a whole byte count", () => {
     const b = { ...base, source: "browser" as const, type: "PTY_CREATE", sessionId: "s" };
     expect(parseBridgeMessage({ ...b, scrollbackBytes: 5 * 1024 * 1024 })).toMatchObject({ scrollbackBytes: 5 * 1024 * 1024 });

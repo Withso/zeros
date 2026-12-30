@@ -228,9 +228,10 @@ const gitActions = new Set<string>(CLOUD_V2_CLIENT_OPERATIONS.filter(op => op.st
 function personInput(frame: unknown, write: TerminalWrite | null): boolean {
   if (write) return write.source === "browser" && typeof write.id === "string" && Number.isFinite(write.timestamp) &&
     !!write.sessionId && !!write.data && (write.inputSource === "user" || write.inputSource === undefined);
-  const request = frame as { type?: unknown; id?: unknown; op?: unknown; params?: { fetch?: unknown } } | null;
+  const request = frame as { type?: unknown; id?: unknown; op?: unknown; params?: { fetch?: unknown }; command?: { run?: unknown } } | null;
   if (!request || typeof request.id !== "string" || !request.id || request.id.length > 256) return false;
   if (request.type === "AGENT_PROMPT" || request.type === "AGENT_STEER") return true;
+  if (request.type === "PTY_CREATE") return typeof request.command?.run === "string";
   if (request.type !== "WORKSPACE_REQUEST" || typeof request.op !== "string") return false;
   if (request.op === "git.repoBranchCatalog") return request.params?.fetch === true;
   return request.op === "file.write" || request.op === "workspace.prepareGithub" || request.op === "workspace.rerunSetup" || gitActions.has(request.op);

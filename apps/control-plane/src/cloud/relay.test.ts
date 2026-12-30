@@ -930,6 +930,32 @@ describe("cloud v2 relay", () => {
     }
   });
 
+  it("counts a command that a person runs, not the apps that open, follow or stop it", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const frames: unknown[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const item = JSON.parse(String(raw));
+      if (item.t === "frame") frames.push(item.frame);
+    }));
+    const client = await app();
+    for (const [fields, count] of [
+      [{ type: "PTY_CREATE", id: "open" }, 0],
+      [{ type: "PTY_CREATE", id: "run", command: { run: "npm test" } }, 1],
+      [{ type: "PTY_CREATE", id: "attach", command: { attach: true } }, 1],
+      [{ type: "PTY_CREATE", id: "show", command: { show: true } }, 1],
+      [{ type: "PTY_KILL", id: "stop", stop: true }, 1],
+    ] as const) {
+      now += 60_000;
+      const frame = { source: "browser", timestamp: 1, sessionId: "terminal", ...fields };
+      client.send(JSON.stringify(frame));
+      await vi.waitFor(() => expect(frames.at(-1)).toEqual(frame));
+      expect(mark).toHaveBeenCalledTimes(count);
+    }
+  });
+
   it("forwards typing and legacy prompts while sharing one activity mark per room per minute", async () => {
     let now = Date.now();
     deps.now = () => now;

@@ -214,6 +214,8 @@ export interface HostEnginePort {
   /** False on a host without terminals, or without the providers' own logins. */
   readonly terminalsEnabled?: boolean;
   readonly fullTerminalsEnabled?: boolean;
+  /** Whether a terminal can open with a command to run. */
+  readonly terminalCommandsEnabled?: boolean;
   terminalConnection?(controllerId: string, connected: boolean): void;
   recheckTerminals?(): void;
   recheckAgents?(): void;
@@ -2742,7 +2744,7 @@ export class HostAdapter {
     const signIn = !!port.signIn && port.signInEnabled !== false;
     const has: Record<HostFeature, boolean> = {
       handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, standingGithub: this.offersGithub(), approvals: !!this.deps.keptApprovals, handouts: offersHandovers(this.deps) && !!this.deps.handouts, handedWork: offersHandovers(this.deps), scripts: !!this.deps.scripts, previews: !!this.deps.previews, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
-      terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
+      terminals, terminalCommands: terminals && !!port.terminalCommandsEnabled, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       names: !!port.renameChat, rewinds: !!this.deps.rewinds && !!port.forgetSession && !!this.prompts, archive: !!this.deps.archives, agents: !!port.listAgents, chatAgent: !!port.chatAgent, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, attachments: !!this.deps.attachments, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
