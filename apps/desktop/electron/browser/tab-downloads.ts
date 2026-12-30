@@ -1,11 +1,13 @@
 // Downloads of the person's own Browser tabs and of separate preview windows.
 // Tabs are frames of the app window and share its session, so what the app
 // saves itself (Save, Download, exports) arrives at the same place and is told
-// apart here, by the frame it comes from.
+// apart here, by the frame it comes from. A page of another computer has
+// contents of its own, in a session that nothing else uses.
 
 import type { DownloadItem, Session, WebContents, WebFrameMain } from "electron";
 
 import { downloadQuestion, type DownloadView, type TabDownload } from "../../shared/browser-downloads";
+import type { AccountsLeft } from "../ipc/commands/auth-session";
 import { downloadSite, pageTitle } from "./download-address";
 import { isPress, type DownloadClicks } from "./download-clicks";
 import type { BrowserDownloads, DownloadSource } from "./downloads";
@@ -51,7 +53,17 @@ interface Tab {
   source: DownloadSource;
   frameName: string;
   inWindow: boolean;
+  elsewhere: boolean;
   page: Page;
+}
+
+interface Origin {
+  key: string;
+  frameName: string;
+  /** Null when the page is gone already. */
+  top: WebFrameMain | null;
+  window: PreviewWindow | null;
+  elsewhere: boolean;
 }
 
 export class TabDownloads {
@@ -59,13 +71,20 @@ export class TabDownloads {
   private readonly sessions = new WeakSet<Session>();
   /** Cards of tabs. The agent's downloads are answered in its chat only. */
   private readonly shown = new Set<string>();
-  /** The accounts of Cloud previews, also of tabs that are closed by now. */
+  /** The accounts of Cloud previews and of pages of other computers, also of
+   * tabs that are closed by now. */
   private readonly accounts = new WeakMap<DownloadSource, Set<string>>();
+  /** Pages of other computers: whose tab each is, and whose each session.
+   * Null: that person signed out. */
+  private readonly pages = new WeakMap<WebContents, string>();
+  private readonly elsewhere = new Map<Session, string | null>();
+  private readonly fromElsewhere = new WeakSet<DownloadSource>();
   /** The sites each tab showed lately, by its frame's name. The tab that
-   * changed last comes last. */
-  private readonly sites = new Map<string, readonly string[]>();
+   * changed last comes last. By session, since `localhost:3000` is another
+   * page on each computer. */
+  private readonly sites = new WeakMap<Session, Map<string, readonly string[]>>();
   /** What failed while no window could say so. Null: one listens. */
-  private missed: TabDownload[] | null = null;
+  private missed: { source: DownloadSource; download: TabDownload }[] | null = null;
 
   constructor(private readonly options: TabDownloadsOptions) {}
 
@@ -74,12 +93,13 @@ export class TabDownloads {
     if (this.sessions.has(session)) return;
     this.sessions.add(session);
     session.on("will-download", (event, item, contents, frame) => {
-      const page = this.pageOf(item, contents, frame);
+      const page = this.pageOf(session, item, contents, frame);
       if (page === undefined) return;
       if (page === null) {
         event.preventDefault();
         return;
       }
+      if (this.options.clicks.replaces(page.source.key)) this.options.downloads.dropQuestions(page.source);
       void this.options.downloads.start(item, page.source);
     });
   }
@@ -99,15 +119,19 @@ export class TabDownloads {
     contents.on("did-frame-navigate", (_event, url, _code, _status, isMain, processId, routingId) => {
       const frame = this.options.frameById(processId, routingId);
       const page = this.ownPage(contents, frame, isMain);
-      if (page) this.options.clicks.arrive(page);
-      const site = httpOrigin(url);
-      const name = site && frame && this.tabName(frame, contents.mainFrame);
-      if (!name) return;
-      const sites = [...(this.sites.get(name) ?? []).filter((known) => known !== site), site];
-      this.sites.delete(name);
-      this.sites.set(name, sites.slice(-MAX_SITES));
-      if (this.sites.size > MAX_TABS) this.sites.delete(this.sites.keys().next().value!);
+      const left = page && this.options.clicks.arrive(page) ? this.tabs.get(page) : undefined;
+      if (left) this.options.downloads.dropQuestions(left.source);
+      const name = this.pages.get(contents) ?? (frame && this.tabName(frame, contents.mainFrame));
+      if (name) this.visited(contents.session, name, url);
     });
+  }
+
+  /** The same for a page of another computer. Call it before the page loads. */
+  watchPage(contents: WebContents, frameName: string, account: string): void {
+    this.pages.set(contents, frameName);
+    this.elsewhere.set(contents.session, account);
+    this.watchSession(contents.session);
+    this.watchWindow(contents);
   }
 
   /** The person sent a tab, or a separate preview window, somewhere from
@@ -117,9 +141,31 @@ export class TabDownloads {
     else if (!page.startsWith(DESIGN_FRAME)) this.options.clicks.send(page);
   }
 
+  /** The app loads a tab's page anew by itself. */
+  renew(frameName: string): void {
+    this.options.clicks.renew(frameName);
+  }
+
+  private visited(session: Session, frameName: string, url: string): void {
+    const site = httpOrigin(url);
+    if (!site) return;
+    let tabs = this.sites.get(session);
+    if (!tabs) this.sites.set(session, (tabs = new Map()));
+    const sites = [...(tabs.get(frameName) ?? []).filter((known) => known !== site), site];
+    tabs.delete(frameName);
+    tabs.set(frameName, sites.slice(-MAX_SITES));
+    if (tabs.size > MAX_TABS) tabs.delete(tabs.keys().next().value!);
+  }
+
+  /** The tab that showed this site last. A closed-off frame has none. */
+  private lastWith(session: Session | undefined, initiator: string): string | null {
+    const tabs = session && this.sites.get(session);
+    return [...(tabs ?? [])].reverse().find(([, sites]) => initiator === "null" || sites.includes(initiator))?.[0] ?? null;
+  }
+
   /** Whether the app itself saves this file, so that nothing here counts. */
   isAppDownload(item: DownloadItem, contents: WebContents | null | undefined, frame: WebFrameMain | null): boolean {
-    return this.keyOf(item, contents, frame) === undefined;
+    return this.originOf(null, item, contents, frame) === undefined;
   }
 
   answer(id: string, allow: boolean, count: number): boolean {
@@ -137,7 +183,7 @@ export class TabDownloads {
   /** What a window that loads now has to show: what failed meanwhile, and what
    * is still open. A preview window asks itself. */
   open(): TabDownload[] {
-    const missed = this.missed ?? [];
+    const missed = (this.missed ?? []).map(({ download }) => download);
     this.missed = null;
     return [...missed, ...this.options.downloads.views().flatMap(({ source, view }) => {
       const tab = [...this.tabs.values()].find((each) => each.source === source);
@@ -163,11 +209,26 @@ export class TabDownloads {
     for (const key of [...this.tabs.keys()]) this.leave(key);
   }
 
-  /** Nothing more comes from the Cloud previews of an account that signed out. */
-  signOut(account: string): void {
+  /** The person may not see pages of other computers any more: their questions
+   * count as no. What loads ends with the connection, or here without a word
+   * when the person signed out. */
+  leavePages(signedOut: boolean): void {
+    for (const [key, tab] of [...this.tabs]) if (tab.elsewhere) this.leave(key);
+    if (!signedOut) return;
+    // A click of the last moment: its file comes when the page is gone.
+    for (const session of this.elsewhere.keys()) this.elsewhere.set(session, null);
     for (const source of this.options.downloads.sources()) {
-      if (this.accounts.get(source)?.has(account)) this.options.downloads.stopAll(source);
+      if (this.fromElsewhere.has(source)) this.options.downloads.stopAll(source);
     }
+  }
+
+  /** Nothing more comes from the pages of an account that isn't signed in any
+   * more, and nobody who signs in next hears of its files. */
+  signOut(left: AccountsLeft): void {
+    const isGone = (source: DownloadSource) => [...(this.accounts.get(source) ?? [])]
+      .some((account) => "signedOut" in left ? account === left.signedOut : !left.held.includes(account));
+    if (this.missed) this.missed = this.missed.filter(({ source }) => !isGone(source));
+    for (const source of this.options.downloads.sources()) if (isGone(source)) this.options.downloads.stopAll(source);
   }
 
   private leave(key: string): void {
@@ -179,18 +240,27 @@ export class TabDownloads {
   }
 
   /** Undefined: not a page's. Null: a page's, but nobody knows of which tab.
-   * `top` is null when the page is gone already. */
-  private keyOf(
+   * `session`: null for the app window's own. */
+  private originOf(
+    session: Session | null,
     item: DownloadItem,
     contents: WebContents | null | undefined,
     frame: WebFrameMain | null,
-  ): { key: string; frameName: string; top: WebFrameMain | null; window: PreviewWindow | null } | null | undefined {
+  ): Origin | null | undefined {
     // Electron names no window for a page that is gone by the time the
     // server answers.
+    if (session && this.elsewhere.has(session)) {
+      if (this.elsewhere.get(session) === null) return null;
+      const known = contents ? this.pages.get(contents) : undefined;
+      const frameName = known ?? this.lastWith(session, item.getInitiatorOrigin());
+      if (!frameName) return null;
+      return { key: frameName, frameName, top: (known && contents?.mainFrame) || null, window: null, elsewhere: true };
+    }
     if (contents && contents !== this.options.appContents()) {
       const window = this.options.previewWindow(contents);
-      return window && { key: windowKey(contents), frameName: window.frameName, top: contents.mainFrame, window }
-        || undefined;
+      return window
+        ? { key: windowKey(contents), frameName: window.frameName, top: contents.mainFrame, window, elsewhere: false }
+        : undefined;
     }
     const top = contents ? topFrame(frame, contents.mainFrame) : null;
     if (top === "app") return undefined;
@@ -199,53 +269,63 @@ export class TabDownloads {
       // page's. Its address says so too.
       const initiator = item.getInitiatorOrigin();
       if (initiator !== "null" && (!/^https?:/.test(initiator) || this.options.isAppUrl(`${initiator}/`))) return undefined;
-      const frameName = [...this.sites].reverse().find(([, sites]) => initiator === "null" || sites.includes(initiator))?.[0];
-      return frameName ? { key: frameName, frameName, top: null, window: null } : null;
+      const frameName = this.lastWith(session ?? this.options.appContents()?.session, initiator);
+      return frameName ? { key: frameName, frameName, top: null, window: null, elsewhere: false } : null;
     }
     const frameName = this.options.tabFrameName(top, contents.mainFrame);
     if (!frameName || frameName.startsWith(DESIGN_FRAME)) return undefined;
-    return { key: frameName, frameName, top, window: null };
+    return { key: frameName, frameName, top, window: null, elsewhere: false };
   }
 
-  private pageOf(item: DownloadItem, contents: WebContents | null | undefined, frame: WebFrameMain | null): Tab | null | undefined {
-    const found = this.keyOf(item, contents, frame);
+  private pageOf(
+    session: Session,
+    item: DownloadItem,
+    contents: WebContents | null | undefined,
+    frame: WebFrameMain | null,
+  ): Tab | null | undefined {
+    const found = this.originOf(session, item, contents, frame);
     if (!found) return found;
-    const { key, frameName, top, window } = found;
+    const { key, frameName, top, window, elsewhere } = found;
     const url = top ? (readable(() => top.url) ?? "") : item.getInitiatorOrigin();
     const page: Page = {
       url,
-      title: async () => (window ? contents?.getTitle() : top?.executeJavaScript("document.title", false)),
+      title: async () => (window || elsewhere ? contents?.getTitle() : top?.executeJavaScript("document.title", false)),
     };
     let tab = this.tabs.get(key);
     if (tab) tab.page = page;
     else {
-      tab = { frameName, inWindow: window !== null, page, source: this.source(key, frameName, window) };
+      tab = { frameName, inWindow: window !== null, elsewhere, page, source: this.source(key, frameName, window, elsewhere) };
       this.tabs.set(key, tab);
+      if (elsewhere) this.fromElsewhere.add(tab.source);
       if (window) contents?.once("destroyed", () => this.leave(key));
     }
-    for (const address of [url, item.getURL()]) {
-      const account = this.options.grantOf(address)?.account;
+    // There, an address of a preview here is another page.
+    const accounts = elsewhere
+      ? [this.elsewhere.get(session)]
+      : [url, item.getURL()].map((address) => this.options.grantOf(address)?.account);
+    for (const account of accounts) {
       if (account) this.accounts.set(tab.source, (this.accounts.get(tab.source) ?? new Set()).add(account));
     }
     return tab;
   }
 
-  private source(key: string, frameName: string, window: PreviewWindow | null): DownloadSource {
+  private source(key: string, frameName: string, window: PreviewWindow | null, elsewhere: boolean): DownloadSource {
     const page = () => this.tabs.get(key)?.page;
     const emit = (view: DownloadView) => {
       this.shown.add(view.id);
       while (this.shown.size > MAX_SHOWN) this.shown.delete(this.shown.values().next().value!);
-      if (this.missed && view.state === "failed") this.missed = [...this.missed, { ...view, frameName }].slice(-MAX_MISSED);
-      else this.options.emit({ ...view, frameName });
+      const download = { ...view, frameName };
+      if (this.missed && view.state === "failed") this.missed = [...this.missed, { source, download }].slice(-MAX_MISSED);
+      else this.options.emit(download);
     };
     const sheet = window && new Sheet(window, (id, allow, count) => this.options.downloads.answer(id, allow, count));
-    return {
+    const source: DownloadSource = {
       key,
       isNewClick: (gesture) => this.options.clicks.isNew(key, gesture),
       answered: () => this.options.clicks.answered(key),
       site: (url) => {
         const site = downloadSite(url, page()?.url ?? "");
-        return site && this.options.grantOf(site) ? null : site;
+        return site && !elsewhere && this.options.grantOf(site) ? null : site;
       },
       title: async () => {
         const { url, title } = page() ?? {};
@@ -257,9 +337,12 @@ export class TabDownloads {
         emit(view);
       },
     };
+    return source;
   }
 
   private focusedPage(contents: WebContents): string | null {
+    const elsewhere = this.pages.get(contents);
+    if (elsewhere) return elsewhere;
     const window = contents === this.options.appContents() ? null : this.options.previewWindow(contents);
     if (window) return windowKey(contents);
     return readable(() => this.tabName(contents.focusedFrame, contents.mainFrame));
@@ -267,7 +350,7 @@ export class TabDownloads {
 
   /** The page whose own frame this is, not one inside it. */
   private ownPage(contents: WebContents, frame: WebFrameMain | null | undefined, isMain: boolean): string | null {
-    if (contents !== this.options.appContents()) return isMain ? windowKey(contents) : null;
+    if (contents !== this.options.appContents()) return isMain ? (this.pages.get(contents) ?? windowKey(contents)) : null;
     return frame && readable(() => frame.parent) === contents.mainFrame ? this.tabName(frame, contents.mainFrame) : null;
   }
 

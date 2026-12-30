@@ -42,7 +42,7 @@ function setup() {
   const downloads = {
     start: vi.fn(async (_item: unknown, source: DownloadSource) => { started.push(source); }),
     sources: vi.fn((): DownloadSource[] => []),
-    answer: vi.fn(() => true), stop: vi.fn(() => true), stopAll: vi.fn(), leave: vi.fn(), savedPath: vi.fn(() => null),
+    answer: vi.fn(() => true), stop: vi.fn(() => true), stopAll: vi.fn(), dropQuestions: vi.fn(), leave: vi.fn(), savedPath: vi.fn(() => null),
     views: vi.fn((): { source: DownloadSource; view: DownloadView }[] => []),
   };
   const ask = vi.fn<PreviewWindow["ask"]>();
@@ -213,8 +213,125 @@ describe("cards of a tab", () => {
     const { source: nobody } = page.start(frame("zeros-browser-tab-5", `${NOBODY}/`, page.mainFrame));
     page.downloads.sources.mockReturnValue([cloud!, closed!, local!, other!, nobody!]);
     page.tabs.closeTabs(["zeros-browser-tab-3"]);
-    page.tabs.signOut("account-1");
+    page.tabs.signOut({ signedOut: "account-1" });
     expect(page.downloads.stopAll.mock.calls).toEqual([[cloud], [closed]]);
+    page.downloads.stopAll.mockClear();
+    page.tabs.signOut({ held: ["account-1", "account-2"] });
+    expect(page.downloads.stopAll).not.toHaveBeenCalled();
+    page.tabs.signOut({ held: ["account-1"] });
+    expect(page.downloads.stopAll.mock.calls).toEqual([[other]]);
+  });
+});
+
+describe("a tab whose page runs on another computer", () => {
+  const ELSEWHERE = "zeros-browser-elsewhere:tab-1";
+  const goes = (contents: EventEmitter, url: string) => {
+    contents.emit("did-start-navigation", { frame: null, isMainFrame: true, isSameDocument: false });
+    contents.emit("did-frame-navigate", {}, url, 200, "OK", true, 1, 1);
+  };
+  const view1 = (session: EventEmitter, name = ELSEWHERE, url = "http://localhost:3000/orders") => {
+    const contents = Object.assign(new EventEmitter(), { mainFrame: frame("", url, null), focusedFrame: null, session, getTitle: () => "Orders there" });
+    page.tabs.watchPage(contents as unknown as WebContents, name, "account-2");
+    goes(contents, url);
+    return contents;
+  };
+  const starts = (session: EventEmitter, contents: EventEmitter | undefined, input: { url?: string; initiator?: string } = {}) => {
+    const event = { preventDefault: vi.fn() }, before = page.started.length;
+    session.emit("will-download", event, {
+      getURL: () => input.url ?? "http://localhost:3000/report.csv", getInitiatorOrigin: () => input.initiator ?? "http://localhost:3000",
+    }, contents, null);
+    return { event, source: page.started[before] };
+  };
+
+  it("asks in that tab with the address it shows, and names a file after its title", async () => {
+    const there = new EventEmitter(), contents = view1(there);
+    for (const url of ["http://localhost:3000/a.csv", "blob:http://localhost:3000/1", "data:text/csv,a", "blob:null/1"]) {
+      const { source } = starts(there, contents, { url });
+      expect([source!.key, source!.site(url)]).toEqual([ELSEWHERE, "http://localhost:3000"]);
+      expect(await source!.title()).toBe("Orders there");
+    }
+    expect([there.listenerCount("will-download"), new Set(page.started).size]).toEqual([1, 1]);
+    page.started[0]!.show(view("ask"));
+    expect(page.emitted).toEqual([{ ...view("ask"), frameName: ELSEWHERE }]);
+    expect(page.tabs.answer("download-1", true, 1)).toBe(true);
+  });
+
+  it("keeps the same address on this Mac and on two computers apart, also when the page has moved on", () => {
+    page.shows(frame("zeros-browser-tab-7", "http://localhost:3000/", page.mainFrame));
+    const studio = new EventEmitter(), mini = new EventEmitter();
+    view1(studio);
+    view1(mini, "zeros-browser-elsewhere:tab-2");
+    expect(starts(studio, undefined).source!.key).toBe(ELSEWHERE);
+    expect(starts(mini, undefined).source!.key).toBe("zeros-browser-elsewhere:tab-2");
+    expect(page.start(null, { initiator: "http://localhost:3000", contents: null }).source!.key).toBe("zeros-browser-tab-7");
+    expect(starts(studio, undefined, { initiator: "http://localhost:4000" }).event.preventDefault).toHaveBeenCalledOnce();
+    // Nothing of the app itself is ever loaded there.
+    expect(starts(studio, undefined, { initiator: "" }).event.preventDefault).toHaveBeenCalledOnce();
+  });
+
+  it("counts a click in the page", () => {
+    const contents = view1(new EventEmitter()), press = vi.spyOn(page.clicks, "press");
+    contents.emit("before-mouse-event", {}, { type: "mouseUp", clickCount: 1 });
+    contents.emit("before-input-event", {}, { type: "keyDown", key: "Enter" });
+    contents.emit("before-input-event", {}, { type: "keyDown", key: "a" });
+    expect(press.mock.calls).toEqual([[ELSEWHERE], [ELSEWHERE]]);
+  });
+
+  it("counts where the person sends it, and not where the page goes by itself", () => {
+    const there = new EventEmitter(), contents = view1(there), isNew = () => starts(there, contents).source!.isNewClick(false);
+    expect([isNew(), isNew()]).toEqual([true, false]);
+    goes(contents, "http://localhost:3000/orders");
+    expect(isNew()).toBe(false);
+    page.tabs.send(ELSEWHERE);
+    expect([isNew(), isNew()]).toEqual([true, false]);
+    contents.emit("did-frame-navigate", {}, "https://ads.example/", 200, "OK", false, 1, 2);
+    expect(isNew()).toBe(false);
+    // The page that arrives is another one than the page it was sent from.
+    goes(contents, "http://localhost:3000/orders");
+    expect([isNew(), isNew()]).toEqual([true, false]);
+  });
+
+  it("replaces what the page still asks when the app loads it anew, without a click", () => {
+    const there = new EventEmitter(), contents = view1(there), { source } = starts(there, contents);
+    expect(source!.isNewClick(false)).toBe(true);
+    page.tabs.renew(ELSEWHERE);
+    expect(page.downloads.dropQuestions).not.toHaveBeenCalled();
+    goes(contents, "http://localhost:3000/orders");
+    expect(page.downloads.dropQuestions.mock.calls).toEqual([[source]]);
+    expect(starts(there, contents).source!.isNewClick(false)).toBe(false);
+  });
+
+  it("is no preview of this Mac, also at the same address", () => {
+    page.grants.set("http://localhost:3000", "account-1");
+    const there = new EventEmitter(), { source } = starts(there, view1(there));
+    page.downloads.sources.mockReturnValue([source!]);
+    expect(source!.site("http://localhost:3000/report.csv")).toBe("http://localhost:3000");
+    page.tabs.signOut({ signedOut: "account-1" });
+    expect(page.downloads.stopAll).not.toHaveBeenCalled();
+  });
+
+  it("ends its questions when it may not be seen any more, and also what loads when the person signs out", () => {
+    const there = new EventEmitter(), { source } = starts(there, view1(there)), { source: closed } = starts(there, view1(there, "zeros-browser-elsewhere:tab-2"));
+    const { source: local } = page.start(frame("zeros-browser-tab-7", "http://localhost:3000/", page.mainFrame));
+    page.downloads.sources.mockReturnValue([source!, closed!, local!]);
+    page.tabs.closeTabs(["zeros-browser-elsewhere:tab-2"]);
+    page.downloads.leave.mockClear();
+    page.tabs.leavePages(false);
+    expect([page.downloads.leave.mock.calls, page.downloads.stopAll.mock.calls]).toEqual([[[source, { stopLoading: false }]], []]);
+    page.tabs.leavePages(true);
+    expect(page.downloads.stopAll.mock.calls).toEqual([[source], [closed]]);
+    // The tab goes on, with a new page.
+    expect(starts(there, view1(there)).source).not.toBe(source);
+  });
+
+  it("takes no file any more that was only on its way when the person signed out", () => {
+    const there = new EventEmitter(), contents = view1(there), late = (from?: EventEmitter) => starts(there, from, { url: "blob:http://localhost:3000/1" }).event.preventDefault.mock.calls.length;
+    page.tabs.leavePages(false);
+    expect([late(contents), late()]).toEqual([0, 0]);
+    page.tabs.leavePages(true);
+    expect([late(contents), late()]).toEqual([1, 1]);
+    expect(page.emitted).toEqual([]);
+    expect(late(view1(there))).toBe(0);
   });
 });
 
@@ -244,7 +361,10 @@ describe("where the person sends a tab", () => {
     page.shows(own);
     expect(isNew(own)).toBe(false);
     page.tabs.send("zeros-browser-tab-1");
+    expect(isNew(own)).toBe(true);
+    // A frame in the page moves on by itself, and is not the page.
     page.shows(frame("ad", "https://ads.example/", own));
+    expect(isNew(own)).toBe(false);
     page.shows(own, "https://shop.example/");
     expect([isNew(own), isNew(own)]).toEqual([true, false]);
     page.shows(own);
@@ -271,6 +391,29 @@ describe("where the person sends a tab", () => {
     page.starts(own, inPage);
     page.shows(own);
     expect(isNew(own)).toBe(false);
+  });
+
+  it("ends the old question when the new page or file is there, and only then", () => {
+    const own = tab(), { source } = page.start(own), dropped = () => page.downloads.dropQuestions.mock.calls.splice(0);
+    page.shows(own);
+    expect(dropped()).toEqual([]);
+    page.tabs.send("zeros-browser-tab-1");
+    page.starts(own);
+    // Stop, or an answer that never comes: the page that asked is still there.
+    page.shows(frame("ad", "https://ads.example/", own));
+    expect(dropped()).toEqual([]);
+    page.shows(own);
+    expect(dropped()).toEqual([]);
+    page.tabs.send("zeros-browser-tab-1");
+    page.shows(own, "https://shop.example/");
+    expect(dropped()).toEqual([[source]]);
+    page.start(own);
+    expect(dropped()).toEqual([]);
+    page.tabs.send("zeros-browser-tab-1");
+    page.starts(own);
+    page.start(own);
+    page.start(own);
+    expect(dropped()).toEqual([[source]]);
   });
 
   it("counts in a separate preview window too, and nowhere on the Design canvas", () => {
@@ -308,6 +451,36 @@ describe("while there is no window", () => {
     expect(page.tabs.open()).toEqual([]);
     source.show(view("failed", { id: "download-3" }));
     expect(page.emitted.at(-1)).toMatchObject({ id: "download-3", state: "failed" });
+  });
+
+  it("forgets what belonged to an account that isn't signed in any more, and keeps the rest", () => {
+    const fails = (source: DownloadSource, id: string) => source.show(view("failed", { id }));
+    const kept = () => page.tabs.open().map(({ id }) => id);
+    const preview = page.start(frame("zeros-browser-tab-2", `${GRANT}/orders`, page.mainFrame)).source!;
+    const there = new EventEmitter();
+    const contents = Object.assign(new EventEmitter(), { mainFrame: frame("", "http://localhost:3000/", null), focusedFrame: null, session: there, getTitle: () => "" });
+    page.tabs.watchPage(contents as unknown as WebContents, "zeros-browser-elsewhere:tab-3", "account-2");
+    there.emit("will-download", { preventDefault: vi.fn() }, { getURL: () => "http://localhost:3000/a.csv", getInitiatorOrigin: () => "" }, contents, null);
+    const elsewhere = page.started.at(-1)!, local = inTab();
+    const all = () => {
+      page.tabs.awaitWindow();
+      fails(preview, "preview");
+      fails(elsewhere, "elsewhere");
+      fails(local, "local");
+    };
+    all();
+    page.tabs.signOut({ signedOut: "account-1" });
+    expect(kept()).toEqual(["elsewhere", "local"]);
+    all();
+    page.tabs.signOut({ signedOut: "account-2" });
+    expect(kept()).toEqual(["preview", "local"]);
+    // A session that was ended from elsewhere shows only when somebody signs in.
+    all();
+    page.tabs.signOut({ held: ["account-1", "account-2"] });
+    expect(kept()).toEqual(["preview", "elsewhere", "local"]);
+    all();
+    page.tabs.signOut({ held: ["account-3"] });
+    expect(kept()).toEqual(["local"]);
   });
 
   it("keeps no more than fit", () => {

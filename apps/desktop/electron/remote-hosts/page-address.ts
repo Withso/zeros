@@ -17,6 +17,12 @@ export function pageTarget(host: string, port: number): PageTarget | null {
   return isIP(name) && !open(name) ? null : { kind: "public", name, port };
 }
 
+/** As its proxy names it: a port of that computer, or null. */
+export function portOf(value: string): number | null {
+  const url = new URL(value), host = url.hostname.replace(/\.$/, "");
+  return host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "[::1]" ? Number(url.port) || (url.protocol === "https:" ? 443 : 80) : null;
+}
+
 /** Of a cloud machine, and in none of the ranges that nobody reaches from outside. */
 const METADATA = new Set(["168.63.129.16"]);
 /** `64:ff9b::/96`: how a network without IPv4 writes an IPv4 address. It is judged as that one. */
