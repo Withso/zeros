@@ -48,8 +48,19 @@ export function codexQuestionFeatureArgs(): string[] {
   return ["-c", "features.default_mode_request_user_input=true", "-c", "suppress_unstable_features_warning=true"];
 }
 
+const MCP_QUESTIONS = {
+  sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: true,
+} as const;
+
+function allowsMcpQuestions(policies: readonly unknown[] | null | undefined): boolean {
+  return !Array.isArray(policies) || policies.some(policy => {
+    const switches = policy?.granular;
+    return switches && Object.entries(MCP_QUESTIONS).every(([key, value]) => switches[key] === value);
+  });
+}
+
 interface CodexPermissionPolicy {
-  approvalPolicy: "untrusted" | "on-request" | "never";
+  approvalPolicy: "untrusted" | "on-request" | "never" | { granular: typeof MCP_QUESTIONS };
   sandboxMode: "workspace-write" | "danger-full-access" | "read-only";
   sandboxPolicy: { type: "dangerFullAccess" } | { type: "readOnly"; networkAccess: boolean } |
     { type: "workspaceWrite"; writableRoots: string[]; networkAccess: boolean; excludeTmpdirEnvVar: boolean; excludeSlashTmp: boolean };
@@ -57,7 +68,7 @@ interface CodexPermissionPolicy {
 
 export type CodexPermissionModeId = "ask" | "auto-edit" | "full-access" | "read-only";
 
-export function codexModePolicy(modeId: CodexPermissionModeId): CodexPermissionPolicy {
+export function codexModePolicy(modeId: CodexPermissionModeId, requirements?: CodexPolicyRequirements | null): CodexPermissionPolicy {
   switch (modeId) {
     case "ask":
       return {
@@ -87,7 +98,7 @@ export function codexModePolicy(modeId: CodexPermissionModeId): CodexPermissionP
       };
     case "full-access":
       return {
-        approvalPolicy: "never",
+        approvalPolicy: allowsMcpQuestions(requirements?.allowedApprovalPolicies) ? { granular: { ...MCP_QUESTIONS } } : "never",
         sandboxMode: "danger-full-access",
         sandboxPolicy: { type: "dangerFullAccess" },
       };
@@ -102,7 +113,7 @@ export function codexModePolicy(modeId: CodexPermissionModeId): CodexPermissionP
 
 /** The approval and sandbox allow-lists of Codex `configRequirements/read`
  * (requirements.toml, MDM or the ChatGPT workspace). A null or absent list is
- * unrestricted; values Zeros never sends (granular approvals) are ignored. */
+ * unrestricted. */
 export interface CodexPolicyRequirements {
   allowedApprovalPolicies?: readonly unknown[] | null;
   allowedSandboxModes?: readonly unknown[] | null;
@@ -157,10 +168,10 @@ export function codexAnyModeAllowed(
 }
 
 export function codexModeAllowed(modeId: CodexPermissionModeId, requirements: CodexPolicyRequirements | null | undefined): boolean {
-  const { approvalPolicy, sandboxMode } = codexModePolicy(modeId);
+  const { approvalPolicy, sandboxMode } = codexModePolicy(modeId, requirements);
   const approvals = requirements?.allowedApprovalPolicies;
   const sandboxes = requirements?.allowedSandboxModes;
-  return (!Array.isArray(approvals) || approvals.includes(approvalPolicy)) &&
+  return (!Array.isArray(approvals) || typeof approvalPolicy === "object" || approvals.includes(approvalPolicy)) &&
     (!Array.isArray(sandboxes) || sandboxes.includes(sandboxMode));
 }
 
@@ -196,6 +207,6 @@ export function codexPolicyBlockedMessage(
   if (!modeId) {
     return `Your organization's Codex policy allows none of Zeros' permission modes. ${allowed} Ask your administrator to allow one.`;
   }
-  const { approvalPolicy, sandboxMode } = codexModePolicy(modeId);
-  return `Your organization's Codex policy does not allow the "${modeId}" permission mode (approval "${approvalPolicy}", sandbox "${sandboxMode}"). ${allowed} Choose another mode.`;
+  const { approvalPolicy, sandboxMode } = codexModePolicy(modeId, requirements);
+  return `Your organization's Codex policy does not allow the "${modeId}" permission mode (approval "${typeof approvalPolicy === "string" ? approvalPolicy : "granular"}", sandbox "${sandboxMode}"). ${allowed} Choose another mode.`;
 }

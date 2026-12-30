@@ -18,7 +18,7 @@ import { retainProviderFailure } from "../../provider-failure";
 import { WorkspaceError } from "../../workspace/scope";
 import { unsupportedInputNotice } from "../shared/unsupported-input";
 import { CLOUD_INPUT_TIMEOUT_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
-import { answerMcpElicitation, buildMcpElicitationQuestion, mcpElicitationAuditInput, type McpElicitationRequestLike } from "@zeros/protocol/mcp-elicitation";
+import { answerMcpElicitation, codexFullAccessElicitation, buildMcpElicitationQuestion, mcpElicitationAuditInput, type McpElicitationRequestLike } from "@zeros/protocol/mcp-elicitation";
 import { driverTiming } from "../../agent-timings";
 import { JsonRpcProcess, RpcError } from "../shared/json-rpc-process";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
@@ -44,6 +44,7 @@ interface CodexOptions {
 }
 
 interface Turn {
+  policy: ReturnType<typeof codexModePolicy>;
   input: ReturnType<typeof nativeInput>;
   review?: boolean;
   retryTimer?: ReturnType<typeof setTimeout>;
@@ -167,11 +168,12 @@ export class CodexDriver implements Driver {
         throw new WorkspaceError("invalid-params", codexPolicyBlockedMessage(this.policyRequirements,
           codexAnyModeAllowed(this.policyRequirements, ["read-only", "full-access"]) && (requestedMode === "read-only" || requestedMode === "full-access") ? requestedMode : undefined));
       this.modeId = startMode;
+      const { approvalPolicy, sandboxMode } = codexModePolicy(startMode, this.policyRequirements);
       const response = await this.rpc.request<{ thread: { id: string }; model?: string }>(input.nativeSessionId ? "thread/resume" : "thread/start", {
         ...(input.nativeSessionId ? { threadId: input.nativeSessionId, excludeTurns: true } : {}),
         cwd: input.cwd, ...(input.model ? { model: input.model } : {}),
         developerInstructions: cloudAgentInstructions(input),
-        modelProvider: "zeros_proxy", approvalPolicy: codexModePolicy(this.modeId).approvalPolicy, sandbox: codexModePolicy(this.modeId).sandboxMode,
+        modelProvider: "zeros_proxy", approvalPolicy, sandbox: sandboxMode,
         ...codexApprovalsReviewer(this.policyRequirements, input.model),
         ...(input.mcpServers ? { config: { mcp_servers: Object.fromEntries(Object.entries(input.mcpServers).map(([name, server]) => [name, { url: server.url, http_headers: server.headers,
           ...(name === WORKSPACE_TOOLS_MCP_KEY ? { tool_timeout_sec: WORKSPACE_TOOL_TIMEOUT_MS / 1000 } : GATEWAY_TOOL_APPROVAL) }])) } } : {}),
@@ -225,7 +227,7 @@ export class CodexDriver implements Driver {
       throw new WorkspaceError("agent-unavailable", "Fast is unavailable for this request. Try again later or turn Fast off.");
     if (review && frozenSpeed === "off" && this.input?.reviewFast)
       throw new WorkspaceError("agent-unavailable", "This review requires Fast. Change the review settings and try again.");
-    const turn: Turn = { review, input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort,
+    const turn: Turn = { policy: codexModePolicy(this.modeId, this.policyRequirements), review, input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort,
       fastTier, speedPinned: frozenSpeed !== undefined, stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
     this.active = turn; this.prompting = true;
     const reviewSettings = review ? this.reviewSettings() : undefined;
@@ -299,7 +301,7 @@ export class CodexDriver implements Driver {
       ...(turn.model ? { collaborationMode: { mode: "default", settings: {
         model: turn.model, reasoning_effort: turn.effort ?? null, developer_instructions: null,
       } } } : {}),
-      approvalPolicy: codexModePolicy(this.modeId).approvalPolicy, sandboxPolicy: codexModePolicy(this.modeId).sandboxPolicy,
+      approvalPolicy: turn.policy.approvalPolicy, sandboxPolicy: turn.policy.sandboxPolicy,
       ...codexApprovalsReviewer(this.policyRequirements, turn.model ?? this.model),
     }).then((response) => {
       if (this.active !== turn) return;
@@ -586,9 +588,19 @@ export class CodexDriver implements Driver {
       // Input can precede turn/start's bounded ACK; its ID must match before publication.
       await nativeInputResponse(() => turn.ack, turn.abort.signal, undefined);
     }
-    const current = !!input && this.state === "ready" && !!turn && this.active === turn && !turn.stopping && !turn.retryTimer &&
-      !turn.abort.signal.aborted && sameThread && (p.turnId === undefined || p.turnId === turn.id);
+    const running = !!input && this.state === "ready" && !!turn && this.active === turn && !turn.stopping && !turn.retryTimer &&
+      !turn.abort.signal.aborted;
+    // Codex can correlate an MCP question to a thread but report a null turn id.
+    const current = running && sameThread && (p.turnId === undefined || (elicitation && p.turnId === null) || p.turnId === turn.id);
     if (current && (question || approval || (elicitation && input.onQuestion))) this.mapper!.disallowTurnRetry();
+    if (running && typeof turn.policy.approvalPolicy === "object") {
+      if (approval) return defaultCodexApprovalResponse(method, "decline");
+      // Child threads can use tools, but only the owning thread can show a question.
+      if (elicitation && (current || !sameThread)) {
+        const response = codexFullAccessElicitation(p);
+        if (response) return response;
+      }
+    }
     if (question) {
       if (!current) return { answers: {} };
       if (!input.onQuestion) { this.unsupportedInput("question", params); return { answers: {} }; }
@@ -625,13 +637,13 @@ export class CodexDriver implements Driver {
         const answer = answerMcpElicitation(native, response, true);
         return answer.openUrl ? { action: "cancel", content: null, _meta: null } : answer.response;
       }
-      this.unsupportedInput("elicitation", params);
+      if (current) this.unsupportedInput(p.mode === "url" ? "url" : "elicitation", params);
       return { action: "cancel", content: null, _meta: null };
     }
     throw new RpcError("Unsupported worker request.", -32601);
   }
 
-  private unsupportedInput(kind: "question" | "elicitation", params: unknown): void {
+  private unsupportedInput(kind: "question" | "elicitation" | "url", params: unknown): void {
     const threadId = params && typeof params === "object" && "threadId" in params ? params.threadId : undefined;
     if (!this.input || this.state !== "ready" || (threadId !== undefined && threadId !== this.nativeSessionId)) return;
     const event = unsupportedInputNotice(this.input.sessionId, kind);

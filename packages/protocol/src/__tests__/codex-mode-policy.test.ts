@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexLocalSessionsAllowed, codexModeAllowed, codexPolicyBlockedMessage, resolveCodexMode } from "../agent-modes";
+import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexLocalSessionsAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode } from "../agent-modes";
 
 describe("Codex managed mode resolution", () => {
   it("keeps every mode when no allow-list is configured", () => {
@@ -31,7 +31,18 @@ describe("Codex managed mode resolution", () => {
     expect(resolveCodexMode("ask", { allowedApprovalPolicies: [], allowedSandboxModes: null })).toBeNull();
   });
 
-  it("ignores granular approval entries Zeros never sends", () => {
+  it("uses only the exact questions-only policy or an allowed never fallback", () => {
+    const granular = { sandbox_approval: false, skill_approval: false, rules: false, request_permissions: false, mcp_elicitations: true };
+    const allowed = { allowedApprovalPolicies: [{ granular }] };
+    expect(codexModeAllowed("full-access", allowed)).toBe(true);
+    expect(codexModePolicy("full-access", allowed).approvalPolicy).toEqual({ granular });
+    expect(codexPolicyBlockedMessage(allowed, "full-access")).toContain('approval "granular"');
+    const different = { granular: { ...granular, rules: true } };
+    expect(codexModeAllowed("full-access", { allowedApprovalPolicies: [different] })).toBe(false);
+    expect(codexModePolicy("full-access", { allowedApprovalPolicies: [different, "never"] }).approvalPolicy).toBe("never");
+  });
+
+  it("rejects malformed granular approval entries", () => {
     const requirements = { allowedApprovalPolicies: [{ granular: {} }], allowedSandboxModes: null };
     expect(codexModeAllowed("auto-edit", requirements)).toBe(false);
     expect(codexPolicyBlockedMessage(requirements)).toBe(

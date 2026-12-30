@@ -9,7 +9,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
-import { CallToolRequestSchema, ListToolsRequestSchema, CreateMessageRequestSchema, CreateMessageResultSchema, LoggingMessageNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import { ElicitRequestSchema, CallToolRequestSchema, ListToolsRequestSchema, CreateMessageRequestSchema, CreateMessageResultSchema, LoggingMessageNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { McpGateway } from "./gateway";
 import { RuntimeQuiescence } from "../runtime-quiescence";
@@ -48,7 +48,7 @@ describe("worker MCP gateway", () => {
       checkout: false, configuration: false, prompts: false, attachments: false, storage: false, tools: gateway.runtimeBusy }), () => now);
     cleanups.push(() => gateway.dispose());
     await gateway.configure([{ id: randomUUID(), name: "runtime-fixture", transport: "http", url: remote.url, headers: { Authorization: "Bearer fixture-first" } }]);
-    const [entry] = Object.values(await gateway.providers()), client = new Client({ name: "idle-native-session", version: "1" }, { capabilities: { sampling: {} } });
+    const [entry] = Object.values(await gateway.providers()), client = new Client({ name: "idle-native-session", version: "1" }, { capabilities: { sampling: {}, elicitation: {} } });
     cleanups.push(() => client.close());
     let established = false;
     await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers }, fetch: async (input, init) => {
@@ -75,6 +75,26 @@ describe("worker MCP gateway", () => {
     const call = f.client.callTool({ name: "allowed" });
     try { await expect.poll(() => entered).toBe(true); expect(f.gateway.runtimeBusy).toBe(true); expect(f.gate.ticket()).toBeNull(); }
     finally { release(); await call; }
+  });
+
+  it("excludes human time from a tool call and resumes its deadline after the answer", async () => {
+    const f = await runtimeFixture();
+    const options = { timeout: 20 * 60_000 };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    f.client.setRequestHandler(ElicitRequestSchema, async () => {
+      vi.advanceTimersByTime(180_000);
+      return { action: "accept", content: { target: "Staging" } };
+    });
+    f.remote.servers[0].setRequestHandler(CallToolRequestSchema, async request => {
+      vi.advanceTimersByTime(80_000);
+      const answer = await f.remote.servers[0].elicitInput({ message: "Where?", requestedSchema: {
+        type: "object", properties: { target: { type: "string" } },
+      } }, options);
+      vi.advanceTimersByTime(request.params.arguments?.stall ? 45_000 : 35_000);
+      return { content: [{ type: "text", text: String(answer.content?.target) }] };
+    });
+    await expect(f.client.callTool({ name: "allowed" }, undefined, options)).resolves.toMatchObject({ content: [{ text: "Staging" }] });
+    await expect(f.client.callTool({ name: "allowed", arguments: { stall: true } }, undefined, options)).rejects.toThrow("could not complete");
   });
 
   it("counts a server request over the idle stream until the native reply settles", async () => {
