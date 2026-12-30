@@ -7,6 +7,7 @@
 import { validateAttachmentFile } from "@zeros/protocol/attachment-policy";
 
 import { deliverFilesToChat } from "../agent/composer-file-attachment-delivery";
+import { filesPerMessage } from "../remote-hosts/adds-to-chat";
 import {
   buildElementDetailsText,
   elementDetailsFileName,
@@ -106,6 +107,8 @@ export function buildAnnotateComposerFiles(
   screenshotOf: (itemId: string) => string | undefined,
   regionPictureOf: (itemId: string) => AnnotateRegionPicture | undefined = () => undefined,
   from = WEB_PAGES.from,
+  /** How many of them fit beside the text, which always goes. */
+  pictures = Infinity,
 ): File[] {
   const images: File[] = [];
   const sections: string[] = [];
@@ -117,14 +120,14 @@ export function buildAnnotateComposerFiles(
     const regions: string[] = [];
     for (const item of noteItemsInOrder(note.segments, note.items)) {
       if (item.kind === "element") {
-        const element = elementItemAsSelection(item, screenshotOf(item.id));
+        const element = elementItemAsSelection(item, images.length < pictures ? screenshotOf(item.id) : undefined);
         const image = elementScreenshotFile(element, imageIndex);
         imageIndex += 1;
         if (image) images.push(image);
         elements.push(element);
         continue;
       }
-      const picture = regionPictureOf(item.id);
+      const picture = images.length < pictures ? regionPictureOf(item.id) : undefined;
       const image = imageFileFromDataUrl(picture?.dataUrl, "region", imageIndex);
       imageIndex += 1;
       if (image) images.push(image);
@@ -178,7 +181,7 @@ export function stageAnnotateNotesInComposer({
 }): StageAnnotateNotesResult {
   if (notes.length === 0) return { ok: false, reason: "no-notes" };
   if (!activeChatId) return { ok: false, reason: "no-active-chat" };
-  const files = buildAnnotateComposerFiles(notes, screenshotOf, regionPictureOf, from);
+  const files = buildAnnotateComposerFiles(notes, screenshotOf, regionPictureOf, from, filesPerMessage(activeChatId) - 1);
   for (const file of files) {
     const validation = validateAttachmentFile({
       name: file.name,

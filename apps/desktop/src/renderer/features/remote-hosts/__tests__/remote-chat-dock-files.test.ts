@@ -448,6 +448,17 @@ it("keeps what comes for another chat until that one is open, and gives it to th
   expect(again.pills()).toEqual(["npm test", "frame 1.jpg", "frame 2.jpg"]);
 });
 
+it("keeps the words behind more pictures than a message can have, when the chat is left", async () => {
+  const w = world(), at = await open(w), pictures = Array.from({ length: 50 }, (_, index) => file(`h2-${index + 1}.png`, "image/png"));
+  await act(async () => { deliverFilesToChat(chatId, { id: "notes", files: [...pictures, file("annotate-notes.txt", "text/plain")] }); });
+  await at.settle();
+  await at.send();
+  expect([h.said, w.acted]).toEqual([["A message to another computer can have up to 50 files."], []]);
+  await at.quit();
+  const names = w.disk[chatId]!.files!.map(({ name }) => name);
+  expect([names.length, names[0], names.slice(-2)]).toEqual([50, "h2-1.png", ["h2-49.png", "annotate-notes.txt"]]);
+});
+
 it("gives a text to the box once its computer is there again", async () => {
   const w = { ...world(), connected: false }, at = await open(w);
   await act(async () => deliverTextAttachmentToChat(chatId, log()));

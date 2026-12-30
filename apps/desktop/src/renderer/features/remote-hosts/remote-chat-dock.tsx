@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { BotOff } from "lucide-react";
 import { bareInlineSlashCommand } from "@zeros/protocol/builtin-commands";
 import { parseRemoteScopedId, parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
-import { ATTACHMENT_LIMITS, type MessageFile } from "../../../../shared/remote-attachment-contract";
+import type { MessageFile } from "../../../../shared/remote-attachment-contract";
 import { copyToClipboard } from "@/renderer/shared/lib/clipboard";
 import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
 import { TooltipProvider } from "@/renderer/shared/ui/primitives";
@@ -50,7 +50,7 @@ import { useHandoutAsks } from "./handout-approval";
 import { agentNeedsHelp, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useAgentsAskedAgain, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
 import { useRemoteBoxDeliveries } from "./remote-box-deliveries";
-import { boxContent, boxFiles, sentFiles, takeAway } from "./remote-box-files";
+import { boxContent, boxFiles, draftFiles, sentFiles, takeAway } from "./remote-box-files";
 import { AGENT_WROTE, CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remoteBox } from "./letters-only";
 import { remotePromptFits } from "./remote-create";
@@ -209,7 +209,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   /** The chat's draft as this box had it last. */
   const mine = useRef<RemoteDraft | undefined>(undefined);
   const keep = (typed: ComposerSerialized | null) => {
-    queues?.drafts.set(chatId, !typed || typed.isEmpty ? "" : typed.displayText, boxFiles(typed?.attachments ?? []).slice(0, ATTACHMENT_LIMITS.perMessage));
+    queues?.drafts.set(chatId, !typed || typed.isEmpty ? "" : typed.displayText, draftFiles(typed?.attachments ?? []));
     mine.current = queues?.drafts.get(chatId);
   };
   // What is typed is kept while this chat isn't shown. A waiting message in the box is no draft, nor is an old one that only shows there.

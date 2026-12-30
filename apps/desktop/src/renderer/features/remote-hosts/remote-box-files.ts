@@ -43,6 +43,15 @@ export const boxFiles = (attachments: readonly ComposerAttachment[]): MessageFil
     return [file.attachmentId, file];
   })).values()];
 
+/** What a draft keeps of them: as many as a message can have. Of more than that the last pictures are left out, and never the
+ * words that belong to them, which stand behind them. */
+export function draftFiles(attachments: readonly ComposerAttachment[]): MessageFile[] {
+  const files = boxFiles(attachments), over = files.length - ATTACHMENT_LIMITS.perMessage;
+  if (over <= 0) return files;
+  const left = new Set(files.filter(file => file.mimeType.startsWith("image/")).slice(-over));
+  return files.filter(file => !left.has(file)).slice(0, ATTACHMENT_LIMITS.perMessage);
+}
+
 type Say = (why: string) => void;
 const sayError: Say = why => void toast.error(why);
 const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error);

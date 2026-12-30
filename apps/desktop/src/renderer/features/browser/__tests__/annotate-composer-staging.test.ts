@@ -134,6 +134,34 @@ describe("annotate notes in the chat composer", () => {
   });
 });
 
+describe("notes for a chat on another computer", () => {
+  const CHAT = "remote:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:33333333-3333-4333-8333-333333333333";
+  const stage = (activeChatId: string, notes: Parameters<typeof stageAnnotateNotesInComposer>[0]["notes"]) => {
+    const staged = stageAnnotateNotesInComposer({ notes, activeChatId, screenshotOf: () => PNG, regionPictureOf: () => ({ dataUrl: PNG, drawn: false }) });
+    if (!staged.ok) throw new Error(staged.reason);
+    return staged.files;
+  };
+
+  it("take as many pictures as fit beside their words, which always go", async () => {
+    const ids = Array.from({ length: 50 }, (_, index) => `i${index + 1}`);
+    for (const notes of [ids.map((id, index) => note(index + 1, [id])), [note(1, ids)]]) {
+      const files = stage(CHAT, notes), names = files.map((file) => file.name);
+      expect([files.length, names[48], names[49].endsWith(".txt")]).toEqual([50, "h2-49.png", true]);
+      const text = await read(files[49]);
+      expect([text.includes("Note 1 on"), text.includes("#i50")]).toEqual([true, true]);
+      // This Mac's own chats take them all.
+      expect(stage("chat-1", notes)).toHaveLength(51);
+    }
+  });
+
+  it("say of an area that its picture isn't there", async () => {
+    const areas = Array.from({ length: 50 }, (_, index) => ({ ...region(`r${index + 1}`), rect: { x: index, y: 0, width: 10, height: 10 } }));
+    const files = stage(CHAT, [{ pageUrl: "http://localhost:3000/login", segments: areas.map(({ id }) => ({ type: "item" as const, itemId: id })), items: areas }]);
+    const text = await read(files.at(-1)!);
+    expect([files.length, text.includes("picture: region-49.png"), text.split("picture: not available").length - 1]).toEqual([50, true, 1]);
+  });
+});
+
 describe("notes on HTML pages in the chat composer", () => {
   const file = htmlPageUrl({ kind: "file", path: "site/index.html" });
   const artifact = htmlPageUrl({ kind: "artifact", id: "m1", title: "Quarter plan" });
