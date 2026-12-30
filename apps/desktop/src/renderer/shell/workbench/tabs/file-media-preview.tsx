@@ -20,6 +20,7 @@ import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { useDocumentActive } from "@/renderer/state/use-document-active";
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import { BrokenPicture } from "./broken-picture";
+import { saveWorkspaceMedia } from "../file-download";
 import { WORKBENCH_TITLE_ACTION_CLS } from "../tab-chrome";
 import { copyFileMediaImage } from "./file-media-actions";
 import { useFileMediaViewport } from "./file-media-viewport";
@@ -143,6 +144,7 @@ export function FileMediaPreview({
   const [opening, setOpening] = useState(false);
   const cloud = isCloudWorkspace(workspaceCwd);
   const canOpenInApp = isNativeRuntime() && !!workspaceCwd && (!cloud || !!lease);
+  const download = () => mediaSource && saveWorkspaceMedia({ ...mediaSource, path });
   const openInApp = async () => {
     if (!workspaceCwd || opening) return;
     setOpening(true);
@@ -159,7 +161,7 @@ export function FileMediaPreview({
         // the person saves a copy and that copy opens.
         if (!cloud || !lease) throw error;
       }
-      const saved = await lease.download(path.split("/").pop() ?? path);
+      const saved = await download();
       if (saved) await openMediaInDefaultApp({ saved });
     } catch {
       toast.error("Couldn't open this file.");
@@ -240,7 +242,7 @@ export function FileMediaPreview({
             {kind === "video" ? <DropdownMenu>
               <DropdownMenuTrigger asChild><IconButton label="Video actions" size="standard" className={WORKBENCH_TITLE_ACTION_CLS}><MoreHorizontal className="size-3.5" /></IconButton></DropdownMenuTrigger>
               <DropdownMenuContent align="start">
-                {lease ? <DropdownMenuItem onSelect={() => { void lease.download(path.split("/").pop() ?? path).catch(() => toast.error("Couldn't download this file.")); }}><Download className="size-3.5" />Download</DropdownMenuItem>
+                {lease ? <DropdownMenuItem onSelect={() => { void download(); }}><Download className="size-3.5" />Download</DropdownMenuItem>
                   : <DropdownMenuItem asChild disabled={!source}><a href={source} download={path.split("/").pop()}><Download className="size-3.5" />Download</a></DropdownMenuItem>}
                 {takesFrames && <DropdownMenuItem disabled={!ready || !visible || !targetChatId || extracting} onSelect={() => void attachFrames()}><Film className="size-3.5" />{extracting ? "Extracting frames…" : "Attach as frames"}</DropdownMenuItem>}
               </DropdownMenuContent>
@@ -249,7 +251,7 @@ export function FileMediaPreview({
                 label={downloadLabel}
                 size="standard"
                 className={WORKBENCH_TITLE_ACTION_CLS}
-                onClick={() => { void lease.download(path.split("/").pop() ?? path).catch(() => toast.error("Couldn't download this file.")); }}
+                onClick={() => { void download(); }}
               ><Download className="size-3.5" /></IconButton> : <IconButton
                 label={downloadLabel}
                 size="standard"
