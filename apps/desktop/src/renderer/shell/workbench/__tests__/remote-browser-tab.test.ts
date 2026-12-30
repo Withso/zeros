@@ -472,6 +472,10 @@ it("hears of a page that stands still only what was asked of it", async () => {
   expect(told().at(-1)).toBe("move-pick");
   await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick("#row", { tag: "div" })] });
   expect(note()!.textContent).toContain("div");
+  // An answer that comes much later is none.
+  await later(1_050);
+  await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick("#row", { tag: "span" })] });
+  expect(note()!.textContent).not.toContain("span");
   // Space gives the page back, and with it its word.
   await space("keydown");
   await hears(frame, "exited");
@@ -624,6 +628,12 @@ it("has the changed words of a saved note again after Annotate went off by itsel
     await press(ANNOTATE);
     expect(note()!.textContent).toContain("Make it larger and blue");
   }
+  // Its tab was put away meanwhile, with the workspace for one.
+  await act(async () => root.render(null));
+  const { frame: other } = await mount(CART);
+  await says(other);
+  await press(ANNOTATE);
+  expect(note()!.textContent).toContain("Make it larger and blue");
   // Put aside by the person they are gone, as today.
   await act(async () => { note()!.querySelector("[contenteditable]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
   await flush();
@@ -631,6 +641,13 @@ it("has the changed words of a saved note again after Annotate went off by itsel
   await press(ANNOTATE);
   expect([note(), saves()]).toEqual([null, ["Make it larger"]]);
   slot.remove();
+});
+
+it("doesn't open a saved note again that wasn't changed", async () => {
+  await changes("");
+  await press(LEAVE);
+  await press(ANNOTATE);
+  expect([note(), saves()]).toEqual([null, ["Make it larger"]]);
 });
 
 it("does nothing with a pick while another tab is in front, and still has the note afterwards", async () => {

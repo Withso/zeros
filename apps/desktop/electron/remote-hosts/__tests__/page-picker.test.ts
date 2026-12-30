@@ -12,8 +12,7 @@ function page(url = URL) {
   const heard: string[][] = [], mains: string[] = [];
   let window = new JSDOM("<a id=picker name=picker>x</a>", { runScripts: "outside-only", pretendToBeVisual: true }).window, gone: (() => void)[] = [], asks = 0, forged: unknown, kept = 0, loads = false, late = false;
   const held: (() => void)[] = [];
-  const contents = {
-    isLoadingMainFrame: () => loads,
+  const contents = Object.assign(Object.create({ isLoadingMainFrame: () => loads }) as { isLoadingMainFrame: () => boolean }, {
     getURL: () => url, isDestroyed: () => false,
     mainFrame: { executeJavaScript: async (code: string) => { mains.push(code); } },
     // As Electron's: what is asked for while a page loads runs when that is over, in whatever is there then.
@@ -28,10 +27,10 @@ function page(url = URL) {
       forged = undefined;
       return Promise.race([Promise.resolve(said).then(answer => { if (Array.isArray(answer)) kept = Math.max(kept, answer.length); return answer; }), new Promise((_, fail) => { gone.push(() => fail(new Error("gone"))); })]);
     },
-  };
+  });
   const picker = new PagePicker(contents as unknown as WebContents, said => heard.push(said));
   const speaks = (data: unknown, source: unknown = window) => window.dispatchEvent(new window.MessageEvent("message", { data, source: source as never }));
-  return { picker, heard, mains, speaks, forges: (answer: unknown) => { forged = answer; }, kept: () => kept, asks: () => asks, window: () => window, loads: (now: boolean) => { loads = now; }, late: (now: boolean) => { late = now; }, arrive: () => { for (const run of held.splice(0)) run(); }, all: () => heard.flat().map(text => JSON.parse(text) as { type: string }), goes: (next = URL) => { url = next; window = new JSDOM("", { runScripts: "outside-only" }).window; picker.left(); for (const fail of gone) fail(); gone = []; } };
+  return { picker, heard, mains, speaks, forges: (answer: unknown) => { forged = answer; }, kept: () => kept, asks: () => asks, window: () => window, loads: (now: boolean) => { loads = now; }, loading: () => contents.isLoadingMainFrame(), late: (now: boolean) => { late = now; }, arrive: () => { for (const run of held.splice(0)) run(); }, all: () => heard.flat().map(text => JSON.parse(text) as { type: string }), goes: (next = URL) => { url = next; window = new JSDOM("", { runScripts: "outside-only" }).window; picker.left(); for (const fail of gone) fail(); gone = []; } };
 }
 const settle = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); });
@@ -166,7 +165,7 @@ it("takes nothing for a page that has gone, however late its listener gets to th
 });
 
 it("speaks with a page that never finishes loading", async () => {
-  const { picker, speaks, loads, window, all } = page(), got: unknown[] = [];
+  const { picker, speaks, loads, loading, window, all } = page(), got: unknown[] = [];
   Object.assign(window(), { postMessage: (message: unknown) => got.push(message) });
   loads(true);
   picker.load();
@@ -175,6 +174,8 @@ it("speaks with a page that never finishes loading", async () => {
   speaks(say("ready"));
   await settle();
   expect([JSON.parse(JSON.stringify(got)), all()]).toEqual([[say("activate")], [say("ready")]]);
+  // To everybody else it still loads.
+  expect(loading()).toBe(true);
 });
 
 it("tells the picker what the app says, as data", async () => {
