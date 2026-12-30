@@ -114,11 +114,13 @@ it("counts a draft as read only once its files were looked up, and leaves out on
   };
   const { kept, drafts, found } = start(), load = drafts.load(CHAT);
   drafts.set(CHAT, "typed meanwhile");
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(4_000);
   expect([drafts.get(CHAT), kept, asked]).toEqual([{ text: "typed meanwhile" }, [], [`${CHAT} 1.png`]]);
   found();
   await load;
   expect(drafts.get(CHAT)).toEqual({ text: "from yesterday\n\ntyped meanwhile", files: [file] });
+  // Only the save waits.
+  expect(vi.getTimerCount()).toBe(1);
   await vi.advanceTimersByTimeAsync(500);
   expect(kept).toEqual([{ text: "from yesterday\n\ntyped meanwhile" }]);
 
@@ -130,6 +132,20 @@ it("counts a draft as read only once its files were looked up, and leaves out on
     await reading;
     expect([ends, at.drafts.get(CHAT)]).toEqual([ends, undefined]);
   }
+});
+
+it("saves what is written on, also when the look for an earlier draft's files never ends or fails after that", async () => {
+  const file = { attachmentId: "00000000-0000-4000-8000-000000000001", name: "1.png", mimeType: "image/png", size: 1 };
+  let fail!: (error: Error) => void;
+  const kept: unknown[] = [], drafts = new RemoteChatDrafts(async (_chat, action) => { if (action.do === "keep-draft") kept.push(action); return { text: "from yesterday", files: [file] }; },
+    () => new Promise((_resolve, reject) => { fail = reject; }));
+  drafts.set(CHAT, "typed on");
+  await vi.advanceTimersByTimeAsync(6_000);
+  const all = { text: "from yesterday\n\ntyped on", files: [file] };
+  expect([drafts.get(CHAT), kept]).toEqual([all, [{ do: "keep-draft", ...all }]]);
+  fail(new Error("too late"));
+  await drafts.load(CHAT);
+  expect([drafts.get(CHAT), vi.getTimerCount()]).toEqual([all, 0]);
 });
 
 it("still reads for the next one when the one before couldn't be read", async () => {
