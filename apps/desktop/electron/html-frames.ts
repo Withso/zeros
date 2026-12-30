@@ -4,7 +4,7 @@ import { htmlFrameKind, type HtmlFrameKind } from "../shared/html-frame-name";
 
 /** The frames that show an HTML file or an HTML artifact, by frame-tree id. A page can change `window.name`, so a frame
  * counts by the name the app made it with. */
-const frames = new Map<number, { name: string; kind: HtmlFrameKind; loads: number }>();
+const frames = new Map<number, { name: string; kind: HtmlFrameKind; loads: number; left?: () => void }>();
 
 const DOCUMENTS: Record<HtmlFrameKind, RegExp> = {
   file: /^about:srcdoc(#|$)/,
@@ -35,7 +35,9 @@ export function guardHtmlFrames(contents: WebContents): void {
   });
   contents.on("did-frame-navigate", (_event, _url, _code, _status, isMainFrame, processId, routingId) => {
     const known = isMainFrame ? undefined : frames.get(webFrameMain.fromId(processId, routingId)?.frameTreeNodeId ?? -1);
-    if (known) known.loads += 1;
+    if (!known) return;
+    known.loads += 1;
+    known.left?.();
   });
 }
 
@@ -47,12 +49,17 @@ export function currentHtmlFrame(contents: WebContents, name: unknown): WebFrame
 }
 
 /** Puts the picker into the page the app shows in this frame, once. It is never put there by itself: a page that
- * replaces its document (an artifact can) leaves the picker behind. */
+ * replaces its document (an artifact can) leaves the picker behind. Only the app changes the page of an HTML file, so
+ * there it goes on in the new document. A script never answers when its document goes before it ran. */
 export async function placePickerInHtmlFrame(
   contents: WebContents, name: unknown, inject: (frame: WebFrameMain) => Promise<boolean>,
 ): Promise<boolean> {
-  const frame = currentHtmlFrame(contents, name), known = frame && frames.get(frame.frameTreeNodeId);
-  if (!known || !DOCUMENTS[known.kind].test(frame.url)) return false;
-  const { loads } = known;
-  return await inject(frame) && known.loads === loads;
+  for (;;) {
+    const frame = currentHtmlFrame(contents, name), known = frame && frames.get(frame.frameTreeNodeId);
+    if (!known || !DOCUMENTS[known.kind].test(frame.url)) return false;
+    const { loads } = known, left = new Promise<false>(resolve => { known.left = () => resolve(false); });
+    const placed = await Promise.race([inject(frame), left]);
+    if (known.loads === loads) return placed;
+    if (known.kind !== "file") return false;
+  }
 }

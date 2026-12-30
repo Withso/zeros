@@ -238,6 +238,29 @@ describe("iframe-picker:capture-region (main-side clamp)", () => {
     expect(capturePage).not.toHaveBeenCalled();
   });
 
+  // The page speaks in its own pixels. What the window is asked for is in the window's, whatever the app's zoom is.
+  it.each([[0.8, { x: 240, y: 48, width: 960, height: 240 }], [1.25, { x: 375, y: 75, width: 905, height: 375 }], [1.5, { x: 450, y: 90, width: 830, height: 450 }]])(
+    "takes the same part of the page at an app zoom of %d", async (zoom, part) => {
+      const { handler, ownedEvent, capturePage, win } = setup({ left: 300, top: 40, right: 1500, bottom: 700 });
+      Object.assign(win.webContents, { getZoomFactor: () => zoom });
+      expect(await handler({ frameName: "zeros-browser-a", x: 200, y: 60, width: 1300, height: 300 }, ownedEvent)).toMatchObject({ ok: true });
+      expect(capturePage).toHaveBeenCalledWith(part);
+    });
+
+  it("counts the pixels a screen draws for it, at any zoom", async () => {
+    vi.mocked(screen.getAllDisplays).mockReturnValue([{ scaleFactor: 2 }] as never);
+    const { handler, ownedEvent, capturePage, win } = setup({ left: 0, top: 0, right: 1600, bottom: 1000 });
+    const zoomed = { zoom: 0.8 };
+    Object.assign(win.webContents, { getZoomFactor: () => zoomed.zoom });
+    const take = () => handler({ frameName: "zeros-browser-a", x: 0, y: 0, width: 1200, height: 900 }, ownedEvent);
+    // 960 × 720 points are 2.8 million pixels there. At 125% it is the window's 1280 × 800, and 4.1 million are too many.
+    expect(await take()).toMatchObject({ ok: true });
+    expect(capturePage).toHaveBeenCalledWith({ x: 0, y: 0, width: 960, height: 720 });
+    zoomed.zoom = 1.25;
+    expect(await take()).toEqual({ ok: false, error: "capture pixel budget exceeded" });
+    expect(capturePage).toHaveBeenCalledTimes(1);
+  });
+
   it("fails closed when the iframe is hidden or unknown", async () => {
     const hidden = setup(null);
     expect(
@@ -446,6 +469,13 @@ describe("the closed-off frames of HTML files and artifacts", () => {
       expect(await take(name)).toEqual({ ok: true, dataUrl: "data:image/png;base64,AAAA" });
       expect(capturePage).toHaveBeenCalledWith({ x: 300, y: 90, width: 800, height: 670 });
       expect(order).toEqual(["aside", "picture", "back"]);
+    });
+
+    it("are cut the same at another app zoom", async () => {
+      const { take, win, capturePage } = pictures(true, { left: 100, top: 40, right: 500, bottom: 340 });
+      Object.assign(win.webContents, { getZoomFactor: () => 1.25 });
+      expect(await take(FILE)).toMatchObject({ ok: true });
+      expect(capturePage).toHaveBeenCalledWith({ x: 125, y: 50, width: 500, height: 375 });
     });
 
     it("throw it away when something came over them meanwhile", async () => {

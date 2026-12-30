@@ -167,6 +167,25 @@ describe("the picker in a closed-off frame", () => {
     expect(await placePickerInHtmlFrame(window.contents, CARD, inject)).toBe(true);
   });
 
+  it("follows an HTML file into the document an edit brings, without waiting for the one that is gone", async () => {
+    const window = app();
+    const file = window.add(FILE, "about:srcdoc"), card = window.add(CARD, ARTIFACT);
+    // A script never answers when its document is replaced before it ran.
+    const inject = vi.fn((_frame: unknown) => new Promise<boolean>(() => {}));
+    const starts = placePickerInHtmlFrame(window.contents, FILE, inject);
+    inject.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValueOnce(true);
+    window.commit(file, "about:srcdoc");
+    await vi.waitFor(() => expect(inject).toHaveBeenCalledTimes(2));
+    window.commit(file, "about:srcdoc");
+    expect(await starts).toBe(true);
+    expect(inject.mock.calls).toEqual([[file], [file], [file]]);
+    // An artifact may have replaced its page itself, so its next one waits until the app asks.
+    const asked = placePickerInHtmlFrame(window.contents, CARD, inject);
+    window.commit(card, ARTIFACT);
+    expect(await asked).toBe(false);
+    expect(inject).toHaveBeenCalledTimes(4);
+  });
+
   it("finds a frame by the name it was made with", () => {
     const window = app();
     const card = window.add(CARD, ARTIFACT);
