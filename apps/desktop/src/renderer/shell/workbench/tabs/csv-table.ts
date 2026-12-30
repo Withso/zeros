@@ -177,8 +177,8 @@ function look(text: string, from: number, separator: number, length = FIRST_LENG
 
 const LETTER = /\p{L}/u;
 const isDigit = (code: number) => code >= 48 && code <= 57;
-/** Between two numbers, as in "2,80" and "52.5,-13.4". */
-const isInNumbers = (text: string, at: number) => isDigit(text.charCodeAt(at - 1)) && isDigit(text.charCodeAt(/[+\-−]/.test(text.charAt(at + 1)) ? at + 2 : at + 1));
+/** Between two numbers, as in "2,80" and "52.5,13.4". */
+const isInNumbers = (text: string, at: number) => isDigit(text.charCodeAt(at - 1)) && isDigit(text.charCodeAt(at + 1));
 
 /** Whether the separator at `at` may as well be a part of the text, as in "2,80 €", "Lee,Ann", "red;green" and "yes, please". */
 function isText(text: string, at: number): boolean {
@@ -206,8 +206,8 @@ function share({ text, rows }: Look, test: (text: string, at: number) => boolean
 function wholeness({ text, rows }: Look): number {
   let cells = 0, whole = 0;
   for (const row of rows) {
-    for (const { start, end, quoted } of row) {
-      let at = quoted ? end : start;
+    for (const { start, end } of row) {
+      let at = start;
       for (; at < end - 1; at++) {
         const code = text.charCodeAt(at);
         if ((code === TAB || code === SEMICOLON || code === COMMA) && !isText(text, at)) break;
@@ -248,17 +248,11 @@ function better(one: Look, next: Look): Look {
 const hasHeader = (table: Look) =>
   table.rows[0].every((cell) => NAME.test(cellValue(table.text, cell))) && numeric(table, table.rows.slice(1)).includes(true);
 
-/** Whether semicolons that fit are only a part of the text in a table with commas. A log has a "text/html; charset=utf-8"
- * in each row, but its commas give more columns, some of them with numbers, and leave nothing to split. Commas that tear
- * numbers or names, as in "2,80 €;3,00 €", don't count. */
+/** Whether semicolons that fit are only a part of the text in a table with commas, as in a log with
+ * "text/html; charset=utf-8" in each row. Then the commas leave nothing to split, and the semicolons do. */
 function isInText(semicolons: Look, commas: Look): boolean {
-  const { rows } = commas;
-  const times = Math.min(...rows.map((row, index) => row.length / (semicolons.rows[index]?.length ?? 1)));
-  if (times <= 1 || wholeness(commas) < 1 || wholeness(semicolons) === 1) return false;
-  const numbers = numeric(commas, rows.slice(1)).filter(Boolean).length;
-  if (times >= 2 && numbers > 1) return true;
-  const torn = share(commas, isText);
-  return share(semicolons, isBeforeSpace) === 1 ? numbers > 0 && torn < 1 : hasHeader(commas) && torn < 0.5;
+  if (wholeness(commas) < 1 || wholeness(semicolons) === 1) return false;
+  return commas.columns >= semicolons.columns * 2 || share(semicolons, isBeforeSpace) === 1 || (hasHeader(commas) && share(commas, isText) < 0.5);
 }
 
 /** The rows below titles, when they look like each other. */
@@ -267,7 +261,7 @@ function belowTitle(all: Look): Look | null {
   if (titles < 1) return null;
   const rows = all.rows.slice(titles);
   const table = { ...all, titles, rows, ...mostCommon(rows) };
-  return rows.length > 1 && table.columns > 1 && rows[0].length === table.columns && table.agreement >= 0.75 ? table : null;
+  return rows.length > 1 && table.columns > 1 && table.agreement >= 0.75 ? table : null;
 }
 
 /** Whether the rows below a line without the separator are a table. Text in one column looks like that too, so it takes a
@@ -278,10 +272,8 @@ function isTable(table: Look): boolean {
   const isProse = share(table, isBeforeSpace) > 0;
   if (!isProse && quotes(table)) return true;
   if (separator === COMMA && share({ ...table, rows: rows.slice(1) }, isInNumbers) === 1) return false;
-  const title = /^.*/.exec(text)![0];
-  const hasTitle = / \S/.test(title.trimStart()) && !NUMERIC.test(title.slice(0, LONGEST_NUMBER));
-  if (hasHeader(table) && (hasTitle || !rows[0].some(({ start, end }) => /[,;]/.test(text.slice(start, end))))) return true;
-  if (isProse || !hasTitle || table.agreement < 1) return false;
+  if (hasHeader(table)) return true;
+  if (isProse || !/^\s*\S+ +\S/.test(text)) return false;
   const numbers = numeric(table, rows);
   return numbers.every(Boolean) ? separator === SEMICOLON : columns > 2 && numbers.includes(true);
 }
@@ -290,18 +282,16 @@ const AMOUNT = /^(?:[A-Z]{3} |[$€£¥])?([+\-−]?\d[\d.,'’ ]*?)(?: ?(?:[$�
 
 /** A number with its unit or currency: "$1,234" or "2,80 €". */
 function isAmount(text: string): boolean {
-  const number = text.length <= LONGEST_NUMBER ? AMOUNT.exec(text)?.[1] : undefined;
+  const number = AMOUNT.exec(text)?.[1];
   return number !== undefined && number !== text && isCsvNumber(number);
 }
 
-/** Whether the first line, which `first` splits, is a title with a comma in it, above rows that `table` splits better. */
+/** Whether the rows that `table` splits are below titles with a comma in them, as in "Sales, 2026". The header of a table
+ * with commas has no space behind each of them. */
 function isBelowSentence(table: Look, first: Look): boolean {
-  const between = first.rows.slice(1, table.titles);
+  if (share({ ...first, rows: first.rows.slice(0, table.titles) }, isBeforeSpace) < 1) return false;
+  if (table.separator === TAB || first.rows[1]?.length === 1) return true;
   const below = { ...first, rows: first.rows.slice(table.titles) };
-  if (between.some((row) => row.length > 1) || quotes(below) > quotes(table)) return false;
-  if (table.separator === TAB) return wholeness(table) >= wholeness(below);
-  if (wholeness(table) < 1) return false;
-  if (!between.length && first.rows[1]?.length === 1) return true;
   return (wholeness(below) < 1 || share(below, isText) === 1) && numeric(table, table.rows.slice(1)).includes(true);
 }
 
@@ -316,19 +306,18 @@ function separatorOf(text: string, from: number): number {
     const first = fits.reduce(better);
     const { separator, rows, columns } = first;
     const lines = rows.map((row) => first.text.slice(row[0].start, row[row.length - 1].end));
-    if (separator === COMMA && lines.every(isAmount)) return 0;
-    const spaced = share(first, isBeforeSpace);
+    if (lines.every(isAmount)) return 0;
+    const isSpaced = share(first, isBeforeSpace) === 1;
     // Another separator, which isn't known here, with commas in the text.
-    if (spaced === 1 && lines.every((line) => line.includes("|"))) return 0;
+    if (isSpaced && lines.every((line) => line.includes("|"))) return 0;
     // The first line of a table looks like the others. When it doesn't, it may be a title with a comma in it.
-    const isSentence = spaced < 1 && share({ ...first, rows: rows.slice(0, 1) }, isBeforeSpace) === 1;
-    if (rows[0].length === columns && rows[1]?.length !== 1 && !isSentence) return separator;
-    const table = below.find((table) => isBelowSentence(table, first));
+    if (isSpaced && rows[0].length === columns && rows[1]?.length !== 1) return separator;
+    const table = separator === COMMA && below.find((table) => isBelowSentence(table, first));
     if (table) return table.separator;
-    return spaced === 1 && rows.some((row) => row.length === 1) ? 0 : separator;
+    return isSpaced && rows.some((row) => row.length === 1) ? 0 : separator;
   }
   const tables = below.filter(isTable);
-  if (tables.length) return tables.reduce((one, next) => (next.titles === one.titles ? better(one, next) : next.titles < one.titles ? next : one)).separator;
+  if (tables.length) return tables.reduce(better).separator;
   // Nothing fits broken quotes. The separator that got furthest says best which quotes they are.
   const furthest = looks.reduce((most, next) => ((next.broken ?? 0) > (most.broken ?? 0) ? next : most));
   return furthest.broken ? furthest.separator : 0;

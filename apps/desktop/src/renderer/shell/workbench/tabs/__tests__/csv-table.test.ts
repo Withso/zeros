@@ -211,4 +211,11 @@ describe("a large file", () => {
     expect(table(text)).toMatchObject({ rows, columns });
     expect(table(text).row(rows - 1)).toHaveLength(columns);
   });
+
+  it("with 60,000 digits in a cell isn't slow", () => {
+    const start = performance.now();
+    read(`Report for Q3\nname,note\nAnn,${"1".repeat(60_000)}: none\nBo,\n`);
+    // It takes 4 ms, and more than 6 seconds when each digit is tried as the last one.
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
 });
