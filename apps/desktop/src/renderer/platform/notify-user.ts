@@ -1,6 +1,6 @@
 import { isAttentionUpdate } from "@zeros/protocol/agent-events";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
-import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserViewKey,
+import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, NOTIFY_USER_TOAST_EVENT, notifyUserViewKey,
   type AgentNotificationKind, type NotifyUserChat, type NotifyUserTarget } from "../../../shared/notify-user";
 import { chatInView, chatsInView, finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
 import { chatAgentActivity } from "../features/agent/agent-activity";
@@ -274,6 +274,10 @@ export function startNotifyUser(accountId: string | null = null): () => void {
       void openNotifiedChat(target, link => { if (!stopped && revision === clickRevision) openLocalLink(link); });
     }, () => {});
   };
+  // Main hands each one out once, whichever window or page asks.
+  const takeToasts = () => {
+    void nativeInvoke<string[]>("notify_user_take_toasts").then(texts => { for (const text of texts) toast(text); }).catch(() => {});
+  };
   const mac = isMacPlatform() && typeof document !== "undefined";
   const publishView = (chats: ReadonlySet<string>) => {
     const nothing = stopped || (mac && document.visibilityState === "hidden");
@@ -305,11 +309,13 @@ export function startNotifyUser(accountId: string | null = null): () => void {
   void Promise.all([
     nativeListen<NotifyUserChat>(NOTIFY_USER_ATTENTION_EVENT, target => { void markUnread(target); }),
     nativeListen(NOTIFY_USER_OPEN_EVENT, takeOpen),
+    nativeListen(NOTIFY_USER_TOAST_EVENT, takeToasts),
   ]).then(offs => {
     if (stopped) { for (const off of offs) off(); return; }
     stops.push(...offs);
     // Consume any notification click saved while no window existed, after subscribing to live clicks.
     takeOpen();
+    takeToasts();
   }, () => {});
   return () => { stopped = true; for (const stop of stops.splice(0)) stop(); alertedTurns.clear(); };
 }

@@ -33,6 +33,8 @@ const LIMITED_WITHOUT_TIME_MS = 5 * MINUTE;
 const AFTER_RESET_MS = 5_000;
 
 const FAILED: ReadonlySet<string> = new Set(["failure", "timed_out", "startup_failure", "error"]);
+/** What GitHub merges with. */
+const PASSING: ReadonlySet<string> = new Set(["success", "neutral", "skipped"]);
 const NO_ACCESS: ReadonlySet<string> = new Set([
   "GITHUB_REPO_NOT_INSTALLED", "GITHUB_SSO_REQUIRED", "GITHUB_FORBIDDEN_SCOPE", "GITHUB_INSTALLATION_SUSPENDED",
 ]);
@@ -48,6 +50,24 @@ export interface FailedChecksNotice {
   prNumber: number;
   workspaceIds: string[];
   checks: string[];
+  /** Auto-fix used its last try on this. */
+  paused?: true;
+}
+
+/** One reading, for Auto-fix. */
+export interface PullRequestSeen {
+  key: string;
+  owner: string;
+  repo: string;
+  number: number;
+  headSha: string;
+  open: boolean;
+  /** Failed checks that block merging. */
+  failed: { name: string; detailsUrl: string | null }[];
+  /** Checks that succeeded, each under every row of its name. */
+  succeeded: string[];
+  /** Every check that blocks merging has reported, and none of them went wrong or was cancelled. */
+  clear: boolean;
 }
 
 export interface WorkspacePullRequest {
@@ -87,6 +107,11 @@ export interface PullRequestWatchDependencies {
   notify(notice: FailedChecksNotice): void;
   changed(workspaceIds: string[]): void;
   log(line: string): void;
+  autoFix?: {
+    isOn(pullRequest: string): boolean;
+    observed(seen: PullRequestSeen): Promise<"paused" | null>;
+    sweep(): void;
+  };
 }
 
 /** Waiting times and the order of answers hang on this one: it goes on evenly while the computer's clock is corrected. */
@@ -197,6 +222,59 @@ export class PullRequestWatch {
       .catch(() => { this.due.add(target.key); });
   }
 
+  /** Looks at this pull request in the next round. */
+  want(key: string): void {
+    if (this.startedAt === null) return;
+    this.due.add(key);
+    this.wake(0);
+  }
+
+  /** Asks about one pull request now, for somebody about to act on it. False without an answer. */
+  async lookNow(key: string): Promise<boolean> {
+    const target = this.targets().get(key), connection = this.connection;
+    if (this.startedAt === null || !target || !this.mayAskFor(connection)) return false;
+    const changed: string[] = [], own = this.session;
+    let answered = false;
+    try {
+      await this.counted(async (session) => {
+        await this.knowLimits();
+        for await (const answer of this.deps.read({ owner: target.owner, repo: target.repo, numbers: [target.number] })) {
+          if (session !== this.session) return;
+          if ("numbers" in answer) throw answer.error;
+          if (answer.reading) answered = await this.take(session, connection, target, answer.reading, answer.began, "engine", changed);
+        }
+      });
+    } catch (error) {
+      if (own === this.session) {
+        const ends = this.endOf(error, connection);
+        if (ends !== "round") this.waitFor(key, ends === "repository");
+      }
+    } finally {
+      this.tellChanged(changed);
+    }
+    return answered && own === this.session;
+  }
+
+  /** Whether GitHub still has this as the newest commit of an open pull request. */
+  async isNewest(key: string, headSha: string): Promise<boolean> {
+    const target = this.targets().get(key), connection = this.connection, session = this.session;
+    if (!target || !this.mayAskFor(connection)) return false;
+    const head = await this.headNow(target, connection);
+    // Stopped meanwhile: nobody would hear what follows from it.
+    return session === this.session && head?.headSha === headSha && isOpen(head);
+  }
+
+  private mayAskFor(connection: string | number | null): boolean {
+    return connection !== null && connection === this.deps.connection() && !this.rejected && now() >= Math.max(this.stoppedUntil, this.retryAt);
+  }
+
+  /** Null when the pull request is gone, or GitHub was disconnected while it answered. */
+  private async headNow(target: Target, connection: string | number | null): Promise<PullRequestHead | null> {
+    await this.knowLimits();
+    const head = await this.deps.readHead(target);
+    return connection !== null && this.deps.connection() === connection ? head : null;
+  }
+
   observations(): WorkspacePullRequest[] {
     if (this.startedAt === null) return [];
     return [...this.targets().values()].flatMap((target) => {
@@ -283,6 +361,7 @@ export class PullRequestWatch {
 
   /** One pass over everything that needs a look. Returns how many pull requests were read. */
   private async look(session: number): Promise<number> {
+    this.deps.autoFix?.sweep();
     if (!await this.followPushes(session)) return 0;
     const targets = this.targets();
     for (const key of [...this.observed.keys()]) if (!targets.has(key)) this.observed.delete(key);
@@ -359,8 +438,8 @@ export class PullRequestWatch {
   private isWaiting(key: string): boolean { return (this.waits.get(key)?.until ?? 0) > now(); }
 
   /** How far a failure reaches: everything, a repository that may not be read, or only what was asked. */
-  private endOf(error: unknown): "round" | "repository" | "request" {
-    if (this.askedWith !== this.connection) return "round";
+  private endOf(error: unknown, askedWith = this.askedWith): "round" | "repository" | "request" {
+    if (askedWith !== this.connection) return "round";
     const code = isGitError(error) ? error.code : null;
     if (code === "NOT_AUTHENTICATED") this.rejected = true;
     else if (code === "GITHUB_RATE_LIMITED") this.stoppedUntil = this.limitedUntil(isGitError(error) ? error.context : undefined);
@@ -408,7 +487,7 @@ export class PullRequestWatch {
       const head = await this.deps.pushedHead(workspace).catch(() => null);
       if (session !== this.session) return false;
       if (!head) continue;
-      const target = targetOf(workspace);
+      const target = pullRequestTarget(workspace);
       if (target) {
         const seen = this.observed.get(target.key);
         if (this.pushed.get(workspace.id) !== head && seen && seen.pr.headSha !== head) {
@@ -448,7 +527,8 @@ export class PullRequestWatch {
   }
 
   private expectsMore(target: Target, seen: Observation): boolean {
-    if (seen.pr.state !== "ready" && seen.pr.state !== "draft") return false;
+    if (!isOpen(seen.pr)) return false;
+    if (this.deps.autoFix?.isOn(target.key)) return true;
     if (isRunning(seen.checks) || target.workspaces.some((workspace) => workspace.prState !== seen.pr.state)) return true;
     if (seen.pr.state === "draft" && seen.checks?.failed && now() - seen.began >= FAILED_DRAFT_MS) return true;
     if (seen.restingSince !== null && now() - seen.restingSince >= GAP_MS) return true;
@@ -516,9 +596,28 @@ export class PullRequestWatch {
   private async judge(
     session: number, connection: string | number | null, target: Target, seen: Observation, required: ReadonlySet<string>, seenBefore: boolean, workspaceIds: string[],
   ): Promise<boolean> {
-    if (seen.pr.state !== "ready") return true;
-    const failed = (seen.checks?.checks ?? []).filter((check) => FAILED.has(check.conclusion ?? "") && (required.size === 0 || required.has(check.name)));
+    const checks = seen.checks?.checks ?? [], blocking = checks.filter((check) => required.size === 0 || required.has(check.name));
+    const failed = blocking.filter((check) => FAILED.has(check.conclusion ?? ""));
     const commit = `${target.key}@${seen.pr.headSha}`;
+    // Not for an answer that came after GitHub was disconnected.
+    if (seen.pr.headSha !== undefined && connection !== null && this.deps.connection() === connection) {
+      const unsuccessful = new Set(checks.flatMap((check) => check.conclusion === "success" ? [] : [check.name]));
+      const autoFix = await this.deps.autoFix?.observed({
+        key: target.key, owner: target.owner, repo: target.repo, number: target.number, headSha: seen.pr.headSha, open: isOpen(seen.pr),
+        failed: failed.map(({ name, detailsUrl }) => ({ name, detailsUrl })),
+        succeeded: [...new Set(checks.map((check) => check.name))].filter((name) => !unsuccessful.has(name)),
+        clear: checks.length > 0 && !seen.checks!.partial && !seen.checks!.expected?.length && blocking.every((check) => PASSING.has(check.conclusion ?? "")),
+      });
+      if (session !== this.session) return true;
+      if (autoFix === "paused") {
+        this.told.add(commit);
+        for (const id of workspaceIds) this.deps.tellCommit(id, commit);
+        this.deps.notify({ commit, prNumber: target.number, workspaceIds, checks: failed.map((check) => check.name), paused: true });
+        return true;
+      }
+      if (this.observed.get(target.key) !== seen) return true;
+    }
+    if (seen.pr.state !== "ready") return true;
     if (failed.length === 0 || this.told.has(commit) || workspaceIds.some((id) => this.deps.toldCommit(id) === commit)) return true;
     const startedAt = this.deps.githubNow() - (now() - this.startedAt!);
     const isNews = ({ name }: PrCheck) => {
@@ -530,10 +629,9 @@ export class PullRequestWatch {
     if (news.length === 0) return true;
 
     // This answer can be a minute old: somebody can have pushed since, or disconnected GitHub.
-    await this.knowLimits();
-    const head = await this.deps.readHead(target);
+    const head = await this.headNow(target, connection);
     if (session !== this.session || this.observed.get(target.key) !== seen) return true;
-    if (connection === null || this.deps.connection() !== connection || head?.headSha !== seen.pr.headSha || head?.state !== "ready") return false;
+    if (head?.headSha !== seen.pr.headSha || head?.state !== "ready") return false;
     this.told.add(commit);
     // Nobody here can do anything about a branch in somebody else's copy.
     if (head.othersFork) return true;
@@ -546,7 +644,7 @@ export class PullRequestWatch {
   private async requiredNames(target: Target, { pr, checks, requiredNames }: PullRequestReading): Promise<ReadonlySet<string>> {
     const names = new Set(requiredNames);
     for (const check of checks?.checks ?? []) if (check.required) names.add(check.name);
-    if (requiredNames || !checks || (pr.state !== "ready" && pr.state !== "draft") || !pr.baseBranch) return names;
+    if (requiredNames || !checks || !isOpen(pr) || !pr.baseBranch) return names;
     const failedWithoutRule = names.size === 0 && checks.checks.some((check) => FAILED.has(check.conclusion ?? ""));
     // Everything reported has passed and GitHub still blocks: a required check may not have reported yet.
     const blockedWithoutReason = pr.mergeableState === "blocked" && checks.total > 0 && checks.pending === 0 && checks.failed === 0;
@@ -563,7 +661,7 @@ export class PullRequestWatch {
   private targets(): Map<string, Target> {
     const targets = new Map<string, Target>();
     for (const workspace of this.deps.workspaces()) {
-      const target = targetOf(workspace);
+      const target = pullRequestTarget(workspace);
       if (!target) continue;
       const shared = targets.get(target.key);
       if (shared) {
@@ -594,6 +692,8 @@ export class PullRequestWatch {
   }
 }
 
+const isOpen = ({ state }: { state: ObservedPullRequest["state"] }): boolean => state === "ready" || state === "draft";
+
 /** Something on this commit is still to come. */
 const isRunning = (checks: PrChecksResult | null): boolean => !!checks && (checks.pending > 0 || (checks.expected?.length ?? 0) > 0 ||
   checks.checks.some((check) => check.status === "waiting" || check.conclusion === "action_required"));
@@ -605,7 +705,8 @@ function pullRequestPlace(url: string | null, number: number | null): { owner: s
   return match && Number(match[3]) === number ? { owner: match[1]!, repo: match[2]! } : null;
 }
 
-function targetOf(workspace: WatchedWorkspace): Target | null {
+/** Its open pull request, by the address GitHub gave. */
+export function pullRequestTarget(workspace: WatchedWorkspace): Target | null {
   if (workspace.prNumber === null || workspace.prState === "merged" || workspace.prState === "closed") return null;
   const place = pullRequestPlace(workspace.prUrl, workspace.prNumber);
   return place && { ...place, key: keyOf(place.owner, place.repo, workspace.prNumber), number: workspace.prNumber, workspaces: [workspace],

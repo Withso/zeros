@@ -217,8 +217,12 @@
     },
     {
       "id": "desktop-failed-checks",
-      "include": ["apps/desktop/shared/failed-checks.ts"],
-      "lanes": ["desktop-engine", "electron"]
+      "include": [
+        "apps/desktop/shared/auto-fix.ts",
+        "apps/desktop/shared/failed-checks.ts",
+        "apps/desktop/shared/fix-check-prompt.ts"
+      ],
+      "lanes": ["desktop-engine", "electron", "desktop-renderer"]
     },
     {
       "id": "desktop-base-url",

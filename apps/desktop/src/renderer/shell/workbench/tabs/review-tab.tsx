@@ -33,6 +33,7 @@ import { LatestGenerationFlight } from "@/renderer/shared/lib/latest-generation-
 
 import { parseUnifiedDiffFiles, type ChangedFile } from "./changes-parse";
 import { useScrollMemoryRef } from "../../scroll-memory";
+import { chatForAutoFix, setAutoFix, useAutoFix } from "../../pr/auto-fix";
 import { usePrIslandKind } from "../../pr/pr-island-state-store";
 import { registerPrWorkspaceCacheForget } from "../../pr/pr-cache-forget";
 import { clearReviewPrStatusView, stabilizeReviewPrStatusView } from "../../pr/pr-status-stability";
@@ -258,6 +259,7 @@ export function ReviewView({
   const dispatch = useWorkspaceDispatch();
   const activeChatId = useWorkspaceStore((s) => s.activeChatId);
   const chats = useWorkspaceStore((s) => s.chats);
+  const autoFix = useAutoFix(workspaceId, cwd, prNumber, active);
   // Which chat made each commit: read only while a surface that names it shows.
   const commitChats = useReviewCommitChats(
     workspaceId,
@@ -760,6 +762,10 @@ export function ReviewView({
           prUrl={prUrl}
           changes={changeCounts}
           deployments={snap.checks?.deployments}
+          autoFix={autoFix && {
+            state: autoFix,
+            onChange: (on) => void setAutoFix({ workspaceId, prNumber, chatId: chatForAutoFix(chats, activeChatId), on }),
+          }}
           savedAt={savedCopy && snap.error ? snap.restoredAt : null}
           onRefresh={() => void refresh()}
           onSaveTitle={savedCopy ? null : updateTitle}

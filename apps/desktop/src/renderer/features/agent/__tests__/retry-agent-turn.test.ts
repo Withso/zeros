@@ -70,6 +70,7 @@ function harness(initial: Partial<AgentSessionState> = {}) {
   const dependencies = {
     sessions: sessions as unknown as SessionsActions,
     getChat: (id: string) => chats.get(id),
+    askAutoFix: vi.fn(async (_chatId: string) => {}),
     publishChat: vi.fn((chat: ChatThread) => chats.set(chat.id, chat)),
   };
   return {
@@ -550,5 +551,57 @@ describe("compact and retry after a full context", () => {
     await done;
     expect(h.sessions.recoverCloudPrompt).toHaveBeenCalledWith(source.id, prompt.id);
     expect(h.sessions.sendPrompt).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a note of Auto-fix about a failed check", () => {
+  const note: AgentTextMessage = {
+    id: "note", kind: "text", role: "user", text: "Check failed: test on #42", createdAt: 3,
+    localNote: { chatId: source.id, title: "Fix race", agentId: "codex", link: "zeros://chat/source", event: "check", cardTitle: "test on #42" },
+  };
+  const joined = { ...note, steeredTurnId: prompt.id };
+  const retry = (h: ReturnType<typeof harness>, of: AgentTextMessage, extra: object = {}) =>
+    retryAgentTurn({ chatId: source.id, prompt: of, events: [output], newChat: false, ...extra }, h.dependencies);
+
+  it.each([["Retry", {}], ["Resume", { resumeAs: { id: "resume-1-note" } }], ["Retry in new chat", { newChat: true }]])("is never sent by %s, which asks Auto-fix instead", async (_name, extra) => {
+    const h = harness({ messages: [prompt, output, note] });
+    await retry(h, note, extra);
+    expect(h.dependencies.askAutoFix).toHaveBeenCalledExactlyOnceWith(source.id);
+    expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
+    expect(h.dependencies.publishChat).not.toHaveBeenCalled();
+  });
+
+  it.each([["Retry", {}], ["Resume", { resumeAs: { id: "resume-1-note" } }]])("is asked for by %s also when another chat's note joined its turn", async (_name, extra) => {
+    const h = harness({ messages: [prompt, output, note, { ...joinedNote, id: "joined", steeredTurnId: note.id }] });
+    await retry(h, note, extra);
+    expect(h.dependencies.askAutoFix).toHaveBeenCalledExactlyOnceWith(source.id);
+    expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("isn't asked for while the chat works, or once the person wrote again", async () => {
+    const h = harness({ messages: [note] });
+    h.sessions.getCloseActivity.mockReturnValue({ running: true, queuedCount: 0 });
+    await retry(h, note);
+    h.sessions.getCloseActivity.mockReturnValue({ running: false, queuedCount: 0 });
+    h.advance();
+    await retry(h, note);
+    expect(h.dependencies.askAutoFix).not.toHaveBeenCalled();
+    expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("says in the usual words when the engine can't be asked, and can be tried again", async () => {
+    const h = harness({ messages: [note] });
+    h.dependencies.askAutoFix.mockRejectedValueOnce(new Error("socket hang up"));
+    await expect(retry(h, note)).rejects.toThrow("Could not retry. Please try again.");
+    await retry(h, note);
+    expect(h.dependencies.askAutoFix).toHaveBeenCalledTimes(2);
+  });
+
+  it("that joined a turn leaves that turn's own message the one to send again", async () => {
+    const h = harness({ messages: [prompt, output, joined] });
+    await retry(h, prompt);
+    expect(h.sessions.sendPrompt).toHaveBeenCalledOnce();
+    expect(String((h.sessions.sendPrompt.mock.calls[0] as unknown[])[1])).toContain(prompt.retryText);
+    expect(h.dependencies.askAutoFix).not.toHaveBeenCalled();
   });
 });

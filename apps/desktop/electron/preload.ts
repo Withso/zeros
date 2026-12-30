@@ -77,6 +77,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "notify_user_view",
   "notify_user_badge",
   "notify_user_take_open",
+  "notify_user_take_toasts",
   "workspace_sync_statuses",
   "workspace_sync_archived_cleanups",
   "workspace_sync_remove_archived_files",

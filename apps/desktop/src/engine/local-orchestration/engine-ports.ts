@@ -353,7 +353,8 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
         if (claim && !claim.current()) {
           return { kind: "failed", message: "This chat is no longer shared.", code: "STALE" };
         }
-        if (!claim && isHumanStopped(input.chatId)) {
+        if (input.wanted && !input.wanted()) return { kind: "failed", message: "This is no longer wanted.", code: "STALE" };
+        if (!claim && !input.wanted && isHumanStopped(input.chatId)) {
           return { kind: "failed", message: "The user stopped that chat. It starts again only when the user writes there.", code: "STOPPED_BY_USER" };
         }
         if (getChat(input.chatId)?.archived !== false) {

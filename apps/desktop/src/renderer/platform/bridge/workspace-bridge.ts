@@ -61,6 +61,7 @@ import type {
   TurnUndoResult,
   TurnResetMode,
 } from "../turns";
+import type { AutoFixState } from "../../../../shared/auto-fix";
 import type { Project } from "../../state/projects-store";
 import type {
   ChatRowWire,
@@ -1753,6 +1754,23 @@ export async function bridgeGhPrSync(
 /** What this Mac's engine last read about its open pull requests; asks GitHub nothing. */
 export async function bridgeGhPrObserved(bridge: RuntimeClient, workspaceIds?: readonly string[]): Promise<PullRequestReading[]> {
   return (await workspaceOp(bridge, "gh.prObserved", workspaceIds ? { workspaceIds } : {})) as PullRequestReading[];
+}
+
+/** Where Auto-fix is on, on this Mac. */
+export async function bridgeGhAutoFix(bridge: RuntimeClient): Promise<AutoFixState[]> {
+  return (await workspaceOp(bridge, "gh.autoFix", {})) as AutoFixState[];
+}
+
+export interface AutoFixChange { workspaceId: string; prNumber: number; chatId: string | null; on: boolean }
+
+/** Answers with where it is on now. */
+export async function bridgeGhSetAutoFix(bridge: RuntimeClient, change: AutoFixChange): Promise<AutoFixState[]> {
+  return (await workspaceOp(bridge, "gh.setAutoFix", { ...change })) as AutoFixState[];
+}
+
+/** The person wants this chat's last note about a failed check again. */
+export async function bridgeGhAutoFixAgain(bridge: RuntimeClient, chatId: string): Promise<void> {
+  await workspaceOp(bridge, "gh.autoFixAgain", { chatId });
 }
 
 /** Whose older organization workspaces on this Mac the engine may read, besides the person's own. */

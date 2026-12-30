@@ -551,6 +551,13 @@ export function hasOverlappingSiblingTurn(folder: string, chatId: string, since:
   ).get(folder, chatId, through, since);
 }
 
+/** Whether any chat of this workspace had a turn at some moment between the two times. */
+export function hasTurnDuring(workspace: { id: string; path: string }, since: number, through: number): boolean {
+  return !!openZerosDb().prepare(
+    "SELECT 1 FROM turns WHERE (workspace_id = ? OR folder = ?) AND started_at <= ? AND (ended_at IS NULL OR ended_at >= ?) LIMIT 1",
+  ).get(workspace.id, workspace.path, through, since);
+}
+
 /** Delete a turn and every LATER turn of the same chat (ord >= the target's).
  *  This is the turns-table half of "reset to this point" — paired with
  *  truncateChatMessagesFrom for the transcript. Returns the deleted turn ids so

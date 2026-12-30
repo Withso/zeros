@@ -12,7 +12,7 @@ import { loadTranscriptSnapshot } from "./chat-transcript-attach";
 import { buildForkTranscriptAttachment, createForkedChat } from "./fork-chat";
 import { envForChat } from "./model-catalog";
 import type { ComposerAttachment } from "./composer-attachments";
-import { lastUserPrompt } from "./auth-prompt-recovery";
+import { isAutoFixNote, lastUserPrompt } from "./auth-prompt-recovery";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import type { ResumedMessage } from "./limit-resume";
 
@@ -78,6 +78,8 @@ interface RetryDependencies {
     | "recoverCloudPrompt"
   >;
   getChat(id: string): ChatThread | undefined;
+  /** Asks Auto-fix to look again. It sends its own note, if there still is something to say. */
+  askAutoFix(chatId: string): Promise<void>;
   /** Publish route and destination in the same synchronous store transition. */
   publishChat(chat: ChatThread): void;
 }
@@ -131,6 +133,13 @@ export async function retryAgentTurn(
   const sourceGeneration = deps.sessions.getSendGeneration(chatId);
   const ownsSource = () => ownsRetrySource(deps, source, prompt, sourceGeneration) === "idle";
   if (!ownsSource()) return;
+  if (isAutoFixNote(prompt)) {
+    pending.add(chatId);
+    try { await deps.askAutoFix(chatId); }
+    catch { throw new Error("Could not retry. Please try again."); }
+    finally { pending.delete(chatId); }
+    return;
+  }
   // A Design execution may recover only within its existing document scope.
   if (request.newChat && sourceSession.agentRole === "design") return;
   pending.add(chatId);

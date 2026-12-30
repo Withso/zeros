@@ -77,6 +77,7 @@ import { CSSResolver } from "./css-resolver";
 import { CSSFileWriter } from "./css-writer";
 import type { FileWatcher } from "./watcher";
 import { SlowOperationReporter } from "./slow-operation-reporter";
+import { BackgroundWork } from "./background-work";
 import { EngineActivityHeartbeat } from "./engine-activity-heartbeat";
 import {
   repoLocalSettingsPath,
@@ -246,6 +247,8 @@ import {
 import { getAuthStatus, setPullRequestReadObserver, setTokenStore } from "./git/github";
 import { PullRequestWatch } from "./git/pull-request-watch";
 import { pullRequestWatchPorts } from "./git/pull-request-watch-ports";
+import { AutoFix } from "./git/auto-fix";
+import { autoFixPorts } from "./git/auto-fix-ports";
 import { clearDesktopCredentials, seedProviderCredentials } from "./agents/provider-credentials";
 import {
   agentGitCredentialsMode,
@@ -303,7 +306,7 @@ import { canonicalResourceUri } from "./agents/gateway/oauth-url";
 import { providerLoginCommand } from "./pty/provider-login";
 import { applyUserProviderConfig } from "./settings/provider-env";
 import { resolveClaudeBinary } from "./agents/claude-binary";
-import { AgentFailureError, type AgentGatewayOptions, type McpServerRegistration } from "./agents/types";
+import { AgentFailureError, type AgentFailureKind, type AgentGatewayOptions, type McpServerRegistration } from "./agents/types";
 import { providerBinaryOverrideInfo } from "./agents/provider-binary-override";
 import { bundledRuntimeVersion } from "./agents/registry";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -464,6 +467,8 @@ interface ActivePromptContext {
   turnRowSettled?: boolean;
   /** Watchdog publication ends re-adoption/concurrency eligibility and suppresses a second terminal event. */
   terminalPublished?: boolean;
+  /** Why the turn failed, for whoever hears that it is over. */
+  failureKind?: AgentFailureKind;
   cancelSettleTimer?: ReturnType<typeof setTimeout>;
   settledPlanRequests?: Map<string, PendingLocalPermission>;
   /** Captured at dispatch: a crash retires the execution before its failure is published. */
@@ -1038,6 +1043,7 @@ export class ZerosEngine {
   /** Last session metadata returned by new/load. An active session cannot be
    * handed to adapter.loadSession again (Codex would dispose its live thread),
    * so re-adoption replies from this engine-owned cache. */
+  private readonly backgroundWork = new BackgroundWork();
   private readonly sessionLoadResponses = new Map<
     string,
     LoadSessionResponse
@@ -1713,6 +1719,7 @@ export class ZerosEngine {
           this.sessionAgent.delete(sessionId);
           this.sessionMessages.delete(sessionId);
           this.sessionLoadResponses.delete(sessionId);
+          this.backgroundWork.ended(sessionId);
           this.detachedProviderBindings.delete(sessionId);
           this.exitedAgentExecutions.delete(sessionId);
           this.releasePromptContext(sessionId);
@@ -2122,6 +2129,7 @@ export class ZerosEngine {
               ...this.sessionLoadResponses.get(executionId),
               backgroundTasks: notification.update,
             });
+            this.backgroundWork.reported(executionId, notification.update, (id) => this.workspaceIdForAgentSession(id));
             const checkpoint = this.latestTurnCheckpoints.get(executionId);
             const activeTasks = notification.update.tasks;
             const ended = previous?.tasks.filter(task => !activeTasks.some(next => next.taskId === task.taskId));
@@ -2769,10 +2777,10 @@ export class ZerosEngine {
           clearDesktopCredentials();
           detachGithubCredential();
           setAgentControlAvailability({ zerosBrowser: false, computerUse: false, simulators: false, localOrchestration: false });
-          this.pullRequests?.watch.stop();
+          this.pullRequests?.stop();
           this.reportState();
         };
-        this.pullRequests?.watch.start();
+        this.pullRequests?.start();
         this.reportState();
         try { write(engineLocalAuthorityControlLine(this.localToken)); }
         catch (error) { detach(); throw error; }
@@ -2833,12 +2841,27 @@ export class ZerosEngine {
       log: (text) => this.publishPrivateHostControl(`${JSON.stringify({ type: ENGINE_DEBUG_MESSAGE, text })}\n`),
       hasOrganization: (id) => organizations.has(id),
     };
-    const watch = new PullRequestWatch(pullRequestWatchPorts(host));
+    const autoFix: AutoFix = new AutoFix(autoFixPorts({
+      chats: () => this.localOrchestration?.ports ?? null,
+      agentsWorked: (workspaceId, since, through) => this.backgroundWork.ranDuring(workspaceId, since, through) ||
+        [...this.promptedExecutions()].some((id) => this.workspaceIdForAgentSession(id) === workspaceId),
+      workspaceOfFolder: (folder) => this.workspace.workspaceIdForCwd(folder),
+      look: (pullRequest) => watch.lookNow(pullRequest),
+      isNewest: (pullRequest, headSha) => watch.isNewest(pullRequest, headSha),
+      want: (pullRequest) => watch.want(pullRequest),
+      changed: () => this.router.broadcastLocal(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["autoFix"] })),
+      log: host.log,
+    }));
+    const watch: PullRequestWatch = new PullRequestWatch(pullRequestWatchPorts(host, autoFix));
     const setOrganizations = (ids: readonly string[]) => {
       organizations = new Set(ids);
       watch.connectionChanged();
     };
-    return { host, watch, setOrganizations };
+    return {
+      host, watch, autoFix, setOrganizations,
+      start: () => { autoFix.start(); watch.start(); },
+      stop: () => { watch.stop(); autoFix.stop(); },
+    };
   }
 
   private publishPrivateHostControl(line: string): void {
@@ -3398,7 +3421,11 @@ export class ZerosEngine {
             targets,
             change.gitRefsChanged ? "git-refs" : "recognition",
           );
-          if (change.gitRefsChanged) this.pullRequests?.watch.branchMoved(targets.map((workspace) => workspace.id));
+          if (change.gitRefsChanged) {
+            const ids = targets.map((workspace) => workspace.id);
+            this.pullRequests?.autoFix.branchMoved(ids);
+            this.pullRequests?.watch.branchMoved(ids);
+          }
         }
       },
       // Bun's macOS --compile runtime deadlocks its main event loop after
@@ -3426,7 +3453,7 @@ export class ZerosEngine {
 
     this.running = true;
     setPullRequestReadObserver((read) => this.pullRequests?.watch.observeWindowRead(read));
-    if (!this.independent) this.pullRequests?.watch.start();
+    if (!this.independent) this.pullRequests?.start();
     const elapsed = Date.now() - startTime;
     console.log(
       `[Zeros] Engine ready on port ${this.actualPort} (${elapsed}ms)`,
@@ -3519,7 +3546,7 @@ export class ZerosEngine {
     const failures: unknown[] = [];
     this.activityHeartbeat?.stop();
     setPullRequestReadObserver(null);
-    this.pullRequests?.watch.stop();
+    this.pullRequests?.stop();
     const settle = async (operation: () => unknown) => {
       try {
         await operation();
@@ -4504,6 +4531,7 @@ export class ZerosEngine {
     this.sessionWorkspace.delete(executionId);
     this.sessionMessages.delete(executionId);
     this.sessionLoadResponses.delete(executionId);
+    this.backgroundWork.ended(executionId);
     this.latestTurnCheckpoints.delete(executionId);
     this.detachedProviderBindings.delete(executionId);
     this.exitedAgentExecutions.delete(executionId);
@@ -5502,6 +5530,7 @@ export class ZerosEngine {
               this.sessionWorkspace.delete(priorSessionId);
               this.sessionMessages.delete(priorSessionId);
               this.sessionLoadResponses.delete(priorSessionId);
+              this.backgroundWork.ended(priorSessionId);
               this.detachedProviderBindings.delete(priorSessionId);
               this.exitedAgentExecutions.delete(priorSessionId);
               // endSession may leave the prompt promise unsettled, so its finally
@@ -6099,6 +6128,7 @@ export class ZerosEngine {
                 wasCancelled ? "cancelled" : null,
               );
             }
+            if (err instanceof AgentFailureError) activePrompt.failureKind = err.failure.kind;
             if (!activePrompt.terminalPublished) {
               this.emitTurnState(
                 activePrompt,
@@ -6468,6 +6498,7 @@ export class ZerosEngine {
               this.sessionWorkspace.delete(executionId);
               this.sessionMessages.delete(executionId);
               this.sessionLoadResponses.delete(executionId);
+              this.backgroundWork.ended(executionId);
               this.detachedProviderBindings.delete(executionId);
               this.exitedAgentExecutions.delete(executionId);
               // A wedged adapter is still owned by the cancel-settle watchdog.
@@ -8813,6 +8844,7 @@ export class ZerosEngine {
           ...(op === "gh.prObserved" && client.kind === "local" && !hostRelay
             ? { pullRequestReadings: () => this.pullRequests.watch.observations() }
             : {}),
+          ...((op === "gh.autoFix" || op === "gh.setAutoFix" || op === "gh.autoFixAgain") && client.kind === "local" && !hostRelay ? { autoFix: this.pullRequests.autoFix } : {}),
           ...(op === "gh.prOrganizations" && client.kind === "local" && !hostRelay
             ? { setPullRequestOrganizations: this.pullRequests.setOrganizations }
             : {}),
@@ -9443,6 +9475,7 @@ export class ZerosEngine {
     this.routeSessionScoped(prompt.sessionId, this.turnStateMessage(prompt, state, stopReason));
     this.localTurnState(prompt, state);
     if (state === "running" || !this.pullRequests) return;
+    if (prompt.chatId) this.pullRequests.autoFix.turnEnded({ chatId: prompt.chatId, turnId: prompt.turnId, failureKind: prompt.failureKind ?? null });
     const workspaceId = this.sessionWorkspace.get(prompt.sessionId);
     if (workspaceId) this.pullRequests.watch.turnEnded(workspaceId);
   }
@@ -9533,7 +9566,7 @@ export class ZerosEngine {
         this.sessionLoadResponses.get(executionId)?.modes?.currentModeId ?? null,
       chatForExecution: (executionId) => this.sessionChat.get(executionId) ?? null,
       activeChatIds: () => Array.from(this.activePromptContexts.values()).flatMap(prompt => prompt.chatId ? [prompt.chatId] : []),
-      ownerStopped: chatId => this.localOrchestration?.service.onHumanStop(chatId),
+      ownerStopped: chatId => { this.localOrchestration?.service.onHumanStop(chatId); this.pullRequests?.autoFix.stopped(chatId); },
       pendingPermissions: () => this.pendingPermissionRequests.entries(),
       pendingQuestions: () => this.pendingQuestionRequests.entries(),
       // Same bookkeeping as AGENT_PERMISSION_RESPONSE / AGENT_QUESTION_RESPONSE
@@ -9689,6 +9722,7 @@ export class ZerosEngine {
   private localStopChat(chatId: string) {
     this.localOrchestration?.ports.ownerQueue?.(chatId, "stop");
     this.localOrchestration?.service.onHumanStop(chatId);
+    this.pullRequests?.autoFix.stopped(chatId);
   }
 
   /** The settle event's answerer when a Local CLI agent answered the card. */
@@ -10658,8 +10692,12 @@ export class ZerosEngine {
       !pendingLocalNotifications(chat).length;
   }
 
+  private promptedExecutions(): Set<string> {
+    return new Set([...this.promptSessions, ...[...this.activePrompts].map(prompt => prompt.sessionId)]);
+  }
+
   private activeAgentExecutions(): Set<string> {
-    const executions = new Set([...this.promptSessions, ...[...this.activePrompts].map(prompt => prompt.sessionId)]);
+    const executions = this.promptedExecutions();
     for (const [executionId, response] of this.sessionLoadResponses) {
       if (!this.sessionAgent.has(executionId)) continue;
       const background = response.backgroundTasks;

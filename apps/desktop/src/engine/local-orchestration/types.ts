@@ -105,6 +105,8 @@ export interface LocalStartTurnInput {
   text: string;
   turnId: string;
   presentation?: LocalMessagePresentation;
+  /** Auto-fix's note: the person's switch decides instead of an earlier Stop. Asked before every step. */
+  wanted?(): boolean;
 }
 
 export interface LocalCreateWorkspaceInput {
