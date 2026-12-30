@@ -91,6 +91,21 @@ describe("the box once its message is out", () => {
     expect(shows()).toEqual([""]);
   });
 
+  it("keeps new words whole that begin as the sent ones did", async () => {
+    const { view } = box.editor!;
+    await act(async () => { while (view.state.doc.content.size > 2) { const end = view.state.doc.content.size - 1; view.dispatch(view.state.tr.delete(end - 1, end)); } });
+    for (const letter of "Look here instead") await type(letter);
+    expect((await out())?.left?.displayText).toBe("Look here instead");
+    expect(shows()).toEqual(["Look here instead"]);
+  });
+
+  it("is left alone where the message stayed", async () => {
+    await type("and why?");
+    box.unfollowSent();
+    expect(await out()).toBeUndefined();
+    expect(shows()).toEqual(["Look at this  and why?", "plan.txt read"]);
+  });
+
   it("waits for letters that are being composed", async () => {
     vi.useFakeTimers();
     await type("に");
@@ -98,6 +113,8 @@ describe("the box once its message is out", () => {
     await act(async () => { view.dom.dispatchEvent(new CompositionEvent("compositionstart")); });
     expect(view.composing).toBe(true);
     await out();
+    // The send has ended, and its words still have to go.
+    box.unfollowSent();
     expect(shows()).toEqual(["Look at this  に", "plan.txt read"]);
     await act(async () => { view.dom.dispatchEvent(new CompositionEvent("compositionend")); vi.advanceTimersByTime(60); });
     vi.useRealTimers();

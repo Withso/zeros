@@ -251,7 +251,11 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     if (isNew && !connected) return void toast.info(firstWaits(host, machine));
     if (isNew && !agent) return;
     composer.followSent();
-    await dispatchMessage(text, typed.attachments, decision);
+    try {
+      await dispatchMessage(text, typed.attachments, decision);
+    } finally {
+      composer.unfollowSent();
+    }
   };
   /** `beside`: what stands in the box isn't what goes. */
   const dispatchMessage = async (text: string, attachments: readonly ComposerAttachment[], decision: "allow" | "deny", beside = false): Promise<boolean> => {

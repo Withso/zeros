@@ -2361,6 +2361,7 @@ function AgentChatBody({
     stagedSourceKeys,
     clear: clearComposerEditor,
     followSent,
+    unfollowSent,
     takeOutSent,
     setContent: setComposerContent,
     appendText: appendComposerText,
@@ -4510,6 +4511,7 @@ function AgentChatBody({
       return false;
     } finally {
       sendInFlightRef.current = false;
+      unfollowSent();
     }
   };
 

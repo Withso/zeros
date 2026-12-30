@@ -31,6 +31,9 @@ const added = (file: string): Change => tr => tr.insert(tr.doc.content.size - 1,
 const without = (word: string): Change => tr => tr.delete(at(tr, word), at(tr, word) + word.length);
 const lines = (text: string): Change => tr => tr.insert(tr.doc.content.size, doc(text).content);
 const instead = (text: string): Change => tr => tr.replaceWith(0, tr.doc.content.size, doc(text).content);
+/** One letter after the other, as they are typed, and taken away again. */
+const letters = (text: string): Change[] => [...text].map(typed);
+const back = (count: number): Change[] => Array.from({ length: count }, () => tr => tr.delete(tr.doc.content.size - 2, tr.doc.content.size - 1));
 /** Not typed: the editor's own way to show another document. */
 const shows = (text: string): Change => tr => instead(text)(tr).setMeta("preventUpdate", true);
 
@@ -66,7 +69,12 @@ describe("what stays in the box once its message is out", () => {
     ["nothing, where a sent part was taken out", "[plan] First of all", [without("of all")], null],
     ["nothing, where only a line was begun", "First", [enter], null],
     ["what replaced all of it", "First", [instead("Second")], "Second"],
-    ["nothing, where that was taken back", "First\nof all", [instead("Second"), instead("First\nof all")], null],
+    ["the same words, where nothing of the sent ones was left", "First\nof all", [instead("Second"), instead("First\nof all")], "First\nof all"],
+    ["new words that begin as the sent ones did", "First", [...back(5), ...letters("Find the other bug")], "Find the other bug"],
+    ["new words that begin with a sent one, taken out word by word", "Fix the login", [without("login"), without("the "), without("Fix "), ...letters("Fix the logout")], "Fix the logout"],
+    ["new words that begin with all of the sent ones", "yes", [...back(3), ...letters("yes, and more")], "yes, and more"],
+    ["nothing, where a letter was taken out and written again", "First", [...back(2), ...letters("st")], null],
+    ["what came after a letter was taken out and written again", "First", [...back(2), ...letters("st and more")], "and more"],
     ["what is left of what came", "First", [typed(" and more"), without(" more")], "and"],
     ["two lines that came around a sent one, taken out by hand", "First", [first("Before"), tr => tr.split(7), enter, typed("After"), without("First")], "Before\n\nAfter"],
     ["what replaced all of it, as it was written", "First", [instead("\n  Second")], "\n  Second"],
@@ -78,6 +86,7 @@ describe("what stays in the box once its message is out", () => {
     ["one that begins as it does, changed and changed back", "First", [without("First"), shows("First"), typed("!"), without("!")], "First"],
     ["a text above it", "First", [shows("Second\n\nFirst")], "Second"],
     ["a text below it", "First\nof all", [shows("First\nof all\n\n Second\n")], " Second\n"],
+    ["a text above it that reads as a line of it that was taken out", "First\nof all", [tr => tr.delete(0, 7), shows("First\nof all")], "First"],
     ["a text above it and what came since", "First\nof all", [typed(" and more"), shows("Second\n\nFirst\nof all and more"), typed("!")], "Second\n\nand more!"],
     ["a text below it and what came since", "First", [first("Now: "), shows("Now: First\n\nSecond"), before("First", "at ")], "Now: at \n\nSecond"],
     ["one text after the other", "First", [shows("Second\nFirst"), shows("Third\n\nSecond\nFirst")], "Third\n\nSecond"],
@@ -124,6 +133,70 @@ describe("what stays in the box once its message is out", () => {
     const { tr } = state;
     expect(content.leave(tr) ? textOf(tr.doc) : null).toBe(expected);
   });
+});
+
+describe("undo and redo", () => {
+  /** Each change is a step of its own. */
+  function steps(sent: string, ...changes: (Change | "undo" | "redo")[]) {
+    let state = EditorState.create({ schema, doc: doc(sent), plugins: [history()] });
+    const content = new SentContent(state.doc), run = (tr: Transaction) => { content.follow(tr); state = state.apply(tr); };
+    for (const change of changes) {
+      if (change === "undo") undo(state, run);
+      else if (change === "redo") redo(state, run);
+      else run(change(closeHistory(state.tr)));
+    }
+    return [textOf(state.doc), textOf(content.left())];
+  }
+  it.each<[string, (Change | "undo" | "redo")[], [string, string | null]]>([
+    ["a sent word that was deleted", [...back(2), "undo", "undo", typed(" more")], ["First more", "more"]],
+    ["what was written since, back and forth", [typed(" and"), typed(" more"), "undo", "undo", "redo", "redo"], ["First and more", "and more"]],
+    ["new words like a part of the sent ones, where what followed them is taken back", [...back(5), typed("Fi"), typed("x"), "undo"], ["Fi", "Fi"]],
+    ["new words like a part of the sent ones, deleted and brought back", [...back(5), typed("Fi"), ...back(2), "undo", "undo", typed("nd")], ["Find", "Find"]],
+    ["new words like a part of the sent ones, taken back and written again", [...back(5), typed("Fi"), "undo", "redo", typed("nd")], ["Find", "Find"]],
+    ["all of the sent words, replaced and brought back", [instead("Second"), "undo"], ["First", null]],
+    ["a sent word that one change took out while it put another elsewhere", [typed(" more"), tr => without("rst")(first("x")(tr)), "undo"], ["First more", "more"]],
+    ["the sent words from behind new ones", [...back(2), typed("nd"), "undo", "undo", "undo"], ["First", null]],
+  ])("%s", (_name, changes, expected) => expect(steps("First", ...changes)).toEqual(expected));
+
+  it("keeps what is new in any state that reads the same", () => {
+    expect(steps("a", typed("a"), tr => tr.insertText("a", 2), tr => tr.delete(2, 3), first("a"), "undo", "undo", tr => tr.delete(1, 2))).toEqual(["aa", "aa"]);
+  });
+});
+
+it("keeps no more for a long text than for a short one", () => {
+  const { content } = follow("First", ...letters("abcdefghij".repeat(300)).map((change, index): Change => tr => change(tr).setTime(1000 + index * 100)));
+  expect([content["since"], content["before"].length]).toEqual([[{ from: 6, to: 3006 }], 1]);
+  expect(follow("First", first("a"), typed("b"), without("a"), without("b")).content["since"]).toEqual([]);
+});
+
+/** The same steps in a twin of the box where no two letters are alike, which tells of each whether it is new. */
+it.each([["one step after the other", true], ["as fast as they come", false]])("never takes a new letter, whatever is typed, deleted, undone and redone (%s)", (_name, apart) => {
+  let seed = 11;
+  const random = (below: number) => (seed = seed * 16_807 % 2_147_483_647) % below, isNew = (letter: string) => letter >= "\u5e00";
+  for (let round = 0; round < 4000; round++) {
+    const sent = Array.from({ length: 1 + random(4) }, () => "ab"[random(2)]).join("");
+    let next = 0x5e00, time = 1000;
+    const [box, twin] = [sent, String.fromCharCode(...[...sent].map((_, index) => 0x4e00 + index))].map(text => ({ state: EditorState.create({ schema, doc: doc(text), plugins: [history()] }) })) as [{ state: EditorState }, { state: EditorState }];
+    const content = new SentContent(box.state.doc);
+    const both = (change: (state: EditorState, run: (tr: Transaction) => void, letter: string) => void, letter = "") => {
+      change(box.state, tr => { content.follow(tr); box.state = box.state.apply(tr); }, letter);
+      change(twin.state, tr => { twin.state = twin.state.apply(tr); }, String.fromCharCode(next++));
+    };
+    for (let step = 0; step < 12; step++) {
+      const { size } = box.state.doc.firstChild!.content, what = random(10), end = random(3) > 0;
+      time += apart || random(2) ? 1000 : 10;
+      if (what < 4) { const place = 1 + (end ? size : random(size + 1)); both((state, run, letter) => run(state.tr.setTime(time).insertText(letter, place)), "ab"[random(2)]); }
+      else if (what < 8 && size) { const to = end ? size + 1 : 2 + random(size), from = Math.max(1, to - 1 - random(3)); both((state, run) => run(state.tr.setTime(time).delete(from, to))); }
+      else if (what > 7) both((state, run) => (what === 8 ? undo : redo)(state, run));
+      const letters = [...twin.state.doc.textContent], text = box.state.doc.textContent;
+      // Changed back to what was sent, it is that again.
+      if (text === sent && letters.some(isNew)) break;
+      const says = letters.map((_, index) => content["since"].some(({ from, to }) => from <= index + 1 && index + 1 < to)), read = (which: boolean[]) => [...text].filter((_, index) => which[index]).join("");
+      const came = read(letters.map(isNew)), left = read(says);
+      if (![...left].reduce((rest, letter) => rest.startsWith(letter) ? rest.slice(1) : rest, came)) continue;
+      else expect.fail(`${sent}: of the new "${came}" only "${left}" stays`);
+    }
+  }
 });
 
 /** Any mix of letters, lines and files, wherever they go in: of those all stay in their order, and nothing else does. */

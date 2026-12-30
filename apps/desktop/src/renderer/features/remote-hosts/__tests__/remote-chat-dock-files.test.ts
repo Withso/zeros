@@ -26,6 +26,7 @@ import { useWorkspaceStore } from "../../../state/store";
 import { resetFileAttachmentTransfersForTests } from "../../agent/file-attachment-transfer";
 import { retainedAttachmentSourceIds } from "../../agent/attachment-source-retention";
 import { useSessionsStore } from "../../agent/sessions-store";
+import { SentContent } from "../../agent/composer-editor/sent-content";
 import { clearPendingFileDeliveriesForTesting, deliverFilesToChat } from "../../agent/composer-file-attachment-delivery";
 import { clearPendingTextAttachmentsForTesting, deliverTextAttachmentToChat } from "../../agent/composer-text-attachment-delivery";
 import { setSendKey } from "../../settings/send-key";
@@ -578,6 +579,31 @@ it("keeps what was typed while a message still went, though the person has left 
   await back.type("Also: ");
   await go();
   expect([said(later), back.box().getText().replace(/\s+/g, " "), back.pills(), back.drafts.get(chatId)?.text.replace(/\s+/g, " ")]).toEqual([[["First", "plan.png"]], "Also: and why?", [], "Also: and why?"]);
+});
+
+it("keeps new words whole that begin as the ones that are still going", async () => {
+  const w = world(), at = await open(w), { view } = at.box();
+  let arrive!: () => void;
+  (h.bridge as { queues: { act: unknown } }).queues.act = async (_chat: string, action: RemotePromptAction) => { await new Promise<void>(resolve => { arrive = resolve; }); w.acted.push(action); };
+  await at.type("First");
+  await at.send();
+  await act(async () => { while (view.state.doc.content.size > 2) { const end = view.state.doc.content.size - 1; view.dispatch(view.state.tr.delete(end - 1, end)); } });
+  for (const letter of "Find the other bug") await at.type(letter);
+  arrive();
+  await at.settle();
+  expect([said(w), at.box().getText(), at.drafts.get(chatId)?.text]).toEqual([[["First"]], "Find the other bug", "Find the other bug"]);
+});
+
+it("follows what is typed only while a message goes, also when it can't", async () => {
+  const w = world(), { at, arrive } = await sending(w), follow = vi.spyOn(SentContent.prototype, "follow");
+  onTestFinished(() => follow.mockRestore());
+  await at.type(" and why?");
+  expect(follow).toHaveBeenCalled();
+  w.full = true;
+  await arrive();
+  follow.mockClear();
+  await at.type(" Now.");
+  expect([said(w), at.box().getText().replace(/\s+/g, " ").trim(), follow.mock.calls.length]).toEqual([[], "First and why? Now.", 0]);
 });
 
 it("empties a box that was opened again while its message still went", async () => {

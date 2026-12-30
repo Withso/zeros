@@ -276,6 +276,8 @@ export interface ComposerEditorApi {
   clear: () => void;
   /** Call as a message is taken from the box. What stands there is followed until `takeOutSent`. */
   followSent: () => void;
+  /** Call once its send has ended. A message that stayed in the box isn't followed any more; one that is out still leaves it. */
+  unfollowSent: () => void;
   /** Its message is out: exactly that leaves the box, and what came since stays. `left`: what stays, or null. While the box
    *  shows something aside of the draft, it goes once the draft is back. */
   takeOutSent: () => { left: ComposerSerialized | null } | undefined;
@@ -1486,6 +1488,9 @@ export function useComposerEditor(
     const ed = editorRef.current;
     sentRef.current = ed && { content: new SentContent(ed.state.doc), files: null, out: false };
   }, []);
+  const unfollowSent = useCallback(() => {
+    if (!sentRef.current?.out) sentRef.current = null;
+  }, []);
 
   const clear = useCallback(() => {
     const ed = editorRef.current;
@@ -1743,6 +1748,7 @@ export function useComposerEditor(
     stagedSourceKeys,
     clear,
     followSent,
+    unfollowSent,
     takeOutSent,
     setContent,
     showContent,
