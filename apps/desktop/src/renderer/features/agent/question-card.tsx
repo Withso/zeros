@@ -1017,13 +1017,6 @@ function OneClickApprovalCard({
   useEffect(() => arming.arm(), [arming]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (
-        respondedRef.current ||
-        hasShortcutPriorityClaim() ||
-        !isInFocusedPane(rootRef.current)
-      ) {
-        return;
-      }
       const active = document.activeElement;
       if (
         active instanceof HTMLElement &&
@@ -1033,7 +1026,19 @@ function OneClickApprovalCard({
       ) {
         return;
       }
-      if (arming.tooEarly(event) || event.repeat) return;
+      const buttonEnter = event.key === "Enter" && active instanceof HTMLButtonElement;
+      if (
+        respondedRef.current ||
+        hasShortcutPriorityClaim() ||
+        !isInFocusedPane(rootRef.current) ||
+        arming.tooEarly(event) ||
+        event.repeat
+      ) {
+        // Returning alone would still click a focused button, even in a retained pane.
+        if (buttonEnter) event.preventDefault();
+        return;
+      }
+      if (buttonEnter) return;
       if (event.key === "Escape") {
         event.preventDefault();
         dismiss();
