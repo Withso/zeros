@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { stopTerminalCommand, TerminalCommand } from "@zeros/protocol/terminal-command";
+import { TERMINAL_PROMPT_MARK_COMMAND } from "@zeros/protocol/terminal-keyboard";
 import { commandShellLaunch, shellQuote, TERMINAL_COMMAND_STOP_KEY, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
 import { spawnPty } from "../../host/host-pty";
 import { configureInteractiveShell } from "../shell-setup";
@@ -182,12 +183,28 @@ for (const shell of shells) {
           await it.ended();
           expect(it.command.end).toEqual({ exitCode });
           // A terminal shows what is typed before the prompt twice. Only what stands between the two words was printed.
-          it.pty.write(fish ? "echo from-(math 0+1); functions -a | string match '__zeros_*' | string match -v __zeros_term | string match -v __zeros_prompt_mark; set -n | string match '__zeros*'; functions -q exit; echo exit-$status\r"
-            : "echo from-$((0+1)); typeset -f | grep -E '__zeros_(end|again|kind)|^exit'; typeset -p | grep __zeros_; echo exit-$((0+1))\r");
+          it.pty.write(fish ? "echo from-(math 0+1); functions -a | string match '__zcmd_*' | string match -v __zcmd_term; set -n | string match '__zcmd_*'; functions -q exit; echo exit-$status\r"
+            : "echo from-$((0+1)); typeset -f | grep -E '__zcmd_|^exit'; typeset -p | grep __zcmd_; trap | grep EXIT; echo exit-$((0+1))\r");
           await it.until("the answer", () => /exit-\d/.test(it.shown));
           expect(/from-1\r\n([^]*)$/.exec(it.shown)?.[1]).toMatch(/^exit-1/);
         } finally { await it.close(); }
       }
+    });
+
+    it("leaves the app's own marks and hooks in the shell", async () => {
+      // As the app's own files for zsh do it. Bash gets it from the environment, fish as an argument.
+      const folder = home({ ".zshrc": `__zeros_mark() { ${TERMINAL_PROMPT_MARK_COMMAND}; }; precmd_functions+=(__zeros_mark)\n` });
+      const it = terminal(shell, { command: fish ? "set -gx PATH /first $PATH" : "export PATH=/first:$PATH", home: folder, env: { ZEROS_GIT_AUTH_HELPER: "/git/helper", PATH: "/git:/usr/bin:/bin" } });
+      try {
+        await it.ended();
+        const marks = () => it.shown.split("\x1b]133;A").length;
+        await it.until("the first prompt's mark", () => marks() > 1);
+        const before = marks();
+        it.pty.write("true\r");
+        await it.until("the next prompt's mark", () => marks() > before);
+        it.pty.write(fish ? "echo path-$PATH[1]\r" : "echo path-${PATH%%:*}\r");
+        await it.prints("path-/first");
+      } finally { await it.close(); }
     });
 
     it("stops every line at once, also when the program takes Ctrl+C itself", async ({ expect }) => {
@@ -372,7 +389,7 @@ for (const bash of shells.filter(shell => shell.endsWith("bash"))) describe.conc
     try {
       await it.ended();
       expect(it.command.end).toEqual({ exitCode: 5 });
-      it.pty.write("echo $PWD-$LEFT; set | grep -c __zeros_command; trap; echo $PROMPT_COMMAND | grep -c zeros; echo do''ne\r");
+      it.pty.write("echo $PWD-$LEFT; set | grep -c __zcmd_; trap; echo $PROMPT_COMMAND | grep -c zeros; echo do''ne\r");
       await it.prints("done");
       expect(it.shown).toMatch(/\/usr-there\r\n0\r\n[^]*\r\n0\r\ndone/);
       expect(it.shown).not.toContain("DEBUG");
