@@ -26,8 +26,10 @@ function home(files: Record<string, string> = {}): string {
 
 const token = "0f".repeat(16);
 
-/** `limited`: a bash without files. On Linux nothing outside can signal it. */
-function terminal(shell: string, options: { command?: string; home?: string; limited?: boolean; env?: Record<string, string> } = {}) {
+const inBytes = (text: string) => [...Buffer.from(text)].map(byte => `\\x${byte.toString(16)}`).join("");
+
+/** `limited`: a bash without files. On Linux nothing outside can signal it. `closed`: our own words can't open /dev/tty. */
+function terminal(shell: string, options: { command?: string; home?: string; limited?: boolean; closed?: boolean; env?: Record<string, string> } = {}) {
   const folder = options.home ?? home();
   const env: Record<string, string> = { HOME: folder, PATH: "/usr/bin:/bin", TERM: "xterm-256color", LANG: mac ? "en_US.UTF-8" : "C.UTF-8", USER: "person", SHELL: shell, ...options.env };
   const args = options.limited ? ["--noprofile", "--norc", "-i"] : ["-l"];
@@ -35,7 +37,7 @@ function terminal(shell: string, options: { command?: string; home?: string; lim
   const command = new TerminalCommand(token);
   let killed = false;
   const launch = options.command === undefined ? { file: shell, args } : commandShellLaunch(shell, args, options.command, token, { stopKey: options.limited && linux })!;
-  const pty = spawnPty(launch.file, launch.args,
+  const pty = spawnPty(launch.file, options.closed ? launch.args.map(arg => arg.replaceAll(inBytes("/dev/tty"), () => inBytes("/dev/no/tty"))) : launch.args,
     { cwd: folder, env, cols: 100, rows: 30, name: "xterm-256color" });
   let shown = "", output = "", closed: number | undefined;
   const waiting = new Set<() => void>();
@@ -328,6 +330,19 @@ for (const shell of shells) {
         expect(it.command.end).toEqual({ exitCode: 130, stopped: true });
         it.pty.write("echo still-$PWD\r");
         await it.prints("still-/usr");
+      } finally { await it.close(); }
+    });
+
+    // Fish says all of its marks there.
+    it.skipIf(fish)("keeps no word about a terminal that it can't open", async ({ expect }) => {
+      const it = terminal(shell, { command: "echo go; read answer", closed: true });
+      try {
+        await it.prints("go\r\n");
+        await new Promise(resolve => setTimeout(resolve, 100));
+        it.stop();
+        await it.ended();
+        expect(it.command.end).toEqual({ exitCode: 130, stopped: true });
+        expect(it.output).toMatch(/^go\n(?:\^C)?\n*$/);
       } finally { await it.close(); }
     });
 

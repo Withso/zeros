@@ -103,7 +103,7 @@ __zcmd_end() {
   { builtin set +euxv; builtin trap : USR2; ${letGo}; } 2>/dev/null
   if [ "\${__zcmd_stop-}" ]; then
     __zcmd_code=130
-    builtin printf '${mark(TERMINAL_COMMAND_STOPS)}' >/dev/tty
+    { builtin printf '${mark(TERMINAL_COMMAND_STOPS)}' >/dev/tty; } 2>/dev/null
     # A program that doesn't end keeps the end from being said, and is then ended with this shell.
     __zcmd_programs
   fi
