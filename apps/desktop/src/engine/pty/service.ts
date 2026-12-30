@@ -13,6 +13,7 @@ import {
   PTY_AGENT_AUTH_CWD,
   type PtyExitReason,
 } from "@zeros/protocol/messages";
+import type { TerminalCommandPart } from "@zeros/protocol/terminal-command";
 import type { CloudWorkerIdentity } from "../agents/containment/types";
 import { LoginShellPathUnavailableError } from "../agents/adapters/shared/login-shell-path";
 import { createShellPathRecovery } from "./shell-path-recovery";
@@ -48,6 +49,8 @@ export interface PtySpawnRequest {
   interactive?: boolean;
   /** The one-shot command reads end-of-file, so a prompt fails instead of waiting; output stays on the terminal. */
   noInput?: boolean;
+  /** The person's interactive shell runs this first, then is an ordinary terminal (`commandShellArgs`). */
+  startCommand?: { text: string; token: string };
   /** Setup and Run scripts use sh syntax, so a non-POSIX login shell is replaced for them. */
   repositoryScript?: boolean;
   /** The prepared supervisor must establish ownership before repository shell startup. */
@@ -91,6 +94,8 @@ export interface PtyCreateOptions {
   /** Local Setup/Run only; retry a positively unstarted command once. */
   recoverShellPath?: boolean;
   noInput?: boolean;
+  /** `read` takes this terminal's output apart (`TerminalCommand.read`). */
+  startCommand?: { text: string; token: string; read(data: string): readonly TerminalCommandPart[] };
   /** One engine line shown before the command's own output. */
   notice?: string;
   wrapSpawn?: PtySpawnWrapper;
@@ -164,7 +169,7 @@ export class PtyService {
     string,
     Set<(observed: boolean) => void>
   >();
-  private onDataCb: ((sessionId: string, data: string) => void) | null = null;
+  private onDataCb: ((sessionId: string, data: string, part?: TerminalCommandPart) => void) | null = null;
   private onExitCb:
     | ((
         sessionId: string,
@@ -181,7 +186,8 @@ export class PtyService {
     private readonly options: PtyServiceOptions = {},
   ) {}
 
-  onData(cb: (sessionId: string, data: string) => void): void {
+  /** `part`: for a terminal that started with a command, whose output `data` is, or that the command ended here. */
+  onData(cb: (sessionId: string, data: string, part?: TerminalCommandPart) => void): void {
     this.onDataCb = cb;
   }
   onExit(
@@ -342,6 +348,7 @@ export class PtyService {
       env: opts.env,
       interactive: opts.interactive === true,
       noInput: opts.noInput === true,
+      ...(opts.startCommand ? { startCommand: { text: opts.startCommand.text, token: opts.startCommand.token } } : {}),
       repositoryScript: opts.repositoryScript === true,
       wrapSpawn: opts.wrapSpawn,
     };
@@ -353,8 +360,15 @@ export class PtyService {
     const publishData = (data: string) => {
       if (!data || this.sessions.get(opts.sessionId) !== session) return;
       session.lastOutputAt = Date.now();
-      session.mirror?.write(data);
-      this.onDataCb?.(opts.sessionId, data);
+      if (!opts.startCommand) {
+        session.mirror?.write(data);
+        this.onDataCb?.(opts.sessionId, data);
+        return;
+      }
+      for (const part of opts.startCommand.read(data)) {
+        if (part.end === undefined) session.mirror?.write(part.data);
+        this.onDataCb?.(opts.sessionId, part.end === undefined ? part.data : "", part);
+      }
     };
     const finish = (exitCode: number | null, signal: number | null, reason?: PtyExitReason) => {
       if (finished) return;

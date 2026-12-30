@@ -42,7 +42,9 @@ it("says which operations this host lacks, and what its owner would turn on", ()
   expect(row("repository.prepare", without("preparation"))).toEqual({
     operation: "repository.prepare", revision: 2, state: "unavailable", reason: "not-set-up", detail: "clone-folder",
   });
-  expect(row("PTY_CREATE", without("terminals"))).toEqual({ operation: "PTY_CREATE", revision: 1, state: "unavailable", reason: "not-in-this-version" });
+  expect(row("PTY_CREATE", without("terminals"))).toEqual({ operation: "PTY_CREATE", revision: 2, state: "unavailable", reason: "not-in-this-version" });
+  // Terminals open there, but an app must not ask them to start with a command.
+  expect(row("PTY_CREATE", without("terminalCommands"))).toEqual({ operation: "PTY_CREATE", revision: 1, state: "available" });
   expect(row("git.push", everything)).toEqual({ operation: "git.push", revision: 2, state: "available" });
 });
 

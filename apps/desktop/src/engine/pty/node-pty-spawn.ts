@@ -8,6 +8,7 @@ import {
   configureInteractiveShell,
   pickShell,
 } from "./shell-setup";
+import { commandShellArgs } from "@zeros/protocol/terminal-command";
 import { TerminalMirror } from "./mirror";
 import { spawnPtyViaHost } from "./pty-host-client";
 import type { PtyHandle, PtyMirrorFactory, PtySpawnRequest } from "./service";
@@ -32,11 +33,16 @@ export function createNodePtyShell(req: PtySpawnRequest): PtyHandle {
     ? buildRepositoryScriptLaunch(req.command as string, req.interactive === true, req.noInput === true)
     : null;
   const shell = script?.shell ?? pickShell();
-  const args = script?.args ?? (oneShot
+  let args = script?.args ?? (oneShot
     ? buildOneShotArgs(shell, req.command as string, req.interactive === true, req.noInput === true)
     : buildLoginArgs());
   const env = req.env ? { ...req.env } : buildPtyEnv({ scrub: req.scrubEnv === true, cwd: req.cwd });
   if (!oneShot) configureInteractiveShell(shell, args, env);
+  if (req.startCommand) {
+    const starting = commandShellArgs(shell, args, req.startCommand.text, req.startCommand.token, { prompt: env.PROMPT_COMMAND });
+    if (!starting) throw new Error("This shell can't start with a command.");
+    args = starting;
+  }
   const launch = req.wrapSpawn
     ? req.wrapSpawn({
         command: shell,

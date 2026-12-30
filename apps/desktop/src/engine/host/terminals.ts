@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { dueCommandTerminals, stopTerminalCommand, TERMINAL_COMMAND_STOP_KEY, TerminalCommand, type HiddenCommandTerminal, type TerminalCommandPart } from "@zeros/protocol/terminal-command";
 import { IDLE_TERMINAL_LINE, TERMINAL_BUFFER, TERMINAL_PAGE, TerminalLimitError, WORKSPACE_TERMINALS, type TerminalChange, type TerminalQuery } from "../../../shared/remote-terminal-contract";
 
 export interface IsolatedPty {
@@ -10,9 +11,13 @@ export interface IsolatedPty {
   resize(cols: number, rows: number): void;
   kill(signal: string): void;
   onData(cb: (data: string) => void): void;
-  onExit(cb: () => void): void;
+  /** Asks the shell itself to end its command. Absent: only a key reaches it. */
+  terminate?(): void;
+  onExit(cb: (code?: number | null) => void): void;
 }
-export type IsolatedShell = (directory: string, size: { cols: number; rows: number }, authorized: () => boolean) => IsolatedPty;
+/** Runs first (`commandShellArgs`). A shell that can't throws. */
+export interface ShellCommand { text: string; token: string }
+export type IsolatedShell = (directory: string, size: { cols: number; rows: number }, authorized: () => boolean, command?: ShellCommand) => IsolatedPty;
 export interface HostTerminalScope {
   /** Settles when a paced output page leaves the host. */
   answer?: Promise<void>;
@@ -104,7 +109,13 @@ interface Active {
   next: number;
   live(): boolean;
   close(idle?: boolean): void;
+  /** The command it was opened for. `hidden`: in no list, and it takes no place once that command is over. */
+  started?: HiddenCommandTerminal & { hidden: boolean };
+  /** Its process ended. Only what its command printed is left. */
+  gone: boolean;
 }
+const over = (session: Active) => !!session.started?.hidden && !!session.started.command.end;
+const SWEEP_MS = 5 * 60_000;
 
 function forgetBefore(session: Active, position: number) {
   if (position > session.next) throw unavailable();
@@ -134,8 +145,9 @@ export class HostTerminals {
   private readonly sessions = new Map<string, Active | Closed>();
   private readonly replacing = new Map<string, Promise<void> | undefined>();
   /** Each shell's folder until its process exits, closed or not. */
-  private readonly running = new Map<Promise<void>, { directory: string; space: boolean; controllerId: string; owner: string }>();
+  private readonly running = new Map<Promise<void>, { directory: string; space: boolean; controllerId: string; owner: string; over(): boolean }>();
   private stopped = false;
+  private sweeper?: NodeJS.Timeout;
   constructor(private readonly spawn?: IsolatedShell) {}
 
   get hasIsolatedShell() { return !!this.spawn; }
@@ -149,6 +161,7 @@ export class HostTerminals {
       if (!connected) session.readers.release();
       if (now >= session.awayUntil) session.close();
       else session.awayUntil = connected ? Infinity : now + DEVICE_AWAY_MS;
+      if (session.started) session.started.unattendedSince = connected ? undefined : now;
     }
   }
 
@@ -157,7 +170,7 @@ export class HostTerminals {
   }
 
   private inspect(session: Active): Promise<boolean> {
-    if (!session.ready || !session.pty.idle || performance.now() - session.activity < QUIET) return Promise.resolve(false);
+    if (!session.ready || session.gone || session.started && (session.started.hidden || !session.started.command.end) || !session.pty.idle || performance.now() - session.activity < QUIET) return Promise.resolve(false);
     const activity = session.activity;
     return session.checking ??= session.pty.idle().catch(() => false).then(idle => {
       if (!session.live() || activity !== session.activity) return false;
@@ -169,12 +182,12 @@ export class HostTerminals {
 
   private workspaceFull(scope: HostTerminalScope) {
     const key = owner(scope);
-    return [...this.running.values()].filter(shell => shell.owner === key).length >= WORKSPACE_TERMINALS;
+    return [...this.running.values()].filter(shell => shell.owner === key && !shell.over()).length >= WORKSPACE_TERMINALS;
   }
 
   private hostFull() {
     // A synchronous exit can free a slot before the waiting open resumes.
-    let used = this.running.size;
+    let used = [...this.running.values()].filter(shell => !shell.over()).length;
     for (const exit of this.replacing.values()) if (exit && !this.running.has(exit)) used++;
     return used >= HOST_TERMINALS;
   }
@@ -200,12 +213,13 @@ export class HostTerminals {
   }
 
   /**
+   * `options.command` runs first, in a shell that no list shows.
    * `options.spawn` starts something other than this registry's shell (a
    * provider's sign-in), `lifetimeMs` limits that sign-in, and `exited`
    * runs once its process has.
    */
   async open(scope: HostTerminalScope, directory: string, size: { cols: number; rows: number }, authorized: () => boolean,
-    options: { spawn?: IsolatedShell; lifetimeMs?: number; exited?: () => void; readyMs?: number } = {}) {
+    options: { spawn?: IsolatedShell; lifetimeMs?: number; exited?: () => void; readyMs?: number; command?: string } = {}) {
     if (this.stopped || !authorized()) {
       options.exited?.();
       throw unavailable();
@@ -224,22 +238,22 @@ export class HostTerminals {
       options.exited?.();
       throw new TerminalLimitError(full ? "workspace-terminal-limit" : "host-terminal-limit");
     }
-    const terminalId = randomUUID();
+    const terminalId = randomUUID(), token = randomUUID().replaceAll("-", "");
     let pty: IsolatedPty;
     try {
       const spawn = options.spawn ?? this.spawn;
       if (!spawn) throw unavailable();
-      pty = spawn(directory, size, authorized);
+      pty = options.command === undefined ? spawn(directory, size, authorized) : spawn(directory, size, authorized, { text: options.command, token });
     } catch {
       options.exited?.();
       throw unavailable();
     }
     let finish!: () => void;
     const ended = new Promise<void>(resolve => { finish = resolve; });
-    this.running.set(ended, { directory, owner: key, space: scope.space !== undefined, controllerId: scope.controllerId });
+    this.running.set(ended, { directory, owner: key, space: scope.space !== undefined, controllerId: scope.controllerId, over: () => over(session) });
     const deadline = options.lifetimeMs === undefined ? Infinity : performance.now() + options.lifetimeMs;
     const monitor = setInterval(() => {
-      if (!session.live() || !session.pty.idle || !session.ready) return;
+      if (!session.live() || !session.pty.idle || !session.ready || session.gone || session.started?.hidden) return;
       const now = performance.now(), age = now - session.activity;
       if (age >= QUIET && !session.checking && (age >= IDLE_LIMIT || now - session.checked >= LOOK_MS)) {
         void this.inspect(session).then(idle => {
@@ -260,7 +274,9 @@ export class HostTerminals {
       awayUntil: this.connected.has(scope.controllerId) ? Infinity : performance.now() + DEVICE_AWAY_MS,
       person: who, ended, activity: performance.now(), checked: -Infinity,
       readers: new Readers(pty, () => session.next),
-      ready: false, pty, owner: key, output: "", next: 0,
+      ready: false, pty, owner: key, output: "", next: 0, gone: false,
+      ...(options.command === undefined ? {} : { started: { command: new TerminalCommand(token), hidden: true, open: true,
+        ...(this.connected.has(scope.controllerId) ? {} : { unattendedSince: performance.now() }) } }),
       live: () => {
         if (this.sessions.get(terminalId) !== session) return false;
         try {
@@ -283,14 +299,30 @@ export class HostTerminals {
           }
           if (closed.length > HOST_TERMINALS) this.sessions.delete(closed[0]!);
         }
-        try { pty.kill("SIGKILL"); } catch { /* only onExit confirms shutdown */ }
+        if (!session.gone) this.end(session);
       },
     };
     this.sessions.set(terminalId, session);
+    if (session.started) this.sweeper ??= setInterval(() => this.sweep(), SWEEP_MS).unref();
     // Startup scripts can fill the buffer before the opening window gets the id.
-    if (this.connected.has(scope.controllerId)) session.readers.read(0, 0);
-    pty.onExit(() => {
-      forget();
+    if (this.connected.has(scope.controllerId) && !session.started) session.readers.read(0, 0);
+    const take = (part: TerminalCommandPart) => {
+      if (part.end) {
+        session.started!.endedAt = performance.now();
+        this.sweep();
+        return;
+      }
+      session.next += part.data.length;
+      session.output = (session.output + part.data).slice(-TERMINAL_BUFFER);
+    };
+    pty.onExit(code => {
+      const { started } = session;
+      session.gone = true;
+      if (started && session.ready && this.sessions.get(terminalId) === session) {
+        started.open = false;
+        started.command.closed(code ?? null).forEach(take);
+        session.readers.release();
+      } else forget();
       this.running.delete(ended);
       finish();
       options.exited?.();
@@ -298,8 +330,8 @@ export class HostTerminals {
     pty.onData(chunk => {
       if (!session.live()) return;
       if (chunk) session.activity = performance.now();
-      session.next += chunk.length;
-      session.output = (session.output + chunk).slice(-TERMINAL_BUFFER);
+      if (session.started) session.started.command.read(chunk).forEach(take);
+      else take({ data: chunk });
       session.readers.update();
     });
     let timeout: NodeJS.Timeout | undefined;
@@ -319,15 +351,52 @@ export class HostTerminals {
     } finally { clearTimeout(timeout); }
   }
 
-  private get(scope: HostTerminalScope, id: string) {
+  private get(scope: HostTerminalScope, id: string, left = false) {
     const session = this.sessions.get(id);
-    if (!session || !("pty" in session) || !session.ready || session.owner !== owner(scope) || !session.live()) throw unavailable();
+    if (!session || !("pty" in session) || !session.ready || session.owner !== owner(scope) || !session.live() || session.gone && !left) throw unavailable();
     return session;
+  }
+
+  private end(session: Active) {
+    try { session.pty.kill("SIGKILL"); } catch { /* only onExit confirms shutdown */ }
+  }
+
+  private stopCommand(session: Active, why: true | "unattended" = true) {
+    if (!session.started || session.gone) return;
+    const { pty } = session, write = (data: string) => { try { pty.write(data); } catch { /* it is over */ } };
+    stopTerminalCommand(session.started.command, {
+      signal: () => { try { if (pty.terminate) pty.terminate(); else write(TERMINAL_COMMAND_STOP_KEY); } catch { /* it is over */ } },
+      write, kill: () => { if (!session.gone) this.end(session); },
+    }, why);
+  }
+
+  private sweep() {
+    const started: (HiddenCommandTerminal & { session: Active })[] = [];
+    for (const session of this.sessions.values())
+      if ("pty" in session && session.started && (session.started.hidden || session.gone)) started.push({ ...session.started, session });
+    const due = dueCommandTerminals(started, performance.now());
+    for (const { session } of due.stop) this.stopCommand(session, "unattended");
+    for (const { session } of due.close) this.end(session);
+    for (const { session } of due.forget) session.close();
+  }
+
+  /** From here on it is a terminal like any other. */
+  show(scope: HostTerminalScope, { terminalId, cols, rows }: { terminalId: string; cols: number; rows: number }) {
+    const session = this.get(scope, terminalId);
+    if (session.started?.hidden) {
+      // One whose command is over took no place until now.
+      const full = over(session) && this.workspaceFull(scope);
+      if (full || over(session) && this.hostFull()) throw new TerminalLimitError(full ? "workspace-terminal-limit" : "host-terminal-limit");
+      session.started.hidden = false;
+      session.activity = performance.now();
+    }
+    session.pty.resize(cols, rows);
+    return { terminalId };
   }
 
   control(scope: HostTerminalScope, command: Exclude<TerminalChange, { operation: "PTY_CREATE" }>) {
     const { terminalId } = command.params;
-    const session = this.get(scope, terminalId);
+    const session = this.get(scope, terminalId, command.operation === "PTY_KILL");
     switch (command.operation) {
       case "PTY_WRITE":
         if ("clear" in command.params) forgetBefore(session, command.params.clear);
@@ -337,7 +406,7 @@ export class HostTerminals {
         }
         break;
       case "PTY_RESIZE": session.pty.resize(command.params.cols, command.params.rows); break;
-      case "PTY_KILL": session.close(); break;
+      case "PTY_KILL": if (command.params.stop) this.stopCommand(session); else session.close(); break;
     }
     return { terminalId };
   }
@@ -346,11 +415,17 @@ export class HostTerminals {
     if (!("terminalId" in query)) {
       const terminals = [];
       for (const [terminalId, session] of this.sessions) {
-        if ("pty" in session && session.ready && session.owner === owner(scope) && session.live()) terminals.push({ terminalId });
+        if ("pty" in session && session.ready && !session.gone && !session.started?.hidden && session.owner === owner(scope) && session.live()) terminals.push({ terminalId });
       }
       return { terminals };
     }
     const { terminalId, after = 0 } = query;
+    if (query.command) {
+      const session = this.get(scope, terminalId, true), page = session.started?.command.page(after, TERMINAL_PAGE);
+      if (!page) throw unavailable();
+      const { output, next, gap, end } = page;
+      return { terminalId, output, next, gap, ended: end, closed: session.gone ? true as const : undefined };
+    }
     const closed = this.sessions.get(terminalId);
     if (closed && "until" in closed) {
       if (closed.owner !== owner(scope) || performance.now() >= closed.until || after > closed.next) throw unavailable();
@@ -376,9 +451,9 @@ export class HostTerminals {
     return [...this.running.values()].some(shell => shell.directory === directory && !(outsideOnly && shell.space));
   }
 
-  /** The devices whose shells run in this folder. */
+  /** The devices whose shells run in this folder, without one that only waits for a command's owner to look at it. */
   controllersIn(directory: string): string[] {
-    return [...new Set([...this.running.values()].filter(shell => shell.directory === directory).map(shell => shell.controllerId))];
+    return [...new Set([...this.running.values()].filter(shell => shell.directory === directory && !shell.over()).map(shell => shell.controllerId))];
   }
 
   get activeForUpdate(): boolean { return this.updateCount > 0; }
@@ -387,12 +462,13 @@ export class HostTerminals {
     const now = performance.now();
     let idle = 0;
     for (const s of this.sessions.values())
-      if ("pty" in s && !s.checking && s.checked >= s.activity && now - s.activity >= QUIET && now - s.checked < 2 * LOOK_MS) idle++;
-    return Math.max(0, this.running.size - idle);
+      if ("pty" in s && !s.gone && !over(s) && !s.checking && s.checked >= s.activity && now - s.activity >= QUIET && now - s.checked < 2 * LOOK_MS) idle++;
+    return Math.max(0, [...this.running.values()].filter(shell => !shell.over()).length - idle);
   }
 
   async stop() {
     this.stopped = true;
+    clearInterval(this.sweeper);
     for (const session of this.sessions.values()) if ("pty" in session) session.close();
     this.sessions.clear();
     if (!this.running.size) return;

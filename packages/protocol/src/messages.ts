@@ -37,6 +37,7 @@ import type {
   ExecutionBoundaryStatus,
 } from "./containment";
 import type { CloudFailure, CloudProviderFailure } from "./cloud-failure";
+import type { TerminalCommandEnd, TerminalCommandRequest, TerminalCommandState } from "./terminal-command";
 
 export const LOCAL_QUEUE_CAPABILITY = "local.chatQueue.v1";
 
@@ -1287,6 +1288,9 @@ export interface PtyCreateMessage extends BaseMessage {
    *  mirror keeps that much history and sizes its reattach replay from it; the
    *  latest create for an id sets it. Absent or unknown values use the default. */
   scrollbackBytes?: number;
+  /** A terminal that starts with a command and stays out of every list until it is shown. Only for an engine that
+   *  announced TERMINAL_COMMANDS_CAPABILITY: an older one would open an ordinary shell. */
+  command?: TerminalCommandRequest;
 }
 export interface PtyCreatedMessage extends BaseMessage {
   type: "PTY_CREATED";
@@ -1317,6 +1321,9 @@ export interface PtyCreatedMessage extends BaseMessage {
   /** Cloud: `replay` is the output after the create's `outputOffset`, to append to the view the client kept, not a
    *  snapshot to write into a fresh one. */
   resumed?: true;
+  /** For a create with `command`: what the command printed so far, and how it ended. Its later output follows in
+   *  PTY_DATA. When its shell is gone, `replay` holds the same output. */
+  command?: TerminalCommandState;
 }
 export interface PtyWriteMessage extends BaseMessage {
   type: "PTY_WRITE";
@@ -1337,6 +1344,9 @@ export interface PtyResizeMessage extends BaseMessage {
 export interface PtyKillMessage extends BaseMessage {
   type: "PTY_KILL";
   sessionId: string;
+  /** Ends only the command this terminal started with, like Ctrl+C and for good if that doesn't help. The terminal
+   *  stays, unless that took its shell too. */
+  stop?: true;
 }
 export interface PtyDataMessage extends BaseMessage {
   type: "PTY_DATA";
@@ -1347,11 +1357,17 @@ export interface PtyDataMessage extends BaseMessage {
   outputOffset?: number;
   /** The terminal was cleared at this point of its output; `data` is empty. */
   clear?: true;
+  /** The command this terminal started with printed `data`, not the shell before or after it. */
+  command?: true;
+  /** That command ended at this point of the output; `data` is empty. */
+  commandEnd?: TerminalCommandEnd;
 }
 /** Infrastructure failures are distinct from a shell that ran and exited.
  *  Optional for backward compatibility with older engines/clients, where an
  *  absent reason means an ordinary process exit. */
-export type PtyExitReason = "spawn-failed" | "host-unavailable" | "host-lost";
+export type PtyExitReason = "spawn-failed" | "host-unavailable" | "host-lost"
+  /** Answers a create that only attaches or shows: there is no such terminal. */
+  | "not-found";
 /** Cloud worker only, with spawn-failed: why the shell could not start (closed, diagnostic; never a value or path). */
 export const PTY_SPAWN_FAILURES = ["invalid_request", "no_person", "private", "limit", "lease_refused", "lease_person_mismatch",
   "personal_env_failed", "environment_invalid", "cwd_unavailable", "pty_unavailable", "io_error"] as const;
@@ -1363,6 +1379,8 @@ export interface PtyExitMessage extends BaseMessage {
   signal: number | null;
   reason?: PtyExitReason;
   failure?: PtySpawnFailure;
+  /** The create with `command` that this refuses. */
+  requestId?: string;
 }
 
 /** One shared terminal in the engine registry. */

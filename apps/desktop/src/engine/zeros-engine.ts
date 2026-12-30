@@ -1,5 +1,6 @@
 import { ArchiveLossSchema } from "@zeros/protocol/remote-archive";
 import { LOCAL_QUEUE_CAPABILITY } from "@zeros/protocol/messages";
+import { TERMINAL_COMMANDS_CAPABILITY, type TerminalCommandPart } from "@zeros/protocol/terminal-command";
 import { LocalRuntimeClocks } from "./agents/local-runtime-idle";
 import { pendingLocalNotifications } from "./db/local-orchestration";
 import { catalogModelName } from "./host/catalog-models";
@@ -221,6 +222,7 @@ import {
   configureLoginShellPathRunner,
   getLoginShellPath,
 } from "./agents/adapters/shared/login-shell-path";
+import { CommandTerminals, isSyncedFolder, startsCommands } from "./pty/command-terminals";
 import { TerminalRegistry } from "./pty/registry";
 import {
   GitError,
@@ -348,6 +350,7 @@ import { acknowledgeConversationContext, getConversationContext } from "./db/con
 import {
   PTY_AGENT_AUTH_CWD,
   type AgentPromptBubble,
+  type PtyExitReason,
   type PtyProcessWorkspace,
   type SteerOutcome,
 } from "@zeros/protocol/messages";
@@ -997,6 +1000,12 @@ export class ZerosEngine {
   /** Paired devices share engine-owned PTYs under the workspace restriction gate;
    * one client's disconnect must not kill another client's shell. */
   private readonly terminals = new TerminalRegistry();
+  private readonly commands = new CommandTerminals({
+    pid: (sessionId) => this.pty.list().find((session) => session.sessionId === sessionId)?.pid,
+    write: (sessionId, data) => this.pty.write(sessionId, data),
+    kill: (sessionId) => this.pty.kill(sessionId),
+    tell: (sessionId, part) => this.publishTerminalData(sessionId, "", part),
+  });
   /** PTY_KILL removes the terminal everywhere; a natural shell exit keeps it restartable. */
   private readonly explicitlyClosing = new Set<string>();
   /** Agent sessionId → agentId, so a disconnecting client's owned sessions can
@@ -1512,51 +1521,7 @@ export class ZerosEngine {
       undefined,
       repoTaskBoundaryFactory,
     );
-    this.pty.onData((sessionId, data) => {
-      // Shared terminals (multiplayer): fan PTY output to EVERY connected client
-      // so the Mac AND the web watch the same shell live. Each client filters by
-      // sessionId (it renders only terminals it has open). With deterministic
-      // per-(folder,index) ids, both devices land on the SAME sessionId.
-      this.broadcast(
-        createMessage({ type: "PTY_DATA", source: "engine", sessionId, data }),
-      );
-      // Mirror setup-PTY output into the SetupManager buffer (no-op otherwise).
-      this.setup.appendData(sessionId, data);
-      // Same for run-action PTYs: a run that exits before the renderer attaches
-      // has no other copy (its live mirror is disposed on exit), so buffer it
-      // for the terminal's fast-exit replay (workspace.runLog).
-      this.runs.appendData(sessionId, data);
-    });
-    this.pty.onExit((sessionId, exitCode, signal, reason) => {
-      // `signal` matters as much as `exitCode`: node-pty reports a killed PTY as
-      // `exitCode 0, signal N`, so a verdict read off the code alone scores an
-      // OOM-killed or externally-killed install as a PASS.
-      // Flip setup_state on a setup PTY's exit (no-op for normal terminals).
-      this.setup.handleExit(sessionId, exitCode, signal);
-      // Flip a run action's state on its PTY's exit (no-op otherwise).
-      this.runs.handleExit(sessionId, exitCode, signal);
-      this.broadcast(
-        createMessage({
-          type: "PTY_EXIT",
-          source: "engine",
-          sessionId,
-          exitCode,
-          signal,
-          ...(reason ? { reason } : {}),
-        }),
-      );
-      // Distinguish an EXPLICIT close from a natural shell exit:
-      //  • explicit close (a client sent PTY_KILL) → remove the terminal so every
-      //    device drops the tab (multiplayer close).
-      //  • natural exit (the shell ran `exit` / the process died) → KEEP the
-      //    entry, flagged exited, so every device shows "(exited)" and can
-      //    restart it in place (the entry un-exits on the next PTY_CREATE).
-      const wasExplicit = this.explicitlyClosing.delete(sessionId);
-      const changed = wasExplicit
-        ? this.terminals.remove(sessionId)
-        : this.terminals.markExited(sessionId);
-      if (changed) this.broadcastTerminalsChanged();
-    });
+    this.bindTerminalOutput();
     // Setup tab ops (workspace.setupInfo / workspace.rerunSetup /
     // workspace.stopSetup) reach the SetupManager — which owns this.pty/
     // this.setup — through injected accessors, mirroring the gateway-accessor
@@ -1592,7 +1557,7 @@ export class ZerosEngine {
         const relative = path.relative(root, cwd);
         return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
       };
-      return this.pty.list().some(session => this.terminals.get(session.sessionId)?.workspaceId === workspaceId || owns(session.cwd)) ||
+      return this.pty.list().some(session => !this.commands.idle(session.sessionId) && (this.terminals.get(session.sessionId)?.workspaceId === workspaceId || owns(session.cwd))) ||
         designBuildsInUse(owns) || agentsAtWork(workspaceId);
     };
     this.workspace.setWorkspaceArchiveInUse(archiveInUse);
@@ -1766,6 +1731,10 @@ export class ZerosEngine {
         if (mode === "stop-processes") {
           await this.stopWorkspaceProcesses(workspaceId, worktreePath, belongsToWorkspace, terminalIds);
         }
+        const over = this.commands.under(belongsToWorkspace).filter((sessionId) => mode === "stop-processes" || this.commands.idle(sessionId));
+        const shellsGone = over.map((sessionId) => this.pty.waitForExit(sessionId));
+        for (const sessionId of over) this.commands.close(sessionId);
+        await Promise.all(shellsGone);
         // Natural-exit tabs have no PTY_EXIT left to retire them. Once every
         // live process is confirmed gone, prune those stale rows too so restore
         // cannot surface a restartable terminal from the archived workspace.
@@ -2815,7 +2784,7 @@ export class ZerosEngine {
   /** No turn, request, terminal, setup or build would be lost by stopping now. */
   private isProfileIdle(): boolean {
     return this.running && this.activeAgentExecutionCount() === 0 && this.activityHeartbeat.idle &&
-      this.pty.list().length === 0 && ![...this.workspaceProcessStarts.values(), ...this.workspaceAgentAdmissions.values()].some(work => work.size) &&
+      this.pty.list().every(({ sessionId }) => this.commands.idle(sessionId)) && ![...this.workspaceProcessStarts.values(), ...this.workspaceAgentAdmissions.values()].some(work => work.size) &&
       !designBuildsInUse(() => true);
   }
 
@@ -3624,6 +3593,7 @@ export class ZerosEngine {
     if (mcpGateway) {
       await settle(() => mcpGateway.stop());
     }
+    this.commands.dispose();
     await settle(() => this.pty.killAll());
     // Tear down the out-of-process Node hosts (PTY shells + the @cursor/sdk
     // host) so neither lingers as an orphan after the engine stops.
@@ -5039,7 +5009,9 @@ export class ZerosEngine {
         break;
       case "PTY_KILL":
         if (this.mayOperateTerminal(client, msg.sessionId)) {
-          if (this.pty.has(msg.sessionId)) {
+          if (msg.stop) this.commands.stop(msg.sessionId);
+          else if (this.commands.get(msg.sessionId)?.hidden) this.commands.close(msg.sessionId);
+          else if (this.pty.has(msg.sessionId)) {
             // EXPLICIT close of a LIVE terminal: flag it so onExit removes it for
             // every device (vs a natural exit, which keeps it as "(exited)").
             this.explicitlyClosing.add(msg.sessionId);
@@ -10276,6 +10248,71 @@ export class ZerosEngine {
     );
   }
 
+  private bindTerminalOutput(): void {
+    this.pty.onData((sessionId, data, part) => {
+      // Shared terminals (multiplayer): fan PTY output to EVERY connected client
+      // so the Mac AND the web watch the same shell live. Each client filters by
+      // sessionId (it renders only terminals it has open). With deterministic
+      // per-(folder,index) ids, both devices land on the SAME sessionId.
+      // One that started with a command and isn't shown has only its viewers.
+      this.publishTerminalData(sessionId, data, part);
+      // Mirror setup-PTY output into the SetupManager buffer (no-op otherwise).
+      this.setup.appendData(sessionId, data);
+      // Same for run-action PTYs: a run that exits before the renderer attaches
+      // has no other copy (its live mirror is disposed on exit), so buffer it
+      // for the terminal's fast-exit replay (workspace.runLog).
+      this.runs.appendData(sessionId, data);
+    });
+    this.pty.onExit((sessionId, exitCode, signal, reason) => {
+      // `signal` matters as much as `exitCode`: node-pty reports a killed PTY as
+      // `exitCode 0, signal N`, so a verdict read off the code alone scores an
+      // OOM-killed or externally-killed install as a PASS.
+      // Flip setup_state on a setup PTY's exit (no-op for normal terminals).
+      this.setup.handleExit(sessionId, exitCode, signal);
+      // Flip a run action's state on its PTY's exit (no-op otherwise).
+      this.runs.handleExit(sessionId, exitCode, signal);
+      const commandViewers = this.commands.viewers(sessionId);
+      this.commands.exited(sessionId, exitCode, signal, reason);
+      this.publishTerminal(
+        commandViewers,
+        createMessage({
+          type: "PTY_EXIT",
+          source: "engine",
+          sessionId,
+          exitCode,
+          signal,
+          ...(reason ? { reason } : {}),
+        }),
+      );
+      this.commands.settled(sessionId);
+      // Distinguish an EXPLICIT close from a natural shell exit:
+      //  • explicit close (a client sent PTY_KILL) → remove the terminal so every
+      //    device drops the tab (multiplayer close).
+      //  • natural exit (the shell ran `exit` / the process died) → KEEP the
+      //    entry, flagged exited, so every device shows "(exited)" and can
+      //    restart it in place (the entry un-exits on the next PTY_CREATE).
+      const wasExplicit = this.explicitlyClosing.delete(sessionId);
+      const changed = wasExplicit
+        ? this.terminals.remove(sessionId)
+        : this.terminals.markExited(sessionId);
+      if (changed) this.broadcastTerminalsChanged();
+    });
+  }
+
+  /** `viewers`: null for a terminal that every device shares. */
+  private publishTerminal(viewers: TransportClient[] | null, message: EngineMessage): void {
+    if (!viewers) this.broadcast(message);
+    else for (const viewer of viewers) viewer.send(message);
+  }
+
+  private publishTerminalData(sessionId: string, data: string, part?: TerminalCommandPart): void {
+    this.publishTerminal(this.commands.viewers(sessionId), createMessage({
+      type: "PTY_DATA", source: "engine", sessionId, data,
+      ...(part?.end ? { commandEnd: part.end } : part?.command ? { command: true } : {}),
+    }));
+    if (part) this.commands.passed(sessionId, part);
+  }
+
   /** Every copy the engine keeps, then every view, at the same point of the output. */
   private clearTerminal(sessionId: string): void {
     this.pty.clear(sessionId);
@@ -10297,6 +10334,7 @@ export class ZerosEngine {
   /** Spawn a host PTY for a client. Remote creation is gated by the
    *  remote-restriction list (trusted device; no per-spawn host prompt). */
   private handlePtyCreate(msg: Extract<EngineMessage, { type: "PTY_CREATE" }>, client: TransportClient): Promise<void> {
+    if (msg.command || this.commands.get(msg.sessionId)?.hidden) return this.handleCommandTerminal(msg, client);
     return this.handlePtyCreateOnce(msg, client);
   }
 
@@ -10423,22 +10461,10 @@ export class ZerosEngine {
       ptyExit();
       return;
     }
-    let env: Record<string, string> | undefined;
     const fullHumanEnvironment = client.kind === "local";
-    const scriptWorkspace = canonicalWsId ? getWorkspaceById(canonicalWsId) : null;
-    if (!reattach && fullHumanEnvironment) {
-      const baseEnv = buildPtyEnv({
-        scrub: false,
-        cwd: resolvedCwd,
-        workspaceId: canonicalWsId,
-        workspace: scriptWorkspace,
-      });
-      const shellEnv = await terminalGitCredentialEnvironment(
-        canonicalWsId ? `workspace:${canonicalWsId}` : `folder:${resolvedCwd}`,
-        baseEnv,
-      );
-      env = msg.loginProvider ? shellEnv : await workspacePushEnvironment(resolvedCwd, shellEnv, scriptWorkspace);
-    }
+    const env = !reattach && fullHumanEnvironment
+      ? await this.humanTerminalEnvironment(resolvedCwd, canonicalWsId, !!msg.loginProvider)
+      : undefined;
     // Local credential and Git config setup is asynchronous too. Avoid spawning at all when
     // archive/delete acquired the workspace while it was resolving.
     if (!this.workspaceAllowsProcessStart(canonicalWsId)) {
@@ -10522,6 +10548,79 @@ export class ZerosEngine {
     );
   }
 
+  /** What a terminal that the person opens on this computer gets. */
+  private async humanTerminalEnvironment(cwd: string, workspaceId: string | null, signIn = false): Promise<Record<string, string>> {
+    const workspace = workspaceId ? getWorkspaceById(workspaceId) : null;
+    const shellEnv = await terminalGitCredentialEnvironment(
+      workspaceId ? `workspace:${workspaceId}` : `folder:${cwd}`,
+      buildPtyEnv({ scrub: false, cwd, workspaceId, workspace }),
+    );
+    return signIn ? shellEnv : workspacePushEnvironment(cwd, shellEnv, workspace);
+  }
+
+  /** A terminal that starts with a command (`PtyCreateMessage.command`). An ordinary create for one shows it. */
+  private async handleCommandTerminal(
+    msg: Extract<EngineMessage, { type: "PTY_CREATE" }>,
+    client: TransportClient,
+  ): Promise<void> {
+    const { sessionId } = msg, asked = msg.command ?? { show: true };
+    const refuse = (reason: PtyExitReason) => client.send(createMessage({
+      type: "PTY_EXIT", source: "engine", sessionId, exitCode: null, signal: null, reason, requestId: msg.id,
+    }));
+    // A paired device has only the terminals this computer shares with it.
+    if (this.isHostRelayClient(client)) return refuse("not-found");
+    const held = this.commands.get(sessionId);
+    let terminal = held;
+    if (terminal) this.commands.attach(terminal, client);
+    else if (!("run" in asked)) return refuse("not-found");
+    else {
+      const { run } = asked;
+      // Never another folder than the one asked for, which a plain terminal may fall back to.
+      const cwd = this.commandFolder(msg.cwd), workspaceId = this.workspace.workspaceIdForCwd(msg.workspaceId) ?? this.workspace.workspaceIdForCwd(msg.cwd);
+      if (!cwd || !startsCommands() || this.pty.has(sessionId) || this.terminals.has(sessionId) || !this.workspaceAllowsProcessStart(workspaceId))
+        return refuse("spawn-failed");
+      terminal = this.commands.begin(sessionId, cwd, workspaceId, client, async (starting) => {
+        const env = await this.humanTerminalEnvironment(cwd, workspaceId);
+        if (starting.gone || !this.workspaceAllowsProcessStart(workspaceId)) return false;
+        this.pty.create({
+          sessionId, resolvedCwd: cwd, cols: msg.cols, rows: msg.rows, env,
+          ...(msg.scrollbackBytes === undefined ? {} : { scrollbackBytes: msg.scrollbackBytes }),
+          startCommand: { text: run, token: starting.token, read: (data) => starting.command.read(data) },
+        });
+        return true;
+      });
+      void this.trackWorkspaceProcessStart(workspaceId, terminal.opening);
+    }
+    if (!await terminal.opening || this.commands.get(sessionId) !== terminal) return refuse("run" in asked ? "spawn-failed" : "not-found");
+    const live = this.pty.has(sessionId), show = "show" in asked;
+    if (show && terminal.hidden) {
+      terminal.hidden = false;
+      this.terminals.add({ sessionId, workspaceId: terminal.workspaceId, cwd: terminal.cwd, createdAt: Date.now(), ...(live ? {} : { exited: true }) });
+      this.broadcastTerminalsChanged();
+    }
+    const info = live ? this.pty.create({ sessionId, ...(show ? { cols: msg.cols, rows: msg.rows, scrollbackBytes: msg.scrollbackBytes } : {}) }) : null;
+    const snap = show && live ? await this.pty.snapshot(sessionId) : null;
+    const command = terminal.command.state;
+    client.send(createMessage({
+      type: "PTY_CREATED", source: "engine", requestId: msg.id, sessionId,
+      pid: info?.pid ?? 0, cwd: terminal.cwd, cols: info?.cols ?? msg.cols ?? 80, rows: info?.rows ?? msg.rows ?? 24,
+      reattached: !!held,
+      replay: show ? snap?.data ?? command.output : "",
+      ...(snap ? { replayObservedAt: snap.observedAt } : {}),
+      replayTruncated: snap?.truncated ?? (show && !!command.truncated),
+      replayBytes: snap?.bytes ?? 0,
+      command,
+    }));
+    if (show && !live) client.send(createMessage({ type: "PTY_EXIT", source: "engine", sessionId, exitCode: command.end?.exitCode ?? null, signal: null }));
+  }
+
+  private commandFolder(asked: string | undefined): string | null {
+    try {
+      const folder = fs.realpathSync(asked ?? "");
+      return asked && fs.statSync(folder).isDirectory() && (this.pty.isWithinAllowed(folder) || isSyncedFolder(folder)) ? folder : null;
+    } catch { return null; }
+  }
+
   /** A client dropped: unregister it and cancel any agent sessions a REMOTE
    *  client owned (a remote agent run must not outlive its client). SHARED
    *  terminals are NOT torn down here — they're engine-owned and persist for the
@@ -10590,6 +10689,7 @@ export class ZerosEngine {
     this.clientAccountNames.delete(client.id);
     this.clientTokenExp.delete(client.id);
     this.router.unregister(client.id);
+    this.commands.detach(client.id);
     // NOTE: shared terminals deliberately PERSIST across a client disconnect.
     // They're engine-owned multiplayer resources — a relay disconnecting or
     // the desktop renderer reloading must NOT kill a shell another
@@ -10629,6 +10729,7 @@ export class ZerosEngine {
           CODE_REVIEW_DELETE_CAPABILITY,
           CODE_REVIEW_FILE_EDIT_CAPABILITY,
           ...(client.kind === "local" ? [WORKSPACE_TITLE_CODE_POINTS_FEATURE] : []),
+          ...(client.kind === "local" && startsCommands() ? [TERMINAL_COMMANDS_CAPABILITY] : []),
         ],
       }),
     );

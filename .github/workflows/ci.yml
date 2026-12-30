@@ -806,6 +806,10 @@ jobs:
         # A Mac answers this in its own way, and pages of other computers never reach Zeros itself by it.
         run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/port-listeners.test.ts apps/desktop/src/engine/host/__tests__/preview-servers.test.ts
 
+      - name: Start a Mac's own shells with a command
+        # macOS has zsh, and a bash from 2007 that its separated terminals run in a sandbox.
+        run: pnpm exec vitest run apps/desktop/src/engine/pty/__tests__/command-shell.test.ts apps/desktop/src/engine/host/__tests__/command-terminals.test.ts
+
       - name: Check installed fixed-width fonts with AppKit
         run: pnpm exec vitest run apps/desktop/electron/ipc/commands/__tests__/code-fonts.test.ts
 

@@ -1,0 +1,133 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  COMMAND_TERMINAL_LIMITS, commandShell, commandShellArgs, dueCommandTerminals, stopTerminalCommand, TERMINAL_COMMAND_OUTPUT,
+  TERMINAL_COMMAND_STOP_MS, TerminalCommand,
+  type HiddenCommandTerminal, type TerminalCommandPart,
+} from "../terminal-command";
+
+const token = "k7f3", start = `\x1b]7717;${token};start\x07`, end = (code: number) => `\x1b]7717;${token};${code}\x07`;
+const printed = (parts: TerminalCommandPart[]) => parts.flatMap(part => part.end === undefined && part.command ? [part.data] : []).join("");
+const shown = (parts: TerminalCommandPart[]) => parts.flatMap(part => part.end === undefined ? [part.data] : []).join("");
+
+describe("what a command printed", () => {
+  const whole = `Last login\r\ndirenv: loading\r\n${start}hi\r\n\x1b[31mred\x1b[0m${end(3)}$ `;
+
+  it("is only what comes between the marks, wherever the output is split", () => {
+    for (let size = 1; size <= whole.length; size++) {
+      const command = new TerminalCommand(token), parts: TerminalCommandPart[] = [];
+      for (let at = 0; at < whole.length; at += size) parts.push(...command.read(whole.slice(at, at + size)));
+      expect(printed(parts)).toBe("hi\r\n\x1b[31mred\x1b[0m");
+      expect(shown(parts)).toBe("Last login\r\ndirenv: loading\r\nhi\r\n\x1b[31mred\x1b[0m$ ");
+      expect(parts.filter(part => part.end)).toEqual([{ end: { exitCode: 3 } }]);
+      expect(command.state).toEqual({ output: "hi\r\n\x1b[31mred\x1b[0m", end: { exitCode: 3 } });
+    }
+  });
+
+  it("goes on past marks that aren't its own", () => {
+    const command = new TerminalCommand(token);
+    const other = "\x1b]7717;another;0\x07\x1b]133;D;0\x07", unfinished = `\x1b]7717;${token};12x\x07`;
+    expect(printed(command.read(`${start}a${other}b${unfinished}c`))).toBe(`a${other}b${unfinished}c`);
+    expect(command.end).toBeUndefined();
+    command.read(end(0));
+    expect(command.end).toEqual({ exitCode: 0 });
+  });
+
+  it("ends with the shell's own code when the command replaced the shell", () => {
+    const command = new TerminalCommand(token);
+    command.read(`${start}replaced\x1b`);
+    expect(command.closed(4)).toEqual([{ data: "\x1b", command: true }, { end: { exitCode: 4 } }]);
+    expect(command.closed(9)).toEqual([]);
+    expect(command.state).toEqual({ output: "replaced\x1b", end: { exitCode: 4 } });
+  });
+
+  it("says that it was stopped, unless it was over before", () => {
+    const stopped = new TerminalCommand(token), over = new TerminalCommand(token);
+    stopped.read(start);
+    expect(stopped.stop()).toBe(true);
+    stopped.read(`^C${end(130)}`);
+    expect(stopped.end).toEqual({ exitCode: 130, stopped: true });
+    over.read(start + end(0));
+    expect(over.stop()).toBe(false);
+    expect(over.end).toEqual({ exitCode: 0 });
+  });
+
+  it("is asked to end, then interrupted, then ended for good, each time only while it runs", () => {
+    vi.useFakeTimers();
+    try {
+      const stop = (left: (command: TerminalCommand) => void) => {
+        const command = new TerminalCommand(token), calls: string[] = [];
+        const shell = { signal: () => { calls.push("signal"); }, write: (data: string) => { calls.push(data); left(command); }, kill: () => { calls.push("kill"); command.closed(null); } };
+        command.read(start);
+        stopTerminalCommand(command, shell);
+        stopTerminalCommand(command, shell);
+        vi.advanceTimersByTime(TERMINAL_COMMAND_STOP_MS);
+        stopTerminalCommand(command, shell);
+        return { calls, end: command.end };
+      };
+      expect(stop(command => command.read(end(130)))).toEqual({ calls: ["signal", "\x03"], end: { exitCode: 130, stopped: true } });
+      expect(stop(() => {})).toEqual({ calls: ["signal", "\x03", "kill"], end: { exitCode: null, stopped: true } });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("keeps the latest part of output without end, from the start of a line", () => {
+    const command = new TerminalCommand(token);
+    command.read(start);
+    for (let line = 0; line < 60_000; line++) command.read(`line ${line}\r\n`);
+    const { output, truncated } = command.state;
+    expect(truncated).toBe(true);
+    expect(output.length).toBeLessThanOrEqual(TERMINAL_COMMAND_OUTPUT);
+    expect(output.length).toBeGreaterThan(TERMINAL_COMMAND_OUTPUT * 0.9);
+    expect(output).toMatch(/^\n?line \d+\r\n/);
+    expect(output.endsWith("line 59999\r\n")).toBe(true);
+  });
+
+  it("still opens a full-screen program whose beginning is gone in the full screen", () => {
+    const command = new TerminalCommand(token);
+    command.read(`${start}\x1b[?1049h`);
+    for (let line = 0; line < 60_000; line++) command.read(`cpu ${line}\r\n`);
+    expect(command.state.output.startsWith("\x1b[?1049h")).toBe(true);
+    command.read("\x1b[?1049l");
+    for (let line = 0; line < 60_000; line++) command.read(`done ${line}\r\n`);
+    expect(command.state.output).not.toContain("\x1b[?1049h");
+  });
+
+  it("is read in pages, the end with the last one", () => {
+    const command = new TerminalCommand(token);
+    command.read(`motd\r\n${start}one two${end(1)}$ `);
+    expect(command.page(0, 3)).toEqual({ output: "one", next: 3, gap: false });
+    expect(command.page(3, 3)).toEqual({ output: " tw", next: 6, gap: false });
+    expect(command.page(6, 3)).toEqual({ output: "o", next: 7, gap: false, end: { exitCode: 1 } });
+    expect(command.page(8, 3)).toBeNull();
+  });
+});
+
+describe("the shell of a command", () => {
+  it("is only one that can say where the command ends", () => {
+    for (const [shell, kind] of [["/bin/bash", "bash"], ["/bin/zsh", "zsh"], ["-zsh", "zsh"], ["/opt/homebrew/bin/fish", "fish"], ["/usr/bin/bash-5.2", "bash"],
+      ["/bin/sh", null], ["/usr/bin/nu", null], ["/bin/tcsh", null], ["C:\\Windows\\cmd.exe", null]] as const) expect(commandShell(shell)).toBe(kind);
+    expect(commandShellArgs("/bin/sh", ["-l"], "ls", token)).toBeNull();
+  });
+});
+
+describe("terminals nobody opened", () => {
+  const terminal = (fields: Partial<HiddenCommandTerminal>): HiddenCommandTerminal => ({ command: new TerminalCommand(token), open: true, ...fields });
+  const { shells, kept, finishedMs, unattendedMs } = COMMAND_TERMINAL_LIMITS, now = 10 * unattendedMs;
+
+  it("never ends a running command while an app is there, and one without an app after a day", () => {
+    const watched = terminal({}), waiting = terminal({ unattendedSince: now - unattendedMs + 1 }), alone = terminal({ unattendedSince: now - unattendedMs });
+    expect(dueCommandTerminals([watched, waiting, alone], now)).toEqual({ stop: [alone], close: [], forget: [] });
+  });
+
+  it("closes the oldest finished ones first and never counts one that runs", () => {
+    const finished = Array.from({ length: kept + 1 }, (_, age) => terminal({ endedAt: now - age - 1 }));
+    const due = dueCommandTerminals([...finished, ...Array.from({ length: 40 }, () => terminal({}))], now);
+    expect(due.stop).toEqual([]);
+    expect(due.close).toEqual(finished.slice(shells, kept));
+    expect(due.forget).toEqual([finished[kept]]);
+  });
+
+  it("forgets a finished one after half a day", () => {
+    const old = terminal({ endedAt: now - finishedMs, open: false });
+    expect(dueCommandTerminals([old], now).forget).toEqual([old]);
+  });
+});

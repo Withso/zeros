@@ -10,6 +10,7 @@ import { openPages, type Pages } from "./space/pages";
 import { groupsProblems, removeSlice, systemdGroups, type Limits, type SpaceGroups } from "./space/groups";
 import { discard, openSpace, spaceProblems, type Job, type JobOptions, type Space, type SpaceProblem } from "./space/space";
 import { free, watchComputer, type EndedFor } from "./space/watch";
+import { commandShellArgs } from "@zeros/protocol/terminal-command";
 import type { IsolatedShell } from "./terminals";
 
 const GB = 2 ** 30, STAYS_FREE = 10 * GB;
@@ -227,29 +228,29 @@ export class HostSpaces {
 
   /** A terminal in it, for this registry of terminals. */
   shell(native: string, account: string): IsolatedShell {
-    return (checkout, { cols, rows }, authorized) => {
+    return (checkout, { cols, rows }, authorized, command) => {
       let running: Awaited<ReturnType<HostSpaces["job"]>> | undefined, killed = false;
-      const data: ((text: string) => void)[] = [], exits: (() => void)[] = [], decoder = new TextDecoder();
+      const data: ((text: string) => void)[] = [], exits: ((code: number | null) => void)[] = [], decoder = new TextDecoder();
       const emit = (text: string) => { for (const hear of data) hear(text); };
       const note = (line: string) => emit(`\r\n\x1b[2m${line}\x1b[0m\r\n`);
       let gone = false, timer: NodeJS.Timeout | undefined;
-      const exit = () => { if (gone) return; gone = true; clearTimeout(timer); for (const hear of exits) hear(); };
+      const exit = (code: number | null = null) => { if (gone) return; gone = true; clearTimeout(timer); for (const hear of exits) hear(code); };
       // The app asks for what a terminal says, and one that is gone says nothing.
       const last = (line: string) => { note(line); timer = setTimeout(exit, 10_000); };
       let paused = false, pending: (() => void) | undefined;
       const readNext = (resume: () => void) => { if (paused) pending = resume; else resume(); };
       // It runs inside, where a space has its own group.
-      const [shell, args] = linuxWorkload("/bin/bash", [], undefined, null);
+      const [shell, args] = linuxWorkload("/bin/bash", command ? commandShellArgs("/bin/bash", [], command.text, command.token, { stopKey: true })! : [], undefined, null);
       const ready = this.job(native, account, checkout, [shell, ...args], { size: [cols, rows], readNext, onData: bytes => emit(decoder.decode(bytes, { stream: true })) }, () => !killed && authorized(), note).then(found => {
         running = found;
-        void found.over.then(({ why }) => { if (why && !killed) last(why); else exit(); });
+        void found.over.then(({ code, why }) => { if (why && !killed) last(why); else exit(code); });
       }).catch((error: unknown) => {
         if (!(error instanceof SpaceUnavailable) || killed) throw error;
         last(error.message);
       });
-      ready.catch(exit);
+      ready.catch(() => exit());
       return {
-        ready, onData: hear => { data.push(hear); }, onExit: hear => { if (gone) hear(); else exits.push(hear); },
+        ready, onData: hear => { data.push(hear); }, onExit: hear => { if (gone) hear(null); else exits.push(hear); },
         pause() { paused = true; },
         resume() { paused = false; pending?.(); pending = undefined; },
         write: text => running?.job.write(text), resize: (width, height) => running?.job.resize(width, height),
