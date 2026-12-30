@@ -253,6 +253,11 @@ for (const shell of shells) {
       expect(output).not.toMatch(/zeros\./);
     });
 
+    it.skipIf(fish)("runs where the person's files have an alias for exit", async ({ expect }) => {
+      const folder = home({ ".bash_profile": "shopt -s expand_aliases; alias exit='echo mine'\n", ".zshrc": "alias exit='echo mine'\n" });
+      expect(await run(shell, "echo did\nexit 3", { home: folder })).toMatchObject({ output: "did\nmine 3\n", exitCode: 0 });
+    });
+
     it.skipIf(name !== "zsh")("runs after the first prompt is worked out, which may erase what stands there", async ({ expect }) => {
       const it = terminal(shell, { command: "echo did", home: home({ ".zshrc": "setopt promptsubst; PROMPT='$(print erased >/dev/tty)> '\n" }) });
       try {

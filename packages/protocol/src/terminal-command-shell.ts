@@ -101,7 +101,7 @@ __zcmd_end() {
   fi
   if ${trap.own}; then
     [ -z "\${__zcmd_stop-}" ] || builtin trap "" INT
-    exit() { builtin exit "$@" 2>/dev/null; }
+    function exit { builtin exit "$@" 2>/dev/null; }
     ${trap.leave}; builtin exit "$__zcmd_code"
   fi
   { ${trap.gone}; } 2>/dev/null
@@ -117,7 +117,8 @@ __zcmd_interrupted() {
   [ "\${__zcmd_stop-}" ] || /bin/sh -c 'trap "" INT TSTP; sleep 0.3'
 }
 __zcmd_again() { ${again}; }
-exit() {
+# In a way that has no trouble with an alias of that name.
+function exit {
   ${QUIET('__zcmd_code=${1-$?}; [ "${BASH_SUBSHELL-${ZSH_SUBSHELL-}}" = 0 ] || builtin exit "$__zcmd_code"')}
   __zcmd_end; __zcmd_again
 }
