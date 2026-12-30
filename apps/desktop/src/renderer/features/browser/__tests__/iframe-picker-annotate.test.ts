@@ -461,7 +461,7 @@ describe("Annotate page changes", () => {
     const held = (selector: string, tag: string, text: string, colorIndex: number) =>
       ({ selector, tag, text, colorIndex, click: { x: 51, y: 141 }, rect: { x: 1, y: 2, width: 3, height: 4 }, componentName: null, altKey: false, hasShadowRoot: false, href: "https://shop.example.test/login" });
     click($("ul"));
-    fromParent("set-picks", { picks: [held("#gone", "h1", "Welcome", 3), held(".bz-in", "input", "", 1), held("#moved", "button", "Continue", 0)] });
+    fromParent("set-picks", { picks: [held("#gone", "h1", "Welcome", 3), held(".bz-in", "input", "", 1), held("form button", "button", "Continue", 0)] });
     await flush();
     expect(lastSent("picks-changed")).toMatchObject({ reason: "resolved", active: 2 });
     expect(lastPicks().map((p) => [p.tag, p.colorIndex, p.missing])).toEqual([["h1", 3, true], ["input", 1, false], ["button", 0, false]]);
@@ -515,16 +515,17 @@ describe("Annotate page changes", () => {
     expect(visibleLayers("2")).toHaveLength(0);
   });
 
-  it("finds a moved element by its text when the selector no longer matches", async () => {
+  it.each([["Continue", true], ["Continue to the address for the delivery", false]])("finds a moved element by its text when that names it: %s", async (words, missing) => {
+    $("button").textContent = words;
     click($("button"));
     await flush();
     const moved = document.createElement("button");
-    moved.textContent = "Continue";
+    moved.textContent = words;
     setRect(moved, 10, 400, 100, 30);
     $("button").remove();
     $("ul").before(moved);
     await vi.advanceTimersByTimeAsync(1200);
-    expect(lastPicks()).toEqual([expect.objectContaining({ missing: false, tag: "button" })]);
+    expect(lastPicks()).toEqual([expect.objectContaining({ missing, tag: "button" })]);
   });
 
   it("redraws picks when the page scrolls a nested container", async () => {
@@ -636,7 +637,7 @@ describe("Annotate parent controls", () => {
     expect(pinsDrawn[0].style.getPropertyValue("min-width")).toBe("20px");
     expect(pinsDrawn[1].style.getPropertyValue("top")).toBe("885px");
     expect(lastSent("pins-status").pins).toEqual([
-      { id: "n1", found: true }, { id: "n2", found: true }, { id: "n3", found: false },
+      { id: "n1", found: true, places: [expect.stringContaining("login")] }, { id: "n2", found: true, places: [] }, { id: "n3", found: false, places: [null] },
     ]);
 
     fromParent("highlight-pin", { id: "n1" });
@@ -656,18 +657,24 @@ describe("Annotate parent controls", () => {
     $("form").remove();
     await vi.advanceTimersByTimeAsync(1200);
     expect(lastSent("pins-status").pins).toEqual([
-      { id: "n1", found: false }, { id: "n2", found: true }, { id: "n3", found: false },
+      { id: "n1", found: false, places: [null] }, { id: "n2", found: true, places: [] }, { id: "n3", found: false, places: [null] },
     ]);
   });
 });
 
 describe("Annotate finds a part again", () => {
   const rows = (...names: string[]) =>
-    `<table>${names.map((name) => `<tr><td>${name}</td><td>${name.length}</td><td><a>Edit</a><a>Delete</a></td></tr>`).join("")}</table>`;
+    `<table>${names.map((name) => `<tr><td>${name}</td><td>${name.length * 100 + name.charCodeAt(0)}</td><td><a>Edit</a><a>Delete</a></td></tr>`).join("")}</table>`;
   const cards = (...names: string[]) =>
     names.map((name) => `<section><h2>${name}</h2><div><button>Buy</button><button>More</button></div></section>`).join("");
   const list = (...names: string[]) => `<ul>${names.map((name) => `<li>${name}</li>`).join("")}</ul>`;
   const images = (...names: string[]) => `<div>${names.map((name) => `<img src="${name}.png?v=1">`).join("")}</div>`;
+  const figures = (...names: string[]) => names.map((name) => `<figure><img src="${name}.png"><figcaption>${name}</figcaption></figure>`).join("");
+  /** A list of orders: what it is, and how it stands. */
+  const orders = (...list: Array<[string, string]>) => `<h2>Orders</h2><table>${list.map(([name, state]) => `<tr><td>${name}</td><td><span>${state}</span> <a>Edit</a></td></tr>`).join("")}</table>`;
+  const boxes = (...list: Array<[string, string]>) => `<div>${list.map(([name, state]) => `<div><div>${name}</div><div><b>${state}</b> <i>since Monday</i></div></div>`).join("")}</div>`;
+  const steps = (...names: string[]) => names.map((name, i) => `<section id="step-${i + 1}"><h3>${name}</h3><p>About ${name}</p></section>`).join("");
+  const LONG = "Our bread sells best early on Saturday";
   const many = (...first: string[]) => list(...first, ...Array.from({ length: 2_100 }, (_, i) => `Item ${i}`));
 
   // What the page was, the part that was clicked, what the page is now, and where that part is now. Null: it is gone.
@@ -676,7 +683,17 @@ describe("Annotate finds a part again", () => {
     ["moves with its row when one is added before", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Baguette", "Sourdough", "Croissant"), "tr:nth-of-type(3) td"],
     ["is gone with its row", rows("Sourdough", "Croissant", "Lemon cake"), "tr:nth-of-type(2) td", rows("Sourdough", "Lemon cake"), null],
     ["is gone when the words of a row changed, which may be another one", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Sourdough", "Brioche"), null],
-    ["stays when only the words beside it changed", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>5</i></p>", "p:nth-of-type(2) b", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>6</i></p>", "p:nth-of-type(2) b"],
+    ["is gone when other words of its row changed, which may be another one", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>5</i></p>", "p:nth-of-type(2) b", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>6</i></p>", null],
+    ["is gone when the only word like it stands in another row", orders(["Rye", "Open"], ["Lemon cake", "Late"], ["Oat", "Open"]), "tr:nth-of-type(2) span", orders(["Rye", "Open"], ["Lemon cake", "Open"], ["Oat", "Late"]), null],
+    ["is gone when the row that took its place reads the same there", orders(["Rye", "Open"], ["Lemon cake", "Late"], ["Oat", "Open"]), "tr:nth-of-type(2) span", orders(["Rye", "Open"], ["Oat", "Late"]), null],
+    ["is gone when a phrase that only its row had stands in another", orders(["Rye", "Open"], ["Oat", "Waiting for delivery"]), "tr:nth-of-type(2) span", orders(["Rye", "Waiting for delivery"], ["Oat", "Open"]), null],
+    ["is gone when another row, made of plain boxes, says the same with the same words beside it", boxes(["Rye", "Open"], ["Oat", "Late"], ["Spelt", "Open"]), "body > div > div:nth-of-type(2) b", boxes(["Rye", "Late"], ["Oat", "Open"], ["Spelt", "Open"]), null],
+    ["moves with its row when the only word like it moved along", orders(["Rye", "Open"], ["Lemon cake", "Late"]), "tr:nth-of-type(2) span", orders(["Spelt", "Open"], ["Rye", "Open"], ["Lemon cake", "Late"]), "tr:nth-of-type(3) span"],
+    ["moves when its words name it by themselves", `<p>Rye</p><p>${LONG}</p>`, "p:nth-of-type(2)", `<p>Spelt</p><p>Rye</p><p>${LONG}</p>`, "p:nth-of-type(3)"],
+    ["is gone with its numbered step, when the next one takes its number", steps("Mix", "Knead", "Bake"), "#step-2 h3", steps("Mix", "Bake"), null],
+    ["is gone as a numbered step, when the next one takes its number", steps("Mix", "Knead", "Bake"), "#step-2", steps("Mix", "Bake"), null],
+    ["moves with its step to another number", steps("Mix", "Knead"), "#step-2 h3", steps("Weigh", "Mix", "Knead"), "#step-3 h3"],
+    ["stays in the only box of its kind when the rest of the page changed", "<nav><a>Home</a><a>Shop</a></nav><p>Rye</p>", "a:nth-of-type(2)", "<nav><a>Home</a><a>Shop</a></nav><p>Oat</p><p>Rye</p>", "a:nth-of-type(2)"],
     ["moves with its card when every card has the same button", cards("Bread", "Cakes"), "section:nth-of-type(2) button", cards("Offers", "Bread", "Cakes"), "section:nth-of-type(3) button"],
     ["is gone with its card when every card has the same button", cards("Bread", "Cakes", "Drinks"), "section:nth-of-type(2) button", cards("Bread", "Drinks"), null],
     ["is gone with its card when one card is left", cards("Bread", "Cakes"), "section:nth-of-type(1) button", cards("Cakes"), null],
@@ -686,13 +703,16 @@ describe("Annotate finds a part again", () => {
     ["stays where the same words are twice in one list", list("Milk", "Milk"), "li:nth-of-type(2)", list("Milk", "Milk"), "li:nth-of-type(2)"],
     ["is gone when nobody can say which of two it was", list("Milk", "Milk"), "li:nth-of-type(2)", list("Egg", "Milk", "Milk"), null],
     ["is gone from its list when another list has the same words", list("Milk", "Egg") + list("Milk", "Salt"), "ul:nth-of-type(1) li", list("Egg") + list("Milk", "Salt"), null],
-    ["moves with a picture without words", images("bread", "cakes"), "img:nth-of-type(2)", images("offers", "bread", "cakes"), "img:nth-of-type(3)"],
+    ["stays on a picture without words", images("bread", "cakes"), "img:nth-of-type(2)", images("bread", "cakes"), "img:nth-of-type(2)"],
+    ["moves with a picture that has words beside it", figures("bread", "cakes"), "figure:nth-of-type(2) img", figures("offers", "bread", "cakes"), "figure:nth-of-type(3) img"],
+    ["is gone with a picture when nothing beside it tells which one it was", images("open", "late", "open"), "img:nth-of-type(2)", images("open", "open", "late"), null],
     ["is gone with a picture without words", images("bread", "cakes", "drinks"), "img:nth-of-type(2)", images("bread", "drinks"), null],
     ["stays on a heading that was only reworded", "<main><h1>Bakery</h1><p>Open</p></main>", "h1", "<main><h1>Our bakery</h1><p>Open</p></main>", "h1"],
     ["stays on a part with an id that was only reworded", '<ul><li>Rye</li><li id="oat">Oat</li></ul>', "#oat", '<ul><li>Spelt</li><li>Rye</li><li id="oat">Oat bread</li></ul>', "#oat"],
     ["stays on a part that got a class and a box around it", "<p>Rye</p><p>Oat</p>", "p:nth-of-type(2)", '<p>Rye</p><div><p class="red">Oat</p></div>', "p.red"],
     ["stays on words with a sign that the app does not keep", "<p>Rye</p><p>Oat\u0007bread</p>", "p:nth-of-type(2)", "<p>Rye</p><p>Oat\u0007bread</p>", "p:nth-of-type(2)"],
     ["moves with its row in a form whose fields carry the names of its own parts", `<form><input name="parentElement"><input name="contains">${rows("Rye", "Oat")}</form>`, "tr:nth-of-type(2) a", `<form><input name="parentElement"><input name="contains">${rows("Spelt", "Rye", "Oat")}</form>`, "tr:nth-of-type(3) a"],
+    ["is gone when the page changed only far below its first words", `<p>${LONG}, ${LONG}, ${LONG}, ${LONG}</p><b>Late</b><i>Rye</i>`, "b", `<p>${LONG}, ${LONG}, ${LONG}, ${LONG}</p><b>Open</b><b>Late</b><i>Rye</i>`, null],
     ["stays on a page that is too large to compare", many("Rye", "Oat"), "li:nth-of-type(2)", many("Rye", "Oat"), "li:nth-of-type(2)"],
     ["is gone from a page that is too large to compare", many("Rye", "Oat"), "li:nth-of-type(2)", many("Spelt", "Rye", "Oat"), null],
   ];
@@ -741,15 +761,39 @@ describe("Annotate finds a part again", () => {
     fromParent("activate");
     fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector: pick.selector, tag, text, around }] }] });
     await flush();
-    expect(lastSent("pins-status").pins).toEqual([{ id: "n1", found: now !== null }]);
+    const [status] = lastSent("pins-status").pins as Array<{ id: string; found: boolean; places: Array<string | null> }>;
+    expect([status.id, status.found, status.places.map((place) => place && document.querySelector(place))]).toEqual(["n1", now !== null, [now && $(now)]]);
     expect(visibleLayers("6").map((pin) => pin.style.getPropertyValue("top"))).toEqual(now ? [`${rects.get($(now))!.y - 15}px`] : []);
   });
 
+  it("says where a part stands after the page put something before it, also without drawing it again", async () => {
+    const { tag, text = "", around, selector } = await pickIn(cards("Bread", "Cakes"), "section:nth-of-type(2) button");
+    fromParent("set-pins", { pins: [
+      { id: "n1", number: 1, targets: [{ selector, tag, text, around }] },
+      { id: "open", number: 2, quiet: true, targets: [{ selector, tag, text, around }, { selector: "td", tag: "td", text: "Gone", around: "|" }] },
+    ] });
+    await flush();
+    const places = () => (lastSent("pins-status").pins as Array<{ places: Array<string | null> }>).map((pin) => pin.places.map((place) => place && document.querySelector(place)));
+    const button = $("section:nth-of-type(2) button");
+    expect([places(), visibleLayers("6")]).toEqual([[[button], [button, null]], [expect.anything()]]);
+    document.body.insertAdjacentHTML("afterbegin", cards("Offers"));
+    await flush();
+    expect(places()).toEqual([[button], [button, null]]);
+    // The note that is open hears it, too, and nothing when only a class changed.
+    expect([lastSent("picks-changed").reason, document.querySelector(lastPicks()[0].selector)]).toEqual(["resolved", button]);
+    parent.postMessage.mockClear();
+    button.className = "busy";
+    $("section:nth-of-type(3)").className = "busy";
+    await flush();
+    expect(sent("picks-changed")).toEqual([]);
+  });
+
   it("a note saved by an earlier version stays by its place and words, or by its words alone", async () => {
-    show(rows("Baguette", "Sourdough", "Croissant") + images("bread"));
+    show(rows("Baguette", "Sourdough", "Croissant", LONG) + images("bread"));
     const target = (selector: string, tag: string, text: string) => ({ selector, tag, text });
     const targets = [
       target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", "Baguette"),
+      target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", LONG),
       target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", "Croissant"),
       target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", "Brioche"),
       target("tr:nth-of-type(2) > td:nth-of-type(3) > a:nth-of-type(1)", "a", "Edit"),
@@ -758,7 +802,7 @@ describe("Annotate finds a part again", () => {
     ];
     fromParent("set-pins", { pins: targets.map((one, i) => ({ id: `n${i}`, number: i + 1, targets: [one] })) });
     await flush();
-    expect((lastSent("pins-status").pins as Array<{ found: boolean }>).map(({ found }) => found)).toEqual([true, true, false, true, false, true]);
+    expect((lastSent("pins-status").pins as Array<{ found: boolean }>).map(({ found }) => found)).toEqual([true, true, false, false, true, false, true]);
   });
 });
 
