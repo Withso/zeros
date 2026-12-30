@@ -430,9 +430,30 @@ export function restoreAnnotateNotes(scope: string, notes: readonly AnnotateNote
   });
 }
 
-export function annotateDraftFor(scope: string, pageUrl: string, place = BROWSER_NOTES): AnnotateDraft | null {
+/** Drafts of notes that are still open: only the next window may bring them back. */
+const openDrafts = new WeakSet<AnnotateDraft>();
+
+function storedDraft(scope: string, pageUrl: string, place: AnnotateNotesPlace): AnnotateDraft | null {
   const key = place.pages.key(pageUrl);
   return key ? (place.use.getState().byScope[scope]?.drafts[key] ?? null) : null;
+}
+
+export function annotateDraftFor(scope: string, pageUrl: string, place = BROWSER_NOTES): AnnotateDraft | null {
+  const kept = storedDraft(scope, pageUrl, place);
+  return kept && openDrafts.has(kept) ? null : kept;
+}
+
+/** Keep (or with null, forget) the words of a note that is still open. A draft that waits on that page stays. */
+export function setOpenAnnotateDraft(
+  scope: string,
+  pageUrl: string,
+  value: Pick<AnnotateDraft, "segments" | "items"> | null,
+  place = BROWSER_NOTES,
+): void {
+  if (annotateDraftFor(scope, pageUrl, place)) return;
+  setAnnotateDraft(scope, pageUrl, value, place);
+  const kept = storedDraft(scope, pageUrl, place);
+  if (kept) openDrafts.add(kept);
 }
 
 /** Keep (or with null, forget) the half-written note of a page. */

@@ -72,6 +72,7 @@ import {
   setAnnotateDraft,
   setAnnotateEdit,
   setAnnotateMultiEdit,
+  setOpenAnnotateDraft,
   takeAnnotateNotes,
   updateAnnotateNote,
   useAnnotateMultiEdit,
@@ -174,6 +175,8 @@ interface Options {
   onSent?: (chatId: string) => void;
 }
 
+/** While a person types, their words are kept this often. */
+const KEEP_WORDS_MS = 500;
 const chatInFront = () => useWorkspaceStore.getState().activeChatId;
 
 function mergeItems(...lists: ReadonlyArray<readonly AnnotateItem[]>): AnnotateItem[] {
@@ -339,6 +342,14 @@ export function useAnnotateSession({
   const pickItemsRef = useRef(pickItems);
   pickItemsRef.current = pickItems;
 
+  /** Keep the words of a note that stays open: the window may close before the note does. */
+  const keepOpen = useCallback((current: AnnotateNoteDraftState) => {
+    const segments = segmentsOf(current);
+    setOpenAnnotateDraft(optionsRef.current.scope, current.pageUrl, segmentsHaveText(segments)
+      ? { segments, items: mergeItems(current.baseItems, pickItemsRef.current) } : null, optionsRef.current.place);
+  }, [segmentsOf]);
+  const keepSoonRef = useRef<number | null>(null);
+
   /** Keep a note's words for its page and close it. */
   const stashNote = useCallback((current: AnnotateNoteDraftState, frozen: AnnotateItem[]) => {
     const segments = segmentsOf(current);
@@ -346,12 +357,12 @@ export function useAnnotateSession({
     if (current.mode === "new" && keepsDraft(segments, items)) {
       setAnnotateDraft(optionsRef.current.scope, current.pageUrl, { segments, items }, optionsRef.current.place);
       stashedFromRef.current = current.pageUrl;
-    }
+    } else if (current.mode === "new") keepOpen(current);
     detachRegions();
     commitNote(null);
     setNoteHasText(false);
     liveSegmentsRef.current = null;
-  }, [segmentsOf, detachRegions, commitNote]);
+  }, [segmentsOf, keepOpen, detachRegions, commitNote]);
 
   const keepEdit = useCallback((current: AnnotateNoteDraftState) => {
     const { scope: currentScope, place: kept } = optionsRef.current;
@@ -543,17 +554,19 @@ export function useAnnotateSession({
   }, [annotating, keepEdit, stashNote]);
   useEffect(
     () => () => {
+      if (keepSoonRef.current !== null) window.clearTimeout(keepSoonRef.current);
+      keepSoonRef.current = null;
       const current = noteRef.current;
       if (current) keepEdit(current);
       if (!current || current.mode !== "new") return;
       const segments = segmentsOf(current);
-      if (!segmentsHaveText(segments)) return;
+      if (!segmentsHaveText(segments)) return keepOpen(current);
       setAnnotateDraft(optionsRef.current.scope, current.pageUrl, {
         segments,
         items: mergeItems(current.baseItems, pickItemsRef.current),
       }, optionsRef.current.place);
     },
-    [keepEdit, segmentsOf],
+    [keepEdit, keepOpen, segmentsOf],
   );
 
   // ── Pins ─────────────────────────────────────────────────
@@ -1018,7 +1031,12 @@ export function useAnnotateSession({
   const onNoteChange = useCallback((segments: AnnotateSegment[]) => {
     liveSegmentsRef.current = segments;
     setNoteHasText(segmentsHaveText(segments));
-  }, []);
+    // Not put off by the next letter, or a person who types on has nothing kept.
+    keepSoonRef.current ??= window.setTimeout(() => {
+      keepSoonRef.current = null;
+      if (noteRef.current?.mode === "new") keepOpen(noteRef.current);
+    }, KEEP_WORDS_MS);
+  }, [keepOpen]);
 
   const onItemsRemoved = useCallback((itemIds: string[]) => {
     const current = noteRef.current;

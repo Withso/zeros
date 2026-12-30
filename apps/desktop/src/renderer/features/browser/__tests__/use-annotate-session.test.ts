@@ -12,10 +12,13 @@ import {
 } from "../../agent/composer-file-attachment-delivery";
 import {
   ANNOTATE_NOTES_MAX,
+  ANNOTATE_STORAGE_KEY,
   addAnnotateNote,
   annotateDraftFor,
   annotateNotesFor,
+  parseAnnotateStorage,
   resetAnnotateNotesForTesting,
+  setAnnotateDraft,
   setAnnotateMultiEdit,
 } from "../annotate-notes-store";
 import { ANNOTATE_NOTE_ITEMS_MAX, ANNOTATE_NOTE_TEXT_MAX } from "../annotate-model";
@@ -342,6 +345,88 @@ describe("Annotate session", () => {
     const text = session.editorRef.current!.getSegments().find((segment) => segment.type === "text");
     expect(text).toEqual({ type: "text", text: "Half a thought " });
     expect(annotateDraftFor(SCOPE, PAGE)).toBeNull();
+  });
+
+  describe("when the window goes without a word", () => {
+    /** What the next window finds. */
+    const kept = () => {
+      const draft = parseAnnotateStorage(localStorage.getItem(ANNOTATE_STORAGE_KEY)).byScope[SCOPE]?.drafts[PAGE];
+      return draft ? { text: draft.segments.map((segment) => (segment.type === "text" ? segment.text : "")).join("").trim(), items: draft.items.length } : null;
+    };
+    const waits = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+    const empties = () => { act(() => { session.editorRef.current!.setSegments([]); session.onNoteChange([]); }); };
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("has the words of the open note, also while the person goes on typing", () => {
+      picksNow([pick("#h2", 0)], "click");
+      type("thought");
+      expect(kept()).toBeNull();
+      for (const word of ["a ", "half ", "than ", "more "]) { waits(150); type(word); }
+      expect(kept()).toEqual({ text: "than half a thought", items: 1 });
+      waits(500);
+      expect(kept()).toEqual({ text: "more than half a thought", items: 1 });
+      act(() => session.escape());
+      expect([session.note?.open, kept()?.text]).toEqual([false, "more than half a thought"]);
+    });
+
+    it("has nothing of a note that was emptied, saved or sent", () => {
+      const starts = (text: string) => { picksNow([pick("#h2", 0)], "click"); type(text); waits(500); if (!kept()) throw new Error("not kept"); };
+      starts("Emptied");
+      empties();
+      waits(500);
+      expect(kept()).toBeNull();
+      type("Emptied again");
+      waits(500);
+      empties();
+      // It closes before the pause is over.
+      picksNow([], "escape");
+      expect([session.note, kept()]).toEqual([null, null]);
+      for (const multiEdit of [true, false]) {
+        act(() => setAnnotateMultiEdit(multiEdit));
+        starts("Done ");
+        type("Well ");
+        // The page tells that its picks are gone only after the note has closed.
+        webview.clearSelectedElements = vi.fn();
+        act(() => session.submitNote());
+        picksNow([], "clear");
+        waits(1000);
+        expect([session.note, kept()]).toEqual([null, null]);
+      }
+    });
+
+    it("gives the words to no other tab while the note is open, and leaves another tab's draft alone", () => {
+      picksNow([pick("#h2", 0)], "click");
+      type("Mine ");
+      waits(500);
+      expect([kept()?.text, annotateDraftFor(SCOPE, PAGE)]).toEqual(["Mine", null]);
+      // Another tab on this page was closed with words in it.
+      setAnnotateDraft(SCOPE, PAGE, { segments: [{ type: "text", text: "Of another tab" }], items: [] });
+      type("Still ");
+      waits(500);
+      empties();
+      waits(500);
+      expect([kept()?.text, annotateDraftFor(SCOPE, PAGE)?.segments]).toEqual(["Of another tab", [{ type: "text", text: "Of another tab" }]]);
+    });
+
+    it("has them as the page's draft once the tab is closed, and nothing is written after that", () => {
+      picksNow([pick("#h2", 0)], "click");
+      type("Closed ");
+      act(() => root.unmount());
+      expect(annotateDraftFor(SCOPE, PAGE)?.segments[0]).toEqual({ type: "text", text: "Closed " });
+      setAnnotateDraft(SCOPE, PAGE, null);
+      waits(1000);
+      expect(kept()).toBeNull();
+      root = createRoot(host);
+      draw();
+      picksNow([pick("#h2", 0)], "click");
+      type("Emptied ");
+      waits(500);
+      empties();
+      act(() => root.unmount());
+      expect(kept()).toBeNull();
+      root = createRoot(host);
+    });
   });
 
   describe("while its page loads again", () => {
