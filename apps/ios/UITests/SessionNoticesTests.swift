@@ -53,7 +53,7 @@ final class SessionNoticesTests: SessionCase {
         shoot(app, "session-133-asleep")
     }
 
-    @MainActor func testOnlyTheButtonWakesAWorkspaceThatSleptForLong() throws {
+    @MainActor func testAfterALongSleepTheButtonWakesTheWorkspaceButTappingTheFieldDoesNot() throws {
         let app = launch("asleep-button")
         let button = app.buttons["Wake workspace"].firstMatch, message = app.buttons["composer-field"].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 8), "The button didn’t show")
@@ -62,15 +62,32 @@ final class SessionNoticesTests: SessionCase {
         shoot(app, "session-wake-button", settled: button)
         try app.performAccessibilityAudit(for: .contrast) { $0.readsWellOnGlass }
         message.tap()
+        XCTAssertTrue(app.textViews["composer-text"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["session-title"].firstMatch.value as? String, "zeros, Asleep")
+        XCTAssertTrue(button.isHittable)
+        button.tap()
+        expectAwake(app, button)
+    }
+
+    @MainActor func testTheFirstLetterWakesAWorkspaceAfterALongSleep() {
+        let app = launch("asleep-button")
+        let button = app.buttons["Wake workspace"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 8))
+        app.buttons["composer-field"].firstMatch.tap()
         let words = app.textViews["composer-text"].firstMatch
         XCTAssertTrue(words.waitForExistence(timeout: 5))
-        words.typeText("Hi")
-        XCTAssertTrue(button.isHittable, "Writing woke it or hid the button")
-        shoot(app, "session-wake-button-writing", settled: button)
-        button.tap()
+        XCTAssertTrue(button.isHittable)
+        words.typeText("H")
+        expectAwake(app, button)
+        XCTAssertEqual(words.value as? String, "H")
+        shoot(app, "session-wake-button-writing", settled: words)
+    }
+
+    @MainActor private func expectAwake(_ app: XCUIApplication, _ button: XCUIElement) {
         XCTAssertTrue(button.waitForNonExistence(timeout: 8))
-        XCTAssertFalse((app.buttons["session-title"].firstMatch.value as? String)?.contains("Asleep") == true)
-        XCTAssertEqual(words.value as? String, "Hi")
+        let title = app.buttons["session-title"].firstMatch
+        expectation(for: NSPredicate(format: "value != nil AND NOT (value CONTAINS 'Asleep')"), evaluatedWith: title)
+        waitForExpectations(timeout: 8)
     }
 
     @MainActor func testATapInTheFieldWakesAWorkspaceThatJustFellAsleep() {
