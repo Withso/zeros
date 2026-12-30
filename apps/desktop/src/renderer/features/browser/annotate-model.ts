@@ -6,6 +6,7 @@
 // in save order; the page draws a numbered pin on each saved note.
 
 import { ANNOTATE_PICK_COLOR_COUNT } from "../../../../shared/annotate-colors";
+import { htmlPageLabel, parseHtmlPage } from "./annotate-html-page";
 import type { PickerRegionElement } from "./picker-message-guard";
 import type { AnnotatePinSpec, SelectedElement } from "./use-iframe-webview";
 
@@ -102,8 +103,10 @@ function parsedPage(url: string): URL | null {
 }
 
 /** The page a note belongs to: the address without its fragment or
- * credentials. Null for anything that is not an http(s) page. */
+ * credentials, or the name of an HTML file or artifact. Null for any other
+ * page. */
 export function annotatePageKey(url: string): string | null {
+  if (parseHtmlPage(url)) return url;
   const parsed = parsedPage(url);
   if (!parsed) return null;
   parsed.hash = "";
@@ -115,6 +118,8 @@ export function annotatePageKey(url: string): string | null {
 /** How the notes list names a page: its path, with the host when the page is
  * on another site than the current one. */
 export function annotatePageLabel(url: string, currentUrl?: string): string {
+  const page = parseHtmlPage(url);
+  if (page) return htmlPageLabel(page);
   const parsed = parsedPage(url);
   if (!parsed) return url;
   const path = `${parsed.pathname}${parsed.search}` || "/";
@@ -183,6 +188,7 @@ export function elementItemAsSelection(
     altKey: false,
     hasShadowRoot: item.hasShadowRoot,
     href: item.href,
+    ...(item.text ? { text: item.text } : {}),
     ...(screenshot ? { screenshot } : {}),
     ...(item.missing ? { missing: true } : {}),
   };

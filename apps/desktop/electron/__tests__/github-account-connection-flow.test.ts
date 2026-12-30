@@ -8,6 +8,8 @@ const state = vi.hoisted(() => ({
   account: null as string | null,
   routes: {} as Record<string, (body: unknown) => { status: number; body: unknown } | Promise<{ status: number; body: unknown }>>,
   calls: [] as Array<{ path: string; body: unknown }>,
+  showMainWindow: vi.fn(() => true),
+  tellWindow: vi.fn(),
 }));
 
 function json(status: number, body: unknown) {
@@ -21,7 +23,7 @@ vi.mock("../../src/engine/runtime", async (original) => ({
   schemeForChannel: () => "zeros-alpha",
 }));
 vi.mock("../runtime-mode", () => ({ IS_DEV: false, IS_PACKAGED: true }));
-vi.mock("../ipc/events", () => ({ emitEvent: vi.fn() }));
+vi.mock("../ipc/events", () => ({ emitEvent: vi.fn(), showMainWindow: state.showMainWindow, tellWindow: state.tellWindow }));
 vi.mock("../sidecar", () => ({ pushGithubCredentialToEngine: vi.fn(async () => undefined) }));
 vi.mock("../workos-desktop-account", () => ({ controlPlaneBaseUrl: () => "https://control.example.test" }));
 vi.mock("../local-dev-callback-store", () => ({ localDevCallbackStore: vi.fn() }));
@@ -95,6 +97,7 @@ vi.mock("../deep-link", () => ({ openDesktopAuthBrowser: vi.fn(async () => undef
 
 const {
   beginGithubAppConnection,
+  completeGithubAppConnection,
   githubAccountConnectionSummary,
   resetGithubAccountConnectionForTests,
   selectGithubAppConnectionForActiveAccount,
@@ -387,6 +390,25 @@ describe.each(["alpha", "stable"] as const)("account GitHub connections on %s", 
     later();
     await expect(githubAccountConnectionSummary()).resolves.toBeUndefined();
     await expect(githubAccountConnectionSummary({ recheck: true })).resolves.toEqual({ state: "connected", login: "octocat" });
+  });
+
+  it("opens the window for a connection it waited for, and for no other link", async () => {
+    state.routes["/v1/github/connection"] = () => json(200, { enabled: true, connected: false, reason: "not_connected" });
+    state.routes["/v1/github/oauth/start"] = () => json(200, {
+      authorizeUrl: "https://github.com/login/oauth/authorize?state=s", expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    state.showMainWindow.mockClear();
+    state.tellWindow.mockClear();
+    const stranger = "s".repeat(43);
+    await completeGithubAppConnection({ nonce: stranger });
+    await beginGithubAppConnection(false);
+    await completeGithubAppConnection({ nonce: stranger });
+    expect(state.showMainWindow).not.toHaveBeenCalled();
+    const { nonce } = state.calls.find((call) => call.path === "/v1/github/oauth/start")!.body as { nonce: string };
+    state.tellWindow.mockClear();
+    await completeGithubAppConnection({ nonce, error: "access_denied" });
+    expect(state.showMainWindow).toHaveBeenCalledOnce();
+    expect(state.tellWindow).toHaveBeenCalledExactlyOnceWith("github-app-error", expect.anything(), { open: false });
   });
 
   it("asks to connect when the account never had a connection", async () => {

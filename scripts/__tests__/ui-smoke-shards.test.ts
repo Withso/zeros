@@ -52,6 +52,7 @@ const originalOrder = [
   "remote-going-back",
   "remote-return",
   "review-checks",
+  "html-page-frames",
   "claude-runtime-ui",
   "codex-runtime-ui",
   "shared-default-model",

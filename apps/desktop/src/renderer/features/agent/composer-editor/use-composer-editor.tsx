@@ -19,13 +19,13 @@ import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
 import { leavesBoldKeyToTheApp, refusesBoldText } from "@/renderer/shared/lib/plain-text-editor-keys";
 import { createImeEnterGuard } from "@/renderer/shared/lib/use-ime-enter-guard";
 import { EditorContent, useEditor } from "@tiptap/react";
-import type { Editor, Range } from "@tiptap/core";
+import type { Content, Editor, Range, SingleCommands } from "@tiptap/core";
 import Document from "@tiptap/extension-document";
 import Paragraph from "@tiptap/extension-paragraph";
 import Text from "@tiptap/extension-text";
 import { Placeholder, UndoRedo } from "@tiptap/extensions";
 import { closeHistory } from "@tiptap/pm/history";
-import { TextSelection, type Transaction } from "@tiptap/pm/state";
+import { NodeSelection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { ChevronLeft, ChevronRight, X as XIcon } from "lucide-react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
@@ -65,7 +65,8 @@ import {
 } from "./attachment-keys";
 import { attachmentVideoFrames } from "../attachment-video-frames";
 import { attachmentNodeContent } from "./attachment-group";
-import { resetComposerHistory } from "./history";
+import { forgetHistory, resetComposerHistory } from "./history";
+import { SentContent, type SentState } from "./sent-content";
 import { workspaceFileAccessKey } from "@/renderer/platform/workspace-file-scope";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import {
@@ -137,6 +138,11 @@ const EDITOR_CLASS = `composer-pm w-full ${EDITOR_MIN_HEIGHT_CLASS} max-h-[var(-
 export interface ComposerInitialContent {
   json: object | null;
   attachments: ComposerAttachment[];
+}
+
+/** The person's draft while its message goes, for the box that is opened next in that chat. Without `sent`: all of it goes. */
+export interface SentBox extends ComposerInitialContent {
+  sent?: SentState;
 }
 
 export interface UseComposerEditorOpts {
@@ -273,8 +279,18 @@ export interface ComposerEditorApi {
   stagedSourceKeys: readonly string[];
   /** Reset to an empty document and drop staged attachment bytes. */
   clear: () => void;
-  /** Replace the document from a draft/edit seed. */
-  setContent: (content: ComposerInitialContent) => void;
+  /** Call as a message is taken from the box. What stands there is followed until `takeOutSent`. `from`: it was taken from
+   *  the box before this one, which this one was opened with. */
+  followSent: (from?: SentBox) => void;
+  /** What is followed, for the box that is opened next. The draft, also while the box shows something aside of it. */
+  sentBox: () => SentBox | undefined;
+  /** Call once its send has ended. A message that stayed in the box isn't followed any more; one that is out still leaves it. */
+  unfollowSent: () => void;
+  /** Its message is out: exactly that leaves the box, and what came since stays. `left`: what stays, or null. While the box
+   *  shows something aside of the draft, it goes once the draft is back. */
+  takeOutSent: () => { left: ComposerSerialized | null } | undefined;
+  /** Replace the document from a draft/edit seed. `aside`: with something that isn't the person's draft, which comes back after it. */
+  setContent: (content: ComposerInitialContent, options?: { aside?: boolean }) => void;
   /** The same with the caret at the end, and no menu opening at the last word. */
   showContent: (content: ComposerInitialContent) => void;
   /** Replace the document with plain text (no pills). */
@@ -316,6 +332,17 @@ export function removeBySourceKey(ed: Editor, sourceKey: string): boolean {
   for (const hit of hits) tr.delete(hit.from, hit.to);
   ed.view.dispatch(tr);
   return true;
+}
+
+/** Puts what comes from outside the editor behind the selected words, or at the end. It never replaces words, and without
+ *  `focus` the same ones stay selected. */
+function insertBehind(tr: Transaction, commands: SingleCommands, content: Content, { atEnd, focus }: { atEnd?: boolean; focus?: boolean }): boolean {
+  const { selection } = tr, at = (atEnd ? TextSelection.atEnd(tr.doc) : TextSelection.near(selection.$to, -1)).to;
+  const inserted = commands.insertContentAt(at, content, { updateSelection: focus !== false });
+  // A selection that ends there would grow over it, and the next letter replace it.
+  if (focus === false && !selection.empty && !(selection instanceof NodeSelection))
+    tr.setSelection(TextSelection.between(tr.doc.resolve(Math.min(selection.anchor, at)), tr.doc.resolve(Math.min(selection.head, at))));
+  return inserted;
 }
 
 function pastedPathIntact(doc: ProseMirrorNode, range: { from: number; to: number; text: string }): boolean {
@@ -1163,9 +1190,7 @@ export function useComposerEditor(
       if (!options?.atEnd) optsRef.current.onUserInsert?.();
       const content = attachmentNodeContent(atts, options?.groupName);
       if (options?.atEnd) {
-        ed.chain().insertContentAt(TextSelection.atEnd(ed.state.doc).to, content, {
-          updateSelection: options.focus !== false,
-        }).run();
+        ed.chain().command(({ tr, commands }) => insertBehind(tr, commands, content, options)).run();
       } else {
         ed.chain().insertContent(content, { updateSelection: options?.focus !== false }).run();
       }
@@ -1310,11 +1335,7 @@ export function useComposerEditor(
           else if (node.isText && node.text!.trim()) words.push(at);
         });
         for (const { from, to } of [...words, ...files.slice(-1)].sort((a, b) => b.from - a.from)) tr.delete(from, to);
-        // At the end, a delivery from outside the editor never replaces text the
-        // user had selected in it before looking away.
-        return options?.atEnd || insteadOf
-          ? commands.insertContentAt(TextSelection.atEnd(tr.doc).to, content, { updateSelection: options?.focus !== false })
-          : commands.insertContent(content);
+        return insertBehind(tr, commands, content, { ...options, atEnd: options?.atEnd || !!insteadOf });
       });
       if (options?.focus !== false) transaction.scrollIntoView();
       transaction.run();
@@ -1445,10 +1466,11 @@ export function useComposerEditor(
     };
   }, [previewOpen, previewGallery, closePreview, stepPreview, previewsActive]);
 
+  /** `files`: those of the draft, while the box shows something else. */
+  const sentRef = useRef<{ content: SentContent; files: ReadonlyMap<string, ComposerAttachment> | null; out: boolean } | null>(null);
   const serialize = useCallback((): ComposerSerialized | null => {
     const ed = editorRef.current;
-    if (!ed) return null;
-    return serializeComposer(ed, (id) => attachmentMapRef.current.get(id));
+    return ed && serializeComposer(ed, (id) => attachmentMapRef.current.get(id));
   }, []);
 
   const serializeContent = useCallback((content: ComposerInitialContent): ComposerSerialized | null => {
@@ -1462,8 +1484,29 @@ export function useComposerEditor(
     }
   }, []);
 
+  useEffect(() => {
+    if (!editor) return;
+    const follow = ({ transaction, appendedTransactions = [] }: { transaction: Transaction; appendedTransactions?: Transaction[] }) => {
+      for (const tr of [transaction, ...appendedTransactions]) sentRef.current?.content.follow(tr);
+    };
+    editor.on("transaction", follow);
+    return () => { editor.off("transaction", follow); };
+  }, [editor]);
+  const followSent = useCallback((from?: SentBox) => {
+    const ed = editorRef.current;
+    sentRef.current = ed && { content: from?.sent ? SentContent.from(from.sent, ed.state.doc) : new SentContent(ed.state.doc), files: null, out: false };
+  }, []);
+  const sentBox = useCallback((): SentBox | undefined => {
+    const followed = sentRef.current, sent = followed?.content.state();
+    return sent && { json: sent.doc, attachments: [...(followed!.files ?? attachmentMapRef.current).values()], sent };
+  }, []);
+  const unfollowSent = useCallback(() => {
+    if (!sentRef.current?.out) sentRef.current = null;
+  }, []);
+
   const clear = useCallback(() => {
     const ed = editorRef.current;
+    sentRef.current = null;
     abandonVideoReads();
     attachmentMapRef.current.clear();
     if (ed) {
@@ -1483,13 +1526,49 @@ export function useComposerEditor(
     }
   }, [abandonVideoReads, resyncGraphIds]);
 
+  const removeSent = useCallback(() => {
+    const ed = editorRef.current, sent = sentRef.current;
+    if (!ed || ed.isDestroyed || !sent?.out || sent.content.away) return;
+    if (ed.view.composing) {
+      // A change now would end the letters that are being composed. ProseMirror reads them right after this event.
+      ed.view.dom.addEventListener("compositionend", () => setTimeout(removeSent, 50), { once: true });
+      return;
+    }
+    const tr = forgetHistory(ed.state.tr, ed.state);
+    if (!sent.content.leave(tr)) return clear();
+    sentRef.current = null;
+    // As in clear(): the files have gone with the message, and nobody took them out.
+    graphSyncSuppressedRef.current = true;
+    try {
+      // A menu that is open moves along with its choice, and none opens because of this.
+      if (store.isOpen) ed.view.dispatch(tr);
+      else store.place(() => { ed.view.dispatch(tr); return ed.state.doc; });
+    } finally {
+      graphSyncSuppressedRef.current = false;
+    }
+    const present = new Set(collectAttachmentIds(ed.state.doc));
+    for (const id of [...attachmentMapRef.current.keys()]) if (!present.has(id)) attachmentMapRef.current.delete(id);
+  }, [clear, store]);
+  const takeOutSent = useCallback((): ReturnType<ComposerEditorApi["takeOutSent"]> => {
+    const sent = sentRef.current;
+    if (!sent) return undefined;
+    const left = sent.content.left();
+    const out = { left: left && serializeComposerDocument(left, left.toJSON(), (id) => (sent.files ?? attachmentMapRef.current).get(id)) };
+    sent.out = true;
+    removeSent();
+    return out;
+  }, [removeSent]);
+
   const setContent = useCallback(
-    (content: ComposerInitialContent) => {
-      const ed = editorRef.current;
+    (content: ComposerInitialContent, { aside = false }: { aside?: boolean } = {}) => {
+      const ed = editorRef.current, sent = sentRef.current;
       abandonVideoReads();
-      attachmentMapRef.current.clear();
-      for (const a of content.attachments)
-        attachmentMapRef.current.set(a.id, a);
+      if (sent) {
+        sent.files = aside ? sent.files ?? attachmentMapRef.current : null;
+        sent.content.away = aside;
+      }
+      // Another map: what a send took may still need the files of this one.
+      attachmentMapRef.current = new Map(content.attachments.map((a) => [a.id, a]));
       if (ed) {
         // emitUpdate:false, so onUpdate won't run — sync explicitly or a
         // restored draft's transcript chips leave their pills unlit.
@@ -1502,18 +1581,19 @@ export function useComposerEditor(
         // reasoning as onCreate: idempotent, stage-only).
         resyncGraphIds(ed);
         stageDocIntoGraph(ed);
+        removeSent();
       } else {
         graphIdsRef.current = new Set(content.attachments.map((a) => a.id));
       }
     },
-    [abandonVideoReads, syncSourceKeys, resyncGraphIds, stageDocIntoGraph],
+    [abandonVideoReads, syncSourceKeys, resyncGraphIds, stageDocIntoGraph, removeSent],
   );
 
   const setText = useCallback(
     (text: string) => {
       const ed = editorRef.current;
       abandonVideoReads();
-      attachmentMapRef.current.clear();
+      attachmentMapRef.current = new Map();
       if (ed) {
         ed.commands.setContent(
           text
@@ -1679,6 +1759,10 @@ export function useComposerEditor(
     removeAttachmentBySourceKey,
     stagedSourceKeys,
     clear,
+    followSent,
+    sentBox,
+    unfollowSent,
+    takeOutSent,
     setContent,
     showContent,
     setText,

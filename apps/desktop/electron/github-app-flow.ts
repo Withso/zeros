@@ -14,7 +14,7 @@ import {
   getSessionUserForMain,
   getValidSessionForMain,
 } from "./ipc/commands/auth-session";
-import { emitEvent } from "./ipc/events";
+import { emitEvent, showMainWindow, tellWindow } from "./ipc/events";
 import {
   githubAuthMethodUnset,
   githubCredentialStore,
@@ -91,7 +91,7 @@ function githubDevRelay(): GithubDevCallbackRelay {
 function githubDevHandoff(): GithubDevPendingHandoff {
   return (devHandoff ??= new GithubDevPendingHandoff(githubDevRelay(), callback => {
     void githubAppController().complete(callback).catch(() => {
-      emitEvent("github-app-error", { reason: "github_unavailable" });
+      tellWindow("github-app-error", { reason: "github_unavailable" }, { open: false });
     });
   }));
 }
@@ -343,7 +343,12 @@ function githubAppController(): GithubAppController {
       if (channel() === "dev") { githubDevHandoff().save(input); return; }
       setSecret(PENDING_ACCOUNT, JSON.stringify(input));
     },
-    consumePending,
+    consumePending(nonce) {
+      const pending = consumePending(nonce);
+      // Back from the browser: the window shows how it went. A link nobody waited for opens none.
+      if (pending.status === "consumed" || pending.status === "expired") showMainWindow();
+      return pending;
+    },
     discardPending,
     clearPending,
     openExternal: async (url) => {
@@ -356,10 +361,10 @@ function githubAppController(): GithubAppController {
     afterTransientRefreshFailure: (retryAfterMs) =>
       scheduleGithubAppRefresh(retryAfterMs),
     emitConnected(payload) {
-      emitEvent("github-app-connected", payload);
+      tellWindow("github-app-connected", payload, { open: false });
     },
     emitError(reason: GithubAppConnectionErrorReason) {
-      emitEvent("github-app-error", { reason });
+      tellWindow("github-app-error", { reason }, { open: false });
     },
     onAccountStatus: recordAccountStatus,
     adoptAttempts,

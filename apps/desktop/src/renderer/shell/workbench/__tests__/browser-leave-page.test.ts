@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { browserFrameName } from "../../../features/browser/browser-frame-name";
 import { createBrowserTab, defaultScopeFor, type WorkbenchTab } from "../tab-model";
 
 // A page that may have unsaved changes holds back what would lose them. Its
@@ -141,7 +142,7 @@ describe.each([["Local", LOCAL], ["cloud", CLOUD]])("a page with unsaved changes
   beforeEach(async () => {
     scope = folder;
     tab = createBrowserTab({ url: "https://admin.example/" });
-    frameName = `zeros-browser-${tab.id}`;
+    frameName = browserFrameName(tab.id, folder);
     view = await mount([tab]);
     await arrive(frameName, "https://admin.example/");
     for (const url of [PAGE, NEXT]) {

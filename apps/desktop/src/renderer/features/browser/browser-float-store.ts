@@ -44,6 +44,8 @@ const entriesByScope = new Map<
 >();
 const slots = new Map<string, HTMLElement>();
 const slotRemovalListeners = new Map<string, Set<(slot: HTMLElement) => void>>();
+/** Floats whose card is in front and rests: a native page lies over the window, and shows only there. */
+const resting = new Set<string>();
 let agentPipSurface: HTMLElement | null = null;
 let deckCorner: BrowserDeckCorner = "bottom-right";
 const listeners = new Set<() => void>();
@@ -260,6 +262,18 @@ export function onBrowserFloatSlotRemoved(
   };
 }
 
+export function setBrowserFloatResting(key: string, rests: boolean): void {
+  if (resting.has(key) === rests) return;
+  if (rests) resting.add(key);
+  else resting.delete(key);
+  emit();
+}
+
+export function useBrowserFloatResting(key: string): boolean {
+  const read = () => resting.has(key);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 // ── Agent browser picture in picture ─────────────────────
 
 /** The deck while it holds the bottom-right corner, so other corner stacks
@@ -320,6 +334,7 @@ export function resetBrowserFloatsForTesting(): void {
   entries = EMPTY_ENTRIES;
   entriesByScope.clear();
   slots.clear();
+  resting.clear();
   slotRemovalListeners.clear();
   agentPipSurface = null;
   deckCorner = "bottom-right";

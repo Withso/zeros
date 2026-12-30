@@ -97,6 +97,25 @@ it("says at once when nothing listens, and when a server breaks off", async () =
   expect(previews.connections.size).toBe(0);
 });
 
+it("hands over what a server said before it broke off, though the app is still sending", async () => {
+  const big = randomBytes(100_000), { app, previews } = world(), a = app();
+  // It reads nothing of the upload, so its end resets the connection.
+  const server = await serve(socket => { socket.pause(); socket.end(Buffer.concat([Buffer.from("no: "), big]), () => socket.destroy()); });
+  const other = await serve(socket => socket.once("data", () => { socket.pause(); socket.write("no", () => socket.resetAndDestroy()); }));
+  for (let round = 0; round < 20; round++) for (const { port } of [server, other]) {
+    const id = a.open(port), piece = Buffer.alloc(40_000, 97);
+    for (let sent = 0; sent < 3; sent++) a.data(id, piece);
+    await a.opened(id);
+    a.data(id, piece);
+    expect(await a.over(id)).toEqual({ kind: "cut", reason: "server" });
+    const got = a.got(id);
+    expect(port === other.port ? got.toString() : [got.subarray(0, 4).toString(), got.length]).toEqual(port === other.port ? "no" : ["no: ", 100_004]);
+    // What the app sends until it hears of it is nobody's.
+    a.data(id, piece);
+  }
+  await vi.waitFor(() => expect(previews.connections.size).toBe(0));
+}, 20_000);
+
 it("takes ::1 before 127.0.0.1 as localhost does, or the one that was asked for", async () => {
   const six = await serve(socket => socket.end("six"), "::1"), four = await serve(socket => socket.end("four"), "127.0.0.1", six.port);
   const { app, ports } = world({ ports: portsOf((_, family) => ({ id: String(family), owner: "theirs", takers: [] })) }), a = app();

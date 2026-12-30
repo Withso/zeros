@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Download, FileCode2, Maximize2 } from "lucide-react";
 import {
   parseHtmlArtifact,
   parseVisualization,
   type Visualization,
 } from "@zeros/protocol/visualize";
+import { htmlFrameName } from "../../../../../shared/html-frame-name";
 import { useAppThemeRevision, useThemeVariant } from "../../../shared/theme/use-theme-variant";
 import { Button, Dialog, DialogCloseButton, DialogContent, DialogTitle, DialogTrigger } from "../../../shared/ui/primitives";
 import { useDocumentAddress } from "../../../platform/use-document-address";
@@ -143,6 +144,7 @@ function Artifact({ title, source }: { title: string; source: string }) {
     return () => window.removeEventListener("message", receive);
   }, []);
 
+  const name = htmlFrameName("card", useId());
   const html = useMemo(() => kit?.htmlArtifactHtml(source, true), [kit, source]);
   const address = useDocumentAddress(html);
 
@@ -152,6 +154,7 @@ function Artifact({ title, source }: { title: string; source: string }) {
   const save = () => download(title, kit.htmlArtifactHtml(source));
   const view = <iframe
     ref={frame}
+    name={name}
     className="block w-full border-0"
     title={title}
     sandbox="allow-scripts"

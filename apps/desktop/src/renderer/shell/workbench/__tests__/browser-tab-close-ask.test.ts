@@ -118,3 +118,27 @@ it("closes a blank tab at once", async () => {
   expect(view.has(tab)).toBe(false);
   expect(asked()).toEqual([]);
 });
+
+it("asks a page of another computer where that is kept, and never this Mac's own", async () => {
+  const { remoteScopedId, remoteWorkspaceKey } = await import("@zeros/protocol/remote-host");
+  const { setRemoteRouter } = await import("../../../platform/bridge/remote-router");
+  const { useWorkspaceStore } = await import("../../../state/workspace-store");
+  const at = { hostId: "33333333-3333-4333-8333-333333333333", workspaceId: "44444444-4444-4444-8444-444444444444" }, folder = remoteWorkspaceKey(at), before = useWorkspaceStore.getState();
+  setRemoteRouter({ opensPages: () => true, connected: () => true, claims: () => false } as never);
+  await act(async () => before.dispatch({ type: "ADD_CHAT", chat: { id: remoteScopedId(at, "55555555-5555-4555-8555-555555555555"), folder, agentId: "claude", title: "Cart" } as never }));
+  try {
+    const tab = createBrowserTab({ url: "http://localhost:5173/" }), answers = [false, true];
+    native.invoke.mockImplementation(async (command) => command === "remote_hosts_page" ? answers.shift() : undefined);
+    const view = await strip(folder, [tab]), pages = () => native.invoke.mock.calls.filter(([command]) => command === "remote_hosts_page" || command.startsWith("browser:"));
+    await act(async () => view.close(tab).click());
+    expect([view.has(tab), view.active()]).toEqual([true, tab.id]);
+    await act(async () => view.close(tab).click());
+    expect(view.has(tab)).toBe(false);
+    const asks = ["remote_hosts_page", { do: "closing", tab: `zeros-browser-elsewhere:${tab.id}` }];
+    expect(pages()).toEqual([asks, asks]);
+  } finally {
+    await act(async () => root.render(null));
+    setRemoteRouter(null);
+    await act(async () => useWorkspaceStore.setState(before, true));
+  }
+});

@@ -14,9 +14,10 @@ describe("Local navigation intent delivery", () => {
   it("asks the normal window owner to reopen/focus, after retaining the intent", async () => {
     const events = await import("../ipc/events");
     const win = windowStub();
-    const open = vi.fn(() =>
-      events.setMainWindow(win as unknown as BrowserWindow),
-    );
+    const open = vi.fn(() => {
+      events.setMainWindow(win as unknown as BrowserWindow);
+      return true;
+    });
     events.setLocalNavigationWindowOpener(open);
     events.emitLocalNavigation("zeros://chat/reopened");
     expect(open).toHaveBeenCalledOnce();

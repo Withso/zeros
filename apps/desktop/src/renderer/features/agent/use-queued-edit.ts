@@ -173,7 +173,7 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
     setEditingId(id);
     setSelectedId(id);
     setCollapsed(false);
-    editor.setContent(content);
+    editor.setContent(content, { aside: true });
   };
 
   /** Load a queued message into the composer for editing. Stash the current
