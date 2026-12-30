@@ -181,10 +181,11 @@ for (const shell of shells) {
         try {
           await it.ended();
           expect(it.command.end).toEqual({ exitCode });
-          it.pty.write(fish ? "functions -a | string match '__zeros_*' | string match -v __zeros_term | string match -v __zeros_prompt_mark; set -n | string match '__zeros*'; functions -q exit; echo exit-$status\r"
-            : "typeset -f | grep -E '__zeros_(end|again|kind)|^exit'; typeset -p | grep __zeros_; echo exit-1\r");
-          await it.until("the answer", () => /exit-1\r/.test(it.shown));
-          expect(it.shown.split(/exit-(?:1|\$status)/)[1]).not.toMatch(/\n[^\r]*__zeros/);
+          // A terminal shows what is typed before the prompt twice. Only what stands between the two words was printed.
+          it.pty.write(fish ? "echo from-(math 0+1); functions -a | string match '__zeros_*' | string match -v __zeros_term | string match -v __zeros_prompt_mark; set -n | string match '__zeros*'; functions -q exit; echo exit-$status\r"
+            : "echo from-$((0+1)); typeset -f | grep -E '__zeros_(end|again|kind)|^exit'; typeset -p | grep __zeros_; echo exit-$((0+1))\r");
+          await it.until("the answer", () => /exit-\d/.test(it.shown));
+          expect(/from-1\r\n([^]*)$/.exec(it.shown)?.[1]).toMatch(/^exit-1/);
         } finally { await it.close(); }
       }
     });
@@ -214,8 +215,8 @@ for (const shell of shells) {
         it.stop();
         await it.ended();
         expect(it.command.end).toEqual({ exitCode: 130, stopped: true });
+        it.pty.write("\x03");
         await expect.poll(() => {
-          it.pty.write("\x03");
           it.pty.write(fish ? "echo at-$PWD-$KEPT-$PATH[1]\r" : "echo at-$PWD-$KEPT-${PATH%%:*}\r");
           return it.shown;
         }, { interval: 400, timeout: 10_000 }).toContain("at-/usr-yes-/from-command");
