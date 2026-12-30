@@ -71,6 +71,7 @@ export type SidebarWorkspaceItem =
       depth?: number;
       /** Child workspaces listed under this row, shown or not. */
       childCount?: number;
+      folded?: readonly Workspace[];
       /** Whether this row's child workspaces are shown. */
       expanded?: boolean;
       /** A child whose parent belongs to the same project: its leading slot
@@ -230,16 +231,18 @@ export function nestChildWorkspaces(
   if (childrenOf.size === 0) return [...items];
   const out: SidebarWorkspaceItem[] = [];
   const seen = new Set<string>();
-  const visit = (item: SidebarWorkspaceItem, depth: number, parentProjectId: string | null) => {
+  const visit = (item: SidebarWorkspaceItem, depth: number, parentProjectId: string | null, hidden?: Workspace[]) => {
     if (seen.has(item.key)) return;
     seen.add(item.key);
     if (item.kind !== "workspace") { out.push(item); return; }
     const children = childrenOf.get(item.workspace.id) ?? [];
     const open = children.length > 0 && expanded.has(item.workspace.id);
-    out.push(children.length || depth
-      ? { ...item, depth, childCount: children.length, expanded: open, ...(depth ? { sameProjectAsParent: item.project.id === parentProjectId } : {}) }
+    const folded = hidden ?? (children.length && !open ? [] : undefined);
+    if (hidden) hidden.push(item.workspace);
+    else out.push(children.length || depth
+      ? { ...item, depth, folded, childCount: children.length, expanded: open, ...(depth ? { sameProjectAsParent: item.project.id === parentProjectId } : {}) }
       : item);
-    if (open) for (const child of children) visit(child, depth + 1, item.project.id);
+    for (const child of children) visit(child, depth + 1, item.project.id, folded);
   };
   for (const item of top) visit(item, 0, null);
   return out;

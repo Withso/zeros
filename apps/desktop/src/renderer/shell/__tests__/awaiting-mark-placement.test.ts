@@ -101,7 +101,7 @@ describe("sidebar workspace row", () => {
   it("keeps the logo and carries the loader or dot in the lead only for a dot lead", () => {
     expect(leading).not.toMatch(/awaiting|ClipboardList|MessageCircleQuestionMark/i);
     expect(leading.match(/<WorkspaceProjectIcon/g)).toHaveLength(1);
-    expect(leading).toMatch(/lead === "working" \? <AgentActivityIndicator activity=\{activity\} \/>/);
+    expect(leading).toMatch(/lead === "working" \? <AgentActivityIndicator activity=\{displayedActivity\} \/>/);
     expect(leading).toMatch(/lead === "status-dot" \? <span className=\{cn\(STATUS_DOT_BASE_CLS, statusDot\)\}/);
     expect(leading).toMatch(/lead === "idle-dot" \? <span className=\{IDLE_DOT_CLS\}/);
     expect(row).toContain("const dotLead = repositoryLead || (depth > 0 && sameProjectAsParent);");
@@ -112,7 +112,7 @@ describe("sidebar workspace row", () => {
     expect(row).toContain("const statusDot = archiving ? null : sidebarStatusDot(rowStatus);");
     expect(row).toContain("const endMark = sidebarRowEndMark({ archiving, working, dotLead, statusDot: !!statusDot, folder: localFolder, design: designWorkspace });");
     const end = row.slice(row.indexOf('<span className={cn(SIDEBAR_WORKSPACE_TRAILING_CLS, "ml-auto")}>'));
-    expect(end).toMatch(/endMark === "loader" \? \([\s\S]*?<AgentActivityIndicator activity=\{activity\} \/>/);
+    expect(end).toMatch(/endMark === "loader" \? \([\s\S]*?<AgentActivityIndicator activity=\{displayedActivity\} \/>/);
     expect(end).toMatch(/endMark === "dot" \? \([\s\S]*?role="img" aria-label=\{statusDotLabel\}/);
     expect(end).toMatch(/compact && sidebarCompactShowsTime\(\{ working, statusDot: !!statusDot \}\)/);
     expect(row).not.toContain("leadStatusDot");

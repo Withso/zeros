@@ -23,7 +23,7 @@ import { remoteGuardGlobals } from "./remote-guard-harness";
 // session store. Only the engine connection and credential reads are replaced.
 const source = readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile("provider.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const callbacks = ["pauseQueue", "resumeQueue", "markQueuedDelivery", "flushQueuedPrompt", "drainNextQueued", "drainOrDropQueue", "holdQueue",
+const callbacks = ["pauseQueue", "resumeQueue", "markQueuedDelivery", "flushQueuedPrompt", "drainNextQueued", "settleSendQueue", "holdQueue",
   "releaseQueue", "ensureSession", "cancel", "loadIntoChat", "resumeInNewExecution", "getCloseActivity", "restartAgent"];
 const helpers = ["resolveSpawnCwd", "failureFromAgentError"];
 const pieces: string[] = [];
@@ -160,7 +160,7 @@ describe("restarting an idle chat", () => {
     useSessionsStore.getState().patchSession("chat", { status: "ready" });
     h.actions.drainNextQueued!("chat");
     h.actions.releaseQueue!("chat");
-    h.actions.drainOrDropQueue!("chat");
+    h.actions.settleSendQueue!("chat");
     expect(h.sent).toEqual([]);
     await h.loaded();
     await restarting;

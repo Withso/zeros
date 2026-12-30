@@ -18,6 +18,7 @@ import os from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
+import { localQuestionAlertAt } from "../../shared/local-agent-alerts";
 import { handoverQuestion } from "../../shared/agent-handover";
 import { ENGINE_DEBUG_MESSAGE, FAILED_CHECKS_MESSAGE } from "../../shared/failed-checks";
 import { withFiles } from "../../shared/remote-attachment-contract";
@@ -2304,7 +2305,12 @@ export class ZerosEngine {
           const sessionId = request.sessionId;
           this.sessionUpdateBatcher.flush(sessionId);
           this.touchActivePrompt(sessionId);
-          this.pendingQuestionRequests.set(questionId, { agentId, request, turnId: this.activePromptContexts.get(sessionId)?.turnId ?? null });
+          const turnId = this.activePromptContexts.get(sessionId)?.turnId ?? null;
+          const chatId = this.sessionChat.get(sessionId);
+          if (request.blocking && chatId && this.localOrchestration?.service.reportsToAgent(chatId, "question")) {
+            request = { ...request, localAlertAt: localQuestionAlertAt(Date.now()) };
+          }
+          this.pendingQuestionRequests.set(questionId, { agentId, request, turnId });
           const owner = this.router.ownerOf(sessionId);
           if (owner) this.questionOwner.set(questionId, owner);
           this.routeSessionScoped(
@@ -9461,6 +9467,8 @@ export class ZerosEngine {
         sessionId: prompt.sessionId,
         update: {
           sessionUpdate: "turn_state",
+          ...((state === "completed" || state === "failed") && prompt.chatId
+            ? this.localOrchestration?.service.localAlertHints(prompt.chatId, "done", prompt.turnId) : {}),
           turnId: prompt.turnId,
           state,
           startedAt: prompt.startedAt,

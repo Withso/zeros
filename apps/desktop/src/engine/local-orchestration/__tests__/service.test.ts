@@ -778,6 +778,29 @@ describe("Local CLI waiting and following", () => {
     expect(code(await call(parent, "chat.wait", { targets: [{ chat: "p" }], timeoutMs: 10 }))).toBe("USAGE");
   });
 
+  it.each(["ordinary", "side"])("keeps alerts for a person's followed %s chat", async kind => {
+    if (kind === "side") insertLocalLink({ chatId: "s", parentChatId: "p" });
+    ok(await call(parent, "chat.follow", { chat: "s" }));
+    expect(localFollowersOf("s")).toMatchObject([{ followerChatId: "p" }]);
+    expect(service.reportsToAgent("s", "done", "turn")).toBe(false);
+    expect(service.reportsToAgent("s", "question")).toBe(false);
+    expect(service.localAlertHints("s", "done", "turn")).toEqual({});
+  });
+
+  it("marks an agent-started chat for grouping even without a follower", async () => {
+    const { chatId, turnId } = ok<{ chatId: string; turnId: string }>(await call(parent, "chat.create", { message: "work", notify: false }));
+    expect(service.localAlertHints(chatId, "done", turnId)).toEqual({ agentStarted: true });
+  });
+
+  it("reports only the followed turn to an eligible agent", async () => {
+    const { chatId, turnId } = ok<{ chatId: string; turnId: string }>(await call(parent, "chat.create", { message: "work", notify: true }));
+    expect(service.reportsToAgent(chatId, "done", turnId)).toBe(true);
+    expect(service.reportsToAgent(chatId, "question")).toBe(true);
+    expect(service.reportsToAgent(chatId, "done", "later")).toBe(false);
+    ports.upsertChat({ ...ports.chats.get("p")!, archived: true });
+    expect(service.reportsToAgent(chatId, "done", turnId)).toBe(false);
+  });
+
   it("notifies a follower once when a followed turn ends, steering it while it works", async () => {
     const created = ok<{ chatId: string; turnId: string }>(await call(parent, "chat.create", { message: "work", notify: true }));
     ports.setLive(created.chatId, null);

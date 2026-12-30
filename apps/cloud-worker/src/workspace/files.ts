@@ -98,9 +98,13 @@ export class FileService {
           return this.withSizes(paths, 0);
         }
         const args = ["ls-files", "--cached", "--others", ...(params.includeIgnored === true ? [] : ["--exclude-standard"]), "-z"];
-        const { stdout } = await this.run("git", args, { readOnly: true });
+        const [{ stdout }, deleted] = await Promise.all([
+          this.run("git", args, { readOnly: true }),
+          this.run("git", ["ls-files", "--deleted", "-z"], { readOnly: true }),
+        ]);
+        const missing = new Set(deleted.stdout.split("\0"));
         const limit = boundedInteger(params.limit, 20_000, 100_000);
-        const paths = [...new Set(stdout.split("\0").filter(Boolean))].filter(path => this.isFilePath(path));
+        const paths = [...new Set(stdout.split("\0").filter(Boolean))].filter(path => !missing.has(path) && this.isFilePath(path));
         const files = typeof params.query === "string" ? rankCloudFilePaths(paths, params.query, limit) : paths.sort(byBytes).slice(0, limit);
         if (params.includeSizes !== true) return { files };
         return this.withSizes(files, boundedInteger(params.sizeOffset, 0, 100_000));

@@ -79,6 +79,8 @@ describe("finishedChats", () => {
         kind: "text", role: "user", id: "queued", text: "Follow up", createdAt: 2, queued: true,
       }] });
       expect(finishedChats(snapshot({ a: working }), snapshot({ a: pending }))).toEqual([]);
+      const paused = slot({ ...pending, queuePaused: true, queuePauseReason: "turn-failed" });
+      expect(finishedChats(snapshot({ a: working }), snapshot({ a: paused }))).toEqual(cwd.startsWith("cloud:") ? [] : ["a"]);
       expect(finishedChats(snapshot({ a: pending }), snapshot({ a: working }))).toEqual([]);
       expect(finishedChats(snapshot({ a: working }), snapshot({ a: done }))).toEqual(["a"]);
     },
@@ -146,6 +148,10 @@ describe("chat unread state", () => {
     slot({ status: "ready", lastStopReason: "prompt_too_long" }),
     slot({ status: "ready", turnFailed: true }),
     slot({ status: "failed", error: "Usage limit" }),
+    slot({ cwd: "/personal", status: "ready", lastStopReason: "blocking_limit",
+      queuePaused: true, queuePauseReason: "turn-failed", messages: [
+        { kind: "text", role: "user", id: "queued", text: "Follow up", createdAt: 2, queued: true },
+      ] }),
     slot({ cwd: "cloud://org/workspace", status: "ready", foregroundTurnId: "t",
       cloudTurnPresentations: { t: { startedAt: 1, endedAt: 2, source: "receipt", status: "failed" } } }),
   ])("keeps an unseen $status failure across restart until read or resumed", (ending) => {

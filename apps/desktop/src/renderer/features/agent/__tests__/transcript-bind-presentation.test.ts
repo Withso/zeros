@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SendQueue } from "../send-queue";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { admissionRouteWithoutFlight, bindFailureWasSuperseded, cancelGeneration, cancelledSince, executionActorForRecovery, statusForFailure, resumeFailureInvalidatesBinding } from "../session-reload-lifecycle";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
@@ -40,9 +41,9 @@ describe("transcript presentation during session reattachment", () => {
       ...(typed ? { failure: { kind: "session-expired", stage: "loadSession", agentId, message } } : {}) })) };
     const context: Record<string, unknown> = { BLANK, isCloudWorkspace, cancelGeneration, cancelledSince, executionActorForRecovery,
       Error, classifyRpcError, bindFailureWasSuperseded, shouldCancelStalledSessionAdmission, statusForFailure, resumeFailureInvalidatesBinding,
-      getStore: useSessionsStore.getState, bridge, ensureInFlightRef: { current: new Map() },
+      getStore: useSessionsStore.getState, sendQueueRef: { current: new SendQueue() }, bridge, ensureInFlightRef: { current: new Map() },
       loadFlightAdoptOnlyRef: { current: new Map() }, loadFlightKeysRef: { current: new Map() }, cancelGenerationsRef: { current: new Map() },
-      resolveSpawnCwd: () => cwd, resolveSpawnWorkspaceId: async () => "workspace", evictUnretainedTranscripts: vi.fn(), drainOrDropQueue: vi.fn() };
+      resolveSpawnCwd: () => cwd, resolveSpawnWorkspaceId: async () => "workspace", evictUnretainedTranscripts: vi.fn(), settleSendQueue: vi.fn() };
     Object.assign(context, remoteGuardGlobals(context));
     vm.runInNewContext(code, context);
     const adopted = await (context.loadIntoChat as (...args: unknown[]) => Promise<boolean>)(chatId, agentId, null, { cwd });
@@ -51,7 +52,7 @@ describe("transcript presentation during session reattachment", () => {
     expect(bridge.request).toHaveBeenCalledWith(expect.objectContaining({ type: "AGENT_LOAD_SESSION", chatId, agentId }), expect.any(Number));
     if (typed) {
       expect(useSessionsStore.getState().sessions[chatId]).toMatchObject({ status: "warming", error: null, failure: null });
-      expect(context.drainOrDropQueue).not.toHaveBeenCalled();
+      expect(context.settleSendQueue).not.toHaveBeenCalled();
     } else expect(useSessionsStore.getState().sessions[chatId].error).toBe(message);
     const slot = useSessionsStore.getState().sessions[chatId];
     expect(slot).toMatchObject({ messages: [], hasTranscript: false, providerBinding: null, sessionId: null });
@@ -68,10 +69,10 @@ describe("transcript presentation during session reattachment", () => {
     const bridge = new WorkspaceRuntimeClient({ open: vi.fn(), workspaces: () => [] });
     const context: Record<string, unknown> = { BLANK, isCloudWorkspace, cancelGeneration, cancelledSince, executionActorForRecovery,
       classifyRpcError, bindFailureWasSuperseded, shouldCancelStalledSessionAdmission, statusForFailure, resumeFailureInvalidatesBinding,
-      getStore: useSessionsStore.getState, bridge, ensureInFlightRef: { current: new Map() },
+      getStore: useSessionsStore.getState, sendQueueRef: { current: new SendQueue() }, bridge, ensureInFlightRef: { current: new Map() },
       loadFlightAdoptOnlyRef: { current: new Map() }, loadFlightKeysRef: { current: new Map() }, cancelGenerationsRef: { current: new Map() },
       resolveSpawnCwd: () => cwd, getProviderBinaryOverride: () => undefined,
-      resolveSpawnWorkspaceId: resolveBridgeWorkspaceIdForCwd, evictUnretainedTranscripts: vi.fn(), drainOrDropQueue: vi.fn() };
+      resolveSpawnWorkspaceId: resolveBridgeWorkspaceIdForCwd, evictUnretainedTranscripts: vi.fn(), settleSendQueue: vi.fn() };
     Object.assign(context, remoteGuardGlobals(context));
     vm.runInNewContext(code, context);
     try {
@@ -82,7 +83,7 @@ describe("transcript presentation during session reattachment", () => {
       const settled = useSessionsStore.getState().sessions[chatId];
       expect(settled).toMatchObject({ status: "reconnecting", error: null, failure: null, providerBinding, transcriptState: "resident" });
       expect(settled.messages).toBe(messages);
-      expect(context.drainOrDropQueue).not.toHaveBeenCalled();
+      expect(context.settleSendQueue).not.toHaveBeenCalled();
     } finally { bridge.dispose(); }
   });
 
@@ -96,10 +97,12 @@ describe("transcript presentation during session reattachment", () => {
       useSessionsStore.getState().setSession(chatId, { ...BLANK, cwd, agentId, messages, transcriptState: cloud ? "loading" : "resident",
         transcriptPresentation: presentation, ...(cloud ? { transcriptSource: "worker" as const, transcriptContentSignatures: signatures } : {}) });
       const generations = new Map<string, number>();
+      const queue = new SendQueue();
+      if (!cloud) queue.pause(chatId, "turn-failed");
       let release!: (id: string) => void;
       const workspace = new Promise<string>(resolve => { release = resolve; });
       const context: Record<string, unknown> = { BLANK, isCloudWorkspace, cancelGeneration, cancelledSince, executionActorForRecovery, admissionRouteWithoutFlight,
-        getStore: useSessionsStore.getState, bridge: {}, ensureInFlightRef: { current: new Map() },
+        getStore: useSessionsStore.getState, sendQueueRef: { current: queue }, bridge: {}, ensureInFlightRef: { current: new Map() },
         loadFlightAdoptOnlyRef: { current: new Map() }, loadFlightKeysRef: { current: new Map() }, cancelGenerationsRef: { current: generations },
         loadIntoChatRef: { current: null }, ENSURE_SESSION_ATTEMPTS: 1, ENSURE_SESSION_BACKOFF_MS: [0],
         resolveSpawnCwd: () => cwd, getProviderBinaryOverride: () => undefined,
@@ -112,6 +115,7 @@ describe("transcript presentation during session reattachment", () => {
       // Cancel and settle the held real callback before assertions so failures
       // cannot leave a provider admission promise behind in the test worker.
       generations.set(chatId, 1); release("workspace"); await loading;
+      if (!cloud) expect(pending).toMatchObject({ queuePaused: true, queuePauseReason: "turn-failed" });
       expect(pending.messages).toBe(messages);
       expect(pending.transcriptPresentation).toBe(presentation);
       if (cloud) expect(pending.transcriptSource).toBe("worker");
