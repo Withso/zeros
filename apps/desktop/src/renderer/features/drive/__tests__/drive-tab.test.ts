@@ -3,7 +3,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ files: 0 }));
-vi.mock("../../settings/internal-features", () => ({ useInternalFeatureActive: () => true }));
 const everywhere = vi.hoisted(() => vi.fn(() => false));
 vi.mock("../../team/organization-capabilities", () => ({ localWorkShowsEverywhere: everywhere }));
 vi.mock("../../team/organization-switcher", () => ({ LOCAL_ORGANIZATION_LABEL: "Local" }));

@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { runDesignFlowGroupSmoke } from "./ui-smoke-design-flow-group.mjs";
 
-// The new Design tab (a staff switch, off by default): what acts on all that
+// The new Design tab: what acts on all that
 // is selected, and what ⌘K does with a frame: play it, save it as a picture.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
 const ID = "ws_design_harness";
@@ -85,6 +85,6 @@ export async function runDesignSelectionActionsSmoke({ page, check }) {
   await open("selectionReferences&scopedMutations&measureContinuity&engineDelayMs=0");
   await select([{ frame: "home.html" }, { frame: "pricing.html" }]);
   await page.keyboard.press("Delete");
-  await expect(page.locator("[data-design-frame]")).toHaveCount(1);
-  check("without the staff switch Delete takes one frame, as today", true);
+  await expect(page.locator("[data-design-frame]")).toHaveCount(0);
+  check("Delete also takes the whole selection without an opt-in", (await selected()).length === 0);
 }

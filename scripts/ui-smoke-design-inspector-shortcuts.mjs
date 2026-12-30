@@ -5,8 +5,9 @@ import { editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 export async function runDesignInspectorShortcutsSmoke({ page, check }) {
   // Earlier canvas scenarios may still be publishing previews. Start with a
   // fresh event log, then wait for each complete sequence before the next one.
+  // A static heading in a block, since a flex parent places its own children.
   await page.goto(
-    `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
+    `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?designTokens`,
     { waitUntil: "networkidle" },
   );
   await editLayer(
@@ -20,10 +21,13 @@ export async function runDesignInspectorShortcutsSmoke({ page, check }) {
       '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
     )
     .locator('[data-oid="home-heading"]');
-  const offset = () =>
-    selectedHeading.evaluate((element) =>
-      element.style.getPropertyValue("left"),
-    );
+  // X is measured from the frame. This block begins after 72px of padding.
+  const expectX = (x) => expect.poll(() =>
+    selectedHeading.evaluate((element) => ({
+      left: element.style.left,
+      x: element.offsetLeft,
+    })),
+  ).toEqual({ left: x === null ? "" : `${x - 72}px`, x: x ?? 72 });
   const operations = () =>
     page.evaluate(() => window.__zerosHarnessDesignShortcutOperations ?? []);
   const completed = [];
@@ -34,23 +38,23 @@ export async function runDesignInspectorShortcutsSmoke({ page, check }) {
     // order, completion, exactly-once execution, and no stage/commit events.
     await expect.poll(operations).toEqual(completed);
   };
-  const style = ["style:start", "style:end"];
+  const style = ["transaction:start", "transaction:end"];
   const save = [...style, "save:start", "save:end"];
   await page.evaluate(() => {
     // Make preview/persistence overlap deterministic without runner sleeps.
-    window.__zerosHarnessStyleDelay = 450;
+    window.__zerosHarnessTransactionDelay = 450;
   });
   const xField = page.getByLabel("X", { exact: true });
   await xField.fill("12px");
   await xField.press("Enter");
-  await expect.poll(offset).toBe("12px");
+  await expectX(12);
   await expect
     .poll(() => selectedHeading.evaluate((element) => element.style.position))
     .toBe("relative");
   check("X/Y fields make offsets effective on static HTML elements", true);
   await xField.fill("");
   await xField.press("Enter");
-  await expect.poll(offset).toBe("");
+  await expectX(null);
   check("clearing the field removes the offset it authored", true);
   await settle(...style, ...style);
   check(
@@ -66,7 +70,7 @@ export async function runDesignInspectorShortcutsSmoke({ page, check }) {
   await xField.fill("16px");
   await xField.press("ControlOrMeta+S");
   await settle(...save);
-  await expect.poll(offset).toBe("16px");
+  await expectX(16);
   check("Command-S saves a focused draft without staging or committing", true);
 
   await xField.fill("20px");
@@ -74,7 +78,7 @@ export async function runDesignInspectorShortcutsSmoke({ page, check }) {
   await xField.fill("24px");
   await xField.press("ControlOrMeta+S");
   await settle(...save, ...save);
-  await expect.poll(offset).toBe("24px");
+  await expectX(24);
   check(
     "rapid Command-S requests validate every newly published inspector draft",
     true,
@@ -83,7 +87,7 @@ export async function runDesignInspectorShortcutsSmoke({ page, check }) {
   await xField.fill("");
   await xField.press("Enter");
   await settle(...style);
-  await expect.poll(offset).toBe("");
+  await expectX(null);
 
   await page.getByLabel("Design canvas").focus();
   await page.keyboard.press("ControlOrMeta+Z");

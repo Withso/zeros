@@ -142,7 +142,7 @@ it("has a silent computer looked after only while this window shows its work", a
   for (const connected of [false, true]) {
     const { length } = t.watch.mock.calls;
     await t.connection(connected);
-    expect(t.watch.mock.calls.slice(length)).toEqual([[[HOST]]]);
+    expect(t.watch.mock.calls.slice(length)).toEqual([[[HOST], [], false]]);
   }
 });
 
@@ -153,14 +153,7 @@ it("goes on looking after a computer that went away while an agent worked there"
   expect(t.watch.mock.lastCall![0]).toEqual([HOST]);
 });
 
-const staff = vi.hoisted(() => ({ focus: false }));
-vi.mock("../../features/settings/internal-features", async original => ({
-  ...await original<object>(), useInternalFeatureActive: (name: string) => name === "remoteChatFocus" && staff.focus,
-}));
-
 it("sends both visible remote panes once, leaving Personal, organization Local and Cloud alone", async () => {
-  staff.focus = true;
-  onTestFinished(() => { staff.focus = false; });
   const t = await open();
   const target = { hostId: HOST, workspaceId: WORKSPACE };
   const first = remoteScopedId(target, CHAT), side = remoteScopedId(target, id(4));

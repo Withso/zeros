@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-import { editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
+import { expectOpenedDesignSource, openThemeEditor, editLayer, openHomeLayers, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 // What a field shows when the panel cannot edit its value, or the value
 // differs by theme, and the keys every field shares: a computed value shows
@@ -12,10 +12,10 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(
-    `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?styleOrigins&layoutGestures`,
+    `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?styleOrigins&layoutGestures&newDesignTab`,
     { waitUntil: "networkidle" },
   );
-  await openLayersDrawer(page);
+  await openHomeLayers(page);
   const runtime = page.frameLocator(
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
   );
@@ -61,9 +61,9 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   await card.waitFor();
   const computedCard = (await card.textContent()) ?? "";
   check(
-    "a press on a computed field opens its card at once, saying why, with Edit in Code only",
+    "a press on a computed field opens its card at once, saying why, with a source link and a way to ask the agent",
     computedCard.includes("Uses calc().") &&
-      (await card.locator("[data-design-card-action]").evaluateAll((actions) => actions.map((action) => action.textContent?.trim()).join(","))) === "Edit in Code",
+      (await card.locator("[data-design-card-action]").evaluateAll((actions) => actions.map((action) => action.getAttribute("aria-label") ?? action.textContent?.trim()).join(","))) === "Ask agent to change,Show the code",
     computedCard,
   );
   await page.keyboard.press("Escape");
@@ -78,10 +78,10 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   );
   await page.keyboard.press("Enter");
   await card.waitFor();
-  await card.locator('[data-design-card-action="css"]').click();
-  await expect(page.getByRole("tab", { name: "Code", exact: true })).toHaveAttribute("aria-selected", "true");
-  check("Edit in Code shows the Code tab", (await card.count()) === 0);
-  await page.locator("[data-design-inspector]").getByRole("tab", { name: "Design", exact: true }).click();
+  await card.locator('[data-design-card-action="code"]').click();
+  await expectOpenedDesignSource(page, /home\.html width: calc\(100% - 48px\)/);
+  check("Show the code opens the authored width at its declaration", (await card.count()) === 0);
+  await showPropertiesTab(page);
 
   // Forced: a lock, Forced by the rule, and the agent.
   await editLayer(page, layer("home-legacy"));
@@ -105,7 +105,7 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   check("a forced field writes nothing when pressed", (await writes()) === before);
 
   // Several layers, one computed: read only, and the card names it.
-  await openLayersDrawer(page);
+  await openHomeLayers(page);
   await layer("home-drawn").click();
   await layer("home-calc").click({ modifiers: ["Shift"] });
   await showPropertiesTab(page);
@@ -134,14 +134,13 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   // Show is the Layers eye's own canvas visibility: no source write, and the
   // eye hides it again.
   check("Show reveals a hidden layer the way the Layers eye does, writing no source", (await writes()) === showWrites);
-  await openLayersDrawer(page);
+  await openHomeLayers(page);
   await layer("home-hidden").hover();
   await page.getByRole("button", { name: /^Hide /, exact: false }).and(layer("home-hidden").locator("..").getByRole("button", { name: /^Hide / })).click();
   await expect.poll(() => computed("home-hidden", "display")).toBe("none");
-  // The selection header shows under Design, not above the Layers tree (S4).
   await showPropertiesTab(page);
   await expect(header.locator('[data-design-hidden="self"]')).toHaveText("Hidden");
-  await openLayersDrawer(page);
+  await openHomeLayers(page);
   await layer("home-veiled").click();
   await layer("home-veiled").locator("[data-layer-disclosure]").click();
   await editLayer(page, layer("home-veiled-label"));
@@ -161,7 +160,7 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   check("the card lists the other theme's value", ((await card.textContent()) ?? "").includes("Dark uses 1C1C1C"), await card.textContent());
   await page.clock.resume();
   await page.mouse.move(1, 1);
-  await page.getByRole("button", { name: "Open theme editor", exact: true }).click();
+  await openThemeEditor(page);
   const themeEditor = page.getByRole("dialog", { name: "Theme editor" });
   await themeEditor.getByRole("combobox", { name: "Preview theme" }).click();
   await page.getByRole("option", { name: "Dark", exact: true }).click();

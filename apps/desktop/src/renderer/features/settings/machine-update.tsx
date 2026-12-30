@@ -10,7 +10,6 @@ import { NOT_CONNECTED } from "../remote-hosts/remote-chat-words";
 import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { heardOfUpdate } from "../remote-hosts/updating-computers";
 import { getOrganizationStoreGeneration } from "../team/team-store";
-import { useInternalFeatureActive } from "./internal-features";
 import { Action } from "./machine-agents";
 import { agentsRefusalText, installOutcomeText } from "./machine-agents-model";
 import { SettingsGroup, SettingsRow } from "./settings-ui";
@@ -46,12 +45,11 @@ export function machineUpdateView({ version: now, available, state, blockers }: 
 
 /** Zeros itself on a computer, for whoever may manage it. Nothing at all where it can't say. */
 export function MachineUpdate({ machine, computer, surfaceActive }: { machine: RemoteMachine; computer: string; surfaceActive: boolean }) {
-  const details = useInternalFeatureActive("remoteUpdateDetails");
-  const { hostId, pairing, connected } = machine, account = getOrganizationStoreGeneration(), key = JSON.stringify([account, hostId, pairing, details]);
+  const { hostId, pairing, connected } = machine, account = getOrganizationStoreGeneration(), key = JSON.stringify([account, hostId, pairing]);
   const ask = async () => {
     const bridge = activeRemoteHostBridge();
     if (!bridge) throw remoteUnavailableError();
-    const said = await bridge.hostUpdate.show(hostId, details);
+    const said = await bridge.hostUpdate.show(hostId, true);
     heardOfUpdate(hostId, pairing, account, said);
     return said;
   };
@@ -108,7 +106,7 @@ export function MachineUpdate({ machine, computer, surfaceActive }: { machine: R
     }, now => now.state === "idle");
     if (typeof now === "object" && now?.state === "idle") asked.current = null;
   };
-  const { line, offers, off } = machineUpdateView(details ? shown : { ...shown, blockers: undefined }), reason = connected ? off : NOT_CONNECTED;
+  const { line, offers, off } = machineUpdateView(shown), reason = connected ? off : NOT_CONNECTED;
   return (
     <SettingsGroup aria-label="Zeros">
       <SettingsRow label="Zeros" hint={line}>

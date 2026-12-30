@@ -1,7 +1,7 @@
 /* global document, getComputedStyle, localStorage, window */
 import { expect } from "@playwright/test";
 
-// The new Design tab's tools at the selection (a staff switch, off by default):
+// The new Design tab's tools at the selection:
 // where they stand, what L and S open, and that they step aside while the
 // canvas or the selection changes.
 // DESIGN_SELECTION_TOOLS_SHOTS=<dir> saves pictures for review.
@@ -129,6 +129,7 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
   const open = async (query) => {
     await page.goto(`${origin}/${HARNESS}?panelClosed&${query}`, { waitUntil: "networkidle" });
     await page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').waitFor();
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem("zeros.internalFeatures")).newDesignTab)).toBe(false);
   };
   const box = (selector) => page.locator(selector).first().evaluate((element) => element.getBoundingClientRect().toJSON());
   const outline = () => page.locator("[data-design-selection-size]").evaluate((element) =>
@@ -151,12 +152,14 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await open("autoLayout");
     await page.evaluate(() => localStorage.clear());
     await open("autoLayout");
-    await expect(page.locator(SIZES).first()).toBeVisible();
+    await back();
     await viewport.focus();
     await page.keyboard.press("s");
+    await expect(page.locator('[data-design-card="style"]')).toBeVisible();
+    await viewport.focus();
     await page.keyboard.press("l");
-    check("without the switch there are no tools, no keys and the size stays",
-      (await tools.count()) === 0 && await panel.isHidden());
+    await expect(layers).toBeVisible();
+    check("The tools and both card keys work without an opt-in", await page.getByRole("complementary", { name: "Properties" }).isHidden());
 
     await open("autoLayout&newDesignTab");
     await back();

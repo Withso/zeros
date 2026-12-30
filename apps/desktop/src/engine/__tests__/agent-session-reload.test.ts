@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "./drive-platform";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -2154,6 +2155,7 @@ describe("in-flight prompt staleness", () => {
   });
 
   it("a late settle from a released ghost leaves the live turn's state alone", async () => {
+    setDrivePlatform("darwin");
     const engine = new ZerosEngine({ root: process.cwd(), port: 29_889 });
     const state = internals(engine);
     const { client } = testClient();
@@ -2186,7 +2188,7 @@ describe("in-flight prompt staleness", () => {
       } as EngineMessage,
       client,
     );
-    await Promise.resolve();
+    await vi.waitFor(() => expect(state.agents.prompt).toHaveBeenCalledOnce());
     state.activePromptContexts.set("session-1", replacement);
     state.promptSessions.add("session-1");
     state.pendingPermissionRequests.set("permission-live", {

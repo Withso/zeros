@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-import { openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
+import { openHomeLayers, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 // The frame info panel above Layers: one row with a selected frame's count of
 // changes made by hand and Tidy, the detail on the title's tooltip and the
@@ -35,7 +35,7 @@ export async function runDesignFrameChangesSmoke({ page, check }) {
   // After an undo and then a layer click, a click on a frame's row is
   // sometimes dropped (also without this panel, at the base commit); clicking
   // again selects it.
-  // Rows live on the Layers tab and the frame info on the Design tab.
+  // Rows live in the Layers card and the frame info in Properties.
   const selectFrame = async (file) => {
     await openLayersDrawer(page);
     await expect(async () => {
@@ -45,7 +45,7 @@ export async function runDesignFrameChangesSmoke({ page, check }) {
     await showPropertiesTab(page);
   };
   const selectLayer = async (id) => {
-    await openLayersDrawer(page);
+    await openHomeLayers(page);
     await layer(id).click();
     await expect(layer(id)).toHaveAttribute("aria-selected", "true");
     await showPropertiesTab(page);

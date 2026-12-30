@@ -7,7 +7,7 @@ import {
 } from "../github-agent-credentials";
 
 function policy(options: {
-  channel?: Channel;
+  channel: Channel;
   setting?: AgentGitCredentials | null;
   method?: GithubAuthMethod | null;
   ownLogin?: boolean | Error;
@@ -19,7 +19,7 @@ function policy(options: {
   });
   const writeSetting = vi.fn((mode: AgentGitCredentials) => { setting = mode; });
   const value = createAgentGitCredentialsPolicy({
-    channel: () => options.channel ?? "alpha",
+    channel: () => options.channel,
     readSetting: () => setting,
     writeSetting,
     readSelectedMethod: () => options.method ?? null,
@@ -29,8 +29,8 @@ function policy(options: {
 }
 
 describe("whose Git login Local agents use on this Mac", () => {
-  it.each(["stable", "dev"] as const)("keeps the Zeros method on %s without probing or recording", async (channel) => {
-    const { policy: p, hasOwnLogin, writeSetting } = policy({ channel, setting: "own", method: "pat", ownLogin: true });
+  it("keeps the Zeros method in development without probing or recording", async () => {
+    const { policy: p, hasOwnLogin, writeSetting } = policy({ channel: "dev", setting: "own", method: "pat", ownLogin: true });
     expect(p.current()).toBe("zeros");
     expect(p.state()).toEqual({ mode: "zeros", notice: false });
     expect(p.migrate()).toBeNull();
@@ -38,9 +38,19 @@ describe("whose Git login Local agents use on this Mac", () => {
     expect(hasOwnLogin).not.toHaveBeenCalled();
     expect(writeSetting).not.toHaveBeenCalled();
   });
+});
 
-  it.each([null, "gh-cli"] as const)("moves an Alpha Mac with %s selected to its own login without probing", async (method) => {
-    const { policy: p, hasOwnLogin, setting } = policy({ method });
+describe.each(["alpha", "stable"] as const)("Local agent Git login on %s", channel => {
+  it.each(["own", "zeros"] as const)("keeps a saved %s choice without a probe", setting => {
+    const { policy: p, hasOwnLogin, writeSetting } = policy({ channel, method: "gh-cli", setting });
+    expect(p.current()).toBe(setting);
+    expect(p.migrate()).toBeNull();
+    expect(hasOwnLogin).not.toHaveBeenCalled();
+    expect(writeSetting).not.toHaveBeenCalled();
+  });
+
+  it.each([null, "gh-cli"] as const)("moves a Mac with %s selected to its own login without probing", async (method) => {
+    const { policy: p, hasOwnLogin, setting } = policy({ channel, method });
     expect(p.current()).toBe("zeros");
     await expect(p.migrate()).resolves.toBe("own");
     expect(hasOwnLogin).not.toHaveBeenCalled();
@@ -49,8 +59,8 @@ describe("whose Git login Local agents use on this Mac", () => {
     expect(p.state()).toEqual({ mode: "own", notice: false });
   });
 
-  it.each(["github-app", "pat"] as const)("moves an Alpha Mac on %s once its own login is found", async (method) => {
-    const { policy: p, hasOwnLogin } = policy({ method, ownLogin: true });
+  it.each(["github-app", "pat"] as const)("moves a Mac on %s once its own login is found", async (method) => {
+    const { policy: p, hasOwnLogin } = policy({ channel, method, ownLogin: true });
     await expect(p.migrate()).resolves.toBe("own");
     expect(hasOwnLogin).toHaveBeenCalledOnce();
     expect(p.migrate()).toBeNull();
@@ -58,7 +68,7 @@ describe("whose Git login Local agents use on this Mac", () => {
   });
 
   it.each([false, new Error("probe failed")])("keeps a Mac on the Zeros method with a notice when no own login is found (%s)", async (ownLogin) => {
-    const { policy: p } = policy({ method: "github-app", ownLogin });
+    const { policy: p } = policy({ channel, method: "github-app", ownLogin });
     await expect(p.migrate()).resolves.toBe("zeros");
     expect(p.current()).toBe("zeros");
     expect(p.state()).toEqual({ mode: "zeros", notice: true });
@@ -69,7 +79,7 @@ describe("whose Git login Local agents use on this Mac", () => {
   });
 
   it("runs the migration once per Mac", async () => {
-    const { policy: p, hasOwnLogin } = policy({ method: "pat", ownLogin: true });
+    const { policy: p, hasOwnLogin } = policy({ channel, method: "pat", ownLogin: true });
     const first = p.migrate();
     expect(p.migrate()).toBeNull();
     await first;
@@ -81,7 +91,7 @@ describe("whose Git login Local agents use on this Mac", () => {
     let finish!: (value: boolean) => void;
     let setting: AgentGitCredentials | null = null;
     const p = createAgentGitCredentialsPolicy({
-      channel: () => "alpha",
+      channel: () => channel,
       readSetting: () => setting,
       writeSetting: (mode) => { setting = mode; },
       readSelectedMethod: () => "pat",

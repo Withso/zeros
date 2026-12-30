@@ -62,14 +62,14 @@ async function writeSourceStyle(page, styles) {
 
 export async function runDesignColorGestureCancellationSmoke({ page, check }) {
   await openStyleDesign(page);
-  await page.getByRole("button", { name: "Edit fill", exact: true }).click();
+  await page.getByRole("button", { name: "Edit color", exact: true }).click();
   const panel = page.locator("[data-design-color-panel]");
   const opacity = panel.getByRole("slider", {
-    name: "Fill opacity",
+    name: "Color opacity",
     exact: true,
   });
   const value = panel.getByRole("textbox", {
-    name: "Fill opacity value",
+    name: "Color opacity value",
     exact: true,
   });
   await expect(value).toHaveValue("100");
@@ -139,9 +139,9 @@ export async function runDesignColorSamplingOwnerSmoke({ page, check }) {
       }
     };
   });
-  await page.getByRole("button", { name: "Edit fill", exact: true }).click();
+  await page.getByRole("button", { name: "Edit color", exact: true }).click();
   await page
-    .getByRole("button", { name: "Pick fill from screen", exact: true })
+    .getByRole("button", { name: "Pick color from screen", exact: true })
     .click();
   const initialCopyColor = await runtimeStyle(page, "home-copy", "color");
   await editLayer(page, page.locator('[data-design-layer-id="home-copy"]'));
@@ -173,9 +173,9 @@ export async function runDesignColorSamplingSelectionRaceSmoke({
       }
     };
   });
-  await page.getByRole("button", { name: "Edit fill", exact: true }).click();
+  await page.getByRole("button", { name: "Edit color", exact: true }).click();
   await page
-    .getByRole("button", { name: "Pick fill from screen", exact: true })
+    .getByRole("button", { name: "Pick color from screen", exact: true })
     .click();
   await page.evaluate(async () => {
     const { useDesignWorkspaceUiStore } =
@@ -197,18 +197,18 @@ export async function runDesignColorSamplingSelectionRaceSmoke({
 
 export async function runDesignColorFocusedRefreshSmoke({ page, check }) {
   await openStyleDesign(page);
-  await page.getByRole("button", { name: "Edit fill", exact: true }).click();
+  await page.getByRole("button", { name: "Edit color", exact: true }).click();
   const panel = page.locator("[data-design-color-panel]");
-  const field = panel.getByRole("textbox", { name: "Fill value", exact: true });
+  const field = panel.getByRole("textbox", { name: "Color value", exact: true });
   await field.focus();
   await writeSourceStyle(page, { color: "rgb(34 102 170 / 0.5)" });
   await expect(
-    page.getByRole("textbox", { name: "Fill", exact: true }),
+    page.getByRole("textbox", { name: "Color", exact: true }),
   ).toHaveValue("2266AA");
   await field.evaluate((element) => element.blur());
   await expect(field).toHaveValue("2266AA");
   await expect(
-    panel.getByRole("textbox", { name: "Fill opacity value", exact: true }),
+    panel.getByRole("textbox", { name: "Color opacity value", exact: true }),
   ).toHaveValue("50");
   expect(await styleWrites(page)).toBe(1);
   check(
@@ -219,16 +219,16 @@ export async function runDesignColorFocusedRefreshSmoke({ page, check }) {
 
 export async function runDesignColorChannelRefreshSmoke({ page, check }) {
   await openStyleDesign(page);
-  await page.getByRole("button", { name: "Edit fill", exact: true }).click();
+  await page.getByRole("button", { name: "Edit color", exact: true }).click();
   const panel = page.locator("[data-design-color-panel]");
   const alpha = panel.getByRole("textbox", {
-    name: "Fill opacity value",
+    name: "Color opacity value",
     exact: true,
   });
   await alpha.fill("60");
   await writeSourceStyle(page, { color: "rgb(34 102 170 / 0.5)" });
   await expect(
-    page.getByRole("textbox", { name: "Fill", exact: true }),
+    page.getByRole("textbox", { name: "Color", exact: true }),
   ).toHaveValue("2266AA");
   await expect(alpha).toHaveValue("60");
   await alpha.press("Enter");
@@ -236,11 +236,11 @@ export async function runDesignColorChannelRefreshSmoke({ page, check }) {
   await expect
     .poll(() => runtimeStyle(page, "home-heading", "color"))
     .toBe("rgba(34, 102, 170, 0.6)");
-  const hex = panel.getByRole("textbox", { name: "Fill value", exact: true });
+  const hex = panel.getByRole("textbox", { name: "Color value", exact: true });
   await hex.fill("FF00FF");
   await writeSourceStyle(page, { color: "rgb(34 102 170 / 0.25)" });
   await expect(
-    page.getByRole("textbox", { name: "Fill opacity", exact: true }),
+    page.getByRole("textbox", { name: "Color opacity", exact: true }),
   ).toHaveValue("25");
   await expect(hex).toHaveValue("FF00FF");
   await hex.press("Enter");
@@ -254,6 +254,51 @@ export async function runDesignColorChannelRefreshSmoke({ page, check }) {
   );
 }
 
+// The number field used outside a card has a separate editing contract.
+// Keep that coverage alongside the live panel's slider without switching layouts.
+async function checkEffectNumberField(page, check) {
+  await page.evaluate(async () => {
+    const { React, createRoot } = window.__zerosDesignHarnessRuntime;
+    const { EffectNumberField } =
+      await import("/apps/desktop/src/renderer/features/design-workspace/design-effect-editor.tsx");
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;top:20%;left:30%;width:220px;z-index:1000";
+    document.body.append(host);
+    const root = createRoot(host);
+    const commits = [];
+    window.__effectField = { commits, close() { root.unmount(); host.remove(); delete window.__effectField; } };
+    root.render(React.createElement(EffectNumberField, {
+      label: "X", name: "Effect offset", value: 0, onCommit: value => commits.push(value),
+    }));
+  });
+  try {
+    const field = page.getByRole("textbox", { name: "Effect offset", exact: true });
+    const commits = () => page.evaluate(() => window.__effectField.commits);
+    await field.press("ArrowUp");
+    await expect(field).toHaveValue("1");
+    expect(await commits()).toEqual([]);
+    await field.press("Escape");
+    await expect(field).toHaveValue("0");
+    await field.press("Shift+ArrowUp");
+    await expect(field).toHaveValue("10");
+    expect(await commits()).toEqual([]);
+    await field.press("Enter");
+    expect(await commits()).toEqual([10]);
+    const scrub = page.getByRole("button", { name: "Scrub Effect offset" });
+    await field.fill("6");
+    await scrub.hover();
+    const box = await scrub.boundingBox();
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 20, box.y + box.height / 2);
+    await page.mouse.up();
+    await expect(field).toHaveValue("16");
+    expect(await commits()).toEqual([10, 16]);
+    check("the effect number field holds arrow steps as drafts and scrubs from the typed value", true);
+  } finally {
+    await page.evaluate(() => window.__effectField.close());
+  }
+}
+
 export async function runDesignEffectKeyboardDraftSmoke({ page, check }) {
   await openStyleDesign(page);
   // The heading has no shadow yet; Shadow's plus adds its first one.
@@ -262,31 +307,36 @@ export async function runDesignEffectKeyboardDraftSmoke({ page, check }) {
   await page
     .getByRole("button", { name: "Edit drop shadow", exact: true })
     .click();
-  const field = page.getByRole("textbox", {
-    name: "Drop shadow X",
-    exact: true,
-  });
+  const slider = page.getByRole("slider", { name: "Drop shadow x", exact: true });
+  const field = page.getByRole("textbox", { name: "Drop shadow x", exact: true });
   const baseline = await runtimeStyle(page, "home-heading", "textShadow");
-  await field.focus();
-  await field.press("ArrowUp");
+  await slider.press("Enter");
+  await field.fill("1");
   await expect(field).toHaveValue("1");
-  await page.waitForTimeout(100);
   expect(await runtimeStyle(page, "home-heading", "textShadow")).toBe(baseline);
   expect(await styleWrites(page)).toBe(1);
   await field.press("Escape");
-  await expect(field).toHaveValue("0");
-  await field.focus();
-  await field.press("Shift+ArrowUp");
+  await expect(slider).toHaveAttribute("aria-valuenow", "0");
+  expect(await styleWrites(page)).toBe(1);
+  await slider.press("ArrowUp");
+  await expect(slider).toHaveAttribute("aria-valuenow", "1");
+  await expect.poll(() => styleWrites(page)).toBe(2);
+  await slider.press("Shift+ArrowUp");
+  await expect(slider).toHaveAttribute("aria-valuenow", "11");
+  await expect.poll(() => styleWrites(page)).toBe(3);
+  await expect.poll(() => runtimeStyle(page, "home-heading", "textShadow")).toContain("11px");
+  await slider.press("Enter");
+  await expect(field).toHaveValue("11");
+  await field.press("ControlOrMeta+a");
+  await field.pressSequentially("10");
   await expect(field).toHaveValue("10");
   await field.press("Enter");
-  await expect.poll(() => styleWrites(page)).toBe(2);
-  expect(await runtimeStyle(page, "home-heading", "textShadow")).not.toBe(
-    baseline,
-  );
-  check(
-    "effect arrow steps stay local until Enter or blur and Escape restores the field",
-    true,
-  );
+  await expect(slider).toHaveAttribute("aria-valuenow", "10");
+  await expect.poll(() => styleWrites(page)).toBe(4);
+  await expect.poll(() => runtimeStyle(page, "home-heading", "textShadow")).toContain("10px");
+  await page.keyboard.press("Escape");
+  await checkEffectNumberField(page, check);
+  check("the shadow slider steps by one and ten and its typed draft cancels or commits", true);
 }
 
 export async function runDesignEffectScrubCancellationSmoke({
@@ -308,14 +358,8 @@ export async function runDesignEffectScrubCancellationSmoke({
   await page
     .getByRole("button", { name: "Edit drop shadow", exact: true })
     .click();
-  const field = page.getByRole("textbox", {
-    name: "Drop shadow X",
-    exact: true,
-  });
-  const scrub = page.getByRole("button", {
-    name: "Scrub Drop shadow X",
-    exact: true,
-  });
+  const field = page.getByRole("slider", { name: "Drop shadow x", exact: true });
+  const scrub = page.locator("[data-option-row]").filter({ has: field });
   await scrub.hover();
   const baseline = await runtimeStyle(page, "home-heading", "textShadow");
   if (animationStyle) {
@@ -338,30 +382,38 @@ export async function runDesignEffectScrubCancellationSmoke({
     x: bounds.x + bounds.width / 2,
     y: bounds.y + bounds.height / 2,
   };
+  // The grip tracks the pointer over a 200 px range after a 3 px threshold.
+  const ten = 3 + Math.round((bounds.width - 12) / 20);
   for (const cancellation of ["capture", "blur", "escape"]) {
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
-    await page.mouse.move(start.x + 20, start.y);
-    await expect(field).toHaveValue("10");
+    await page.mouse.move(start.x + ten, start.y);
+    await expect(field).toHaveAttribute("aria-valuenow", "10");
     if (cancellation === "capture")
       await scrub.evaluate((element) => element.releasePointerCapture(1));
     else if (cancellation === "blur")
       await page.evaluate(() => window.dispatchEvent(new Event("blur")));
     else await page.keyboard.press("Escape");
     await page.mouse.up();
-    await expect(field).toHaveValue("0");
+    await expect(field).toHaveAttribute("aria-valuenow", "0");
     await expect
       .poll(() => runtimeStyle(page, "home-heading", "textShadow"))
       .toBe(baseline);
     expect(await styleWrites(page)).toBe(1);
   }
-  await field.fill("6");
+  await field.press("Enter");
+  const input = page.getByRole("textbox", { name: "Drop shadow x", exact: true });
+  await input.fill("6");
+  await input.press("Enter");
+  await expect.poll(() => styleWrites(page)).toBe(2);
+  await expect(field).toHaveAttribute("aria-valuenow", "6");
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
-  await page.mouse.move(start.x + 20, start.y);
+  await page.mouse.move(start.x + ten, start.y);
   await page.mouse.up();
-  await expect(field).toHaveValue("16");
-  await expect.poll(() => styleWrites(page)).toBe(2);
+  await expect(field).toHaveAttribute("aria-valuenow", "16");
+  await expect.poll(() => styleWrites(page)).toBe(3);
+  await expect.poll(() => runtimeStyle(page, "home-heading", "textShadow")).toContain("16px");
   check(
     holdOpeningAnimation
       ? "effect scrubs target the settled popover after an early hover"
@@ -381,9 +433,9 @@ export async function runDesignInspectorPreviewOwnerSmoke({ page, check }) {
     } else if (area === "color") {
       property = "color";
       await page
-        .getByRole("button", { name: "Edit fill", exact: true })
+        .getByRole("button", { name: "Edit color", exact: true })
         .click();
-      control = page.getByRole("slider", { name: "Fill opacity", exact: true });
+      control = page.getByRole("slider", { name: "Color opacity", exact: true });
     } else {
       property = "textShadow";
       await addDesignSection(page, "Shadow");
@@ -391,10 +443,7 @@ export async function runDesignInspectorPreviewOwnerSmoke({ page, check }) {
       await page
         .getByRole("button", { name: "Edit drop shadow", exact: true })
         .click();
-      control = page.getByRole("button", {
-        name: "Scrub Drop shadow X",
-        exact: true,
-      });
+      control = page.getByRole("slider", { name: "Drop shadow x", exact: true });
     }
     const initialOld = await runtimeStyle(page, "home-heading", property);
     const initialNew = await runtimeStyle(page, "home-copy", property);

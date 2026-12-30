@@ -20,7 +20,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
   const backdrop = content.locator('[data-oid="home-field"]');
   const copy = content.locator('[data-oid="home-hero"]');
   const heading = content.locator('[data-oid="home-heading"]');
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   await expect(root).toBeAttached();
   await editLayer(page, frameRow);
   await waitForDesignInspectorSelection(page);

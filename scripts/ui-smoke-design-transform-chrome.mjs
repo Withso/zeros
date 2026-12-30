@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, selectForGesture, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 // Selection chrome on turned, mirrored and deeply zoomed layers, driven through
 // the production canvas with real pointer input. Each check failed before the
@@ -24,7 +24,6 @@ const START_CAMERA = { zoom: 0.25, panX: 64, panY: 136 };
 async function openFixture(page, query) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(harness(page, query), { waitUntil: "networkidle" });
-  await openLayersDrawer(page);
   await setCamera(page, START_CAMERA);
   await expect(
     page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]'),
@@ -33,14 +32,6 @@ async function openFixture(page, query) {
 
 const runtime = (page) =>
   page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]');
-
-async function selectLayer(page, oid) {
-  await openLayersDrawer(page);
-  const row = page.locator(`[data-design-sidebar-panel] [data-design-layer-id="${oid}"]`);
-  if (!(await row.count())) await page.locator('[data-design-frame-row="home.html"]').click();
-  await row.click();
-  await expect(page.locator(`[data-design-element-overlay="${oid}"]`)).toBeVisible();
-}
 
 const near = (a, b, tolerance = 1.5) => Math.abs(a - b) <= tolerance;
 
@@ -76,7 +67,7 @@ const chromeOf = (page, oid) =>
 
 export async function runDesignMirroredSelectionChromeSmoke({ page, check }) {
   await openFixture(page, "mixedParents");
-  await selectLayer(page, "home-panel");
+  await selectForGesture(page, "home-panel");
   const painted = await designFrameElementBox(
     page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]'),
     runtime(page).locator('[data-oid="home-panel"]'),
@@ -88,21 +79,25 @@ export async function runDesignMirroredSelectionChromeSmoke({ page, check }) {
       near(chrome.box.width, painted.width) && near(chrome.box.height, painted.height),
     JSON.stringify({ chrome: chrome.box, painted }),
   );
-  check(
-    "a mirrored layer's size badge is centred below it and reads left to right",
-    chrome.badge.y >= chrome.box.y + chrome.box.height - 0.5 &&
-      near(chrome.badge.x + chrome.badge.width / 2, chrome.box.x + chrome.box.width / 2) &&
-      chrome.textAxis.x > 0 && Math.abs(chrome.textAxis.y) < 1e-6,
-    JSON.stringify(chrome),
-  );
+  expect(chrome.badge.width).toBe(0);
   check(
     "the rotation readout stays hidden until a rotation starts",
     chrome.readoutDisplay === "none",
     String(chrome.readoutDisplay),
   );
   const upright = await (async () => {
-    await selectLayer(page, "home-hero");
-    return chromeOf(page, "home-hero");
+    await selectForGesture(page, "home-hero");
+    // The size appears during a resize. Cancel it before the mirrored drag.
+    const overlay = page.locator('[data-design-element-overlay="home-hero"]');
+    const handle = await overlay.locator('[data-design-resize-edge="e"]').boundingBox();
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handle.x + 12, handle.y + handle.height / 2);
+    await expect(overlay.locator("[data-design-selection-size]")).toBeVisible();
+    const resizing = await chromeOf(page, "home-hero");
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    return resizing;
   })();
   check(
     "an upright selection's size badge is centred on it at every zoom",
@@ -112,7 +107,7 @@ export async function runDesignMirroredSelectionChromeSmoke({ page, check }) {
 
   // Dragging the handle at the mirrored layer's painted bottom-right grows it
   // toward the pointer: its painted top-left corner holds still.
-  await selectLayer(page, "home-panel");
+  await selectForGesture(page, "home-panel");
   const corner = await page.evaluate(() => {
     const handles = [...document.querySelectorAll('[data-design-element-overlay="home-panel"] .zd-design-selection-handle')]
       .map((handle) => handle.getBoundingClientRect())
@@ -122,6 +117,15 @@ export async function runDesignMirroredSelectionChromeSmoke({ page, check }) {
   await page.mouse.move(corner.x, corner.y);
   await page.mouse.down();
   await page.mouse.move(corner.x + 20, corner.y + 10, { steps: 6 });
+  await expect(page.locator('[data-design-element-overlay="home-panel"] [data-design-selection-size]')).toBeVisible();
+  const sizing = await chromeOf(page, "home-panel");
+  check(
+    "a mirrored layer's size badge is centred below it and reads left to right",
+    sizing.badge.y >= sizing.box.y + sizing.box.height - 0.5 &&
+      near(sizing.badge.x + sizing.badge.width / 2, sizing.box.x + sizing.box.width / 2) &&
+      sizing.textAxis.x > 0 && Math.abs(sizing.textAxis.y) < 1e-6,
+    JSON.stringify(sizing),
+  );
   await page.mouse.up();
   await expect
     .poll(async () => (await designFrameElementBox(
@@ -159,7 +163,7 @@ export async function runDesignFrameResizeLayoutToolsSmoke({ page, check }) {
   );
   // Pointing at a padding or gap field in the Style panel shows that space on
   // the canvas, as hovering it there would; leaving or blurring clears it.
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   const activeSpaces = () =>
     page.evaluate(() =>
       [...document.querySelectorAll('[data-design-frame="home.html"] [data-design-frame-layout-owner] [data-active]')]
@@ -167,16 +171,16 @@ export async function runDesignFrameResizeLayoutToolsSmoke({ page, check }) {
         .sort()
         .join(" "));
   await expect.poll(activeSpaces).toBe("");
-  await layout.getByLabel("Horizontal", { exact: true }).hover();
+  await layout.getByLabel("Horizontal padding", { exact: true }).hover();
   await expect.poll(activeSpaces).toBe("padding-left padding-right");
   const hovered = await activeSpaces();
   await page.mouse.move(1000, 760);
   await expect.poll(activeSpaces).toBe("");
   const left = await activeSpaces();
-  await layout.getByLabel("Vertical", { exact: true }).focus();
+  await layout.getByLabel("Vertical padding", { exact: true }).focus();
   await expect.poll(activeSpaces).toBe("padding-bottom padding-top");
   const focused = await activeSpaces();
-  await layout.getByLabel("Vertical", { exact: true }).blur();
+  await layout.getByLabel("Vertical padding", { exact: true }).blur();
   await expect.poll(activeSpaces).toBe("");
   let gap = "no gap";
   if (await frame.locator("[data-design-frame-layout-owner] [data-design-inline-gap-region]").count()) {
@@ -232,7 +236,7 @@ export async function runDesignFrameResizeLayoutToolsSmoke({ page, check }) {
 
 export async function runDesignDeepZoomStrokeSmoke({ page, check }) {
   await openFixture(page, "layoutGestures");
-  await selectLayer(page, "home-heading");
+  await selectForGesture(page, "home-heading");
   await setCamera(page, { zoom: 8, panX: -400, panY: -500 });
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   await expect.poll(() => page.evaluate(() => document.querySelector("[data-design-canvas-world]")?.style.transform ?? "")).toContain("scale(8)");
@@ -275,12 +279,11 @@ export async function runDesignDeepZoomHandleSmoke({ page: parent, check }) {
   const page = await parent.context().browser().newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
   try {
     await page.goto(harness(parent, "layoutGestures"), { waitUntil: "networkidle" });
-    await openLayersDrawer(page);
     await setCamera(page, { zoom: 1, panX: 0, panY: 0 });
     await expect(
       page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]'),
     ).toHaveCount(1);
-    await selectLayer(page, "home-heading");
+    await selectForGesture(page, "home-heading");
     // A black page leaves only the handles' white fill bright.
     await runtime(page).locator("body").evaluate(() => {
       const style = document.createElement("style");
@@ -468,7 +471,7 @@ const savedFrameGeneration = (page, file = "home.html") =>
 
 async function typeSize(page, width, height) {
   await showPropertiesTab(page);
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   for (const [label, value] of [["W", width], ["H", height]]) {
     const input = layout.locator(`input[aria-label="${label}"]`);
     await input.click();
@@ -499,7 +502,24 @@ export async function runDesignTinySelectionSmoke({ page, check }) {
     page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]'), child);
   for (const zoom of [0.25, 1]) {
     await cameraOnto(page, await painted(), zoom);
+    // A tiny layer has no resize handles at rest. Shrink a larger layer to
+    // the same scale to inspect the badge while it is actually shown.
+    await typeSize(page, 200, 200);
+    const corner = page.locator(`[data-design-element-overlay="${childId}"] [data-design-resize-handle="se"]`);
+    await expect(corner).toBeVisible();
+    const handle = await corner.boundingBox();
+    const x = handle.x + handle.width / 2, y = handle.y + handle.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 190 * zoom, y - 190 * zoom, { steps: 6 });
+    await expect(page.locator(`[data-design-element-overlay="${childId}"] [data-design-selection-size]`)).toBeVisible();
+    const sizing = await chromeOf(page, childId);
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await typeSize(page, 10, 10);
+    await expect(child).toHaveAttribute("style", /height: 10px/);
     const box = await painted();
+    await expect(page.locator(`[data-design-element-overlay="${childId}"] [data-design-selection-size]`)).toBeHidden();
     const chrome = await chromeOf(page, childId);
     const controls = await page.evaluate((id) => {
       const overlay = document.querySelector(`[data-design-element-overlay="${id}"]`);
@@ -508,8 +528,9 @@ export async function runDesignTinySelectionSmoke({ page, check }) {
     check(
       `a 10 × 10 layer at ${zoom * 100}% keeps its outline, a centred badge and its body for moving`,
       near(chrome.box.x, box.x) && near(chrome.box.width, box.width) && chrome.text === "10 × 10" &&
-        near(chrome.badge.x + chrome.badge.width / 2, chrome.box.x + chrome.box.width / 2) && controls === 0,
-      JSON.stringify({ chrome, box, controls }),
+        sizing.text === "10 × 10" && controls === 0 &&
+        near(sizing.badge.x + sizing.badge.width / 2, sizing.box.x + sizing.box.width / 2),
+      JSON.stringify({ chrome, sizing, box, controls }),
     );
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
@@ -537,7 +558,7 @@ export async function runDesignTinySelectionSmoke({ page, check }) {
   }));
   const before = await geometry();
   const generationBeforeMove = await savedFrameGeneration(page);
-  const widthField = page.locator('[data-design-layout-section] input[aria-label="W"]');
+  const widthField = page.locator('[data-design-size-section] input[aria-label="W"]');
   await widthField.evaluate((node) => { node.dataset.smokeBeforeMove = ""; });
   const box = await canvasFrame.boundingBox();
   const handles = await canvasFrame.locator(".zd-design-selection-handle").count();
@@ -569,7 +590,7 @@ export async function runDesignTinySelectionSmoke({ page, check }) {
   try {
     await expect.poll(() => savedFrameSize(page), { timeout: 10_000 }).toBe("110 × 110");
   } catch (error) {
-    const width = page.locator('[data-design-layout-section] input[aria-label="W"]');
+    const width = page.locator('[data-design-size-section] input[aria-label="W"]');
     const state = await page.evaluate(async () => {
       const { designWorkspaceSnapshotCache } =
         await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");

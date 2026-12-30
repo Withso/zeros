@@ -10,12 +10,20 @@ const shot = (page, name) =>
  * preview that runs no script, and the way back to the canvas. */
 export async function runDesignSystemSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
-  const harness = `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`;
+  const harness = `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?palette`;
   const trigger = page.locator("[data-design-system-trigger]");
   const view = page.locator("[data-design-system-view]");
+  const openSystem = async () => {
+    await page.getByRole("button", { name: "Commands", exact: true }).click();
+    const commands = page.getByRole("dialog");
+    await expect(commands).toBeVisible();
+    await page.keyboard.type("Design system");
+    await commands.getByRole("option").filter({ hasText: "Design system" }).click();
+    await expect(commands).toHaveCount(0);
+  };
 
   await page.goto(harness, { waitUntil: "networkidle" });
-  await trigger.click();
+  await openSystem();
   await expect(view).toHaveAttribute("data-design-system-status", "missing");
   check(
     "a directory with no design-system folder offers Set up from this repo",
@@ -41,8 +49,8 @@ export async function runDesignSystemSmoke({ page, check }) {
   check("Escape returns to the canvas", await page.locator("[data-design-canvas-viewport]").isVisible());
 
   // Setting up: each section shows what the agent has written so far.
-  await page.goto(`${harness}?designSystemEmpty`, { waitUntil: "networkidle" });
-  await trigger.click();
+  await page.goto(`${harness}&designSystemEmpty`, { waitUntil: "networkidle" });
+  await openSystem();
   await expect(view).toHaveAttribute("data-design-system-status", "missing");
   const setupKey = "/Users/demo/zeros/design workspaces/north-one/launch-system\0North One - Design";
   const setupModule = "/apps/desktop/src/renderer/features/design-workspace/design-system-setup.tsx";
@@ -88,8 +96,8 @@ export async function runDesignSystemSmoke({ page, check }) {
   );
 
   // Start blank writes an empty tokens.json named after the directory.
-  await page.goto(`${harness}?designSystemEmpty`, { waitUntil: "networkidle" });
-  await trigger.click();
+  await page.goto(`${harness}&designSystemEmpty`, { waitUntil: "networkidle" });
+  await openSystem();
   await expect(view).toHaveAttribute("data-design-system-status", "missing");
   await view.getByRole("button", { name: "Start blank" }).click();
   await expect(view).toHaveAttribute("data-design-system-status", "ready");
@@ -107,9 +115,9 @@ export async function runDesignSystemSmoke({ page, check }) {
   // not a design system, and a narrow column.
   const tokensPath = "North One - Design/design-system/tokens.json";
   const foot = view.locator("[data-design-system-foot]");
-  await page.goto(`${harness}?designSystem`, { waitUntil: "networkidle" });
+  await page.goto(`${harness}&designSystem`, { waitUntil: "networkidle" });
   await page.evaluate(() => window.__zerosHarnessDesignSystemFiles.hold());
-  await trigger.click();
+  await openSystem();
   await expect(view).toHaveAttribute("data-design-system-status", "loading");
   check(
     "the first read shows a table card in the shape of its rows, the list names every section, and the foot says Reading…",
@@ -159,8 +167,8 @@ export async function runDesignSystemSmoke({ page, check }) {
   await shot(page, "invalid");
 
   const wide = page.viewportSize();
-  await page.goto(`${harness}?designSystem`, { waitUntil: "networkidle" });
-  await trigger.click();
+  await page.goto(`${harness}&designSystem`, { waitUntil: "networkidle" });
+  await openSystem();
   await expect(view).toHaveAttribute("data-design-system-status", "ready");
   const viewWidth = async () => (await view.boundingBox())?.width ?? 0;
   const wideWidth = await viewWidth();
@@ -232,8 +240,8 @@ export async function runDesignSystemSmoke({ page, check }) {
   await page.setViewportSize(wide);
   await view.press("Escape");
 
-  await page.goto(`${harness}?designSystem`, { waitUntil: "networkidle" });
-  await trigger.click();
+  await page.goto(`${harness}&designSystem`, { waitUntil: "networkidle" });
+  await openSystem();
   await expect(view).toHaveAttribute("data-design-system-status", "ready");
   check("the trigger shows the view is open", (await trigger.getAttribute("aria-pressed")) === "true");
   check(
@@ -483,8 +491,8 @@ export async function runDesignSystemSmoke({ page, check }) {
   );
 
   // A system with no assets yet: the row is quiet and the section says how to add them.
-  await page.goto(`${harness}?designSystem&noAssets`, { waitUntil: "networkidle" });
-  await trigger.click();
+  await page.goto(`${harness}&designSystem&noAssets`, { waitUntil: "networkidle" });
+  await openSystem();
   await expect(view).toHaveAttribute("data-design-system-status", "ready");
   const assetsRow = view.locator('[data-design-system-section="assets"]');
   // The row is marked once the folder listing lands, after the token read.

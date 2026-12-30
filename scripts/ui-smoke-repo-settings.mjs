@@ -279,29 +279,19 @@ export async function runRepoSettingsSmoke({ page, check }) {
   });
   const internal = page.getByRole("tab", { name: "Internal", exact: true });
   await internal.click();
-  const resourceSummary = page.getByRole("switch", { name: "Show resource summary", exact: true });
-  await expect(resourceSummary).toBeChecked();
-  // The recorded Design canvas is an experiment staff opt into.
-  await expect(page.getByRole("switch", { name: "Draw Design frames from recordings", exact: true })).not.toBeChecked();
-  await expect(page.getByRole("switch", { name: "Show Bots", exact: true })).toBeChecked();
-  // Zeros says who may use other computers; only a build from source has a switch.
-  await expect(page.getByRole("switch", { name: "Remote workspaces", exact: true })).toHaveCount(0);
-  // The new Design tab is built step by step; everybody starts on today's.
-  await expect(page.getByRole("switch", { name: "New Design tab", exact: true })).not.toBeChecked();
-  // Live updates for visible chats only: staff opt into it.
-  await expect(page.getByRole("switch", { name: "Stream visible remote chats", exact: true })).not.toBeChecked();
-  await expect(page.getByRole("switch", { name: "Remote update details", exact: true })).not.toBeChecked();
-  await expect(page.getByRole("switch", { name: "Enable Drive", exact: true })).not.toBeChecked();
-  await expect(page.getByRole("switch")).toHaveCount(8);
-  await resourceSummary.click();
-  await expect(resourceSummary).not.toBeChecked();
+  const bots = page.getByRole("switch", { name: "Show Bots", exact: true });
+  await expect(bots).toBeChecked();
+  await expect(page.getByRole("switch")).toHaveCount(1);
+  await bots.click();
+  await expect(bots).not.toBeChecked();
   await page.getByRole("tab", { name: "General", exact: true }).click();
   await internal.click();
-  await expect(resourceSummary).not.toBeChecked();
+  await expect(bots).not.toBeChecked();
+  await bots.click();
   await page.evaluate(() => window.repoSettingsSetInternal(false));
   await expect(internal).toHaveCount(0);
-  await expect(resourceSummary).toHaveCount(0);
-  check("Internal offers Copy logs, default-on Resource summary and Bots and default-off Recorded Design canvas, preserves the toggle and closes on staff revocation", true);
+  await expect(bots).toHaveCount(0);
+  check("Dev offers only Bots under Internal, remembers the choice and closes on staff revocation", true);
 
   // A joined project page as an owner and a member of an organization with the
   // repository in both places, and for a repository only on the Cloud Computer.

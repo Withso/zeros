@@ -59,25 +59,15 @@ export async function checkSidebarNarrowHeader({ page, check, harnessBase }) {
   }
   await page.evaluate(() => window.appSidebarSetMemory(3 * 1024 ** 3));
   await expect(resources).toHaveText("3.00 GB", { timeout: 7_000 });
-  // A persisted narrow rail comes back when the Internal summary is disabled.
-  await page.evaluate(async () => {
-    const { setInternalFeatureEnabled } = await import("/apps/desktop/src/renderer/features/settings/internal-features.ts");
-    setInternalFeatureEnabled("resourceSummary", false);
-  });
-  await expect(resources).toHaveCount(0);
-  expect((await page.locator("[data-app-sidebar]").boundingBox()).width).toBe(220);
-  await page.evaluate(async () => {
-    const { setInternalFeatureEnabled } = await import("/apps/desktop/src/renderer/features/settings/internal-features.ts");
-    setInternalFeatureEnabled("resourceSummary", true);
-  });
-  await expect(resources).toHaveText("3.00 GB");
   await resetHarness(page, harnessBase);
-  await expect(resources).toHaveCount(0);
-  expect(await page.evaluate(() => window.appSidebarRequests.filter(request => request.op === "process_metrics_snapshot"))).toEqual([]);
-  check(
-    "Internal live memory fits with navigation, toggles without losing sidebar width, and stays absent for ordinary users",
-    true,
-  );
+  await page.evaluate(() => {
+    localStorage.setItem("zeros.internalFeatures", JSON.stringify({ resourceSummary: false }));
+  });
+  await page.reload({ waitUntil: "networkidle" });
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("zeros.internalFeatures")))).toEqual({ resourceSummary: false });
+  await expect(resources).toHaveText("1.20 GB");
+  await expect(resources).toBeEnabled();
+  check("Native memory fits beside navigation for ordinary users with a legacy switch off", true);
 }
 
 export async function checkSidebarDelayedInternalEligibility({ page, check, harnessBase }) {
@@ -88,7 +78,7 @@ export async function checkSidebarDelayedInternalEligibility({ page, check, harn
   const resources = page.getByRole("button", { name: "App resources", exact: true });
   await expect(page.locator('main[data-harness-page="create"]')).toBeVisible();
   await expect(sidebar).toBeVisible();
-  await expect(resources).toHaveCount(0);
+  await expect(resources).toBeEnabled();
   await expect.poll(() =>
     page.evaluate(() => window.appSidebarInternalEligibilityPending()),
   ).toBe(true);
@@ -107,7 +97,7 @@ export async function checkSidebarDelayedInternalEligibility({ page, check, harn
     };
   });
   const before = await measure();
-  expect(before.sidebar.width).toBe(256);
+  expect(before.sidebar.width).toBe(280);
   expect(before.savedWidth).toBeNull();
 
   await page.evaluate(() => window.appSidebarResolveSyntheticInternalEligibility());
@@ -123,11 +113,11 @@ export async function checkSidebarDelayedInternalEligibility({ page, check, harn
   const afterPoints = points(after);
   const stable = JSON.stringify(beforePoints) === JSON.stringify(afterPoints);
   check(
-    "Synthetic delayed Internal eligibility reproduces the uncached developer floor transition",
-    !stable,
+    "A delayed account read keeps native sidebar geometry stable",
+    stable,
     JSON.stringify({ before, after }),
  );
-  expect(afterPoints).not.toEqual(beforePoints);
+  expect(afterPoints).toEqual(beforePoints);
 }
 
 // This check is about sidebar geometry, not Customize content: the legacy
@@ -173,12 +163,8 @@ export async function checkSidebarCachedInternalEligibility({ page, check, harne
     }
     expect(before.dashboard.sidebarWidth).toBe(280);
     await expect(resources).toBeVisible();
-    await expect(resources).toBeDisabled();
-    expect(
-      await page.evaluate(() =>
-        window.appSidebarRequests.filter(({ op }) => op === "process_metrics_snapshot"),
-      ),
-    ).toEqual([]);
+    await expect(resources).toBeEnabled();
+    await expect(resources).toHaveText("1.20 GB");
     await page.evaluate(() => window.appSidebarResolveSyntheticInternalEligibility());
     await expect(resources).toBeEnabled();
     for (const [, surface] of surfaces) {
@@ -207,9 +193,8 @@ export async function checkSidebarCachedInternalEligibility({ page, check, harne
   await expect(page.getByRole("button", { name: "App resources", exact: true })).toBeVisible();
   expect((await page.locator("[data-app-sidebar]").boundingBox()).width).toBe(280);
   await page.evaluate(() => window.appSidebarResolveSyntheticInternalEligibility());
-  await expect(page.getByRole("button", { name: "App resources", exact: true })).toHaveCount(0);
-  expect((await page.locator("[data-app-sidebar]").boundingBox()).width).toBe(256);
-  expect(await page.evaluate(() => localStorage.getItem("zeros:sidebar-resource-summary:v1"))).toBeNull();
+  await expect(page.getByRole("button", { name: "App resources", exact: true })).toBeEnabled();
+  expect((await page.locator("[data-app-sidebar]").boundingBox()).width).toBe(280);
 
   await resetHarness(page, harnessBase, "?cached-internal-eligibility");
   await expect(page.getByRole("button", { name: "App resources", exact: true })).toBeVisible();
@@ -218,9 +203,9 @@ export async function checkSidebarCachedInternalEligibility({ page, check, harne
       await import("/apps/desktop/src/renderer/state/account-presentation.ts");
     installAccountPresentationIdentity(null);
   });
-  await expect(page.getByRole("button", { name: "App resources", exact: true })).toHaveCount(0);
-  expect((await page.locator("[data-app-sidebar]").boundingBox()).width).toBe(256);
-  check("Sidebar resource eligibility clears on live revocation and sign-out", true);
+  await expect(page.getByRole("button", { name: "App resources", exact: true })).toBeEnabled();
+  expect((await page.locator("[data-app-sidebar]").boundingBox()).width).toBe(280);
+  check("The native resource summary stays available on live revocation and sign-out", true);
 }
 
 export async function checkSidebarHistory({ page, check, harnessBase }) {
@@ -810,11 +795,37 @@ export async function checkSidebarSmallestWindow({ page, check, harnessBase }) {
   expect(sideBox.width).toBeGreaterThanOrEqual(200);
   expect(sideBox.x - island.x).toBeGreaterThanOrEqual(360);
   if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/smallest-840.png` });
-  // A wider window gives the sidebar back its saved width.
+  const column = page.locator("[data-sidebar-column]");
+  const width = async () => Math.round((await column.boundingBox()).width);
+  const saved = () => page.evaluate(() => localStorage.getItem("zeros:home-sidebar-width:v1"));
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(840);
+  let end = 0;
+  for (const name of ["Hide sidebar", "App resources", "Go back", "Go forward"]) {
+    const control = page.getByRole("button", { name, exact: true });
+    await expect(control).toBeVisible();
+    const box = await control.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(end);
+    end = box.x + box.width;
+  }
+  expect(end).toBeLessThanOrEqual(island.x);
+  // The native summary prefers 280 when there is room. Neither the cap
+  // nor a drag against it should replace the user's wider saved width.
+  await page.evaluate(() => window.appSidebarSetWidth(320));
+  await expect.poll(width).toBe(220);
+  const seam = await page.getByRole("separator", { name: "Resize sidebar", exact: true }).boundingBox();
+  await page.mouse.move(seam.x + 3, seam.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(seam.x + 60, seam.y + 80, { steps: 5 });
+  expect(await width()).toBe(220);
+  await page.mouse.up();
+  expect(await saved()).toBe("320");
+  await page.setViewportSize({ width: 880, height: 700 });
+  await expect.poll(width).toBe(260);
   await page.setViewportSize({ width: 1280, height: 800 });
-  await expect.poll(async () => Math.round((await page.locator("[data-sidebar-column]").boundingBox()).width)).toBe(256);
+  await expect.poll(width).toBe(320);
+  expect(await saved()).toBe("320");
   if (viewport) await page.setViewportSize(viewport);
-  check("At the smallest window the sidebar narrows to 220 and the island keeps the chat and side column; wider windows restore 256", true);
+  check("At the smallest window the sidebar narrows to 220 and the island keeps the chat and side column; wider windows restore the saved width", true);
 }
 
 export async function checkCommandBWhileTyping({ page, check, harnessBase }) {

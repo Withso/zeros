@@ -68,10 +68,8 @@ import { UpdateNotifications } from "./features/update/update-notifications";
 import { RemoteAttention } from "./features/remote-hosts/remote-attention";
 import { RemoteWorkspacesSync } from "./features/remote-hosts/remote-workspaces-sync";
 import { CloudHandoutHost } from "./features/remote-hosts/cloud-handouts";
-import { useActiveOrganization } from "./features/team/team-store";
 import { useDriveTab } from "./features/drive/drive-page";
-import { useInternalFeatureActive } from "./features/settings/internal-features";
-import { useDriveSwitch } from "./shell/use-drive-switch";
+import { useShellPage } from "./shell/use-shell-page";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
 import { useNewTabHotkeys } from "./shell/use-new-chat-hotkey";
 import { useGoHomeHotkey } from "./shell/use-go-home-hotkey";
@@ -166,7 +164,7 @@ import {
   requestTeamResync,
   useTeamEngineSync,
 } from "./features/team/team-sync";
-import { refreshTeams } from "./features/team/team-store";
+import { refreshTeams, useActiveOrganization } from "./features/team/team-store";
 import { useAuth } from "./features/auth";
 import { McpSignInNotifications } from "./features/agent-extensions/mcp-sign-in-notifications";
 import { requestUserSettingsSection } from "./features/settings/settings-navigation";
@@ -823,12 +821,8 @@ function ShellRouter() {
   // ⇧⌘H goes Home from every page, Settings included.
   useGoHomeHotkey();
 
-  // ⇧⌘L copies recent app logs — an INTERNAL feature; the listener only
-  // attaches for allowlisted accounts with the flag on (Settings →
-  // Internal). Deliberately absent from the ⌥⌘/ catalog. See
-  // apps/desktop/src/renderer/shell/use-copy-logs-hotkey.ts.
+  // ⇧⌘L copies the scrubbed log tail on desktop.
   useCopyLogsHotkey();
-  useDriveSwitch();
 
   // Every route flows through MainShellBody so the app sidebar is the one
   // constant across the workspace view and the Home sub-pages (Dashboard /
@@ -910,8 +904,7 @@ function MainShellBody({
   revealWorkbench: () => void;
 }) {
   useProjectCapabilitiesRefresh();
-  const showDrive = useInternalFeatureActive("drive");
-  const activePage = useActivePage();
+  const { activePage } = useShellPage();
   const activeRepoId = useActiveRepoId();
   const createWorkspaceProjectId = useCreateWorkspaceProjectId();
   const { openProject, openGithubProject, quickStart } = useAddProject();
@@ -995,7 +988,7 @@ function MainShellBody({
         ? "settings"
         : activePage === "customize"
           ? "customize"
-          : activePage === "drive" && showDrive
+          : activePage === "drive"
             ? "drive"
           : activePage === "bots"
             ? "bots"
@@ -1036,10 +1029,7 @@ function MainShellBody({
   const settingsActive = activeHomePageId === "settings";
   // Bots shows its own list in the sidebar column, in its own slot.
   const botsActive = activeHomePageId === "bots";
-  const driveTab = useDriveTab(
-    activeHomePageId === "drive",
-    useActiveOrganization()?.isPersonal,
-  );
+  const driveTab = useDriveTab(activeHomePageId === "drive", useActiveOrganization()?.isPersonal);
   // Home and Customize have no sidebar (Shell-Icon-Rail, 16 Dec): the island
   // takes the width from the rail.
   const sidebarAvailable = activeHomePageId === "drive" ? driveTab.open : activeHomePageId !== "dashboard" && activeHomePageId !== "customize";

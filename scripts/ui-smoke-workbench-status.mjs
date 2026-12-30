@@ -1,6 +1,8 @@
+import { Pen } from "@wonder-design/icons-react";
 import { expect } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { designEmptyStateIcon } from "./ui-smoke-design-helpers.mjs";
 
 const types = ["files", "changes", "review", "design", "browser", "terminal", "simulator"];
 // Browser tabs have no banner: their status is a bottom card over content,
@@ -812,9 +814,9 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
           exact: true,
         }),
       ).toBeVisible();
-      // Design's own glyph is PenTool; Frame is only the Frame tool (D1).
-      await expect(page.locator("[data-design-tab-empty] svg.lucide-pen-tool")).toBeVisible();
-      check("design: the empty Design tab shows the PenTool glyph", true);
+      // Design's own glyph is the pen; Frame is only the Frame tool (D1).
+      await expect(designEmptyStateIcon(page.locator("[data-design-tab-empty]"), Pen)).toBeVisible();
+      check("design: the empty Design tab shows the pen", true);
     } else
       await expect(
         page.getByText(

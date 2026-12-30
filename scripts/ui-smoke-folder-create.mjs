@@ -1,3 +1,5 @@
+import { GitBranch } from "@wonder-design/icons-react";
+import { designEmptyStateIcon } from "./ui-smoke-design-helpers.mjs";
 import { expect } from "@playwright/test";
 
 const folder = "/fixture/To-do app";
@@ -395,7 +397,7 @@ export async function runFolderDesignSetupSmoke({ page, check }) {
   const chats = await page.locator("[data-folder-state]").textContent();
   await page.locator('[data-workbench-tab][aria-label="Design"]').click();
   const empty = page.locator("[data-design-tab-empty]");
-  await expect(empty.locator("svg.lucide-folder-git-2")).toBeVisible();
+  await expect(designEmptyStateIcon(empty, GitBranch)).toBeVisible();
   await expect(empty.getByText("Design needs Git", { exact: true })).toBeVisible();
   await expect(
     empty.getByText("Initialize Git in this folder to start designing.", {

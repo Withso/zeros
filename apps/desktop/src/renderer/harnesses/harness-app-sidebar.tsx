@@ -640,6 +640,7 @@ if (textFiles) {
 const { useWorkspaceStore } = await import("../state/store");
 if (removal) useWorkspaceStore.getState().dispatch({ type: "OPEN_REPO_PAGE", projectId: projects[0].id, view: "paths" });
 const { AppSidebar } = await import("../shell/app-sidebar");
+const { useShellPage } = await import("../shell/use-shell-page");
 const { useSidebarCollapsed } = await import("../shell/sidebar-collapsed");
 const { useBothSidesToggle } = await import("../shell/both-sides");
 const { ShellFrame } = await import("../shell/shell-frame");
@@ -1046,7 +1047,7 @@ function Harness() {
     if (clonePreview) openGithubProject({ placement: "local", url: "https://github.com/example/city-maps" });
   }, [openGithubProject]);
   const { projects: registered } = useProjects();
-  const page = useWorkspaceStore((state) => state.activePage);
+  const { activePage: page } = useShellPage();
   const activeRepoId = useWorkspaceStore((state) => state.activeRepoId);
   const createProjectId = useWorkspaceStore(
     (state) => state.createWorkspaceProjectId,

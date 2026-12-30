@@ -136,12 +136,7 @@ import {
   setRestartAutomaticallyOnUpdate,
   useRestartAutomaticallyOnUpdate,
 } from "./update-settings";
-import {
-  AGENT_CONTROL_FEATURE_ROWS,
-  agentControlFeaturesAt,
-  useAgentControlFeatureActive,
-} from "./agent-control-rollout";
-import type { AgentControlFeature } from "@zeros/protocol/agent-control-rollout";
+import { useAgentControlFeatureActive } from "./agent-control-rollout";
 import {
   isRepoSectionId,
   type RepoSectionId,
@@ -1915,129 +1910,18 @@ function ExperimentalPanel() {
             aria-label="Show gibberish agent thinking"
           />
         </SettingsRow>
-        {agentControlFeaturesAt("experimental").map((feature) => (
-          <ExperimentalAgentControlRow key={feature} feature={feature} />
-        ))}
       </SettingsGroup>
     </div>
   );
 }
 
-function ExperimentalAgentControlRow({
-  feature,
-}: {
-  feature: AgentControlFeature;
-}) {
-  const [on, setOn] = useExperimentalFeature(feature);
-  const row = AGENT_CONTROL_FEATURE_ROWS[feature];
-  return (
-    <SettingsRow label={row.label} hint={row.hint}>
-      <Switch checked={on} onCheckedChange={setOn} aria-label={row.label} />
-    </SettingsRow>
-  );
-}
-
-function InternalAgentControlRow({ feature }: { feature: AgentControlFeature }) {
-  const [on, setOn] = useInternalFeature(feature);
-  const row = AGENT_CONTROL_FEATURE_ROWS[feature];
-  return (
-    <SettingsRow label={row.label} hint={row.hint}>
-      <Switch checked={on} onCheckedChange={setOn} aria-label={row.label} />
-    </SettingsRow>
-  );
-}
-
 // Internal flags are staff-gated and stored separately by app channel.
 function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
-  const [copyLogs, setCopyLogs] = useInternalFeature("copyLogs");
-  const [resourceSummary, setResourceSummary] = useInternalFeature("resourceSummary");
-  const [designGpuCanvas, setDesignGpuCanvas] = useInternalFeature("designGpuCanvas");
-  const [newDesignTab, setNewDesignTab] = useInternalFeature("newDesignTab");
-  const [drive, setDrive] = useInternalFeature("drive");
   const [bots, setBots] = useInternalFeature("bots");
-  const [remoteChatFocus, setRemoteChatFocus] = useInternalFeature("remoteChatFocus");
-  const [remoteUpdateDetails, setRemoteUpdateDetails] = useInternalFeature("remoteUpdateDetails");
-  const [remoteWorkspaces, setRemoteWorkspaces] = useInternalFeature("remoteWorkspaces");
-  const agentControlFeatures = agentControlFeaturesAt("internal");
   return (
     <div className="flex flex-col gap-8">
       <SettingsGroup>
-        <SettingsRow
-          label="Copy logs"
-          hint="⇧⌘L copies recent app logs to the clipboard."
-        >
-          <Switch
-            checked={copyLogs}
-            onCheckedChange={setCopyLogs}
-            aria-label="Enable the copy-logs shortcut"
-          />
-        </SettingsRow>
-        <SettingsRow
-          label="Resource summary"
-          hint="Show live app memory in the sidebar and inspect resource usage."
-        >
-          <Switch
-            checked={resourceSummary}
-            onCheckedChange={setResourceSummary}
-            aria-label="Show resource summary"
-          />
-        </SettingsRow>
-        <SettingsRow
-          label="Recorded Design canvas"
-          hint="Draw Local Design frames from recorded pictures on the GPU."
-        >
-          <Switch
-            checked={designGpuCanvas}
-            onCheckedChange={setDesignGpuCanvas}
-            aria-label="Draw Design frames from recordings"
-          />
-        </SettingsRow>
-        <SettingsRow
-          label="New Design tab"
-          hint="Small tools beside what you select."
-        >
-          <Switch
-            checked={newDesignTab}
-            onCheckedChange={setNewDesignTab}
-            aria-label="New Design tab"
-          />
-        </SettingsRow>
-        {isLocalDevelopment() && (
-          <SettingsRow
-            label="Remote workspaces"
-            hint="Open and run workspaces on other computers."
-          >
-            <Switch
-              checked={remoteWorkspaces}
-              onCheckedChange={setRemoteWorkspaces}
-              aria-label="Remote workspaces"
-            />
-          </SettingsRow>
-        )}
-        <SettingsRow
-          label="Stream visible remote chats"
-          hint="Load other chats when you open them. Questions and notifications still arrive."
-        >
-          <Switch
-            checked={remoteChatFocus}
-            onCheckedChange={setRemoteChatFocus}
-            aria-label="Stream visible remote chats"
-          />
-        </SettingsRow>
-        <SettingsRow
-          label="Remote update details"
-          hint="Show what an update on another computer is waiting for."
-        >
-          <Switch
-            checked={remoteUpdateDetails}
-            onCheckedChange={setRemoteUpdateDetails}
-            aria-label="Remote update details"
-          />
-        </SettingsRow>
         <RemoteAccessPauseRow surfaceActive={surfaceActive} />
-        <SettingsRow label="Drive" hint="Share project files across Local workspaces on this Mac.">
-          <Switch checked={drive} onCheckedChange={setDrive} aria-label="Enable Drive" />
-        </SettingsRow>
         <SettingsRow
           label="Bots"
           hint="Show Bots in the sidebar of Cloud organizations."
@@ -2049,13 +1933,6 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
           />
         </SettingsRow>
       </SettingsGroup>
-      {agentControlFeatures.length > 0 ? (
-        <SettingsGroup title="Agent control">
-          {agentControlFeatures.map((feature) => (
-            <InternalAgentControlRow key={feature} feature={feature} />
-          ))}
-        </SettingsGroup>
-      ) : null}
     </div>
   );
 }

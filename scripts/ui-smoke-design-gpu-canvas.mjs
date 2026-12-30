@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The recorded GPU Design canvas (internal flag) draws a page of recorded
+// The GPU Design canvas draws a page of recorded
 // frames through its real CanvasKit worker, chunk cache and compositor. Pixels
 // are read back from the composited page, not from the GPU canvas itself.
 const HARNESS = "harness-design-gpu-canvas.html";
@@ -120,7 +120,7 @@ export async function runDesignGpuCanvasSmoke({ page, harnessBase }) {
   expect(await page.locator('[data-design-frame="page-1/frame-3.html"][data-design-frame-tiled]').count()).toBe(0);
   expect(errors).toEqual([]);
 
-  // Flag off: no plane, no instrumentation, and frames keep their DOM surface.
+  // Without recording support, frames keep their DOM surface and no GPU plane or instrumentation mounts.
   await page.goto(`${harnessBase}/${HARNESS}?enabled=0`);
   await page.waitForSelector("[data-design-frame]");
   expect(await page.locator("[data-design-gpu-plane]").count()).toBe(0);

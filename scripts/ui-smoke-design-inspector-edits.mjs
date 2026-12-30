@@ -107,12 +107,13 @@ export async function runDesignColorInputRacesSmoke({ page, check }) {
   await page.evaluate(() => {
     window.__zerosHarnessStyleDelay = 1200;
   });
-  const hex = page.getByRole("textbox", { name: "Fill", exact: true });
+  const hex = page.getByRole("textbox", { name: "Color", exact: true });
   const alpha = page.getByRole("textbox", {
-    name: "Fill opacity",
+    name: "Color opacity",
     exact: true,
   });
-  await hex.fill("FF0000");
+  // The panel shows the opacity field for a partially transparent color.
+  await hex.fill("FF0000CC");
   await hex.press("Enter");
   await alpha.fill("50");
   await alpha.press("Enter");
@@ -145,7 +146,7 @@ export async function runDesignColorInputRacesSmoke({ page, check }) {
       styles: { color: "blue" },
     });
   });
-  await expect(alpha).toHaveValue("100");
+  await expect(alpha).toHaveCount(0);
   await hex.press("Tab");
   await expect(hex).toHaveValue("0000FF");
   expect(await writes(page)).toBe(5);
@@ -442,16 +443,15 @@ export async function runDesignMixedSelectionSmoke({ page, check }) {
   const inspector = page.locator("[data-design-inspector]");
   const width = inspector.getByRole("textbox", { name: "W", exact: true });
   const fill = inspector
-    .locator("[data-design-fill-section]")
-    .getByRole("textbox", { name: "Fill", exact: true });
+    .getByRole("textbox", { name: "Color", exact: true });
   await expect(width).toHaveValue("");
   await expect(width).toHaveAttribute("placeholder", "Mixed");
   await expect(fill).toHaveValue("");
   await expect(fill).toHaveAttribute("placeholder", "Mixed");
   await expect(
-    inspector.locator("[data-design-fill-section] [data-design-color-mixed]"),
+    inspector.locator("[data-design-style-property=color] [data-design-color-mixed]"),
   ).toHaveCount(1);
-  check("two differing text layers read Mixed for W and Fill, behind a neutral swatch", true);
+  check("two differing text layers read Mixed for W and Color, behind a neutral swatch", true);
   await fill.fill("112233");
   await fill.press("Enter");
   const runtime = page.frameLocator(

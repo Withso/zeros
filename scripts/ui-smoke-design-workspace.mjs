@@ -1,6 +1,7 @@
+import { checkDeclarationEditor } from "./ui-smoke-design-declarations.mjs";
 import { runDesignFloatingChromeSmoke } from "./ui-smoke-design-floating-chrome.mjs";
 import { runDesignFloatingChromeEdgesSmoke } from "./ui-smoke-design-floating-chrome-edges.mjs";
-import { addDesignSection, designCanvasPoint, designFrameElementBox, editLayer, openLayersDrawer, showPropertiesTab, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
+import { openThemeEditor, addDesignSection, closeLayersCard, designCanvasPoint, designFrameElementBox, editLayer, openLayersDrawer, showPropertiesTab, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
 import { shiftClickDesignGroupMember } from "./ui-smoke-design-group-selection.mjs";
 import { expect } from "@playwright/test";
 import { runDesignWorkbenchSmoke } from "./ui-smoke-design-workbench.mjs";
@@ -60,46 +61,34 @@ export async function runDesignWorkspaceSmoke({ page, waitFor, check }) {
   await runDesignWorkspaceCanvasSmoke({ page, waitFor, check });
 }
 
-/** Retained from the retired cloud Design directory smoke: the Local Design
- * menu takes Escape at its first focus and releases the native overlay. */
-/** Layers starts as an unselected tab of the properties panel, with no tree
- * rendered behind Design. Leaves the Layers tab shown. */
+/** The Layers card and full inspector open independently. */
 export async function checkLayersDrawerDefault({ page, check }) {
-  const toggle = page.getByRole("button", { name: "Toggle properties panel" }).locator("visible=true").first();
-  await toggle.waitFor({ state: "visible", timeout: 15_000 });
-  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
-  const layersTab = page.locator('[data-design-inspector] [role="tab"]', { hasText: /^Layers$/ }).first();
+  await showPropertiesTab(page);
   const tree = page.locator('[data-design-sidebar-panel] [role="tree"]');
-  await layersTab.waitFor({ state: "visible", timeout: 15_000 });
-  check(
-    "Layers starts as an unselected panel tab without a rendered tree",
-    (await layersTab.getAttribute("aria-selected")) === "false" &&
-      (await tree.count()) === 0 &&
-      (await page.locator("[data-design-layer-id]").count()) === 0,
-  );
-  await openLayersDrawer(page);
-  check(
-    "the Layers tab shows the tree in the panel",
-    (await tree.isVisible()) &&
-      (await page.locator("[data-design-floating-panel]").getAttribute("data-design-panel-view")) === "layers",
-  );
+  check("Layers starts closed without a rendered tree",
+    (await tree.count()) === 0 && (await page.locator("[data-design-layer-id]").count()) === 0);
+  await page.getByRole("button", { name: "Layers", exact: true }).click();
+  await expect(tree).toBeVisible();
+  const inspector = page.getByRole("complementary", { name: "Properties" });
+  check("the Layers card opens beside Properties", await tree.isVisible() && await inspector.isVisible());
   await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await closeLayersCard(page);
   await tree.waitFor({ state: "detached" });
-  check("the Design tab no longer renders the tree", true);
-  await openLayersDrawer(page);
-  // The drawer's state belongs to the workspace's saved view.
-  check(
-    "the Layers tab choice is saved with the workspace view",
-    await page.evaluate(async () => {
-      const { useDesignWorkspaceUiStore } = await import(
-        "/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts"
-      );
-      return (
-        useDesignWorkspaceUiStore.getState().byWorkspace?.ws_design_harness
-          ?.layersDrawerOpen === true
-      );
-    }),
-  );
+  check("closing Layers leaves Properties open", await inspector.isVisible());
+  await page.locator("[data-design-canvas-viewport]").focus();
+  await page.keyboard.press("l");
+  await expect(page.locator('[data-design-layer-id="home-heading"]')).toHaveAttribute("aria-selected", "true");
+  check("reopening the card restores the selected row", true);
+  await closeLayersCard(page);
+  // With no selection, L opens a page card with the frames folded.
+  const empty = await designCanvasPoint(page, { empty: true });
+  await page.mouse.click(empty.x, empty.y);
+  await page.keyboard.press("l");
+  const home = page.locator('[data-design-card-page] [data-design-frame-row="home.html"]');
+  await expect(home).toHaveAttribute("aria-expanded", "false");
+  await home.locator("[data-layer-disclosure]").click();
+  await expect(home).toHaveAttribute("aria-expanded", "true");
+  await page.locator('[data-design-layer-id="home-heading"]').click();
 }
 
 export async function checkLocalDesignMenuFirstFocusEscape({ page, check, directoryHeader }) {
@@ -138,24 +127,6 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   // The harness uses a sandboxed runtime and production Radix primitives;
   // bridge-backed writes are covered by the engine suites.
   await page.setViewportSize({ width: 1440, height: 900 });
-  // A saved view without the drawer flag (every view saved before it
-  // existed) opens with the drawer closed. The flag is dropped before the
-  // next document's scripts run, once: the outgoing page may still save its
-  // views while it unloads.
-  await page.addInitScript(() => {
-    // Frames (sandboxed design documents) have no storage of their own.
-    if (window !== window.top) return;
-    try {
-      if (sessionStorage.getItem("zeros-smoke-drawer-default")) return;
-      sessionStorage.setItem("zeros-smoke-drawer-default", "1");
-      const key = "zeros:design-workspace-ui-v1";
-      const views = JSON.parse(localStorage.getItem(key) ?? "{}");
-      for (const view of Object.values(views)) delete view.layersDrawerOpen;
-      localStorage.setItem(key, JSON.stringify(views));
-    } catch {
-      // Storage unavailable: the drawer check below reports it.
-    }
-  });
   await page.goto(
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
     { waitUntil: "networkidle" },
@@ -184,7 +155,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const floatingPanel = page.getByRole("complementary", {
     name: "Properties",
   });
-  const layersSlot = page.locator("[data-design-layers-slot]");
+  const layersSlot = page.locator('[data-design-card="layers"]');
   const directoryHeader = page.getByRole("group", { name: "Design directory" });
   const designDirectoryName = directoryHeader.locator("[data-design-directory-name]");
   await layersPanel.waitFor({ state: "visible", timeout: 10_000 });
@@ -200,29 +171,27 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const designDirectoryNameBox = await designDirectoryName.boundingBox();
   const initialCanvasBox = await page.locator("[data-design-canvas-area]").boundingBox();
   check(
-    "the Layers tab fills the floating panel below its tabs",
-    !!initialLayersSlotBox && !!initialPanelBox && !!initialStylePanelBox &&
-      initialLayersSlotBox.height > 600 &&
-      Math.abs(initialStylePanelBox.y + initialStylePanelBox.height - initialLayersSlotBox.y) < 1 &&
-      Math.abs(
-        initialLayersSlotBox.y + initialLayersSlotBox.height -
-          (initialPanelBox.y + initialPanelBox.height),
-      ) < 1 &&
+    "the Layers tree fills its own card below the header",
+    !!initialLayersSlotBox && !!initialLayersBox && !!initialPanelBox &&
+      initialLayersSlotBox.height > 600 && initialLayersBox.y > initialLayersSlotBox.y &&
+      Math.abs(initialLayersBox.y + initialLayersBox.height -
+        (initialLayersSlotBox.y + initialLayersSlotBox.height)) < 1 &&
       initialPanelBox.height > 800,
   );
   check(
-    "Design and Layers share the default 280px floating panel",
+    "the 240px Layers card and the default 280px Properties panel fit side by side",
     !!initialStylePanelBox && !!initialLayersBox && !!initialPanelBox &&
       Math.abs(initialPanelBox.width - 280) < 0.5 &&
-      Math.abs(initialStylePanelBox.width - initialLayersBox.width) < 0.5 &&
+      Math.abs(initialLayersBox.width - 240) < 0.5 &&
+      initialLayersBox.x + initialLayersBox.width <= initialPanelBox.x &&
       Math.abs(initialStylePanelBox.width - initialPanelBox.width) < 0.5,
   );
   check(
-    "Design directory name lives in the full-width toolbar above the canvas",
+    "the Design directory name is in the upper left corner of the canvas",
     !!directoryHeaderBox && !!designDirectoryNameBox && !!initialCanvasBox &&
-      directoryHeaderBox.x === initialCanvasBox.x && directoryHeaderBox.y === 0 &&
-      directoryHeaderBox.width === initialCanvasBox.width &&
-      directoryHeaderBox.y + directoryHeaderBox.height === initialCanvasBox.y &&
+      directoryHeaderBox.x === initialCanvasBox.x + 8 && directoryHeaderBox.y === initialCanvasBox.y + 8 &&
+      directoryHeaderBox.width === initialCanvasBox.width - 16 &&
+      designDirectoryNameBox.x >= directoryHeaderBox.x &&
       ((await designDirectoryName.textContent())?.trim().length ?? 0) > 0 &&
       (await directoryHeader.getByRole("button", { name: "Choose Design directory" }).count()) === 1 &&
       (await page.locator("[data-workspace-mode-toggle]").count()) === 0,
@@ -571,7 +540,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
 
   // One click closes the whole workspace, and the control is only inert once
   // nothing anywhere is open.
-  // S4: Collapse all sits at the end of the Layers tab row.
+  // Collapse all sits in the Layers card header.
   const collapseAllLayers = page.locator("[data-design-layers-actions]").getByRole("button", {
     name: "Collapse all layers",
   });
@@ -618,12 +587,12 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     .locator("[data-design-canvas-viewport]")
     .boundingBox();
   check(
-    "compact Design keeps the canvas below the toolbar and the panel floating 8px inside it",
+    "compact Design fills the window and keeps Properties below the controls with 8px edge clearance",
     !!compactPanelBox && !!compactCanvasBox &&
-      compactCanvasBox.width === 700 && compactCanvasBox.height === 660 &&
-      compactCanvasBox.y === 40 &&
+      compactCanvasBox.width === 700 && compactCanvasBox.height === 700 &&
+      compactCanvasBox.y === 0 &&
       compactPanelBox.width === 280 && compactPanelBox.x === 412 &&
-      compactPanelBox.y === 48 && compactPanelBox.height === 644,
+      compactPanelBox.y === 52 && compactPanelBox.height === 640,
     JSON.stringify({ canvas: compactCanvasBox, panel: compactPanelBox }),
   );
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -704,7 +673,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       },
     );
   };
-  const stylePanelHeader = page.locator("[data-design-style-panel-header]");
+  const stylePanelHeader = floatingPanel.locator("[data-design-inspector-header]");
   const styleZoomButton = page.locator("[data-design-directory-header]").getByRole("button", {
     name: /^Canvas zoom \d+%$/,
   });
@@ -1057,32 +1026,27 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     .waitFor({ state: "visible", timeout: 10_000 });
   const inspector = page.locator("[data-design-inspector]");
   const inspectorHeader = inspector.locator("[data-design-inspector-header]");
-  // Transform draws nothing while unused and is added from Add property.
+  // The full panel offers Add transform while no transform is written.
   // Adding it opens its editor, which closes again unless `keepOpen`.
   // Returns whether the section had to be added.
-  const expandStyleSection = async (title, { keepOpen = false } = {}) => {
-    const heading = inspector.getByRole("heading", { name: title, exact: true });
-    if ((await heading.count()) > 0) return false;
-    await addDesignSection(page, title);
-    await heading.waitFor({ state: "visible" });
-    if (title === "Transform") {
-      const editor = page.getByLabel("Transform CSS value");
-      await editor.waitFor({ state: "visible" });
-      if (!keepOpen) {
-        // The field's own Escape cancels its draft; the next closes the
-        // editor. Press only while it is open, or Escape reaches the canvas.
-        for (let attempt = 0; attempt < 3 && (await editor.isVisible()); attempt += 1) {
-          await page.keyboard.press("Escape");
-          await page.waitForTimeout(150);
-        }
-        await editor.waitFor({ state: "hidden" });
+  const addTransform = async ({ keepOpen = false } = {}) => {
+    if (await inspector.getByRole("button", { name: "Edit transform" }).isVisible()) return false;
+    await addDesignSection(page, "Transform");
+    const editor = page.getByLabel("Transform CSS value");
+    await editor.waitFor({ state: "visible" });
+    if (!keepOpen) {
+      // The field's own Escape cancels its draft; the next closes the
+      // editor. Press only while it is open, or Escape reaches the canvas.
+      for (let attempt = 0; attempt < 3 && (await editor.isVisible()); attempt += 1) {
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(150);
       }
+      await editor.waitFor({ state: "hidden" });
     }
     return true;
   };
   const pageSelectionPoint = await designCanvasPoint(page, { empty: true });
   await page.mouse.click(pageSelectionPoint.x, pageSelectionPoint.y);
-  // The selection header sits above the tabs and is hidden under Layers.
   await showPropertiesTab(page);
   await waitFor(
     async () => (await inspectorHeader.getAttribute("data-design-selection-type")) === "Page",
@@ -1105,11 +1069,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     };
   });
   check(
-    "empty selection exposes Page color and opacity on a solid --bg2 canvas",
-    (await pageBackgroundEditor.isVisible()) &&
-      (await pageBackgroundEditor
-        .getByLabel("Canvas background opacity", { exact: true })
-        .inputValue()) === "100" &&
+    "empty selection exposes Page color on a solid --bg2 canvas",
+    (await pageBackgroundEditor.getByRole("textbox", { name: "Canvas background", exact: true }).isVisible()) &&
       canvasSurface.backgroundImage === "none" &&
       canvasSurface.backgroundColor === canvasSurface.bg2,
     JSON.stringify(canvasSurface),
@@ -1119,7 +1080,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     .click();
   check(
     "Page background uses the shared color picker with opacity",
-    await page.getByLabel("Canvas background opacity value").isVisible(),
+    (await page.getByLabel("Canvas background opacity value").inputValue()) === "100",
   );
   await page.keyboard.press("Escape");
   await editLayer(page, layersPanel.locator('[data-design-layer-id="home-heading"]'));
@@ -1129,8 +1090,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
   check(
     "the Design toolbar has one icon-free zoom menu and Style has no property search",
-    (await stylePanelHeader.getByText("Design", { exact: true }).count()) ===
-      1 &&
+    (await stylePanelHeader.isVisible()) &&
       (await styleZoomButton.locator("svg").count()) === 0 &&
       (await page.getByLabel("Find a style property").count()) === 0,
   );
@@ -1220,7 +1180,6 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const inspectorScrollViewport = inspector
     .locator("[data-radix-scroll-area-viewport]")
     .first();
-  const cssModeButton = stylePanelHeader.getByRole("tab", { name: "Code", exact: true });
   const styleHeaderTopBeforeScroll = (await stylePanelHeader.boundingBox())?.y;
   await inspectorScrollViewport.evaluate((element) => {
     element.scrollTop = 320;
@@ -1243,123 +1202,14 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   await inspectorScrollViewport.evaluate((element) => {
     element.scrollTop = 0;
   });
-  const initialCssPressed = await cssModeButton.getAttribute("aria-selected");
   check(
-    "the Style | CSS toggle lives in the header and the panel has no footer",
-    initialCssPressed === "false" &&
-      (await stylePanelHeader
-        .getByRole("tab", { name: "Design", exact: true })
-        .getAttribute("aria-selected")) === "true" &&
-      (await inspector.locator("[data-design-style-panel-footer]").count()) ===
-        0,
-    JSON.stringify({ initialCssPressed }),
+    "the selection stays above the visual fields, without old tabs or a footer",
+    (await stylePanelHeader.getAttribute("data-design-selection-type")) === "Text" &&
+      (await inspector.getByRole("tab").count()) === 0 &&
+      (await inspector.locator("[data-design-style-panel-footer]").count()) === 0,
   );
-  await cssModeButton.click();
-  const computedCssEditor = page.getByLabel("Computed CSS declarations");
-  const computedCssLines = computedCssEditor.locator(".cm-line");
-  const originalComputedCss = (await computedCssLines.allTextContents()).join(
-    "\n",
-  );
-  check(
-    "CSS mode keeps the Style and selection rows above one-line computed declarations",
-    (await stylePanelHeader.isVisible()) &&
-      (await inspectorHeader.getAttribute("data-design-selection-type")) === "Text" &&
-      (await computedCssEditor.isVisible()) &&
-      (await computedCssLines.count()) > 0 &&
-      (await computedCssLines.allTextContents()).every(
-        (line) => !line.includes("\n"),
-      ) &&
-      (await page.getByText("Apply CSS", { exact: true }).count()) === 0 &&
-      (await cssModeButton.getAttribute("aria-selected")) === "true",
-  );
-  const cssStyleOperationStart = await page.evaluate(
-    () => window.__zerosHarnessDesignShortcutOperations?.length ?? 0,
-  );
-  await computedCssEditor.click();
-  await page.keyboard.press("End");
-  await page.keyboard.press("Enter");
-  await page.keyboard.type("justi");
-  await page.keyboard.press("Control+Space");
-  const cssPropertyCompletion = page
-    .locator(".cm-tooltip-autocomplete .cm-completionLabel")
-    .filter({ hasText: /^justify-content$/ });
-  await waitFor(
-    () => cssPropertyCompletion.isVisible().catch(() => false),
-    "design-css-property-completion",
-  );
-  const propertySuggestionVisible = await cssPropertyCompletion.isVisible();
-  if (propertySuggestionVisible) await cssPropertyCompletion.click();
-  await page.keyboard.type("c");
-  await page.keyboard.press("Control+Space");
-  const centerValueCompletion = page
-    .locator(".cm-tooltip-autocomplete .cm-completionLabel")
-    .filter({ hasText: /^center$/ });
-  const spacedValueCompletion = page
-    .locator(".cm-tooltip-autocomplete .cm-completionLabel")
-    .filter({ hasText: /^space-between$/ });
-  await waitFor(
-    () => centerValueCompletion.isVisible().catch(() => false),
-    "design-css-value-completion",
-  );
-  const centerSuggestionVisible = await centerValueCompletion.isVisible();
-  const spacedSuggestionVisible = await spacedValueCompletion.isVisible();
-  check(
-    "CSS editor recommends both properties and property-aware values",
-    propertySuggestionVisible &&
-      centerSuggestionVisible &&
-      spacedSuggestionVisible,
-    JSON.stringify({
-      propertySuggestionVisible,
-      centerSuggestionVisible,
-      spacedSuggestionVisible,
-    }),
-  );
-  if (centerSuggestionVisible) await centerValueCompletion.click();
-  await page.keyboard.type(";");
-  const cssEditCommitted = await waitFor(async () => {
-    const operations = await page.evaluate(
-      () => window.__zerosHarnessDesignShortcutOperations ?? [],
-    );
-    const justifyContent = await homeRuntime
-      .locator('[data-oid="home-heading"]')
-      .evaluate((heading) => getComputedStyle(heading).justifyContent)
-      .catch(() => null);
-    return (
-      operations.length >= cssStyleOperationStart + 2 &&
-      operations.at(-2) === "style:start" &&
-      operations.at(-1) === "style:end" &&
-      justifyContent === "center"
-    );
-  }, "design-css-autosave");
-  check(
-    "valid CSS previews and persists without a save or add action",
-    cssEditCommitted,
-  );
-  await page.keyboard.press("ControlOrMeta+A");
-  await page.keyboard.insertText(originalComputedCss);
-  const cssEditRestored = await waitFor(async () => {
-    const operations = await page.evaluate(
-      () => window.__zerosHarnessDesignShortcutOperations ?? [],
-    );
-    const justifyContent = await homeRuntime
-      .locator('[data-oid="home-heading"]')
-      .evaluate((heading) => getComputedStyle(heading).justifyContent)
-      .catch(() => null);
-    return (
-      operations.length >= cssStyleOperationStart + 4 &&
-      operations.at(-2) === "style:start" &&
-      operations.at(-1) === "style:end" &&
-      justifyContent !== "center"
-    );
-  }, "design-css-autosave-restore");
-  check("removing a CSS line also persists automatically", cssEditRestored);
-  await stylePanelHeader.getByRole("tab", { name: "Design", exact: true }).click();
-  check(
-    "the Design tab returns to the visual controls without a save or add action",
-    (await page.locator("[data-design-style-editor]").isVisible()) &&
-      (await computedCssEditor.count()) === 0 &&
-      (await cssModeButton.getAttribute("aria-selected")) === "false",
-  );
+  await checkDeclarationEditor({ page, check, waitFor, homeRuntime });
+  await expect(inspector.locator("[data-design-style-editor]")).toBeVisible();
   await openLayersDrawer(page);
   await homeFrameRow.click();
   await showPropertiesTab(page);
@@ -1387,13 +1237,13 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       // H shows the measured height; its sizing word keeps Hug.
       frameStyleGeometry.height === "900" &&
       (await inspector
-        .getByRole("button", { name: "Height sizing: Hug", exact: true })
+        .getByRole("combobox", { name: "Height sizing", exact: true }).filter({ hasText: "Hug" })
         .count()) === 1 &&
       (await inspector
         .locator("[data-design-position-section] h3")
         .textContent()) === "Position" &&
       (await inspector
-        .locator("[data-design-layout-section] h3")
+        .locator("[data-design-panel-group=Layout] h3")
         .textContent()) === "Layout" &&
       (await inspector
         .getByRole("button", { name: "Collapse Layout", exact: true })
@@ -1491,12 +1341,12 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         .count()) === 0,
   );
   check(
-    "design inspector exposes the custom fill editor",
-    await page.getByRole("button", { name: "Edit fill" }).isEnabled(),
+    "design inspector exposes the text color editor",
+    await page.getByRole("button", { name: "Edit color" }).isEnabled(),
   );
   check(
     "design inspector exposes typography controls",
-    (await page.getByText("Typography", { exact: true }).count()) === 1,
+    (await inspector.getByRole("heading", { name: "Text", exact: true }).count()) === 1,
   );
   check(
     "design inspector keeps themes out of element styles",
@@ -1512,7 +1362,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         .count()) === 0,
   );
   const quietInspectorField = page
-    .locator("[data-design-inspector-field]:not([data-design-layout-field])")
+    .locator("[data-design-inspector-field]:not([data-design-applied])")
     .first();
   await showPropertiesTab(page);
   const quietInspectorVisual =
@@ -1527,12 +1377,12 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       : null;
   check(
     "inspector fields have a consistent tonal surface",
-    quietInspectorVisual?.background !== "rgba(0, 0, 0, 0)" &&
+    !!quietInspectorVisual && quietInspectorVisual.background !== "rgba(0, 0, 0, 0)" &&
       quietInspectorVisual.borderWidth === "0px",
   );
   const appliedInspectorField = page
     .locator(
-      '[data-design-inspector-field][data-design-applied=""]:not([data-design-layout-field])',
+      '[data-design-inspector-field][data-design-applied=""]',
     )
     .first();
   await waitFor(
@@ -1542,7 +1392,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const appliedInspectorVisual =
     (await appliedInspectorField.count()) > 0
       ? await appliedInspectorField.evaluate((element) => {
-          const style = getComputedStyle(element);
+          const style = getComputedStyle(element.querySelector(".zd-card-value") ?? element);
           const input = element.querySelector("input");
           const inputStyle = input ? getComputedStyle(input) : null;
           return {
@@ -1558,20 +1408,19 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     !!appliedInspectorVisual &&
       appliedInspectorVisual.background !== "rgba(0, 0, 0, 0)" &&
       appliedInspectorVisual.borderWidth === "0px" &&
-      appliedInspectorVisual.fontSize === "12px" &&
+      appliedInspectorVisual.fontSize === "13px" &&
       !appliedInspectorVisual.fontFamily?.toLowerCase().includes("mono"),
+    JSON.stringify(appliedInspectorVisual),
   );
   const untouchedPaddingTop = page.locator(
     '[data-design-style-property="word-spacing"]',
   );
-  await inspector
-    .getByRole("button", { name: "Type settings", exact: true })
-    .click();
+  const typography = inspector.getByRole("button", { name: /^Rarely used: Text/ });
+  if ((await typography.getAttribute("aria-expanded")) !== "true") await typography.click();
   check(
-    "margin is omitted from the design inspector",
-    (await page
-      .locator('[data-design-style-property="margin-top"]')
-      .count()) === 0,
+    "paired margin fields are available on a text layer",
+    (await inspector.getByLabel("Horizontal margin", { exact: true }).count()) === 1 &&
+      (await inspector.getByLabel("Vertical margin", { exact: true }).count()) === 1,
   );
   const untouchedPaddingInput = untouchedPaddingTop.locator("input");
   await untouchedPaddingInput.fill("12");
@@ -1605,6 +1454,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
   const untouchedPaddingUnit =
     untouchedPaddingTop.getByLabel("Unit for Word gap");
+  await untouchedPaddingInput.focus();
   await untouchedPaddingUnit.click();
   // The unit menu converts: 12px is 0.75rem at the 16px root.
   await page.getByRole("option", { name: "rem", exact: true }).click();
@@ -1643,12 +1493,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     ),
   );
   await untouchedPaddingInput.fill("12");
-  // Escape in a popover field reverts it and closes that popover.
   await page.keyboard.press("Escape");
-  await expect(untouchedPaddingTop).toHaveCount(0);
-  await inspector
-    .getByRole("button", { name: "Type settings", exact: true })
-    .click();
+  await expect(typography).toHaveAttribute("aria-expanded", "true");
+  await expect(untouchedPaddingInput).not.toHaveValue("12");
   check(
     "Escape restores the computed value without authoring a style",
     await waitFor(
@@ -2855,13 +2702,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     await page.mouse.move(1, 1);
     check("property fields hover in selected-bg and ring while editing, by pointer or keyboard", true);
 
-    // The W/H resizing menu sits over its field, outside it: the pointer on
-    // the menu keeps the field hovered, so the fill does not flicker back.
-    const sized = page
-      .locator("[data-design-inspector] .zd-size-control:has(.zd-size-trigger)")
-      .first();
-    await sized.locator(".zd-size-trigger").hover();
-    await showPropertiesTab(page);
+    // The sizing menu has its own field next to the number in this panel.
+    const sized = page.getByRole("combobox", { name: "Width sizing", exact: true });
+    await sized.hover();
     await expect
       .poll(() =>
         sized.evaluate((control) => {
@@ -2870,17 +2713,16 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
           control.append(probe);
           const highlight = getComputedStyle(probe).backgroundColor;
           probe.remove();
-          const field = control.querySelector(".zd-field");
-          return getComputedStyle(field).backgroundColor === highlight;
+          return getComputedStyle(control).backgroundColor === highlight;
         }),
       )
       .toBe(true);
     await page.mouse.move(1, 1);
-    check("a field stays hovered while the pointer is on its trailing menu", true);
+    check("the sizing field shows the same hover fill over its menu", true);
 
     // The Design-tab sheets (Layer tree, Inspector, Property field): owned
     // rows on bg2 with quiet fg3 type icons, a 40px selection header, 12px
-    // glyphs on 24px section actions, and a 20px-high in-field sizing word
+    // glyphs on 24px section actions, and a 24px sizing menu
     // at least as wide as it is tall.
     const sheetLook = await page.evaluate(() => {
       const layers = document.querySelector("[data-design-sidebar-panel]");
@@ -2904,11 +2746,11 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         owned: ownedFill === resolve("backgroundColor", "var(--bg2)"),
         icon: iconColor === resolve("color", "var(--fg3)"),
         header: inspector.querySelector("[data-design-inspector-header]").getBoundingClientRect().height,
-        glyphs: [...inspector.querySelectorAll(".zd-section-header .zd-icon-button svg")].map(
+        glyphs: [...inspector.querySelectorAll(".zd-panel-head button svg")].map(
           (svg) => svg.getBoundingClientRect().width,
         ),
         trigger: (() => {
-          const box = inspector.querySelector(".zd-size-trigger")?.getBoundingClientRect();
+          const box = inspector.querySelector('[aria-label="Width sizing"]')?.getBoundingClientRect();
           return box ? { width: box.width, height: box.height } : null;
         })(),
       };
@@ -2920,8 +2762,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         sheetLook.header === 40 &&
         sheetLook.glyphs.length > 0 &&
         sheetLook.glyphs.every((width) => width === 12) &&
-        sheetLook.trigger?.height === 20 &&
-        sheetLook.trigger.width >= 20,
+        sheetLook.trigger?.height === 24 &&
+        sheetLook.trigger.width >= 24,
       JSON.stringify(sheetLook),
     );
     // A row's visibility action is the 20px inline IconButton.
@@ -2932,10 +2774,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     await page.mouse.move(1, 1);
   }
 
-  const themeEditorTrigger = page.getByRole("button", {
-    name: "Open theme editor",
-  });
-  await themeEditorTrigger.click();
+  const themeEditorTrigger = await openThemeEditor(page);
   const themeDialog = page.getByRole("dialog", { name: "Theme editor" });
   check(
     "theme editor opens as a persistent non-modal tool window",
@@ -3343,9 +3182,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   // One Enter is one source write. The colour picker used to commit from its
   // own key handler and then blur — and blur commits too — so a single keypress
   // authored the same value twice and one undo left it in place.
-  await page.getByRole("button", { name: "Edit fill" }).click();
+  await page.getByRole("button", { name: "Edit color" }).click();
   const textColorInput = page.getByRole("textbox", {
-    name: "Fill value",
+    name: "Color value",
   });
   const beforeTextColorCommit = await page.evaluate(
     () => window.__zerosHarnessStyleMutationSources?.length ?? 0,
@@ -3397,8 +3236,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   // The outside click already closed the popover; Escape now would select the
   // heading's parent, as it does on the canvas.
 
-  await page.getByRole("button", { name: "Edit fill" }).click();
-  const fillInput = page.getByRole("textbox", { name: "Fill value" });
+  await page.getByRole("button", { name: "Edit color" }).click();
+  const fillInput = page.getByRole("textbox", { name: "Color value" });
   const selectedHeading = homeRuntime.locator('[data-oid="home-heading"]');
   const authoredFill = await selectedHeading.evaluate((element) =>
     element.style.getPropertyValue("color"),
@@ -3457,7 +3296,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       "design-style-preview-escape",
     ),
   );
-  if (!(await expandStyleSection("Transform", { keepOpen: true }))) {
+  if (!(await addTransform({ keepOpen: true }))) {
     await page.getByRole("button", { name: "Edit transform" }).click();
   }
   const transformInput = page.getByLabel("Transform CSS value");
@@ -4496,14 +4335,14 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       "design-loose-text-redo",
     ),
   );
-  await homeFrame.getByRole("button", { name: /^Launch home/ }).click();
   await openLayersDrawer(page);
+  await homeFrameRow.click();
   await page.locator('[data-design-layer-id="home-heading"]').click();
 
   await page.getByRole("button", { name: "Frame tool" }).click();
-  await page.mouse.move(canvasBounds.x + 40, canvasBounds.y + 80);
+  await page.mouse.move(canvasBounds.x + 420, canvasBounds.y + 180);
   await page.mouse.down();
-  await page.mouse.move(canvasBounds.x + 180, canvasBounds.y + 180);
+  await page.mouse.move(canvasBounds.x + 560, canvasBounds.y + 280);
   const frameCreationDraft = page.locator(
     '[data-design-creation-draft="frame"]',
   );
@@ -4548,6 +4387,11 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       "design-select-parent",
     ),
   );
+  // Keep the nested pointer targets between the floating Layers card and Properties.
+  const nestedCamera = { zoom: 0.5, panX: 350, panY: 130 };
+  await page.evaluate(view => window.__zerosHarnessDesignSurface.ui.getState()
+    .setViewport("ws_design_harness", view), nestedCamera);
+  await expect.poll(readCanvasTransform).toEqual(nestedCamera);
   const nestedHeadingBox = await runtimeElementBox(selectedHeading);
   if (!nestedHeadingBox) throw new Error("nested heading has no geometry");
   await page.mouse.dblclick(
@@ -4800,7 +4644,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
 
   // Move the pair freely, then restore the column for the single-layer drag.
-  const absolute = page.getByRole("checkbox", { name: "Absolute position", exact: true }).locator("..");
+  const absolute = page.getByRole("switch", { name: "Free in its frame", exact: true }).locator("..");
   await absolute.click();
   for (const layer of [selectedHeading, selectedCopy]) await expect(layer).toHaveCSS("position", "absolute");
   const additiveCopyOverlay = homeFrame.locator(
@@ -4867,11 +4711,11 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   for (const layer of [selectedHeading, selectedCopy]) await expect(layer).not.toHaveCSS("position", "absolute");
 
   const headingGroupFill = await selectedHeading.evaluate((element) =>
-    element.style.getPropertyValue("color"),
+    getComputedStyle(element).color,
   );
-  await page.getByRole("button", { name: "Edit fill" }).click();
+  await page.getByRole("button", { name: "Edit color" }).click();
   const groupFillInput = page.getByRole("textbox", {
-    name: "Fill value",
+    name: "Color value",
   });
   await groupFillInput.fill("rgb(4, 5, 6)");
   await groupFillInput.press("Enter");
@@ -4987,11 +4831,13 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const headingOverlay = homeFrame.locator(
     '[data-design-element-overlay="home-heading"]',
   );
-  const liveLeftField = page.locator('[data-design-style-property="left"]');
-  const liveLeftInput = liveLeftField.locator("input");
-  const leftBeforeCanvasMove = await liveLeftInput.inputValue();
-  await liveLeftField.evaluate((element) => {
-    element.dataset.designLiveIdentity = "heading-left";
+  // In-flow children expose their margin in the panel, not an X override.
+  const alignedX = await runtimeHeading.evaluate((element) => element.offsetLeft);
+  const marginInput = inspector.getByLabel("Horizontal margin", { exact: true });
+  const marginField = marginInput.locator("..");
+  const marginBeforeCanvasMove = await marginInput.inputValue();
+  await marginField.evaluate((element) => {
+    element.dataset.designLiveIdentity = "heading-margin";
   });
   const headingOverlayBox = await headingOverlay.boundingBox();
   if (!headingOverlayBox) throw new Error("heading overlay has no geometry");
@@ -5005,9 +4851,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     headingOverlayBox.y + headingOverlayBox.height / 2 + 1,
   );
   check(
-    "an auto-layout drag shows its sibling insertion guide",
+    "an auto-layout drag reserves its insertion slot among siblings",
     await waitFor(
-      () => page.locator("[data-design-layout-insertion]").isVisible(),
+      () => page.locator("[data-design-drag-slot]").isVisible(),
       "design-element-snap-guide",
     ),
   );
@@ -5021,17 +4867,18 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     "auto-layout movement retains its aligned X and the inspector input identity",
     await waitFor(
       async () =>
-        (await liveLeftInput.inputValue()) === leftBeforeCanvasMove &&
+        (await marginInput.inputValue()) === marginBeforeCanvasMove &&
+        (await runtimeHeading.evaluate((element) => element.offsetLeft)) === alignedX &&
         (await runtimeHeading.evaluate((element) => element.style.left)) ===
           "auto" &&
-        (await liveLeftField.getAttribute("data-design-live-identity")) ===
-          "heading-left",
+        (await marginField.getAttribute("data-design-live-identity")) ===
+          "heading-margin",
       "design-live-left-scalar",
     ),
     JSON.stringify({
-      before: leftBeforeCanvasMove,
-      after: await liveLeftInput.inputValue(),
-      identity: await liveLeftField.getAttribute("data-design-live-identity"),
+      before: marginBeforeCanvasMove,
+      after: await marginInput.inputValue(),
+      identity: await marginField.getAttribute("data-design-live-identity"),
       rendered: await runtimeHeading.evaluate((element) => ({
         left: element.style.left,
         right: element.style.right,
@@ -5070,10 +4917,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         .count()) === 0,
   );
 
-  await expandStyleSection("Transform");
-  await page
-    .getByRole("button", { name: "Edit transform" })
-    .waitFor({ state: "visible" });
+  // An empty transform collapses to Add until the first rotation preview.
+  await expect(inspector.locator("[data-design-transform-section]")).toBeVisible();
   const rotationCorners = headingOverlay.locator("[data-design-rotate-corner]");
   check(
     "every corner rotates from just outside the bounding box",
@@ -5284,7 +5129,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     originOverlayBox.height < 108 && (await originHandle.count()) === 0,
     JSON.stringify(originOverlayBox),
   );
-  const originZoomSteps = 4;
+  // Clear the marker threshold without moving the corner behind Properties.
+  const originZoomSteps = 2;
   await zoomAboutSelection(originZoomAnchor, -40, originZoomSteps);
   originOverlayBox = await headingOverlay.boundingBox();
   check(
@@ -5674,48 +5520,33 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   await homeFrame
     .locator('[data-design-element-overlay="home-heading"]')
     .click({ button: "right" });
-  const hitStack = page.getByRole("menu", { name: "Layers under pointer" });
+  const hitStack = page.getByRole("menu", { name: "Design", exact: true });
   check(
     "right-click exposes the complete nested hit stack",
     await waitFor(
       async () =>
         (await hitStack.isVisible().catch(() => false)) &&
-        (await hitStack.getByRole("menuitem").count()) >= 3,
+        (await hitStack.locator("[data-design-menu-layer]").count()) >= 3,
       "design-hit-stack",
     ),
   );
   check(
     "nested hit stack puts the deepest layer first",
-    (await hitStack.getByRole("menuitem").first().textContent())?.includes(
+    (await hitStack.locator("[data-design-menu-layer]").first().textContent())?.includes(
       "Make the next move unmistakable.",
     ) === true,
   );
-  const deepestHitText = await hitStack
-    .getByRole("menuitem")
-    .first()
-    .textContent();
-  check(
-    "nested hit stack initially focuses its deepest layer",
-    await waitFor(
-      () => hitStack.getByRole("menuitem").first().evaluate(
-        (item) => item === document.activeElement,
-      ),
-      "design-hit-stack-initial-focus",
-    ),
-  );
+  // A pointer-opened menu owns focus until the first arrow enters it.
+  const hits = hitStack.locator("[data-design-menu-layer]");
+  await expect(hitStack).toBeFocused();
   await page.keyboard.press("ArrowDown");
-  check(
-    "nested hit stack supports roving arrow-key focus",
-    await waitFor(
-      () => page.evaluate(
-        (deepest) =>
-          document.activeElement?.getAttribute("role") === "menuitem" &&
-          document.activeElement.textContent !== deepest,
-        deepestHitText,
-      ),
-      "design-hit-stack-arrow-focus",
-    ),
-  );
+  await expect(hits.first()).toBeFocused();
+  check("keyboard navigation starts on the deepest layer", true);
+  await page.keyboard.press("ArrowDown");
+  await expect(hits.nth(1)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(hits.first()).toBeFocused();
+  check("nested hit stack supports roving arrow-key focus in both directions", true);
   await page.keyboard.press("Escape");
   check(
     "Escape closes the nested hit stack",
@@ -5795,12 +5626,22 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const firstDenseLayerId = await denseRows
     .first()
     .getAttribute("data-design-layer-id");
-  const initialDenseRowCount = await denseRows.count();
+  // Focus the tree before taking the baseline. The first paint still
+  // estimates the list height from the window, before the card is measured.
   await denseRows.first().focus();
+  await expect(denseRows.first()).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(denseTree.locator('[data-design-frame-row="home.html"]')).toBeFocused();
   await page.keyboard.press("ArrowDown");
+  await expect(denseRows.first()).toBeFocused();
+  const initialDenseRowCount = await denseRows.count();
+  await page.keyboard.press("ArrowDown");
+  await expect(denseRows.nth(1)).toBeFocused();
   check(
     "dense Layers keeps the measured tall window during nearby arrow travel",
-    (await denseRows.count()) >= initialDenseRowCount,
+    (await denseRows.count()) >= initialDenseRowCount &&
+      await denseRows.last().evaluate((row) => row.getBoundingClientRect().bottom >=
+        row.closest("[data-radix-scroll-area-viewport]").getBoundingClientRect().bottom),
   );
   const denseViewport = denseLayersPanel.locator(
     "[data-radix-scroll-area-viewport]",
@@ -5849,7 +5690,7 @@ export async function runDesignCatalogThemesSmoke({ page, check }) {
     const { updateDesignThemeCached } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
     await updateDesignThemeCached("ws_design_harness", { id: "catalog-only", label: "Catalog only" });
   });
-  await page.getByRole("button", { name: "Open theme editor", exact: true }).click();
+  await openThemeEditor(page);
   const preview = page.getByRole("combobox", { name: "Preview theme", exact: true });
   await preview.click();
   await page.getByRole("option", { name: "Catalog only", exact: true }).click();

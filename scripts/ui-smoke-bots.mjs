@@ -128,7 +128,12 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
   await page.route("https://api.example.test/**", route);
   try {
     await page.clock.install();
-    await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=1`);
+    await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=1&internal`);
+    await page.waitForFunction(() => typeof globalThis.appSidebarSeedCloud === "function" && globalThis.appSidebarState);
+    await page.evaluate(() => globalThis.appSidebarSeedCloud());
+    await expect(page.locator("[data-rail-bots]")).toHaveCount(0);
+    check("A developer build and a Cloud organization do not grant Bots without a staff role", true);
+    await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=engineer`);
     await page.waitForFunction(() => typeof globalThis.appSidebarSeedCloud === "function" && globalThis.appSidebarState);
     await expect(page.getByRole("button", { name: "Workspaces", exact: true }).first()).toBeVisible();
     await expect(page.locator("[data-rail-bots]")).toHaveCount(0);
@@ -355,7 +360,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     const claude = options.agents;
     options.agents = [];
     connected = ["codex"];
-    await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=1`);
+    await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=engineer`);
     await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
     await page.evaluate(() => window.appSidebarSeedCloud());
     await page.locator("[data-rail-bots]").click();
@@ -393,14 +398,28 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     try {
       await showBots(false);
       await expect(page.locator("[data-rail-bots]")).toHaveCount(0);
-      await expect(page.locator("[data-bots-message]")).toContainText("Bots are turned off");
+      await expect(page.locator('main[data-harness-page="dashboard"]')).toBeVisible();
       await expect(page.locator("[data-bot-user-message]")).toHaveCount(0);
     } finally {
       await showBots(true);
     }
     await expect(page.locator("[data-rail-bots]")).toBeVisible();
     await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
-    check("An engineer's Internal switch hides Bots and brings them back", true);
+    const role = staffRole => page.evaluate(async value => {
+      const team = await import("/apps/desktop/src/renderer/features/team/team-store.ts");
+      const me = team.getTeamStoreState().me;
+      team.acceptOrganizationSnapshot({ ...me, user: { ...me.user, staffRole: value } });
+    }, staffRole);
+    await role(null);
+    await expect(page.locator('main[data-harness-page="dashboard"]')).toBeVisible();
+    await expect(page.locator("[data-rail-bots], [data-bot-user-message]")).toHaveCount(0);
+    const priorReads = reads.length;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(page.locator('main[data-harness-page="dashboard"]')).toBeVisible();
+    expect(reads.slice(priorReads).filter(path => path.startsWith(root + "/bots"))).toEqual([]);
+    await role("developer");
+    await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
+    check("A disabled switch or revoked role hides the saved Bot until access returns", true);
 
     const blocked = page.locator('[data-bot-pending="blocker"]');
     for (const unknown of [false, true]) {

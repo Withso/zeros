@@ -1,8 +1,9 @@
+import { chooseMoreTool } from "./ui-smoke-design-helpers.mjs";
 /* global window, document, localStorage */
 import { expect } from "@playwright/test";
 
 // Section titles, notes and link cards (harness `?pages&pagesHistory`): the
-// toolbar order and Hand tool; Note and Live page sit after Rectangle, with no
+// toolbar order and Hand tool; Note and Live page sit in More tools, with no
 // Section or Link card tool (existing ones are seeded); each create, text edit, move, resize and delete is
 // one write and one Undo step; a drag paints locally and writes on release;
 // Escape cancels an edit or a drag; an item selection leaves the Style panel
@@ -61,8 +62,8 @@ async function exercise({ page, check }) {
 
   const rail = await page.locator("[data-design-canvas-tools-rail] [role=toolbar] > button").evaluateAll((buttons) =>
     buttons.map((button) => button.getAttribute("aria-label")));
-  check("the toolbar reads Select, Hand, Frame, Text, Rectangle, Note, then Live page and Ask agent",
-    JSON.stringify(rail) === JSON.stringify(["Select", "Hand tool", "Frame tool", "Text tool", "Rectangle tool", "Note tool", "Live page tool", "Ask agent"]), JSON.stringify(rail));
+  check("the toolbar reads Select, Frame, Text, Rectangle and More tools",
+    JSON.stringify(rail) === JSON.stringify(["Select", "Frame tool", "Text tool", "Rectangle tool", "More tools"]), JSON.stringify(rail));
   const selectTip = await tooltipFor(page, canvasToolsOf(page).getByRole("button", { name: "Select", exact: true }));
   check("the Select tool's tooltip names it Select, with V", selectTip === "SelectV", selectTip);
 
@@ -86,7 +87,7 @@ async function exercise({ page, check }) {
   const handBefore = await cameraOf();
   await viewport.focus();
   await page.keyboard.press("h");
-  await expect(canvasToolsOf(page).getByRole("button", { name: "Hand tool", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(canvasToolsOf(page).getByRole("button", { name: "More tools", exact: true })).toHaveAttribute("data-active", "");
   await expect(viewport).toHaveAttribute("data-design-active-tool", "hand");
   const frameCenter = await center(page.locator('[data-design-frame="page-1/home.html"]'));
   const underPress = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('[data-design-frame="page-1/home.html"]'), frameCenter);
@@ -160,7 +161,7 @@ async function exercise({ page, check }) {
   await page.keyboard.press("Shift+S");
   await expect(viewport).toHaveAttribute("data-design-active-tool", "select");
   check("Shift+S places nothing: sections have no tool", (await itemWrites()) === writes);
-  await page.getByRole("button", { name: "Note tool" }).click();
+  await chooseMoreTool(page, "Note");
   await clickAt(700, 120);
   await expect(page.locator('[data-design-canvas-item-editor="note"]')).toBeFocused();
   await page.keyboard.type("Throwaway");
@@ -171,7 +172,7 @@ async function exercise({ page, check }) {
   await seedItem({ kind: "section", x: 700 - seedAt.panX, y: 120 - seedAt.panY, width: 480, text: "Onboarding" });
   await expect(item("section")).toHaveText("Onboarding");
   writes = await itemWrites();
-  await page.getByRole("button", { name: "Note tool" }).click();
+  await chooseMoreTool(page, "Note");
   await clickAt(700, 200);
   await page.keyboard.type("Check the empty state\nand the error copy");
   await page.keyboard.press("ControlOrMeta+Enter");
@@ -219,10 +220,11 @@ async function exercise({ page, check }) {
   await page.keyboard.press("v");
   await page.keyboard.press("Escape");
   await expect(item("note")).not.toHaveAttribute("data-selected", "");
-  await page.evaluate(async (camera) => {
+  const setCamera = (camera) => page.evaluate(async (next) => {
     const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-    useDesignWorkspaceUiStore.getState().setViewport("ws_design_pages_harness", camera);
-  }, cameraBeforeItemPan);
+    useDesignWorkspaceUiStore.getState().setViewport("ws_design_pages_harness", next);
+  }, camera);
+  await setCamera(cameraBeforeItemPan);
   await expect.poll(async () => Math.round((await item("note").boundingBox()).x)).toBe(Math.round(noteBefore.x));
 
   // Export PNG captures inside the frame's own document; items are never in it.
@@ -347,14 +349,14 @@ async function exercise({ page, check }) {
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-design-canvas-item][data-selected]")).toHaveCount(0);
   const mounted = await items().count();
-  await page.evaluate(async () => {
-    const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-    const store = useDesignWorkspaceUiStore.getState();
-    const view = store.byWorkspace.ws_design_pages_harness;
-    store.setViewport("ws_design_pages_harness", { zoom: view.zoom, panX: view.panX - 20_000, panY: view.panY });
-  });
+  const itemCamera = await cameraOf();
+  await setCamera({ ...itemCamera, panX: itemCamera.panX - 20_000 });
   await expect(items()).toHaveCount(0);
   check("items far off screen are not mounted", mounted === 4, String(mounted));
+  await viewport.focus();
   await page.keyboard.press("Shift+Digit1");
+  await expect(page.locator('[data-design-frame="page-1/home.html"]')).toBeInViewport();
+  // Fit zooms to the frames. These four items were drawn beyond their bounds.
+  await setCamera(itemCamera);
   await expect(items()).toHaveCount(4);
 }
