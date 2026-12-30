@@ -96,20 +96,35 @@ describe("idle is quiet: a read-only PR sync re-reads the workspace only when th
 });
 
 describe("cloud PR transport", () => {
-  it("awaits wake before merging a sleeping workspace and retains the reviewed revision", async () => {
-    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
-    f.doc = { status: "stopped" };
-    let ready!: () => void;
-    const waking = new Promise<void>(resolve => { ready = resolve; });
-    f.wake.mockReturnValue(waking);
-    const merged = requestCloudGithubPr(target, "gh.prMerge", { prNumber: 7, method: "squash" });
-    try {
-      await vi.waitFor(() => expect(f.wake).toHaveBeenCalledWith(target, f.doc, undefined, "interaction"));
-      expect(f.request).toHaveBeenCalledTimes(1);
-    } finally { ready(); await merged; }
-    expect(f.request.mock.calls[1]?.[2].body).toMatchObject({
-      op: "gh.prMerge", expected: authority, params: { headSha: pr.headSha, baseSha: pr.baseSha },
+  it.each(["stopped", "waking", "ready"])("merges a %s workspace without waiting for the VM", async status => {
+    f.doc = { status };
+    const expected = { ...authority, contextRevision: status === "ready" ? "boot-1:3" : "stopped:3" };
+    const result = { sha: "c".repeat(40) };
+    f.request.mockResolvedValueOnce({ authority: expected, result: pr }).mockResolvedValueOnce({ authority: expected, result });
+    await expect(requestCloudGithubPr(target, "gh.prMerge", {
+      prNumber: 7, method: "squash", revision: { headSha: pr.headSha, baseSha: pr.baseSha },
+    })).resolves.toEqual(result);
+    expect(f.wake).not.toHaveBeenCalled();
+    expect(f.request.mock.calls[1]?.[2].body).toEqual({
+      op: "gh.prMerge", expected, params: { prNumber: 7, method: "squash", headSha: pr.headSha, baseSha: pr.baseSha },
     });
+    expect(f.refresh).toHaveBeenCalledWith(target, "github_pr");
+  });
+
+  it("keeps a newer wake snapshot and refreshes after the merge receipt arrives", async () => {
+    const stopped = { ...authority, contextRevision: "stopped:2" };
+    f.request.mockResolvedValueOnce({ authority: stopped, result: pr });
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    let release!: (value: unknown) => void;
+    f.request.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    const pending = requestCloudGithubPr(target, "gh.prMerge", { prNumber: 7, method: "squash" });
+    await vi.waitFor(() => expect(f.request).toHaveBeenCalledTimes(2));
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    const result = { sha: "c".repeat(40) };
+    release({ authority: stopped, result });
+    await expect(pending).resolves.toEqual(result);
+    expect(cloudGithubPrAuthority(target)).toEqual(authority);
+    expect(f.refresh).toHaveBeenCalledWith(target, "github_pr");
   });
 
   it("says it can tell a partial check list from a whole one", async () => {
@@ -406,6 +421,21 @@ describe("a repository of a workspace of several", () => {
     await requestCloudGithubPr(target, "gh.repoAccess", {});
     expect(f.request.mock.calls[1]![2].body).not.toHaveProperty("repository");
     expect([cloudGithubPrAuthority(target)?.repository, cloudGithubPrAuthority(target, web)?.repository]).toEqual(["example/project", "withso/web"]);
+  });
+
+  it("merges each sleeping repository against its own authority and commits", async () => {
+    f.doc = { status: "stopped" };
+    const webPr = { ...pr, headSha: "d".repeat(40) };
+    f.request.mockResolvedValueOnce({ authority, result: pr }).mockResolvedValueOnce({ authority: webAuthority, result: webPr });
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 }, web);
+    const params = { prNumber: 7, method: "squash" };
+    f.request.mockResolvedValueOnce({ authority: webAuthority, result: { sha: "c".repeat(40) } });
+    await requestCloudGithubPr(target, "gh.prMerge", params, web);
+    await requestCloudGithubPr(target, "gh.prMerge", params);
+    expect(f.request.mock.calls[2]![2].body).toMatchObject({ repository: web.repository, expected: webAuthority, params: { headSha: webPr.headSha } });
+    expect(f.request.mock.calls[3]![2].body).toMatchObject({ expected: authority, params: { headSha: pr.headSha } });
+    expect(f.wake).not.toHaveBeenCalled();
   });
 
   it("refuses a write until that repository's own status was read, whatever the first repository's", async () => {

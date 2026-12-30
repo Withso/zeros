@@ -1,6 +1,8 @@
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import type { CloudGithubCredentialSnapshot } from "./github-connections-store.js";
+import { CloudGithubPrStore } from "./github-pr-store.js";
+import type { CloudGithubPullRequest } from "./github-api.js";
 import { cloudGithubRequestContext } from "./github-request-context.js";
 
 vi.mock("../db.js", () => ({ withSystemTx: async (pool: unknown, run: (tx: unknown) => unknown) => run(pool) }));
@@ -11,14 +13,14 @@ const snapshot: CloudGithubCredentialSnapshot = { generation: "generation", iden
     refreshExpiresAt: Date.now() + 86_400_000 } };
 const held = 11 * 60_000;
 
-function fixture(credentials: (CloudGithubCredentialSnapshot | null)[]) {
+function fixture(credentials: (CloudGithubCredentialSnapshot | null)[], pool?: pg.Pool) {
   const currentCredential = vi.fn(async () => credentials.shift() ?? null);
   const access = vi.fn(async () => snapshot);
   const context = vi.fn(async () => ({ organizationId: scope.organizationId, creatorUserId: scope.userId, repositoryId: "42", revision: "1" }));
   const deps = {
-    pool: {} as pg.Pool,
+    pool: pool ?? {} as pg.Pool,
     connections: { store: { currentCredential, assertCurrent: vi.fn(async () => {}) }, access, config: null },
-    metadata: { context },
+    metadata: pool ? new CloudGithubPrStore(pool) : { context },
     actions: { assertCurrent: vi.fn(async () => {}) },
     verifications: { workspaceAdmission: vi.fn(async () => ({ repositoryId: "42", until: Date.now() + 60_000, refreshAt: Date.now() + 30_000 })) },
     authorize: vi.fn(async () => {}),
@@ -26,6 +28,35 @@ function fixture(credentials: (CloudGithubCredentialSnapshot | null)[]) {
   };
   return { open: cloudGithubRequestContext(deps as unknown as Parameters<typeof cloudGithubRequestContext>[0]), currentCredential, access };
 }
+
+it("checks both branches across wake in the request and locked merge metadata writes", async () => {
+  const head = "a".repeat(40);
+  const row = { id: "workspace", org_id: scope.organizationId, creator_user_id: scope.userId,
+    repository: "example/project", repository_id: "42", worker_boot_id: null as string | null,
+    metadata: { checkout_boot_id: "previous", checkout_revision: "1", branch: "topic", base_branch: "main", head_sha: head } };
+  const query = vi.fn(async (_sql: string) => ({ rows: [row], rowCount: 1 }));
+  const pool = { query } as unknown as pg.Pool;
+  const store = new CloudGithubPrStore(pool);
+  const { open } = fixture([snapshot, snapshot], pool);
+  const normal = await open(row.id, scope.userId);
+  const { access, context } = await open(row.id, scope.userId, { checkout: true, forMerge: true });
+  row.worker_boot_id = "next";
+  row.metadata.head_sha = "b".repeat(40);
+  await expect(normal.access.assertCurrent()).rejects.toMatchObject({ code: "github_authorization_changed" });
+  await access.assertCurrent();
+  const identity = { repository: row.repository, repositoryId: row.repository_id };
+  await store.repository(context, identity);
+  const merged = { state: "merged", number: 7, headRepository: row.repository, headSha: head, mergedAt: 1 } as CloudGithubPullRequest;
+  await store.recordPr(context, merged, snapshot.generation);
+  expect(query.mock.calls.some(([sql]) => sql.includes("INSERT INTO cloud_v2_merged_pulls"))).toBe(false);
+  for (const field of ["branch", "base_branch"] as const) {
+    const before = row.metadata[field];
+    row.metadata[field] = "elsewhere";
+    await expect(store.repository(context, identity)).rejects.toMatchObject({ code: "github_authorization_changed" });
+    await expect(store.recordPr(context, merged, snapshot.generation)).rejects.toMatchObject({ code: "github_authorization_changed" });
+    row.metadata[field] = before;
+  }
+});
 
 describe("a held VM grant's early renewal on the request context", () => {
   it("open() declines a pair within the renewal floor, renews it through access(), then takes whatever that left", async () => {

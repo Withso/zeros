@@ -267,7 +267,7 @@ export function clearCloudGithubPr(organizationId?: string): void {
   } else invalidateCloudGithubPrScope(organizationId);
 }
 
-/** Published PR reads bypass the VM. An explicit merge can wake a stopped workspace. */
+/** Published PR operations go directly to the control plane. */
 export function requestCloudGithubPr(
   target: CloudWorkspaceTarget,
   op: string,
@@ -361,19 +361,8 @@ export function requestCloudGithubPr(
   cloudRequestCensus.github(op);
   if (write) noteCloudGithubPrWrite();
   const pending = transport()
-    .then(async ({ cloudAccountRequest }) => {
+    .then(({ cloudAccountRequest }) => {
       if (!current()) throw changed();
-      if (op === "gh.prMerge") {
-        const { cloudWorkspaceDocument } = await import("../state/cloud-workspace-catalog");
-        const doc = cloudWorkspaceDocument(target);
-        if (doc?.status === "stopped" || doc?.status === "waking") {
-          const { canOpenCloudWorkspace, wakeCloudWorkspace } = await import("../state/cloud-workspace-wake");
-          if (!current()) throw changed();
-          if (!canOpenCloudWorkspace(target)) throw new Error("This cloud workspace cannot be started for merge.");
-          await wakeCloudWorkspace(target, doc, undefined, "interaction");
-        }
-        if (!current()) throw changed();
-      }
       return cloudAccountRequest(
         `/v1/cloud-v2/workspaces/${target.workspaceId}/github`,
         CloudGithubPrResponseSchema,
@@ -396,16 +385,15 @@ export function requestCloudGithubPr(
         return response.result;
       }
       if (!current() || response.authorityCurrent === false) throw changed();
-      const live = snapshots.get(key);
-      if (
-        live &&
-        live !== captured &&
-        !same(live.authority, response.authority)
-      )
-        throw changed();
       if (write && !same(captured!.authority, response.authority))
         throw changed();
-      const matching = live && live.catalog === context && same(live.authority, response.authority);
+      const live = snapshots.get(key);
+      // A read during Merge may already have observed a new boot. Keep that snapshot over the echoed revision.
+      const matchesLive = live && (op === "gh.prMerge"
+        ? samePresentation(live.authority, response.authority)
+        : same(live.authority, response.authority));
+      if (live && live !== captured && !matchesLive) throw changed();
+      const matching = live && live.catalog === context && matchesLive;
       const snapshot: Snapshot = matching
         ? live
         : { authority: response.authority, revisions: new Map(), catalog: context };

@@ -101,8 +101,9 @@ function fixture() {
     ),
   };
   return {
-    service: new CloudGithubPrService({ ...deps, open: async (workspaceId, userId) => {
-      const captured = await deps.context();
+    service: new CloudGithubPrService({ ...deps, open: async (workspaceId, userId, options) => {
+      const captured = { ...await deps.context() };
+      if (options?.forMerge) captured.forMerge = true;
       if (captured.workspaceId !== workspaceId || captured.creatorUserId !== userId)
         throw new HttpError(404, "not_found", "Cloud workspace not found.");
       const access = await deps.access();
@@ -344,11 +345,29 @@ describe("cloud PR service authority", () => {
     expect(deps.access).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
-  it("rejects stale connection and checkout authority before writing", async () => {
+  it("merges once after a stopped workspace wakes and echoes the authority the app read", async () => {
+    const { service, fetch, setContext } = fixture();
+    setContext({ revision: "stopped:1" });
+    const read = await service.execute("workspace", "creator", { op: "gh.prGet", params: { prNumber: 7 } });
+    setContext({ revision: "boot-2:2" });
+    const reply = await service.execute("workspace", "creator", { ...merge, expected: read.authority });
+    expect(reply).toEqual({ authority: read.authority, result: { sha: "c".repeat(40) } });
+    expect(fetch.mock.calls.filter(([, input]) => input?.method === "PUT")).toHaveLength(1);
+  });
+  it("keeps the checkout revision check for auto-merge", async () => {
+    const { service } = fixture();
+    await expect(service.execute("workspace", "creator", {
+      op: "gh.prAutoMerge", expected: { ...authority, contextRevision: "stopped:1" },
+      params: { ...merge.params, enable: true },
+    })).rejects.toMatchObject({ code: "github_authorization_changed" });
+  });
+  it("rejects stale connection, repository and branch authority before merging", async () => {
     const { service, fetch } = fixture();
     for (const expected of [
       { ...authority, connectionGeneration: "old" },
-      { ...authority, contextRevision: "boot-1:0" },
+      { ...authority, repositoryId: "43" },
+      { ...authority, branch: "another" },
+      { ...authority, baseBranch: "release" },
     ])
       await expect(
         service.execute("workspace", "creator", { ...merge, expected }),
@@ -357,13 +376,21 @@ describe("cloud PR service authority", () => {
       false,
     );
   });
-  it("fences branch changes that race a GitHub preflight", async () => {
-    const { service, fetch, setContext } = fixture();
+  it("merges across a restart during GitHub preflight", async () => {
+    const { service, deps, setContext } = fixture();
+    deps.repository.mockImplementationOnce(async () => setContext({ revision: "boot-2:2" }));
+    const reply = await service.execute("workspace", "creator", merge);
+    expect(reply).toEqual({ authority, result: { sha: "c".repeat(40) } });
+  });
+  it.each(["branch", "baseBranch", "access"])("fences %s changes that race a GitHub preflight", async change => {
+    const { service, fetch, setContext, revoke } = fixture();
     const original = fetch.getMockImplementation()!;
     fetch.mockImplementation(async (url, input) => {
       const response = await original(url, input);
-      if (String(url).endsWith("/pulls/7") && input?.method === "GET")
-        setContext({ branch: "another", revision: "boot-1:2" });
+      if (String(url).endsWith("/pulls/7") && input?.method === "GET") {
+        if (change === "access") revoke();
+        else setContext({ [change]: "another", revision: "boot-1:2" });
+      }
       return response;
     });
     await expect(
@@ -372,6 +399,13 @@ describe("cloud PR service authority", () => {
     expect(fetch.mock.calls.some(([, input]) => input?.method === "PUT")).toBe(
       false,
     );
+  });
+  it("refuses a new head before merging", async () => {
+    const { service, fetch } = fixture();
+    await expect(service.execute("workspace", "creator", {
+      ...merge, params: { ...merge.params, headSha: "d".repeat(40) },
+    })).rejects.toMatchObject({ code: "github_pr_changed" });
+    expect(fetch.mock.calls.some(([, input]) => input?.method === "PUT")).toBe(false);
   });
   it("rejects stale base revisions and foreign adoption URLs", async () => {
     const { service, fetch } = fixture();
