@@ -14,6 +14,7 @@ import {
   imageFileFromDataUrl,
 } from "./element-composer-staging";
 import {
+  WEB_PAGES,
   annotatePromptText,
   elementItemAsSelection,
   noteItemsInOrder,
@@ -101,6 +102,7 @@ export function buildAnnotateComposerFiles(
   notes: readonly AnnotateNoteForChat[],
   screenshotOf: (itemId: string) => string | undefined,
   regionPictureOf: (itemId: string) => AnnotateRegionPicture | undefined = () => undefined,
+  from = WEB_PAGES.from,
 ): File[] {
   const images: File[] = [];
   const sections: string[] = [];
@@ -141,7 +143,7 @@ export function buildAnnotateComposerFiles(
   const text =
     notes.length === 1
       ? sections[0]
-      : `${notes.length} notes from the Browser\n\n${sections.join("\n\n")}`;
+      : `${notes.length} notes from ${from}\n\n${sections.join("\n\n")}`;
   const name =
     notes.length === 1 && allElements.length > 0 && regionCount === 0
       ? elementDetailsFileName(allElements)
@@ -161,15 +163,18 @@ export function stageAnnotateNotesInComposer({
   activeChatId,
   screenshotOf,
   regionPictureOf,
+  from,
 }: {
   notes: readonly AnnotateNoteForChat[];
   activeChatId: string | null;
   screenshotOf: (itemId: string) => string | undefined;
   regionPictureOf?: (itemId: string) => AnnotateRegionPicture | undefined;
+  /** Where the pages are that they belong to. */
+  from?: string;
 }): StageAnnotateNotesResult {
   if (notes.length === 0) return { ok: false, reason: "no-notes" };
   if (!activeChatId) return { ok: false, reason: "no-active-chat" };
-  const files = buildAnnotateComposerFiles(notes, screenshotOf, regionPictureOf);
+  const files = buildAnnotateComposerFiles(notes, screenshotOf, regionPictureOf, from);
   for (const file of files) {
     const validation = validateAttachmentFile({
       name: file.name,

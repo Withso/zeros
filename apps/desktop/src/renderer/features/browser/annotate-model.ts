@@ -122,6 +122,19 @@ export function annotatePageLabel(url: string, currentUrl?: string): string {
   return current && current.origin === parsed.origin ? path : `${parsed.host}${path}`;
 }
 
+/** What Annotate asks whoever shows it a page. */
+export interface AnnotatePages {
+  /** The same words for the same page, which its notes keep and which open it again. Null: there is nothing to annotate. */
+  key: (page: string) => string | null;
+  /** How the list of notes names a page, seen from `current`. */
+  label: (page: string, current?: string) => string;
+  /** Where these pages are, for the agent that reads their notes. */
+  from: string;
+}
+
+/** The Browser's. */
+export const WEB_PAGES: AnnotatePages = { key: annotatePageKey, label: annotatePageLabel, from: "the Browser" };
+
 export function annotateItemLabel(item: AnnotateItem): string {
   if (item.kind === "region") {
     return `Region ${Math.round(item.rect.width)} × ${Math.round(item.rect.height)}`;

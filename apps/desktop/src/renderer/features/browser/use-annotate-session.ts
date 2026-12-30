@@ -25,8 +25,6 @@ import { CHAT_UNAVAILABLE_COPY } from "./browser-notice-copy";
 import {
   ANNOTATE_NOTE_ITEMS_MAX,
   annotateId,
-  annotatePageKey,
-  annotatePageLabel,
   annotatePinSpec,
   elementItemFromPick,
   noteItemsInOrder,
@@ -60,6 +58,7 @@ import {
 } from "./annotate-region-media";
 import type { AnnotateNoteEditorHandle } from "./annotate-note-editor";
 import {
+  BROWSER_NOTES,
   addAnnotateNote,
   annotateDraftFor,
   annotateNotesFor,
@@ -68,10 +67,12 @@ import {
   rememberAnnotateScreenshot,
   restoreAnnotateNotes,
   setAnnotateDraft,
+  setAnnotateMultiEdit,
   takeAnnotateNotes,
   updateAnnotateNote,
   useAnnotateMultiEdit,
   useAnnotateNotes,
+  type AnnotateNotesPlace,
 } from "./annotate-notes-store";
 import {
   stageAnnotateNotesInComposer,
@@ -158,7 +159,13 @@ interface Options {
   tabFrame: () => Element | null;
   dispatch: (action: Action) => void;
   onNavigate: (url: string) => void;
+  /** Where its notes are kept, and what a page is there. */
+  place?: AnnotateNotesPlace;
+  /** The chat that gets them. */
+  chat?: () => string | null;
 }
+
+const chatInFront = () => useWorkspaceStore.getState().activeChatId;
 
 function mergeItems(...lists: ReadonlyArray<readonly AnnotateItem[]>): AnnotateItem[] {
   const byId = new Map<string, AnnotateItem>();
@@ -197,10 +204,14 @@ export function useAnnotateSession({
   tabFrame,
   dispatch,
   onNavigate,
+  place = BROWSER_NOTES,
+  chat = chatInFront,
 }: Options) {
-  const pageKey = annotatePageKey(pageUrl);
-  const notes = useAnnotateNotes(scope);
-  const multiEdit = useAnnotateMultiEdit();
+  const { pages } = place;
+  const pageKey = pages.key(pageUrl);
+  const notes = useAnnotateNotes(scope, place);
+  const multiEdit = useAnnotateMultiEdit(place);
+  const setMultiEdit = useCallback((on: boolean) => setAnnotateMultiEdit(on, place), [place]);
   const editorRef = useRef<AnnotateNoteEditorHandle | null>(null);
   const [note, setNote] = useState<AnnotateNoteDraftState | null>(null);
   const noteRef = useRef(note);
@@ -226,8 +237,8 @@ export function useAnnotateSession({
 
   const webviewRef = useRef(webview);
   webviewRef.current = webview;
-  const optionsRef = useRef({ scope, pageUrl, onNavigate, dispatch, tabFrame });
-  optionsRef.current = { scope, pageUrl, onNavigate, dispatch, tabFrame };
+  const optionsRef = useRef({ scope, pageUrl, onNavigate, dispatch, tabFrame, place, chat });
+  optionsRef.current = { scope, pageUrl, onNavigate, dispatch, tabFrame, place, chat };
   const annotatingRef = useRef(annotating);
   annotatingRef.current = annotating;
 
@@ -317,7 +328,7 @@ export function useAnnotateSession({
     const segments = segmentsOf(current);
     const items = mergeItems(current.baseItems, frozen);
     if (current.mode === "new" && keepsDraft(segments, items)) {
-      setAnnotateDraft(optionsRef.current.scope, current.pageUrl, { segments, items });
+      setAnnotateDraft(optionsRef.current.scope, current.pageUrl, { segments, items }, optionsRef.current.place);
       stashedFromRef.current = current.pageUrl;
     }
     detachRegions();
@@ -333,8 +344,8 @@ export function useAnnotateSession({
       options: { ownItems?: AnnotateItem[]; open?: boolean } = {},
     ) => {
       const { scope: currentScope, pageUrl: currentPage } = optionsRef.current;
-      const draft = annotateDraftFor(currentScope, currentPage);
-      if (draft) setAnnotateDraft(currentScope, currentPage, null);
+      const draft = annotateDraftFor(currentScope, currentPage, optionsRef.current.place);
+      if (draft) setAnnotateDraft(currentScope, currentPage, null, optionsRef.current.place);
       const segments: AnnotateSegment[] = [...(draft?.segments ?? [])];
       if (segments.length > 0) {
         const last = segments[segments.length - 1];
@@ -448,19 +459,19 @@ export function useAnnotateSession({
     // nothing to go back to.
     if (
       stashedFrom &&
-      annotatePageKey(stashedFrom) !== pageKey &&
-      annotateDraftFor(scope, stashedFrom)
+      pages.key(stashedFrom) !== pageKey &&
+      annotateDraftFor(scope, stashedFrom, place)
     ) {
       showCard({
         tone: "neutral",
-        title: `Draft note kept on ${annotatePageLabel(stashedFrom, pageUrl)}`,
+        title: `Draft note kept on ${pages.label(stashedFrom, pageUrl)}`,
         actions: [{ label: "Go back", onClick: () => {
           setCard(null);
           optionsRef.current.onNavigate(stashedFrom);
         } }],
       });
     }
-    if (!noteRef.current && annotateDraftFor(scope, pageUrl)) openNewNote([], null);
+    if (!noteRef.current && annotateDraftFor(scope, pageUrl, place)) openNewNote([], null);
     // Runs when the page or the mode changes, not on every URL echo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [annotating, pageKey, scope]);
@@ -483,7 +494,7 @@ export function useAnnotateSession({
       setAnnotateDraft(optionsRef.current.scope, current.pageUrl, {
         segments,
         items: mergeItems(current.baseItems, pickItemsRef.current),
-      });
+      }, optionsRef.current.place);
     },
     [segmentsOf],
   );
@@ -555,7 +566,7 @@ export function useAnnotateSession({
   const onPinEvent = useCallback(
     (event: AnnotatePinEvent) => {
       const target = event.id
-        ? annotateNotesFor(optionsRef.current.scope).find((entry) => entry.id === event.id)
+        ? annotateNotesFor(optionsRef.current.scope, optionsRef.current.place).find((entry) => entry.id === event.id)
         : undefined;
       if (event.type === "click") {
         if (target) startEdit(target, event.rect);
@@ -669,7 +680,7 @@ export function useAnnotateSession({
   const createRegion = useCallback(
     (viewportRect: AnnotateRect, scroll: AnnotatePoint, colorIndex: number) => {
       if (!annotatingRef.current) return;
-      const pageKeyNow = annotatePageKey(optionsRef.current.pageUrl);
+      const pageKeyNow = optionsRef.current.place.pages.key(optionsRef.current.pageUrl);
       if (!pageKeyNow) return;
       // A full note takes no more; checked before anything is kept for the
       // region, so a region the note refuses never pushes out a picture.
@@ -871,15 +882,15 @@ export function useAnnotateSession({
       return;
     }
     submitQueuedRef.current = false;
-    const { scope: currentScope } = optionsRef.current;
+    const { scope: currentScope, place: kept } = optionsRef.current;
     const items = mergeItems(current.baseItems, pickItemsRef.current);
     if (current.mode === "edit" && current.noteId) {
-      updateAnnotateNote(currentScope, current.noteId, { segments, items });
+      updateAnnotateNote(currentScope, current.noteId, { segments, items }, kept);
       finishNote();
       return;
     }
     if (multiEdit) {
-      const saved = addAnnotateNote(currentScope, { pageUrl: current.pageUrl, segments, items });
+      const saved = addAnnotateNote(currentScope, { pageUrl: current.pageUrl, segments, items }, kept);
       if (!saved.ok) {
         showCard({
           tone: "warn",
@@ -888,17 +899,18 @@ export function useAnnotateSession({
         });
         return;
       }
-      setAnnotateDraft(currentScope, current.pageUrl, null);
+      setAnnotateDraft(currentScope, current.pageUrl, null, kept);
       finishNote();
       return;
     }
-    const activeChatId = useWorkspaceStore.getState().activeChatId;
+    const activeChatId = optionsRef.current.chat();
     if (activeChatId && isAwayFromChat(activeChatId)) return;
     const staged = stageAnnotateNotesInComposer({
       notes: [{ pageUrl: current.pageUrl, segments, items }],
       activeChatId,
       screenshotOf: annotateScreenshot,
       regionPictureOf: annotateRegionPictureOf,
+      from: kept.pages.from,
     });
     if (!staged.ok) {
       showCard(
@@ -908,7 +920,7 @@ export function useAnnotateSession({
       );
       return;
     }
-    setAnnotateDraft(currentScope, current.pageUrl, null);
+    setAnnotateDraft(currentScope, current.pageUrl, null, kept);
     finishNote();
     const title = browserChatTitle(staged.chatId);
     showCard({
@@ -932,12 +944,12 @@ export function useAnnotateSession({
   const deleteNote = useCallback(() => {
     const current = noteRef.current;
     if (!current?.noteId) return;
-    deleteAnnotateNote(optionsRef.current.scope, current.noteId);
+    deleteAnnotateNote(optionsRef.current.scope, current.noteId, optionsRef.current.place);
     finishNote();
   }, [finishNote]);
 
   const deleteNoteById = useCallback((id: string) => {
-    deleteAnnotateNote(optionsRef.current.scope, id);
+    deleteAnnotateNote(optionsRef.current.scope, id, optionsRef.current.place);
     setPinPreview(null);
   }, []);
 
@@ -1009,10 +1021,10 @@ export function useAnnotateSession({
 
   // ── Send and clear ───────────────────────────────────────
   const sendNotes = useCallback(() => {
-    const { scope: currentScope } = optionsRef.current;
-    const saved = annotateNotesFor(currentScope);
+    const { scope: currentScope, place: kept } = optionsRef.current;
+    const saved = annotateNotesFor(currentScope, kept);
     if (saved.length === 0) return;
-    const activeChatId = useWorkspaceStore.getState().activeChatId;
+    const activeChatId = optionsRef.current.chat();
     if (!activeChatId) {
       showCard({ tone: "neutral", title: "Open a chat to send these notes" });
       return;
@@ -1029,6 +1041,7 @@ export function useAnnotateSession({
       activeChatId,
       screenshotOf: annotateScreenshot,
       regionPictureOf: annotateRegionPictureOf,
+      from: kept.pages.from,
     });
     if (!staged.ok) {
       showCard(
@@ -1038,7 +1051,7 @@ export function useAnnotateSession({
       );
       return;
     }
-    const taken = takeAnnotateNotes(currentScope);
+    const taken = takeAnnotateNotes(currentScope, kept);
     const title = browserChatTitle(staged.chatId);
     const count = taken.length === 1 ? "1 note" : `${taken.length} notes`;
     showCard({
@@ -1046,7 +1059,7 @@ export function useAnnotateSession({
       title: title ? `Added ${count} to ${title}` : `Added ${count} to the chat`,
       actions: [
         { label: "Undo", onClick: () => {
-          restoreAnnotateNotes(currentScope, taken);
+          restoreAnnotateNotes(currentScope, taken, kept);
           setCard(null);
         } },
         { label: "Open chat", onClick: () => {
@@ -1058,14 +1071,14 @@ export function useAnnotateSession({
   }, [showCard, openChat]);
 
   const clearNotes = useCallback(() => {
-    const { scope: currentScope } = optionsRef.current;
-    const taken = takeAnnotateNotes(currentScope);
+    const { scope: currentScope, place: kept } = optionsRef.current;
+    const taken = takeAnnotateNotes(currentScope, kept);
     if (taken.length === 0) return;
     showCard({
       tone: "neutral",
       title: taken.length === 1 ? "Cleared 1 note" : `Cleared ${taken.length} notes`,
       actions: [{ label: "Undo", onClick: () => {
-        restoreAnnotateNotes(currentScope, taken);
+        restoreAnnotateNotes(currentScope, taken, kept);
         setCard(null);
       } }],
     });
@@ -1075,7 +1088,7 @@ export function useAnnotateSession({
    * page opens that page. */
   const openListedNote = useCallback(
     (target: AnnotateNote) => {
-      if (target.pageUrl === annotatePageKey(optionsRef.current.pageUrl)) {
+      if (target.pageUrl === optionsRef.current.place.pages.key(optionsRef.current.pageUrl)) {
         startEdit(target, null);
         return;
       }
@@ -1140,7 +1153,9 @@ export function useAnnotateSession({
   return {
     notes,
     pageNotes,
+    pages,
     multiEdit,
+    setMultiEdit,
     note,
     noteItems,
     noteHasText,

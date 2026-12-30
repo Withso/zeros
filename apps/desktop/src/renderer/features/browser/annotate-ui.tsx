@@ -51,7 +51,6 @@ import { useBrowserTabNoticeHost } from "./browser-frame-notices";
 import { BROWSER_FEEDBACK_MS, useBrowserNotice } from "./browser-notice-store";
 import {
   annotateItemLabel,
-  annotatePageLabel,
   noteItemsInOrder,
   segmentsText,
   type AnnotateNote,
@@ -61,7 +60,6 @@ import { AnnotateNoteEditor } from "./annotate-note-editor";
 import type { AnnotateTool } from "./annotate-region";
 import { AnnotateRegionLayer } from "./annotate-region-layer";
 import { annotatePillClasses } from "./annotate-pill-classes";
-import { setAnnotateMultiEdit } from "./annotate-notes-store";
 import { useSendKeyNames } from "../settings/send-key";
 import type { AnnotateSession } from "./use-annotate-session";
 
@@ -196,7 +194,7 @@ export function AnnotateNotesMenu({ session, pageUrl }: { session: AnnotateSessi
         {groups.map(([page, notes]) => (
           <DropdownMenuGroup key={page}>
             <DropdownMenuLabel className="truncate font-mono">
-              {annotatePageLabel(page, pageUrl)}
+              {session.pages.label(page, pageUrl)}
               {page === currentKey ? " · this page" : ""}
             </DropdownMenuLabel>
             {notes.map((note) => {
@@ -327,26 +325,16 @@ export interface AnnotateToolbarProps {
 }
 
 /** The whole toolbar row while Annotate is on: leave, one hint line, Send
- * with the note count once there are notes, and the menu. No Back, Forward
- * or Reload; Canvas and picture in picture move into the menu. While Space
- * hands the page its clicks the row goes grey. */
-export function AnnotateToolbar({
-  session,
-  pageUrl,
-  electron,
-  onLeave,
-  canvasUnavailable,
-  onCanvas,
-  canFloat,
-  floating,
-  onFloat,
-  onReload,
-  deviceToolbar,
-  deviceToolbarUnavailable,
-  onToggleDeviceToolbar,
-  appearance,
-  onAppearanceChange,
-}: AnnotateToolbarProps) {
+ * with the note count once there are notes, and the menu, whose last row
+ * leaves too. While Space hands the page its clicks the row goes grey. */
+export function AnnotateBar({ session, pageUrl, onLeave, menuLabel, menuDisabled = false, menu }: {
+  session: AnnotateSession;
+  pageUrl: string;
+  onLeave: () => void;
+  menuLabel: string;
+  menuDisabled?: boolean;
+  menu: React.ReactNode;
+}) {
   const held = session.spaceHeld;
   const tone = held ? undefined : "accent";
   const count = session.notes.length;
@@ -401,12 +389,53 @@ export function AnnotateToolbar({
       <DropdownMenu>
         <Tooltip label="More">
           <DropdownMenuTrigger asChild>
-            <IconButton tone={tone} disabled={!electron} label="More browser actions">
+            <IconButton tone={tone} disabled={menuDisabled} label={menuLabel}>
               <MoreHorizontal size={14} />
             </IconButton>
           </DropdownMenuTrigger>
         </Tooltip>
         <DropdownMenuContent align="end" className="w-60">
+          {menu}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={onLeave}>
+            <X aria-hidden="true" />
+            <span className="flex-1">{ANNOTATE_LEAVE_LABEL}</span>
+            {leaveKeys && <DropdownMenuShortcut>{leaveKeys}</DropdownMenuShortcut>}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </PanelHeader>
+  );
+}
+
+/** The Browser's row. No Back, Forward or Reload; Canvas and picture in
+ * picture move into the menu. */
+export function AnnotateToolbar({
+  session,
+  pageUrl,
+  electron,
+  onLeave,
+  canvasUnavailable,
+  onCanvas,
+  canFloat,
+  floating,
+  onFloat,
+  onReload,
+  deviceToolbar,
+  deviceToolbarUnavailable,
+  onToggleDeviceToolbar,
+  appearance,
+  onAppearanceChange,
+}: AnnotateToolbarProps) {
+  return (
+    <AnnotateBar
+      session={session}
+      pageUrl={pageUrl}
+      onLeave={onLeave}
+      menuLabel="More browser actions"
+      menuDisabled={!electron}
+      menu={
+        <>
           <DropdownMenuItem onSelect={onCanvas} disabledReason={canvasUnavailable}>
             <Palette aria-hidden="true" />
             <span className="flex-1">Canvas mode</span>
@@ -435,15 +464,9 @@ export function AnnotateToolbar({
             {deviceToolbar ? <Check className="text-fg1" aria-hidden="true" /> : null}
           </DropdownMenuItem>
           <BrowserAppearanceMenu appearance={appearance} onAppearanceChange={onAppearanceChange} />
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={onLeave}>
-            <X aria-hidden="true" />
-            <span className="flex-1">{ANNOTATE_LEAVE_LABEL}</span>
-            {leaveKeys && <DropdownMenuShortcut>{leaveKeys}</DropdownMenuShortcut>}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </PanelHeader>
+        </>
+      }
+    />
   );
 }
 
@@ -548,7 +571,7 @@ function NotePopover({ session, size }: { session: AnnotateSession; size: { widt
             Multi-edit
             <Switch
               checked={session.multiEdit}
-              onCheckedChange={(checked) => setAnnotateMultiEdit(checked)}
+              onCheckedChange={(checked) => session.setMultiEdit(checked)}
               aria-label="Multi-edit"
             />
           </label>
@@ -670,9 +693,14 @@ export function AnnotateFrameLayer({ session, around = false }: { session: Annot
  * hovered or focused; warnings and errors stay until closed. Call it from a
  * component inside the tab frame, which provides the stack. */
 export function useAnnotateCardNotice(session: AnnotateSession): void {
+  useAnnotateCards(session, useBrowserTabNoticeHost());
+}
+
+/** The same in the card stack of `host`. */
+export function useAnnotateCards(session: AnnotateSession, host: string | null): void {
   const card = session.card;
   useBrowserNotice(
-    useBrowserTabNoticeHost(),
+    host,
     card
       ? {
           id: `annotate:${card.id}`,
