@@ -12,7 +12,8 @@ import { RuntimeClient } from "../../../platform/bridge/ws-client";
 import { useWorkspaceStore } from "../../../state/workspace-store";
 import { AgentSessionsProvider } from "../sessions-provider";
 import { retryAgentTurn } from "../retry-agent-turn";
-import { createMemoryLocalQueueJournal, setLocalQueueJournalForTests } from "../local-queue-journal";
+import { chatUnreadState, startChatUnreadTracking } from "../chat-unread";
+import { createMemoryLocalQueueJournal, localQueueJournal, setLocalQueueJournalForTests } from "../local-queue-journal";
 import { LimitResumeController } from "../limit-resume-controller";
 import { getLimitResumes, LIMIT_RESUME_TICK_MS } from "../limit-resume";
 import { setResumeAtLimitReset } from "../../settings/resume-at-limit-reset";
@@ -168,6 +169,27 @@ async function retryFirst() {
   }));
   await pass(1);
 }
+
+it("marks a background turn that fails after reload and retries it before the restored follow-up", async () => {
+  await localQueueJournal().write("chat", [{ bubbleId: "next", text: "Second", createdAt: START + 2 }]);
+  useSessionsStore.setState({ sessions: { chat: {
+    ...live, status: "streaming", foregroundTurnId: "turn", messages: stopped.slice(0, 2),
+  } } });
+  await mount();
+  await act(async () => {
+    actions.setRetainedChatIds(["chat"]);
+    await actions.hydrateChat("chat");
+  });
+  expect(actions.getSession("chat")?.queuePauseReason).toBe("reload");
+  stops.push(startChatUnreadTracking());
+  await act(async () => notify({ type: "AGENT_SESSION_UPDATE", chatId: "chat", agentId: "claude",
+    notification: { sessionId: "live", update: { sessionUpdate: "turn_state", turnId: "turn", state: "failed" } } } as never));
+  expect(actions.getSession("chat")?.queuePauseReason).toBe("turn-failed");
+  expect(chatUnreadState("chat")).toBe("failed");
+  expect(agent()).toEqual([]);
+  await retryFirst();
+  expect(agent()).toEqual(["Fix the race", "Second"]);
+});
 
 it("resumes at the limit reset after the failed prompt reply requires a rebind", async () => {
   setResumeAtLimitReset(true);

@@ -1527,7 +1527,7 @@ export function AgentSessionsProvider({
   }, [getStore]);
   pauseFailedQueueRef.current = (chatId) => {
     const queue = sendQueueRef.current;
-    if (queue.get(chatId)?.length && !queue.isPaused(chatId) && isLocalQueueChat(chatId))
+    if (queue.get(chatId)?.length && (!queue.isPaused(chatId) || queue.pauseReason(chatId) === "reload") && isLocalQueueChat(chatId))
       pauseQueue(chatId, "turn-failed", sendingChatsRef.current.get(chatId));
   };
   const saveLocalQueue = useCallback((chatId: string) => {
