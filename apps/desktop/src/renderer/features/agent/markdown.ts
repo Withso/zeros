@@ -379,7 +379,7 @@ function closedFence(raw: string): boolean {
   const opening = /^ {0,3}(`{3,}|~{3,})[^\n]*\n/.exec(raw);
   if (!opening) return false;
   const fence = opening[1];
-  return new RegExp(`\\n {0,3}${fence[0]}{${fence.length},}[ \\t]*$`).test(raw);
+  return new RegExp(`\\n {0,3}${fence[0]}{${fence.length},}[ \\t]*\\n?$`).test(raw);
 }
 
 function markdownSegmentInput(text: string): string {

@@ -75,7 +75,13 @@ describe("a block that is still being written", () => {
     expect(code("~~~sh\nls\n~~~")).toEqual(["ls"]);
   });
 
+  it.each(["\n", "\r\n", "\n\n", "\nThen go on", "  \nThen go on"])("can run whatever follows its last line: %j", rest => {
+    expect(code(`Run:\n\n\`\`\`bash\nls\n\`\`\`${rest}`)).toEqual(["ls"]);
+    expect(code(`Run:\n\n\`\`\`bash\nls\n\`\`\`${rest}`, false)).toEqual(["ls"]);
+  });
+
   it("can't run when the reply ended before its last line", () => {
     expect(code("```bash\nrm -rf build", false)).toEqual([null]);
+    expect(code("```bash\nrm -rf build\n", false)).toEqual([null]);
   });
 });
