@@ -349,6 +349,10 @@ const writes = async (words: string) => { const field = note()!.querySelector<HT
 const steps = async () => { await act(async () => { note()!.querySelector("[contenteditable]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })); }); await flush(); };
 const space = (type: "keydown" | "keyup") => act(async () => { document.body.dispatchEvent(new KeyboardEvent(type, { key: " ", bubbles: true })); });
 const later = (ms: number) => act(async () => { await new Promise(done => setTimeout(done, ms)); });
+/** Waits as long as this computer needs for it. */
+const until = async (there: () => boolean) => { for (let turn = 0; turn < 200 && !there(); turn += 1) await later(20); expect(there()).toBe(true); };
+/** Waits until nothing more is counted. */
+const rests = async (count: () => number) => { for (let was = -1; was !== count();) { was = count(); await later(400); } };
 /** What reached the box of the chat, in letters. */
 async function staged() {
   const got: Array<[string, string]> = [], files: File[] = [];
@@ -463,6 +467,7 @@ it("takes few pictures of a page that stands still, and none that nobody sees", 
   expect(pictures()).toBe(0);
   // Seen again it's shown as it is now.
   await show(tab.id);
+  await until(() => pictures() > 0);
   await later(300);
   expect(pictures()).toBe(1);
   // The same goes for a window that nobody sees.
@@ -503,25 +508,25 @@ it("lets go of each picture as soon as the next one is there", async () => {
 
 it("shows the pins as they are once the page has marked them, and nothing it marks unasked", async () => {
   const { frame } = await changes(""), pictures = () => did("still").length;
-  await later(300);
+  await rests(pictures);
   const marked = pictures();
   await hears(frame, "pins-status", { pins: [] });
-  await later(50);
-  expect(pictures()).toBe(marked + 1);
+  await until(() => pictures() > marked);
   await later(1_000);
   await hears(frame, "pins-status", { pins: [] });
-  await later(50);
+  await later(300);
   expect(pictures()).toBe(marked + 1);
 });
 
 it("takes few pictures of a page that goes on loading something", async () => {
   const { frame } = await mount(CART), began = performance.now();
   for (let count = 0; count < 60; count += 1) { await says(frame, { loading: count % 2 === 0 }); await later(5); }
+  const taken = did("picture").length;
   await says(frame, { url: "http://localhost:5173/pay" });
   const most = 1 + (performance.now() - began) / 250;
   expect([did("picture").length > 0, did("picture").length <= most]).toEqual([true, true]);
   // The last one is of what is there now.
-  const taken = did("picture").length;
+  await until(() => did("picture").length > taken);
   await later(300);
   expect(did("picture").length).toBe(taken + 1);
 });
