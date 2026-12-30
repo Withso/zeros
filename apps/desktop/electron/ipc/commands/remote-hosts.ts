@@ -7,6 +7,7 @@ import { localProfileRoot } from "../../remote-hosts/local-carrier";
 import { accountControllerRoot } from "../../remote-hosts/controller-identity";
 import { clearLeftFiles, tidyAllPromptFiles } from "../../remote-hosts/prompt-files";
 import { forgetSaved as forgetSavedIn } from "../../remote-hosts/workspace-storage";
+import type { TabDownloads } from "../../browser/tab-downloads";
 import { PageTabs } from "../../remote-hosts/page-tabs";
 import { pageLooks, pageViews } from "../../remote-hosts/page-views";
 import { RemotePages } from "../../remote-hosts/remote-pages";
@@ -160,10 +161,13 @@ let noticeSink: RemoteNoticeSink | null = null;
 export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = sink; }
 const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: (prefix, about) => noticeSink?.close(prefix, about) });
 
+let downloads: TabDownloads | null = null;
+/** Before a window can open a page. */
+export function askForRemoteDownloads(tabs: TabDownloads): void { downloads = tabs; }
 /** Pages that run on the person's computers, each in a session of its own. */
 const pages = new RemotePages({ ...pageViews, line: (account, hostId) => service.pageLine(account, hostId) });
 const tabs = new PageTabs({
-  pages, ...pageLooks(getMainWindow), media: macMediaAccess(),
+  pages, ...pageLooks(getMainWindow), media: macMediaAccess(), downloads: () => downloads,
   closedOff: ({ account }, hostId, workspaceId) => service.closedOff(account, hostId, workspaceId),
   allowed: ({ account }, hostId, workspaceId) => service.mayOpenPages(account, hostId, workspaceId),
   tell: (owner, name, payload) => sendOwnerEvent(owner, { name, payload }),
@@ -175,7 +179,7 @@ export function sweepRemotePages(): void {
 
 service = new RemoteHostsService({
   online: () => net.isOnline(),
-  pages: { clear: (...what) => { tabs.forget(...what); pages.clear(...what); }, keep: (...what) => pages.keep(...what), leave: () => tabs.leave(), moved: (...where) => tabs.moved(...where) },
+  pages: { clear: (...what) => { tabs.forget(...what); pages.clear(...what); }, keep: (...what) => pages.keep(...what), leave: signedOut => tabs.leave(signedOut), moved: (...where) => tabs.moved(...where) },
   ownComputers: () => { const owner = signedInIdentity(); return owner && machinesOf(owner).adding; },
   consent: process.platform === "darwin" ? {
     devices: localDevicesAt(),
@@ -621,6 +625,7 @@ export const remoteHostsPage: CommandHandler = async (args, event) => {
     case "back": tab?.back(); return !!tab;
     case "forward": tab?.forward(); return !!tab;
     case "reload": case "hard-reload": tab?.reload(asked.do === "hard-reload"); return !!tab;
+    case "renew": tab?.renew(); return !!tab;
     case "stop": tab?.stop(); return !!tab;
     case "again": tab?.again(); return !!tab;
     case "stay": case "leave": tab?.goOn(asked.do === "leave"); return !!tab;

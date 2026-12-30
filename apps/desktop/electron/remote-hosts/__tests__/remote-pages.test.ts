@@ -12,6 +12,8 @@ import { RemotePages, type PageHome, type PageView, type RemotePagesDeps } from 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const clean of cleanups.splice(0).reverse()) await clean(); });
 const studio: PageHome = { account: "arun", hostId: "studio" };
+/** Longer than anything here takes that isn't to happen. */
+const settled = () => new Promise(done => setTimeout(done, 60));
 
 /** Electron's part, with every step noted down in order. */
 function world(change: Partial<RemotePagesDeps<View>> = {}, root = mkdtempSync(path.join(tmpdir(), "zrp-"))) {
@@ -60,7 +62,9 @@ function world(change: Partial<RemotePagesDeps<View>> = {}, root = mkdtempSync(p
   };
   const pages = new RemotePages(deps), list = () => JSON.parse(readFileSync(path.join(root, "pages.json"), "utf8")) as (PageHome & { name: string; gone?: true })[];
   cleanups.push(() => Promise.all(views.map(view => view.webContents?.close())));
-  return { root, pages, log, views, sessions, proxies, list, reached: () => { const was = reached; reached = []; return was; }, folders: () => readdirSync(partitions), get routes() { return routes; } };
+  /** A file that begins to load in the session made first. */
+  const loads = () => { const item = new EventEmitter(); [...sessions.values()][0]!.emit("will-download", {}, item); return item; };
+  return { root, pages, log, views, sessions, proxies, list, loads, reached: () => { const was = reached; reached = []; return was; }, folders: () => readdirSync(partitions), get routes() { return routes; } };
 }
 interface Handlers {
   asks?: (contents: unknown, permission: string, answer: (granted: boolean) => void, details: object) => void;
@@ -178,6 +182,38 @@ describe.runIf(process.platform !== "win32")("the session of another computer's 
     expect([w.views.every(view => !view.webContents), w.log.includes("cleared"), w.list().some(({ gone }) => gone)]).toEqual([true, false, false]);
     await w.pages.open(studio, "one");
     expect(w.sessions.size).toBe(2);
+  });
+
+  it("keeps the way out while a file still loads, also when its page is gone, and leads nobody else there", async () => {
+    const w = world(), page = await w.pages.open(studio, "one"), first = w.loads(), second = w.loads();
+    w.log.length = 0;
+    await page.close();
+    expect(w.log).toEqual(["page closed"]);
+    await expect(w.routes.computer(5173)).rejects.toMatchObject({ reason: "offline" });
+    first.emit("done");
+    await settled();
+    expect(w.log).toEqual(["page closed"]);
+    second.emit("done");
+    await vi.waitFor(() => expect(w.log).toEqual(["page closed", "nowhere", "connections closed", "port free"]));
+  });
+
+  it("goes on over the same way out when a page comes while a file loads, and stays for that page", async () => {
+    const w = world(), page = await w.pages.open(studio, "one"), file = w.loads();
+    await page.close();
+    w.log.length = 0;
+    await w.pages.open(studio, "one");
+    file.emit("done");
+    await settled();
+    expect([w.log, w.proxies.length]).toEqual([["page"], 1]);
+  });
+
+  it("waits for no file when its computer goes", async () => {
+    const w = world(), page = await w.pages.open(studio, "one");
+    w.loads();
+    await page.close();
+    w.log.length = 0;
+    w.pages.clear("arun", "studio");
+    await vi.waitFor(() => expect(w.log).toEqual(["nowhere", "connections closed", "port free", "cleared"]));
   });
 
   it("is one of its own for each computer, account and closed-off workspace, and the same one again after a restart", async () => {

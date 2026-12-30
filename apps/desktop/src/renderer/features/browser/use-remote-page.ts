@@ -103,7 +103,7 @@ export function useRemotePage({ tab, folder, url, reach, appearance, openLink }:
       const timer = setInterval(again, 3_000);
       return () => clearInterval(timer);
     }
-    if (before !== "here" && isLoopbackUrl(now.current.url) && (before === "away" || now.current.failed !== null)) void askRemotePage({ do: "reload", tab });
+    if (before !== "here" && isLoopbackUrl(now.current.url) && (before === "away" || now.current.failed !== null)) void askRemotePage({ do: "renew", tab });
   }, [reach, offline, tab]);
 
   const tell = useCallback<RemotePage["tell"]>(what => askRemotePage({ do: what, tab }), [tab]);

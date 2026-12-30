@@ -1520,7 +1520,8 @@ export class RemoteHostsService {
     controller?.shutdown();
     this.deps.registrations?.stop();
     this.deps.notices?.clear();
-    this.deps.pages?.leave();
+    // Another account in front is no sign-out.
+    this.deps.pages?.leave(!!owner && (this.retiring.has(identityKey(owner)) || this.deps.signedIn?.(owner.account) === false));
     // Only a document that still exists is told; a reloaded or closed one gets nothing.
     if (owner && tell) this.deps.emit(owner, { kind: "hosts", enabled: false, hosts: [] });
   }

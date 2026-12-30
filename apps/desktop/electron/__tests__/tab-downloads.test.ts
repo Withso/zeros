@@ -218,6 +218,98 @@ describe("cards of a tab", () => {
   });
 });
 
+describe("a tab whose page runs on another computer", () => {
+  const ELSEWHERE = "zeros-browser-elsewhere:tab-1";
+  const goes = (contents: EventEmitter, url: string) => {
+    contents.emit("did-start-navigation", { frame: null, isMainFrame: true, isSameDocument: false });
+    contents.emit("did-frame-navigate", {}, url, 200, "OK", true, 1, 1);
+  };
+  const view1 = (session: EventEmitter, name = ELSEWHERE, url = "http://localhost:3000/orders") => {
+    const contents = Object.assign(new EventEmitter(), { mainFrame: frame("", url, null), focusedFrame: null, session, getTitle: () => "Orders there" });
+    page.tabs.watchPage(contents as unknown as WebContents, name);
+    goes(contents, url);
+    return contents;
+  };
+  const starts = (session: EventEmitter, contents: EventEmitter | undefined, input: { url?: string; initiator?: string } = {}) => {
+    const event = { preventDefault: vi.fn() }, before = page.started.length;
+    session.emit("will-download", event, {
+      getURL: () => input.url ?? "http://localhost:3000/report.csv", getInitiatorOrigin: () => input.initiator ?? "http://localhost:3000",
+    }, contents, null);
+    return { event, source: page.started[before] };
+  };
+
+  it("asks in that tab with the address it shows, and names a file after its title", async () => {
+    const there = new EventEmitter(), contents = view1(there);
+    for (const url of ["http://localhost:3000/a.csv", "blob:http://localhost:3000/1", "data:text/csv,a", "blob:null/1"]) {
+      const { source } = starts(there, contents, { url });
+      expect([source!.key, source!.site(url)]).toEqual([ELSEWHERE, "http://localhost:3000"]);
+      expect(await source!.title()).toBe("Orders there");
+    }
+    expect([there.listenerCount("will-download"), new Set(page.started).size]).toEqual([1, 1]);
+    page.started[0]!.show(view("ask"));
+    expect(page.emitted).toEqual([{ ...view("ask"), frameName: ELSEWHERE }]);
+    expect(page.tabs.answer("download-1", true, 1)).toBe(true);
+  });
+
+  it("keeps the same address on this Mac and on two computers apart, also when the page has moved on", () => {
+    page.shows(frame("zeros-browser-tab-7", "http://localhost:3000/", page.mainFrame));
+    const studio = new EventEmitter(), mini = new EventEmitter();
+    view1(studio);
+    view1(mini, "zeros-browser-elsewhere:tab-2");
+    expect(starts(studio, undefined).source!.key).toBe(ELSEWHERE);
+    expect(starts(mini, undefined).source!.key).toBe("zeros-browser-elsewhere:tab-2");
+    expect(page.start(null, { initiator: "http://localhost:3000", contents: null }).source!.key).toBe("zeros-browser-tab-7");
+    expect(starts(studio, undefined, { initiator: "http://localhost:4000" }).event.preventDefault).toHaveBeenCalledOnce();
+    // Nothing of the app itself is ever loaded there.
+    expect(starts(studio, undefined, { initiator: "" }).event.preventDefault).toHaveBeenCalledOnce();
+  });
+
+  it("counts a click in the page", () => {
+    const contents = view1(new EventEmitter()), press = vi.spyOn(page.clicks, "press");
+    contents.emit("before-mouse-event", {}, { type: "mouseUp", clickCount: 1 });
+    contents.emit("before-input-event", {}, { type: "keyDown", key: "Enter" });
+    contents.emit("before-input-event", {}, { type: "keyDown", key: "a" });
+    expect(press.mock.calls).toEqual([[ELSEWHERE], [ELSEWHERE]]);
+  });
+
+  it("counts where the person sends it, and not where the page goes by itself", () => {
+    const there = new EventEmitter(), contents = view1(there), isNew = () => starts(there, contents).source!.isNewClick(false);
+    expect([isNew(), isNew()]).toEqual([true, false]);
+    goes(contents, "http://localhost:3000/orders");
+    expect(isNew()).toBe(false);
+    page.tabs.send(ELSEWHERE);
+    expect([isNew(), isNew()]).toEqual([true, false]);
+    contents.emit("did-frame-navigate", {}, "https://ads.example/", 200, "OK", false, 1, 2);
+    expect(isNew()).toBe(false);
+    // The page that arrives is another one than the page it was sent from.
+    goes(contents, "http://localhost:3000/orders");
+    expect([isNew(), isNew()]).toEqual([true, false]);
+  });
+
+  it("is no preview of this Mac, also at the same address", () => {
+    page.grants.set("http://localhost:3000", "account-1");
+    const there = new EventEmitter(), { source } = starts(there, view1(there));
+    page.downloads.sources.mockReturnValue([source!]);
+    expect(source!.site("http://localhost:3000/report.csv")).toBe("http://localhost:3000");
+    page.tabs.signOut("account-1");
+    expect(page.downloads.stopAll).not.toHaveBeenCalled();
+  });
+
+  it("ends its questions when it may not be seen any more, and also what loads when the person signs out", () => {
+    const there = new EventEmitter(), { source } = starts(there, view1(there)), { source: closed } = starts(there, view1(there, "zeros-browser-elsewhere:tab-2"));
+    const { source: local } = page.start(frame("zeros-browser-tab-7", "http://localhost:3000/", page.mainFrame));
+    page.downloads.sources.mockReturnValue([source!, closed!, local!]);
+    page.tabs.closeTabs(["zeros-browser-elsewhere:tab-2"]);
+    page.downloads.leave.mockClear();
+    page.tabs.leavePages(false);
+    expect([page.downloads.leave.mock.calls, page.downloads.stopAll.mock.calls]).toEqual([[[source, { stopLoading: false }]], []]);
+    page.tabs.leavePages(true);
+    expect(page.downloads.stopAll.mock.calls).toEqual([[source], [closed]]);
+    // The tab goes on, with a new page.
+    expect(starts(there, view1(there)).source).not.toBe(source);
+  });
+});
+
 describe("clicks", () => {
   it("counts a click for the page it went to", () => {
     const tab = frame("zeros-browser-tab-1", "http://localhost:3000/", page.mainFrame);

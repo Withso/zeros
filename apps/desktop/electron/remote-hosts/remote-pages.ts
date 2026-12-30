@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { PermissionCheckHandlerHandlerDetails, PermissionRequest, Session, WebContents } from "electron";
+import type { DownloadItem, PermissionCheckHandlerHandlerDetails, PermissionRequest, Session, WebContents } from "electron";
 import { z } from "zod";
 import { readPrivateFile, writePrivateFile } from "../../src/engine/host/private-file";
 import { ensurePrivateDirectory } from "./controller-identity";
@@ -134,12 +134,14 @@ export class RemotePages<View extends PageView> {
   }
 }
 
-/** One computer's pages, which share a session. It has a way out only while one of them is open. */
+/** One computer's pages, which share a session. It has a way out only while one of them is open, or a file of one still loads. */
 class Site<View extends PageView> {
   private session: Session | null = null;
   private proxy: PageProxy | null = null;
   /** The session was led to this proxy, and that was proven. */
   private ready = false;
+  /** Files that still load. A person closes the tab of a download that goes on. */
+  private readonly loads = new Set<DownloadItem>();
   /** In the order in which they were looked at last. A view doesn't name its page any more once that is gone. */
   private readonly pages = new Map<View, { workspaceId: string; tab: PageTab; webContents: PageView["webContents"]; gone: Promise<void> }>();
   private turn: Promise<unknown> = Promise.resolve();
@@ -160,7 +162,7 @@ class Site<View extends PageView> {
       if (!this.ready) try { await this.start(); } catch (error) { await this.stop().catch(() => {}); throw error; }
       const view = this.deps.view(this.session!), { webContents } = view;
       // However it goes.
-      const gone = new Promise<void>(done => webContents.once("destroyed", () => { this.pages.delete(view); done(); void this.next(async () => { if (!this.pages.size) await this.stop(); }).catch(() => {}); }));
+      const gone = new Promise<void>(done => webContents.once("destroyed", () => { this.pages.delete(view); done(); this.rest(); }));
       this.pages.set(view, { workspaceId, tab, webContents, gone });
       // Nothing of a page goes past the proxy, a call between browsers included.
       webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
@@ -178,6 +180,9 @@ class Site<View extends PageView> {
       };
     });
   }
+
+  /** Without a page, a file that still loads keeps the connection it has, and nothing gets a new one. */
+  private rest(): void { void this.next(async () => { if (!this.pages.size && !this.loads.size) await this.stop(); }).catch(() => {}); }
 
   /** The way out stands and is proven before there is a page that could ask for anything. */
   private async start(): Promise<void> {
@@ -216,6 +221,7 @@ class Site<View extends PageView> {
     await this.lead(session, NOWHERE);
     session.setPermissionRequestHandler((contents, permission, answer, details) => { if (!this.tabOf(contents)?.asks?.(permission, details, answer)) answer(false); });
     session.setPermissionCheckHandler((contents, permission, origin, details) => this.tabOf(contents)?.may?.(permission, origin, details) ?? false);
+    session.on("will-download", (_event, item) => { this.loads.add(item); item.once("done", () => { this.loads.delete(item); this.rest(); }); });
     return session;
   }
 

@@ -57,7 +57,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
   });
   const seen: Array<{ now: () => boolean; gone: number }> = [];
   let closedOff: () => boolean = () => false;
-  const links: ((url: string) => void)[] = [];
+  const links: ((url: string) => void)[] = [], files: unknown[][] = [];
   const tabs = new PageTabs({
     pages: {
       leave: () => {},
@@ -69,6 +69,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
         return { view: { get webContents() { return contents.gone ? undefined : contents; }, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async () => contents.close() };
       },
     },
+    downloads: () => ({ watchPage: (contents, name) => { files.push(["watch", name, views.indexOf(contents as unknown as Contents)]); }, closeTabs: names => { files.push(["no", ...names]); }, leavePages: signedOut => { files.push(["leave", signedOut]); }, send: name => { files.push(["sent", name]); } }),
     allowed: async () => {}, closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
     window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture",
     dress: (contents, openHere, onScreen) => { const sight = { now: onScreen, gone: 0 }; seen.push(sight); links.push(openHere); (contents as unknown as Contents).calls.push("dressed"); return { outOfSight: () => { sight.gone += 1; }, appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
@@ -76,7 +77,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
   });
   const state = async () => { await new Promise(done => setImmediate(done)); return told.filter(([name]) => name === REMOTE_PAGE_EVENT).at(-1)?.[1] as RemotePageState; };
   const open = async (url: string) => { const was = views.length; expect(tabs.open(owner, { ...at, url })).toBe(true); await vi.waitFor(() => expect(views.at(-1)?.calls.some(call => call.startsWith("load"))).toBe(true)); return { page: views.at(-1)!, fresh: views.length > was }; };
-  return { tabs, tab: () => tabs.get(at.tab)!, told, links, seen, views, opened, window, shown, state, open, allow: (now: () => boolean) => { closedOff = now; } };
+  return { tabs, tab: () => tabs.get(at.tab)!, told, links, files, seen, views, opened, window, shown, state, open, allow: (now: () => boolean) => { closedOff = now; } };
 }
 const refuse = (w: ReturnType<typeof world>, port: number | null, reason: ConstructorParameters<typeof PageRefused>[0], resetIn?: number) => w.opened.at(-1)!.tab.refused!(port, new PageRefused(reason, resetIn));
 
@@ -406,7 +407,7 @@ it("gives the window back when a page in full screen closes itself, and the next
 it.each([
   ["its right is taken", (w: ReturnType<typeof world>) => w.tabs.moved("studio", [], ["shop"])],
   ["its tab closes", (w: ReturnType<typeof world>) => w.tabs.close(at.tab)],
-  ["the person signs out", (w: ReturnType<typeof world>) => w.tabs.leave()],
+  ["the person signs out", (w: ReturnType<typeof world>) => w.tabs.leave(true)],
 ])("gives the window back when %s while its page is in full screen", async (_, ends) => {
   const { w, page } = await idle();
   fills(w, page);
@@ -575,7 +576,72 @@ it("ends every page with the window or the person, and tells nobody of it", asyn
   w.tab().show(place);
   await w.state();
   const before = w.told.length;
-  w.tabs.leave();
+  w.tabs.leave(false);
   await w.state();
   expect([page.gone, w.shown.size, w.tabs.get(at.tab), w.told.length]).toEqual([true, 0, undefined, before]);
+});
+
+it("has the files of a page asked for in its tab, before the page asks for anything", async () => {
+  const w = world();
+  await w.open("http://localhost:5173/");
+  expect(w.files).toEqual([["watch", at.tab, 0]]);
+  // Its tab may only be out of sight. The window says when it closed.
+  w.tabs.close(at.tab);
+  expect(w.files).toHaveLength(1);
+});
+
+it("answers a page's open question about a file with no once the person may not see it any more", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/");
+  page.starts("http://localhost:5173/");
+  page.comes("http://localhost:5173/");
+  refuse(w, 5173, "full-terminal-required");
+  expect(w.files.at(-1)).toEqual(["no", at.tab]);
+  w.files.length = 0;
+  w.tabs.forget("arun", "studio");
+  expect(w.files).toEqual([["no", at.tab]]);
+});
+
+it("counts what the person does to a page from outside it like a click in it, and nothing that the app does", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/"), tab = w.tab(), sent = () => w.files.splice(0).filter(([what]) => what === "sent").length;
+  expect(sent()).toBe(0);
+  page.comes("http://localhost:5173/");
+  for (const act of [() => tab.back(), () => tab.forward(), () => tab.reload(false), () => tab.reload(true), () => w.tabs.open(owner, { ...at, url: "http://localhost:5173/cart" })]) {
+    act();
+    expect(sent()).toBe(1);
+  }
+  // It loads anew because its computer is back.
+  tab.renew();
+  expect([sent(), page.calls.filter(call => call === "reload").length]).toEqual([0, 2]);
+  refuse(w, 5173, "paused", 60_000);
+  tab.again();
+  tab.moved();
+  await w.state();
+  expect(sent()).toBe(0);
+});
+
+it("counts the answer to a page that asks before it is left, only when it is left", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/"), tab = w.tab();
+  page.comes("http://localhost:5173/");
+  tab.back();
+  page.asks();
+  w.files.length = 0;
+  tab.goOn(false);
+  expect(w.files).toEqual([]);
+  tab.back();
+  page.asks();
+  w.files.length = 0;
+  tab.goOn(true);
+  expect(w.files).toEqual([["sent", at.tab]]);
+});
+
+it("ends the questions of its pages with the window, and says whether the person signed out", async () => {
+  const w = world({ tell: () => {} });
+  for (const signedOut of [false, true]) {
+    await w.open("http://localhost:5173/");
+    w.tabs.leave(signedOut);
+  }
+  await w.open("http://localhost:5173/");
+  // The next document of the same window.
+  w.tabs.open({ ...owner, document: 2 }, { ...at, url: "http://localhost:5173/" });
+  expect(w.files.filter(([what]) => what === "leave")).toEqual([["leave", false], ["leave", true], ["leave", false]]);
 });

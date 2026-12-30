@@ -7,6 +7,7 @@ import {
   unarchiveWorkspaceForFolder,
   undoArchiveInFlight,
   useArchiveWorkspace,
+  workspaceOwnsFolder,
 } from "../archive-actions";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -614,6 +615,12 @@ describe("downloads of an archived workspace", () => {
     expect(leave).toHaveBeenCalledTimes(1);
     const owns = leave.mock.calls[0]![0];
     expect([target.path, `${target.path}/packages/app`, `${target.path}/nested`, right.path].map(owns)).toEqual([true, true, false, false]);
+  });
+
+  it("are those of a workspace on another computer too, and of no other there", () => {
+    const [key, other] = ["2", "3"].map((nth) => `remote://11111111-1111-4111-8111-111111111111/${nth.repeat(8)}-2222-4222-8222-222222222222`) as [string, string];
+    const there = { ...target, placement: "remote" as const, path: key, repoRoot: key, repoSlug: key };
+    expect([key, other, target.path].map((folder) => workspaceOwnsFolder(there, folder))).toEqual([true, false, false]);
   });
 });
 

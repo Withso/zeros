@@ -18,12 +18,18 @@ async function world() {
   const c = await testController(socketCarrier(() => h.socketPath), { account: ARUN.account });
   await pairWithHarness(h, c, { web: ["read"] });
   let identity: RemoteHostsIdentity | null = ARUN;
+  const held = new Set([ARUN.account]);
   const service = new RemoteHostsService({
-    controller: account => account === ARUN.account ? c.controller : null, authorizer: { entitled: () => true }, identity: () => identity, emit: () => {},
-    pages: { clear: (...asked) => { calls.push(["clear", ...asked]); }, keep: (...asked) => { calls.push(["keep", ...asked]); }, leave: () => { calls.push(["leave"]); }, moved: (...asked) => { calls.push(["moved", ...asked]); } },
+    controller: account => account === ARUN.account ? c.controller : null, authorizer: { entitled: () => true }, identity: () => identity, signedIn: account => held.has(account), emit: () => {},
+    pages: { clear: (...asked) => { calls.push(["clear", ...asked]); }, keep: (...asked) => { calls.push(["keep", ...asked]); }, leave: (...asked) => { calls.push(["leave", ...asked]); }, moved: (...asked) => { calls.push(["moved", ...asked]); } },
   });
   cleanups.push(() => service.signingOut());
-  return { c, service, calls, signOut: () => { service.signingOut(); identity = null; } };
+  const switchTo = (next: RemoteHostsIdentity | null) => {
+    if (next) held.add(next.account); else held.clear();
+    identity = next;
+    service.accountChanged();
+  };
+  return { c, service, calls, switchTo, signOut: () => { service.signingOut(); identity = null; } };
 }
 const why = (line: Promise<unknown>) => line.then(() => null, error => (error as { reason: string }).reason);
 
@@ -52,17 +58,22 @@ it("lets only the app's own window ask for pages, and only the document that is 
   expect(service.pageOwner(OWNER)).toBeNull();
 });
 
-it("keeps what pages kept while a computer is only away, and clears it when it or a closed-off workspace is gone", async () => {
-  const { c, service, calls } = await world();
+it("says to the pages whether the person signed out, or only their window went or another account is in front", async () => {
+  const { service, calls, signOut, switchTo } = await world(), left = () => calls.splice(0).filter(([what]) => what === "leave");
   service.setEnabled(OWNER, true);
-  // Whatever an earlier run left of other computers.
-  expect(calls).toEqual([["keep", "arun", [HOST]]]);
-  await service.connect(OWNER, HOST);
-  await service.disconnect(OWNER, HOST);
-  expect(calls).toHaveLength(1);
-  const workspace = randomUUID();
-  (service as unknown as { accessMoved(hostId: string, access: { changed: []; removed: string[] }): void }).accessMoved(HOST, { changed: [], removed: [workspace] });
-  expect(calls.slice(1)).toEqual([["clear", "arun", HOST, [workspace]], ["moved", HOST, [], [workspace]]]);
-  c.controller.forget(HOST);
-  expect(calls.at(-1)).toEqual(["clear", "arun", HOST]);
+  service.contentsEnded(OWNER.contents);
+  expect(left()).toEqual([["leave", false]]);
+  service.setEnabled(OWNER, true);
+  switchTo({ account: "priya", session: "two" });
+  expect(left()).toEqual([["leave", false]]);
+  switchTo(ARUN);
+  service.setEnabled(OWNER, true);
+  signOut();
+  expect(left()).toEqual([["leave", true]]);
+  // From elsewhere, without a word to this app before.
+  switchTo({ ...ARUN, session: "three" });
+  service.setEnabled(OWNER, true);
+  left();
+  switchTo(null);
+  expect(left()).toEqual([["leave", true]]);
 });

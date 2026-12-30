@@ -8,6 +8,7 @@ import { frameLeaveWatchScript, parseFrameLeaveReport } from "../browser/frame-l
 import { FramePermissionAsks, FrameSitePermissions, classifyFramePermission, type FrameMediaSystemAccess } from "../browser/frame-permissions";
 import { LocalCertificateAllowance, NoticeThrottle, SignInGate, httpOrigin, popupNoticeUrl } from "../browser/page-notices";
 import { PageRefused } from "./page-line";
+import type { TabDownloads } from "../browser/tab-downloads";
 import type { PageTab, RemotePage, RemotePages } from "./remote-pages";
 
 /** The window's document that asked. Nobody else hears of its pages. */
@@ -39,6 +40,8 @@ export interface PageTabsDeps {
    * are set. `openHere`: a link of that computer. */
   dress: (contents: WebContents, openHere: (url: string) => void, onScreen: () => boolean) => { appearance: (to: PageAppearance) => Promise<boolean>; outOfSight: () => void };
   media: FrameMediaSystemAccess | null;
+  /** Who asks for the files that a page starts. Null: the app hasn't begun to. */
+  downloads: () => Pick<TabDownloads, "watchPage" | "closeTabs" | "leavePages" | "send"> | null;
 }
 
 /** What the window lets every page do. */
@@ -87,11 +90,12 @@ export class PageTabs {
   open(owner: PageOwner, { tab, hostId, workspaceId, url }: { tab: string; hostId: string; workspaceId: string; url: string }): boolean {
     const to = there(url);
     if (!to) return false;
-    if (this.owner && (this.owner.account !== owner.account || this.owner.contents !== owner.contents || this.owner.document !== owner.document)) this.leave();
+    if (this.owner && (this.owner.account !== owner.account || this.owner.contents !== owner.contents || this.owner.document !== owner.document)) this.leave(false);
     this.owner = owner;
     let known = this.tabs.get(tab);
     if (known && (known.hostId !== hostId || known.workspaceId !== workspaceId)) { this.close(tab); known = undefined; }
-    if (!known) this.tabs.set(tab, known = new Tab(this, owner, tab, hostId, workspaceId));
+    if (known) known.sent();
+    else this.tabs.set(tab, known = new Tab(this, owner, tab, hostId, workspaceId));
     known.open(to);
     return true;
   }
@@ -104,8 +108,9 @@ export class PageTabs {
   }
 
   /** The window or the person who had them is gone. */
-  leave(): void {
+  leave(signedOut: boolean): void {
     for (const tab of [...this.tabs.keys()]) this.close(tab);
+    this.deps.downloads()?.leavePages(signedOut);
     this.forgetSites(() => true);
     this.owner = null;
     this.deps.pages.leave();
@@ -303,6 +308,7 @@ export class Tab {
 
   private listen(contents: WebContents): void {
     const { deps } = this.tabs, mine = () => this.contents === contents, popups = new NoticeThrottle();
+    deps.downloads()?.watchPage(contents, this.name);
     const history = () => ({ back: contents.navigationHistory.canGoBack(), forward: contents.navigationHistory.canGoForward() });
     contents.setWindowOpenHandler(({ url }) => {
       const to = popupNoticeUrl(there(url) ?? "");
@@ -441,6 +447,7 @@ export class Tab {
     this.unsure = true;
     this.asked += 1;
     this.before = this.doing = this.held = null;
+    this.tabs.deps.downloads()?.closeTabs([this.name]);
     this.set({ holds: false, signIn: null });
     this.fails(why);
     void this.drop();
@@ -471,9 +478,13 @@ export class Tab {
     });
   }
 
-  back(): void { this.does(() => this.contents?.navigationHistory.goBack()); }
-  forward(): void { this.does(() => this.contents?.navigationHistory.goForward()); }
-  reload(hard: boolean): void {
+  /** The person did it, from outside the page. */
+  sent(): void { this.tabs.deps.downloads()?.send(this.name); }
+  back(): void { this.sent(); this.does(() => this.contents?.navigationHistory.goBack()); }
+  forward(): void { this.sent(); this.does(() => this.contents?.navigationHistory.goForward()); }
+  reload(hard: boolean): void { this.sent(); this.renew(hard); }
+  /** Its computer is back, or the person asked. */
+  renew(hard = false): void {
     const { state: { failed, refused, url } } = this;
     if (!this.contents || !this.stands || failed !== null || refused) this.open(url);
     else this.does(() => hard ? this.contents?.reloadIgnoringCache() : this.contents?.reload());
@@ -529,6 +540,7 @@ export class Tab {
     this.held = null;
     this.set({ holds: false });
     if (!leave || !run) return;
+    this.sent();
     this.leaving = true;
     run();
   }
@@ -565,6 +577,7 @@ export class Tab {
   signIn(origin: string, username: string, password: string): boolean {
     if (!this.site?.signIn.provide(origin, username, password)) return false;
     this.set({ signIn: null });
+    this.sent();
     this.contents?.reload();
     return true;
   }
