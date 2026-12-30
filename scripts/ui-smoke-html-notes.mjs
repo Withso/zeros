@@ -8,6 +8,7 @@ const REPORT = "reports/bakery.html", TOGGLE = "Toggle Annotate Mode";
 async function playMain(page) {
   const { PICKER_SCRIPT, HTML_FRAME_BACK_SCRIPT, htmlFrameAloneScript } = await htmlFrameMainScripts();
   const asked = [];
+  let taken = 0;
   await page.exposeFunction("asMain", async (command, args) => {
     asked.push(command);
     if (command === "html-frame:place-picker") {
@@ -21,6 +22,7 @@ async function playMain(page) {
       if (!await page.evaluate(htmlFrameAloneScript(args.frameName, clip))) return { ok: false };
       const picture = await page.screenshot({ clip, animations: "allow" });
       await page.evaluate(HTML_FRAME_BACK_SCRIPT);
+      taken += 1;
       return { ok: true, dataUrl: `data:image/png;base64,${picture.toString("base64")}` };
     }
     // The artifact stays in the frame's own document here; the app's address for it needs the app.
@@ -35,7 +37,7 @@ async function playMain(page) {
       emit: (event, payload) => hears.get(event)?.forEach((hear) => hear(payload)),
     };
   });
-  return { asked, says: (event, payload) => page.evaluate(([name, what]) => window.__ZEROS_NATIVE__.emit(name, what), [event, payload]) };
+  return { asked, taken: () => taken, says: (event, payload) => page.evaluate(([name, what]) => window.__ZEROS_NATIVE__.emit(name, what), [event, payload]) };
 }
 
 /** The parts of the page that both scenarios use. */
@@ -50,11 +52,17 @@ async function start(page, harnessBase) {
   const dialog = page.locator('[role="dialog"][data-slot="dialog-content"]'), largePage = page.frameLocator('[role="dialog"] iframe');
   const bar = page.locator("[data-annotate-toolbar]"), note = page.locator("[data-annotate-note]:visible"), save = note.getByRole("button", { name: "Save note" });
   const sent = () => page.evaluate(() => window.htmlNotes.sent);
-  const pick = async (target, text) => {
-    await expect(async () => { await target.click(); await expect(note).toBeVisible({ timeout: 700 }); }).toPass({ timeout: 6000 });
+  /** One click, as a person does it, once the picker is on. A second one would leave the keyboard in the page, and a note saved
+   * before its picture was taken goes without it. */
+  const pick = async (target, text, options) => {
+    const before = main.taken();
+    await expect(target.locator("xpath=ancestor::body")).toHaveCSS("cursor", "crosshair");
+    await target.click(options);
+    await expect(note.getByRole("textbox", { name: "Note" })).toBeFocused();
+    await expect.poll(main.taken).toBeGreaterThan(before);
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
     if (text) await page.keyboard.type(text);
   };
-
   await open();
   return { main, open, files, filePage, dialog, largePage, bar, note, save, sent, pick };
 }
@@ -74,8 +82,7 @@ export async function runHtmlNotesSmoke({ page, check, harnessBase }) {
   await pick(filePage.locator("td").first(), "Sort by change");
   await save.click();
   await expect(bar.getByRole("button", { name: /Send/ })).toContainText("2");
-  await filePage.locator("button").click();
-  await expect(note).toBeVisible();
+  await pick(filePage.locator("button"));
   check("a click on the page's button makes a note and runs nothing of the page", await filePage.locator("html").evaluate(() => document.title) === "");
   await page.keyboard.type("Half a note");
 
@@ -124,6 +131,8 @@ export async function runHtmlNotesCardSmoke({ page, check, harnessBase }) {
   await expect(bar).toHaveCount(1);
   check("the shortcut starts Annotate in the large view, and not in Files behind it", await dialog.locator("[data-annotate-toolbar]").count() === 1);
   await pick(largePage.locator("h1"), "Say which week this is");
+  const pictures = main.asked.filter((command) => command === "iframe-picker:capture-region").length;
+  check("a click takes one picture", pictures === 1, `${pictures}`);
   const steps = [];
   for (let step = 0; step < 4; step += 1) {
     await page.keyboard.press("Escape");
@@ -143,7 +152,7 @@ export async function runHtmlNotesCardSmoke({ page, check, harnessBase }) {
     && fromCard.files.some((file) => file.text?.includes("\n  artifact: Bakery sales\n  text: Bakery sales\n")) && await page.getByText(/^Added/).count() === 0, JSON.stringify(fromCard).slice(0, 200));
   await large();
   await dialog.getByRole("button", { name: TOGGLE }).click();
-  await expect(async () => { await largePage.locator("p").first().click({ modifiers: ["Alt"] }); await expect(note).toBeVisible({ timeout: 700 }); }).toPass({ timeout: 6000 });
+  await pick(largePage.locator("p").first(), "", { modifiers: ["Alt"] });
   check("⌥ click opens a note there, and nothing goes to the message box", (await sent()).length === 1);
 
   // A page that plays the picker, the person and the app.

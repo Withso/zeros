@@ -18,14 +18,14 @@ vi.mock("../../../shell/sidebar-cloud-mark", () => ({ useCloudWorkspaceStatus: (
 vi.mock("../../../shared/theme/use-theme-variant", () => ({ useThemeVariant: () => "light", useAppThemeRevision: () => 0 }));
 vi.mock("../../../shared/visualize/html", () => ({ htmlArtifactHtml: (html: string, bridge?: boolean) => bridge ? `${html}<!-- bridge -->` : html, visualizationHtml: async () => "<p></p>", liveColors: () => ({}) }));
 const refuses = vi.hoisted(() => new Set<string | null>());
-vi.mock("../../remote-hosts/adds-to-chat", async original => ({ ...await original<object>(), useAddsToChat: (chat: string | null, as: string) => as !== "file" || !refuses.has(chat), isAwayFromChat: (chat: string) => away.has(chat) }));
+vi.mock("../../remote-hosts/adds-to-chat", async original => ({ ...await original<object>(), useAddsToChat: (chat: string | null, as: string) => as !== "file" || !refuses.has(chat), filesPerMessage: (chat: string) => chat === "chat-of-the-card" ? 3 : Infinity }));
 
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { loadWorkspaceFileRead } from "../../../shell/workspace-file-data-cache";
 import { useWorkspaceStore } from "../../../state/workspace-store";
 import { HTML_NOTES } from "../../browser/annotate-html-notes";
 import { htmlCardNotesScope, htmlPageUrl, type HtmlPage } from "../../browser/annotate-html-page";
-import { addAnnotateNote, annotateNotesFor } from "../../browser/annotate-notes-store";
+import { addAnnotateNote, annotateNotesFor, rememberAnnotateScreenshot } from "../../browser/annotate-notes-store";
 import { registerLiveChatFileStager } from "../composer-file-attachment-delivery";
 import type { RendererContext } from "../renderers/types";
 import { HtmlArtifactCard, VisualizationCard } from "../renderers/visualization-card";
@@ -50,10 +50,20 @@ const placed = () => main.asked.filter(([command]) => command === "html-frame:pl
 const enlarge = async () => { await press(words("Open")); await loads(); };
 const start = async () => { await enlarge(); await press(inLarge("Toggle Annotate Mode")); };
 const note = (chat: string, page: HtmlPage, text: string) => addAnnotateNote(htmlCardNotesScope(chat, page), { pageUrl: htmlPageUrl(page), segments: [{ type: "text", text }], items: [] }, HTML_NOTES);
+const keys = (element: HTMLElement, key: string) => act(async () => { element.focus(); element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+const editor = () => document.querySelector<HTMLElement & { editor: { commands: { insertContentAt: (at: number, text: string) => void } } }>("[data-annotate-note] .ProseMirror");
+/** Opens the one saved note from the list and writes in front of it. */
+const changes = async (text: string) => {
+  await keys(inLarge("Notes")!, "Enter");
+  await press(document.querySelector('[role="menu"] [aria-label="Edit note"]'));
+  await vi.waitFor(() => expect(editor()?.editor).toBeDefined());
+  await act(async () => editor()!.editor.commands.insertContentAt(1, text));
+};
 const listed = (chat: string, page: HtmlPage) => annotateNotesFor(htmlCardNotesScope(chat, page), HTML_NOTES).length;
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
+  Object.assign(Range.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
   localStorage.clear();
   HTML_NOTES.use.setState({ byScope: {} });
   main.asked = [];
@@ -140,6 +150,47 @@ it("sends to the chat of the card, closes the large view and says nothing in its
   expect(sent[0]).toEqual(["chat-of-the-card", expect.stringMatching(/^2 notes from HTML pages\n\nNote 1 · Map\nBigger/)]);
   expect([large(), listed("chat-of-the-card", MAP), document.body.textContent?.includes("Added 2 notes"), before]).toEqual([null, 0, false, before]);
   for (const stop of stops) stop();
+});
+
+it("sends no more pictures than the chat of the card takes, and always the words", async () => {
+  const sent: string[][] = [], texts: string[] = [];
+  const stop = registerLiveChatFileStager("chat-of-the-card", ({ files: staged }) => {
+    sent.push(staged.map(({ type }) => type.split("/")[0]!));
+    const reader = new FileReader(); reader.onload = () => texts.push(String(reader.result)); reader.readAsText(staged.at(-1)!);
+    return true;
+  });
+  for (const id of ["one", "two", "three", "four"]) {
+    rememberAnnotateScreenshot(id, "data:image/png;base64,AAAA");
+    addAnnotateNote(htmlCardNotesScope("chat-of-the-card", MAP), { pageUrl: htmlPageUrl(MAP), segments: [{ type: "item", itemId: id }, { type: "text", text: ` Change ${id}` }],
+      items: [{ kind: "element", id, colorIndex: 0, selector: `#${id}`, tag: "h1", componentName: null, text: id, hasShadowRoot: false, href: "", rect: { x: 0, y: 0, width: 9, height: 9 } }] }, HTML_NOTES);
+  }
+  await show();
+  await start();
+  await press(words("Send", bar()!));
+  await vi.waitFor(() => expect(texts).toHaveLength(1));
+  expect(sent).toEqual([["image", "image", "text"]]);
+  for (const id of ["one", "two", "three", "four"]) expect(texts[0]).toContain(`Change ${id}`);
+  stop();
+});
+
+it("keeps what was changed in a saved note, however the page or the large view goes", async () => {
+  note("chat-of-the-card", MAP, "Bigger");
+  await show();
+  await start();
+  await changes("Much ");
+  // The person goes to another chat and comes back.
+  await act(async () => root.render(null));
+  await show();
+  await start();
+  await vi.waitFor(() => expect(editor()?.textContent).toBe("Much Bigger"));
+  // The artifact replaces its page.
+  await act(async () => editor()!.editor.commands.insertContentAt(1, "Very "));
+  await act(async () => main.events.get("html-frame-left")!({ frameName: frame().name }));
+  expect([bar(), editor()]).toEqual([null, null]);
+  await loads();
+  await press(inLarge("Toggle Annotate Mode"));
+  await vi.waitFor(() => expect(editor()?.textContent).toBe("Very Much Bigger"));
+  expect(annotateNotesFor(htmlCardNotesScope("chat-of-the-card", MAP), HTML_NOTES)[0]!.segments).toEqual([{ type: "text", text: "Bigger" }]);
 });
 
 it("keeps one list per chat and file, or per card without one", async () => {

@@ -1207,7 +1207,7 @@ export async function captureFramePart(
 }
 
 /** The page a picker is in: a frame of this window, or a page that main has. What it is, and whom it hears, only this side
- * knows. An element it names still has to be of a page with an origin (picker-message-guard.ts). */
+ * knows. An element it names still has to be of a page with an origin, unless it is `closedOff` (picker-message-guard.ts). */
 export interface PickerPage {
   /** Its unscaled size, which clamps the geometry it reports. */
   viewport: () => PickerViewport;

@@ -3,13 +3,13 @@ import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const native = vi.hoisted(() => ({ asked: [] as Array<[string, Record<string, unknown>]>, places: async () => ({ ok: true }) as unknown, events: new Map<string, (payload: unknown) => void>() }));
+const native = vi.hoisted(() => ({ asked: [] as Array<[string, Record<string, unknown>]>, places: async () => ({ ok: true }) as unknown, takes: async () => ({ ok: true, dataUrl: "data:image/png;base64,AAAA" }) as unknown, events: new Map<string, (payload: unknown) => void>() }));
 vi.mock("../../../platform/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../platform/runtime")>()),
   isElectron: () => true,
   nativeInvoke: async (command: string, args: Record<string, unknown> = {}) => {
     native.asked.push([command, args]);
-    return command === "html-frame:place-picker" ? native.places() : { ok: true, dataUrl: "data:image/png;base64,AAAA" };
+    return command === "html-frame:place-picker" ? native.places() : native.takes();
   },
   nativeListen: async (event: string, hears: (payload: unknown) => void) => { native.events.set(event, hears); return () => { native.events.delete(event); }; },
 }));
@@ -45,7 +45,7 @@ async function make(of: HtmlFrameKind) {
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  Object.assign(native, { asked: [], places: async () => ({ ok: true }) });
+  Object.assign(native, { asked: [], places: async () => ({ ok: true }), takes: async () => ({ ok: true, dataUrl: "data:image/png;base64,AAAA" }) });
   posts = [];
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -84,6 +84,26 @@ describe.each(["file", "card"] as const)("the page of a %s", (of) => {
     await on();
     await says(pick("#bread", { altKey: true }));
     expect([picked(), picker.altClickedElement]).toEqual([["#bread"], null]);
+  });
+
+  it("takes one picture for a click, and one of its own for the same place in the next document", async () => {
+    const taken = () => native.asked.filter(([command]) => command === "iframe-picker:capture-region").length;
+    const click = async (selector: string) => { await says({ type: "zeros:picker:picks-changed", reason: "click", active: 0, picks: [pick(selector).payload] }); await says(pick(selector)); };
+    const answers: Array<(shot: unknown) => void> = [];
+    native.takes = () => new Promise(resolve => { answers.push(resolve); });
+    await on();
+    await click("#bread");
+    expect(taken()).toBe(1);
+    shown = {};
+    await draw();
+    await loads();
+    await click("#cake");
+    // Main takes one at a time; the first is still of the old page.
+    expect(taken()).toBe(1);
+    await act(async () => answers[0]!({ ok: true, dataUrl: "data:image/png;base64,OLD0" }));
+    expect([taken(), picker.selectedElements.map(({ selector, screenshot }) => [selector, screenshot])]).toEqual([2, [["#cake", undefined]]]);
+    await act(async () => answers[1]!({ ok: true, dataUrl: "data:image/png;base64,NEW0" }));
+    expect(picker.selectedElements.map(({ screenshot }) => screenshot)).toEqual(["data:image/png;base64,NEW0"]);
   });
 
   it("goes on in the document that the app shows next, without the old picks", async () => {

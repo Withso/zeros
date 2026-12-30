@@ -58,9 +58,12 @@ const menu = async (name: string, row: string) => {
   await keys(one(name)!, "Enter");
   await press([...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent!.includes(row)));
 };
+const editor = () => document.querySelector<HTMLElement & { editor: { commands: { insertContentAt: (at: number, text: string) => void } } }>("[data-annotate-note] .ProseMirror");
+const writes = (text: string) => act(async () => editor()!.editor.commands.insertContentAt(1, text));
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
+  Object.assign(Range.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
   Element.prototype.scrollIntoView ??= () => {};
   localStorage.clear();
   HTML_NOTES.use.setState({ byScope: {} });
@@ -148,6 +151,33 @@ describe("while Annotate is on", () => {
     expect([frame() === before, frame().srcdoc.includes("better"), placed().length]).toEqual([true, true, 1]);
     await loads();
     expect([bar() !== null, placed().length]).toEqual([true, 2]);
+  });
+
+  it("keeps what was changed in a saved note, over an edit of the file, as code and in another file", async () => {
+    note(REPORT, "Bigger");
+    await start();
+    await keys(one("Notes")!, "Enter");
+    await press(document.querySelector('[role="menu"] [aria-label="Edit note"]'));
+    await vi.waitFor(() => expect(editor()?.editor).toBeDefined());
+    await writes("Much ");
+    files.texts.set(REPORT, "<h1>Bakery, better</h1>");
+    await show();
+    await loads();
+    expect([bar() !== null, editor()?.textContent]).toEqual([true, "Much Bigger"]);
+    const back = async (words: string) => {
+      expect([bar(), editor()]).toEqual([null, null]);
+      await show();
+      await loads();
+      await press(button());
+      await vi.waitFor(() => expect(editor()?.textContent).toBe(words));
+    };
+    await show(REPORT, "edit");
+    await back("Much Bigger");
+    await writes("Very ");
+    await show(PLAN);
+    await loads();
+    await back("Very Much Bigger");
+    expect(annotateNotesFor(htmlFileNotesScope(cwd), HTML_NOTES)[0]!.segments).toEqual([{ type: "text", text: "Bigger" }]);
   });
 
   it("reads the file and what belongs to it again on Reload", async () => {

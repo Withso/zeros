@@ -52,7 +52,7 @@ export function useHtmlAnnotate({ frame, page, scope, chatId, active, root, onNa
   const { designModeActive, setDesignMode } = picker, annotating = available && designModeActive;
   const pageUrl = htmlPageUrl(page), cards = `html-annotate:${frame.name}`;
   const session = useAnnotateSession({
-    scope, active, annotating, pageUrl, webview: picker, dispatch, tabFrame: root, place: HTML_NOTES, onSent,
+    scope, active, annotating, pageUrl, webview: picker, dispatch, tabFrame: root, place: HTML_NOTES, keepsEdits: true, onSent,
     onNavigate: url => onNavigate?.(url),
     ...(chatId !== undefined && { chat: () => chatId }),
   });
