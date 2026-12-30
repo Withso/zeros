@@ -112,7 +112,9 @@
     "mentions",
     "cloud-chat-edits",
     "review-checks",
-    "html-page-frames"
+    "html-page-frames",
+    "html-notes",
+    "html-notes-card"
   ],
   [
     "design-workspace-canvas",

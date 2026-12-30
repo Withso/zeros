@@ -42,7 +42,8 @@ export function htmlFrameAloneScript(frameName: string, rect: CaptureRect): stri
       if (some(box)) {
         const style = getComputedStyle(element);
         if (style.opacity === "0") return;
-        const lifted = style.position !== "static" || style.zIndex !== "auto" || style.transform !== "none" || style.opacity !== "1";
+        const lifted = style.position !== "static" || style.zIndex !== "auto" || style.opacity !== "1" || style.willChange !== "auto" || style.isolation === "isolate"
+          || ["transform", "translate", "scale", "rotate", "filter", "backdropFilter", "perspective", "clipPath", "contain"].some((way) => style[way] !== "none");
         if (lifted && style.visibility === "visible") {
           const stack = document.elementsFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
           const at = stack.indexOf(element), ours = stack.indexOf(frame);

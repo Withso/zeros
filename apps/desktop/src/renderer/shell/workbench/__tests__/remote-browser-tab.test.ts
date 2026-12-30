@@ -571,6 +571,34 @@ it("hears of a page that stands still only what was asked of it", async () => {
   await space("keyup");
 });
 
+it("sends where a part stands now, also when the page moved it behind the picture", async () => {
+  const { frame } = await annotates();
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  await drags(picture(), [500, 300], [700, 400]);
+  await readies(frame, [{ selector: "#lamp", tag: "img", text: "" }]);
+  await later(1_050);
+  await rests(() => did("still").length);
+  const [taken, boxes, count] = [did("still").length, frames(), host.querySelectorAll("[data-annotate-pill]").length];
+  // It counts for this part only, and only as its place.
+  for (const other of [{ reason: "resolved", picks: [] }, { reason: "resolved", picks: [pick("#a", { tag: "i" })] }, { reason: "click", picks: [pick("#a")] }])
+    await hears(frame, "picks-changed", { active: 0, ...other });
+  await hears(frame, "picks-changed", { reason: "resolved", active: 0, picks: [pick("main > h1:nth-of-type(2)", { rect: { x: 40, y: 260, width: 200, height: 30 } })] });
+  expect([did("still").length, frames(), host.querySelectorAll("[data-annotate-pill]").length]).toEqual([taken, boxes, count]);
+  await press("Add to chat");
+  const words = (await staged()).find(([name]) => /\.(md|txt)$/.test(name))![1];
+  expect([words.includes("selector: main > h1:nth-of-type(2)"), words.includes("#title"), words.includes("#a"), words.includes("Region 200 × 100")]).toEqual([true, false, false, true]);
+});
+
+it("knows a part of a saved note that went behind the picture as gone", async () => {
+  const { frame } = await changes("");
+  await rests(() => did("still").length);
+  const taken = did("still").length, asks = did("say").map(({ message }) => message as { type: string; pins?: Array<{ id: string }> }).filter(({ type }) => type === "zeros:picker:set-pins");
+  await later(1_050);
+  await hears(frame, "pins-status", { pins: asks.at(-1)!.pins!.map(({ id }) => ({ id, found: false, places: [null] })) });
+  expect([note()!.querySelectorAll("[data-annotate-pill] svg").length, did("still").length]).toEqual([1, taken]);
+});
+
 it("picks what the person presses beside a note, and gives the page back with Escape. The words stay", async () => {
   const { frame, shown } = await annotates();
   await picks(frame, "#title");
@@ -655,8 +683,10 @@ it("shows a saved note at its pin for as long as the pointer is there, and opens
   expect(note()!.getAttribute("aria-label")).toBe("Note 1");
 });
 
-it("keeps a note's words when its page loads anew, goes away, or the person may not open it any more", async () => {
+it("leaves a note open when its page loads anew, goes away, or the person may not open it any more, and looks for its element", async () => {
   const { frame, shown } = await annotates();
+  await picks(frame, "#title");
+  await writes("words");
   for (const [index, happens] of [
     () => says(frame, { loading: true, arriving: true }),
     // So quickly that nobody saw it go.
@@ -669,16 +699,20 @@ it("keeps a note's words when its page loads anew, goes away, or the person may 
     },
     () => says(frame, { stands: false, refused: { why: "full-terminal-required" }, loaded: 0 }),
   ].entries()) {
-    await says(frame, { loaded: index + 2 });
-    await picks(frame, "#title");
-    await writes(`words ${index}`);
+    native.asked.length = 0;
     await happens();
-    expect([note(), JSON.stringify(annotateDraftFor(scope, CART)?.segments).includes(`words ${index}`)]).toEqual([null, true]);
+    await writes(` and ${index}`);
     await reach({ connected: true });
+    await says(frame, { loaded: index + 20 });
+    expect([told().filter(op => op === "activate" || op === "set-picks").slice(-2), button(LEAVE) !== undefined, shown()]).toEqual([["activate", "set-picks"], true, false]);
+    // The page stands still under the note. It is heard on what it was asked.
+    await hears(frame, "picks-changed", { reason: "resolved", active: 0, picks: [pick("#title", { missing: index === 3 })] });
+    expect(note()!.textContent).toContain(`and ${index}`);
   }
-  native.asked.length = 0;
-  await says(frame, { loaded: 10 });
-  expect([button(LEAVE) !== undefined, told().includes("activate"), shown()]).toEqual([true, true, true]);
+  // The last time it wasn't there any more, and its pill says so.
+  expect([note()!.querySelectorAll("[data-annotate-pill]").length, note()!.querySelectorAll("[data-annotate-pill] svg").length, note()!.textContent]).toEqual([1, 1, expect.stringContaining("words and 0 and 1 and 2 and 3")]);
+  await press(LEAVE);
+  expect(JSON.stringify(annotateDraftFor(scope, CART)?.segments)).toContain("and 3");
 });
 
 /** A saved note, open and changed. */
@@ -1132,13 +1166,14 @@ it("lets go of a frame with its page, and gives the live page to who holds Space
   await show(tab.id);
   expect([frames().length, note() !== null, shown()]).toEqual([1, true, false]);
   await says(frame, { loaded: 2 });
-  expect([frames(), note(), shown(), JSON.stringify(annotateDraftFor(scope, CART)?.segments).includes("Make it larger")]).toEqual([[], null, true, true]);
+  // The note stays open with its words and the frame's picture, as after every load.
+  expect([frames(), note()!.textContent!.includes("Make it larger"), host.querySelectorAll("[data-annotate-region-thumb]").length, shown()]).toEqual([[], true, 1, false]);
   // The next one joins those words.
-  await drag(frame, "end", LAMP);
+  await drags(picture(), [500, 300], [700, 400]);
   await readies(frame);
   expect([note()!.textContent!.includes("Make it larger"), host.querySelectorAll("[data-annotate-region-thumb]").length]).toEqual([true, 2]);
   await says(frame, { refused: { why: "full-terminal-required" }, loaded: 0, stands: false });
-  expect([frames(), note()]).toEqual([[], null]);
+  expect([frames(), note()!.textContent!.includes("Make it larger")]).toEqual([[], true]);
 });
 
 it("takes no frame from a page that isn't one, and has the note also when its page says nothing or no picture comes", async () => {
