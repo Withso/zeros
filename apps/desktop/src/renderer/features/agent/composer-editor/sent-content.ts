@@ -51,10 +51,11 @@ export class SentContent {
     this.doc = sent;
   }
 
-  /** In `doc`, the box that was opened after that one. Where that shows something else, all of it is new. */
+  /** In `doc`, the box that was opened after that one. What that has around it is new, and where it shows something else, all of it. */
   static from({ doc: was, sent, since }: SentState, doc: ProseMirrorNode): SentContent {
     const { schema } = doc.type, content = new SentContent(schema.nodeFromJSON(sent));
-    content.since = schema.nodeFromJSON(was).eq(doc) ? joined(since) : [{ from: 0, to: doc.content.size }];
+    content.doc = schema.nodeFromJSON(was);
+    content.since = content.around(doc, since);
     content.doc = doc;
     return content;
   }

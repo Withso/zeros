@@ -14,6 +14,13 @@ import type {
   BrowserSessionNotice,
 } from "@zeros/protocol/browser-tools";
 
+import {
+  downloadQuestion,
+  downloadSiteName,
+  downloadSubject,
+  type DownloadState,
+  type DownloadView,
+} from "../../../../shared/browser-downloads";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading/zeros-spinner";
 import type { WorkbenchStatus } from "../../shell/workbench/tab-status-model";
 import type { BrowserBottomCardTone } from "./browser-bottom-card";
@@ -36,6 +43,7 @@ export interface BrowserCardCopy {
   tone: BrowserBottomCardTone;
   title: string;
   description?: string;
+  whole?: boolean;
   /** A glyph of its own instead of the tone's (frames 4, 5 and 12). */
   icon?: LucideIcon;
 }
@@ -284,6 +292,49 @@ const DIALOG_ANSWER: Record<"alert" | "confirm" | "prompt", string> = {
   prompt: "Cancel",
 };
 
+/** A download's card, in the person's tab and in an agent's. */
+export function describeDownload(
+  download: Omit<DownloadView, "id" | "state"> & { state: Exclude<DownloadState, "gone"> },
+): BrowserCardCopy {
+  const { count, folder, receivedBytes, totalBytes } = download;
+  const subject = downloadSubject(download.fileName, count);
+  const site = download.site ? downloadSiteName(download.site) : "this page";
+  switch (download.state) {
+    case "ask":
+      return { tone: "neutral", title: downloadQuestion(download, download.site ?? "this page"), whole: true };
+    case "progress":
+      return {
+        tone: "neutral",
+        title: `Downloading ${subject}`,
+        description:
+          totalBytes > 0
+            ? `${formatBrowserBytes(receivedBytes)} of ${formatBrowserBytes(totalBytes)}`
+            : formatBrowserBytes(receivedBytes),
+      };
+    case "done":
+      return {
+        tone: "ok",
+        title: `Downloaded ${subject}`,
+        description: `${formatBrowserBytes(receivedBytes)} · saved to ${folder}`,
+      };
+    case "failed":
+      return {
+        tone: "error",
+        title: `Didn’t download ${subject}`,
+        description: {
+          "too-large": "Files over 100 MB aren’t downloaded in the agent’s browser.",
+          "timed-out": "It took longer than 5 minutes.",
+          "not-saved": `${count > 1 ? "They" : "It"} couldn’t be saved to ${folder}.`,
+          interrupted: "The download stopped.",
+        }[download.failure ?? "interrupted"],
+      };
+    case "off":
+      return { tone: "neutral", title: "Downloads are turned off" };
+    case "limit":
+      return { tone: "neutral", title: `Stopped more downloads from ${site}`, whole: true };
+  }
+}
+
 /** Copy for a notice from the agent's page. `pageUrl` names the site that
  * opened a popup. */
 export function describeBrowserSessionNotice(
@@ -296,38 +347,16 @@ export function describeBrowserSessionNotice(
   },
 ): BrowserCardCopy | null {
   switch (notice.kind) {
-    case "download": {
-      if (notice.state === "cancelled") return null;
-      if (notice.state === "progress") {
-        return {
-          tone: "neutral",
-          title: `Downloading ${notice.fileName}`,
-          description:
-            notice.totalBytes > 0
-              ? `${formatBrowserBytes(notice.receivedBytes)} of ${formatBrowserBytes(notice.totalBytes)}`
-              : formatBrowserBytes(notice.receivedBytes),
-        };
-      }
-      if (notice.state === "done") {
-        return {
-          tone: "ok",
-          title: `Downloaded ${notice.fileName}`,
-          description: `${formatBrowserBytes(notice.receivedBytes)} · saved to Downloads`,
-        };
-      }
-      return {
-        tone: "error",
-        title: `Didn’t download ${notice.fileName}`,
-        description:
-          notice.failure === "too-large"
-            ? "Files over 100 MB aren’t downloaded in the agent’s browser."
-            : notice.failure === "timed-out"
-              ? "It took longer than 5 minutes."
-              : notice.failure === "not-saved"
-                ? "It couldn’t be saved to Downloads."
-                : "The download stopped.",
-      };
-    }
+    case "download":
+      return notice.state === "cancelled"
+        ? null
+        : describeDownload({
+            ...notice,
+            state: notice.state,
+            count: notice.count ?? 1,
+            folder: notice.folder ?? "Downloads",
+            site: notice.site ?? null,
+          });
     case "popup":
       return describeBrowserPopup(input.pageUrl, notice.url);
     case "dialog":

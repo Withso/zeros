@@ -40,7 +40,7 @@ import { readFileSync } from "node:fs";
 
 import { findSecrets } from "./secret-rules.mjs";
 
-const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8" })
+const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
   .split("\n")
   .filter(Boolean);
 

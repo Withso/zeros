@@ -987,6 +987,21 @@ describe("a draft of an earlier start that comes late, while a waiting message i
     expect(shows(await at.again())).toEqual(["Earlier", ["plan.png"]]);
   });
 
+  it.each([["", ""], [" and why?", "\n\nand why?"]])("stays alone when the chat is left and opened again before the message is out, with %j written since", async (since, left) => {
+    for (const leaves of [false, true]) {
+      const { w, at, go, draft, shows } = await late("", since);
+      await at.leave();
+      const back = await at.again();
+      expect([shows(back), draft()]).toEqual([[`Earlier\n\nFirst${since}`, ["plan.png"]], [`Earlier\n\nFirst${since}`, ["plan.png"]]]);
+      if (leaves) await back.leave();
+      await go();
+      expect([said(w), draft()]).toEqual([[["First"]], [`Earlier${left}`, ["plan.png"]]]);
+      const now = leaves ? await at.again() : back;
+      expect(shows(now)).toEqual([`Earlier${left}`, ["plan.png"]]);
+      await now.leave();
+    }
+  });
+
   it.each([["", ""], [" and why?", "\n\nand why?"]])("doesn't bring back what was sent once that message is left, with %j written since", async (since, left) => {
     const { w, at, go, draft, shows } = await late("", since);
     await go();

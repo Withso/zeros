@@ -5,6 +5,7 @@ import {
   type RemoteHistoryRow,
 } from "@zeros/protocol/remote-history";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { messageSender, withFiles, type RemoteMessageFiles } from "./remote-message-files";
 import type { PanelHost } from "./remote-panel-requests";
 import { chatPrefix, interruptionOf, savedReplyPart, stoppedStep, toolContent } from "./remote-transcripts";
 import { RemoteRefusedError } from "./remote-unavailable";
@@ -28,6 +29,9 @@ interface Chat {
   told?: string;
   reading?: Promise<void>;
   check?: boolean;
+  /** The messages that name files and weren't looked at since the last change, by the operation that sent them. */
+  bare: string[];
+  dressing?: Promise<void>;
 }
 
 /** This host's chats are read as it stored them, not put together from its events. */
@@ -45,12 +49,13 @@ export class RemoteStoredHistory {
   constructor(private readonly deps: {
     /** The window has the host's stream, so it would hear of a change. */
     follows: (hostId: string) => boolean;
+    files: Pick<RemoteMessageFiles, "of">;
   }) {}
 
   async latest(host: PanelHost, chatId: string): Promise<RemoteChatWindow> {
     const { hostId } = host.target, key = remoteScopedId(host.target, chatId), known = this.chats.get(key);
     const current = known && (known.reading || known.rows.length <= MAX_ROWS || !moved(known));
-    const chat: Chat = current ? known : { rows: [], window: { messages: [] } };
+    const chat: Chat = current ? known : { rows: [], window: { messages: [] }, bare: [] };
     this.chats.delete(key);
     // Set again last, so the chat asked for longest ago is the first let go.
     if (current || this.deps.follows(hostId)) this.chats.set(key, chat);
@@ -63,7 +68,23 @@ export class RemoteStoredHistory {
       }).finally(() => { chat.reading = undefined; });
       await chat.reading;
     }
+    // What another reader asks for already can be from before the newest message.
+    for (let asked = false; chat.bare.length && !asked;) {
+      asked = !chat.dressing;
+      await (chat.dressing ??= this.dress(host, chat).finally(() => { chat.dressing = undefined; }));
+    }
     return chat.window;
+  }
+
+  /** Without an answer the new ones are shown by name, and asked for again. */
+  private async dress(host: PanelHost, chat: Chat): Promise<void> {
+    const files = await this.deps.files.of(host, chat.bare).catch(() => null);
+    if (!files) return;
+    const dressed = <M extends AgentMessage>(message: M) => withFiles(message, files.get(messageSender(message) ?? ""));
+    chat.bare = chat.bare.filter(id => !files.has(id));
+    chat.rows = chat.rows.map(row => ({ ...row, message: dressed(row.message) }));
+    const { messages, opening } = chat.window;
+    chat.window = { messages: messages.map(dressed), ...(opening && { opening: dressed(opening) }) };
   }
 
   /** A hidden read may already have consumed the sole notice. Verify the cursor after selection. */
@@ -147,6 +168,7 @@ function show(chat: Chat, opening?: AgentMessage): void {
     const [prompt, ...rest] = withInterruptions([opening, ...messages]);
     chat.window = { messages: rest, opening: prompt as AgentUserTurnMessage };
   } else chat.window = { messages: withInterruptions(messages) };
+  chat.bare = [...(opening ? [opening] : []), ...messages].flatMap(message => messageSender(message) ?? []);
 }
 
 /** Whole, unless the chat begins before it is: the window takes a short page for the end. */

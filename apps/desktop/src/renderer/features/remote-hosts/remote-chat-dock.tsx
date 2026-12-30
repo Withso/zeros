@@ -238,7 +238,10 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   });
   /** Once the chat is left, an earlier start's draft can come or somebody else sign in. An old message that only shows is no draft. */
   const holdsDraft = () => !recallRef.current?.shown() && queues?.drafts.get(chatId) === mine.current;
-  const hands = useLatestCallback(() => holdsDraft() ? composer.sentBox() : undefined);
+  const hands = useLatestCallback(() => {
+    const front = cameLate(), own = front || holdsDraft() ? composer.sentBox() : undefined;
+    return own && front ? { ...appendComposerContent(boxContent(front.text, front.files), [own]), sent: own.sent } : own;
+  });
   const ends = useLatestCallback((went: boolean) => {
     const front = cameLate(), out = went && (front || holdsDraft()) ? composer.takeOutSent() : undefined;
     if (out) keep(out.left, front);

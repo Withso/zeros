@@ -41,7 +41,7 @@ describe("files for a chat on another computer", () => {
   it.each([
     ["plan.png", "plan.png"], ["Übersicht 2026.pdf", "_bersicht_2026.pdf"], ["a:b.txt", "a_b.txt"],
     ["con.txt", "_con.txt"], ["LPT1", "_LPT1"], ["aux", "_aux"], ["nul.tar.md", "_nul.tar.md"],
-    ["notes. . .", "notes._._"], ["name...", "name"], [".git", "_.git"], [".zeros", "_.zeros"], [".gitignore", ".gitignore"], ["...", "attachment"],
+    ["notes. . .", "notes._._"], ["name...", "name"], [".git", "_.git"], [".zeros", "_.zeros"], [".gitignore", "_.gitignore"], [".GitIgnore", "_.GitIgnore"], ["my.gitignore", "my.gitignore"], ["...", "attachment"],
   ])("keeps %j on the disk as %j", (name, kept) => { expect(attachmentFileName(name)).toBe(kept); });
 
   it("gives every name a path that each computer takes", () => {

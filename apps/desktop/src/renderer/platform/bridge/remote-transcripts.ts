@@ -107,7 +107,11 @@ export class RemoteTranscripts {
         if (hidden()) break;
       }
     }
-    if (held.bare.length) await (held.dressing ??= this.dress(host, held).finally(() => { held.dressing = undefined; }));
+    // What another reader asks for already can be from before the newest message.
+    for (let asked = false; held.bare.length && !asked;) {
+      asked = !held.dressing;
+      await (held.dressing ??= this.dress(host, held).finally(() => { held.dressing = undefined; }));
+    }
     return held.messages;
   }
 

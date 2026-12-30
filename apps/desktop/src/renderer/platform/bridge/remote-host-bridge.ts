@@ -569,7 +569,7 @@ export class RemoteHostBridge implements RemoteRouter {
     hidden: (hostId, key) => this.focused.get(hostId)?.has(key) === false,
     now: () => this.deps.now?.() ?? Date.now(), files: this.messageFiles,
   });
-  private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId) });
+  private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId), files: this.messageFiles });
   /** What was taken back here, by the number that undoes it. */
   private readonly rewound = new Map<string, { chatKey: string; messages: number }>();
   private readonly saved = new RemoteSavedChats(async (chatKey, page) => {
@@ -623,8 +623,10 @@ export class RemoteHostBridge implements RemoteRouter {
   }
   /** Whether that computer takes files with a message, as it said last. */
   takesFiles(hostId: string): boolean { return !!this.deps.menus?.files(this.hosts.get(hostId)?.pairing ?? ""); }
+  /** As it says now. Throws where it gave no answer, which isn't a no. */
   async readTakesFiles(hostId: string): Promise<boolean> {
     const pairing = this.hosts.get(hostId)?.pairing, listed = await this.deps.commands.operations(hostId);
+    if (!listed.ok && listed.reason !== "not-available") throw new RemoteRefusedError(listed.reason ?? "refused");
     if (pairing === undefined || !listed.ok) return this.takesFiles(hostId);
     const files = takesRevision(listed, "chats.attach", 1);
     this.deps.menus?.keepFiles(pairing, files);

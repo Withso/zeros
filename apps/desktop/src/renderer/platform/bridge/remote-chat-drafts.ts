@@ -10,6 +10,8 @@ const DraftSchema = z.object({ text: z.string().nullable(), files: MessageFilesS
 const NONE: RemoteDraft = { text: "" };
 const draftOf = (text: string, files?: readonly MessageFile[]): RemoteDraft => ({ text, ...(files?.length && { files }) });
 const SAVE_DELAY_MS = 500, FIRST_RETRY_MS = 500, LAST_RETRY_MS = 60_000;
+/** What is written on is saved only after an earlier draft's files were looked up. Without an answer the box calls them by their own names. */
+const LOOK_UP_MS = 5_000;
 
 /**
  * What is written in each chat's message box and not sent. This window has it at once, and main keeps it sealed for the
@@ -69,7 +71,11 @@ export class RemoteChatDrafts {
     let load = this.loads.get(chatKey);
     if (!load) {
       const asked = load = this.earlier(chatKey).then(async earlier => {
-        if (earlier?.files) await this.lookUp(chatKey, earlier.files);
+        if (earlier?.files) {
+          let enough: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([this.lookUp(chatKey, earlier.files), new Promise<void>(resolve => { enough = setTimeout(resolve, LOOK_UP_MS); })])
+            .finally(() => clearTimeout(enough));
+        }
         // Meanwhile the chat can be gone, or somebody else signed in.
         if (this.loads.get(chatKey) !== asked) return;
         this.loaded.add(chatKey);

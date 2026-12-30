@@ -1,14 +1,9 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { browserDownloadDisplayName, saveBrowserDownloadCopy } from "../browser/files";
 import {
   LocalCertificateAllowance,
   NoticeThrottle,
   SignInGate,
-  downloadNoticeId,
   httpOrigin,
   isLocalCertificateHost,
   pageDialogToken,
@@ -159,48 +154,5 @@ describe("page notice helpers", () => {
     expect(popupNoticeUrl(`https://example.com/${"a".repeat(2_100)}`)).toBeNull();
     expect(httpOrigin("https://example.com:8443/a")).toBe("https://example.com:8443");
     expect(httpOrigin("file:///etc/passwd")).toBeNull();
-  });
-
-  it("names downloads with ids the renderer protocol accepts", () => {
-    expect(downloadNoticeId()).toMatch(/^download-[0-9a-f]{24}$/);
-  });
-});
-
-describe("saving a finished download", () => {
-  const dirs: string[] = [];
-  afterEach(async () => {
-    for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
-  });
-
-  it("copies into Downloads under a free name, never over a file", async () => {
-    const root = await mkdtemp(join(tmpdir(), "zeros-download-"));
-    dirs.push(root);
-    const source = join(root, "source.bin");
-    await writeFile(source, "new");
-    const downloads = join(root, "Downloads");
-    const first = await saveBrowserDownloadCopy({ source, downloadsDir: downloads, name: "report.csv" });
-    const second = await saveBrowserDownloadCopy({ source, downloadsDir: downloads, name: "report.csv" });
-    expect(first).toBe(join(downloads, "report.csv"));
-    expect(second).toBe(join(downloads, "report (2).csv"));
-    await writeFile(first, "kept");
-    await saveBrowserDownloadCopy({ source, downloadsDir: downloads, name: "report.csv" });
-    expect(await readFile(first, "utf8")).toBe("kept");
-    expect((await readdir(downloads)).sort()).toEqual(["report (2).csv", "report (3).csv", "report.csv"]);
-  });
-
-  it("keeps a page-chosen name inside the folder", async () => {
-    const root = await mkdtemp(join(tmpdir(), "zeros-download-"));
-    dirs.push(root);
-    const source = join(root, "source.bin");
-    await writeFile(source, "x");
-    const downloads = join(root, "Downloads");
-    const saved = await saveBrowserDownloadCopy({ source, downloadsDir: downloads, name: "../../escape.sh" });
-    expect(saved.startsWith(`${downloads}/`)).toBe(true);
-    expect(browserDownloadDisplayName(`${"a".repeat(300)}.pdf`)).toHaveLength(120);
-    // A right-to-left override can't disguise the real extension.
-    expect(browserDownloadDisplayName("report\u202Efdp.app")).toBe("reportfdp.app");
-    await expect(
-      saveBrowserDownloadCopy({ source, downloadsDir: "relative/Downloads", name: "a.txt" }),
-    ).rejects.toThrow();
   });
 });
