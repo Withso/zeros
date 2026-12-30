@@ -1,15 +1,17 @@
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { isRemoteDestinationValue, parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { activeRemoteHostBridge } from "./bridge/remote-host-bridge";
-import { previewUnavailable } from "./cloud-workspace-access";
+import { openPage } from "../shell/workbench/open-page";
+import { pagesOfAnotherComputer, previewUnavailable } from "./cloud-workspace-access";
 import { isLoopbackUrl } from "../../../shared/loopback-url";
 import { toast } from "../shared/ui/primitives/elements/toast";
 
 let noticeId: string | number | undefined;
 
-/** A remote workspace can belong to the host service running on this very Mac. */
+/** True: it was dealt with here, in that workspace's Browser or with the reason why not. It never leads to this Mac's own port. */
 export function handleWorkspaceLoopback(folder: string | null | undefined, url: string): boolean {
   if (!folder || !isLoopbackUrl(url) || !normalizeExternalHttpUrl(url)) return false;
+  if (pagesOfAnotherComputer(folder)) return openPage(folder, { url });
   const description = previewUnavailable(folder);
   if (!description) return false;
 
@@ -23,6 +25,7 @@ export function handleWorkspaceLoopback(folder: string | null | undefined, url: 
     }
     if (!target) return false;
     const host = activeRemoteHostBridge()?.host(target.hostId);
+    // The host service that runs on this very Mac.
     if (host?.carrier === "local") return false;
     machine = host?.name.trim() || "another computer";
   }

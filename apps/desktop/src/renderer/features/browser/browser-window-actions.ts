@@ -1,4 +1,4 @@
-import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
+import { pagesOfAnotherComputer, workspaceOnThisComputer } from "../../platform/cloud-workspace-access";
 import { nativeInvoke } from "../../platform/runtime";
 import { leadsToThisComputer } from "../../shell/workbench/tabs/localhost-url";
 
@@ -36,7 +36,8 @@ export const BROWSER_WINDOW_PREVIEW_UNSUPPORTED =
 
 /** Tooltip text when the tab cannot open in its own window, or null when it can.
  * Workspace previews load an origin admitted only for the tab's iframe; the
- * logical localhost URL would reach this Mac's server instead of the preview. */
+ * logical localhost URL would reach this Mac's server instead of the preview.
+ * A page of another computer has its session, and its sign-ins, in its tab only. */
 export function browserWindowUnavailableReason(
   input: BrowserWindowAvailabilityInput,
 ): string | null {
@@ -44,7 +45,8 @@ export function browserWindowUnavailableReason(
   if (input.agentPreview || input.previewRuntimeActive) {
     return BROWSER_WINDOW_PREVIEW_UNSUPPORTED;
   }
-  if (!workspacePreviewAvailable(input.scope ?? "") && leadsToThisComputer(input.url)) {
+  const scope = input.scope ?? "";
+  if (pagesOfAnotherComputer(scope) || (!workspaceOnThisComputer(scope) && leadsToThisComputer(input.url))) {
     return BROWSER_WINDOW_PREVIEW_UNSUPPORTED;
   }
   return null;

@@ -1,4 +1,4 @@
-import { workspacePreviewAvailable } from "../platform/cloud-workspace-access";
+import { usePreviewAvailable, workspacePreviewAvailable } from "../platform/cloud-workspace-access";
 import { useShortcut } from "../state/shortcuts";
 import { useWorkspaceStore, workbenchScopeKey } from "../state/workspace-store";
 
@@ -17,6 +17,7 @@ export function useOpenBrowserHotkey(
 ): void {
   const openBrowser = useOpenBrowserInWorkbench(onReveal);
   const scope = useWorkspaceStore(workbenchScopeKey);
+  usePreviewAvailable(scope);
   const available = openBrowserHotkeyEnabled(enabled, scope);
   useShortcut("open-browser", () => void openBrowser(), { enabled: available, when: leavesMacCursorKeys });
 }

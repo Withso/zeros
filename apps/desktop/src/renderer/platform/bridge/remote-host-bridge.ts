@@ -30,6 +30,7 @@ import {
 import type { LocalWorkspaceStatus } from "@zeros/protocol/local-orchestration";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
+import { PREVIEW_SERVER_READS, type PreviewServer } from "@zeros/protocol/remote-previews";
 import { HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
 import type { RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS, type HostApproval } from "@zeros/protocol/remote-host-approvals";
@@ -283,6 +284,7 @@ const READ_RESULTS = {
   ...checkoutReadResults,
   PTY_LIST: terminalView,
   "agents.list": RemoteAgentsListResultSchema,
+  "previews.servers": PREVIEW_SERVER_READS["previews.servers"].result,
   "hostApprovals.list": HOST_APPROVAL_READS["hostApprovals.list"].result,
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
@@ -581,8 +583,9 @@ export class RemoteHostBridge implements RemoteRouter {
     connected: hostId => this.connectedHost(hostId),
     list: (hostId, archived) => this.listed(hostId, archived),
     offers: async hostId => {
-      const listed = await this.deps.commands.operations(hostId);
-      return { operations: hostOffers(listed), archiveDetails: takesRevision(listed, "workspace.archive", 2) };
+      const listed = await this.deps.commands.operations(hostId), operations = hostOffers(listed), pairing = this.hosts.get(hostId)?.pairing;
+      if (pairing !== undefined && this.deps.menus?.keepPages(pairing, operations.has("previews.open"))) notifyRemoteRouter();
+      return { operations, archiveDetails: takesRevision(listed, "workspace.archive", 2) };
     },
     source: row => this.sourceOf(row.key),
     updatedAt: (hostId, workspaceId) => Math.max(0, ...(this.content(hostId)?.workspaces[workspaceId]?.chats ?? []).map(chat => chat.updatedAt)),
@@ -602,6 +605,17 @@ export class RemoteHostBridge implements RemoteRouter {
     last: hostId => this.deps.menus?.agents(this.hosts.get(hostId)?.pairing ?? ""),
     keep: (hostId, list) => { const host = this.hosts.get(hostId); if (host) this.deps.menus?.keepAgents(host.pairing, list); },
   });
+  /** Whether pages that run there open here, as that computer said last. It says so each time it connects. */
+  opensPages(value: unknown): boolean {
+    let target: RemoteWorkspaceTarget | null = null;
+    try { target = remoteTargetForValue(value); } catch { /* Malformed: no host. */ }
+    return !!target && !!this.deps.menus?.pages(this.hosts.get(target.hostId)?.pairing ?? "");
+  }
+  /** What runs in a workspace there and answers as a page does. */
+  async previewServers(folder: string): Promise<readonly PreviewServer[]> {
+    const target = workspaceTarget(folder);
+    return (await this.prepareRead("previews.servers", target.hostId, { kind: "workspace", ...target }))().servers;
+  }
   /** Whether that computer takes files with a message, as it said last. */
   takesFiles(hostId: string): boolean { return !!this.deps.menus?.files(this.hosts.get(hostId)?.pairing ?? ""); }
   async readTakesFiles(hostId: string): Promise<boolean> {

@@ -6,12 +6,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkbenchNewTabMenu } from "../new-tab-menu";
 import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+import { setRemoteRouter, type RemoteRouter } from "../../../platform/bridge/remote-router";
 
 const fixture = vi.hoisted(() => ({
   folder: "",
   status: "disconnected",
   access: true,
   ready: true,
+  simulators: false,
   cached: null as string[] | null,
   listeners: new Set<() => void>(),
   accessListeners: new Set<() => void>(),
@@ -25,7 +27,7 @@ vi.mock("../../../state/store", async (importOriginal) => ({
 }));
 vi.mock("../../../state/use-active-workspace", () => ({ useActiveWorkspace: () => ({ workspace: null }) }));
 vi.mock("../../../features/settings/use-settings", () => ({ prefetchSettingsForRepo: () => {} }));
-vi.mock("../../../features/settings/agent-control-rollout", () => ({ useAgentControlFeatureActive: () => false }));
+vi.mock("../../../features/settings/agent-control-rollout", () => ({ useAgentControlFeatureActive: () => fixture.simulators }));
 vi.mock("../../../platform/bridge/use-bridge", () => ({
   useBridge: () => bridge,
 }));
@@ -191,10 +193,20 @@ it("offers a browser, a simulator and a side chat only where they work", async (
     const items = [...document.querySelectorAll("[role=option]")].map(item => item.textContent);
     act(() => root.unmount());
     root = createRoot(host);
-    return ["File", "Browser", "Terminal", "Side chat"].filter(name => items.includes(name));
+    return ["File", "Browser", "Terminal", "Side chat", "iOS Simulator"].filter(name => items.some(item => item?.includes(name)));
   };
+  const remote = remoteWorkspaceKey({ hostId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" });
   expect(await offered("/work/web")).toEqual(["File", "Browser", "Terminal", "Side chat"]);
   expect(await offered(cloudFolder)).toEqual(["File", "Terminal", "Side chat"]);
-  expect(await offered(remoteWorkspaceKey({ hostId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" })))
-    .toEqual(["File", "Terminal"]);
+  expect(await offered(remote)).toEqual(["File", "Terminal"]);
+  // That computer opens its pages here. A simulator runs on this Mac all the same.
+  setRemoteRouter({ opensPages: folder => folder === remote } as unknown as RemoteRouter);
+  fixture.simulators = true;
+  try {
+    expect(await offered(remote)).toEqual(["File", "Browser", "Terminal"]);
+    expect(await offered("/work/web")).toEqual(["File", "Browser", "Terminal", "Side chat", "iOS Simulator"]);
+  } finally {
+    setRemoteRouter(null);
+    fixture.simulators = false;
+  }
 });

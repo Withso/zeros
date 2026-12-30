@@ -12,6 +12,8 @@ import { ReviewCommentPreviewDialog } from "../../features/code-review/review-co
 import { ToolMarkdownResource } from "../../features/agent/renderers/tool-markdown-resource";
 import * as hosts from "../bridge/remote-host-bridge";
 import { registerWorkspaceLinks, WorkspaceLinkFolder } from "../workspace-link-origin";
+import { setRemoteRouter, type RemoteRouter } from "../bridge/remote-router";
+import { useWorkspaceStore } from "../../state/workspace-store";
 import { toast } from "../../shared/ui/primitives/elements/toast";
 import { externalLinkActivation, installExternalLinkRouter } from "../external-links";
 
@@ -282,6 +284,33 @@ describe("workspace links in tabs and transcripts", () => {
       expect.objectContaining({ description: "Previews aren’t available in cloud workspaces yet" }));
   });
 
+  it("opens the address of a computer that offers its pages in that workspace's Browser, and never on this one", () => {
+    install(true);
+    setRemoteRouter({ opensPages: folder => folder === remote } as RemoteRouter);
+    const { dispatch } = useWorkspaceStore.getState();
+    try {
+      const { anchor, label } = link("http://localhost:5173/cart", { target: "_blank" });
+      const tabs = () => (useWorkspaceStore.getState().workbenchByScope[remote]?.tabs ?? []).filter(tab => tab.type === "browser");
+      registerWorkspaceLinks(anchor, remote);
+      press(label);
+      press(label, { metaKey: true });
+      press(label, { type: "auxclick", button: 1 });
+      expect(tabs()).toMatchObject([{ url: "http://localhost:5173/cart" }]);
+      expect([opened, vi.mocked(toast.info).mock.calls]).toEqual([[], []]);
+      // A public one goes where it went.
+      anchor.href = "https://example.org/";
+      press(label);
+      expect([opened, tabs().length]).toEqual([["https://example.org/"], 1]);
+      // And of a computer that doesn't, the same words as before.
+      anchor.href = "http://localhost:5173/";
+      registerWorkspaceLinks(anchor, remote.replace("1111", "3333"));
+      press(label);
+      expect(toast.info).toHaveBeenCalledOnce();
+    } finally {
+      for (const tab of useWorkspaceStore.getState().workbenchByScope[remote]?.tabs ?? []) if (tab.type === "browser") dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope: remote });
+      setRemoteRouter(null);
+    }
+  });
   it("uses the originating workspace when Open link is chosen after a switch", () => {
     let choose!: (url: string) => void;
     vi.stubGlobal("__ZEROS_NATIVE__", { on: (name: string, handler: typeof choose) => {

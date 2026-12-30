@@ -2,7 +2,7 @@ import { Globe, Square } from "lucide-react";
 import { Button, Tooltip } from "../../shared/ui/primitives";
 import { cn } from "../../shared/ui/cn";
 import { WORKBENCH_TITLE_ACTION_CLS } from "../workbench/tab-chrome";
-import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
+import { usePreviewAvailable } from "../../platform/cloud-workspace-access";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { useCloudWorkspaceAccountAccess } from "../../features/team/cloud-workspace-account-access";
 import { useCloudWorkspaceCanEdit } from "../../state/use-cloud-workspace-can-edit";
@@ -36,7 +36,7 @@ export function RunSessionButtons({
 }) {
   const cloudPreviews = useCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(folderKey)?.organizationId);
   const canEdit = useCloudWorkspaceCanEdit(folderKey);
-  const previewAvailable = workspacePreviewAvailable(folderKey ?? "") && (!isCloudWorkspace(folderKey) || (cloudPreviews && canEdit));
+  const previewAvailable = usePreviewAvailable(folderKey ?? "") && (!isCloudWorkspace(folderKey) || (cloudPreviews && canEdit));
   const stopping =
     useRunPending(folderKey && runActionId ? runSessionId(folderKey, runActionId) : "") === "stopping";
   const warmPreview = () => {
