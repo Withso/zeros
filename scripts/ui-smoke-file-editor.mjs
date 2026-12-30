@@ -565,6 +565,7 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
       await expect(bar).toHaveCount(0);
       await fixture.setViewportSize(viewport);
       await fixture.evaluate(() => window.__fileEditor.open("data/export.csv"));
+      await fixture.getByRole("button", { name: "Show code" }).filter({ visible: true }).click();
       await expect(fixture.getByText("Read only. Zeros can’t save this file’s encoding.", { exact: true })).toBeVisible();
       await expect(source()).toHaveCount(0);
       await expect(options()).toHaveCount(0);

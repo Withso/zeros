@@ -65,6 +65,7 @@ const originalOrder = [
   "overlay-positioning",
   "draft-indicators",
   "app-sidebar",
+  "csv-table",
   "file-search",
   "sidebar-sections",
   "sidebar-add-workspaces",
