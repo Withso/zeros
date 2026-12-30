@@ -84,6 +84,27 @@ describe.skipIf(process.platform === "win32")(
       expect(env.PATH).toBe("/new:/usr/bin");
     });
 
+    it("saves and updates only absolute folders from a mixed PATH without changing the live answer", async () => {
+      const shell = fakeShell(printPath("~/bin:/first:/usr/bin:"));
+      const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-path-cache-"));
+      directories.push(cacheDir);
+      const env = { PATH: "/usr/bin" };
+      const options = { development: false, env, shells: [shell], cacheDir };
+      await hydrateShellPath(options);
+      expect(env.PATH).toBe("~/bin:/first:/usr/bin:");
+      const [file] = fs.readdirSync(cacheDir);
+      expect(file).toBeDefined();
+      const saved = () => JSON.parse(fs.readFileSync(path.join(cacheDir, file!), "utf8"));
+      expect(saved()).toEqual(["/first", "/usr/bin"]);
+
+      const fresh = "/new:./bin::/usr/bin:";
+      fs.writeFileSync(shell, `#!/bin/sh\n${printPath(fresh)}\n`);
+      await hydrateShellPath(options);
+      expect(env.PATH).toBe("/first:/usr/bin");
+      expect(await loginShellRefresh()).toMatchObject({ path: fresh, confirmed: true });
+      expect(saved()).toEqual(["/new", "/usr/bin"]);
+    });
+
     it("retains the last good folders after a timeout and never confirms a fallback", async () => {
       const shell = fakeShell(printPath("/good:/usr/bin"));
       const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-path-cache-"));

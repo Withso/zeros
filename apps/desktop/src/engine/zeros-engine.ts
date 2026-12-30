@@ -224,7 +224,8 @@ import {
   beginLoginShellRefresh,
   cancelLoginShellRefresh,
   configureLoginShellPathRunner,
-  warmLoginShellPath,
+  getLoginShellPath,
+  pendingLoginShellRefresh,
 } from "./agents/adapters/shared/login-shell-path";
 import { CommandTerminals, isSyncedFolder, startsCommands } from "./pty/command-terminals";
 import { TerminalRegistry } from "./pty/registry";
@@ -1467,10 +1468,9 @@ export class ZerosEngine {
       this.withDesignTerritoryTransition(targets, mutation),
     );
     this.pty = services.pty;
-    // Defer the probe's process admission until boot settles; warming its cache
-    // keeps the first Setup/Run from paying for a cold probe.
+    // Only engines without a confirmed desktop PATH need a shell probe.
     const loginShellWarmTimer = setTimeout(() => {
-      void warmLoginShellPath().catch(() => {
+      void getLoginShellPath().catch(() => {
         /* probe failures are handled inside the resolver */
       });
     }, BOOT_LOGIN_SHELL_PATH_WARM_DELAY_MS);
@@ -7715,6 +7715,9 @@ export class ZerosEngine {
     cliBinary?: string;
   }> {
     if (client.kind === "local") {
+      // Git setup turns the inherited PATH into an explicit gateway override.
+      const refresh = pendingLoginShellRefresh();
+      if (refresh) await refresh;
       const agentEnv = msg.env;
       const pathValue = agentEnv?.PATH ?? process.env.PATH ?? "";
       const contextId = msg.workspaceId

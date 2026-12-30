@@ -115,10 +115,12 @@ export function loginShellRefresh(): Promise<ShellRefresh> | undefined {
   return refresh;
 }
 
-function validFolders(value: unknown): value is string[] {
-  return Array.isArray(value) && value.length > 0 && value.every(folder =>
-    typeof folder === "string" && path.isAbsolute(folder) && !/[\0\r\n:]/.test(folder),
-  ) && Buffer.byteLength(value.join(path.delimiter)) <= 64 * 1024;
+function validFolder(folder: unknown): folder is string {
+  return typeof folder === "string" && path.isAbsolute(folder) && !/[\0\r\n:]/.test(folder);
+}
+
+function fitsCache(folders: string[]): boolean {
+  return folders.length > 0 && Buffer.byteLength(folders.join(path.delimiter)) <= 64 * 1024;
 }
 
 async function savedPath(file: string): Promise<string | undefined> {
@@ -128,7 +130,7 @@ async function savedPath(file: string): Promise<string | undefined> {
       const stat = await handle.stat();
       if (!stat.isFile() || stat.size > 256 * 1024) return;
       const folders: unknown = JSON.parse(await handle.readFile("utf8"));
-      if (validFolders(folders)) return folders.join(path.delimiter);
+      if (Array.isArray(folders) && folders.every(validFolder) && fitsCache(folders)) return folders.join(path.delimiter);
     } finally {
       await handle.close();
     }
@@ -181,8 +183,10 @@ export async function hydrateShellPath(options: {
           env.PATH = read.path || ["./node_modules/.bin", "/.nodebrew/current/bin", "/usr/local/bin", env.PATH].join(":");
         }
         shellVariables = read.variables;
-        const folders = read.path.split(path.delimiter);
-        if (file && confirmed && validFolders(folders)) await savePath(file, folders);
+        if (file && confirmed) {
+          const folders = read.path.split(path.delimiter).filter(validFolder);
+          if (fitsCache(folders)) await savePath(file, folders);
+        }
       }
     } catch {
       console.warn("[Zeros] login shell PATH unavailable");

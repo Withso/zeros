@@ -49,7 +49,7 @@ vi.mock("../design/workspace-lock", async original => ({ ...await original<objec
 
 import { WorkspaceService } from "../workspace/service";
 import { loginShellEnv } from "../env/login-shell-env";
-import { getLoginShellPath, pendingLoginShellRefresh, resetLoginShellPathForTests } from "../agents/adapters/shared/login-shell-path";
+import { configureLoginShellPathRunner, getLoginShellPath, pendingLoginShellRefresh, resetLoginShellPathForTests } from "../agents/adapters/shared/login-shell-path";
 import { ZerosEngine } from "../zeros-engine";
 import { McpVaultConfirmation } from "../agents/gateway/vault-confirmation";
 import { engineGithubTokenStore, seedGithubCredential } from "../git/engine-token-store";
@@ -81,6 +81,28 @@ function fixture() {
     removePortFile: vi.fn(), clearBusy: vi.fn(),
   });
 }
+
+it("keeps the confirmed desktop PATH through the delayed shell warmup", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "zeros-shell-warm-"));
+  vi.stubEnv("PATH", process.env.PATH);
+  vi.stubEnv("ZEROS_LOGIN_SHELL_PENDING", "1");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const engine = new ZerosEngine({ root, port: 29886 }) as unknown as { handleHostControlLine(line: string): void };
+    const run = vi.fn(async () => ({ stdout: "/second-probe" }));
+    configureLoginShellPathRunner({ cacheKey: "warmup", run });
+    const data = { path: "/fresh:/usr/bin", variables: {}, confirmed: true };
+    engine.handleHostControlLine(JSON.stringify({ type: "host.loginShell", data }));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(run).not.toHaveBeenCalled();
+    expect(await getLoginShellPath()).toBe(data.path);
+  } finally {
+    vi.useRealTimers();
+    resetLoginShellPathForTests();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it("serves local Files and Git while agent launches await the desktop shell message", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "zeros-shell-start-"));

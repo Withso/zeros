@@ -78,7 +78,6 @@ export function configureLoginShellPathRunner(
 // A desktop with a saved PATH can serve Files before the shell finishes. Its
 // private control message supplies both layers before any launch copies them.
 let desktopRefresh: { ready: Promise<void>; finish: (error?: Error) => void; expired: boolean } | undefined;
-let desktopSeed = false;
 
 export function beginLoginShellRefresh(): void {
   if (desktopRefresh && !desktopRefresh.expired) return;
@@ -118,14 +117,9 @@ export function applyLoginShellRefresh(data: unknown): void {
   resetProbeState();
   if (confirmed && path) {
     cached = lastConfirmed = path;
-    desktopSeed = true;
   }
   desktopRefresh.finish();
   desktopRefresh = undefined;
-}
-
-export function warmLoginShellPath(): Promise<string> {
-  return getLoginShellPath({ refresh: desktopSeed });
 }
 
 export class LoginShellPathUnavailableError extends Error {
@@ -154,7 +148,6 @@ export async function getLoginShellPath(options: {
   if (desktopRefresh) await desktopRefresh.ready;
   if (options.refresh && !resolving &&
       (options.ifGeneration === undefined || options.ifGeneration === generation)) {
-    desktopSeed = false;
     cached = null;
     failedAttempts = 0;
     generation += 1;
@@ -199,7 +192,6 @@ export async function getLoginShellPath(options: {
 
 function resetProbeState(): void {
   generation += 1;
-  desktopSeed = false;
   cached = null;
   resolving = null;
   failedAttempts = 0;
