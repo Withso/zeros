@@ -110,6 +110,28 @@ describe("when GitHub is asked", () => {
     expect(watch.observations().find(row => row.workspaceId === "a")?.pr.mergeableState).toBe("dirty");
   });
 
+  it("remembers a return after one minute until the last look is 90 seconds old", async () => {
+    const h = harness([workspace("a", 1), workspace("b", 2)]);
+    const passed = [check("test", "success")];
+    for (const number of [1, 2]) h.answer(number, passed, {}, longAgo);
+    (watch = h.make()).start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    h.answer(2, [], { state: "merged" });
+    await minutes(1);
+    watch.refreshRows();
+    watch.refreshRows();
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The window refreshed the first row after the return.
+    watch.observeWindowRead(windowRead(passed));
+    await vi.advanceTimersByTimeAsync(28_999);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.read.mock.calls.map(([request]) => request.numbers)).toEqual([[1, 2], [2]]);
+    expect(h.state.workspaces[1]!.prState).toBe("merged");
+    await minutes(5);
+    expect(h.read).toHaveBeenCalledTimes(2);
+  });
+
   it("batches twenty settled rows in two repositories over an hour without repeating announcements", async () => {
     const rows = Array.from({ length: 20 }, (_, i) => workspace(String(i), i + 1, i < 10 ? "o/a" : "o/b"));
     const h = harness(rows);

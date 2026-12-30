@@ -111,13 +111,16 @@ describe("a sidebar row nobody looked at", () => {
     expect(workspacePrTone({ prNumber: 1, prState: "ready" }, getPrIslandKind("ws_a", 1))).toBe(tone);
   });
 
-  it("does not show ready while optional checks are still running", async () => {
-    const row = reading("optional", 1, checks(null));
-    row.checks!.checks[0]!.required = false;
+  it.each(["in_progress", "waiting"])("keeps the bar's ready mark when only an optional check is %s", async (status) => {
+    const result = checks("success");
+    result.checks.push({ ...result.checks[0]!, name: "preview", required: false, status, conclusion: null });
+    result.total = 2;
+    result.pending = status === "in_progress" ? 1 : 0;
+    const row = reading("optional", 1, result);
     seen = [{ ...row, pr: { ...row.pr, mergeableState: "unstable" } }];
     stop = startPullRequestReadings(fakeBridge() as never, deps());
     await flush();
-    expect(workspacePrTone({ prNumber: 1, prState: "ready" }, getPrIslandKind("optional", 1))).toBe("open");
+    expect(workspacePrTone({ prNumber: 1, prState: "ready" }, getPrIslandKind("optional", 1))).toBe("ready");
   });
 
   it("retains the last warning while mergeability is recomputed on the same head", async () => {

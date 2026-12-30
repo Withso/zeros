@@ -184,10 +184,7 @@ export function prMarkKind(kind: string, { pr, checks }: PrStatusInputs, waitFor
       checks?.checks?.some(check => check.required && checkOutcome(check) === "failed")) return "unable-to-merge";
   // While GitHub computes mergeability keep the last mark, which may differ from the bar's last action.
   if (kind === "checking" && !(waitForAllChecks && checks?.partial)) return undefined;
-  if (kind === "ready-to-merge") {
-    if (pr.reviewDecision === "review_required") return "review-required";
-    if (checks?.pending || checks?.checks?.some(check => checkOutcome(check) === "waiting")) return "checks-pending";
-  }
+  if (kind === "ready-to-merge" && pr.reviewDecision === "review_required") return "review-required";
   return kind;
 }
 
