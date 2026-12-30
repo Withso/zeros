@@ -163,8 +163,8 @@ export async function cloudAccountRequest<T>(
   // Only prompt recovery needs the larger budget for bounded attachment pages.
   const body = await readCloudJson(response, options?.promptRecovery && /^\/v1\/cloud-v2\/workspaces\/[^/]+\/prompts\?/.test(path)
     ? 16 * 1024 * 1024 : 4 * 1024 * 1024, !!options?.text && response.ok).catch(error => {
-    // A gateway can return a retryable status with an empty or HTML body.
-    if (!retryableCloudStatus(response.status) || options?.signal?.aborted) throw error;
+    // A gateway can return plain text or no body. A 413 still definitively refused the send.
+    if (options?.signal?.aborted || (response.status !== 413 && !retryableCloudStatus(response.status))) throw error;
     return null;
   });
   if (epoch !== getOrganizationStoreGeneration() && !(response.ok && options?.mutationReceipt))

@@ -22,6 +22,8 @@ export async function runFileSearchSmoke({ page, check, harnessBase }) {
   for (const theme of ["dark", "light"]) {
     await page.goto(`${harnessBase}/harness-app-sidebar.html?hover-cards&conversation&shortcuts&palette`, { waitUntil: "networkidle" });
     await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+    // The network can be quiet before the page has run.
+    await page.waitForFunction(() => typeof window.appSidebarOpenWorkspace === "function");
     await page.evaluate(() => window.appSidebarOpenWorkspace("ws-boston"));
     await composer.click();
     await page.keyboard.type("half a message");

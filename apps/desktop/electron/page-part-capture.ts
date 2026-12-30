@@ -50,12 +50,12 @@ export function packPart(img: NativeImage, fit: boolean): CapturedPart {
   return { ok: true, dataUrl };
 }
 
-/** `fit`: a region is made smaller until it may be sent; an element isn't taken at all when it is too large. */
+/** `region` is in the points of the window or view it is taken of. `fit`: a region is made smaller until it may be sent; an element isn't taken at all when it is too large. */
 export async function capturePart(
-  { region, fit, zoom, take }: { region: CaptureRect; fit: boolean; zoom: number; take: (region: CaptureRect) => Promise<NativeImage> },
+  { region, fit, take }: { region: CaptureRect; fit: boolean; take: (region: CaptureRect) => Promise<NativeImage> },
   budget: CaptureBudget,
 ): Promise<CapturedPart> {
-  const scale = Math.max(1, ...(screen?.getAllDisplays() ?? []).map(display => display.scaleFactor)) * Math.max(1, zoom);
+  const scale = Math.max(1, ...(screen?.getAllDisplays() ?? []).map(display => display.scaleFactor));
   const pixels = Math.ceil(region.width * scale) * Math.ceil(region.height * scale);
   const fitScale = captureFitScale(pixels, fit);
   if (fitScale === null || budget.pixels + pixels > CAPTURE_FIT_PIXELS_MAX)

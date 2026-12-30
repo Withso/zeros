@@ -325,7 +325,7 @@ type RemoteRead = keyof typeof READ_RESULTS;
  * A workspace on a host, named by its qualified identity. It has no native
  * path: nothing here can be handed to Local or Cloud as a folder.
  */
-export type RemoteChange = "workspace.rename" | "workspace.setStatus" | "workspace.archive" | "workspace.restore" | "chats.rename";
+export type RemoteChange = "workspace.rename" | "workspace.setStatus" | "workspace.archive" | "workspace.restore" | "chats.rename" | "PTY_CREATE";
 
 export interface RemoteWorkspaceView {
   /** `remote://<host>/<workspace>`. */
@@ -588,7 +588,7 @@ export class RemoteHostBridge implements RemoteRouter {
     offers: async hostId => {
       const listed = await this.deps.commands.operations(hostId), operations = hostOffers(listed), pairing = this.hosts.get(hostId)?.pairing;
       if (pairing !== undefined && this.deps.menus?.keepPages(pairing, operations.has("previews.open"))) notifyRemoteRouter();
-      return { operations, archiveDetails: takesRevision(listed, "workspace.archive", 2) };
+      return { operations, archiveDetails: takesRevision(listed, "workspace.archive", 2), runsCommands: takesRevision(listed, "PTY_CREATE", 2) };
     },
     source: row => this.sourceOf(row.key),
     updatedAt: (hostId, workspaceId) => Math.max(0, ...(this.content(hostId)?.workspaces[workspaceId]?.chats ?? []).map(chat => chat.updatedAt)),
@@ -1613,6 +1613,8 @@ export class RemoteHostBridge implements RemoteRouter {
     const target = targetOf(destination), host = target && this.hosts.get(target.hostId);
     if (!this.live() || !host || host.expired) return null;
     const { hostId, workspaceId } = target;
+    // An older host would open an ordinary terminal and leave the command out.
+    if (operation === "PTY_CREATE" && !this.rows.runsCommands(hostId)) return null;
     const repositoryId = this.rows.offered(hostId, workspaceId, operation), needed = remoteOperationCapability(operation);
     if (!repositoryId || !needed || !host.grant.repositories[repositoryId]?.includes(needed)) return null;
     return this.connectedHost(hostId) ? "yes" : "not-connected";

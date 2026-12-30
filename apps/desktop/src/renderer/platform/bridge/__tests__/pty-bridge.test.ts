@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { terminalEchoMetrics } from "../terminal-echo-metrics";
 import {
+  bridgePtyCommand,
   bridgePtyCreate,
   bridgePtyWrite,
   bridgePtyResize,
@@ -8,12 +9,13 @@ import {
   bridgePtyList,
   bridgePtyProcessCensus,
   bridgePtyProcessPids,
+  bridgePtyStopCommand,
   bridgePtyTerminals,
   subscribeBridgePtyData,
   subscribeBridgePtyExit,
   subscribeBridgePtyTerminalsChanged,
 } from "../pty-bridge";
-import type { RuntimeClient } from "../ws-client";
+import { RuntimeClient } from "../ws-client";
 
 describe("pty-bridge", () => {
   it("bridgePtyCreate sends PTY_CREATE and maps PTY_CREATED → PtySessionInfo", async () => {
@@ -288,5 +290,73 @@ describe("pty-bridge", () => {
     cb!({ type: "PTY_TERMINALS_CHANGED" });
     expect(fired).toBe(1);
     expect(unsub).toBe(off);
+  });
+});
+
+describe("a terminal that starts with a command", () => {
+  const args = { sessionId: "pty-1", cwd: "/w", cols: 80, rows: 18 };
+  const engine = (reply: unknown) => {
+    const request = vi.fn(async () => reply), requestConnected = vi.fn(async () => reply), send = vi.fn();
+    return { bridge: { request, requestConnected, send } as unknown as RuntimeClient, request, requestConnected, send };
+  };
+
+  it("starts one, finds it again, and stops its command", async () => {
+    const state = { output: "hi\r\n", end: { exitCode: 0 } };
+    const { bridge, request, requestConnected, send } = engine({ type: "PTY_CREATED", sessionId: "pty-1", command: state });
+    expect(await bridgePtyCommand(bridge, { ...args, command: { run: "echo hi" } })).toEqual({ sessionId: "pty-1", state });
+    expect(await bridgePtyCommand(bridge, { ...args, command: { attach: true } })).toEqual({ sessionId: "pty-1", state });
+    expect([request, requestConnected].map(sent => sent.mock.calls.map(([message]: unknown[]) => message))).toEqual([
+      [{ type: "PTY_CREATE", ...args, command: { run: "echo hi" } }], [{ type: "PTY_CREATE", ...args, command: { attach: true } }],
+    ]);
+    bridgePtyStopCommand(bridge, { sessionId: "pty-1" });
+    expect(send).toHaveBeenCalledWith({ type: "PTY_KILL", sessionId: "pty-1", stop: true });
+  });
+
+  it.each([
+    [{ type: "PTY_EXIT", sessionId: "pty-1", requestId: "r", exitCode: null, signal: null, reason: "not-found" }, "not-found"],
+    [{ type: "PTY_EXIT", sessionId: "pty-1", requestId: "r", exitCode: null, signal: null, reason: "spawn-failed" }, "failed"],
+    // An older engine that ignores the command.
+    [{ type: "PTY_CREATED", sessionId: "pty-1", pid: 1, cwd: "/w", cols: 80, rows: 18 }, "failed"],
+  ])("says why there is none: %o", async (reply, refused) => {
+    expect(await bridgePtyCommand(engine(reply).bridge, { ...args, command: { run: "x" } })).toEqual({ refused });
+  });
+
+  it("takes a command back that waits for its connection, once it was stopped or nobody waits any more", async () => {
+    const client = new RuntimeClient({ kind: "local" }), sent = vi.fn(), stopped = new AbortController();
+    vi.spyOn(client, "connect").mockResolvedValue();
+    const start = (signal?: AbortSignal) => bridgePtyCommand(client, { ...args, command: { run: "rm -rf build" }, signal }, 200);
+    const starts = [start(stopped.signal), start()];
+    stopped.abort();
+    expect(await Promise.all(starts)).toEqual([{ refused: "unanswered" }, { refused: "unanswered" }]);
+    Object.assign(client, { ws: { readyState: 1, send: sent, close: () => {} } });
+    (client as unknown as { flushQueue(): void }).flushQueue();
+    expect(sent).not.toHaveBeenCalled();
+    client.dispose();
+  });
+
+  it("doesn't take a lost connection for an answer", async () => {
+    const bridge = { requestConnected: async () => { throw new Error("closed"); } } as unknown as RuntimeClient;
+    expect(await bridgePtyCommand(bridge, { ...args, command: { attach: true } })).toEqual({ refused: "unanswered" });
+  });
+
+  it("shows it as an ordinary terminal, or says that it is gone", async () => {
+    const created = engine({ type: "PTY_CREATED", sessionId: "pty-1", pid: 4, cwd: "/w", cols: 80, rows: 18, reattached: true, replay: "hi" });
+    expect(await bridgePtyCreate(created.bridge, { ...args, show: true })).toMatchObject({ pid: 4, replay: "hi" });
+    const gone = engine({ type: "PTY_EXIT", sessionId: "pty-1", requestId: "r", exitCode: null, signal: null, reason: "not-found" });
+    expect(await bridgePtyCreate(gone.bridge, { ...args, show: true })).toMatchObject({ sessionId: "pty-1", missing: true });
+    expect(await bridgePtyCreate(gone.bridge, args)).toBeNull();
+  });
+
+  it("tells the command's output and end from the shell's, and a refusal from a terminal that ended", () => {
+    const heard: Record<string, (message: unknown) => void> = {}, data: unknown[] = [], exits: unknown[] = [];
+    const bridge = { on: (type: string, handler: (message: unknown) => void) => { heard[type] = handler; return () => {}; } } as unknown as RuntimeClient;
+    subscribeBridgePtyData(bridge, event => data.push(event));
+    subscribeBridgePtyExit(bridge, event => exits.push(event));
+    heard.PTY_DATA!({ type: "PTY_DATA", sessionId: "pty-1", data: "motd" });
+    heard.PTY_DATA!({ type: "PTY_DATA", sessionId: "pty-1", data: "hi", command: true });
+    heard.PTY_DATA!({ type: "PTY_DATA", sessionId: "pty-1", data: "", commandEnd: { exitCode: 0 } });
+    expect(data).toEqual([{ sessionId: "pty-1", data: "motd" }, { sessionId: "pty-1", data: "hi", command: true }, { sessionId: "pty-1", data: "", commandEnd: { exitCode: 0 } }]);
+    heard.PTY_EXIT!({ type: "PTY_EXIT", sessionId: "pty-1", requestId: "r", exitCode: null, signal: null, reason: "not-found" });
+    expect(exits).toEqual([]);
   });
 });

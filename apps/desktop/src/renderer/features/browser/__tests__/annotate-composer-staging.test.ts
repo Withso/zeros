@@ -28,6 +28,7 @@ const item = (id: string, tag: string): AnnotateElementItem => ({
   tag,
   componentName: null,
   text: "",
+  around: "|li Only the picker reads this",
   hasShadowRoot: false,
   href: "http://localhost:3000/login",
   rect: { x: 0, y: 0, width: 10, height: 10 },
@@ -64,7 +65,19 @@ describe("annotate notes in the chat composer", () => {
     const text = await read(files[1]);
     expect(text).toContain("Note 1 on [1: h2]");
     expect(text).toContain("Selected element: <h2>");
+    expect(text).not.toContain("Only the picker");
     expect(text).toContain("#a");
+  });
+
+  it("names no place for an element that is gone, and keeps its words and its picture", async () => {
+    const [made] = [note(1, ["a", "b"])];
+    const items = [{ ...made.items[0], text: "Croissant", missing: true }, made.items[1]];
+    const files = buildAnnotateComposerFiles([{ ...made, items }], () => PNG);
+    expect(files).toHaveLength(3);
+    const text = await read(files[2]);
+    expect(text).toContain("1. <h2>\n  url: http://localhost:3000/login\n  text: Croissant\n  note: no longer on the page");
+    expect(text).not.toContain("#a");
+    expect(text).toContain("  selector: #b");
   });
 
   it("puts several notes in one file with screenshots in pill order", async () => {
@@ -113,7 +126,7 @@ describe("annotate notes in the chat composer", () => {
     expect(text).toContain("Region 320 × 180 at 12, 840 (page px)");
     expect(text).toContain("picture: region-2.jpg (red marks are the user’s drawings)");
     expect(text).toContain("elements under it:\n    1. Card (<div>)\n       selector: #card");
-    expect(text).toContain("2. <button>\n       selector: #card > button\n       note: inside shadow-DOM");
+    expect(text).toContain("2. <button>\n       selector: #card > button\n       text: Buy\n       note: inside shadow-DOM");
   });
 
   it("says a region's picture is not available after a restart", async () => {
@@ -199,13 +212,13 @@ describe("notes on HTML pages in the chat composer", () => {
     expect(text).not.toContain("url:");
   });
 
-  it("leave a web page's text as it was", async () => {
+  it("bring the element's words for a web page as well", async () => {
     const web = note(1, ["i1"]);
     const files = buildAnnotateComposerFiles(
       [{ ...web, segments: [...web.segments, { type: "item", itemId: "r1" }], items: [...web.items.map((each) => ({ ...each, text: "Our plans" })), region("r1")] }],
       () => undefined);
     const text = await read(files.at(-1)!);
-    expect(text).toContain("  selector: #i1\n  url: http://localhost:3000/login");
-    expect(text).not.toContain("text:");
+    expect(text).toContain("  selector: #i1\n  url: http://localhost:3000/login\n  text: Our plans");
+    expect(text).toContain("       selector: #card\n       text: Plan");
   });
 });
