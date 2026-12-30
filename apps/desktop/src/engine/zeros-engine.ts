@@ -5786,6 +5786,9 @@ export class ZerosEngine {
             ),
             lastActivityAt: promptReceivedAt,
           };
+          // Adapter disposal after parent loss can look like Stop or a provider failure.
+          // Leave interrupted rows for startup recovery unless the user already stopped them.
+          const interruptedByExit = () => this.parentDeathExiting && !activePrompt.cancelledByUser;
           if (owner) activePrompt.ownerSettled = owner.claim.settled;
           this.activePromptContexts.set(msg.sessionId, activePrompt);
           // Snapshotting and prompt preparation are already accepted work.
@@ -5893,7 +5896,7 @@ export class ZerosEngine {
             // A lifecycle that acquired the workspace while the pre-snapshot
             // was being built must leave no forever-"running" turn row. Do not
             // take a post snapshot here: cleanup owns the checkout now.
-            if (turnCtx) {
+            if (turnCtx && !interruptedByExit()) {
               finishTurnRow(turnCtx.chatId, turnCtx.turnId, {
                 endedAt: Date.now(),
                 stopReason: "workspace-lifecycle",
@@ -5985,7 +5988,8 @@ export class ZerosEngine {
             // can announce a stop in a window where it had no row to close yet
             // (a pre-snapshot still running past the deadline), and this is the
             // call that must still close it.
-            if (turnCtx && !activePrompt.turnRowSettled) {
+            const interrupted = interruptedByExit() && response.stopReason === "cancelled";
+            if (turnCtx && !activePrompt.turnRowSettled && !interrupted) {
               await this.finishTurn(
                 turnCtx,
                 response.stopReason === "cancelled" ? "cancelled" : "completed",
@@ -6032,7 +6036,7 @@ export class ZerosEngine {
             // adopted/reopened chat has the same recovery card. A cancelled or
             // superseded turn must never attach a late error to newer work.
             const publishesFailure = () =>
-              !stopped() && !activePrompt.terminalPublished &&
+              !interruptedByExit() && !stopped() && !activePrompt.terminalPublished &&
               this.activePromptContexts.get(msg.sessionId) === activePrompt;
             const runtimeCause = err instanceof AgentFailureError ? err.failure.runtimeCause : undefined;
             // Bounded by the probe timeout, and only for a published runtime
@@ -6089,7 +6093,7 @@ export class ZerosEngine {
                 }),
               );
             }
-            if (turnCtx && !activePrompt.turnRowSettled) {
+            if (turnCtx && !activePrompt.turnRowSettled && !interruptedByExit()) {
               // A user cancel can surface as a rejection instead of a clean
               // stopReason:"cancelled" (e.g. the SIGTERM'd subprocess tears
               // the stream down before the adapter can settle the turn).
@@ -10896,7 +10900,7 @@ export class ZerosEngine {
     if (!Number.isFinite(parentPid) || parentPid <= 0) return;
 
     const selfExit = (why: string): void => {
-      if (this.parentDeathExiting) return;
+      if (this.parentDeathExiting || this.teardown) return;
       this.parentDeathExiting = true;
       console.log(`[Zeros] ${why} — engine self-exiting`);
       // Bounded graceful stop, mirroring cli.ts shutdown: a wedged adapter
