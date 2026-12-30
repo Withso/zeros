@@ -330,6 +330,12 @@ const CATEGORIES = [
         keywords: ["selection", "quote", "reply", "context", "file", "code"],
       },
       {
+        id: "focus-message-box",
+        label: "Go to the message box",
+        keys: ["⌘L"],
+        keywords: ["chat", "focus", "composer", "type"],
+      },
+      {
         id: "open-model-picker",
         label: "Open the model picker (in composer)",
         keys: ["⌘/"],

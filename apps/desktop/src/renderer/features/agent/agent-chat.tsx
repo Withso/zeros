@@ -185,7 +185,8 @@ import {
   registerLiveChatTextAttachmentStager,
   waitForPendingTextAttachmentDeliveries,
 } from "./composer-text-attachment-delivery";
-import { registerLiveChatFileStager } from "./composer-file-attachment-delivery";
+import { listenForMessageBoxKeys } from "./message-box-keys";
+import { focusLiveChatComposer, registerLiveChatFileStager } from "./composer-file-attachment-delivery";
 import { createForkedChat } from "./fork-chat";
 import { forkIntoNewTab } from "./fork-chat-tab";
 import { markSideChatSeedSent, openSideChat as openSideChatFrom, publishReplacementChat, publishSideChat, sideChatHandoffFor, useSideChatSeed, warmSideChat as warmSideChatFrom, type SideChatSource } from "./side-chat";
@@ -3888,6 +3889,16 @@ function AgentChatBody({
       dispatch({ type: "SET_ACTIVE_CHAT", id: chatId });
     }
   }, [chatId, dispatch]);
+  const ownsComposerKeys = interactive && !askCollapsed && editingMessageId === null &&
+    composerOwnsFocus({ chatId, activeChatId, composerConcealed, cardHoldsKeyboard });
+  useEffect(() => {
+    if (!ownsComposerKeys || !chatId || !composerEditor || canvasComposerSlot) return;
+    return listenForMessageBoxKeys(composerEditor.view.dom, () => {
+      const state = useWorkspaceStore.getState();
+      return state.activePage === "workspace" && state.activeChatId === chatId;
+    }, () => focusLiveChatComposer(chatId));
+  }, [ownsComposerKeys, chatId, composerEditor, canvasComposerSlot]);
+
   useComposerKeyboard({
     chatId,
     activeChatId,
@@ -5003,8 +5014,7 @@ function AgentChatBody({
   );
   useAttachFilesShortcut(
     composerCardRef,
-    interactive && !askCollapsed && editingMessageId === null &&
-      composerOwnsFocus({ chatId, activeChatId, composerConcealed, cardHoldsKeyboard }),
+    ownsComposerKeys,
     handleAttachFiles,
   );
   const openTranscriptPicker = useCallback(
