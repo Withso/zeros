@@ -134,11 +134,32 @@ describe("Files", () => {
     const NAMES = { "git.status": 3 };
     const files = async (limit?: number) => (await bridgeWorkspaceFileListing(runtime, key, limit)).files;
 
+    it("omits working tree deletions until restored, keeping moved destinations and Changes", async () => {
+      const old = 'session "ä".ts';
+      const paths = [old, "gone.ts", "added.ts", "conflict.ts"];
+      let missing = true;
+      setup(operation => operation === "checkout.list" ? ok({ paths, truncated: false }) : ok({
+        indexFingerprint: digest, truncated: false, untracked: ["new.ts", "recreated.ts"],
+        files: [
+          { path: old, index: " ", worktree: "D" },
+          ...(missing ? [{ path: "gone.ts", index: " ", worktree: "D" }] : []),
+          { path: "added.ts", index: "A", worktree: "D" },
+          { path: "conflict.ts", index: "U", worktree: "D" },
+          { path: "recreated.ts", index: "D", worktree: " " },
+        ],
+      }), undefined, NAMES);
+      expect(await files()).toEqual(["conflict.ts", "new.ts", "recreated.ts"]);
+      expect((await bridgeGitStatus(runtime, key, { includeTracking: false })).unstaged)
+        .toContainEqual({ path: "gone.ts", status: "deleted" });
+      missing = false;
+      expect(await bridgeFileTree(runtime, key)).toEqual(["gone.ts", "conflict.ts", "new.ts", "recreated.ts"]);
+    });
+
     it("lists them with the others, wherever a page ends", async () => {
       const many = Array.from({ length: 450 }, (_, n) => `new/${String(n).padStart(3, "0")}.ts`);
       for (const names of [["hello.txt"], many]) {
         setup(made(names), undefined, NAMES);
-        expect(await files()).toEqual(["a.ts", "staged.ts", ...names]);
+        expect(await bridgeWorkspaceFileListing(runtime, key)).toEqual({ files: ["a.ts", "staged.ts", ...names] });
         expect(await files(3)).toEqual(["a.ts", "staged.ts", names[0]]);
         expect(await files(2)).toEqual(["a.ts", "staged.ts"]);
         runtime.dispose();

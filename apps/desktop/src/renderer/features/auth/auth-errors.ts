@@ -76,6 +76,8 @@ export function workOSSignInFailureMessage(
       "A Zeros account already uses this email. Sign in with your original sign-in method; accounts are never linked by email automatically.",
     account_inactive:
       "Your Zeros account is not active. Contact hi@zeros.build if you believe this is a mistake.",
+    certificate_untrusted:
+      "Zeros doesn't trust this network's certificate. Ask your IT team, then click Sign in again.",
     exchange_unavailable:
       "We couldn't reach the sign-in service. Check your connection and click Sign in again.",
     account_failed:

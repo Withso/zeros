@@ -3,12 +3,13 @@ import { act, createElement, useState, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues";
+import type { RepoRemote } from "../../../platform/git";
 import type { Project } from "../../../state/projects-store";
 
 const h = vi.hoisted(() => ({
-  catalog: vi.fn(),
+  catalog: vi.fn(), prs: vi.fn().mockResolvedValue([]),
   local: { list: vi.fn(), read: vi.fn() }, cloud: { list: vi.fn(), read: vi.fn() },
-  remote: { name: "origin", url: "https://github.com/acme/atlas", isGitHub: true } as { name: string; url: string; isGitHub: boolean } | null,
+  remote: { name: "origin", url: "https://github.com/acme/atlas", isGitHub: true } as RepoRemote | null,
   toast: { error: vi.fn(), info: vi.fn() },
 }));
 vi.mock("../../../shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast: h.toast }));
@@ -17,11 +18,11 @@ vi.mock("../../../features/repositories/repository-icon", () => ({ RepositoryIco
 vi.mock("../../../platform/git", async original => {
   const branch = { name: "main", isDefault: true, worktreePath: null, lastCommitDate: 0 };
   return {
-    ...await original<object>(), gitListAllBranches: async () => [branch], ghPrList: async () => [],
+    ...await original<object>(), gitListAllBranches: async () => [branch], ghPrList: h.prs,
     gitRepoBranchCatalog: async (args: { fetch: boolean }) => {
       h.catalog(args.fetch);
       return {
-        remotes: h.remote ? [h.remote] : [], effectiveRemote: "origin", listedRemote: "origin",
+        remotes: h.remote ? [h.remote] : [], effectiveRemote: h.remote?.name, listedRemote: h.remote?.name,
         remoteExists: true, baseExplicit: false, effectiveBase: "main", detectedDefault: "main",
         branchSource: "remote", branches: [branch],
       };
@@ -32,7 +33,7 @@ vi.mock("../../../platform/github-issues", async original => ({ ...await origina
 vi.mock("../../../platform/cloud-source-direct", async original => ({ ...await original<object>(), readCloudSourceBranches: async () => [{ name: "main", isDefault: true }], readCloudSourcePrs: async () => [] }));
 
 import { GithubAccessError } from "../../../platform/github-issues";
-import { createBranchCatalogCache, createRemoteCatalogCache, githubIssuesCache } from "../../../state/read-caches";
+import { createBranchCatalogCache, createRemoteCatalogCache, openPrsCache, githubIssuesCache } from "../../../state/read-caches";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { CloudComputerSourcePicker } from "../cloud-computer-source";
 import { CreateFromSource, LocalCreateTarget } from "../create-from-source";
@@ -55,8 +56,9 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView ??= () => {};
   localStorage.clear();
+  h.prs.mockReset().mockResolvedValue([]);
   h.remote = { name: "origin", url: "https://github.com/acme/atlas", isGitHub: true };
-  for (const cache of [githubIssuesCache, createBranchCatalogCache, createRemoteCatalogCache]) cache.clear();
+  for (const cache of [githubIssuesCache, openPrsCache, createBranchCatalogCache, createRemoteCatalogCache]) cache.clear();
   for (const mock of [place.onPick, place.onOpenSettings, onChange, h.toast.error, h.toast.info]) mock.mockReset();
   for (const reads of [h.local, h.cloud]) { reads.list.mockReset().mockResolvedValue(ISSUES); reads.read.mockReset().mockImplementation(async (...args: unknown[]) => whole(args.at(-1) as number)); }
   host = document.body.appendChild(document.createElement("div"));
@@ -80,6 +82,34 @@ const search = async (text: string) => {
   const input = document.querySelector<HTMLInputElement>("[role=dialog] input")!;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text); input.dispatchEvent(new Event("input", { bubbles: true })); });
 };
+
+it("reads both lists at the configured alias's GitHub URL and keeps its remote name for checkout", async () => {
+  const githubUrl = "https://github.com/team/project";
+  h.remote = { name: "upstream", url: "git@work:team/project.git", isGitHub: true, githubUrl };
+  h.prs.mockResolvedValueOnce([{ number: 42, title: "Fix", headBranch: "fix", url: githubUrl + "/pull/42" }]);
+  await render(local());
+  await openIssues();
+  expect(h.local.list).toHaveBeenCalledWith(githubUrl, "");
+  await act(async () => { tab("Pull requests")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); });
+  await settle();
+  expect(h.prs).toHaveBeenCalledWith({ originUrl: githubUrl, state: "open" });
+  await click(rows()[0]);
+  expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ localPullRequest: expect.objectContaining({ remote: "upstream", number: 42 }) }));
+});
+
+it("keeps access failures distinct from an empty list on retry with a direct remote", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  h.prs.mockRejectedValue(new Error("Repository access denied."));
+  await render(local());
+  await click(document.querySelector<HTMLElement>("[data-create-source-trigger]")!);
+  await act(async () => { tab("Pull requests")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(panel().textContent).toContain("Repository access denied.");
+  h.prs.mockReset().mockResolvedValue([]);
+  await click(button("Try again"));
+  expect(panel().textContent).toContain("No open pull requests on this repo.");
+  expect(h.prs).toHaveBeenCalledWith({ originUrl: project.originUrl, state: "open" });
+});
 
 describe.each([["This Mac", local, h.local], ["Cloud", cloud, h.cloud]] as const)("the Issues tab on %s", (_, picker, reads) => {
   it("lists the open ones, and the picked one goes to the message without changing the branch", async () => {
@@ -231,6 +261,7 @@ it("offers none where the message takes no files", async () => {
 });
 
 it.each([
+  [{ name: "origin", url: "git@unknown:team/project.git", isGitHub: false }, "This repository's remote isn't on GitHub"],
   [{ name: "origin", url: "https://gitlab.com/acme/atlas", isGitHub: false }, "This repository's remote isn't on GitHub"], [null, "This repository isn't on GitHub"],
 ])("greys the tab for a repository that isn't on GitHub, says why to the keyboard too, and opens at its branches", async (remote, why) => {
   localStorage.setItem("zeros:create-source-tab:v1", JSON.stringify({ local: "issues" }));

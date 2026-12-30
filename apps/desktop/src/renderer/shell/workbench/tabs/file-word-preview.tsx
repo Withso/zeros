@@ -3,9 +3,8 @@ import { createPortal } from "react-dom";
 import { Download } from "lucide-react";
 import { IconButton, Tooltip } from "@/renderer/shared/ui/primitives";
 import { DocumentControls } from "./document-controls";
-import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { useDocumentActive } from "@/renderer/state/use-document-active";
-import { openWorkspaceMedia } from "@/renderer/platform/file-media";
+import { saveWorkspaceMedia } from "../file-download";
 import { WorkbenchEmptyState } from "../tab-status";
 import { WORKBENCH_TITLE_ACTION_CLS } from "../tab-chrome";
 import {
@@ -218,19 +217,8 @@ export function FileWordPreview({
           ),
         )
       : 1);
-  const download = async () => {
-    if (!cwd || !source.media) return;
-    const lease = await openWorkspaceMedia({
-      cwd,
-      path,
-      bytes,
-      media: source.media,
-    });
-    try {
-      await lease.download(path.split("/").pop() ?? path);
-    } finally {
-      lease.release();
-    }
+  const download = () => {
+    if (cwd && source.media) void saveWorkspaceMedia({ cwd, path, bytes, media: source.media });
   };
   return (
     <div
@@ -246,11 +234,7 @@ export function FileWordPreview({
                 label="Download document"
                 size="standard"
                 className={WORKBENCH_TITLE_ACTION_CLS}
-                onClick={() =>
-                  void download().catch(() =>
-                    toast.error("Couldn't download this file."),
-                  )
-                }
+                onClick={download}
               >
                 <Download className="size-3.5" />
               </IconButton>

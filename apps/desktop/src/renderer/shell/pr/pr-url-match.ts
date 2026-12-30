@@ -1,11 +1,6 @@
-// ──────────────────────────────────────────────────────────
-// PR URL matching — is this link the active workspace's PR?
-// ──────────────────────────────────────────────────────────
-//
-// Any click on the ACTIVE PR's link (agent-chat output, the PR island's #N
-// chip) should land on the Review tab instead of the external browser.
-// These helpers decide "is this URL that PR" — pure, so the matching rules
-// are unit-testable.
+import type { Workspace } from "../../platform/git";
+import { githubRepository } from "../../state/project-identity";
+import { isRemoteWorkspaceRow } from "../../state/remote-destination";
 
 interface ParsedPrUrl {
   owner: string;
@@ -29,6 +24,43 @@ export function parsePrUrl(url: string): ParsedPrUrl | null {
     repo: m[2].toLowerCase(),
     number: Number(m[3]),
   };
+}
+
+export function parsePrSearch(query: string): ParsedPrUrl | null {
+  const text = query.trim();
+  if (/\s/.test(text)) return null;
+  const short = text.match(/^([a-z0-9_-]+)\/([a-z0-9_.-]+)#(\d+)$/i);
+  const target = short
+    ? { owner: short[1].toLowerCase(), repo: short[2].toLowerCase(), number: Number(short[3]) }
+    : parsePrUrl(text);
+  return target && Number.isSafeInteger(target.number) && target.number > 0 ? target : null;
+}
+
+// Across workspaces a number alone is ambiguous. A saved link takes precedence
+// over the current origin, which may have changed since the pull request was saved.
+export function matchesPrSearch(
+  target: ParsedPrUrl,
+  number: number | null,
+  url: string | null,
+  origin?: string | null,
+): boolean {
+  if (number !== target.number) return false;
+  if (url) {
+    const saved = parsePrUrl(url);
+    return saved?.number === target.number && saved.owner === target.owner && saved.repo === target.repo;
+  }
+  const repository = githubRepository(origin);
+  return repository?.owner === target.owner && repository.name === target.repo;
+}
+
+export function workspaceMatchesPr(
+  target: ParsedPrUrl,
+  workspace: Workspace,
+  origin: string | null | undefined,
+): boolean {
+  if (isRemoteWorkspaceRow(workspace)) return false;
+  return matchesPrSearch(target, workspace.prNumber, workspace.prUrl, origin) ||
+    !!workspace.repositories?.some(repo => matchesPrSearch(target, repo.prNumber, repo.prUrl, repo.repository));
 }
 
 /** True when `url` points at the active workspace's PR (`prNumber` +

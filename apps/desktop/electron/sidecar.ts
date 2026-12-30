@@ -1227,6 +1227,10 @@ async function doSpawnEngine(
   if (secretsFile) extraEnv.ZEROS_SECRETS_FILE = secretsFile;
   // Kept apart from the engine's own environment so agent settings can still override these.
   const shellVariables = loginShellVariables();
+  if (process.platform === "darwin") {
+    if (process.env.NODE_USE_SYSTEM_CA !== undefined) shellVariables.NODE_USE_SYSTEM_CA = process.env.NODE_USE_SYSTEM_CA;
+    extraEnv.NODE_USE_SYSTEM_CA = "1";
+  }
   if (Object.keys(shellVariables).length > 0) extraEnv.ZEROS_LOGIN_SHELL_ENV = JSON.stringify(shellVariables);
   if (legacyAgentDb) extraEnv.ZEROS_LEGACY_AGENT_DB = legacyAgentDb;
 

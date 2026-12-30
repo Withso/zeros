@@ -47,6 +47,25 @@ database("begin-time actors through the real desktop and worker routes", () => {
       .toEqual([{ state: "active" }]);
   });
 
+  it("lets only the writer withdraw a shared follow-up and keeps the running turn", async () => {
+    await f.login(f.creator); await f.login(f.viewer); await f.activate();
+    expect((await f.hello()).status).toBe(200);
+    await f.dispatch();
+    const next = f.prompt();
+    expect((await f.send(next, f.viewer)).status).toBe(201);
+    const path = `/v1/cloud-v2/workspaces/${f.workspace.id}/prompts`;
+    const headers = { "X-Zeros-Team-Sharing": "1", "X-Zeros-Client-Features": "prompt-take-back-v1" };
+    const page = async (person: typeof f.creator) => (await f.call(`${path}?chatId=chat`, "GET", undefined, person, headers)).json();
+    const body = { chatId: next.chatId, userMessageId: next.userMessageId };
+    expect((await page(f.creator)).items[1].takeBack).toBeUndefined();
+    expect((await page(f.viewer)).items[1].takeBack).toBe("available");
+    expect((await f.call(`${path}/take-back`, "POST", body, f.creator, headers)).status).toBe(404);
+    expect(await (await f.call(`${path}/take-back`, "POST", body, f.viewer, headers)).json()).toEqual({ takenBack: true });
+    expect((await page(f.creator)).items).toMatchObject([{ state: "dispatching", cancelRequested: false }, { takeBack: "withdrawn" }]);
+    expect((await pool.query("SELECT state FROM cloud_v2_execution_contexts WHERE workspace_id=$1 AND kind='turn'", [f.workspace.id])).rows)
+      .toEqual([{ state: "active" }]);
+  });
+
   it("delivers no Creator-wide credentials on an activated boot", async () => {
     await f.login(); await f.activate();
     const response = await f.hello(); expect(response.status).toBe(200);

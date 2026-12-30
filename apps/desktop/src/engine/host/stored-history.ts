@@ -1,3 +1,4 @@
+import { LOCAL_INTERRUPTION_PREFIX } from "../../../shared/turn-failure";
 import type { ChatSlots } from "./chat-slots";
 import { randomBytes } from "node:crypto";
 import {
@@ -100,7 +101,8 @@ export class StoredChatHistory {
       if (!rows || watch.changes.length + rows.length > MAX_CHANGES) {
         watch.changes.length = 0;
         watch.cursor = next();
-      } else for (const { msgId } of rows) {
+      } else for (const { msgId, kind } of rows) {
+        if (kind === "error_notice" && msgId.startsWith(LOCAL_INTERRUPTION_PREFIX)) continue;
         watch.changes.push({ before: watch.cursor, msgId });
         watch.cursor = next();
       }
@@ -131,8 +133,9 @@ export class StoredChatHistory {
       const before = beforeMsgId ? db.prepare("SELECT ord FROM chat_messages WHERE chat_id = ? AND msg_id = ?")
         .get(localId, beforeMsgId) as { ord: number } | undefined : undefined;
       if (beforeMsgId && !before) return { chatId, reset: true as const };
-      const ords = db.prepare("SELECT ord FROM chat_messages WHERE chat_id = ? AND ord < ? ORDER BY ord DESC LIMIT ?")
-        .all(localId, before?.ord ?? Number.MAX_SAFE_INTEGER, limit + 1) as { ord: number }[];
+      const ords = db.prepare(`SELECT ord FROM chat_messages WHERE chat_id = ? AND ord < ?
+        AND NOT (kind = 'error_notice' AND msg_id GLOB ?) ORDER BY ord DESC LIMIT ?`)
+        .all(localId, before?.ord ?? Number.MAX_SAFE_INTEGER, LOCAL_INTERRUPTION_PREFIX + "*", limit + 1) as { ord: number }[];
       const byOrd = db.prepare(fields + "ord = ?");
       const read = (ord: number) => projectHistoryRow(byOrd.get(localId, ord) as PersistedMessageRow, source, this.deps.tripwire, this.interruption);
       const rows: RemoteHistoryRow[] = [];

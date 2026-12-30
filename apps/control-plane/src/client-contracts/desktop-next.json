@@ -314,6 +314,10 @@
                 "checkoutPath": {
                   "type": "string"
                 },
+                "promptTakeBack": {
+                  "type": "number",
+                  "const": 1
+                },
                 "chatEdits": {
                   "type": "number",
                   "const": 1
@@ -792,6 +796,10 @@
               },
               "checkoutPath": {
                 "type": "string"
+              },
+              "promptTakeBack": {
+                "type": "number",
+                "const": 1
               },
               "chatEdits": {
                 "type": "number",
@@ -1677,6 +1685,13 @@
                 "modelOverloaded": {
                   "type": "boolean",
                   "const": true
+                },
+                "takeBack": {
+                  "type": "string",
+                  "enum": [
+                    "available",
+                    "withdrawn"
+                  ]
                 },
                 "stoppedByUserId": {
                   "anyOf": [

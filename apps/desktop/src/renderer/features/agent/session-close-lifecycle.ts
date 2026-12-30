@@ -1,8 +1,18 @@
-import type { SessionStatus } from "./use-agent-session";
+import { isCloudWorkspace, parseCloudScopedId } from "../../platform/bridge/cloud-workspace-key";
+import { parseRemoteScopedId, parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import type { AgentSessionState, SessionStatus } from "./use-agent-session";
 
 export interface SessionCloseActivity {
   running: boolean;
   queuedCount: number;
+}
+
+/** These follow-ups wait for the failed turn, so they neither extend its
+ * activity nor block its retry. Stop and uncertain delivery stay explicit. */
+export function waitingForLocalRetry(chatId: string, slot?: AgentSessionState): boolean {
+  return !!slot?.queuePaused && slot.queuePauseReason === "turn-failed" &&
+    !isCloudWorkspace(slot.cwd) && !parseCloudScopedId(chatId) &&
+    !parseRemoteWorkspaceKey(slot.cwd) && !parseRemoteScopedId(chatId);
 }
 
 interface CloseRouteSlot {

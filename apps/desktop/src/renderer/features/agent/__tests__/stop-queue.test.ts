@@ -256,6 +256,18 @@ describe("paused follow-up workflow", () => {
     expect(queue.canDrain("chat")).toBe(true);
   });
 
+  it("only lets the failed send recognize its own pause during recovery", () => {
+    const queue = new SendQueue<{ bubbleId: string }>();
+    const send = Symbol();
+    queue.pause("chat", "turn-failed", send);
+    expect(queue.pausedBy("chat", send)).toBe(true);
+    expect(queue.pausedBy("chat", Symbol())).toBe(false);
+    queue.pause("chat", "stop");
+    expect(queue.pausedBy("chat", send)).toBe(false);
+    queue.pause("chat", "turn-failed");
+    expect(queue.pausedBy("chat", send)).toBe(false);
+  });
+
   it("keeps the latest pause reason until the queue resumes, and reports each change", () => {
     const queue = new SendQueue<{ bubbleId: string }>();
     const changed: string[] = [];

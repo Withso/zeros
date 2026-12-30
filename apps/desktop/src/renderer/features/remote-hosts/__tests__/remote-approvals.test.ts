@@ -59,6 +59,7 @@ it("shows what the agent asks, once it arrives, and sends exactly that request's
   const asked = ask();
   await event(asked);
   expect(element.textContent).toContain("Do you want to run this command?");
+  expect(element.querySelector("pre")).toBeNull();
   expect(element.textContent).toContain("npm test");
   expect(element.textContent).toContain("In: ./web");
   await press("Approve once");

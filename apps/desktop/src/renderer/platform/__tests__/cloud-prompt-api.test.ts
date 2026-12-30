@@ -42,3 +42,12 @@ it("rejects a foreign receipt and any reply from a retired account", async () =>
   vi.stubGlobal("fetch", vi.fn(async () => { state.generation++; return Response.json({ receipt }); }));
   await expect(cloudPromptApi(target, "chat").enqueue(payload)).rejects.toThrow(/account changed/i);
 });
+
+it("takes back only the named message without a Stop, connect or wake", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ takenBack: true }));
+  vi.stubGlobal("fetch", fetch);
+  expect(await cloudPromptApi(target, "chat").takeBack("one")).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls[0]?.[0]).toBe(`https://api.example.test/v1/cloud-v2/workspaces/${target.workspaceId}/prompts/take-back`);
+  expect(fetch.mock.calls[0]?.[1]).toMatchObject({ method: "POST", body: JSON.stringify({ chatId: "chat", userMessageId: "one" }) });
+});

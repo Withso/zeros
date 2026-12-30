@@ -1,5 +1,5 @@
 import { readWorkspaceFile } from "@/renderer/platform/files";
-import { openWorkspaceMedia } from "@/renderer/platform/file-media";
+import { saveWorkspaceMedia } from "@/renderer/shell/workbench/file-download";
 import { workspaceFileAccessKey } from "@/renderer/platform/workspace-file-scope";
 import { attachmentOwner, sameAttachmentOwner } from "./attachment-owner";
 import { prepareAttachmentSource } from "./attachment-sources";
@@ -48,18 +48,12 @@ export async function downloadAttachment(
   });
   assertCurrent();
   if (result?.media) {
-    const lease = await openWorkspaceMedia({
+    await saveWorkspaceMedia({
       cwd,
       path: saved.relativePath,
       bytes: result.bytes,
       media: result.media,
-    });
-    try {
-      assertCurrent();
-      await lease.download(attachment.name);
-    } finally {
-      lease.release();
-    }
+    }, attachment.name, assertCurrent);
   } else if (result?.dataUrl) downloadUrl(result.dataUrl, attachment.name);
   else throw new Error("This file is no longer available to download.");
 }

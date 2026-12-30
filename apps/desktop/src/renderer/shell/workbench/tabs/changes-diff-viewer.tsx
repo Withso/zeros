@@ -84,7 +84,8 @@ import { FilePathLabel } from "./review-shared-components";
 import { CHANGE_EDIT_INTENT, canEditChangedFile } from "./changes-open-intent";
 import { shouldSkipInitialLocalConflictNavigation } from "./changes-selection";
 import { setDiffStyle, useDiffStyle } from "./diff-style-store";
-import { setHideWhitespace, useHideWhitespace } from "./hide-whitespace-store";
+import { setHideComments, setHideWhitespace, useHideWhitespace } from "./changes-view-preferences";
+import { useChangesComments } from "./use-changes-comments";
 import {
   hashString,
   isFileViewed,
@@ -618,7 +619,8 @@ export function ChangesDiffViewer({
     refreshKey,
     external: reviewExternal,
   });
-  const inlineReview = useInlineReview(review, active, shownPaths);
+  const { hideComments, threads } = useChangesComments(review, active);
+  const inlineReview = useInlineReview(hideComments ? { ...review, threads } : review, active, shownPaths);
   const { annotationsForDiff, snapshotFor } = inlineReview;
   const retainedReviewItems = useMemo(
     () => new Map<string, CodeViewItem<ChangesAnnotationPayload>>(),
@@ -1665,6 +1667,7 @@ export function ChangesDiffViewer({
     if (!items.some((item) => item.id === reveal.path && item.type === "diff"))
       return;
     consumeReviewCommentReveal(reveal.id);
+    if (hideComments) setHideComments(false);
     setFolds((old) => {
       if (old.all === old.exceptions.has(reveal.path)) return old;
       const exceptions = new Set(old.exceptions);
@@ -1704,6 +1707,7 @@ export function ChangesDiffViewer({
     });
   }, [
     setFolds,
+    hideComments,
     reveal,
     scroller,
     items,
@@ -1722,6 +1726,7 @@ export function ChangesDiffViewer({
   const commentSteps = useReviewCommentSteps({
     active,
     scroller,
+    hideComments,
     targets: stepTargets,
     files: shown,
     onStep: useCallback(
@@ -1891,7 +1896,7 @@ export function ChangesDiffViewer({
             </Tooltip>
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
-                <IconButton size="standard" label="View options" aria-pressed={hideWhitespace || undefined}>
+                <IconButton size="standard" label="View options" aria-pressed={hideWhitespace || hideComments || undefined}>
                   <MoreHorizontal className="size-3.5" />
                 </IconButton>
               </DropdownMenuTrigger>
@@ -1902,6 +1907,14 @@ export function ChangesDiffViewer({
                 >
                   Hide whitespace
                 </DropdownMenuCheckboxItem>
+                {review.commentsAvailable !== false && (
+                  <DropdownMenuCheckboxItem
+                    checked={hideComments}
+                    onCheckedChange={(checked) => setHideComments(checked === true)}
+                  >
+                    Hide comments
+                  </DropdownMenuCheckboxItem>
+                )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem disabled={!commentSteps.below} onSelect={commentSteps.next}>
                   Next comment
@@ -1989,7 +2002,7 @@ export function ChangesDiffViewer({
           )}
           className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         />
-        {active && (
+        {active && !hideComments && (
           <ReviewCommentSteps
             above={commentSteps.above}
             below={commentSteps.below}

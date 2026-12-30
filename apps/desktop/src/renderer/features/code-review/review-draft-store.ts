@@ -12,6 +12,7 @@ interface DraftRecord {
   requestBody?: string;
   requestId?: string;
   focusRequested?: boolean;
+  open?: boolean;
 }
 const EMPTY_DRAFT: ReviewDraftSnapshot = Object.freeze({
   body: "",
@@ -24,6 +25,7 @@ const EMPTY_DRAFT: ReviewDraftSnapshot = Object.freeze({
  *  cancelled. */
 export class ReviewDraftStore {
   private readonly records = new Map<string, DraftRecord>();
+  private readonly finishListeners = new Set<(key: string, submitted: boolean) => void>();
   constructor(
     private readonly maxEntries = 128,
     private readonly persistence?: ReviewDraftPersistence,
@@ -53,6 +55,15 @@ export class ReviewDraftStore {
     return !!body || busy || !!error;
   };
 
+  isOpen(key: string): boolean {
+    return this.records.get(key)?.open === true || this.hasDraft(key);
+  }
+
+  onFinish(listener: (key: string, submitted: boolean) => void): () => void {
+    this.finishListeners.add(listener);
+    return () => this.finishListeners.delete(listener);
+  }
+
   setBody(key: string, body: string): void {
     const record = this.record(key);
     if (record.snapshot.body === body) return;
@@ -63,12 +74,17 @@ export class ReviewDraftStore {
   discard(key: string): void {
     const record = this.records.get(key);
     if (record?.snapshot.busy) return;
-    if (record) this.publish(record, EMPTY_DRAFT);
-    else this.persistence?.set(key, "");
+    if (record) {
+      record.open = false;
+      this.publish(record, EMPTY_DRAFT);
+    } else this.persistence?.set(key, "");
+    for (const listener of this.finishListeners) listener(key, false);
   }
 
   requestFocus(key: string): void {
-    this.record(key).focusRequested = true;
+    const record = this.record(key);
+    record.open = true;
+    record.focusRequested = true;
   }
   takeFocus(key: string): boolean {
     const record = this.record(key);
@@ -94,6 +110,7 @@ export class ReviewDraftStore {
     try {
       await execute(body, record.requestId);
       const retained = record.snapshot.body !== original;
+      record.open = retained;
       record.requestId = undefined;
       record.requestBody = undefined;
       this.publish(record, {
@@ -101,6 +118,7 @@ export class ReviewDraftStore {
         busy: false,
         error: null,
       });
+      for (const listener of this.finishListeners) listener(key, true);
       return retained ? "retained" : "submitted";
     } catch (error) {
       this.publish(record, {
