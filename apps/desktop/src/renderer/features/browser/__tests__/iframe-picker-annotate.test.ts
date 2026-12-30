@@ -808,6 +808,51 @@ describe("Annotate regions", () => {
     expect(visibleLayers("3")).toHaveLength(0);
   });
 
+  it("takes a press on the picture that the parent shows in the page's place like one on the page", async () => {
+    let under: Element | null = null, own: Element | null = null;
+    const at = (from: () => Element | null) => ({ value: from, configurable: true });
+    Object.defineProperty(document, "elementFromPoint", at(() => under));
+    try {
+      const press = async (el: Element | null, more: object = {}) => { under = el; fromParent("press-at", { x: 60, y: 150, ...more }); await flush(); };
+      await press($("input"));
+      expect([lastPicks().map(({ tag }) => tag), (lastSent("single-selected").payload as { click: object }).click]).toEqual([["input"], { x: 60, y: 150 }]);
+      await press($("button"), { shift: true });
+      expect(lastPicks().map(({ tag }) => tag)).toEqual(["input", "button"]);
+      await press($("button"), { shift: true });
+      expect(lastPicks().map(({ tag }) => tag)).toEqual(["input"]);
+      await press($("button"), { alt: true });
+      expect((lastSent("single-selected").payload as { altKey?: boolean }).altKey).toBe(true);
+      // Into an open part of the page's own, as deep as the pointer sees.
+      const outer = document.body.appendChild(document.createElement("div")), inner = outer.attachShadow({ mode: "open" }).appendChild(document.createElement("i"));
+      Object.defineProperty(outer.shadowRoot!, "elementFromPoint", at(() => inner));
+      await press(outer);
+      expect(lastPicks().map(({ tag }) => tag)).toEqual(["i"]);
+      // A pin is the pin's, and a frame's shield nobody's.
+      fromParent("set-pins", { pins: [{ id: "note-1", number: 1, targets: [{ selector: "input", tag: "input", text: "" }] }] });
+      await flush();
+      const host = overlayRoot!.host, picks = sent("picks-changed").length;
+      Object.defineProperty(overlayRoot!, "elementFromPoint", at(() => own));
+      own = layers().find((layer) => layer.textContent === "1")!;
+      await press(host);
+      expect(lastSent("pin-click").id).toBe("note-1");
+      own = null;
+      await press(host);
+      await press(null);
+      // Not outside the mode, nor while the page itself has the pointer, nor at a place that is none.
+      await press($("input"), { x: "60" });
+      fromParent("space-hold", { held: true });
+      await press($("input"));
+      fromParent("space-hold", { held: false });
+      fromParent("deactivate");
+      await flush();
+      const after = sent("single-selected").length;
+      await press($("input"));
+      expect([sent("pin-click").length, sent("single-selected").length - after, picks]).toEqual([1, 0, sent("picks-changed").filter((message) => (message.picks as unknown[]).length > 0).length]);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).elementFromPoint;
+    }
+  });
+
   it("paints a drag's box itself where the page lies over the parent, as the parent says, and nowhere else", async () => {
     const drag = () => { mouse("mousedown", $("form"), 60, 110); mouse("mousemove", $("form"), 200, 250, { buttons: 1 }); };
     drag();

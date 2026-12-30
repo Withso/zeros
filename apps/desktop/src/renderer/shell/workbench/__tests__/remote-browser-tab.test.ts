@@ -413,14 +413,22 @@ it("shows in the still page what its picker marks, and gives the live one to who
   expect([shown(), still(), note() !== null]).toEqual([false, "data:image/png;base64,THREE", true]);
 });
 
-it("gives the page back when the person presses beside a new note, whose words stay", async () => {
+it("picks what the person presses beside a note, and gives the page back with Escape. The words stay", async () => {
   const { frame, shown } = await annotates();
   await picks(frame, "#title");
   await writes("Make it larger");
   expect(shown()).toBe(false);
   await pressBeside();
-  expect([note(), shown(), told().includes("clear-selections")]).toEqual([null, true, false]);
+  expect([did("say").at(-1), note() !== null, shown()]).toEqual([{ do: "say", tab: frame, message: { type: "zeros:picker:press-at", x: 500, y: 320, shift: false, alt: false } }, true, false]);
   await picks(frame, "#total", { colorIndex: 1 });
+  expect([note()!.textContent!.includes("Make it larger"), shown()]).toEqual([true, false]);
+  await pointer("pointerdown", 900, 400, picture(), { shiftKey: true });
+  await pointer("pointerup", 900, 400, picture(), { shiftKey: true });
+  expect(did("say").at(-1)!.message).toMatchObject({ x: 500, y: 320, shift: true });
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await flush();
+  expect([note(), shown(), told().includes("clear-selections")]).toEqual([null, true, false]);
+  await picks(frame, "#price", { colorIndex: 0 });
   expect([note()!.textContent!.includes("Make it larger"), shown()]).toEqual([true, false]);
 });
 
@@ -462,9 +470,9 @@ it("shows a saved note at its pin for as long as the pointer is there, and opens
   } finally { vi.useRealTimers(); }
   await flush();
   expect([note()!.getAttribute("aria-label"), shown()]).toEqual(["Note 1", false]);
-  // Beside a note that is being changed, a press loses nothing.
+  // An old one takes in what is pressed beside it as well.
   await pressBeside();
-  expect(note()).not.toBeNull();
+  expect([told().at(-1), note() !== null]).toEqual(["press-at", true]);
 });
 
 it("keeps a note's words when its page loads anew, goes away, or the person may not open it any more", async () => {
@@ -563,6 +571,7 @@ it("frames another part in the still picture for the same note", async () => {
   await drags(picture(), [500, 300], [600, 303]);
   await pointer("pointerdown", 900, 400, picture(), { button: 2 });
   await pointer("pointerup", 900, 400, picture(), { button: 2 });
+  expect(told()).not.toContain("press-at");
   expect([frames().length, host.querySelector("[data-annotate-region-draft]"), note() !== null, button(LEAVE) !== undefined]).toEqual([2, null, true, true]);
 });
 

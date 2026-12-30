@@ -1203,6 +1203,9 @@ export function useIframeWebview(
   };
 }
 
+/** A click on the picture that is shown in a page's place, in the page's CSS px. */
+export interface PickerPress { x: number; y: number; shift: boolean; alt: boolean }
+
 /** The page a picker is in: a frame of this window, or a page that main has. What it is, and whom it hears, only this side
  * knows: it needs neither a web address nor an origin. */
 export interface PickerPage {
@@ -1724,6 +1727,13 @@ export function usePagePicker(
     [selectedElements.length, postToPicker],
   );
 
+  const pressAt = useCallback(
+    (at: PickerPress) => {
+      if (designModeActiveRef.current) postToPicker("press-at", { ...at });
+    },
+    [postToPicker],
+  );
+
   const movePick = useCallback(
     (direction: "up" | "down", add: boolean) => {
       if (!designModeActiveRef.current) return;
@@ -1869,6 +1879,7 @@ export function usePagePicker(
     lastForkError,
     picksMeta,
     pageSpaceHeld,
+    pressAt,
     movePick,
     holdSpace,
     lightPick,

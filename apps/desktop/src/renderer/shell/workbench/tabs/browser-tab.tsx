@@ -432,13 +432,12 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   };
   const startPageNavRef = useRef<BrowserStartPageNav | null>(null);
   const covered = () => { if (visible && !shown && !still) dismissNativeBrowserOverlay(); };
-  const stillPress = useStillPress({ hostRef: pageRef, onRegionDrag: annotate.onRegionDrag, pageScroll: annotate.pageScroll });
+  const stillPress = useStillPress({ hostRef: pageRef, onRegionDrag: annotate.onRegionDrag, pageScroll: annotate.pageScroll, pressAt: picker.pressAt });
   const pressed = (at: React.PointerEvent) => {
     if (!still) return covered();
     if (at.button !== 0) return;
     if (pinPreview && onPin(at)) annotate.startEdit(pinPreview.note, pinPreview.rect);
-    // A new note's words stay. What was changed in an old one would be lost.
-    else if (note?.open) stillPress(at, () => { if (note.mode === "new") annotate.escape(); });
+    else stillPress(at);
   };
   const page = (
     <div

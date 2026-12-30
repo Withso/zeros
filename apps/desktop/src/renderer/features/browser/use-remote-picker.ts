@@ -7,7 +7,7 @@ import { clampPoint } from "./annotate-region";
 import { regionSizeLook } from "./annotate-region-layer";
 import { PICKER_REGION_MIN, isPickerPageUrl, isPickerSenderOrigin, type PickerRegionDrag } from "./picker-message-guard";
 import type { AnnotateSession } from "./use-annotate-session";
-import { usePagePicker, type PagePickerOptions, type PickerPage } from "./use-iframe-webview";
+import { usePagePicker, type PagePickerOptions, type PickerPage, type PickerPress } from "./use-iframe-webview";
 import { askRemotePage } from "./use-remote-page";
 
 /** What it says when it has marked something else. */
@@ -87,12 +87,12 @@ export function useStillPin({ hostRef, rect, still, stay, leave }: {
   return at => !!rect && within(rect, hostRef.current, at);
 }
 
-/** A press on the page that stands still: a drag frames a part of it for the same note, as its picker does in the live page.
- * One that goes nowhere is a click. */
-export function useStillPress({ hostRef, onRegionDrag, pageScroll }: { hostRef: RefObject<HTMLElement | null> } & Pick<AnnotateSession, "onRegionDrag" | "pageScroll">) {
+/** A press on the page that stands still does what it does in the live page: a drag frames a part of it for the same note,
+ * and one that goes nowhere picks what is there. */
+export function useStillPress({ hostRef, onRegionDrag, pageScroll, pressAt }: { hostRef: RefObject<HTMLElement | null>; pressAt: (at: PickerPress) => void } & Pick<AnnotateSession, "onRegionDrag" | "pageScroll">) {
   const over = useRef(() => {});
   useEffect(() => () => over.current(), []);
-  return (from: { clientX: number; clientY: number }, click: () => void): void => {
+  return (from: { clientX: number; clientY: number; shiftKey: boolean; altKey: boolean }): void => {
     const host = hostRef.current;
     if (!host) return;
     over.current();
@@ -112,7 +112,7 @@ export function useStillPress({ hostRef, onRegionDrag, pageScroll }: { hostRef: 
       move(event);
       const { width, height } = { width: Math.abs(end.x - start.x), height: Math.abs(end.y - start.y) };
       stop(width >= PICKER_REGION_MIN && height >= PICKER_REGION_MIN ? "end" : "cancel");
-      if (!drags) click();
+      if (!drags) pressAt({ ...start, shift: from.shiftKey, alt: from.altKey });
     };
     const cancel = () => stop("cancel");
     const key = (event: KeyboardEvent) => {

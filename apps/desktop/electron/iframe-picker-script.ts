@@ -43,6 +43,7 @@
 //   flush-batch, fork-request        (unchanged; removals are not echoed)
 //                                   dragSize: the page lies over the parent, so a
 //                                   drag's box is painted here, its size in this CSS
+//   press-at {x, y, shift, alt}     a click on the picture shown in this page's place
 //   move-pick {direction: "up"|"down", add, index?}
 //   space-hold {held}               Space forwarded from the app chrome
 //   toggle-keys {keys}              the person's own keys for toggle-request
@@ -1702,6 +1703,23 @@ export const PICKER_SCRIPT = `
     commitPick(target, { x: e.clientX, y: e.clientY }, e.shiftKey, e.altKey);
   }
 
+  // A press on the picture that the parent shows in this page's place.
+  function pressAt(point, shift, alt) {
+    var el = document.elementFromPoint(point.x, point.y);
+    if (el && el === hostEl) {
+      // A pin hears its own click; a frame's shield picks nothing.
+      var own = hostRoot.elementFromPoint(point.x, point.y);
+      if (own && hostRoot.contains(own)) own.click();
+      return;
+    }
+    for (var guard = 0; guard < 32 && el && el.shadowRoot; guard++) {
+      var inner = el.shadowRoot.elementFromPoint(point.x, point.y);
+      if (!inner || !el.shadowRoot.contains(inner)) break;
+      el = inner;
+    }
+    commitPick(el, point, shift, alt);
+  }
+
   function onClick(e) {
     if (!active || e.button !== 0 || pressIsPage()) return;
     if (e.target === hostEl) return;
@@ -2908,6 +2926,10 @@ export const PICKER_SCRIPT = `
       // iframe (e.g., focus was in the React chrome when user
       // lifted Shift). Flush any pending batch we accumulated.
       flushBatch();
+    }
+    else if (op === "press-at") {
+      if (!active || spaceHeld || typeof d.x !== "number" || typeof d.y !== "number") return;
+      pressAt({ x: d.x, y: d.y }, d.shift === true, d.alt === true);
     }
     else if (op === "move-pick") {
       if (!active || spaceHeld) return;
