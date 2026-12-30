@@ -108,9 +108,12 @@ export interface AnnotateWebview {
   lightPick: (index: number | null) => void;
   setPins: (pins: readonly AnnotatePinSpec[]) => void;
   highlightPin: (id: string | null) => void;
-  state: { isLoading: boolean };
+  /** `document`: counts its loads, where one can be over before it was seen. */
+  state: { isLoading: boolean; document?: number };
   setRegions: (live: number, colors: readonly number[]) => void;
   captureRegion: (rect: AnnotateRect) => Promise<RegionCaptureResult | null>;
+  /** Where a picture stands in the page's place: what is in a part of it. Null while the page itself is in sight. */
+  sees?: (rect: AnnotateRect) => (() => Promise<RegionCaptureResult | null>) | null;
 }
 
 /** A region drawn on the current document. Its note item holds the same box. */
@@ -138,6 +141,8 @@ export interface AnnotateNoteDraftState {
   /** Items whose pills stay without a live pick on the page. */
   baseItems: AnnotateItem[];
   segments: AnnotateSegment[];
+  /** The words of a saved note as it was opened, as JSON. */
+  from?: string;
   /** Where the note opened, when no pick places it. */
   anchor: AnnotateRect | null;
 }
@@ -238,6 +243,8 @@ export function useAnnotateSession({
   // The note's latest words, for when its editor has already unmounted (the
   // layer goes in the same commit that leaves Annotate).
   const liveSegmentsRef = useRef<AnnotateSegment[] | null>(null);
+  /** When the person last wrote in the saved note that is open. */
+  const wroteRef = useRef(0);
   const segmentsOf = useCallback(
     (current: AnnotateNoteDraftState) =>
       editorRef.current?.getSegments() ?? liveSegmentsRef.current ?? current.segments,
@@ -350,8 +357,10 @@ export function useAnnotateSession({
     const { scope: currentScope, place: kept } = optionsRef.current;
     const saved = keepsEdits && annotateNotesFor(currentScope, kept).find((entry) => entry.id === current.noteId);
     const segments = segmentsOf(current);
-    if (!saved || JSON.stringify(segments) === JSON.stringify(saved.segments)) return;
-    setAnnotateEdit(saved.id, { segments, items: mergeItems(current.baseItems, pickItemsRef.current) });
+    if (!saved || JSON.stringify(segments) === current.from) return;
+    // Another tab has written it since.
+    if (wroteRef.current < Math.max(saved.updatedAt, annotateEditOf(saved.id)?.at ?? 0)) return;
+    setAnnotateEdit(saved.id, { segments, items: mergeItems(current.baseItems, pickItemsRef.current), at: wroteRef.current });
   }, [keepsEdits, segmentsOf]);
 
   const openNewNote = useCallback(
@@ -392,10 +401,10 @@ export function useAnnotateSession({
   // A region belongs to the document it was drawn on: a load, another page
   // or the end of Annotate takes it off the page. This runs before the picks
   // below, so a reload's empty pick list finds no region left on the page.
-  const pageLoading = webview.state.isLoading;
+  const { isLoading: pageLoading, document: pageDocument } = webview.state;
   useEffect(() => {
     detachRegions();
-  }, [annotating, pageLoading, pageKey, detachRegions]);
+  }, [annotating, pageLoading, pageDocument, pageKey, detachRegions]);
 
   useEffect(() => {
     if (!annotating) {
@@ -555,7 +564,8 @@ export function useAnnotateSession({
       const current = noteRef.current;
       if (current) stashNote(current, pickItemsRef.current);
       webviewRef.current.clearSelectedElements();
-      const { segments, items } = annotateEditOf(target.id) ?? target;
+      const { segments, items, at } = { at: 0, ...(annotateEditOf(target.id) ?? target) };
+      wroteRef.current = at;
       setAnnotateEdit(target.id, null);
       keyRef.current += 1;
       liveSegmentsRef.current = null;
@@ -570,6 +580,7 @@ export function useAnnotateSession({
         pageUrl: target.pageUrl,
         baseItems: items,
         segments,
+        from: JSON.stringify(target.segments),
         anchor: rect ?? noteItemsInOrder(segments, items)[0]?.rect ?? null,
       });
     },
@@ -629,7 +640,7 @@ export function useAnnotateSession({
 
   /** Take one queued screenshot of a live region, where it is now. */
   const shootLiveRegion = useCallback(
-    async (id: string, seq: number) => {
+    async (id: string, seq: number, seen?: { rect: AnnotateRect; take: () => Promise<RegionCaptureResult | null> } | null) => {
       // A later screenshot of the same region was asked for meanwhile; that
       // one settles it.
       if (captureSeqRef.current.get(id) !== seq) return;
@@ -641,11 +652,11 @@ export function useAnnotateSession({
         openNoteAfterCapture(id);
         return;
       }
-      const viewportRect = regionViewportRect(live.rect, pageScroll.get());
+      const viewportRect = seen?.rect ?? regionViewportRect(live.rect, pageScroll.get());
       setCapturing((count) => count + 1);
       let result: RegionCaptureResult | null = null;
       try {
-        result = await webviewRef.current.captureRegion(viewportRect);
+        result = await (seen ? seen.take() : webviewRef.current.captureRegion(viewportRect));
       } finally {
         setCapturing((count) => Math.max(0, count - 1));
       }
@@ -684,21 +695,23 @@ export function useAnnotateSession({
   const captureChainRef = useRef<Promise<void> | null>(null);
   const captureLiveRegion = useCallback(
     (id: string) => {
-      if (!regionsRef.current.some((region) => region.id === id)) return;
+      const live = regionsRef.current.find((region) => region.id === id);
+      if (!live) return;
+      const rect = regionViewportRect(live.rect, pageScroll.get()), take = webviewRef.current.sees?.(rect), seen = take && { rect, take };
       const seq = (captureSeqRef.current.get(id) ?? 0) + 1;
       captureSeqRef.current.set(id, seq);
       setRegionCapturing(id, true);
       const previous = captureChainRef.current;
       const run = previous
-        ? previous.then(() => shootLiveRegion(id, seq))
-        : shootLiveRegion(id, seq);
+        ? previous.then(() => shootLiveRegion(id, seq, seen))
+        : shootLiveRegion(id, seq, seen);
       const tail = run.catch(() => {});
       captureChainRef.current = tail;
       void tail.then(() => {
         if (captureChainRef.current === tail) captureChainRef.current = null;
       });
     },
-    [shootLiveRegion],
+    [shootLiveRegion, pageScroll],
   );
 
   /** A drag ended on the page: the region joins the note at the caret, or
@@ -893,12 +906,15 @@ export function useAnnotateSession({
 
   // What stands in a saved note that is open is what Send and Clear take, from whichever tab. It closes once its note is gone.
   const editing = note?.mode === "edit" ? note.noteId : null;
-  useEffect(() => editing === null ? undefined : openAnnotateEdit(editing, () => {
-    const current = noteRef.current;
-    return current?.noteId === editing
-      ? { segments: segmentsOf(current), items: mergeItems(current.baseItems, pickItemsRef.current) }
-      : null;
-  }), [editing, segmentsOf]);
+  useEffect(() => editing === null ? undefined : openAnnotateEdit(editing, {
+    front: active,
+    read: () => {
+      const current = noteRef.current;
+      return current?.noteId === editing
+        ? { edit: { segments: segmentsOf(current), items: mergeItems(current.baseItems, pickItemsRef.current), at: wroteRef.current }, from: current.from }
+        : null;
+    },
+  }), [active, editing, segmentsOf]);
   useEffect(() => {
     if (editing !== null && !notes.some((entry) => entry.id === editing)) finishNote();
   }, [editing, notes, finishNote]);
@@ -983,6 +999,7 @@ export function useAnnotateSession({
 
   const onNoteChange = useCallback((segments: AnnotateSegment[]) => {
     liveSegmentsRef.current = segments;
+    wroteRef.current = Date.now();
     setNoteHasText(segmentsHaveText(segments));
   }, []);
 
