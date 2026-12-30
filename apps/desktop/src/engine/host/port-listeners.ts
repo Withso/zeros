@@ -4,6 +4,7 @@ import { basename } from "node:path";
 import { promisify } from "node:util";
 import { isPathWithinFolder, parseLsofCwd } from "../local-dev-servers";
 import { ZEROS_HOST } from "./session-marks";
+import { PORT } from "./space/space";
 
 export type LoopbackFamily = 4 | 6;
 /** `theirs`: somebody's own server. `unknown`: it can't be told that it isn't Zeros'. */
@@ -170,7 +171,8 @@ const linux: PortSystem = {
   },
   async inside(folder, space) {
     const listening = new Map<string, Listener>(), found: LocalServer[] = [];
-    await listens(space ?? "self", row => { listening.set(`socket:[${row.id}]`, row); });
+    // A space's own way out is always there, and nobody's server.
+    await listens(space ?? "self", row => { if (!space || row.port !== PORT) listening.set(`socket:[${row.id}]`, row); });
     if (!listening.size) return found;
     const { whole } = await walk(space ?? "self", pid => {
       const from = linked(`/proc/${pid}/cwd`);

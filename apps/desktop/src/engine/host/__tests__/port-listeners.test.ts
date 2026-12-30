@@ -32,10 +32,11 @@ async function holdsUp<T>(what: () => Promise<T>): Promise<{ result: T; ms: numb
   over = true;
   return { result, ms: longest };
 }
-/** A program of somebody's with many files open, or many ports, that also has a server. It says where, and how many it got. */
-async function crowded(cwd: string, { files = 0, ports = 0, first = false }) {
+/** A program of somebody's with many files open, or many ports, that also has a server. It says where, and how many it got. `hides`: shows nobody what it holds. */
+async function crowded(cwd: string, { files = 0, ports = 0, first = false, hides = false, as = "/usr/bin/python3" }) {
   const child = spawn("/usr/bin/python3", ["-I", "-c", `
-import os, resource, socket, sys, time
+import ctypes, os, resource, socket, sys, time
+if ${hides ? "True" : "False"}: ctypes.CDLL(None).prctl(4, 0)
 hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
 resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
 def serve():
@@ -52,7 +53,7 @@ for at in range(min(${ports}, hard - 100)):
 server = early or serve()
 print(server.getsockname()[1], many + len(keep), flush=True)
 time.sleep(600)
-`], { cwd, stdio: ["ignore", "pipe", "inherit"] });
+`], { cwd, argv0: as, stdio: ["ignore", "pipe", "inherit"] });
   cleanups.push(() => child.kill("SIGKILL"));
   const [port, many] = (await new Promise<string>((resolve, reject) => { child.stdout.once("data", (line: Buffer) => resolve(String(line))); child.once("exit", () => reject(new Error("the program ended"))); })).split(" ").map(Number);
   return { port: port!, many: many! };
@@ -158,6 +159,17 @@ describe.runIf(process.platform === "linux" && existsSync("/usr/bin/python3"))("
     const dir = folder(), { port } = await crowded(dir, { files: 100_000, first: true });
     expect((await new PortListeners().look(port, 4))?.owner).toBe("theirs");
     expect((await portSystem()!.inside(dir)).map(row => row.port)).toEqual([port]);
+  }, 60_000);
+
+  it("tells nobody to go on while Zeros, or whoever it didn't look at to the end, may hold the port", async () => {
+    const dir = folder(), files = 10_100, owner = async (port: number) => (await new PortListeners().look(port, 4))?.owner;
+    // It would be taken for the one that has the port, as nobody else shows that he has.
+    await crowded(dir, { hides: true });
+    const own = await serve("127.0.0.1"), late = await crowded(dir, { files });
+    expect([await owner(own.port), await owner(late.port)]).toEqual(["theirs", "unknown"]);
+    // It may hold any of them too, as programs can share one.
+    const zeros = await crowded(dir, { files, as: "/opt/zeros/zeros-engine" });
+    expect([await owner(zeros.port), await owner(own.port)]).toEqual(["unknown", "unknown"]);
   }, 60_000);
 
   it("lets everything else through while it reads very many ports", async () => {

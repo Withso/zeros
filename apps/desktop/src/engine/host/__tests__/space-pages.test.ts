@@ -112,6 +112,7 @@ describe.runIf(posix && existsSync("/usr/bin/python3"))("the program inside a sp
     const control = child.stdio[3] as Socket;
     await new Promise<void>(done => control.on("data", data => { if (String(data).includes("ready")) done(); }));
     const tell = (what: object) => control.write(`${JSON.stringify(what)}\n`);
+    // It may still have a file more open now than when it has come to rest.
     return { child, tell, pages, dial: (to: number, six = false) => pages.call(name => tell({ page: name, port: to, six }), 8_000) };
   }
 
@@ -174,7 +175,7 @@ describe.runIf(posix && existsSync("/usr/bin/python3"))("the program inside a sp
     const before = files(), given = await dial(port) as Socket;
     expect(files()).toBeGreaterThan(before);
     given.destroy();
-    await vi.waitFor(() => expect(files()).toBe(before));
+    await vi.waitFor(() => expect(files()).toBeLessThanOrEqual(before));
   });
 
   it.runIf(process.platform === "linux")("keeps nothing of an upload that was given up, though its server never reads", async () => {
@@ -186,7 +187,7 @@ describe.runIf(posix && existsSync("/usr/bin/python3"))("the program inside a sp
     await settled(dial, () => written);
     expect(threads()).toBeGreaterThanOrEqual(before[1]! + 10);
     for (const socket of uploads) socket.destroy();
-    await vi.waitFor(() => expect([files(), threads()]).toEqual(before), { timeout: 5_000 });
+    await vi.waitFor(() => { expect(files()).toBeLessThanOrEqual(before[0]!); expect(threads()).toBeLessThanOrEqual(before[1]!); }, { timeout: 5_000 });
   }, 20_000);
 
   it("still brings a server that reads slowly everything that was said before both sides ended", async () => {
@@ -217,7 +218,7 @@ describe.runIf(posix && existsSync("/usr/bin/python3"))("the program inside a sp
     expect(performance.now() - from).toBeLessThan(1_500);
     expect(came.filter(call => call === "failed").length).toBeGreaterThan(20);
     for (const call of came) if (typeof call !== "string") call.destroy();
-    await vi.waitFor(() => expect(files()).toBe(before));
+    await vi.waitFor(() => expect(files()).toBeLessThanOrEqual(before));
   });
 
   it("says that nobody listens there, on either loopback", async () => {
@@ -285,6 +286,23 @@ time.sleep(600)
     // up on a slow computer: it says then that it couldn't look, and never that nothing runs.
     expect((await portSystem()!.inside("/workspace", space.pid!)).map(server => server.port)).toContain(port);
     expect([[port], "too slow to look"]).toContainEqual(await list);
+  }, 60_000);
+
+  it("says that it couldn't look when all it found is Zeros' own way out of there", async () => {
+    const { checkout, space, previews, person } = await world();
+    expect(await previews.servers(checkout, person)).toEqual([]);
+    writeFileSync(join(checkout, "late.py"), `
+import os, resource, socket, time
+resource.setrlimit(resource.RLIMIT_NOFILE, (10_200, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+for at in range(10_100): os.dup(0)
+server = socket.create_server(("127.0.0.1", 0))
+print("there", flush=True)
+time.sleep(600)
+`);
+    await new Promise<void>(done => { space.start(["/usr/bin/python3", "-I", "late.py"], { onData: () => done() }); });
+    // Not the list from before.
+    await sleep(1_050);
+    await expect(previews.servers(checkout, person)).rejects.toThrow("too many open files");
   }, 60_000);
 
   it("opens and lists what runs in it, and never what listens on the same port outside", async () => {
