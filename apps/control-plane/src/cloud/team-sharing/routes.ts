@@ -135,7 +135,7 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
     const fields = promptStatusFields(c.req.header("X-Zeros-Client-Features"));
     const page = await sharing.read(id,c.get("user"),async proof => ({ ...await sharing.workspaces.prompts.listForViewer(id,chatId,after,limit,includePayload === "true",
       async tx => { await sharing.authority.assert(proof,tx); },cache ? { userId: c.get("user").id,queueRevision } : undefined,
-      fields),
+      { ...fields, readerId: c.get("user").id }),
     ...(cache && named(c,proof) ? { workspace: named(c,proof) } : {}) }));
     if (fields.features?.has(CLOUD_PROMPT_STOPPER_FEATURE)) await sharing.workspaces.prompts.confirmStoppers(id, page.items);
     return c.json(page);
@@ -148,7 +148,7 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
     if (proof.view.role !== "creator") throw teamReadOnly();
     return next();
   });
-  for (const action of ["connect","start","restart","prompts","prompts/stop","github"]) app.post(`${path}/${action}`,creator);
+  for (const action of ["connect","start","restart","prompts","prompts/stop","prompts/take-back","github"]) app.post(`${path}/${action}`,creator);
   for (const action of ["stop","archive"] as const) app.post(`${path}/${action}`,share(async (c,next) => {
     await body(c,empty,true);
     const id = uuid(c.req.param("id")!), user = c.get("user");

@@ -7,15 +7,17 @@ import { getActiveBridge } from "../platform/bridge/active-bridge";
 import { bridgeProjectUpsert } from "../platform/bridge/workspace-bridge";
 import { normalizeProjectRoot, upsertProject } from "../state/projects-store";
 import { notifyProjectsChanged } from "../state/use-projects";
+import { needsInitialCommit } from "./folder-git";
 
-const pending = new Map<string, Promise<InspectFolderResult>>();
+type PreparedFolder = InspectFolderResult & { initializedHere?: true };
+const pending = new Map<string, Promise<PreparedFolder>>();
 
 /** User-initiated open/create only. Register, initialize if needed, and confirm
  * a usable worktree base. Reads on startup/resume must never call this helper. */
 export function prepareProjectFolder(
   root: string,
   inspect?: InspectFolderResult,
-): Promise<InspectFolderResult> {
+): Promise<PreparedFolder> {
   const key = normalizeProjectRoot(root);
   const existing = pending.get(key);
   if (existing) return existing;
@@ -29,15 +31,16 @@ export function prepareProjectFolder(
 async function prepare(
   root: string,
   known?: InspectFolderResult,
-): Promise<InspectFolderResult> {
+): Promise<PreparedFolder> {
   // A failed inspection is an error, never proof that Git is absent.
   const inspect = known ?? (await workspaceInspectFolder(root));
   const bridge = getActiveBridge();
   if (!bridge) throw new Error("Reconnect to Zeros and try again.");
   const project = upsertProject({
     repoRoot: root,
-    originUrl: inspect.originUrl ?? undefined,
+    originUrl: inspect.originUrl,
     isGitRepository: inspect.isRepo,
+    hasCommits: inspect.hasCommits,
   });
   // Git initialization accepts only registered roots. The store's usual
   // fire-and-forget write-through is insufficient for this dependent mutation.
@@ -47,7 +50,7 @@ async function prepare(
     name: project.name,
     originUrl: project.originUrl,
   });
-  if (inspect.isRepo && (inspect.hasCommits || inspect.originUrl)) {
+  if (!needsInitialCommit(inspect)) {
     notifyProjectsChanged();
     return inspect;
   }
@@ -60,7 +63,8 @@ async function prepare(
     repoRoot: root,
     originUrl: initialized.originUrl ?? undefined,
     isGitRepository: true,
+    hasCommits: initialized.hasCommits,
   });
   notifyProjectsChanged();
-  return initialized;
+  return { ...initialized, initializedHere: true };
 }

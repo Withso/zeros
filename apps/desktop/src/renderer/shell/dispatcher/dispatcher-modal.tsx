@@ -31,7 +31,7 @@ import { RunOnMenu } from "./run-on-menu";
 import { setCreateModelChoice } from "./create-model-choice";
 import { cloudDraftProjectOf, useCloudDraftProject } from "./use-cloud-draft-project";
 import { createPlacementFromValue, rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
-import { connectCloudAgentMessage, createTrayState } from "./create-tray";
+import { connectCloudAgentMessage, createTrayState, gitSetupNotice } from "./create-tray";
 import { recordCloudProjectAccess } from "./cloud-project-access";
 
 import {
@@ -47,7 +47,7 @@ import {
   markWorkspaceSettling,
 } from "../../state/pending-workspaces";
 import { pendingWorkspaceIdentity } from "../../shared/lib/workspace-name";
-import type { Project } from "../../state/projects-store";
+import { rememberPublishOffer, takePublishOffer, type Project } from "../../state/projects-store";
 import { findProjectForFolder } from "../../state/workspace-resolution";
 import {
   useWorkspaceDispatch,
@@ -80,7 +80,7 @@ import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../../platform/bridge
 import { spawnPreparedDefaultChat } from "../../state/spawn-default-chat";
 import { prepareProjectFolder } from "../project-folder-setup";
 import { createPreparedWorkspace } from "../create-prepared-workspace";
-import type { AddProjectOptions } from "../add-project-provider";
+import { offerGithubPublish, useOptionalAddProject, type AddProjectOptions } from "../add-project-provider";
 import {
   hasConfirmedAgents,
   loadAgents,
@@ -370,6 +370,7 @@ function ActiveDispatcherPage({
     [projects, selectedProjectId],
   );
 
+  const addProject = useOptionalAddProject();
   const needsGitSetup = selectedProject?.isGitRepository === false;
   const base = needsGitSetup
     ? null
@@ -839,7 +840,8 @@ function ActiveDispatcherPage({
     let prepared: Awaited<ReturnType<typeof workspacePrepareCreate>>;
     try {
       if (nativeRuntime.ready || nativeRuntime.expectedElectron) {
-        await prepareProjectFolder(project.repoRoot);
+        const folder = await prepareProjectFolder(project.repoRoot);
+        if (folder.initializedHere && !folder.originUrl) rememberPublishOffer(project);
       }
       prepared = await workspacePrepareCreate({
         repoRoot: project.repoRoot,
@@ -889,8 +891,10 @@ function ActiveDispatcherPage({
       if (creationConfirmed) return;
       creationConfirmed = true;
       createdHere();
-      if (chatId) consumeDraft(payload);
-      else {
+      if (chatId) {
+        consumeDraft(payload);
+        if (addProject && takePublishOffer(project)) offerGithubPublish(project, addProject.publishToGithub);
+      } else {
         clearWorkspaceSettling(prepared.path);
         toast.success("Local workspace created", { description: "Open it from Local to continue. Your prompt is still in Create." });
       }
@@ -1036,6 +1040,7 @@ function ActiveDispatcherPage({
   const auth = useContext(AuthContext);
   // Projects belong to the cloud owner: the organization, or Personal's own cloud.
   const projectOwner = cloud.cloudOrganization ?? activeOrganization;
+  const setupNotice = gitSetupNotice(placement, selectedProject);
   const tray = unified ? createTrayState({
     notice: computerCreateNotice?.owner === cloud.computerOwner && cloud.computerOwner ? computerCreateNotice.message : null,
     reason: placementReason,
@@ -1265,8 +1270,11 @@ function ActiveDispatcherPage({
           {!unified && !placementReason && missingAgent && (
             <p className="text-fg3 mb-2 px-2 text-xs" role="status">{connectCloudAgentMessage(missingAgent.name, null)}</p>
           )}
+          {!unified && setupNotice && (
+            <p className="text-fg3 mb-2 px-2 text-xs" role="status">{setupNotice}</p>
+          )}
           <section aria-label="Workspace prompt" onPointerEnter={cloud.warm} onFocus={cloud.warm} onKeyDown={cloud.warmAccess}>
-            <ComposerTray message={tray?.message ?? null} action={trayAction}>
+            <ComposerTray message={tray?.message ?? (unified ? setupNotice : null)} action={trayAction}>
             <DispatcherComposer
               key={JSON.stringify([draftKey, draftOwner, placement, recovered])}
               draftKey={draftKey}

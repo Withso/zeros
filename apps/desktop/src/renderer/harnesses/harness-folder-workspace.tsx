@@ -527,7 +527,7 @@ const { ActionsCtx } = await import("../features/agent/sessions-context");
 const { AuthContext } = await import("../features/auth/auth-context");
 const { TooltipProvider } = await import("../shared/ui/primitives/tooltip");
 const { Button } = await import("../shared/ui/primitives/button");
-const { Toaster } = await import("sonner");
+const { Toaster } = await import("../shared/ui/primitives/elements/toast");
 const { useOpenWorkspace } = await import("../state/use-open-workspace");
 const { buildLocalMainWorkspace } =
   await import("../state/local-main-workspace");

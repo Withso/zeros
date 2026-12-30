@@ -135,6 +135,7 @@ export function useChatSession(
     retrySafetyReview: (retryId) => ctx.retrySafetyReview(chatId, retryId),
     removeQueued: (messageId: string) => ctx.removeQueued(chatId, messageId),
     reorderQueued: (messageId: string, beforeId: string | null) => ctx.reorderQueued(chatId, messageId, beforeId),
+    takeBackQueued: (messageId: string, edit: boolean) => ctx.takeBackQueued(chatId, messageId, edit),
     getQueuedDraft: (messageId: string) => ctx.getQueuedDraft(chatId, messageId),
     editQueued: (messageId: string, payload: QueuedEditPayload) =>
       ctx.editQueued(chatId, messageId, payload),
