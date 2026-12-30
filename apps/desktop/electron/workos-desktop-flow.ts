@@ -24,6 +24,7 @@ export type WorkOSDesktopFlowErrorReason =
   | "provider_error"
   | "callback_invalid"
   | "exchange_failed"
+  | "exchange_unavailable"
   | "verification_required"
   | "email_unverified"
   | "account_recovery_required"
@@ -91,9 +92,10 @@ function exchangeReason(
   error: unknown,
 ): Extract<
   WorkOSDesktopFlowErrorReason,
-  "exchange_failed" | "verification_required" | "email_unverified"
+  "exchange_failed" | "exchange_unavailable" | "verification_required" | "email_unverified"
 > {
   const detail = error as { code?: unknown; providerCode?: unknown };
+  if (detail?.code === "exchange_unavailable") return "exchange_unavailable";
   if (detail?.providerCode === "email_verification_required") {
     return "verification_required";
   }
