@@ -421,6 +421,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                             key={i}
                             code={seg.code}
                             lang={seg.lang}
+                            writing={live && i === segments.length - 1 && !tailClosed(text)}
                           />
                         ) : (
                           <LocalLinkHtml
