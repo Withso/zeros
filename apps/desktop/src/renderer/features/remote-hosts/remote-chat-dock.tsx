@@ -27,6 +27,7 @@ import { ChatBox, type ChatBoxPlace } from "../agent/chat-box";
 import type { ComposerAttachment } from "../agent/composer-attachments";
 import { useComposerEditor, type ComposerSerialized } from "../agent/composer-editor";
 import { textFileAttachment } from "../agent/composer-editor/attachment-io";
+import { appendComposerContent } from "../agent/harness-switch";
 import { composerCardDock, composerOwnsFocus } from "../agent/composer-focus";
 import { ModelPill, PermissionToggle } from "../agent/composer-pills";
 import { FOLLOW_UP_COMPOSER_PLACEHOLDER } from "../agent/composer-placeholder";
@@ -209,6 +210,8 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   });
   /** The chat's draft as this box had it last. */
   const mine = useRef<RemoteDraft | undefined>(undefined);
+  /** What an earlier start left came while a waiting message is in the box. */
+  const late = useRef(false);
   const keep = (typed: ComposerSerialized | null) => {
     queues?.drafts.set(chatId, !typed || typed.isEmpty ? "" : typed.displayText, boxFiles(typed?.attachments ?? []).slice(0, ATTACHMENT_LIMITS.perMessage));
     mine.current = queues?.drafts.get(chatId);
@@ -216,11 +219,12 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   // What is typed is kept while this chat isn't shown. A waiting message in the box is no draft, nor is an old one that only shows there.
   draftRef.current = () => {
     const typed = composer.serialize();
-    if (typed && !editingRef.current && !recallRef.current?.shown()) keep(typed);
+    if (typed && !editingRef.current && !late.current && !recallRef.current?.shown()) keep(typed);
   };
   const showEarlier = useLatestCallback(() => {
     const draft = queues?.drafts.get(chatId), typed = composer.serialize(), said = ({ text, files }: { text?: string; files?: readonly MessageFile[] }) => JSON.stringify([text, files ?? []]);
-    if (draft && !editingRef.current && said(draft) !== said({ text: typed?.displayText, files: boxFiles(typed?.attachments ?? []) })) composer.setContent(boxContent(draft.text, draft.files));
+    if (editingRef.current) return void (late.current = draft !== mine.current);
+    if (draft && said(draft) !== said({ text: typed?.displayText, files: boxFiles(typed?.attachments ?? []) })) composer.setContent(boxContent(draft.text, draft.files));
     mine.current = draft;
   });
   /** Once the chat is left, an earlier start's draft can come or somebody else sign in. An old message that only shows is no draft. */
@@ -231,6 +235,16 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     if (out) keep(out.left);
     composer.unfollowSent();
   });
+  /** The box holds the person's draft again. What came late stands in front of it. */
+  const draftBack = () => {
+    const draft = queues?.drafts.get(chatId), had = mine.current, typed = composer.serialize();
+    if (late.current && draft && typed) {
+      const text = draft.text.slice(0, draft.text.length - (had?.text.length ?? 0)), files = draft.files?.slice(0, draft.files.length - (had?.files?.length ?? 0));
+      composer.setContent(appendComposerContent(boxContent(had?.text ? text.replace(/\n\n$/, "") : text, files), typed.isEmpty ? [] : [typed]));
+    }
+    late.current = false;
+    draftRef.current();
+  };
   const box = useMemo<SendingBox>(() => ({ hands, ends }), [hands, ends]);
   const { editor, followSent } = composer;
   useEffect(() => { if (editor && goesOnFrom(chatId, box) && before) followSent(before); }, [before, box, chatId, editor, followSent]);
@@ -346,7 +360,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     },
     lost: written => void toast.info(refusalText("superseded"), written ? { description: "Your changes are still in the box." } : undefined),
   };
-  const edit = useQueuedEdit({ state: rowsState, queue, editor: composer, interactive: surfaceActive, onDraft: () => draftRef.current(), onLeave: NOTHING, onOtherSend: () => void submit() });
+  const edit = useQueuedEdit({ state: rowsState, queue, editor: composer, interactive: surfaceActive, onDraft: draftBack, onLeave: NOTHING, onOtherSend: () => void submit() });
   submitRef.current = () => { if (!edit.enter()) void submit(); };
   recallRef.current = usePromptRecall({
     editor: composer, interactive: surfaceActive,
