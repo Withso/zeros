@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { remoteHostOperationPermission, remoteOperationDestination } from '../remote-host';
+import { REMOTE_OPERATIONS, remoteHostOperationPermission, remoteOperationDestination } from '../remote-host';
 import { REMOTE_BASE_OPERATIONS } from '../remote-operation-catalog';
-import { PREVIEW_LIMITS, PreviewAppFrameSchema, PreviewHostFrameSchema } from '../remote-previews';
+import { PREVIEW_LIMITS, PREVIEW_SERVER_READS, PreviewAppFrameSchema, PreviewHostFrameSchema } from '../remote-previews';
+import { isWorkspaceRead } from '../workspace-operations';
 
 const workspaceId = randomUUID();
 /** Whether a side can read every one of these. */
@@ -59,5 +60,20 @@ describe('pages of another computer', () => {
   it('is an operation of the computer itself, which one from before never lists', () => {
     expect([remoteOperationDestination('previews.open'), remoteHostOperationPermission('previews.open')]).toEqual(['host', 'own-automation']);
     expect(REMOTE_BASE_OPERATIONS).not.toContain('previews.open');
+  });
+
+  it('names servers by port, with words that are safe to show and no path of that computer', () => {
+    const { params, result } = PREVIEW_SERVER_READS['previews.servers'], reads = (...servers: unknown[]) => result.safeParse({ servers }).success;
+    expect([params.safeParse({}).success, params.safeParse({ root: '/' }).success, isWorkspaceRead('previews.servers'), REMOTE_OPERATIONS['previews.servers']]).toEqual([true, false, true, 'read']);
+    expect(reads({ port: 5173 }, { port: 6006, title: 'Storybook', folder: 'packages/ui', program: 'node' })).toBe(true);
+    // Words that aren't are left out, and a server that can't be read is, but never the others with it.
+    const shop = { port: 3000, title: 'Shop' };
+    for (const broken of [{ port: 5173, title: '' }, { port: 5173, title: 'a\u202eb' }, { port: 5173, title: 'a\u00adb' }, { port: 5173, folder: '/home/ada/shop' }, { port: 5173, folder: '../other' }, { port: 5173, program: 'x'.repeat(65) }])
+      expect(result.parse({ servers: [broken, shop] }), JSON.stringify(broken)).toEqual({ servers: [{ port: 5173 }, shop] });
+    for (const broken of [{ port: 0 }, null, 'vite', { title: 'No port' }, { port: 3000, title: 'Again' }])
+      expect(result.parse({ servers: [shop, broken] }), JSON.stringify(broken)).toEqual({ servers: [shop] });
+    expect(reads(...Array.from({ length: 33 }, (_, at) => ({ port: at + 1 })))).toBe(false);
+    // A later computer may say more of a server.
+    expect(result.parse({ servers: [{ port: 5173, secure: true }] })).toEqual({ servers: [{ port: 5173 }] });
   });
 });

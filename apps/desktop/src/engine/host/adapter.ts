@@ -7,7 +7,7 @@ import { answersRemoteQuestions, RemoteQuestionAnswersSchema, type RemoteQuestio
 import { UNSHOWN_QUESTIONS, type UnshownQuestion } from "./remote-questions";
 import { RemoteChatAgentSchema, type RemoteChatAgent } from "@zeros/protocol/remote-chat-agent";
 import type { RemoteHistoryEvent, RemoteHistoryParams, RemoteHistoryChangesParams } from "@zeros/protocol/remote-history";
-import { PREVIEW_READS } from "@zeros/protocol/remote-previews";
+import { PREVIEW_READS, PREVIEW_SERVER_READS } from "@zeros/protocol/remote-previews";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_FAILURES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { ScriptFailure, type HostScripts, type ScriptScope } from "./scripts";
 import type { HostPreviews, PreviewChannel, PreviewLine, PreviewWord } from "./previews";
@@ -2429,6 +2429,18 @@ export class HostAdapter {
       return parsed.success ? { ok: true, result: parsed.data } : refuse("not-available");
     }
 
+    if (operation === "previews.servers") {
+      const { previews } = this.deps;
+      if (!previews) return refuse("not-available");
+      const reason = this.keepsPages(session, binding);
+      if (reason) return refuse(reason);
+      const scope = await this.scriptScope(session, target, binding.workspaceId, "run", true);
+      if (!scope) return refuse(this.keepsPages(session, binding) ?? "not-available");
+      const servers = await previews.servers(scope.cwd);
+      if (!scope.current() || !scope.launch()) return refuse(this.keepsPages(session, binding) ?? "not-available");
+      return { ok: true, result: PREVIEW_SERVER_READS[operation].result.parse({ servers }) };
+    }
+
     if (operation === "AGENT_BACKGROUND_TASK_OUTPUT") {
       const port = this.deps.port;
       if (!port.sessionCommand) return refuse("not-available");
@@ -2918,11 +2930,10 @@ export class HostAdapter {
       if (refused) return { reason: refused };
       const binding = this.visibleBinding(session, workspaceId);
       if (!binding) return { reason: "no-workspace" };
-      const run = this.launchDecision(session, binding, "run"), account = access.member(session.controllerId, binding.repositoryId)?.accountId;
-      if (!run.ok) return { reason: run.reason };
-      if (!account) return { reason: "not-a-member" };
-      // What runs in a closed space has a network of its own, which isn't this computer's.
-      return run.shell === "full" ? { account, binding } : { reason: "isolation-unavailable" };
+      const reason = this.keepsPages(session, binding);
+      if (reason) return { reason };
+      const account = access.member(session.controllerId, binding.repositoryId)?.accountId;
+      return account ? { account, binding } : { reason: "not-a-member" };
     };
     const why = (workspaceId: string, otherwise: PreviewWord) => { const now = asks(workspaceId); return "reason" in now ? now.reason : otherwise; };
     const channel = previews.open({ ...line, who: asks, others: account => access.others?.(account) ?? false, right: async workspaceId => {
@@ -2940,6 +2951,14 @@ export class HostAdapter {
       if (destination?.kind !== "host" || destination.hostId !== session.hostId) return refuse("invalid-request");
       return standing.ok ? { ok: true, result: spec.result.parse({ version: 1 }) } : refuse(standing.reason);
     } };
+  }
+
+  /** Why somebody may open no page of a workspace: what keeps them from pressing Run there. Null: they may. */
+  private keepsPages(session: RemotePrincipal, binding: RemoteWorkspaceBinding): Extract<LaunchDecision, { ok: false }>["reason"] | null {
+    const run = this.launchDecision(session, binding, "run");
+    if (!run.ok) return run.reason;
+    // What runs in a closed space has a network of its own, which isn't this computer's.
+    return run.shell === "full" ? null : "isolation-unavailable";
   }
 
   /** What waits here from agents elsewhere won't start: for one person, or for everybody. What runs goes on. */

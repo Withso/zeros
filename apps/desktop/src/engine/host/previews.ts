@@ -1,7 +1,8 @@
 import { connect as connectTo, type Socket } from "node:net";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
-import { PREVIEW_LIMITS, type PREVIEW_CUTS, type PreviewAppPart, type PreviewHostPart, type PreviewUnreadable } from "@zeros/protocol/remote-previews";
-import { PortListeners, type LoopbackFamily } from "./port-listeners";
+import { PREVIEW_LIMITS, type PREVIEW_CUTS, type PreviewAppPart, type PreviewHostPart, type PreviewServer, type PreviewUnreadable } from "@zeros/protocol/remote-previews";
+import { PortListeners, portSystem, type LoopbackFamily, type PortSystem } from "./port-listeners";
+import { PreviewServers } from "./preview-servers";
 import type { PreviewShare } from "./preview-share";
 
 /** Why not, in a word: one of the protocol's, or the one with which this computer refuses the device everything. */
@@ -56,6 +57,8 @@ const NOTHING = Buffer.alloc(0);
 const NOBODY = new Set(["ECONNREFUSED", "EADDRNOTAVAIL", "ENETUNREACH", "EHOSTUNREACH", "EAFNOSUPPORT"]);
 /** The only two addresses that anything here ever connects to. */
 const LOOPBACK: Readonly<Record<LoopbackFamily, string>> = { 4: "127.0.0.1", 6: "::1" };
+/** As `localhost` takes them. */
+const BOTH: readonly LoopbackFamily[] = [6, 4];
 
 /** `made` gets the socket before it has gone anywhere, since whoever gives this up has to close it. */
 const connect = (port: number, family: LoopbackFamily, waitMs: number, made: (socket: Socket) => void) => new Promise<Socket | "closed" | "failed">(resolve => {
@@ -86,8 +89,10 @@ export class HostPreviews {
   private readonly timer = setInterval(() => this.recheck(), 1_000);
   private readonly saving = setInterval(() => this.share?.save(), 60_000);
   private turn: { at: number; timer: ReturnType<typeof setTimeout> } | null = null;
+  private readonly found: PreviewServers;
 
-  constructor(readonly share: PreviewShare | null = null, readonly ports: Pick<PortListeners, "known" | "look"> = new PortListeners(), readonly limits: { readonly [name in keyof typeof PREVIEW_HOST_LIMITS]: number } = PREVIEW_HOST_LIMITS) {
+  constructor(readonly share: PreviewShare | null = null, readonly ports: Pick<PortListeners, "known" | "look"> = new PortListeners(), readonly limits: { readonly [name in keyof typeof PREVIEW_HOST_LIMITS]: number } = PREVIEW_HOST_LIMITS, system: PortSystem = portSystem()!) {
+    this.found = new PreviewServers(system, (port, waitMs) => this.reach(port, BOTH, { over: false }, waitMs));
     this.timer.unref();
     this.saving.unref();
   }
@@ -96,6 +101,37 @@ export class HostPreviews {
     const channel: Channel = new Channel(this, line, () => this.channels.delete(channel));
     this.channels.add(channel);
     return channel;
+  }
+
+  /** What a person can open of the workspace in this folder. */
+  servers(folder: string): Promise<PreviewServer[]> { return this.found.list(folder); }
+
+  /**
+   * A server that was there before the connection and still is after it took that connection, so whose it is counts for
+   * exactly this one. The server sees no byte before that. `asker` closes the one it is trying when it gives this up.
+   */
+  async reach(port: number, families: readonly LoopbackFamily[], asker: { readonly over: boolean; trying?: Socket | null }, waitMs = this.limits.connectMs): Promise<{ socket: Socket; takers: readonly string[] } | PreviewWord> {
+    const { ports } = this;
+    for (const family of families) {
+      // Zeros' own port may be somebody's a moment later, so only somebody's own is taken as it was.
+      const known = ports.known(port, family);
+      let before = known?.owner === "theirs" ? known : await ports.look(port, family);
+      for (let tries = 1; !asker.over; tries++) {
+        if (before && before.owner !== "theirs") return "not-allowed";
+        const socket = await connect(port, family, waitMs, made => { asker.trying = made; });
+        if (socket === "closed") break;
+        if (socket === "failed") return "failed";
+        const after = await ports.look(port, family).catch(error => { socket.destroy(); throw error; });
+        if (before && after?.owner === "theirs" && after.id === before.id) return { socket, takers: after.takers };
+        socket.destroy();
+        // Something answers, and nobody can tell what.
+        if (!after && !before) return "not-allowed";
+        if (tries === 3) return "failed";
+        // It started anew just now.
+        before = after;
+      }
+    }
+    return "closed";
   }
 
   /** Something waits to be said, on whichever line. */
@@ -272,7 +308,7 @@ class Channel implements PreviewChannel {
     const paused = this.paused();
     if (paused) return refuse("paused", paused.resetIn);
     if (!this.previews.admit(who.account)) return refuse("too-many");
-    void new Connection(this, id, who.account, port, family ? [family] : [6, 4]).start(workspaceId).catch(() => this.open.get(id)?.end("failed"));
+    void new Connection(this, id, who.account, port, family ? [family] : BOTH).start(workspaceId).catch(() => this.open.get(id)?.end("failed"));
   }
 
   paused(): { resetIn?: number } | null {
@@ -353,7 +389,7 @@ class Connection {
   right: PreviewRight | null = null;
   private socket: Socket | null = null;
   /** The one that is still connecting, or whose server is still looked at. */
-  private trying: Socket | null = null;
+  trying: Socket | null = null;
   /** What the app sent before the server was there. */
   private held: Buffer[] = [];
   /** Of the app's bytes: on their way into the server, and taken by it without the app knowing yet. */
@@ -386,42 +422,14 @@ class Connection {
     const before = refusal(right);
     if (before) return this.end(before);
     this.right = right;
-    const socket = await this.reach();
+    const there = await this.channel.previews.reach(this.port, this.families, this);
     // It ended meanwhile, or the right did.
     const after = this.over ? null : refusal(right);
-    if (this.over || after || typeof socket === "string") {
-      if (typeof socket !== "string") socket.destroy();
-      return this.end(after ?? socket as string);
+    if (this.over || after || typeof there === "string") {
+      if (typeof there !== "string") there.socket.destroy();
+      return this.end(after ?? there as string);
     }
-    this.stand(socket);
-  }
-
-  /**
-   * A server that was there before the connection and still is after it took that connection, so whose it is counts for
-   * exactly this one. The server sees no byte before that.
-   */
-  private async reach(): Promise<Socket | PreviewWord> {
-    const { ports, limits } = this.channel.previews;
-    for (const family of this.families) {
-      // Zeros' own port may be somebody's a moment later, so only somebody's own is taken as it was.
-      const known = ports.known(this.port, family);
-      let before = known?.owner === "theirs" ? known : await ports.look(this.port, family);
-      for (let tries = 1; !this.over; tries++) {
-        if (before && before.owner !== "theirs") return "not-allowed";
-        const socket = await connect(this.port, family, limits.connectMs, made => { this.trying = made; });
-        if (socket === "closed") break;
-        if (socket === "failed") return "failed";
-        const after = await ports.look(this.port, family).catch(error => { socket.destroy(); throw error; });
-        if (before && after?.owner === "theirs" && after.id === before.id) return socket;
-        socket.destroy();
-        // Something answers, and nobody can tell what.
-        if (!after && !before) return "not-allowed";
-        if (tries === 3) return "failed";
-        // It started anew just now.
-        before = after;
-      }
-    }
-    return "closed";
+    this.stand(there.socket);
   }
 
   private stand(socket: Socket): void {

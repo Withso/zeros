@@ -26,7 +26,7 @@ async function serve(on: (socket: Socket) => void = () => {}, host = "127.0.0.1"
   return { port: (server.address() as AddressInfo).port, sockets, from, server, text: () => Buffer.concat(heard).toString() };
 }
 /** Whose a port is, as the test says. The servers of this file listen in this very process, so the real answer is Zeros. */
-function portsOf(look: (port: number, family: LoopbackFamily) => PortLook | null = port => ({ id: String(port), owner: "theirs" })) {
+function portsOf(look: (port: number, family: LoopbackFamily) => PortLook | null = port => ({ id: String(port), owner: "theirs", takers: [] })) {
   return { known: vi.fn(() => null as PortLook | null), look: vi.fn(async (port: number, family: LoopbackFamily) => look(port, family)) };
 }
 function world({ ports = portsOf(), share = null as PreviewShare | null, limits = {} as Partial<Record<keyof typeof PREVIEW_HOST_LIMITS, number>> } = {}) {
@@ -99,7 +99,7 @@ it("says at once when nothing listens, and when a server breaks off", async () =
 
 it("takes ::1 before 127.0.0.1 as localhost does, or the one that was asked for", async () => {
   const six = await serve(socket => socket.end("six"), "::1"), four = await serve(socket => socket.end("four"), "127.0.0.1", six.port);
-  const { app, ports } = world({ ports: portsOf((_, family) => ({ id: String(family), owner: "theirs" })) }), a = app();
+  const { app, ports } = world({ ports: portsOf((_, family) => ({ id: String(family), owner: "theirs", takers: [] })) }), a = app();
   const said = async (more: { family?: 4 | 6 }) => { const id = a.open(four.port, more); await vi.waitFor(() => expect(a.kinds(id).at(-1)).toBe("end")); return a.got(id).toString(); };
   expect([await said({}), await said({ family: 4 }), await said({ family: 6 })]).toEqual(["six", "four", "six"]);
   await new Promise(resolve => { six.sockets.forEach(socket => socket.destroy()); six.server.close(resolve); });
@@ -132,7 +132,7 @@ it("shows a server nothing of somebody whose right went while the connection was
   let looked!: () => void, answer!: () => void;
   const looking = new Promise<void>(resolve => { looked = resolve; }), wait = new Promise<void>(resolve => { answer = resolve; }), server = await serve();
   const ports = portsOf(), { app } = world({ ports }), a = app();
-  ports.look.mockImplementation(async port => { if (ports.look.mock.calls.length === 2) { looked(); await wait; } return { id: String(port), owner: "theirs" }; });
+  ports.look.mockImplementation(async port => { if (ports.look.mock.calls.length === 2) { looked(); await wait; } return { id: String(port), owner: "theirs", takers: [] }; });
   const id = a.open(server.port, { family: 4 });
   a.data(id, "secret");
   await looking;
@@ -164,11 +164,11 @@ it("looks at the checkout once for a page's connections, and again for those tha
 });
 
 it("writes nothing to a server before the second look says whose it is, though the connection stands", async () => {
-  for (const [second, ends] of [[{ id: "z", owner: "zeros" }, "not-allowed"], [{ id: "t", owner: "theirs" }, "opened"]] as const) {
+  for (const [second, ends] of [[{ id: "z", owner: "zeros", takers: [] }, "not-allowed"], [{ id: "t", owner: "theirs", takers: [] }, "opened"]] as const) {
     let answer!: () => void;
     const wait = new Promise<void>(resolve => { answer = resolve; }), ports = portsOf(), server = await serve(), a = world({ ports }).app();
     // First somebody's own server, and then another program has the port.
-    ports.look.mockResolvedValueOnce({ id: "t", owner: "theirs" }).mockImplementationOnce(async () => { await wait; return second; });
+    ports.look.mockResolvedValueOnce({ id: "t", owner: "theirs", takers: [] }).mockImplementationOnce(async () => { await wait; return second; });
     const id = a.open(server.port, { family: 4 });
     a.data(id, "GET /?code=secret");
     await vi.waitFor(() => expect(server.sockets).toHaveLength(1));
@@ -187,7 +187,7 @@ it("writes nothing to a server before the second look says whose it is, though t
 
 it("judges 127.0.0.1 and ::1 each by the program that has it", async () => {
   const six = await serve(socket => socket.end("six"), "::1"), four = await serve(socket => socket.end("four"), "127.0.0.1", six.port);
-  const zeros = (own: LoopbackFamily) => world({ ports: portsOf((_, family) => ({ id: String(family), owner: family === own ? "zeros" : "theirs" })) }).app();
+  const zeros = (own: LoopbackFamily) => world({ ports: portsOf((_, family) => ({ id: String(family), owner: family === own ? "zeros" : "theirs", takers: [] })) }).app();
   const said = async (a: ReturnType<typeof zeros>, more: { family?: 4 | 6 }) => {
     const id = a.open(four.port, more);
     await vi.waitFor(() => expect(["end", "refused"]).toContain(a.kinds(id).at(-1)));
@@ -201,21 +201,21 @@ it("judges 127.0.0.1 and ::1 each by the program that has it", async () => {
 
 it("never reaches Zeros itself, nor a server that nobody can name", async () => {
   const server = await serve(), says = (...looks: Array<PortLook | null>) => { let at = 0; return world({ ports: portsOf(() => looks[Math.min(at++, looks.length - 1)]!) }).app(); };
-  const own = { id: "z", owner: "zeros" } as const, theirs = { id: "t", owner: "theirs" } as const, reached = async (a: ReturnType<typeof says>) => {
+  const own = { id: "z", owner: "zeros", takers: [] } as const, theirs = { id: "t", owner: "theirs", takers: [] } as const, reached = async (a: ReturnType<typeof says>) => {
     const id = a.open(server.port, { family: 4 });
     a.data(id, "secret");
     await vi.waitFor(() => expect(a.said.length).toBeGreaterThan(0));
     return a.said[0]!.kind === "opened" ? "opened" : (a.said[0] as { reason: string }).reason;
   };
-  expect([await reached(says(own)), await reached(says({ id: "u", owner: "unknown" })), await reached(says(null))]).toEqual(Array(3).fill("not-allowed"));
+  expect([await reached(says(own)), await reached(says({ id: "u", owner: "unknown", takers: [] })), await reached(says(null))]).toEqual(Array(3).fill("not-allowed"));
   // The port changes hands between the look and the connection.
   expect(await reached(says(theirs, own))).toBe("not-allowed");
   expect(await reached(says(null, own))).toBe("not-allowed");
   expect(server.text()).toBe("");
   // A server that starts anew just then is reached with the next try, and one that does so on and on is given up.
-  expect(await reached(says(theirs, { id: "t2", owner: "theirs" }))).toBe("opened");
+  expect(await reached(says(theirs, { id: "t2", owner: "theirs", takers: [] }))).toBe("opened");
   let n = 0;
-  expect(await reached(world({ ports: portsOf(() => ({ id: String(n++), owner: "theirs" })) }).app())).toBe("failed");
+  expect(await reached(world({ ports: portsOf(() => ({ id: String(n++), owner: "theirs", takers: [] })) }).app())).toBe("failed");
   await vi.waitFor(() => expect(server.text()).toBe("secret"));
 });
 
@@ -450,8 +450,8 @@ it("lets other work through while it packs", async () => {
   a.state.room = false;
   for (let id = 0; id < 60; id++) a.open(server.port);
   await pause(400);
-  // All of it waits, and is packed at one go otherwise. Its own work counts, not what else a busy computer does meanwhile.
-  const worked = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1_000; };
+  // All of it waits, and is packed at one go otherwise. This thread's own work counts, not that of others or of a busy computer.
+  const worked = () => { const { user, system } = (process as unknown as { threadCpuUsage(): NodeJS.CpuUsage }).threadCpuUsage(); return (user + system) / 1_000; };
   let longest = 0, last = worked(), looking = true;
   const look = () => { const now = worked(); longest = Math.max(longest, now - last); last = now; if (looking) setImmediate(look); };
   a.state.room = true;
@@ -532,7 +532,7 @@ describe.runIf(process.platform === "linux")("every socket counts for as long as
   it("closes one that stands and is still being looked at when it is given up", async () => {
     const server = await apart(""), before = sockets();
     let looks = 0, seen!: () => void;
-    const second = new Promise<void>(resolve => { seen = resolve; }), { app } = world({ ports: { known: vi.fn(() => null), look: vi.fn(async port => { if (++looks > 1) { seen(); await new Promise(() => {}); } return { id: String(port), owner: "theirs" as const }; }) } }), a = app();
+    const second = new Promise<void>(resolve => { seen = resolve; }), { app } = world({ ports: { known: vi.fn(() => null), look: vi.fn(async port => { if (++looks > 1) { seen(); await new Promise(() => {}); } return { id: String(port), owner: "theirs" as const, takers: [] }; }) } }), a = app();
     const id = a.open(server.port, { family: 4 });
     await second;
     expect(sockets() - before).toBe(1);
@@ -567,7 +567,7 @@ describe.runIf(process.platform === "linux")("every socket counts for as long as
 });
 
 it("looks anew at a port that wasn't somebody's own when it was looked at last", async () => {
-  const server = await serve(socket => socket.end("mine")), known = vi.fn((): PortLook | null => ({ id: "gone", owner: "zeros" })), ports = { ...portsOf(), known };
+  const server = await serve(socket => socket.end("mine")), known = vi.fn((): PortLook | null => ({ id: "gone", owner: "zeros", takers: [] })), ports = { ...portsOf(), known };
   const { app } = world({ ports }), a = app(), id = a.open(server.port, { family: 4 });
   await vi.waitFor(() => expect(a.got(id).toString()).toBe("mine"));
   expect(ports.look).toHaveBeenCalledTimes(2);

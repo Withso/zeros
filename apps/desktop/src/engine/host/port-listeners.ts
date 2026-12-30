@@ -1,20 +1,26 @@
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { basename } from "node:path";
 import { promisify } from "node:util";
+import { isPathWithinFolder, parseLsofCwd } from "../local-dev-servers";
 import { ZEROS_HOST } from "./session-marks";
 
 export type LoopbackFamily = 4 | 6;
 /** `theirs`: somebody's own server. `unknown`: it can't be told that it isn't Zeros'. */
 export type PortOwner = "theirs" | "zeros" | "unknown";
 /** Who answers at a port of one loopback. The same id later means that it never stopped listening. */
-export interface PortLook { id: string; owner: PortOwner }
+export interface PortLook { id: string; owner: PortOwner; /** Which of them take a connection. Several only when they share the address. */ takers: readonly string[] }
 
-/** A socket that listens. Its id is its own for as long as it does. */
-export interface Listener { id: string; port: number; families: readonly LoopbackFamily[]; pid?: number }
+/** A socket that listens. Its id is its own for as long as it does. `wide`: how far it is from having this one address alone. */
+export interface Listener { id: string; port: number; families: readonly LoopbackFamily[]; wide?: number; pid?: number }
+/** With the program that holds it, and where that was started. */
+export interface LocalServer extends Listener { program: string; folder: string }
 export interface PortSystem {
   look(): Promise<readonly Listener[]>;
   /** `guess`: most likely somebody's own, but it can't be seen. */
   owner(listener: Listener): Promise<PortOwner | "guess">;
+  /** What this account's programs listen on that were started in this folder, or in one inside it. */
+  inside(folder: string): Promise<LocalServer[]>;
 }
 
 /** Zeros' app or its engine as the program itself, not as a word in what it was given. */
@@ -24,12 +30,24 @@ const isZeros = (command: string) => APP.test(command) || ZEROS_HOST.test(comman
 // ── Linux ───────────────────────────────────────────────
 
 const LISTENS = "0A", MAPPED = "0000000000000000FFFF0000";
-/** The addresses at which a connection to 127.0.0.1 or ::1 is taken. `::` takes both, unless it was told not to. */
-const REACHED = new Map<string, readonly LoopbackFamily[]>([
-  ["0100007F", [4]], ["00000000", [4]], [`${MAPPED}0100007F`, [4]], [`${MAPPED}00000000`, [4]],
-  ["00000000000000000000000001000000", [6]], ["0".repeat(32), [4, 6]],
+type Address = Pick<Listener, "families" | "wide">;
+const ONE: Address = { families: [4] }, ONE_6: Address = { families: [6] }, EVERY: Address = { families: [4], wide: 1 }, EVERY_6: Address = { families: [4, 6], wide: 2 };
+/** The addresses at which a connection to 127.0.0.1 or ::1 is taken. `::` takes both, unless it was told not to. `::ffff:0.0.0.0` is no nearer to 127.0.0.1 than `::`. */
+const REACHED = new Map<string, Address>([
+  ["0100007F", ONE], ["00000000", EVERY], [`${MAPPED}0100007F`, ONE], [`${MAPPED}00000000`, { families: [4], wide: 2 }],
+  ["00000000000000000000000001000000", ONE_6], ["0".repeat(32), EVERY_6],
 ]);
 const readable = (file: string) => { try { return readFileSync(file, "latin1"); } catch { return ""; } };
+/** Null for what is gone by now, or shows itself to nobody. */
+const linked = (file: string) => { try { return readlinkSync(file); } catch { return null; } };
+async function* programs() {
+  let looked = 0;
+  for (const pid of readdirSync("/proc")) {
+    if (!/^\d+$/.test(pid)) continue;
+    if (++looked % 16 === 0) await new Promise(resolve => setImmediate(resolve));
+    yield pid;
+  }
+}
 
 const linux: PortSystem = {
   async look() {
@@ -37,21 +55,17 @@ const linux: PortSystem = {
     // A computer without IPv6 has no second table.
     for (const line of ["/proc/net/tcp", "/proc/net/tcp6"].flatMap(file => readable(file).split("\n"))) {
       const [, local = "", , state, , , , uid, , inode] = line.trim().split(/\s+/), [address = "", port = ""] = local.split(":");
-      const families = state === LISTENS && inode ? REACHED.get(address) : undefined;
-      if (families) listeners.push({ id: inode!, port: Number.parseInt(port, 16), families, uid: Number(uid) });
+      const reached = state === LISTENS && inode ? REACHED.get(address) : undefined;
+      if (reached) listeners.push({ id: inode!, port: Number.parseInt(port, 16), ...reached, uid: Number(uid) });
     }
     return listeners;
   },
   async owner({ id, ...listener }) {
     const { uid } = listener as { uid?: number };
     const link = `socket:[${id}]`, holders: string[] = [], hidden: string[] = [];
-    let looked = 0;
-    for (const pid of readdirSync("/proc")) {
-      if (!/^\d+$/.test(pid)) continue;
-      if (++looked % 16 === 0) await new Promise(resolve => setImmediate(resolve));
+    for await (const pid of programs()) {
       try {
-        // One may close while it is read.
-        if (readdirSync(`/proc/${pid}/fd`).some(fd => { try { return readlinkSync(`/proc/${pid}/fd/${fd}`) === link; } catch { return false; } })) holders.push(pid);
+        if (readdirSync(`/proc/${pid}/fd`).some(fd => linked(`/proc/${pid}/fd/${fd}`) === link)) holders.push(pid);
       } catch {
         // One that shows nobody what it holds, such as a Node that may use port 80, or anything of another account.
         if (Number(/^Uid:\s+(\d+)/m.exec(readable(`/proc/${pid}/status`))?.[1] ?? -1) === uid) hidden.push(pid);
@@ -64,6 +78,22 @@ const linux: PortSystem = {
     // Zeros of its own. Or the system shows none of them. Only this account's own Zeros is worth a refusal then.
     return uid === process.getuid!() ? "unknown" : "guess";
   },
+  async inside(folder) {
+    const listening = new Map((await linux.look()).map(row => [`socket:[${row.id}]`, row])), found: LocalServer[] = [];
+    for await (const pid of programs()) {
+      const from = linked(`/proc/${pid}/cwd`);
+      if (!from || !isPathWithinFolder(from, folder)) continue;
+      let files: string[];
+      try { files = readdirSync(`/proc/${pid}/fd`); } catch { continue; }
+      // What it runs, not what its main thread is called: a new Node names that itself.
+      const program = basename(linked(`/proc/${pid}/exe`)?.replace(/ \(deleted\)$/, "") ?? readable(`/proc/${pid}/comm`).trim());
+      for (const fd of files) {
+        const link = linked(`/proc/${pid}/fd/${fd}`) ?? "", row = listening.get(link);
+        if (row) { found.push({ ...row, program, folder: from }); listening.delete(link); }
+      }
+    }
+    return found;
+  },
 };
 
 // ── macOS ───────────────────────────────────────────────
@@ -72,33 +102,45 @@ const run = async (program: string, args: string[]) => (await promisify(execFile
   // Its answer when nothing was found.
   .catch((error: { code?: unknown; stdout?: string }) => { if (error.code === 1) return { stdout: error.stdout ?? "" }; throw error; })).stdout;
 
-const LOOPBACK: Readonly<Record<string, readonly LoopbackFamily[]>> = {
-  "IPv4 127.0.0.1": [4], "IPv4 *": [4], "IPv6 [::1]": [6], "IPv6 *": [4, 6], "IPv6 [::ffff:127.0.0.1]": [4],
+const LOOPBACK: Readonly<Record<string, Address>> = {
+  "IPv4 127.0.0.1": ONE, "IPv4 *": EVERY, "IPv6 [::1]": ONE_6, "IPv6 *": EVERY_6, "IPv6 [::ffff:127.0.0.1]": ONE,
 };
-/** What `lsof -F pftdn` says. It shows only this account's own programs. */
-export function listensOnMac(output: string): Listener[] {
-  const listeners: Listener[] = [];
-  let pid = 0, file = "", type = "", device = "";
+/** What `lsof -F pcftdn` says. It shows only this account's own programs. */
+export function listensOnMac(output: string): Array<Listener & { program?: string }> {
+  const listeners: Array<Listener & { program?: string }> = [];
+  let pid = 0, program = "", file = "", type = "", device = "";
   for (const line of output.split("\n")) {
     const value = line.slice(1);
-    if (line[0] === "p") pid = Number(value);
+    if (line[0] === "p") { pid = Number(value); program = ""; }
+    else if (line[0] === "c") program = value;
     else if (line[0] === "f") { file = value; type = device = ""; }
     else if (line[0] === "t") type = value;
     else if (line[0] === "d") device = value;
     else if (line[0] === "n") {
-      const [, address, port] = /^(.*):(\d+)$/.exec(value) ?? [], families = LOOPBACK[`${type} ${address}`];
-      if (families) listeners.push({ id: `${pid}:${file}:${device}`, pid, port: Number(port), families });
+      const [, address, port] = /^(.*):(\d+)$/.exec(value) ?? [], reached = LOOPBACK[`${type} ${address}`];
+      if (reached) listeners.push({ id: `${pid}:${file}:${device}`, pid, ...(program && { program }), port: Number(port), ...reached });
     }
   }
   return listeners;
 }
 
+const lsof = (...args: string[]) => run("/usr/sbin/lsof", ["-w", ...args]);
+const listening = async () => listensOnMac(await lsof("-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcftdn"));
 const mac: PortSystem = {
-  look: async () => listensOnMac(await run("/usr/sbin/lsof", ["-nP", "-w", "-iTCP", "-sTCP:LISTEN", "-F", "pftdn"])),
+  look: listening,
   async owner({ pid }) {
     if (pid === process.pid) return "zeros";
     const command = (await run("/bin/ps", ["-ww", "-o", "command=", "-p", String(pid)])).trim();
     return !command ? "unknown" : isZeros(command) ? "zeros" : "theirs";
+  },
+  async inside(folder) {
+    const rows = await listening(), pids = [...new Set(rows.map(({ pid }) => pid))];
+    if (!pids.length) return [];
+    const folders = parseLsofCwd(await lsof("-a", "-p", pids.join(","), "-d", "cwd", "-F", "pn"));
+    return rows.flatMap(row => {
+      const from = folders.get(row.pid!);
+      return from && isPathWithinFolder(from, folder) ? [{ ...row, program: row.program ?? "", folder: from }] : [];
+    });
   },
 };
 
@@ -121,7 +163,7 @@ export class PortListeners {
   /** As the last look saw it, or null when that didn't see it whole. */
   known(port: number, family: LoopbackFamily): PortLook | null {
     const there = this.at(port, family);
-    return there.length && there.every(({ id }) => this.told.has(id)) ? { id: name(there), owner: worst(there.map(({ id }) => this.told.get(id)!)) } : null;
+    return there.length && there.every(({ id }) => this.told.has(id)) ? { ...named(there), owner: worst(there.map(({ id }) => this.told.get(id)!)) } : null;
   }
 
   /** As it is once this was asked. Null: nobody listens there, as far as anybody can see. */
@@ -135,7 +177,7 @@ export class PortListeners {
     });
     await this.next;
     const there = this.at(port, family);
-    return there.length ? { id: name(there), owner: worst(await Promise.all(there.map(listener => this.owner(listener)))) } : null;
+    return there.length ? { ...named(there), owner: worst(await Promise.all(there.map(listener => this.owner(listener)))) } : null;
   }
 
   private at(port: number, family: LoopbackFamily) { return this.listening.filter(row => row.port === port && row.families.includes(family)); }
@@ -154,6 +196,10 @@ export class PortListeners {
   }
 }
 
-const name = (there: readonly Listener[]) => there.map(({ id }) => id).sort().join(" ");
-/** Which of several takes a connection isn't sure. */
+/** Linux and macOS both give a connection to who listens on that address alone, then to who does on every IPv4 one, then on every one. */
+function named(there: readonly Listener[]) {
+  const least = Math.min(...there.map(({ wide = 0 }) => wide));
+  return { id: there.map(({ id }) => id).sort().join(" "), takers: there.filter(({ wide = 0 }) => wide === least).map(({ id }) => id) };
+}
+/** Zeros is worth a refusal wherever it could be reached, however unlikely that is. */
 const worst = (owners: readonly PortOwner[]): PortOwner => owners.includes("zeros") ? "zeros" : owners.includes("unknown") ? "unknown" : "theirs";

@@ -544,7 +544,7 @@ jobs:
         run: pnpm exec vitest run apps/desktop/src/engine/git/__tests__/snapshot-reuse.test.ts -t "names that differ only in case"
 
       - name: Name who listens on a port of a Mac
-        run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/port-listeners.test.ts
+        run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/port-listeners.test.ts apps/desktop/src/engine/host/__tests__/preview-servers.test.ts
 
       - name: Check installed fixed-width fonts with AppKit
         run: pnpm exec vitest run apps/desktop/electron/ipc/commands/__tests__/code-fonts.test.ts

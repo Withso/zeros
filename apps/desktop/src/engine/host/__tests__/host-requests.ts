@@ -13,7 +13,7 @@ export function requests(at: { head: string; chatId: string; terminalId: string 
   const { head, chatId, terminalId } = at, digest = sha("x"), turnId = randomUUID();
   const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead | HostUpdateRead | HostSpacesRead | "hostAutomation.show" | "hostGithub.show" | "hostGithub.projects" | "hostApprovals.list" | "previews.open" | HandoutRead | HandedWorkRead>, unknown> = {
     "workspace.setupInfo": {}, "workspace.runInfo": {}, "workspace.runLog": { actionId: "run", operationId: randomUUID() },
-    "mcp.resolveComposed": {}, "mcp.gateway.status": {},
+    "mcp.resolveComposed": {}, "mcp.gateway.status": {}, "previews.servers": {},
     AGENT_BACKGROUND_TASK_OUTPUT: { chatId, turnId, taskId: "task" },
     "workspace.get": {}, "workspace.access": {}, "checkout.list": {}, "checkout.read": { path: "README.md" }, "chats.list": {},
     "chats.history": { chatId, limit: 200 }, "chats.historyChanges": { chatId, since: "X".repeat(32) },

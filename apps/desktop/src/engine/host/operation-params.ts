@@ -8,7 +8,7 @@ import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS, RemoteContinuedBranchSchema } f
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { REMOTE_HISTORY_READS } from "@zeros/protocol/remote-history";
-import { PREVIEW_READS } from "@zeros/protocol/remote-previews";
+import { PREVIEW_READS, PREVIEW_SERVER_READS } from "@zeros/protocol/remote-previews";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { ATTACHMENT_CHANGES, ATTACHMENT_READS, AttachmentIdsSchema, saysSomething } from "../../../shared/remote-attachment-contract";
@@ -176,6 +176,7 @@ export const HOST_READ_PARAMS = {
   "agent.handoverState": HANDED_WORK_READS["agent.handoverState"].params,
   "agent.handoverStop": HANDED_WORK_READS["agent.handoverStop"].params,
   "previews.open": PREVIEW_READS["previews.open"].params,
+  "previews.servers": PREVIEW_SERVER_READS["previews.servers"].params,
   "workspace.setupInfo": REMOTE_SCRIPT_READS["workspace.setupInfo"].params,
   "workspace.runInfo": REMOTE_SCRIPT_READS["workspace.runInfo"].params,
   "workspace.runLog": REMOTE_SCRIPT_READS["workspace.runLog"].params,

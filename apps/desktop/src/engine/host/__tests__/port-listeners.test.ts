@@ -9,11 +9,11 @@ import { listensOnMac, PortListeners, type PortSystem } from "../port-listeners"
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 const folder = () => { const made = realpathSync(mkdtempSync(join(tmpdir(), "zpl-"))); cleanups.push(() => rmSync(made, { recursive: true, force: true })); return made; };
-const SERVER = "const s=require('net').createServer().listen({port:+process.env.AT||0,host:process.env.ON},()=>console.log(s.address().port))";
+const SERVER = "const s=require('net').createServer().listen({port:+process.env.AT||0,host:process.env.ON,reusePort:!!process.env.SHARED},()=>console.log(s.address().port))";
 
 /** A server of its own, as somebody's `pnpm dev` is. */
-async function serve(on: string, { program = process.execPath, args = ["-e", SERVER], at = 0 } = {}): Promise<{ port: number; end(): Promise<void> }> {
-  const child: ChildProcess = spawn(program, args, { env: { PATH: process.env.PATH, ON: on, AT: String(at) }, stdio: ["ignore", "pipe", "inherit"] });
+async function serve(on: string, { program = process.execPath, args = ["-e", SERVER], at = 0, shared = false } = {}): Promise<{ port: number; end(): Promise<void> }> {
+  const child: ChildProcess = spawn(program, args, { env: { PATH: process.env.PATH, ON: on, AT: String(at), ...(shared && { SHARED: "1" }) }, stdio: ["ignore", "pipe", "inherit"] });
   const over = new Promise<void>(resolve => child.once("exit", () => resolve()));
   const end = async () => { child.kill("SIGKILL"); await over; };
   cleanups.push(end);
@@ -106,7 +106,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("w
 
 it("looks once for everybody who asks before it begins, and never answers with an earlier look", async () => {
   let looks = 0, listening = [{ id: "a", port: 5173, families: [4 as const] }];
-  const system: PortSystem = { look: async () => { looks++; const now = listening; await new Promise(resolve => setTimeout(resolve, 20)); return now; }, owner: async () => "theirs" };
+  const system: PortSystem = { inside: async () => [], look: async () => { looks++; const now = listening; await new Promise(resolve => setTimeout(resolve, 20)); return now; }, owner: async () => "theirs" };
   const ports = new PortListeners(system);
   const first = ports.look(5173, 4), same = ports.look(3000, 4);
   await new Promise(resolve => setTimeout(resolve, 5));
@@ -119,7 +119,7 @@ it("looks once for everybody who asks before it begins, and never answers with a
 it("takes several at one port for the worst of them, and asks again about one it couldn't tell", async () => {
   const owners: Record<string, "theirs" | "zeros" | "unknown"> = { a: "theirs", b: "unknown", c: "zeros" };
   let listening = [{ id: "a", port: 1, families: [4 as const] }, { id: "b", port: 1, families: [4 as const] }];
-  const ports = new PortListeners({ look: async () => listening, owner: async ({ id }) => owners[id]! });
+  const ports = new PortListeners({ inside: async () => [], look: async () => listening, owner: async ({ id }) => owners[id]! });
   expect((await ports.look(1, 4))?.owner).toBe("unknown");
   owners.b = "theirs";
   expect((await ports.look(1, 4))?.owner).toBe("theirs");
@@ -127,9 +127,30 @@ it("takes several at one port for the worst of them, and asks again about one it
   expect((await ports.look(1, 4))?.owner).toBe("zeros");
 });
 
+it("says which of several takes a connection: one with that address before one with every address", async () => {
+  let listening = listensOnMac(["p100", "f3", "tIPv6", "d1", "n*:3000", "p200", "f3", "tIPv4", "d2", "n*:3000", "p300", "f3", "tIPv4", "d3", "n127.0.0.1:3000", ""].join("\n"));
+  const ports = new PortListeners({ inside: async () => [], look: async () => listening, owner: async () => "theirs" }), takers = async (family: 4 | 6) => (await ports.look(3000, family))?.takers;
+  expect([await takers(4), await takers(6), ports.known(3000, 4)?.takers]).toEqual([["300:3:3"], ["100:3:1"], ["300:3:3"]]);
+  listening = listening.slice(0, 2);
+  expect([await takers(4), await takers(6)]).toEqual([["200:3:2"], ["100:3:1"]]);
+  listening = [...listening.slice(1), { ...listening[1]!, id: "other" }];
+  expect([await takers(4), await takers(6)]).toEqual([["200:3:2", "other"], undefined]);
+});
+
+// Linux gives all of them to whichever began first.
+it.runIf(process.platform === "linux")("names both of `::` and `::ffff:0.0.0.0` as taking a connection to 127.0.0.1", async () => {
+  for (const [first, second] of [["::", "::ffff:0.0.0.0"], ["::ffff:0.0.0.0", "::"]] as const) {
+    const { port, end } = await serve(first, { shared: true });
+    await serve(second, { shared: true, at: port });
+    expect([(await new PortListeners().look(port, 4))?.takers.length, (await new PortListeners().look(port, 6))?.takers.length], first).toEqual([2, 1]);
+    await end();
+    expect((await new PortListeners().look(port, 4))?.takers.length, `without ${first}`).toBe(1);
+  }
+}, 30_000);
+
 it("lets nobody wait for a guess it made before", async () => {
   let asked = 0, owner: "guess" | "zeros" = "guess";
-  const ports = new PortListeners({ look: async () => [{ id: "a", port: 1, families: [4] }], owner: async () => { asked++; return owner; } });
+  const ports = new PortListeners({ look: async () => [{ id: "a", port: 1, families: [4] }], owner: async () => { asked++; return owner; }, inside: async () => [] });
   expect((await Promise.all([ports.look(1, 4), ports.look(1, 4)])).map(look => look?.owner)).toEqual(["theirs", "theirs"]);
   expect([asked, ports.known(1, 4)]).toEqual([1, null]);
   owner = "zeros";
@@ -137,12 +158,12 @@ it("lets nobody wait for a guess it made before", async () => {
 });
 
 it("reads what a Mac says of its listeners", () => {
-  const said = ["p412", "f23", "tIPv4", "d0x1a2b", "n127.0.0.1:5173", "f24", "tIPv6", "d0x1a2c", "n[::1]:5173", "p500", "f9", "tIPv6", "d0x9", "n*:3000", "f10", "tIPv4", "d0xa", "n192.168.1.4:3001",
+  const said = ["p412", "cnode", "f23", "tIPv4", "d0x1a2b", "n127.0.0.1:5173", "f24", "tIPv6", "d0x1a2c", "n[::1]:5173", "p500", "f9", "tIPv6", "d0x9", "n*:3000", "f10", "tIPv4", "d0xa", "n192.168.1.4:3001",
     "f11", "tIPv4", "d0xb", "n*:8080", "f12", "tIPv6", "d0xc", "n[fe80::1]:9000", ""].join("\n");
   expect(listensOnMac(said)).toEqual([
-    { id: "412:23:0x1a2b", pid: 412, port: 5173, families: [4] },
-    { id: "412:24:0x1a2c", pid: 412, port: 5173, families: [6] },
-    { id: "500:9:0x9", pid: 500, port: 3000, families: [4, 6] },
-    { id: "500:11:0xb", pid: 500, port: 8080, families: [4] },
+    { id: "412:23:0x1a2b", pid: 412, program: "node", port: 5173, families: [4] },
+    { id: "412:24:0x1a2c", pid: 412, program: "node", port: 5173, families: [6] },
+    { id: "500:9:0x9", pid: 500, port: 3000, families: [4, 6], wide: 2 },
+    { id: "500:11:0xb", pid: 500, port: 8080, families: [4], wide: 1 },
   ]);
 });
