@@ -24,7 +24,7 @@ import { useMyUserId } from "../../platform/team-sharing-state";
 import { askPillAgentName } from "../agent/ask-pill-label";
 import { ChatBox, type ChatBoxPlace } from "../agent/chat-box";
 import type { ComposerAttachment } from "../agent/composer-attachments";
-import { useComposerEditor } from "../agent/composer-editor";
+import { useComposerEditor, type ComposerSerialized } from "../agent/composer-editor";
 import { textFileAttachment } from "../agent/composer-editor/attachment-io";
 import { composerCardDock, composerOwnsFocus } from "../agent/composer-focus";
 import { ModelPill, PermissionToggle } from "../agent/composer-pills";
@@ -203,11 +203,13 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     },
     initialContent: useRef(boxContent(queues?.drafts.get(chatId)?.text ?? "", queues?.drafts.get(chatId)?.files)).current,
   });
+  const keep = (typed: ComposerSerialized | null) => {
+    queues?.drafts.set(chatId, !typed || typed.isEmpty ? "" : typed.displayText, boxFiles(typed?.attachments ?? []).slice(0, ATTACHMENT_LIMITS.perMessage));
+  };
   // What is typed is kept while this chat isn't shown. A waiting message in the box is no draft, nor is an old one that only shows there.
   draftRef.current = () => {
     const typed = composer.serialize();
-    if (!queues || !typed || editingRef.current || recallRef.current?.shown()) return;
-    queues.drafts.set(chatId, typed.isEmpty ? "" : typed.displayText, boxFiles(typed.attachments).slice(0, ATTACHMENT_LIMITS.perMessage));
+    if (typed && !editingRef.current && !recallRef.current?.shown()) keep(typed);
   };
   useEffect(() => draftRef.current(), [queues, composer.editor]);
   const showEarlier = useLatestCallback(() => {
@@ -225,8 +227,12 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const clear = () => { composer.clear(); draftRef.current(); };
   /** Gone from the box where it was sent, though the person may have left that one and come back. What came since stays. */
   const sent = useLatestCallback((from?: string) => {
-    if (from !== chatId || composer.takeOutSent()?.shown || editingRef.current || recallRef.current?.shown()) return;
-    if (queues?.drafts.get(chatId)) showEarlier();
+    if (from !== chatId) return;
+    const out = composer.takeOutSent();
+    if (recallRef.current?.shown()) return;
+    if (out) keep(out.left);
+    else if (editingRef.current) return;
+    else if (queues?.drafts.get(chatId)) showEarlier();
     else composer.clear();
   });
   useEffect(() => subscribeSends(sent), [sent]);

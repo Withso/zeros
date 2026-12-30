@@ -597,6 +597,15 @@ it("leaves a waiting message or an earlier one alone that the box shows once a m
   expect([said(waiting), first.at.box().getText(), first.at.drafts.get(chatId)]).toEqual([[["First", "plan.png"]], "One plan", undefined]);
   await first.at.leave();
 
+  // Also in a box that was opened again meanwhile.
+  const later = { ...world(), view: waiting.view }, second = await sending(later);
+  await second.at.leave();
+  const again = await second.at.again();
+  await act(async () => again.named("Edit")!.click());
+  await second.arrive();
+  expect([said(later), again.box().getText()]).toEqual([[["First", "plan.png"]], "One plan"]);
+  await again.leave();
+
   useSessionsStore.setState({ sessions: { [chatId]: { messages: [{ id: "a", kind: "text", role: "user", text: "Earlier words", createdAt: 1 }] } } as never });
   onTestFinished(() => useSessionsStore.setState({ sessions: {} }));
   const w = world(), at = await open(w), { queues } = h.bridge as { queues: { act: (...input: unknown[]) => Promise<void> } }, save = queues.act;
@@ -610,18 +619,55 @@ it("leaves a waiting message or an earlier one alone that the box shows once a m
   expect(at.box().getText()).toBe("Earlier words");
   await act(async () => arrive());
   await at.settle();
-  expect([said(w), at.box().getText()]).toEqual([[["First"]], "Earlier words"]);
+  // Nobody has changed it, so it is no draft yet.
+  expect([said(w), at.box().getText(), at.drafts.get(chatId)]).toEqual([[["First"]], "Earlier words", undefined]);
+});
+
+it.each<[string, Partial<RemoteQueueView>, (at: Awaited<ReturnType<typeof open>>) => Promise<void>, string]>([
+  ["a message that came back", { failed: [{ operationId: CHAT, text: "First of all" }] }, async at => { await act(async () => at.named("Edit")!.click()); }, "First of all"],
+  ["an earlier message that was changed", {}, async at => {
+    await act(async () => { at.box().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })); });
+    await at.type(", again");
+  }, "First of all, again"],
+  ["what was written for a waiting message that is gone", { messages: [{ operationId: CHAT, text: "Not the First", cut: false, sender: null, state: "unsent" }] }, async at => {
+    await act(async () => at.named("Edit")!.click());
+    await at.type(" one");
+    await at.change({ view: EMPTY });
+    expect(at.box().getText().trim()).toBe("Not the First one\n\nFirst");
+  }, "Not the First one"],
+])("keeps %s, which came into the box while a message still went", async (_what, view, comes, words) => {
+  for (const kind of [Element, Range, Text]) Object.assign(kind.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
+  useSessionsStore.setState({ sessions: { [chatId]: { messages: [{ id: "a", kind: "text", role: "user", text: "First of all", createdAt: 1 }] } } as never });
+  onTestFinished(() => useSessionsStore.setState({ sessions: {} }));
+  const w = { ...world(), view: { ...EMPTY, ...view } }, at = await open(w), { queues } = h.bridge as { queues: { act: (chat: string, action: RemotePromptAction) => Promise<void> } }, take = queues.act;
+  let arrive!: () => void;
+  const held = new Promise<void>(resolve => { arrive = resolve; });
+  queues.act = async (chat, action) => { if (action.do === "save") await held; await take(chat, action); };
+  await at.type("First");
+  await at.send();
+  if (!view.messages) await act(async () => { at.box().chain().selectAll().deleteSelection().run(); });
+  await comes(at);
+  await at.settle();
+  expect(said(w)).not.toContainEqual(["First"]);
+  await act(async () => arrive());
+  await at.settle();
+  expect(said(w)).toContainEqual(["First"]);
+  // The box and its draft say the same, so nothing is lost when the person leaves.
+  expect([at.box().getText(), at.drafts.get(chatId)]).toEqual([words, { text: words }]);
+  await at.leave();
+  expect((await at.again()).box().getText()).toBe(words);
 });
 
 it("leaves only what came since in the draft behind a waiting message that is changed meanwhile", async () => {
   const w = { ...world(), view: { ...EMPTY, messages: [{ operationId: CHAT, text: "One plan", cut: false, sender: null, state: "unsent" as const }] } }, { at, arrive } = await sending(w);
   await at.type(" and why?");
+  await act(async () => { at.box().commands.insertContentAt(1, " First of all:"); });
   await act(async () => at.named("Edit")!.click());
   await at.settle();
   expect(at.box().getText()).toBe("One plan");
   await arrive();
-  expect([at.box().getText(), at.drafts.get(chatId)?.text.trim()]).toEqual(["One plan", "and why?"]);
+  expect([at.box().getText(), at.drafts.get(chatId)?.text.trim()]).toEqual(["One plan", "First of all: and why?"]);
   await act(async () => { at.box().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
   await at.settle();
-  expect([said(w), at.box().getText().trim(), at.pills(), at.drafts.get(chatId)?.text.trim(), at.drafts.get(chatId)?.files]).toEqual([[["First", "plan.png"]], "and why?", [], "and why?", undefined]);
+  expect([said(w), at.box().getText().trim(), at.pills(), at.drafts.get(chatId)?.text.trim(), at.drafts.get(chatId)?.files]).toEqual([[["First", "plan.png"]], "First of all: and why?", [], "First of all: and why?", undefined]);
 });

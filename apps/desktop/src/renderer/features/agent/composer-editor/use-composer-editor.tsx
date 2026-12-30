@@ -65,7 +65,7 @@ import {
 } from "./attachment-keys";
 import { attachmentVideoFrames } from "../attachment-video-frames";
 import { attachmentNodeContent } from "./attachment-group";
-import { resetComposerHistory } from "./history";
+import { forgetHistory, resetComposerHistory } from "./history";
 import { SentContent } from "./sent-content";
 import { workspaceFileAccessKey } from "@/renderer/platform/workspace-file-scope";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
@@ -276,11 +276,11 @@ export interface ComposerEditorApi {
   clear: () => void;
   /** Call as a message is taken from the box. What stands there is followed until `takeOutSent`. */
   followSent: () => void;
-  /** Its message is out: exactly that leaves the box, and what came since stays. `left`: what stays, or null. `shown`:
-   *  false while the box shows something else, such as a waiting message; it goes once the draft is back. */
-  takeOutSent: () => { left: ComposerSerialized | null; shown: boolean } | undefined;
-  /** Replace the document from a draft/edit seed. */
-  setContent: (content: ComposerInitialContent) => void;
+  /** Its message is out: exactly that leaves the box, and what came since stays. `left`: what stays, or null. While the box
+   *  shows something aside of the draft, it goes once the draft is back. */
+  takeOutSent: () => { left: ComposerSerialized | null } | undefined;
+  /** Replace the document from a draft/edit seed. `aside`: with something that isn't the person's draft, which comes back after it. */
+  setContent: (content: ComposerInitialContent, options?: { aside?: boolean }) => void;
   /** The same with the caret at the end, and no menu opening at the last word. */
   showContent: (content: ComposerInitialContent) => void;
   /** Replace the document with plain text (no pills). */
@@ -1456,15 +1456,11 @@ export function useComposerEditor(
     };
   }, [previewOpen, previewGallery, closePreview, stepPreview, previewsActive]);
 
-  const sentRef = useRef<{ content: SentContent; files: ReadonlyMap<string, ComposerAttachment>; out: boolean } | null>(null);
-  /** The document each snapshot was made of, so that one that comes back is known. */
-  const serializedRef = useRef(new WeakMap<object, ProseMirrorNode>());
+  /** `files`: those of the draft, while the box shows something else. */
+  const sentRef = useRef<{ content: SentContent; files: ReadonlyMap<string, ComposerAttachment> | null; out: boolean } | null>(null);
   const serialize = useCallback((): ComposerSerialized | null => {
     const ed = editorRef.current;
-    if (!ed) return null;
-    const serialized = serializeComposer(ed, (id) => attachmentMapRef.current.get(id));
-    serializedRef.current.set(serialized.json, ed.state.doc);
-    return serialized;
+    return ed && serializeComposer(ed, (id) => attachmentMapRef.current.get(id));
   }, []);
 
   const serializeContent = useCallback((content: ComposerInitialContent): ComposerSerialized | null => {
@@ -1488,7 +1484,7 @@ export function useComposerEditor(
   }, [editor]);
   const followSent = useCallback(() => {
     const ed = editorRef.current;
-    sentRef.current = ed && { content: new SentContent(ed.state.doc), files: attachmentMapRef.current, out: false };
+    sentRef.current = ed && { content: new SentContent(ed.state.doc), files: null, out: false };
   }, []);
 
   const clear = useCallback(() => {
@@ -1521,34 +1517,39 @@ export function useComposerEditor(
       ed.view.dom.addEventListener("compositionend", () => setTimeout(removeSent, 50), { once: true });
       return;
     }
-    const { tr } = ed.state;
+    const tr = forgetHistory(ed.state.tr, ed.state);
     if (!sent.content.leave(tr)) return clear();
     sentRef.current = null;
     // As in clear(): the files have gone with the message, and nobody took them out.
     graphSyncSuppressedRef.current = true;
     try {
-      ed.view.dispatch(tr);
-      resetComposerHistory(ed);
+      // A menu that is open moves along with its choice, and none opens because of this.
+      if (store.isOpen) ed.view.dispatch(tr);
+      else store.place(() => { ed.view.dispatch(tr); return ed.state.doc; });
     } finally {
       graphSyncSuppressedRef.current = false;
     }
     const present = new Set(collectAttachmentIds(ed.state.doc));
     for (const id of [...attachmentMapRef.current.keys()]) if (!present.has(id)) attachmentMapRef.current.delete(id);
-  }, [clear]);
+  }, [clear, store]);
   const takeOutSent = useCallback((): ReturnType<ComposerEditorApi["takeOutSent"]> => {
     const sent = sentRef.current;
     if (!sent) return undefined;
-    const left = sent.content.left(), shown = !sent.content.away;
-    const out = { left: left && serializeComposerDocument(left, left.toJSON(), (id) => sent.files.get(id)), shown };
+    const left = sent.content.left();
+    const out = { left: left && serializeComposerDocument(left, left.toJSON(), (id) => (sent.files ?? attachmentMapRef.current).get(id)) };
     sent.out = true;
     removeSent();
     return out;
   }, [removeSent]);
 
   const setContent = useCallback(
-    (content: ComposerInitialContent) => {
-      const ed = editorRef.current;
+    (content: ComposerInitialContent, { aside = false }: { aside?: boolean } = {}) => {
+      const ed = editorRef.current, sent = sentRef.current;
       abandonVideoReads();
+      if (sent) {
+        sent.files = aside ? sent.files ?? attachmentMapRef.current : null;
+        sent.content.away = aside;
+      }
       // Another map: what a send took may still need the files of this one.
       attachmentMapRef.current = new Map(content.attachments.map((a) => [a.id, a]));
       if (ed) {
@@ -1563,11 +1564,7 @@ export function useComposerEditor(
         // reasoning as onCreate: idempotent, stage-only).
         resyncGraphIds(ed);
         stageDocIntoGraph(ed);
-        const sent = sentRef.current;
-        if (sent && content.json && sent.content.back(serializedRef.current.get(content.json), ed.state.doc)) {
-          sent.files = attachmentMapRef.current;
-          removeSent();
-        }
+        removeSent();
       } else {
         graphIdsRef.current = new Set(content.attachments.map((a) => a.id));
       }

@@ -3,6 +3,7 @@ import Document from "@tiptap/extension-document";
 import Paragraph from "@tiptap/extension-paragraph";
 import Text from "@tiptap/extension-text";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { closeHistory, history, redo, undo } from "@tiptap/pm/history";
 import { EditorState, type Transaction } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import { AttachmentNode } from "../composer-editor/nodes";
@@ -33,9 +34,8 @@ const instead = (text: string): Change => tr => tr.replaceWith(0, tr.doc.content
 /** Not typed: the editor's own way to show another document. */
 const shows = (text: string): Change => tr => instead(text)(tr).setMeta("preventUpdate", true);
 
-let draft: ProseMirrorNode;
 function follow(sent: string, ...changes: Change[]) {
-  let state = EditorState.create({ schema, doc: doc(sent) });
+  let state = EditorState.create({ schema, doc: doc(sent), plugins: [history()] });
   const content = new SentContent(state.doc);
   for (const change of changes) {
     const tr = change(state.tr);
@@ -58,6 +58,8 @@ describe("what stays in the box once its message is out", () => {
     ["the next lines", "First", [enter, typed("Second"), enter, typed("Third")], "Second\nThird"],
     ["the next lines, set apart by empty ones", "First", [enter, enter, enter, typed("Second")], "Second"],
     ["a line in front", "First", [first("Before"), tr => tr.split(7)], "Before"],
+    ["lines around it", "First", [first("Before"), tr => tr.split(7), enter, typed("After")], "Before\nAfter"],
+    ["a file in front and words behind", "First", [tr => tr.insert(1, line("[log]").content), typed(" why?")], "[log] why?"],
     ["a line in the middle, on its own", "One\nTwo", [before("Two", "New"), tr => tr.split(at(tr, "Two"))], "New"],
     ["a line after several that were sent", "One\nTwo\nThree", [enter, typed("Four")], "Four"],
     ["lines from elsewhere", "One\nTwo", [lines("src/a.ts:3\nsrc/a.ts:4")], "src/a.ts:3\nsrc/a.ts:4"],
@@ -66,6 +68,20 @@ describe("what stays in the box once its message is out", () => {
     ["what replaced all of it", "First", [instead("Second")], "Second"],
     ["nothing, where that was taken back", "First\nof all", [instead("Second"), instead("First\nof all")], null],
     ["what is left of what came", "First", [typed(" and more"), without(" more")], "and"],
+    ["two lines that came around a sent one, taken out by hand", "First", [first("Before"), tr => tr.split(7), enter, typed("After"), without("First")], "Before\n\nAfter"],
+    ["what replaced all of it, as it was written", "First", [instead("\n  Second")], "\n  Second"],
+    ["another text, where nothing of it was left", "First", [without("First"), shows("\n Second\n")], "\n Second\n"],
+    ["another text that reads as it does", "First", [without("First"), shows("First")], "First"],
+    ["another text instead of it", "First", [shows("Second")], "Second"],
+    ["one that ends as it does", "First\nof all", [shows("Second\nof all")], "Second\nof all"],
+    ["one that only begins as it does", "First\nof all", [shows("First")], "First"],
+    ["one that begins as it does, changed and changed back", "First", [without("First"), shows("First"), typed("!"), without("!")], "First"],
+    ["a text above it", "First", [shows("Second\n\nFirst")], "Second"],
+    ["a text below it", "First\nof all", [shows("First\nof all\n\n Second\n")], " Second\n"],
+    ["a text above it and what came since", "First\nof all", [typed(" and more"), shows("Second\n\nFirst\nof all and more"), typed("!")], "Second\n\nand more!"],
+    ["a text below it and what came since", "First", [first("Now: "), shows("Now: First\n\nSecond"), before("First", "at ")], "Now: at \n\nSecond"],
+    ["one text after the other", "First", [shows("Second\nFirst"), shows("Third\n\nSecond\nFirst")], "Third\n\nSecond"],
+    ["a line that was begun after it", "First\nSecond", [without("Second"), typed("Third"), enter], "Third\n"],
   ])("%s", (_name, sent, changes, expected) => {
     const { content, state } = follow(sent, ...changes), { tr } = state, stays = content.leave(tr);
     expect(stays ? textOf(tr.doc) : null).toBe(expected);
@@ -78,14 +94,35 @@ describe("what stays in the box once its message is out", () => {
     expect(textOf(tr.doc)).toBe("Now: \nSec!ond");
   });
 
-  it("finds the draft again behind a waiting message that was changed meanwhile", () => {
-    const { content, state } = follow("First", typed(" and more"), tr => { draft = tr.doc; return shows("First")(tr); }, typed("!"));
-    expect([content.away, textOf(content.left())]).toEqual([true, "and more"]);
-    // The waiting message reads as the sent one did. It is another one.
-    expect(content.back(doc("First and more"), state.doc)).toBe(false);
-    const { tr } = state.apply(shows("First and more")(state.tr));
-    expect([content.back(draft, tr.doc), content.away]).toEqual([true, false]);
+  it("looks away while the box shows something that isn't the draft", () => {
+    const { content, state } = follow("First", typed(" and more"));
+    content.away = true;
+    // It reads as the sent one did.
+    let other = state.apply(shows("First")(state.tr)), tr = typed("!")(other.tr);
+    for (const change of [shows("First")(state.tr), tr]) content.follow(change);
+    expect(textOf(content.left())).toBe("and more");
+    other = other.apply(tr);
+    content.away = false;
+    tr = shows("First and more")(other.tr);
+    content.follow(tr);
+    ({ tr } = other.apply(tr));
     expect([content.leave(tr), textOf(tr.doc)]).toEqual([true, "and more"]);
+  });
+
+  it.each<[string, Change[], string | null]>([
+    ["what was written since", [typed(" and more")], "and more"],
+    ["a word of it that was deleted", [typed(" and more"), tr => closeHistory(without("rst")(tr))], "and more"],
+    ["all of it", [instead("Second")], null],
+  ])("knows what undo and redo bring back (%s)", (_name, changes, expected) => {
+    // Sent as fast as it was written: undo takes both, as one step.
+    let state = EditorState.create({ schema, doc: doc(""), plugins: [history()] });
+    state = state.apply(typed("First")(state.tr));
+    const content = new SentContent(state.doc), run = (tr: Transaction) => { content.follow(tr); state = state.apply(tr); };
+    for (const change of changes) run(change(state.tr));
+    if (changes.length === 1 && expected) { undo(state, run); expect(textOf(state.doc)).toBe(""); redo(state, run); }
+    else undo(state, run);
+    const { tr } = state;
+    expect(content.leave(tr) ? textOf(tr.doc) : null).toBe(expected);
   });
 });
 

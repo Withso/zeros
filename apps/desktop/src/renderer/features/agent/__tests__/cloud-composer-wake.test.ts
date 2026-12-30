@@ -165,12 +165,12 @@ function harness(cloud = true, status = "stopped", resident = true) {
     useSessionsStore: { getState: () => store }, useWorkspaceStore: { getState: () => workspace }, transcriptParkedChatRef: { current: null },
     serializeComposerState: () => current, sendPastPermission: () => "send", planReview: null, parkedPlanReview: null, setDismissedPlanReview: vi.fn(),
     bareInlineSlashCommand: () => null, sentSlashCommands: [],
-    composerLiveRef: { current: { text: "", attachments: [], json: null } }, dispatch, recordWorkspaceActivity: vi.fn(), agentsList: null, envForChat: () => ({}),
+    composerLiveRef: { current: { text: "", attachments: [], json: null } }, recallRef: { current: null }, dispatch, recordWorkspaceActivity: vi.fn(), agentsList: null, envForChat: () => ({}),
     setCloudSendPreparing: vi.fn(), setSendPreparing: vi.fn(), encodeComposerAttachments: encoding.run, reportSkippedAttachments: vi.fn(),
     expandMentionsInText: (text: string) => text, browserPickerSelection: null, toMessageSegments: () => draft.segments, isSubmittedComposerDocument, sendClearsChatDraft,
     clearComposer: clear, clearComposerEditor: clear, composerEditor: { isDestroyed: false }, setLiveChatDraft: vi.fn(),
     // What leaves the box and what stays is the editor's, see composer-box-content.test.ts.
-    followSent: () => { taken = current; }, takeOutSent: () => current === taken ? (clear(), { left: null, shown: true }) : { left: current, shown: true }, pendingSendScrollCountRef: { current: 0 }, sendInFlightRef: { current: false }, startCloudSubmitSpan: () => vi.fn(), toast: toasts,
+    followSent: () => { taken = current; }, takeOutSent: () => current === taken ? (clear(), { left: null }) : { left: current }, pendingSendScrollCountRef: { current: 0 }, sendInFlightRef: { current: false }, startCloudSubmitSpan: () => vi.fn(), toast: toasts,
     appendComposerContent, parkedTurnContent: (d: { json?: object | null; attachments: unknown[] }) => ({ json: d.json ?? null, attachments: d.attachments }),
     serializeComposerContent: (content: { json: { text?: string } | null }) => ({ isEmpty: false, displayText: content.json?.text ?? "", json: content.json,
       attachments: [], segments: [{ type: "text", text: content.json?.text ?? "" }] }),
@@ -187,6 +187,21 @@ function harness(cloud = true, status = "stopped", resident = true) {
 }
 
 describe("cloud composer readiness queue", () => {
+  it.each([[false, false], [true, false], [false, true], [true, true]])("saves what the box shows once a message is out, but not an earlier one that nobody changed (cloud: %s, shown: %s)", async (cloud, shown) => {
+    const h = harness(cloud, "ready"), held = deferred();
+    encoding.run.mockImplementation(async () => { await held.promise; return { blocks: [], bubbleAttachments: [], bubbleAttachmentById: new Map(), skipped: [] }; });
+    if (cloud) h.composer.session.sendPrompt = async (...args: Array<() => void>) => { await held.promise; args[5]!(); };
+    const sending = h.send(); h.ready();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.composer.setLiveChatDraft).not.toHaveBeenCalled();
+    h.type("Fix the login");
+    h.composer.recallRef.current = { shown: () => shown };
+    held.resolve(); await vi.advanceTimersByTimeAsync(0); await sending;
+    const draft = shown ? { text: "", attachments: [], json: null } : { text: "Fix the login", attachments: [], json: { text: "Fix the login" } };
+    expect([h.composer.composerLiveRef.current, h.composer.setLiveChatDraft.mock.calls]).toEqual([draft, [["chat", draft]]]);
+    expect(h.dispatch.mock.calls.map(([action]) => action).filter(action => /DRAFT/.test(action.type))).toEqual([shown ? { type: "CLEAR_CHAT_DRAFT", chatId: "chat" } : { type: "SET_CHAT_DRAFT", chatId: "chat", draft }]);
+  });
+
   it.each([true, false])("releases the sent draft once when sleep rules are enabled (%s)", async enabled => {
     const h = harness();
     h.composer.sleepRules = enabled;

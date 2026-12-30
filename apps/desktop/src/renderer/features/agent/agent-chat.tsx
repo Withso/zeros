@@ -4021,7 +4021,8 @@ function AgentChatBody({
   const releaseSent = (): boolean => {
     const sent = takeOutSent();
     if (!sent) return false;
-    const { left } = sent, had = composerLiveRef.current.json, open = !composerEditor?.isDestroyed;
+    // An earlier message that only shows there is no draft yet.
+    const left = recallRef.current?.shown() ? null : sent.left, had = composerLiveRef.current.json, open = !composerEditor?.isDestroyed;
     const draft = left ? { text: left.displayText, attachments: left.attachments, json: left.json } : { text: "", attachments: [], json: null };
     composerLiveRef.current = draft;
     if (!chatId) return !left;
