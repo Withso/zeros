@@ -178,6 +178,7 @@ import {
 } from "@/renderer/shared/ui/primitives/elements";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import {
+  beginCloudComposerSend,
   registerLiveChatDraftRestorer,
   setLiveChatDraft,
 } from "./composer-live-drafts";
@@ -2315,7 +2316,7 @@ function AgentChatBody({
     onEscape: () => {
       if (queueKeysRef.current.escape()) return true;
       const before = composerLiveRef.current.beforeTakeBack;
-      if (!chatId || !before) return escapeCanvasComposer(chatId);
+      if (!chatId || !before || !serializeComposerState()?.isEmpty) return escapeCanvasComposer(chatId);
       setComposerContent(parkedTurnContent(before));
       composerLiveRef.current = before;
       setLiveChatDraft(chatId, before);
@@ -3551,13 +3552,15 @@ function AgentChatBody({
       clear: (snapshot) => {
         if (editingQueuedRef.current ||
             !isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json)) return false;
-        clearComposerEditor();
-        composerLiveRef.current = { text: "", attachments: [], json: null };
+        const before = composerLiveRef.current.beforeTakeBack;
+        if (before) setComposerContent(parkedTurnContent(before));
+        else clearComposerEditor();
+        composerLiveRef.current = before ?? { text: "", attachments: [], json: null };
         resetFrameDismissal();
         return true;
       },
     });
-  }, [chatId, editingQueuedRef, capturePrDesignFrame, resetFrameDismissal, clearComposerEditor, composerAttachmentsReading, readOnly, serializeComposerState]);
+  }, [chatId, editingQueuedRef, capturePrDesignFrame, resetFrameDismissal, clearComposerEditor, setComposerContent, composerAttachmentsReading, readOnly, serializeComposerState]);
   useEffect(() => {
     return () => {
       if (readOnly || !chatId) return;
@@ -4092,6 +4095,7 @@ function AgentChatBody({
     recordActivity = true,
     submittedDesignFrame: DesignFrameAttachmentSelection | null = null,
     cloudSelection?: () => Promise<ComposerAttachment[]>,
+    onComposerReleased?: () => void,
   ) => {
     const parked = extras?.parked;
     const fromComposer = override === undefined && !parked;
@@ -4246,6 +4250,7 @@ function AgentChatBody({
         extras?.onDurable?.();
         extras?.onCommitted?.();
         const emptied = fromComposer && releaseSent();
+        onComposerReleased?.();
         if (parked) releaseParked();
         else if (sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, emptied }))
           dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
@@ -4491,6 +4496,8 @@ function AgentChatBody({
     const folder = chatThread?.folder ?? session.cwd;
     const attemptId = `send-${crypto.randomUUID()}`;
     sendInFlightRef.current = true;
+    const release = chatId && isCloudWorkspace(folder) && override === undefined && !extras?.parked
+      ? beginCloudComposerSend(chatId) : undefined;
     const generation = chatId ? agentSessions.getSendGeneration(chatId) : undefined;
     try {
       // True once the message is handed to the session; every refusal returns
@@ -4506,6 +4513,7 @@ function AgentChatBody({
         recordActivity,
         hasDesignFrameAttachmentSelection(selection) ? selection : null,
         cloudSelection,
+        release,
       )) === true;
       if (sent && sideChatContext && chatId) markSideChatSeedSent(chatId);
       return sent;
@@ -4534,6 +4542,7 @@ function AgentChatBody({
     } finally {
       sendInFlightRef.current = false;
       unfollowSent();
+      release?.();
     }
   };
 

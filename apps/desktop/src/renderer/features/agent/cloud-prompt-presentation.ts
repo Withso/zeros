@@ -1,4 +1,4 @@
-import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
+import type { CloudV2Prompt, CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import type { AgentMessage, AgentSessionState, AgentTextMessage } from "./use-agent-session";
 import { isProviderTurnTail, isTailProviderTurnSegment, type Turn } from "./turn-grouping";
@@ -27,6 +27,17 @@ export interface CloudPromptView {
   pendingCount: number;
 }
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+export function cloudPromptMessage(payload: CloudV2Prompt): CloudPromptRow {
+  const { bubble } = payload;
+  return { id: payload.userMessageId, kind: "text", role: "user", createdAt: payload.startedAt,
+    text: bubble?.displayText ?? payload.prompt.flatMap(block => block.type === "text" ? [block.text] : []).join(""),
+    ...(bubble?.retryText !== undefined ? { retryText: bubble.retryText } : {}),
+    ...(bubble?.attachments?.length ? { attachments: bubble.attachments } : {}),
+    ...(bubble?.segments?.length ? { segments: bubble.segments } : {}),
+    ...(bubble?.autoAction ? { autoAction: bubble.autoAction } : {}),
+  };
+}
 
 export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: string, previous?: CloudPromptView, takeBack = false): CloudPromptView {
   const unavailable = !["ready", "busy"].includes(workspaceStatus), states: CloudPromptView["states"] = {};
@@ -86,12 +97,7 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
           // Only the sender's own missing login is fixed by the sender's own sign-in.
           ...(entry.refusal.loginRequiredFrom !== "creator" ? { ownAccount: true as const } : {}) }
       : entry.failure ? { kind: "transport-closed", message: entry.failure } : undefined;
-    const row: CloudPromptRow = { id: payload.userMessageId, kind: "text", role: "user", createdAt: payload.startedAt,
-      text: bubble?.displayText ?? payload.prompt.flatMap(block => block.type === "text" ? [block.text] : []).join(""),
-      ...(bubble?.retryText !== undefined ? { retryText: bubble.retryText } : {}),
-      ...(bubble?.attachments?.length ? { attachments: bubble.attachments } : {}),
-      ...(bubble?.segments?.length ? { segments: bubble.segments } : {}),
-      ...(bubble?.autoAction ? { autoAction: bubble.autoAction } : {}),
+    const row: CloudPromptRow = { ...cloudPromptMessage(payload),
       ...(queued ? { queued: true, queuedDelivery: "sending" as const,
         queuedEditable: waiting && entry.takeBack === "available" && !entry.cancelRequested && !record.stop,
         ...(waiting ? { cloudWaiting: true as const } : {}) } : {}),

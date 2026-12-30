@@ -94,6 +94,24 @@ export function registerLiveChatDraftRestorer(
   };
 }
 
+// Until the send is durable the editor still contains its text. Take-back must
+// set aside only what is left once the send has released the editor.
+const cloudComposerSends = new Map<string, Promise<void>>();
+
+export function beginCloudComposerSend(chatId: string): () => void {
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  cloudComposerSends.set(chatId, pending);
+  return () => {
+    if (cloudComposerSends.get(chatId) === pending) cloudComposerSends.delete(chatId);
+    finish();
+  };
+}
+
+export function pendingCloudComposerSend(chatId: string): Promise<void> | undefined {
+  return cloudComposerSends.get(chatId);
+}
+
 /** A taken-back message replaces the box, keeping any newer typing for after Send or Escape. */
 export function editTakenBackMessage(chatId: string, message: ComposerDraft, saved?: ComposerDraft): ComposerDraft | undefined {
   const current = getLiveChatDraft(chatId) ?? saved;

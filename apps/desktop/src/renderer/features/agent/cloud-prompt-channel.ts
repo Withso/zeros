@@ -24,6 +24,8 @@ export interface PromptJournalEntry {
   payload: CloudV2Prompt;
   order: number;
   takeBack?: CloudV2PromptStatus["takeBack"];
+  /** This device requested Edit. Keep the original payload until a confirmed withdrawal is claimed. */
+  editRequested?: true;
   phase: "pending" | "uncertain" | "saved" | "refused";
   receipt?: CloudV2PromptReceipt;
   state?: CloudV2PromptState;
@@ -175,7 +177,7 @@ export class CloudPromptChannel {
       return payload.userMessageId;
     }).finally(() => this.cancellablePreparations.delete(controller));
   }
-  async takeBack(id: string): Promise<boolean> {
+  async takeBack(id: string, edit = false): Promise<boolean> {
     await this.load();
     let local = false, remote = false;
     await this.edit(record => {
@@ -183,17 +185,41 @@ export class CloudPromptChannel {
       if (!entry || entry.takeBack !== "available" || entry.payload.mode === "steer" || entry.cancelRequested ||
           entry.phase === "refused" || entry.state && !["queued", "inboxed"].includes(entry.state)) return record;
       // Only a pending entry is known never to have left this device. The delivery claim uses the same transaction.
-      if (entry.phase !== "pending") { remote = true; return record; }
-      local = true;
-      return { ...record, entries: record.entries.filter(item => item !== entry) };
+      if (entry.phase === "pending") {
+        local = true;
+        if (!edit) return { ...record, entries: record.entries.filter(item => item !== entry) };
+        return { ...record, entries: record.entries.map(item => item !== entry ? item : {
+          ...entry, phase: "saved", state: "cancelled", takeBack: "withdrawn", editRequested: true,
+        }) };
+      }
+      remote = true;
+      if (!edit && !entry.editRequested) return record;
+      return { ...record, entries: record.entries.map(item => item === entry ? { ...entry, editRequested: edit || undefined } : item) };
     });
     if (!remote) return local;
     this.assertOwner();
-    if (!await this.api.takeBack?.(id)) return false;
+    if (!await this.api.takeBack?.(id)) {
+      if (edit) await this.edit(record => ({ ...record, entries: record.entries.map(entry =>
+        entry.payload.userMessageId === id && entry.takeBack !== "withdrawn" ? { ...entry, editRequested: undefined } : entry) }));
+      return false;
+    }
     await this.edit(record => ({ ...record, entries: record.entries.map(entry => entry.payload.userMessageId === id
       ? { ...entry, phase: "saved", state: "cancelled", cancelRequested: true, cancelCause: "user", takeBack: "withdrawn", updatedAt: Date.now() }
       : entry) }));
     return true;
+  }
+
+  /** The journal transaction lets only one window return the original message. */
+  async claimEdit(id: string): Promise<CloudV2Prompt | undefined> {
+    let payload: CloudV2Prompt | undefined;
+    await this.edit(record => {
+      const entry = record.entries.find(item => item.payload.userMessageId === id);
+      if (!entry?.editRequested || entry.takeBack !== "withdrawn") return record;
+      payload = entry.payload;
+      if (!entry.receipt && !entry.cancelRequested) return { ...record, entries: record.entries.filter(item => item !== entry) };
+      return { ...record, entries: record.entries.map(item => item === entry ? { ...entry, editRequested: undefined } : item) };
+    });
+    return payload;
   }
 
   stop(intent?: { id: string; turnId: string | null; requestedAt: number; startedAt: number }): Promise<void> {

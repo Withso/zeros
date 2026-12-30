@@ -504,3 +504,13 @@ it("keeps a confirmed withdrawal when the original send times out afterwards", a
   expect(f.channel.snapshot.entries[0]).toMatchObject({ phase: "saved", takeBack: "withdrawn" });
   expect(f.channel.needsDelivery).toBe(false);
 });
+
+it("hands an offline Edit to one window and removes the unsent entry", async () => {
+  const f = fixture(), other = f.make();
+  await f.channel.enqueue(async () => prompt("private"));
+  expect(await f.channel.takeBack("private", true)).toBe(true);
+  expect(await other.claimEdit("private")).toMatchObject({ userMessageId: "private" });
+  expect(await f.channel.claimEdit("private")).toBeUndefined();
+  expect(f.channel.snapshot.entries).toEqual([]);
+  expect(f.api.takeBack).not.toHaveBeenCalled();
+});

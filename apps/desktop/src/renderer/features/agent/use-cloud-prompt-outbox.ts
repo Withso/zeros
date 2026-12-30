@@ -11,13 +11,12 @@ import { getOrganizationStoreGeneration, getTeamStoreState, subscribeOrganizatio
 import { hasCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-access";
 import { attachmentOwner } from "./attachment-owner";
 import { messageToEditorContent } from "./composer-editor/reconstruct";
-import { editTakenBackMessage } from "./composer-live-drafts";
+import { editTakenBackMessage, pendingCloudComposerSend } from "./composer-live-drafts";
 import { withoutAutomaticDesignFrames } from "./design-frame-attachment";
-import type { ComposerDraft } from "../../state/store";
 import { CloudPromptCoordinator } from "./cloud-prompt-coordinator";
 import { createCloudPromptJournal } from "./cloud-prompt-journal";
 import { promptTerminal, promptOwnerKey, type CloudPromptChannel, type CloudPromptOwner, type PromptJournalRecord } from "./cloud-prompt-channel";
-import { cloudPromptView, cloudPromptSessionPatch, cloudPromptHasLegacyActivity, cloudPromptWithdrawn } from "./cloud-prompt-presentation";
+import { cloudPromptMessage, cloudPromptView, cloudPromptSessionPatch, cloudPromptHasLegacyActivity, cloudPromptWithdrawn } from "./cloud-prompt-presentation";
 import { cloudTurnEnding, cloudTurnStart } from "./cloud-turn-presentation";
 import { BLANK, useSessionsStore } from "./sessions-store";
 import type { QueuedEditPayload } from "./sessions-context";
@@ -108,7 +107,6 @@ export class CloudPromptRuntime {
   private readonly restored = new Set<string>();
   private readonly channels = new Map<string, CloudPromptChannel>();
   private readonly withdrawals = new Set<string>();
-  private readonly unconfirmedEdits = new WeakMap<CloudPromptChannel, Map<string, ComposerDraft>>();
   private readonly stopFlights = new Map<string, { id: string; promise: Promise<boolean> }>();
   private activeChat?: string | null;
   private queued = false;
@@ -141,22 +139,35 @@ export class CloudPromptRuntime {
     for (const [key, value] of this.channels) if (!this.coordinator.owns(value)) this.channels.delete(key);
     return channel;
   }
-  private restoreEdit(chatId: string, draft: ComposerDraft): void {
+  private async restoreEdit(chatId: string, channel: CloudPromptChannel, id: string): Promise<void> {
+    const pending = pendingCloudComposerSend(chatId);
+    if (pending) await pending;
+    if (!this.coordinator.owns(channel)) return;
+    const payload = await channel.claimEdit(id);
+    if (!payload) return;
+    // Another send may have started while the journal transaction was running.
+    const startedDuringClaim = pendingCloudComposerSend(chatId);
+    if (startedDuringClaim) await startedDuringClaim;
+    if (!this.coordinator.owns(channel)) return;
+    const row = withoutAutomaticDesignFrames(cloudPromptMessage(payload));
+    const content = messageToEditorContent(row);
+    const source = attachmentOwner(cloudWorkspaceKey(channel.owner));
     const state = useWorkspaceStore.getState();
-    const saved = editTakenBackMessage(chatId, draft, state.chatComposerDrafts?.[chatId]);
+    const saved = editTakenBackMessage(chatId, { text: row.text, json: content.json,
+      attachments: content.attachments.map(file => ({ ...file, owner: source })) }, state.chatComposerDrafts?.[chatId]);
     if (saved) state.dispatch({ type: "SET_CHAT_DRAFT", chatId, draft: saved });
   }
   private publish(chatId: string, record: PromptJournalRecord): void {
-    const channel = this.channels.get(promptOwnerKey(record.owner));
-    const edits = channel && this.unconfirmedEdits.get(channel);
-    if (edits?.size) for (const [id, draft] of edits) {
-      const entry = record.entries.find(item => item.payload.userMessageId === id);
-      // A pushed cancellation can arrive before the status read that names its cause.
-      const awaitingCause = entry?.state === "cancelled" && !entry.cancelCause && !entry.startFailed;
-      const waiting = entry && (!entry.state || entry.state === "queued" || entry.state === "inboxed");
-      if (entry?.takeBack !== "withdrawn" && (waiting || awaitingCause)) continue;
-      edits.delete(id);
-      if (entry?.takeBack === "withdrawn") this.restoreEdit(chatId, draft);
+    const ownerKey = promptOwnerKey(record.owner), channel = this.channels.get(ownerKey);
+    // A reload or a lost reply can leave Edit waiting for its first confirmed status.
+    if (channel) for (const entry of record.entries) {
+      if (!entry.editRequested || entry.takeBack !== "withdrawn") continue;
+      const id = entry.payload.userMessageId, key = JSON.stringify([ownerKey, id]);
+      if (this.withdrawals.has(key)) continue;
+      this.withdrawals.add(key);
+      void this.restoreEdit(chatId, channel, id).catch(() => {
+        if (this.coordinator.owns(channel)) toast.error("Couldn’t restore the message.");
+      }).finally(() => this.withdrawals.delete(key));
     }
     const state = useSessionsStore.getState(), slot = state.sessions[chatId];
     if (!slot || slot.cwd !== cloudWorkspaceKey(record.owner)) return;
@@ -280,34 +291,21 @@ export class CloudPromptRuntime {
     const channel = this.channel(owner);
     this.withdrawals.add(key);
     try {
-      const content = edit && messageToEditorContent(withoutAutomaticDesignFrames(row));
-      const source = attachmentOwner(cloudWorkspaceKey(owner));
-      const draft = content && { text: row.text, json: content.json,
-        attachments: content.attachments.map(file => ({ ...file, owner: source })) };
-      this.unconfirmedEdits.get(channel)?.delete(id);
       let removed: boolean;
       try {
-        removed = await channel.takeBack(id);
+        removed = await channel.takeBack(id, edit);
       } catch (error) {
-        if (!draft || !this.coordinator.owns(channel)) throw error;
-        // The server may have committed before the reply was lost. If still offline, the next
-        // confirmed status for this exact channel can return the message to its composer.
+        if (!edit || !this.coordinator.owns(channel)) throw error;
+        // The server may have committed before the reply was lost.
         await channel.refresh().catch(() => {});
-        if (!this.coordinator.owns(channel)) return;
-        const entry = channel.snapshot.entries.find(item => item.payload.userMessageId === id);
-        if (entry?.takeBack !== "withdrawn") {
-          const edits = this.unconfirmedEdits.get(channel) ?? new Map<string, ComposerDraft>();
-          edits.set(id, draft);
-          this.unconfirmedEdits.set(channel, edits);
-          throw error;
-        }
+        if (!channel.snapshot.entries.some(entry => entry.payload.userMessageId === id && entry.takeBack === "withdrawn")) throw error;
         removed = true;
       }
       if (!this.coordinator.owns(channel)) return;
       if (!removed) {
         toast.error("That message was already sent.");
         void channel.refresh().catch(() => {});
-      } else if (draft) this.restoreEdit(chatId, draft);
+      } else if (edit) await this.restoreEdit(chatId, channel, id);
     } catch {
       if (this.coordinator.owns(channel)) toast.error("Couldn’t take back the message. Try again.");
     } finally {

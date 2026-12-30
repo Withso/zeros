@@ -22,7 +22,7 @@ import { agentActivity, chatAgentActivity } from "../agent-activity";
 import { finishedChats } from "../chat-unread";
 import { groupMessagesIntoTurns } from "../turn-grouping";
 import { CloudPromptRuntime } from "../use-cloud-prompt-outbox";
-import { registerLiveChatDraftRestorer, setLiveChatDraft } from "../composer-live-drafts";
+import { beginCloudComposerSend, registerLiveChatDraftRestorer, setLiveChatDraft } from "../composer-live-drafts";
 import type { ComposerDraft } from "../../../state/store";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { cloudScopedId, cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
@@ -987,4 +987,59 @@ it("does not return a message after a failed Edit followed by Delete", async () 
     expect(f.api.takeBack).toHaveBeenCalledTimes(2);
     expect(restore).not.toHaveBeenCalled();
   } finally { unregister(); setLiveChatDraft(chatId, null); }
+});
+
+it("returns an Edit once after reloading between the request and its reply", async () => {
+  f.doc.capabilities.promptTakeBack = 1;
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  const requested = deferred<void>(), reply = deferred<boolean>();
+  f.api.takeBack = vi.fn(async () => { requested.resolve(); return reply.promise; });
+  const restore = vi.fn((_draft: ComposerDraft) => true);
+  const unregister = registerLiveChatDraftRestorer(chatId, restore);
+  try {
+    await runtime.send(chatId, { text: "Work" }, { id: "head" });
+    await runtime.send(chatId, { text: "Keep this" }, { id: "held" });
+    const page = await f.api.list();
+    const editing = runtime.takeBack(chatId, "held", true);
+    await requested.promise;
+    cleanup();
+    const reloaded = new CloudPromptRuntime(); cleanup = reloaded.start();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(restore).not.toHaveBeenCalled();
+    Object.assign(page.items[1], { state: "cancelled", takeBack: "withdrawn", cancelRequested: true, cancelCause: "user", payload: null });
+    reloaded.refresh(chatId);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(restore.mock.calls[0][0].text).toBe("Keep this");
+    reply.resolve(true);
+    await editing;
+    cleanup();
+    cleanup = new CloudPromptRuntime().start();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(f.api.takeBack).toHaveBeenCalledTimes(1);
+  } finally { reply.resolve(true); unregister(); setLiveChatDraft(chatId, null); }
+});
+
+it.each(["", "Typed later"])("only sets aside what remains after the other send commits (%s)", async text => {
+  f.doc.capabilities.promptTakeBack = 1;
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  const restore = vi.fn((_draft: ComposerDraft) => true);
+  const unregister = registerLiveChatDraftRestorer(chatId, restore);
+  const release = beginCloudComposerSend(chatId);
+  try {
+    await runtime.send(chatId, { text: "Work" }, { id: "head" });
+    await runtime.send(chatId, { text: "Edit me" }, { id: "held" });
+    setLiveChatDraft(chatId, { text: "Sending", attachments: [] });
+    f.api.takeBack = vi.fn(async () => true);
+    const editing = runtime.takeBack(chatId, "held", true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.api.takeBack).toHaveBeenCalledOnce();
+    expect(restore).not.toHaveBeenCalled();
+    setLiveChatDraft(chatId, { text, attachments: [] });
+    release();
+    await editing;
+    expect(restore).toHaveBeenCalledOnce();
+    expect(restore.mock.calls[0][0].beforeTakeBack?.text).toBe(text || undefined);
+  } finally { release(); unregister(); setLiveChatDraft(chatId, null); }
 });
