@@ -99,6 +99,34 @@ describe("a command on a paired computer", () => {
     expect(seen.at(-1)).toMatchObject({ commandEnd: { exitCode: 0 } });
   });
 
+  it("isn't given up by its computer while the app is open, with nothing of it on the screen", async () => {
+    // A day without a question ends it there.
+    let asked = Date.now(), longest = 0;
+    await run();
+    for (let hour = 0; hour < 72; hour++) {
+      const before = reads;
+      await pass(60 * 60_000);
+      if (reads > before) asked = Date.now();
+      longest = Math.max(longest, Date.now() - asked);
+    }
+    expect(longest).toBe(0);
+  });
+
+  it("shows what is printed also to who looked before the computer answered", async () => {
+    print("one\r\n");
+    const leave = watchRemoteCommand(sessionId, true);
+    await pass();
+    expect(await find()).toEqual({ sessionId, state: { output: "one\r\n" } });
+    print("two\r\n");
+    await pass();
+    expect(seen.map(({ data }) => data)).toEqual(["two\r\n"]);
+    leave();
+    await pass();
+    const before = reads;
+    await pass();
+    expect(reads).toBe(before);
+  });
+
   it("finds out what became of a start whose answer got lost, once the computer is back", async () => {
     let state: object = { state: "accepted" };
     lost = () => ({ ok: true, result: state });
@@ -205,8 +233,8 @@ describe("a command on a paired computer", () => {
     bridgePtyKill(runtime, { sessionId });
     await pass();
     expect(changes.slice(1)).toEqual([["PTY_KILL", { terminalId: ID, stop: true }], ["PTY_KILL", { terminalId: ID }]]);
-    limit = "workspace-terminal-limit";
-    expect(await run()).toEqual({ refused: "failed", message: "Four terminals are open in this workspace. Close one and try again." });
+    limit = "workspace-run-limit";
+    expect(await run()).toEqual({ refused: "failed", message: "Sixteen commands are running in this workspace. Stop one and try again." });
   });
 
   it("becomes an ordinary terminal with everything printed there, or says that it is gone", async () => {

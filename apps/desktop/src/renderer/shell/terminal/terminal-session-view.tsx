@@ -33,6 +33,7 @@ import { IDLE_TERMINAL_LINE } from "../../../../shared/remote-terminal-contract"
 import { watchRemoteTerminalView } from "../../platform/bridge/pty-bridge";
 import { isDirectPty, onDirectPtyReconnected, watchCloudTerminalView } from "../../platform/bridge/direct-terminals";
 import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
+import { LinkDestination } from "./link-destination";
 import { terminalExitPolicy } from "./terminal-exit-policy";
 import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
 import { startLocalTerminalOutput } from "./local-terminal-output";
@@ -1208,15 +1209,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       <div ref={hostRef} data-clearable-terminal={clearable ? "" : undefined} className="size-full overflow-hidden" />
       {find.bar}
       <TerminalAddToChat term={chatTerm} sessionId={sessionId} active={visible} finding={find.open} />
-      {visible && linkDestination && (
-        <div
-          role="status"
-          dir="ltr"
-          className="bg-bg3 border-border2 text-fg2 text-3xxs pointer-events-none absolute inset-x-2 bottom-2 z-1 max-h-24 overflow-hidden rounded-xl border px-2 py-1 shadow-[var(--shadow-dropdown)] wrap-anywhere"
-        >
-          {linkDestination}
-        </div>
-      )}
+      {visible && linkDestination && <LinkDestination>{linkDestination}</LinkDestination>}
     </div>
   );
 });

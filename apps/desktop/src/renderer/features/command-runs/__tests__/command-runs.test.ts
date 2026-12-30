@@ -264,6 +264,20 @@ describe("a lost connection", () => {
     expect([run()!.phase, printed()]).toEqual(["running", "hi"]);
   });
 
+  it("asks again where only the way to it broke", async () => {
+    await running("one\n");
+    world.runs.exit({ sessionId: run()!.sessionId!, exitCode: null, signal: null, reason: "host-lost" });
+    expect(run()!.phase).toBe("running");
+    await tick();
+    expect(world.last.command).toEqual({ attach: true });
+    await world.last.answer(answered(run()!.sessionId!, { output: "one\ntwo\n" }));
+    expect([run()!.phase, printed()]).toEqual(["running", "one\ntwo\n"]);
+    end(0);
+    world.runs.exit({ sessionId: run()!.sessionId!, exitCode: null, signal: null, reason: "host-lost" });
+    expect(run()).toMatchObject({ phase: "ended", end: { exitCode: 0 } });
+    expect(run()!.closed).toBeUndefined();
+  });
+
   it("ends the box with its terminal", async () => {
     await running();
     world.runs.exit({ sessionId: run()!.sessionId!, exitCode: null, signal: null });

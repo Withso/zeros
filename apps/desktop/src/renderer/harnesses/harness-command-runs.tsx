@@ -190,7 +190,7 @@ const actions = {
 await loadAgents(actions.listAgents);
 startCommandRuns();
 Object.assign(window, { commandRunsFixture: {
-  sent, runs: commandRuns, terminals: () => useTerminalStore.getState().sessions, shells: () => [...shells.values()].map(({ sessionId, cwd, shown, end }) => ({ sessionId, cwd, shown, end })),
+  sent, print: (data: string) => { for (const shell of shells.values()) if (!shell.end) print(shell, data); }, runs: commandRuns, terminals: () => useTerminalStore.getState().sessions, shells: () => [...shells.values()].map(({ sessionId, cwd, shown, end }) => ({ sessionId, cwd, shown, end })),
   online: (value: boolean) => { answers = value; for (const listener of status) listener(); elsewhere?.apply({ kind: "hosts", enabled: true, hosts: [computer()] }); }, die: () => { for (const shell of [...shells.values()]) lose(shell); }, cloudState,
   messages: (next: (now: AgentMessage[]) => AgentMessage[]) => store().patchSession(chatId, { messages: next(store().sessions[chatId]!.messages) }),
 } });

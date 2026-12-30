@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { ArrowUpRight, Check, CircleStop, CircleX, Laptop, Play, Square, X } from "lucide-react";
 import { IconButton, Tooltip } from "@/renderer/shared/ui/primitives";
 import { ContextMenu, ContextMenuContent, ContextMenuItem } from "@/renderer/shared/ui/primitives/context-menu";
@@ -21,6 +21,8 @@ export interface RunnableText { source: string; part: string; folder: string; at
 export interface BlockRun { button: ReactNode; box: ReactNode; /** Its bar stays while the command runs. */ active: boolean }
 
 const noRun = () => undefined;
+/** A press this soon after a command ended was meant for Stop. */
+const LATE_MS = 500;
 
 /** Run for one code block. Null for a block that isn't a command, and where this person can't run one. */
 export function useBlockRun(text: RunnableText | undefined, { code, lang, open, index }: { code: string; lang: string; open?: boolean; index: number }): BlockRun | null {
@@ -54,15 +56,22 @@ function RunButton({ offer, run, command, onRun }: { offer: RunOffer | null; run
     event.stopPropagation();
     setMenu(createMenuAnchor(button.current!, point));
   };
+  // A command can end by itself under the pointer. What the button was when it went down counts.
+  const runId = run?.id, ended = useRef(-Infinity), pressed = useRef<{ pointer?: string; key?: string }>({});
+  const meaning = () => runId ?? (performance.now() - ended.current < LATE_MS ? "nothing" : "start");
+  useLayoutEffect(() => runId ? () => { ended.current = performance.now(); } : undefined, [runId]);
   const click = (event: MouseEvent<HTMLButtonElement>) => {
+    const by = event.detail ? "pointer" : "key", now = meaning(), meant = pressed.current[by] ?? now;
+    pressed.current = {};
     // The second click of a double click belongs to the first.
-    if (event.detail > 1 || off) return;
+    if (event.detail > 1 || off || meant !== now || now === "nothing") return;
     if (run) commandRuns.stop(run.key);
     else onRun(offer!.place, event.currentTarget, offer!.asleep);
   };
   const press = (event: KeyboardEvent) => {
-    if (event.repeat) event.preventDefault();
-    else if (event.key === "ArrowDown" || event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openMenu(event);
+    if (event.repeat) return event.preventDefault();
+    if (event.key === "Enter" || event.key === " ") pressed.current.key = meaning();
+    if (event.key === "ArrowDown" || event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openMenu(event);
   };
   // The bar covers the end of a long line, and a narrow block cuts it.
   const look = (open: boolean) => { if (open) setCut([...button.current?.closest(".zeros-md-codeblock")?.querySelectorAll("*") ?? []].some(part => part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).overflowX === "auto")); };
@@ -72,7 +81,7 @@ function RunButton({ offer, run, command, onRun }: { offer: RunOffer | null; run
       <Tooltip disabled={!!menu} onOpenChange={look} className={whole ? "flex-col items-start" : undefined}
         label={<><span>{off ?? label}</span>{whole && <code className="text-fg2 line-clamp-16 max-w-full font-code whitespace-pre-wrap wrap-anywhere">{command}</code>}</>}>
         <IconButton ref={button} label={label} aria-disabled={off || run?.phase === "stopping" ? true : undefined} aria-haspopup={here ? "menu" : undefined} aria-expanded={here ? !!menu : undefined}
-          onClick={click} onContextMenu={event => openMenu(event, { x: event.clientX, y: event.clientY })} onKeyDown={press}>
+          onPointerDown={() => { pressed.current.pointer = meaning(); }} onClick={click} onContextMenu={event => openMenu(event, { x: event.clientX, y: event.clientY })} onKeyDown={press}>
           {run ? <Square aria-hidden /> : <Play aria-hidden />}
         </IconButton>
       </Tooltip>
@@ -96,7 +105,7 @@ function status({ phase, end, here, away, message }: CommandRun): { words: strin
   const where = here ? " on this Mac" : "";
   if (phase === "failed") return { words: message ?? "Couldn't run the command", mark: bad };
   if (phase === "lost") return { words: "Ended without an exit code", mark: over };
-  if (end?.stopped) return { words: "Stopped", mark: over };
+  if (end?.stopped) return { words: end.stopped === "unattended" ? "Stopped after 24 hours" : "Stopped", mark: over };
   if (end) return end.exitCode === null ? { words: "Ended without an exit code", mark: over } : { words: `Exited with code ${end.exitCode}${where}`, mark: end.exitCode ? bad : good };
   if (away) return { words: "Reconnecting…" };
   return { words: phase === "waiting" ? "Waiting for workspace" : phase === "stopping" ? "Stopping…" : `Running${where}…` };

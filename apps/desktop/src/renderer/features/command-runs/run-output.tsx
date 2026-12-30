@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import "@xterm/xterm/css/xterm.css";
 import { ptyResize } from "../../platform/pty";
 import { resolveCodeTheme } from "../../shared/theme/code-themes";
@@ -8,6 +9,7 @@ import { useAppearance } from "../../shared/theme/provider";
 import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { cn } from "../../shared/ui/cn";
 import { ensureThemeColors, getThemeColorsSync } from "../agent/renderers/syntax";
+import { LinkDestination } from "../../shell/terminal/link-destination";
 import { CUT } from "../../shell/terminal/log-terminal";
 import { isUsableTerminalDimensions } from "../../shell/terminal/terminal-dimensions";
 import { enableUnicode11Widths, loadTerminalFonts, remeasureTerminalGlyphs, terminalFontFamily, useTerminalFont } from "../../shell/terminal/terminal-glyphs";
@@ -43,7 +45,7 @@ export const WaitingForOutput = () => <BoxLine>Waiting for output…</BoxLine>;
 /** A command's output as the terminal shows it, as tall as what was printed. Only for a box that is on the screen. */
 export function RunOutput({ run, output }: { run: CommandRun; output: CommandRunOutput }) {
   const host = useRef<HTMLDivElement>(null), terminal = useRef<Terminal | null>(null), scheduler = useRef<ReturnType<typeof createTerminalResizeScheduler> | null>(null);
-  const [height, setHeight] = useState(output.height), [fullScreen, setFullScreen] = useState(false);
+  const [height, setHeight] = useState(output.height), [fullScreen, setFullScreen] = useState(false), [link, setLink] = useState<string | null>(null);
   const latest = useRef(run), finish = useRef(() => {});
   latest.current = run;
   const { cwd, size } = run;
@@ -54,7 +56,7 @@ export function RunOutput({ run, output }: { run: CommandRun; output: CommandRun
     const term = new Terminal({
       fontFamily: terminalFontFamily(), fontSize: RUN_FONT_SIZE, cols: size.cols, rows: size.rows, scrollback: 5_000, disableStdin: true,
       cursorBlink: false, cursorInactiveStyle: "none", cursorStyle: "bar", cursorWidth: 1, allowProposedApi: true, theme: resolveTerminalTheme(),
-      linkHandler: { activate: (event, text) => activateTerminalLink(cwd, event, text) },
+      linkHandler: { activate: (event, text) => activateTerminalLink(cwd, event, text), hover: (_event, url) => setLink(normalizeExternalHttpUrl(url)), leave: () => setLink(null) },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -159,13 +161,14 @@ export function RunOutput({ run, output }: { run: CommandRun; output: CommandRun
   }, [themeRevision, prefs.codeTheme]);
 
   return (
-    <div data-command-output="" className={cn((active || !empty) && "border-border2 border-t")}>
+    <div data-command-output="" className={cn("relative", (active || !empty) && "border-border2 border-t")}>
       {fullScreen ? <BoxLine>Open the terminal to use this program</BoxLine> : empty && active && <WaitingForOutput />}
       <div className={cn("px-4 py-2", (fullScreen || empty) && "invisible h-0 py-0")}>
         <div className="overflow-hidden" style={{ height: fullScreen ? 0 : height }}>
           <div ref={host} />
         </div>
       </div>
+      {link && <LinkDestination>{link}</LinkDestination>}
     </div>
   );
 }

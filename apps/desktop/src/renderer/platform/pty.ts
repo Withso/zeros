@@ -142,7 +142,7 @@ export async function ptyCommand(args: {
 /** Ends that command, for good if Ctrl+C doesn't do it. The terminal stays. */
 export async function ptyStopCommand(args: { sessionId: string }): Promise<void> {
   const bridge = getActiveBridge();
-  if (bridge) bridgePtyStopCommand(bridge, args);
+  if (bridge) await bridgePtyStopCommand(bridge, args);
 }
 
 /** Use the engine-selected agent binary; without the bridge, let the shell resolve the bare name. */
@@ -186,7 +186,7 @@ export async function ptyResize(args: {
 
 export async function ptyKill(args: { sessionId: string }): Promise<void> {
   const bridge = getActiveBridge();
-  if (bridge) bridgePtyKill(bridge, args);
+  if (bridge) await bridgePtyKill(bridge, args);
 }
 
 export async function ptyList(): Promise<PtySessionInfo[]> {

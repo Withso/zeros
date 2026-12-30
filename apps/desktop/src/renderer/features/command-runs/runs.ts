@@ -1,7 +1,6 @@
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
-import { bridgePtyKill, bridgePtyStopCommand } from "../../platform/bridge/pty-bridge";
-import type { RuntimeClient } from "../../platform/bridge/ws-client";
-import { onPtyData, onPtyExit, ptyCommand } from "../../platform/pty";
+import { bridgePtyKill } from "../../platform/bridge/pty-bridge";
+import { onPtyData, onPtyExit, ptyCommand, ptyStopCommand } from "../../platform/pty";
 import { onTerminalFoldersCleared } from "../../shell/terminal/terminal-store";
 import { onChatsDeleted } from "../../state/deleted-chats";
 import { CommandRuns, type SavedCommandRun } from "./command-runs";
@@ -14,22 +13,21 @@ const RELOAD_MS = 2_000;
 /** Long enough for a window that reloads at this moment to have its lock again. */
 const INHERIT_MS = 10_000;
 
-const send = (act: (bridge: RuntimeClient) => void): boolean => {
-  const bridge = getActiveBridge();
-  if (!bridge) return false;
-  try { act(bridge); return true; } catch { return false; }
-};
-
 const hidden = new HiddenSessions({
   get storage() { return window.localStorage; },
   online: placeOnline,
   follow: (cwd, listener) => followPlace(cwd, listener),
-  kill: sessionId => send(bridge => bridgePtyKill(bridge, { sessionId })),
+  kill: async sessionId => {
+    const bridge = getActiveBridge();
+    if (!bridge) throw new Error("Not connected");
+    await bridgePtyKill(bridge, { sessionId });
+  },
 });
 let owned = false;
 export const commandRuns = new CommandRuns({
   command: ptyCommand,
-  stop: sessionId => { send(bridge => bridgePtyStopCommand(bridge, { sessionId })); },
+  // One that gets lost is asked again.
+  stop: sessionId => { void ptyStopCommand({ sessionId }).catch(() => {}); },
   session: terminalIn, online: placeOnline, gone: placeGone, follow: followPlace, wake: wakePlace, hidden,
   save: runs => {
     if (!owned) return;

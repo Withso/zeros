@@ -106,6 +106,13 @@ describe("a run", () => {
     expect(box()!.textContent).toBe("Exited with code 1");
   });
 
+  it("says that it was stopped because nobody asked for it", async () => {
+    await show();
+    await click("Run");
+    await answer({ end: { exitCode: 130, stopped: "unattended" } });
+    expect(words()).toBe("Stopped after 24 hours");
+  });
+
   it("counts a double click once, on Run and on Stop", async () => {
     await show();
     await click("Run"); await click("Stop", 2);
@@ -117,6 +124,35 @@ describe("a run", () => {
     expect(words()).toBe("Stopped");
     await click("Run", 2);
     expect(world.sent.filter(([what]) => what === "run")).toHaveLength(1);
+  });
+
+  it("takes a press for what the button was then, and none right after the end", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      const pointer = (label: string) => act(async () => { button(label).dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
+      const started = () => world.sent.filter(([what]) => what === "run").length;
+      const over = async () => { await answer(); await hear({ commandEnd: { exitCode: 0 } }); };
+      await show();
+      await click("Run");
+      // Down on Stop, up on Run.
+      await pointer("Stop");
+      await over();
+      vi.advanceTimersByTime(5_000);
+      await click("Run");
+      expect(started()).toBe(1);
+      await pointer("Run"); await click("Run");
+      expect(started()).toBe(2);
+      // Meant for Stop, and too late.
+      await over();
+      vi.advanceTimersByTime(400);
+      await pointer("Run"); await click("Run");
+      button("Run").focus();
+      await press("Enter"); await click("Run", 0);
+      vi.advanceTimersByTime(200);
+      expect(started()).toBe(2);
+      await press("Enter"); await click("Run", 0);
+      expect(started()).toBe(3);
+    } finally { vi.useRealTimers(); }
   });
 
   it("keeps the focus on its button, and a held key does nothing more", async () => {

@@ -26,7 +26,6 @@ interface Command {
   readonly terminalId: string;
   next: number;
   ended: boolean;
-  shown: number;
   reading: boolean;
   delay: number;
   /** Reads that the host refused in a row. */
@@ -37,6 +36,8 @@ interface Command {
 /** What commands printed in terminals on paired computers, read closely while somebody looks. The terminals themselves are `RemoteTerminals`'. */
 export class RemoteCommands {
   private readonly commands = new Map<string, Command>();
+  /** How many look at each. A saved chat is on the screen before its computer has answered. */
+  private readonly shown = new Map<string, number>();
 
   constructor(private readonly host: Host) {}
 
@@ -67,7 +68,7 @@ export class RemoteCommands {
       return null;
     }
     Object.assign(command, { next: after, ended: !!end, refused: 0 });
-    this.schedule(command, command.shown ? FAST_MS : UNSEEN_MS);
+    this.schedule(command, this.shown.has(command.id) ? FAST_MS : UNSEEN_MS);
     return { sessionId, state: { output, ...(truncated && { truncated }), ...(end && { end }) } };
   }
 
@@ -79,13 +80,16 @@ export class RemoteCommands {
   }
 
   watch(sessionId: string): () => void {
-    let command = this.commands.get(sessionId);
-    if (!command) return () => {};
-    command.shown++;
+    this.shown.set(sessionId, (this.shown.get(sessionId) ?? 0) + 1);
     this.wake(sessionId);
+    let looking = true;
     return () => {
-      if (command && !--command.shown) this.schedule(command, UNSEEN_MS);
-      command = undefined;
+      if (!looking) return;
+      looking = false;
+      const left = this.shown.get(sessionId)! - 1, command = this.commands.get(sessionId);
+      if (left) this.shown.set(sessionId, left);
+      else this.shown.delete(sessionId);
+      if (!left && command) this.schedule(command, UNSEEN_MS);
     };
   }
 
@@ -116,7 +120,7 @@ export class RemoteCommands {
   }
 
   private hold(target: RemoteWorkspaceTarget, terminalId: string): Command {
-    const command: Command = { id: remoteScopedId(target, terminalId), target, terminalId, next: 0, ended: false, shown: 0, reading: false, delay: FAST_MS, refused: 0 };
+    const command: Command = { id: remoteScopedId(target, terminalId), target, terminalId, next: 0, ended: false, reading: false, delay: FAST_MS, refused: 0 };
     this.commands.set(command.id, command);
     return command;
   }
@@ -170,7 +174,7 @@ export class RemoteCommands {
       if (command.refused > 1 || reason !== undefined && this.host.accessEnded(reason)) this.lost(command);
     } finally {
       command.reading = false;
-      this.schedule(command, !command.shown ? UNSEEN_MS : full ? 0 : command.delay);
+      this.schedule(command, !this.shown.has(command.id) ? UNSEEN_MS : full ? 0 : command.delay);
       command.delay = Math.min(command.delay * 2, IDLE_MS);
     }
   }

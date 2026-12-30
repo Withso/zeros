@@ -6,8 +6,8 @@ export interface HiddenPorts {
   storage: Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
   online(cwd: string): boolean;
   follow(cwd: string, listener: () => void): () => void;
-  /** False when it couldn't be sent. */
-  kill(sessionId: string): boolean;
+  /** Rejects when it can't be sent. */
+  kill(sessionId: string): Promise<void>;
 }
 
 export const HIDDEN_PREFIX = "zeros:command-terminals:";
@@ -17,6 +17,7 @@ const OWED_MS = 24 * 60 * 60_000;
 export class HiddenSessions {
   private readonly sessions = new Map<string, Hidden>();
   private readonly places = new Map<string, () => void>();
+  private readonly ending = new Set<string>();
   private window: string | undefined;
 
   constructor(private readonly ports: HiddenPorts) {}
@@ -74,9 +75,19 @@ export class HiddenSessions {
     this.places.clear();
   }
 
+  private async endNow(sessionId: string): Promise<void> {
+    this.ending.add(sessionId);
+    const sent = await this.ports.kill(sessionId).then(() => true, () => false);
+    this.ending.delete(sessionId);
+    if (sent && this.sessions.delete(sessionId)) this.settle();
+  }
+
   private settle(): void {
-    for (const { sessionId, cwd, owed } of [...this.sessions.values()])
-      if (owed !== undefined && (Date.now() - owed > OWED_MS || (this.ports.online(cwd) && this.ports.kill(sessionId)))) this.sessions.delete(sessionId);
+    for (const { sessionId, cwd, owed } of [...this.sessions.values()]) {
+      if (owed === undefined || this.ending.has(sessionId)) continue;
+      if (Date.now() - owed > OWED_MS) this.sessions.delete(sessionId);
+      else if (this.ports.online(cwd)) void this.endNow(sessionId);
+    }
     const waiting = new Set([...this.sessions.values()].filter(hidden => hidden.owed !== undefined).map(hidden => hidden.cwd));
     for (const [cwd, off] of this.places) if (!waiting.has(cwd)) { this.places.delete(cwd); off(); }
     for (const cwd of waiting) if (!this.places.has(cwd)) this.places.set(cwd, this.ports.follow(cwd, () => { if (this.ports.online(cwd)) this.settle(); }));

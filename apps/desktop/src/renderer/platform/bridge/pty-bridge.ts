@@ -13,7 +13,7 @@ import type { PtyExitReason, PtyWriteMessage } from "@zeros/protocol/messages";
 import type { TerminalCommandEnd, TerminalCommandState } from "@zeros/protocol/terminal-command";
 import { TerminalLimitError } from "../../../../shared/remote-terminal-contract";
 import { isCloudWorkspace } from "./cloud-workspace-key";
-import { directPtyCreate, directPtySend, forgetRelayPty, subscribeDirectPtyData, subscribeDirectPtyExit } from "./direct-terminals";
+import { directPtyCreate, directPtyKill, directPtySend, subscribeDirectPtyData, subscribeDirectPtyExit } from "./direct-terminals";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { remoteRouter } from "./remote-router";
 import { remoteUnavailableError } from "./remote-unavailable";
@@ -171,7 +171,7 @@ export async function bridgePtyCommand(
       if (!terminals) return { refused: "unanswered" };
       return await terminals.command(sessionId, cwd, { cols, rows }, "run" in command ? command.run : undefined) ?? { refused: "not-found" };
     }
-    const direct = isCloudWorkspace(cwd) ? await directPtyCreate(bridge, { sessionId, cwd, cols, rows, command }, timeoutMs) : "relay";
+    const direct = isCloudWorkspace(cwd) ? await directPtyCreate(bridge, { sessionId, cwd, cols, rows, command }, timeoutMs, "run" in command ? signal : undefined) : "relay";
     const message = { type: "PTY_CREATE", sessionId, cwd, cols, rows, command } as Partial<BridgeMessage> & { type: string };
     // One that still waits for its connection by then is taken back, so that it never starts later by itself.
     const reply = (direct !== "relay" ? direct : "run" in command ? await bridge.request(message, { timeoutMs, signal: within(timeoutMs, signal) })
@@ -184,11 +184,19 @@ export async function bridgePtyCommand(
   }
 }
 
-export function bridgePtyStopCommand(bridge: RuntimeClient, { sessionId }: { sessionId: string }): void {
+/** Over the relay as well, where the terminal's own socket can't take it. */
+function tellKill(bridge: RuntimeClient, message: { type: "PTY_KILL"; sessionId: string; stop?: true }): Promise<void> {
+  const direct = directPtyKill(message), relay = () => { bridge.send(message as Partial<BridgeMessage> & { type: string }); };
+  if (direct) return direct.then(sent => { if (!sent) relay(); });
+  relay();
+  return Promise.resolve();
+}
+
+export function bridgePtyStopCommand(bridge: RuntimeClient, { sessionId }: { sessionId: string }): Promise<void> {
   const remote = remoteTerminals(sessionId);
-  if (remote) return remote.stopCommand(sessionId);
-  const message = { type: "PTY_KILL" as const, sessionId, stop: true as const };
-  if (!directPtySend(message)) bridge.send(message);
+  if (!remote) return tellKill(bridge, { type: "PTY_KILL", sessionId, stop: true });
+  remote.stopCommand(sessionId);
+  return Promise.resolve();
 }
 
 export function bridgePtyWrite(
@@ -225,16 +233,15 @@ export function bridgePtyResize(
   if (!directPtySend(message)) bridge.send(message as Partial<BridgeMessage> & { type: string });
 }
 
+/** Fails when it can't be sent. */
 export function bridgePtyKill(
   bridge: RuntimeClient,
-  args: { sessionId: string },
-): void {
-  const message = { type: "PTY_KILL" as const, sessionId: args.sessionId };
-  const remote = remoteTerminals(args.sessionId);
-  if (remote) return remote.kill(args.sessionId);
-  if (directPtySend(message)) return;
-  forgetRelayPty(args.sessionId);
-  bridge.send(message as Partial<BridgeMessage> & { type: string });
+  { sessionId }: { sessionId: string },
+): Promise<void> {
+  const remote = remoteTerminals(sessionId);
+  if (!remote) return tellKill(bridge, { type: "PTY_KILL", sessionId });
+  remote.kill(sessionId);
+  return Promise.resolve();
 }
 
 /** Use the engine's resolved CLI so the embedded terminal runs the same binary; otherwise defer to the login shell PATH. */

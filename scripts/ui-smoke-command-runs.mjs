@@ -25,7 +25,13 @@ export async function runCommandRunsSmoke({ page, check, harnessBase }) {
   const [above, below] = [await card(0).boundingBox(), await box.boundingBox()];
   check("the box stands right under the command, as wide as it", below.x === above.x && below.width === above.width && below.y >= above.y + above.height && below.y - above.y - above.height <= 8, JSON.stringify({ above, below }));
   await expect(box).toContainText("http://localhost:5173/");
+  await page.evaluate(() => window.commandRunsFixture.print("\x1b]8;;https://example.org/real\x07the docs\x1b]8;;\x07\r\n"));
+  await expect(box).toContainText("the docs");
+  const line = await box.locator(".xterm-rows > div", { hasText: "the docs" }).boundingBox();
+  await page.mouse.move(line.x + 20, line.y + line.height / 2);
+  await expect(box.locator('[role="status"][dir="ltr"]')).toHaveText("https://example.org/real");
   await page.mouse.move(0, 0);
+  await expect(box.locator('[role="status"][dir="ltr"]')).toHaveCount(0);
   await expect.poll(() => bar(0).evaluate((element) => getComputedStyle(element).opacity)).toBe("1");
   await page.keyboard.press("Enter");
   await expect(status).toHaveText("Stopped");
@@ -37,6 +43,17 @@ export async function runCommandRunsSmoke({ page, check, harnessBase }) {
   await expect(second.getByRole("status")).toHaveText("Exited with code 1");
   await expect(second).toContainText("1 failed");
   check("a double click runs once, without the block's prompt", JSON.stringify((await runsSent()).map(([, run]) => run)) === JSON.stringify(["pnpm dev --filter web", "pnpm vitest run auth"]), JSON.stringify(await runsSent()));
+  const again = async (press) => {
+    const before = (await runsSent()).length;
+    await bar(1).getByRole("button", { name: "Run" }).click();
+    await press(bar(1).getByRole("button", { name: "Stop" }));
+    await page.waitForTimeout(600);
+    return (await runsSent()).length - before;
+  };
+  await page.waitForTimeout(600);
+  const held = await again(async (stop) => { await stop.hover(); await page.mouse.down(); await expect(second.getByRole("status")).toHaveText("Exited with code 1"); await page.waitForTimeout(600); await page.mouse.up(); });
+  const late = await again(async () => { await expect(second.getByRole("status")).toHaveText("Exited with code 1"); await page.mouse.down(); await page.mouse.up(); });
+  check("a press on Stop starts nothing when the command ends under it", held === 1 && late === 1, JSON.stringify({ held, late }));
   await second.getByRole("button", { name: "Open terminal" }).click();
   const terminal = page.locator('[data-terminal-session][aria-hidden="false"]');
   await expect(terminal).toContainText("1 failed");

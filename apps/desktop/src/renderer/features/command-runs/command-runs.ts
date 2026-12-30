@@ -189,9 +189,14 @@ export class CommandRuns {
     else if (data && !run.printed) this.set({ ...run, printed: true });
   }
 
-  exit({ sessionId }: PtyExitEvent): void {
+  exit({ sessionId, reason }: PtyExitEvent): void {
     const run = this.of(sessionId);
     if (!run || run.away || run.phase === "starting") return;
+    // The way to it broke, and there may be another one.
+    if (reason === "host-lost") {
+      if (isActiveRun(run)) void this.attach(run.key);
+      return;
+    }
     if (isActiveRun(run)) this.lose(run);
     else if (!run.closed) { this.ports.hidden.forget(sessionId); this.set({ ...run, closed: true }); }
   }
@@ -295,8 +300,9 @@ export class CommandRuns {
       this.asked.delete(run.key);
       return reply;
     }
-    // Stopped or taken away before its terminal had a name.
-    if ("run" in command && !reply.refused && this.of(reply.sessionId)?.id !== run.id) this.ports.hidden.end(reply.sessionId, run.cwd);
+    // Stopped or taken away before its terminal answered.
+    const now = "run" in command && !reply.refused ? this.of(reply.sessionId) : undefined;
+    if ("run" in command && !reply.refused && (now?.id !== run.id || now.closed)) this.ports.hidden.end(reply.sessionId, run.cwd);
     return undefined;
   }
 

@@ -132,9 +132,13 @@ export interface DirectPtyCreateArgs {
 }
 
 /** A cloud terminal's create on its own transport: the worker's PTY_CREATED (null when unanswered, or its refusal), or
- * "relay" for the caller's relay request. */
-export async function directPtyCreate(bridge: RuntimeClient, args: DirectPtyCreateArgs, timeoutMs: number): Promise<Created | null | "relay"> {
+ * "relay" for the caller's relay request. `signal`: nobody waits for a new one any more, so it is never sent. */
+export async function directPtyCreate(bridge: RuntimeClient, args: DirectPtyCreateArgs, timeoutMs: number, signal?: AbortSignal): Promise<Created | null | "relay"> {
   const session = await transport(bridge, args);
+  if (signal?.aborted) {
+    forget(args.sessionId);
+    return null;
+  }
   if (session === "relay") return "relay";
   const id = createMessageId();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -152,20 +156,29 @@ export async function directPtyCreate(bridge: RuntimeClient, args: DirectPtyCrea
   finally { clearTimeout(timer); creates.delete(id); }
 }
 
-/** Sends a write, resize or kill on a direct terminal's socket; false when the terminal uses the relay. */
-export function directPtySend(message: WireRecord & { type: "PTY_WRITE" | "PTY_RESIZE" | "PTY_KILL"; sessionId: string }): boolean {
+/** Sends a write or resize on a direct terminal's socket; false when the terminal uses the relay. */
+export function directPtySend(message: WireRecord & { type: "PTY_WRITE" | "PTY_RESIZE"; sessionId: string }): boolean {
   const session = direct.get(message.sessionId);
   if (!session) return false;
   void sendDirect(session, message);
   return true;
 }
 
-export function isDirectPty(sessionId: string): boolean { return direct.has(sessionId); }
-
-/** A killed relay terminal's next create may choose again; a direct one is forgotten by its exit. */
-export function forgetRelayPty(sessionId: string): void {
-  if (!direct.has(sessionId)) transports.delete(sessionId);
+/** Ends a direct terminal, or with `stop` its command. Null for one on the relay, whose next create may choose again. False
+ * when its socket sleeps or is being dialed again: the relay reaches the same machine, so the caller says it there. */
+export function directPtyKill(message: { type: "PTY_KILL"; sessionId: string; stop?: true }): Promise<boolean> | null {
+  const session = direct.get(message.sessionId);
+  if (!session) {
+    if (!message.stop) transports.delete(message.sessionId);
+    return null;
+  }
+  return sendDirect(session, message).then(sent => {
+    if (!sent && !message.stop) forget(message.sessionId);
+    return sent;
+  });
 }
+
+export function isDirectPty(sessionId: string): boolean { return direct.has(sessionId); }
 
 export function subscribeDirectPtyData(handler: (frame: WireRecord) => void): () => void {
   dataHandlers.add(handler);
