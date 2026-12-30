@@ -364,6 +364,18 @@ describe("NotifyUser in the renderer", () => {
     expect(state.listeners.size).toBe(0);
   });
 
+  it.each(["auth-required", "ready"] as const)("alerts on a %s turn with a saved error", (status) => {
+    const store = useSessionsStore.getState();
+    store.patchSession("local", { status: "streaming", agentId: "claude" });
+    const stop = startNotifyUser();
+    try {
+      store.patchSession("local", { status, error: "Disconnected" });
+      expect(state.invokes.find(call => call.cmd === "notify_user_agent")?.args).toMatchObject({ kind: "failed" });
+    } finally {
+      stop();
+    }
+  });
+
   it.each([["ready", "finished"], ["failed", "failed"]] as const)("notifies an attached Cloud chat's %s transition with its complete address", (status, kind) => {
     const id = scoped(`chat-${status}`);
     const store = useSessionsStore.getState();

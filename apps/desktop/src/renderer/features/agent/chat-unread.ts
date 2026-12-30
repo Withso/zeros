@@ -20,13 +20,17 @@ import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteWorkspaceKey, type 
 
 import { getSetting, setSetting } from "../../platform/settings";
 import { useWorkspaceStore } from "../../state/workspace-store";
-import { chatAgentActivity } from "./agent-activity";
+import { chatAgentActivity, chatTurnFailed } from "./agent-activity";
 import { promptTerminal } from "./cloud-prompt-channel";
 import { cloudPromptWithdrawn } from "./cloud-prompt-presentation";
 import { useSessionsStore } from "./sessions-store";
 import type { AgentSessionState } from "./use-agent-session";
 
+// Older apps still read and write the plain ID list. Only its members may be failed.
 const KEY = "chat-unread-v1";
+const FAILED_KEY = "chat-unread-failed-v1";
+const failed = new Set<string>();
+export type ChatUnread = boolean | "failed";
 export const CHAT_UNREAD_LIMIT = 256;
 const MAX_ID_LENGTH = 512;
 const EMPTY: ReadonlySet<string> = new Set();
@@ -49,7 +53,12 @@ function read(): ReadonlySet<string> {
   const stored = getSetting<unknown>(KEY, []);
   if (!Array.isArray(stored)) return EMPTY;
   const ids = stored.filter(validId);
-  return ids.length === 0 ? EMPTY : new Set(ids.slice(-CHAT_UNREAD_LIMIT));
+  const unread = ids.length === 0 ? EMPTY : new Set(ids.slice(-CHAT_UNREAD_LIMIT));
+  const failures = getSetting<unknown>(FAILED_KEY, []);
+  if (Array.isArray(failures)) {
+    for (const id of failures) if (validId(id) && unread.has(id)) failed.add(id);
+  }
+  return unread;
 }
 
 function current(): ReadonlySet<string> {
@@ -61,7 +70,9 @@ function write(next: string[]): void {
   const bounded = next.slice(-CHAT_UNREAD_LIMIT);
   snapshot = bounded.length === 0 ? EMPTY : new Set(bounded);
   for (const id of markedByHand) if (!snapshot.has(id)) markedByHand.delete(id);
+  for (const id of failed) if (!snapshot.has(id)) failed.delete(id);
   setSetting(KEY, bounded);
+  setSetting(FAILED_KEY, [...failed]);
   for (const listener of listeners) listener();
 }
 
@@ -97,6 +108,16 @@ export function chatInView(chatId: string): boolean {
 
 export function chatUnread(chatId: string): boolean {
   return current().has(chatId);
+}
+
+export function chatUnreadState(id: string): ChatUnread {
+  return chatUnread(id) && (failed.has(id) ? "failed" : true);
+}
+
+export function unreadOfChats(ids: readonly string[]): ChatUnread {
+  const unread = current();
+  if (failed.size && ids.some(id => failed.has(id))) return "failed";
+  return ids.some(id => unread.has(id));
 }
 
 /** Unread because its agent finished, not because someone marked it. */
@@ -137,16 +158,24 @@ export function markChatUnread(chatId: string): void {
   if (!validId(chatId)) return;
   if (inView.has(chatId)) markedInView.add(chatId);
   markedByHand.add(chatId);
-  write([...[...current()].filter((id) => id !== chatId), chatId]);
+  const unread = current();
+  failed.delete(chatId);
+  write([...[...unread].filter((id) => id !== chatId), chatId]);
 }
 
 /** Chats whose agent just finished: each one not on screen turns unread. */
-export function noteChatsFinished(chatIds: readonly string[]): void {
+export function noteChatsFinished(chatIds: readonly string[], failures?: ReadonlySet<string>): void {
   const fresh = new Set(chatIds.filter((id) => validId(id) && !inView.has(id)));
   if (fresh.size === 0) return;
-  for (const id of fresh) markedByHand.delete(id);
+  const unread = current();
+  for (const id of fresh) {
+    markedByHand.delete(id);
+    // Attention notices carry no ending and can arrive after the terminal event.
+    if (failures?.has(id)) failed.add(id);
+    else if (failures) failed.delete(id);
+  }
   // Re-appended, so the most recent finishes survive the bound.
-  write([...[...current()].filter((id) => !fresh.has(id)), ...fresh]);
+  write([...[...unread].filter((id) => !fresh.has(id)), ...fresh]);
 }
 
 /** Owner removal: the chats of workspaces on other computers that the window lets go of. */
@@ -230,9 +259,18 @@ export function closedChats(
 
 /** Watch agent turns and chat tabs for the whole app session. */
 export function startChatUnreadTracking(): () => void {
+  // A retry can start before any tab has read the persisted failures.
+  current();
   const stopSessions = useSessionsStore.subscribe((state, prev) => {
     const finished = finishedChats(prev, state);
-    if (finished.length > 0) noteChatsFinished(finished);
+    if (finished.length > 0) {
+      const failures = finished.filter(id => chatTurnFailed(state.sessions[id]!));
+      noteChatsFinished(finished, new Set(failures));
+    }
+    for (const id of failed) {
+      if (state.sessions[id] === prev.sessions[id] && state.pendingLocalTurns[id] === prev.pendingLocalTurns[id]) continue;
+      if (chatAgentActivity(state.sessions[id], state.pendingLocalTurns[id]) !== null) forgetChatUnread([id]);
+    }
   });
   const stopChats = useWorkspaceStore.subscribe((state, prev) => {
     if (state.chats === prev.chats) return;
@@ -263,27 +301,25 @@ export function newestUnreadChatInFolder(
   return best?.id ?? null;
 }
 
-/** Whether one chat is unread. A primitive, so tabs re-render only when it
- *  flips. */
-export function useChatUnread(chatId: string | null | undefined): boolean {
+export function useChatUnread(chatId: string | null | undefined): ChatUnread {
   return useSyncExternalStore(
     subscribe,
-    () => !!chatId && current().has(chatId),
+    () => !!chatId && chatUnreadState(chatId),
     () => false,
   );
 }
 
 /** Whether any of a workspace's chats is unread. */
-export function useAnyChatUnread(chatIds: readonly string[]): boolean {
+export function useAnyChatUnread(chatIds: readonly string[]): ChatUnread {
   return useSyncExternalStore(
     subscribe,
-    () => chatIds.some((id) => current().has(id)),
+    () => unreadOfChats(chatIds),
     () => false,
   );
 }
 
 /** Whether any chat of a workspace on another computer is unread, also of one never opened here. */
-export function useRemoteWorkspaceUnread(key: string): boolean {
+export function useRemoteWorkspaceUnread(key: string): ChatUnread {
   return useSyncExternalStore(
     subscribe,
     () => remoteWorkspaceUnread(key),
@@ -307,11 +343,12 @@ export function remoteUnreadChats(key: string): readonly string[] {
 }
 
 /** Whether there is one, read now. */
-export const remoteWorkspaceUnread = (key: string): boolean => remoteUnreadChats(key).length > 0;
+export const remoteWorkspaceUnread = (key: string): ChatUnread => unreadOfChats(remoteUnreadChats(key));
 
 /** Test-only reset for the module state. */
 export function resetChatUnreadForTests(): void {
   snapshot = null;
+  failed.clear();
   inView = EMPTY;
   deckChatIds = [];
   sideChatsInView.clear();

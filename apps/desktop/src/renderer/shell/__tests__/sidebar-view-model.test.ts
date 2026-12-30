@@ -188,6 +188,15 @@ describe("sidebar PR marks: only ready is green", () => {
 
 describe("sidebar row status", () => {
   const base = { archiving: false, setupFailed: false, cloudStatus: null, awaiting: null, working: false, unread: false } as const;
+  it("keeps failures above Done and finished notes but below requests and environment failures", () => {
+    const note = { text: "Checking tests", waiting: false, at: 1, turnId: "t" };
+    const failed = { ...base, unread: "failed", note } as const;
+    expect(sidebarRowStatus(failed)).toEqual({ label: "Failed", tone: "failed" });
+    expect(sidebarRowStatus({ ...failed, note: { ...note, waiting: true } })?.prefix).toBe("Waits for you");
+    expect(sidebarRowStatus({ ...failed, awaiting: "input" })?.label).toBe("Needs input");
+    expect(sidebarRowStatus({ ...failed, setupFailed: true })?.label).toBe("Setup failed");
+    expect(sidebarRowStatus({ ...failed, runFailed: true })?.label).toBe("Run failed");
+  });
   it("follows the agreed priority and colours", () => {
     expect(sidebarRowStatus(base)).toBeNull();
     expect(sidebarRowStatus({ ...base, unread: true })).toEqual({ label: "Done", tone: "done" });

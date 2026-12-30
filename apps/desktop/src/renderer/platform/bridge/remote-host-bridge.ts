@@ -206,8 +206,9 @@ export interface RemoteHostCommands {
 export interface RemoteHostBridgeDeps {
   commands: RemoteHostCommands;
   hostsChanged?(hosts: Iterable<RemoteHostView>): void;
+  chatStarted?(chatKey: string): void;
   /** An agent there ended its turn by itself, not by a Stop. */
-  chatFinished?(chatKey: string): void;
+  chatFinished?(chatKey: string, ending: "failed" | "done"): void;
   /** What the menus of the computers had last. */
   menus?: RemoteMenus;
   /** The effective internal gate, read at every dispatch. */
@@ -891,9 +892,12 @@ export class RemoteHostBridge implements RemoteRouter {
       const turnId = message.kind === "event" ? (message.event as RemoteChatEvent).turnId : undefined;
       // Not for each word an agent writes.
       if (!turnId || before?.live[turnId]?.done !== content.live[turnId]?.done) activityMoved();
-      const ended = turnId ? content.live[turnId] : undefined;
-      if (ended?.done && ended.done !== "cancelled" && !before?.live[turnId!]?.done)
-        this.deps.chatFinished?.(remoteScopedId({ hostId, workspaceId: ended.workspaceId }, ended.chatId));
+      const turn = turnId ? content.live[turnId] : undefined;
+      if (turn && turnId && !before?.live[turnId]?.done && before?.live[turnId]?.done !== turn.done) {
+        const key = remoteScopedId({ hostId, workspaceId: turn.workspaceId }, turn.chatId);
+        if (!turn.done) this.deps.chatStarted?.(key);
+        else if (turn.done !== "cancelled") this.deps.chatFinished?.(key, turn.done === "end_turn" ? "done" : "failed");
+      }
       if (outcome.kind !== "applied") return;
       // The host sends a snapshot instead of what this window missed.
       if (message.kind === "sync") {

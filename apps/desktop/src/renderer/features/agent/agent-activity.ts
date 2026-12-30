@@ -1,10 +1,16 @@
 import type { AgentMessage, AgentSessionState } from "./use-agent-session";
 import { agentFamily } from "./model-catalog";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { cloudPresentationRunning } from "./cloud-turn-presentation";
+import { cloudPresentationRunning, cloudTurnEnding } from "./cloud-turn-presentation";
 import { backgroundBlocksPrompt, hasRunningBackgroundCommand } from "./background-task-state";
 
 export type AgentActivity = "running" | "waiting" | null;
+
+/** After partial output a transport failure leaves the session ready for another prompt. */
+export function chatTurnFailed(slot: AgentSessionState): boolean {
+  return slot.status === "failed" || slot.status === "auth-required" || !!slot.turnFailed ||
+    (slot.status === "ready" && !!(slot.failure || slot.error)) || cloudTurnEnding(slot)?.status === "failed";
+}
 
 function foregroundTurnRunning(slot: AgentSessionState | undefined): boolean {
   return !!slot && (slot.status === "streaming" ||
