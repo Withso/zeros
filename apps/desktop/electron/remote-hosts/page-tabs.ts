@@ -448,9 +448,10 @@ export class Tab {
     this.waits?.unref();
   }
 
-  /** What was refused may be allowed by now. A page that still stands goes on where it was. */
+  /** What was refused may be allowed by now. A page that still stands goes on where it was, and one that is on its way comes:
+   * its server may need longer than from one time this is asked to the next. */
   again(): void {
-    if (!this.state.refused) return;
+    if (!this.state.refused || this.state.arriving) return;
     if (this.stands && !this.unsure) this.set({ refused: null });
     else this.open(this.state.url);
   }
@@ -480,7 +481,8 @@ export class Tab {
   moved(): void {
     this.unsure = true;
     const { contents, state: { refused }, tabs: { deps } } = this;
-    if (!contents) { if (refused) this.again(); return; }
+    // What is on its way without a page yet may have asked before this.
+    if (!contents) { if (refused) this.open(this.state.url); return; }
     const mine = ++this.asked, still = () => mine === this.asked && !this.over && this.contents === contents;
     void Promise.all([deps.allowed(this.owner, this.hostId, this.workspaceId), deps.closedOff(this.owner, this.hostId, this.workspaceId)]).then(([, closedOff]) => {
       if (!still()) return;
@@ -505,10 +507,12 @@ export class Tab {
     else this.does(() => hard ? this.contents?.reloadIgnoringCache() : this.contents?.reload());
   }
   stop(): void {
+    const { arriving, refused } = this.state;
     this.turn += 1;
     this.doing = null;
     this.contents?.stop();
-    this.set({ loading: false, ...(this.state.arriving && this.stays()), arriving: false });
+    // That computer was away the last time. Said any longer, it would be asked for again.
+    this.set({ loading: false, ...(this.state.arriving && this.stays()), arriving: false, ...(arriving && refused?.why === "offline" && { refused: null }) });
   }
 
   /** Not for a page that sends something of its own: it stands until there is an answer. */

@@ -348,6 +348,105 @@ it("asks anew what the person may do there when it tries again, and never opens 
   expect([w.views.length, asked]).toEqual([1, 3]);
 });
 
+it("lets a page come that takes its time, however often it's asked for meanwhile", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    let away = true, asked = 0, answer = () => {};
+    const w = world({ closedOff: async () => { asked += 1; if (away) throw new PageRefused("offline"); await new Promise<void>(done => { answer = done; }); return false; } }), url = "http://localhost:5173/";
+    w.tabs.open(owner, { ...at, url });
+    expect(await w.state()).toMatchObject({ refused: { why: "offline" }, arriving: false });
+    away = false;
+    for (let count = 0; count < 4; count += 1) { w.tab().again(); await w.state(); }
+    expect(asked).toBe(2);
+    answer();
+    await w.state();
+    const page = w.views[0]!, loads = () => page.calls.filter(call => call.startsWith("load")).length;
+    page.starts(url);
+    for (let count = 0; count < 4; count += 1) { w.tab().again(); await w.state(); }
+    expect([loads(), await w.state()]).toEqual([1, expect.objectContaining({ arriving: true, refused: { why: "offline" } })]);
+
+    // A new answer, and it's asked for once more.
+    const misses = (...why: Parameters<typeof refuse> extends [unknown, ...infer Rest] ? Rest : never) => { refuse(w, ...why); page.misses(url); page.settles(); };
+    misses(5173, "offline");
+    w.tab().again();
+    await w.state();
+    answer();
+    await w.state();
+    page.starts(url);
+    expect(loads()).toBe(2);
+    // The same goes for one that the person asked for: neither the end of a pause nor a right that moved begins it anew.
+    misses(5173, "paused", 60_000);
+    w.tab().reload(false);
+    await w.state();
+    answer();
+    await w.state();
+    page.starts(url);
+    await vi.advanceTimersByTimeAsync(20_000);
+    w.tabs.moved("studio", ["shop"], []);
+    await w.state();
+    answer();
+    expect([loads(), await w.state()]).toEqual([3, expect.objectContaining({ arriving: true, refused: expect.objectContaining({ why: "paused" }) })]);
+    page.comes(url);
+    page.settles();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([loads(), await w.state()]).toEqual([3, expect.objectContaining({ stands: true, loading: false, refused: null })]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("begins anew only what may have asked before a right moved", async () => {
+  let away = true;
+  const answers: Array<(closedOff: boolean) => void> = [], w = world({ closedOff: async () => { if (away) throw new PageRefused("offline"); return new Promise<boolean>(done => { answers.push(done); }); } });
+  w.tabs.open(owner, { ...at, url: "http://localhost:5173/" });
+  await w.state();
+  away = false;
+  w.tab().again();
+  await w.state();
+  w.tabs.moved("studio", ["shop"], []);
+  answers[0]!(false);
+  await w.state();
+  answers[1]!(true);
+  await vi.waitFor(() => expect(w.views[0]?.calls).toContain("load http://localhost:5173/"));
+  expect(w.opened.map(({ home }) => home.closedOff)).toEqual(["shop"]);
+});
+
+it("asks no more by itself for a page that the person stopped", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/"), loads = () => page.calls.filter(call => call.startsWith("load")).length;
+  // It says that it has stopped before the call is over.
+  page.stop = () => page.settles();
+  const stops = async (why: "offline" | "paused") => {
+    page.starts("http://localhost:5173/");
+    refuse(w, 5173, why);
+    page.misses("http://localhost:5173/");
+    page.settles();
+    w.tab().reload(false);
+    await w.state();
+    w.tab().stop();
+    const { refused, loading, arriving } = await w.state(), before = loads();
+    w.tab().again();
+    await w.state();
+    return [refused?.why, loading, arriving, loads() - before];
+  };
+  expect(await stops("offline")).toEqual([undefined, false, false, 0]);
+  // Anything else it says goes on being true.
+  expect(await stops("paused")).toEqual(["paused", false, false, 1]);
+});
+
+it("tells the end of a pause to a page that isn't on its way only", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const w = world(), { page } = await w.open("http://localhost:5173/"), loads = () => page.calls.filter(call => call.startsWith("load")).length;
+    page.starts("http://localhost:5173/");
+    refuse(w, 5173, "paused", 10_000);
+    page.misses("http://localhost:5173/");
+    page.settles();
+    w.tab().reload(false);
+    await w.state();
+    page.starts("http://localhost:5173/");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect([loads(), await w.state()]).toEqual([2, expect.objectContaining({ arriving: true })]);
+  } finally { vi.useRealTimers(); }
+});
+
 it("lies over the window only while its tab shows it, keeps its width when it is small, and fills the window in full screen", async () => {
   const w = world(), { page } = await w.open("http://localhost:5173/"), tab = w.tab();
   expect(w.shown.size).toBe(0);
