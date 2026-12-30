@@ -1,5 +1,4 @@
 // Real shells in real terminals. Each shell that this computer has takes part.
-import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,11 +26,8 @@ function home(files: Record<string, string> = {}): string {
 
 const token = "0f".repeat(16);
 
-const listed = "    if [ ! \"$here\" ]; then\n      set -- $(ps -o tty= -p $$)\n      # Without a terminal, \"?\" would stand for every program that has none.\n      case $1 in *[0-9]) here=$1;; *) return 1;; esac\n    fi\n    # Of this terminal only, and without its name: a Mac goes through all of /dev for each name that it says.\n    list=$(ps -t \"$here\" -o pid= -o ppid= -o stat=) || return\n    last=7 own=\" $$ $PPID \"\n    while read -r id from state; do\n";
-const inBytes = (text: string) => [...Buffer.from(text)].map(byte => `\\x${byte.toString(16).padStart(2, "0")}`).join("");
-
 /** `limited`: a bash without files. On Linux nothing outside can signal it. */
-function terminal(shell: string, options: { command?: string; home?: string; limited?: boolean; env?: Record<string, string>; text?: string } = {}) {
+function terminal(shell: string, options: { command?: string; home?: string; limited?: boolean; env?: Record<string, string> } = {}) {
   const folder = options.home ?? home();
   const env: Record<string, string> = { HOME: folder, PATH: "/usr/bin:/bin", TERM: "xterm-256color", LANG: mac ? "en_US.UTF-8" : "C.UTF-8", USER: "person", SHELL: shell, ...options.env };
   const args = options.limited ? ["--noprofile", "--norc", "-i"] : ["-l"];
@@ -39,7 +35,7 @@ function terminal(shell: string, options: { command?: string; home?: string; lim
   const command = new TerminalCommand(token);
   let killed = false;
   const launch = options.command === undefined ? { file: shell, args } : commandShellLaunch(shell, args, options.command, token, { stopKey: options.limited && linux })!;
-  const pty = spawnPty(launch.file, options.text ? launch.args.map(arg => arg.replaceAll(inBytes(listed), () => inBytes(options.text!))) : launch.args,
+  const pty = spawnPty(launch.file, launch.args,
     { cwd: folder, env, cols: 100, rows: 30, name: "xterm-256color" });
   let shown = "", output = "", closed: number | undefined;
   const waiting = new Set<() => void>();
@@ -71,7 +67,7 @@ function terminal(shell: string, options: { command?: string; home?: string; lim
     ended: () => until("the end of the command", () => !!command.end),
     prints: (text: string) => until(`"${text}"`, () => shown.includes(text)),
     /** As the owner of the shell does it. */
-    stop(how: typeof stopTerminalCommand = stopTerminalCommand, last = () => {}) { how(command, { signal: () => { if (options.limited && linux) pty.write(TERMINAL_COMMAND_STOP_KEY); else try { process.kill(pty.pid, TERMINAL_COMMAND_STOP_SIGNAL); } catch { /* it is over */ } }, write: data => pty.write(data), kill: () => { killed = true; last(); endTerminalPrograms(pty.pid); } }); },
+    stop() { stopTerminalCommand(command, { signal: () => { if (options.limited && linux) pty.write(TERMINAL_COMMAND_STOP_KEY); else try { process.kill(pty.pid, TERMINAL_COMMAND_STOP_SIGNAL); } catch { /* it is over */ } }, write: data => pty.write(data), kill: () => { killed = true; endTerminalPrograms(pty.pid); } }); },
     async close() { if (closed !== undefined) return;
       // What was typed last is still on its way, and must not reach a terminal that opens next.
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -512,80 +508,3 @@ it("takes the longest command that a terminal takes, also quoted once more", () 
 });
 
 it("has a shell to try", () => { expect(shells.length > 0 || process.platform === "win32").toBe(true); });
-
-// For one run on a Mac, and then taken out again: which programs stay alive after a stop, and what the lists of programs said.
-describe.skipIf(!mac)("programs after a stop", () => {
-  const note = (title: string, text: string) => console.log(`\n::notice title=${title}::${text}`);
-  const ps = (...args: string[]) => new Promise<{ out: string; ms: number }>(resolve => { const from = Date.now(); execFile("/bin/ps", args, (_error, out) => resolve({ out, ms: Date.now() - from })); });
-  const alive = (id: string) => { try { process.kill(Number(id), 0); return true; } catch { return false; } };
-  /** Other terminals that open and close all the time. */
-  const others = (count: number) => {
-    let on = true, closed = 0, failed = "";
-    const all = Array.from({ length: count }, async () => { while (on) await new Promise<void>(resolve => execFile("/usr/bin/script", ["-q", "/dev/null", "/usr/bin/true"], (error, _out, says) => { closed++; if (error) failed = `${error.message} ${says}`; resolve(); }).stdin?.end()); });
-    return async () => { on = false; await Promise.all(all); return `${closed} other terminals closed${failed && ` (${failed.slice(0, 120)})`}`; };
-  };
-  it("says how often a list leaves out a program", async () => {
-    const it = terminal("/bin/bash", { command: "for i in 1 2 3 4 5 6; do sleep 300 & echo pid $!; done; echo go; wait", limited: true });
-    try {
-      await it.prints("go\r\n");
-      const ids = [...it.output.matchAll(/pid (\d+)/g)].map(found => found[1]!), at = (await Promise.all([1, 2, 3].map(() => ps("-o", "tty=", "-p", ids[0]!)))).map(({ out }) => out.trim()).find(name => /\d$/.test(name))!;
-      const rows = (out: string) => new Map(out.trim().split("\n").map(row => row.trim().split(/\s+/)).map(([pid, tty]) => [pid!, tty ?? ""]));
-      const forms: [string, string[], (out: string) => number][] = [
-        ["ps -A with tty", ["-A", "-o", "pid=,tty="], out => ids.filter(id => rows(out).get(id) !== at).length],
-        ["ps -A with tdev", ["-A", "-o", "pid=,tdev="], out => ids.filter(id => !/\d$/.test(rows(out).get(id) ?? "")).length],
-        ["ps -t", ["-t", at, "-o", "pid="], out => ids.filter(id => !rows(out).has(id)).length],
-        ["ps -p with tty", ["-o", "tty=", "-p", ids[0]!], out => out.trim() === at ? 0 : 1],
-      ];
-      for (const count of [0, 3]) {
-        const end = others(count), said = forms.map(() => ({ lists: 0, left: 0, times: [] as number[] }));
-        for (let turn = 0; turn < 150; turn++) for (const [index, [, args, missing]] of forms.entries()) {
-          const { out, ms } = await ps(...args), left = missing(out), one = said[index]!;
-          one.times.push(ms); if (left) { one.lists++; one.left += left; }
-        }
-        note("Lists", `${await end()}; ${forms.map(([name], index) => { const one = said[index]!; one.times.sort((a, b) => a - b); return `${name}: ${one.lists} of 150 lists left out ${one.left} (${one.times[75]} ms, up to ${one.times.at(-1)} ms)`; }).join("; ")}`);
-      }
-    } finally { await it.close(); }
-  }, 120_000);
-
-  const before: typeof stopTerminalCommand = (command, shell) => {
-    if (!command.stop(true)) return;
-    const later = (ms: number, act: () => void) => { setTimeout(() => { if (!command.end) act(); }, ms).unref(); };
-    shell.signal?.();
-    later(50, () => shell.write("\x03"));
-    later(150, () => shell.signal?.());
-    later(3_000, () => shell.kill());
-  };
-  const commands = [`sh -c 'echo one $$; exec sleep 300' & sh -c 'echo two $$; exec sleep 300' & wait`,
-    `sh -c 'echo one $$; exec sleep 300' &\nsh -c 'echo two $$; exec sleep 300'\necho after`,
-    `sh -c 'sh -c "trap \\"\\" HUP INT TERM; echo one \\$\\$; exec sleep 300" & exec sh -c "trap \\"\\" HUP INT TERM; echo two \\$\\$; exec sleep 300"' & wait`];
-  const stopped = async (number: number, how: typeof stopTerminalCommand, text: string) => {
-    const it = terminal(found("zsh")!, { command: commands[number]!, text });
-    try {
-      await it.until("both programs", () => /one \d+\s/.test(it.output) && /two \d+\s/.test(it.output));
-      const names = [...it.output.matchAll(/(one|two) (\d+)/g)].map(([, name, id]) => [name!, id!] as const), from = Date.now();
-      let last = "";
-      it.stop(how, () => { try { last = execFileSync("/bin/ps", ["-A", "-o", "pid=,tty="], { encoding: "utf8", timeout: 3_000 }).split("\n").filter(row => [String(it.pty.pid), ...names.map(([, id]) => id)].includes(row.trim().split(/\s+/)[0]!)).map(row => row.trim()).join(", "); } catch (error) { last = String(error).slice(0, 100); } });
-      await it.ended();
-      const ms = Date.now() - from;
-      for (const until = Date.now() + 2_000; Date.now() < until && names.some(([, id]) => alive(id));) await new Promise(resolve => setTimeout(resolve, 20));
-      const left = names.filter(([, id]) => alive(id));
-      if (left.length) {
-        const lists = existsSync(path.join(it.folder, "ps.log")) ? readFileSync(path.join(it.folder, "ps.log"), "utf8").split(/^turn /m).slice(1).map(list => `${list.split("\n")[0]}: ${names.map(([name, id]) => `${name} ${list.split("\n").map(row => row.trim().split(/\s+/)).find(row => row[0] === id)?.slice(1).join(" ") ?? "not there"}`).join(", ")}`) : ["none"];
-        note("Alive", `command ${number + 1}, ${text === textNow ? "with 4006" : "without"}, ${left.map(([name]) => name).join(" and ")}, end ${JSON.stringify(it.command.end)} after ${ms} ms, killed ${it.killed}${last && `, last list: ${last}`}; now: ${(await ps("-o", "pid=,ppid=,stat=,tty=,command=", "-p", left.map(([, id]) => id).join(","))).out.trim().replaceAll("\n", " | ")}; the shell's lists: ${lists.join(" / ")}`);
-        for (const [, id] of left) try { process.kill(Number(id), "SIGKILL"); } catch { /* it is gone */ }
-      }
-      return { number, left: left.length, killed: it.killed, ms };
-    } finally { await it.close(); }
-  };
-  const textNow = "    if [ ! \"$here\" ]; then\n      set -- $(ps -o tty= -p $$)\n      # Without a terminal, \"?\" would stand for every program that has none.\n      case $1 in *[0-9]) here=$1;; *) return 1;; esac\n    fi\n    # Of this terminal only, and without its name: a Mac goes through all of /dev for each name that it says.\n    list=$(ps -t \"$here\" -o pid= -o ppid= -o stat=) || return\n    echo \"turn $turn here $here\" >>\"$HOME/ps.log\"; echo \"$list\" >>\"$HOME/ps.log\"\n    last=7 own=\" $$ $PPID \"\n    while read -r id from state; do\n", textBefore = "    here=$(ps -o tty= -p $$) && list=$(ps -A -o pid= -o ppid= -o stat= -o tty=) || return\n    echo \"turn $turn here $here\" >>\"$HOME/ps.log\"; echo \"$list\" >>\"$HOME/ps.log\"\n    set -- $here\n    case $1 in *[0-9]) here=$1;; *) return 1;; esac\n    last=7 own=\" $$ $PPID \"\n    while read -r id from state at; do\n      [ \"$at\" = \"$here\" ] || continue\n";
-  for (const [name, count, rounds, together] of [["one at a time", 0, 8, 1], ["one at a time, other terminals close", 3, 8, 1], ["twelve at once", 0, 3, 4]] as const) it(name, async () => {
-    const end = others(count), all = { "with 4006": [] as Awaited<ReturnType<typeof stopped>>[], without: [] as Awaited<ReturnType<typeof stopped>>[] };
-    for (let round = 0; round < rounds; round++) for (const way of round % 2 ? ["with 4006", "without"] as const : ["without", "with 4006"] as const) {
-      const one = (number: number) => stopped(number, way === "without" ? before : stopTerminalCommand, way === "without" ? textBefore : textNow);
-      if (together === 1) for (const number of [0, 1, 2]) all[way].push(await one(number));
-      else all[way].push(...await Promise.all(Array.from({ length: together * 3 }, (_, index) => one(index % 3))));
-    }
-    const say = (stops: typeof all.without) => [0, 1, 2].map(number => { const of = stops.filter(stop => stop.number === number), times = of.map(stop => stop.ms).sort((a, b) => a - b); return `command ${number + 1}: ${of.filter(stop => stop.left).length} of ${of.length} left a program, ${of.filter(stop => stop.killed).length} last resort, ${times[times.length >> 1]} ms, up to ${times.at(-1)} ms`; }).join("; ");
-    note(name, `${await end()}. With 4006: ${say(all["with 4006"])}. Without: ${say(all.without)}`);
-  }, 240_000);
-});
