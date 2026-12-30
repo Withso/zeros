@@ -52,7 +52,7 @@ vi.mock("electron", () => ({
   },
 }));
 vi.mock("../notify-user/mac-permission", () => ({ macNotificationPermission: h.permission }));
-vi.mock("../ipc/events", () => ({ emitEvent: vi.fn(), getMainWindow: () => h.window, openMainWindowForNavigation: vi.fn() }));
+vi.mock("../ipc/events", () => ({ emitEvent: vi.fn(), getMainWindow: () => h.window, showMainWindow: vi.fn() }));
 vi.mock("../ipc/router", () => ({ setCommand: (name: string, run: (args: Record<string, unknown>, event: unknown) => unknown) => { h.commands.set(name, run); } }));
 vi.mock("../ipc/commands/auth-session", () => ({
   getSessionUserForMain: vi.fn(() => h.account ? { accountId: h.account, sessionId: `${h.account}-session` } : null),
@@ -379,15 +379,15 @@ it("shows no remote alert whose request ended while macOS was asked for permissi
 });
 
 it("brings a window whose page is gone back first, and keeps the click for it", async () => {
-  const { emitEvent, openMainWindowForNavigation } = await import("../ipc/events");
+  const { emitEvent, showMainWindow } = await import("../ipc/events");
   vi.mocked(emitEvent).mockClear();
-  vi.mocked(openMainWindowForNavigation).mockClear();
+  vi.mocked(showMainWindow).mockClear();
   const notify = installNotifyUser();
   notify.receiveDevice(event("0f0e0d0c-0b0a-4908-8706-050403020102"));
   await vi.waitFor(() => expect(h.open).toHaveLength(1));
   h.window = { isDestroyed: () => false, webContents: { mainFrame: {}, isCrashed: () => true } } as typeof h.window;
   h.open[0]!.click!();
-  expect(openMainWindowForNavigation).toHaveBeenCalledOnce();
+  expect(showMainWindow).toHaveBeenCalledOnce();
   expect(emitEvent).not.toHaveBeenCalledWith("notify-user:open", null);
   expect(takeOpen()).toEqual({ workspaceId: "11111111-1111-4111-8111-111111111111", chatId: "chat-a" });
   notify.dispose();

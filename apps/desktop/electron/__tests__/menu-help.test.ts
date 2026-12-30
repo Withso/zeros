@@ -3,7 +3,8 @@ import type { MenuItemConstructorOptions } from "electron";
 
 const mocks = vi.hoisted(() => ({
   template: [] as MenuItemConstructorOptions[],
-  emitEvent: vi.fn(),
+  tellWindow: vi.fn(),
+  openExternal: vi.fn(async () => undefined),
 }));
 vi.mock("electron", () => ({
   BrowserWindow: class BrowserWindow {},
@@ -15,8 +16,9 @@ vi.mock("electron", () => ({
     },
     setApplicationMenu: vi.fn(),
   },
+  shell: { openExternal: mocks.openExternal },
 }));
-vi.mock("../ipc/events", () => ({ emitEvent: mocks.emitEvent, getMainWindow: () => null }));
+vi.mock("../ipc/events", () => ({ tellWindow: mocks.tellWindow, getMainWindow: () => null }));
 vi.mock("../runtime-mode", () => ({ IS_DEV: false, IS_LOCAL_DEVELOPMENT: false }));
 vi.mock("../devtools", () => ({ devToolsAccelerator: () => "Alt+Command+I", toggleDevTools: vi.fn() }));
 vi.mock("../updater", () => ({
@@ -31,6 +33,8 @@ describe("Help menu", () => {
 
   const help = () => mocks.template.find((item) => item.label === "Help");
   const items = () => help()!.submenu as MenuItemConstructorOptions[];
+  const click = (label: string) =>
+    items().find((candidate) => candidate.label === label)!.click!({} as never, undefined, {} as never);
 
   it("is the last menu, the macOS Help menu", () => {
     expect(mocks.template.at(-1)).toBe(help());
@@ -41,11 +45,16 @@ describe("Help menu", () => {
   it.each([
     ["Keyboard Shortcuts", "shortcuts"],
     ["Send Feedback…", "feedback"],
-    ["What's New", "whats-new"],
   ])("routes %s to the renderer's own dialog", (label, item) => {
-    const entry = items().find((candidate) => candidate.label === label)!;
-    entry.click!({} as never, undefined, {} as never);
-    expect(mocks.emitEvent).toHaveBeenCalledExactlyOnceWith("menu-help", { item });
+    click(label);
+    expect(mocks.tellWindow).toHaveBeenCalledExactlyOnceWith("menu-help", { item });
+    expect(mocks.openExternal).not.toHaveBeenCalled();
+  });
+
+  it("opens What's New in the browser, without a window", () => {
+    click("What's New");
+    expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith("https://zeros.build/changelog");
+    expect(mocks.tellWindow).not.toHaveBeenCalled();
   });
 
   // ⌥⌘/ and ⌥⌘F work inside the composer and terminal. macOS registers a menu

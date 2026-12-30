@@ -208,16 +208,16 @@ export async function onMenuOpenProject(
   return nativeListen<unknown>("menu-open-project", () => handler());
 }
 
-export type MenuHelpItem = "shortcuts" | "feedback" | "whats-new";
+export type MenuHelpItem = "shortcuts" | "feedback";
 
-/** Help menu items open the renderer's own shortcuts list, feedback dialog and changelog. */
+/** Help menu items open the renderer's own shortcuts list and feedback dialog. */
 export async function onMenuHelp(
   handler: (item: MenuHelpItem) => void,
 ): Promise<() => void> {
   if (!isNativeRuntime()) return () => {};
   return nativeListen<{ item?: unknown }>("menu-help", (payload) => {
     const item = payload?.item;
-    if (item === "shortcuts" || item === "feedback" || item === "whats-new") handler(item);
+    if (item === "shortcuts" || item === "feedback") handler(item);
   });
 }
 
