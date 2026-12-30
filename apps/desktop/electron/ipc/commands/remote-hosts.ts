@@ -7,6 +7,8 @@ import { localProfileRoot } from "../../remote-hosts/local-carrier";
 import { accountControllerRoot } from "../../remote-hosts/controller-identity";
 import { clearLeftFiles, tidyAllPromptFiles } from "../../remote-hosts/prompt-files";
 import { forgetSaved as forgetSavedIn } from "../../remote-hosts/workspace-storage";
+import { pageViews } from "../../remote-hosts/page-views";
+import { RemotePages } from "../../remote-hosts/remote-pages";
 import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
 import { app, net, powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { CommandHandler } from "../router";
@@ -155,8 +157,16 @@ let noticeSink: RemoteNoticeSink | null = null;
 export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = sink; }
 const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: (prefix, about) => noticeSink?.close(prefix, about) });
 
+/** Pages that run on the person's computers, each in a session of its own. */
+const pages = new RemotePages({ ...pageViews, line: (account, hostId) => service.pageLine(account, hostId) });
+/** At the app's start, before a window: what a page kept and had to go with its computer or its account goes now at the latest. */
+export function sweepRemotePages(): void {
+  try { pages.sweep(); } catch { console.warn("[remote-pages] What pages of a removed computer kept couldn't be cleared. The next start tries again"); }
+}
+
 service = new RemoteHostsService({
   online: () => net.isOnline(),
+  pages,
   ownComputers: () => { const owner = signedInIdentity(); return owner && machinesOf(owner).adding; },
   consent: process.platform === "darwin" ? {
     devices: localDevicesAt(),
@@ -173,7 +183,10 @@ service = new RemoteHostsService({
   hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
   signedIn: account => listSignedInAccountsForMain().some(entry => entry.accountId === account),
   // Every build: a sign-out also clears what an earlier build with other computers left there.
-  forgetSaved: account => { if (app.isReady()) forgetSavedIn(accountControllerRoot(app.getPath("userData"), account), account); },
+  forgetSaved: account => {
+    if (!app.isReady()) return;
+    try { pages.clear(account); } finally { forgetSavedIn(accountControllerRoot(app.getPath("userData"), account), account); }
+  },
 });
 
 // Not in wireAuth: a Mac that was signed out from elsewhere hears it at its next start, before a window asks for any computer.

@@ -17,7 +17,7 @@
 // Previews of a workspace elsewhere (cloud or another computer) are not opened
 // here. `http://localhost:<port>` there would hit this Mac's own server, so a
 // window of such a workspace neither opens nor goes to one, and hands none to
-// the outside browser. A cloud tab's volatile preview origin is admitted per
+// the outside browser, also when it goes by another name. A cloud tab's volatile preview origin is admitted per
 // iframe with renewal tied to the tab. Volatile origins (cloud and contained
 // agent previews) are refused at every navigation so an existing admission can
 // never be widened to a second window.
@@ -27,6 +27,8 @@ import { BrowserWindow, screen, shell, type WebContents } from "electron";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { leadsToThisComputer } from "../shared/loopback-url";
+import { keepFramesAway } from "./elsewhere-frames";
+import { leadsHere } from "./this-computer";
 import { setCommand } from "./ipc/router";
 import { isOwnedMainRendererFrame } from "./preview-frame-ipc-authority";
 import { previewFrameAuthorizations } from "./preview-frame-authorizations";
@@ -159,7 +161,8 @@ function hardenContents(contents: WebContents, elsewhere: () => boolean): void {
   // opens in the user's real browser.
   contents.setWindowOpenHandler(({ url }) => {
     const externalUrl = normalizeExternalHttpUrl(url);
-    if (externalUrl && !(elsewhere() && leadsToThisComputer(externalUrl))) void shell.openExternal(externalUrl);
+    if (externalUrl && !elsewhere()) void shell.openExternal(externalUrl);
+    else if (externalUrl) void leadsHere(contents.session, externalUrl).then(here => { if (!here) void shell.openExternal(externalUrl); });
     return { action: "deny" };
   });
   contents.on("will-frame-navigate", (details) => {
@@ -212,7 +215,9 @@ function createPreviewWindow(request: ParsedRequest): BrowserWindow {
   });
   rendererProcessOwners.track(win.webContents, "Browser preview");
   requests.set(win, request);
-  hardenContents(win.webContents, () => requests.get(win)?.elsewhere !== false);
+  const elsewhere = () => requests.get(win)?.elsewhere !== false;
+  hardenContents(win.webContents, elsewhere);
+  keepFramesAway(win.webContents, () => elsewhere() ? () => {} : null);
   win.webContents.on("page-title-updated", (event, title) => {
     event.preventDefault();
     if (!win.isDestroyed()) win.setTitle(previewWindowTitle(title, win.webContents.getURL()));
@@ -237,13 +242,20 @@ function createPreviewWindow(request: ParsedRequest): BrowserWindow {
 
 export function openBrowserPreviewWindow(
   args: Record<string, unknown>,
-): BrowserPreviewWindowResult {
+): BrowserPreviewWindowResult | Promise<BrowserPreviewWindowResult> {
   if (!mainWindowRef || mainWindowRef.isDestroyed()) {
     return { ok: false, reason: "unavailable" };
   }
   const request = parseBrowserPreviewWindowRequest(args);
   if (typeof request === "string") return { ok: false, reason: request };
+  if (!request.elsewhere) return show(request);
+  // Asked before there is a window, so none opens only to stay blank.
+  return leadsHere(mainWindowRef.webContents.session, request.url)
+    .then(here => here ? { ok: false, reason: "cloud-preview-unsupported" } : show(request));
+}
 
+function show(request: ParsedRequest): BrowserPreviewWindowResult {
+  if (!mainWindowRef || mainWindowRef.isDestroyed()) return { ok: false, reason: "unavailable" };
   const existing = windows.get(request.key);
   if (existing && !existing.isDestroyed()) {
     const shown = requests.get(existing)?.url;

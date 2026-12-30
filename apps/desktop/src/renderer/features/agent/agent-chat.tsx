@@ -2360,6 +2360,9 @@ function AgentChatBody({
     removeAttachmentBySourceKey: unstageAttachment,
     stagedSourceKeys,
     clear: clearComposerEditor,
+    followSent,
+    unfollowSent,
+    takeOutSent,
     setContent: setComposerContent,
     appendText: appendComposerText,
     focus: focusComposer,
@@ -4015,6 +4018,21 @@ function AgentChatBody({
     });
   };
 
+  /** The composer's message is out: only what came in since stays there, and is the chat's draft now. True: nothing did. */
+  const releaseSent = (): boolean => {
+    const sent = takeOutSent();
+    if (!sent) return false;
+    // An earlier message that only shows there is no draft yet.
+    const left = recallRef.current?.shown() ? null : sent.left, had = composerLiveRef.current.json, open = !composerEditor?.isDestroyed;
+    const draft = left ? { text: left.displayText, attachments: left.attachments, json: left.json } : { text: "", attachments: [], json: null };
+    composerLiveRef.current = draft;
+    if (!chatId) return !left;
+    if (open) setLiveChatDraft(chatId, { ...draft });
+    // Once this composer is gone, a newer one may have saved the draft.
+    if (left && (open || useWorkspaceStore.getState().chatComposerDrafts[chatId]?.json === had)) dispatch({ type: "SET_CHAT_DRAFT", chatId, draft });
+    return !left;
+  };
+
   const runSend = async (
     override?: string,
     extras?: {
@@ -4115,6 +4133,8 @@ function AgentChatBody({
       transcriptParkedChatRef.current = null;
     }
     const snapshot = parked?.snapshot ?? (override === undefined ? serializeComposerState() : null);
+    // Its files can take a while, and the person writes on meanwhile.
+    if (fromComposer) followSent();
     const localAttachments: ComposerAttachment[] = snapshot?.attachments ?? [];
     const attachmentsToEncode = [
       ...localAttachments,
@@ -4203,12 +4223,9 @@ function AgentChatBody({
         if (parkedPlanReview) setDismissedPlanReview(parkedPlanReview.id);
         extras?.onDurable?.();
         extras?.onCommitted?.();
-        const unchanged = fromComposer && snapshot && isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json);
-        if (unchanged) {
-          clearComposerEditor();
-        }
+        const emptied = fromComposer && releaseSent();
         if (parked) releaseParked();
-        else if (sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, submittedUnchanged: !!unchanged }))
+        else if (sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, emptied }))
           dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
       };
       await session.sendPrompt(queued.text, queued.displayText, queued.attachments, queued.bubbleAttachments, queued.segments, releaseSubmittedComposer, queued.cloudQueue, wakeIntent,
@@ -4398,16 +4415,12 @@ function AgentChatBody({
       undefined,
       extras?.followUpBehavior ?? getFollowUpBehavior(),
     );
-    const submittedDraftUnchanged = fromComposer && snapshot &&
-      isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json);
-    if (submittedDraftUnchanged) {
-      clearComposerEditor();
-    }
+    const emptied = fromComposer && releaseSent();
     // Drop any stashed draft for this chat —
     // the user just sent it. Defensive against the cleanup-on-unmount
     // path racing the post-send empty state. A parked row leaves once the
     // session accepts it (submit), so a refused one keeps its row and Retry.
-    if (!parked && chatId && sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, submittedUnchanged: !!submittedDraftUnchanged })) {
+    if (!parked && chatId && sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, emptied })) {
       dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
     }
     // Arm the send-jump after every early return, so slash commands and refused
@@ -4498,6 +4511,7 @@ function AgentChatBody({
       return false;
     } finally {
       sendInFlightRef.current = false;
+      unfollowSent();
     }
   };
 

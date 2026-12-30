@@ -122,6 +122,7 @@ import {
   browserShortcutAllowed,
 } from "../../../features/browser/browser-shortcuts";
 import { forgetBrowserTabFavicon } from "../../../features/browser/browser-tab-favicon-store";
+import { browserFrameName } from "../../../features/browser/browser-frame-name";
 import { publishBrowserTabLoading } from "../../../features/browser/browser-tab-loading-store";
 import {
   AnnotateFrameLayer,
@@ -1198,7 +1199,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     (entry) => entry.key === floatKey,
   )?.viewport;
   const live = active || floating;
-  const frameName = `zeros-browser-${tab.id}`;
+  const frameName = browserFrameName(tab.id, scope);
   // Annotate (features/browser/use-annotate-session.ts) is set up below, once
   // Canvas mode is known; these refs hand it the page's pin messages.
   const annotateLiveRef = useRef(false);

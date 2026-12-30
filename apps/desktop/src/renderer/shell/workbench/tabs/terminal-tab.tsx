@@ -53,7 +53,7 @@ import {
 } from "../first-panel";
 import { TerminalPanelResizer } from "../../terminal/terminal-panel-resizer";
 import { RetainedTerminalSurface } from "../../terminal/retained-terminal-surface";
-import { setTerminalRunCommands } from "../../terminal/terminal-chat-output";
+import { setTerminalRuns } from "../../terminal/terminal-chat-output";
 import { addTerminalOutputToChat } from "../../terminal/terminal-chat-attach";
 import { CloudTerminalIndicator } from "../../terminal/cloud-terminal-indicator";
 import {
@@ -397,9 +397,9 @@ export function TerminalPanel({
   const runControl = useRunControl(folderKey, chatCwd, surfaceActive, mainTab?.terminalId ?? panelTab?.terminalId);
   const openEnvironment = useOpenScriptsSettings("environment");
   const { actions, actionsReady, runIdFor, startRun, stopRun } = runControl;
-  // A Run tab's output goes to a chat after the command that produced it.
+  // A Run tab's output goes to a chat under its name, after the command that produced it.
   useEffect(() => {
-    setTerminalRunCommands(actions.map((action) => [runIdFor(action.id), action.command] as const));
+    setTerminalRuns(actions.map((action) => [runIdFor(action.id), action] as const));
   }, [actions, runIdFor]);
   const {
     statuses: localStatuses,

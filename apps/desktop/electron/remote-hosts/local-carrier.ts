@@ -93,6 +93,7 @@ export function openHostAt(profile: string): AdmittedChannel {
     ended,
     listen(receive) { stdout.on("data", receive); },
     send(bytes) { stdin.write(bytes); },
+    get onTheWay() { return stdin.writableLength; },
     close() { stdin.end(); },
   };
 }
