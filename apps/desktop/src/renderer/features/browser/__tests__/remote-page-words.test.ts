@@ -5,7 +5,7 @@ import { insteadOfPage, offlineWords, rightWords, type PageComputer } from "../r
 
 const studio: PageComputer = { name: "studio-linux", reach: "here" };
 const page = (change: Partial<RemotePageState> = {}): RemotePageState => ({
-  tab: "t", url: "http://localhost:5173/cart", title: "Your cart", favicon: null, loading: false, arriving: false, stands: true, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, ...change,
+  tab: "t", url: "http://localhost:5173/cart", title: "Your cart", favicon: null, loading: false, arriving: false, stands: true, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, loaded: 1, ...change,
 });
 const refused = (why: PageReason, until?: number) => insteadOfPage(page({ stands: false, refused: { why, ...(until !== undefined && { until }) } }), studio);
 const OFFLINE = { why: "offline", words: "studio-linux is offline. The page loads again when it’s back." };

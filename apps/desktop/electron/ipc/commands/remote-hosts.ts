@@ -628,6 +628,9 @@ export const remoteHostsPage: CommandHandler = async (args, event) => {
     case "closing": return await tab?.closing() ?? true;
     case "close": tabs.close(asked.tab); return true;
     case "inspect": return tab?.inspect() ?? false;
+    case "inject": tab?.inject(); return !!tab;
+    case "say": tab?.say(asked.message); return !!tab;
+    case "part": return await tab?.part(asked.rect, asked.fit) ?? {};
     case "trust": return tab?.trust() ?? false;
     case "color": return await tab?.color(asked.to === "system" ? null : asked.to) ?? false;
     case "sign-in": return tab?.signIn(asked.origin, asked.username, asked.password) ?? false;

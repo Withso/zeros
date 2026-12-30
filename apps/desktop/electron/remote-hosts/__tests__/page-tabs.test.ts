@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { WebContentsView } from "electron";
 import { expect, it, vi } from "vitest";
-import { REMOTE_PAGE_EVENT, type RemotePageState } from "../../../shared/remote-pages";
+import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type RemotePageState } from "../../../shared/remote-pages";
 import { PageRefused } from "../page-line";
 import { PageTabs, type PageTabsDeps } from "../page-tabs";
 import type { PageHome, PageTab } from "../remote-pages";
@@ -18,7 +18,10 @@ class Contents extends EventEmitter {
   url = "";
   emulated: number | null = null;
   popup: ((details: { url: string }) => { action: string }) | null = null;
-  readonly mainFrame = { framesInSubtree: [] as { origin: string }[], executeJavaScript: (code: string) => code.startsWith("new Promise") ? new Promise(done => { this.report = done; }) : Promise.resolve(void this.calls.push("script")) };
+  says: ((said: string[]) => void) | null = null;
+  /** Its picker's world. */
+  executeJavaScriptInIsolatedWorld(_world: number, [{ code }]: [{ code: string }]) { return code.startsWith("new Promise") ? new Promise(done => { this.says = done; }) : Promise.resolve(); }
+  readonly mainFrame = { get origin() { return this.framesInSubtree[0]?.origin ?? "null"; }, framesInSubtree: [] as { origin: string }[], executeJavaScript: (code: string) => code.startsWith("new Promise") ? new Promise(done => { this.report = done; }) : Promise.resolve(void this.calls.push("script")) };
   report: ((said: unknown) => void) | null = null;
   readonly navigationHistory = { canGoBack: () => true, canGoForward: () => false, goBack: () => { this.calls.push("back"); }, goForward: () => { this.calls.push("forward"); } };
   setWindowOpenHandler(open: Contents["popup"]) { this.popup = open; }
@@ -70,7 +73,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
       },
     },
     allowed: async () => {}, closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
-    window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture",
+    window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture", part: async () => ({ ok: false, error: "none" }),
     dress: (contents, openHere, onScreen) => { const sight = { now: onScreen, gone: 0 }; seen.push(sight); links.push(openHere); (contents as unknown as Contents).calls.push("dressed"); return { outOfSight: () => { sight.gone += 1; }, appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
     media: null, ...change,
   });
@@ -578,4 +581,53 @@ it("ends every page with the window or the person, and tells nobody of it", asyn
   w.tabs.leave();
   await w.state();
   expect([page.gone, w.shown.size, w.tabs.get(at.tab), w.told.length]).toEqual([true, 0, undefined, before]);
+});
+
+it("puts the picker into each page once it has loaded, and passes on what that says with whose page it is", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/cart"), picks = () => w.told.filter(([name]) => name === REMOTE_PAGE_PICKER_EVENT).map(([, payload]) => payload), scripts = () => page.calls.filter(call => call === "script").length;
+  page.starts("http://localhost:5173/cart");
+  page.comes("http://localhost:5173/cart");
+  expect(await w.state()).toMatchObject({ loaded: 0 });
+  expect(scripts()).toBe(0);
+  page.settles();
+  expect([(await w.state()).loaded, scripts()]).toEqual([1, 1]);
+  page.says!(['{"type":"zeros:picker:ready"}']);
+  await vi.waitFor(() => expect(picks()).toEqual([{ tab: at.tab, origin: "http://localhost:5173", keys: true, said: ['{"type":"zeros:picker:ready"}'] }]));
+  // A frame in it that loads again leaves what was picked alone.
+  page.settles();
+  expect([(await w.state()).loaded, scripts()]).toEqual([1, 1]);
+  // Asked for a file to save, the page stays, and with it its picker.
+  page.starts("http://localhost:5173/big.zip");
+  page.settles();
+  expect((await w.state()).loaded).toBe(1);
+  page.starts("http://localhost:5173/pay");
+  page.comes("http://localhost:5173/pay");
+  expect((await w.state()).loaded).toBe(0);
+  page.settles();
+  expect([(await w.state()).loaded, scripts()]).toEqual([2, 2]);
+  // Said as it was closed.
+  w.tabs.close(at.tab);
+  page.says?.(['{"type":"zeros:picker:exited"}']);
+  await new Promise(done => setTimeout(done, 40));
+  expect(picks()).toHaveLength(1);
+});
+
+it("gives a picture of a part of the page and of nothing beside it, however small the page is drawn", async () => {
+  const parts: unknown[] = [], w = world({ part: async (_contents, region, fit) => { parts.push([region, fit]); return { ok: true, dataUrl: "data:part" }; } });
+  const { page } = await w.open("http://localhost:5173/cart");
+  page.comes("http://localhost:5173/cart");
+  expect(await w.tab().part({ x: 0, y: 0, width: 10, height: 10 }, false)).toEqual({});
+  w.tab().show(place);
+  expect(await w.tab().part({ x: 780, y: 10, width: 100, height: 40 }, false)).toEqual({ dataUrl: "data:part", box: { x: 780, y: 10, width: 20, height: 40 } });
+  // It floats at half its size. The page's own pixels are the ones it says.
+  w.tab().show({ bounds: { x: 0, y: 0, width: 400, height: 250 }, scale: 0.5 });
+  expect(await w.tab().part({ x: 100, y: 100, width: 200, height: 1_000 }, true)).toEqual({ dataUrl: "data:part", box: { x: 100, y: 100, width: 200, height: 400 } });
+  // Something of the app lies over it: it's the same page.
+  w.tab().hide();
+  expect(await w.tab().part({ x: 0, y: 0, width: 50, height: 50 }, false)).toMatchObject({ dataUrl: "data:part" });
+  expect(parts).toEqual([[{ x: 780, y: 10, width: 20, height: 40 }, false], [{ x: 50, y: 50, width: 100, height: 200 }, true], [{ x: 0, y: 0, width: 25, height: 25 }, false]]);
+  expect(await w.tab().part({ x: 900, y: 0, width: 50, height: 50 }, false)).toEqual({});
+  page.gone = true;
+  page.emit("destroyed");
+  expect(await w.tab().part({ x: 0, y: 0, width: 50, height: 50 }, false)).toEqual({});
 });
