@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -83,19 +83,24 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("w
   }, 30_000);
 
   // A listener of another account takes a computer where a test may become one, as GitHub's Linux is.
-  it.runIf(process.platform === "linux" && process.getuid!() !== 0 && spawnSync("sudo", ["-n", "true"]).status === 0)("knows Zeros of another account, and that account's own server", async () => {
+  it.runIf(process.platform === "linux" && process.getuid!() !== 0 && spawnSync("sudo", ["-n", "true"]).status === 0)("opens another account's own server, also beside its Zeros", async () => {
     const dir = folder(), ports = new PortListeners(), script = join(dir, "zeros.cjs"), mine = `process.stdin.resume().on('end',()=>process.exit());${SERVER}`;
-    writeFileSync(script, mine);
+    writeFileSync(script, mine); chmodSync(dir, 0o755);
     /** Ends with its input, since nobody else may end it. */
-    const root = async (args: string[]) => {
-      const child = spawn("sudo", ["-n", "env", "ON=127.0.0.1", process.execPath, ...args], { stdio: ["pipe", "pipe", "inherit"] }), over = new Promise<void>(resolve => child.once("exit", () => resolve()));
+    const other = async (args: string[], account: string[] = []) => {
+      const child = spawn("sudo", ["-n", ...account, "env", "ON=127.0.0.1", process.execPath, ...args], { stdio: ["pipe", "pipe", "inherit"] }), over = new Promise<void>(resolve => child.once("exit", () => resolve()));
       cleanups.push(() => { child.stdin.end(); return over; });
-      return new Promise<number>(resolve => child.stdout.once("data", (line: Buffer) => resolve(Number(line))));
+      return { port: await new Promise<number>(resolve => child.stdout.once("data", (line: Buffer) => resolve(Number(line)))) };
     };
-    const alone = await root(["-e", mine]);
-    expect((await ports.look(alone, 4))?.owner).toBe("theirs");
-    const zeros = await root([script, "host", "run"]);
-    expect((await ports.look(zeros, 4))?.owner).toBe("zeros");
+    const owner = async (port: number) => (await ports.look(port, 4))?.owner;
+    const page = await other(["-e", mine]);
+    expect(await owner(page.port)).toBe("theirs");
+    // An account that runs nothing but Zeros: no guess.
+    const alone = ["setpriv", "--reuid=54321", "--regid=54321", "--clear-groups"], zeros = await other([script, "host", "run"], alone);
+    expect(await owner(zeros.port)).toBe("zeros");
+    // A container's port is held by one of root's many programs, and Zeros may be another.
+    await other([script, "host", "run"]);
+    expect(await owner((await other(["-e", mine])).port)).toBe("theirs");
   }, 30_000);
 });
 
@@ -119,6 +124,15 @@ it("takes several at one port for the worst of them, and asks again about one it
   owners.b = "theirs";
   expect((await ports.look(1, 4))?.owner).toBe("theirs");
   listening = [...listening, { id: "c", port: 1, families: [4] }];
+  expect((await ports.look(1, 4))?.owner).toBe("zeros");
+});
+
+it("lets nobody wait for a guess it made before", async () => {
+  let asked = 0, owner: "guess" | "zeros" = "guess";
+  const ports = new PortListeners({ look: async () => [{ id: "a", port: 1, families: [4] }], owner: async () => { asked++; return owner; } });
+  expect((await Promise.all([ports.look(1, 4), ports.look(1, 4)])).map(look => look?.owner)).toEqual(["theirs", "theirs"]);
+  expect([asked, ports.known(1, 4)]).toEqual([1, null]);
+  owner = "zeros";
   expect((await ports.look(1, 4))?.owner).toBe("zeros");
 });
 

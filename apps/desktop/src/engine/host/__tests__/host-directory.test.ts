@@ -165,6 +165,7 @@ describe("an enrolled host", () => {
     const { arun, priya } = host.people;
     const mine = await turnOf(host, arun, await workspaceOf(host, arun));
     const theirs = await turnOf(host, priya, await workspaceOf(host, priya));
+    expect([host.arun, host.priya].map(({ accountId }) => host.services.adapter["deps"].access!.others!(accountId))).toEqual([true, true]);
     host.told.length = 0;
     const order: string[] = [];
     host.services.controllers.onChange(id => { order.push(`told ${host.services.adapter.hasTurnFor(id)}`); });
@@ -178,6 +179,8 @@ describe("an enrolled host", () => {
     expect(host.told).toEqual([priya.controllerId]);
     expect(await list(host, priya)).toEqual({ ok: false, reason: "not-a-member" });
     expect(host.port.turns.get(mine.turnId)?.running).toBe(true);
+    // Nobody else can use this computer any more.
+    expect(host.services.adapter["deps"].access!.others!(host.arun.accountId)).toBe(false);
     expect(await list(host, arun)).toMatchObject({ ok: true });
   });
 

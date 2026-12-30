@@ -1,7 +1,8 @@
 import { connect as connectTo, type Socket } from "node:net";
-import { inflateRawSync } from "node:zlib";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { PREVIEW_LIMITS, type PREVIEW_CUTS, type PreviewAppPart, type PreviewHostPart, type PreviewUnreadable } from "@zeros/protocol/remote-previews";
 import { PortListeners, type LoopbackFamily } from "./port-listeners";
+import type { PreviewShare } from "./preview-share";
 
 /** Why not, in a word: one of the protocol's, or the one with which this computer refuses the device everything. */
 export type PreviewWord = (typeof PREVIEW_CUTS)[number] | (string & {});
@@ -12,9 +13,13 @@ export interface PreviewLine {
   /** Who asks for a page there, before anything is done for them. */
   who(workspaceId: string): { account: string } | { reason: PreviewWord };
   right(workspaceId: string): Promise<PreviewRight | { reason: PreviewWord }>;
-  send(part: PreviewHostPart): void;
+  send(parts: PreviewHostPart[]): void;
   /** Whether it takes more now. */
   room(): boolean;
+  /** It goes over the Relay, which counts what it carries. */
+  relayed?: boolean;
+  /** Whether anybody but this person can use this computer now. */
+  others?(account: string): boolean;
 }
 export interface PreviewChannel { take(parts: readonly (PreviewAppPart | PreviewUnreadable)[]): void; close(): void }
 
@@ -34,7 +39,19 @@ export const PREVIEW_HOST_LIMITS = Object.freeze({
 });
 /** What fits a frame as it is, with everything around it. */
 const PIECE = 47 * 1024;
+/** Around the parts of a frame, and around the bytes of one part. */
+const AROUND_FRAME = 40, AROUND_PART = 80;
+/** With less room than this left, a frame goes as it is. */
+const WORTH_FILLING = 4 * 1024;
+/** Below this, packing gains nothing. After a piece that didn't get smaller, this many go as they are. */
+const TINY = 256, DULL = 15;
+/** An app that lets this many words wait doesn't listen. Its line takes them in any case, and ends once it has too much. */
+const MANY_WORDS = 1_024;
+/** What servers say within this time goes together. */
+const GATHER_MS = 5;
 const RETRY_MS = 20;
+/** Packing holds up the whole program, so other work gets its turn after this long. */
+const TURN_MS = 8;
 const NOTHING = Buffer.alloc(0);
 const NOBODY = new Set(["ECONNREFUSED", "EADDRNOTAVAIL", "ENETUNREACH", "EHOSTUNREACH", "EAFNOSUPPORT"]);
 /** The only two addresses that anything here ever connects to. */
@@ -64,10 +81,16 @@ export class HostPreviews {
   /** Each one until its socket is closed, whatever its app still knows of it. */
   readonly connections = new Set<Connection>();
   private waiting = 0;
+  /** In the order in which they have their turn. */
   private readonly channels = new Set<Channel>();
   private readonly timer = setInterval(() => this.recheck(), 1_000);
+  private readonly saving = setInterval(() => this.share?.save(), 60_000);
+  private turn: { at: number; timer: ReturnType<typeof setTimeout> } | null = null;
 
-  constructor(readonly ports: Pick<PortListeners, "known" | "look"> = new PortListeners(), readonly limits: { readonly [name in keyof typeof PREVIEW_HOST_LIMITS]: number } = PREVIEW_HOST_LIMITS) { this.timer.unref(); }
+  constructor(readonly share: PreviewShare | null = null, readonly ports: Pick<PortListeners, "known" | "look"> = new PortListeners(), readonly limits: { readonly [name in keyof typeof PREVIEW_HOST_LIMITS]: number } = PREVIEW_HOST_LIMITS) {
+    this.timer.unref();
+    this.saving.unref();
+  }
 
   open(line: PreviewLine): PreviewChannel {
     const channel: Channel = new Channel(this, line, () => this.channels.delete(channel));
@@ -75,8 +98,61 @@ export class HostPreviews {
     return channel;
   }
 
+  /** Something waits to be said, on whichever line. */
+  wake(after = GATHER_MS): void {
+    const at = performance.now() + after;
+    if (this.turn && this.turn.at <= at) return;
+    if (this.turn) clearTimeout(this.turn.timer);
+    this.turn = { at, timer: setTimeout(() => { this.turn = null; this.say(); }, after) };
+  }
+
+  /** One frame for each person in turn, so that a large page of one doesn't hold up another's. */
+  private say(): void {
+    const until = performance.now() + TURN_MS;
+    let later: number, next: Channel | undefined;
+    do {
+      later = Infinity;
+      next = undefined;
+      for (const channel of this.channels) {
+        if (!channel.waits) continue;
+        // A line doesn't say when it has room again.
+        const wait = !channel.line.room() ? RETRY_MS : channel.line.relayed ? this.share?.wait() ?? 0 : 0;
+        if (!wait) { next = channel; later = 0; break; }
+        later = Math.min(later, wait);
+      }
+      if (!next) break;
+      const bytes = next.frame(until);
+      if (next.line.relayed && next.account) this.share?.sent(bytes, next.account);
+      this.hadTurn(next);
+      if (!bytes) { later = RETRY_MS; break; }
+    } while (performance.now() < until);
+    this.pause();
+    if (later !== Infinity) this.wake(later);
+  }
+
+  /** The next turn is somebody else's, however many lines this person has. */
+  private hadTurn(channel: Channel): void {
+    const theirs = [...this.channels].filter(other => other !== channel && other.account !== null && other.account === channel.account);
+    // It may have closed while it was written to.
+    for (const one of [...theirs, channel]) if (this.channels.delete(one)) this.channels.add(one);
+  }
+
+  /** Ends the pages of whoever had their part of the day. What goes no way over the Relay goes on. */
+  pause(): void {
+    if (!this.share) return;
+    const answers = new Map<string, ReturnType<PreviewShare["paused"]>>();
+    for (const connection of [...this.connections]) {
+      if (connection.over || !connection.relayed) continue;
+      const { account } = connection;
+      if (!answers.has(account)) answers.set(account, connection.paused());
+      const paused = answers.get(account);
+      if (paused) connection.end("paused", paused.resetIn);
+    }
+  }
+
   /** Ends what its person may no longer open. */
   recheck(): void {
+    this.pause();
     const answers = new Map<PreviewRight, PreviewWord | null>();
     for (const connection of [...this.connections]) {
       const { right } = connection;
@@ -89,6 +165,9 @@ export class HostPreviews {
 
   close(): void {
     clearInterval(this.timer);
+    clearInterval(this.saving);
+    if (this.turn) clearTimeout(this.turn.timer);
+    this.share?.save();
     for (const channel of [...this.channels]) channel.close();
     for (const connection of [...this.connections]) connection.drop();
   }
@@ -130,16 +209,29 @@ const refusal = (right: PreviewRight): PreviewWord | null => {
 };
 
 class Channel implements PreviewChannel {
+  /** Whose line it is, known once they ask for a page. */
+  account: string | null = null;
   private last = 0;
   private closed = false;
   readonly open = new Map<number, Connection>();
   private readonly rights = new Map<string, { right: PreviewRight; at: number }>();
   private readonly asking = new Map<string, Promise<PreviewRight | { reason: PreviewWord }>>();
-  private retry: ReturnType<typeof setTimeout> | null = null;
+  /** What was said and isn't a server's bytes. Whatever was said of the same connection before is in an earlier frame. */
+  private readonly words: PreviewHostPart[] = [];
+  /** Whose server said something that the app takes, in the order in which they have their turn. */
+  private readonly ready = new Set<Connection>();
+  /** It didn't fit the last frame. */
+  private left: { part: PreviewHostPart; size: number } | null = null;
 
   constructor(readonly previews: HostPreviews, readonly line: PreviewLine, private readonly gone: () => void) {}
 
   take(parts: readonly (PreviewAppPart | PreviewUnreadable)[]): void {
+    const bytes = parts.reduce((sum, part) => sum + AROUND_PART + (part.kind === "data" ? part.bytes.length : 0), AROUND_FRAME);
+    this.takeEach(parts);
+    if (this.line.relayed && this.account) this.previews.share?.heard(bytes, this.account);
+  }
+
+  private takeEach(parts: readonly (PreviewAppPart | PreviewUnreadable)[]): void {
     for (const part of parts) {
       if (this.closed) return;
       const connection = this.open.get(part.id);
@@ -155,7 +247,6 @@ class Channel implements PreviewChannel {
 
   close(): void {
     this.closed = true;
-    if (this.retry) clearTimeout(this.retry);
     for (const connection of [...this.open.values()]) connection.drop();
     this.gone();
   }
@@ -165,20 +256,28 @@ class Channel implements PreviewChannel {
     if (connection) return connection.end("failed");
     if (id <= this.last) return;
     this.last = id;
-    this.line.send({ kind: "refused", id, reason: "failed" });
+    this.say({ kind: "refused", id, reason: "failed" });
   }
 
   private begin({ id, workspaceId, port, family }: Extract<PreviewAppPart, { kind: "open" }>, used?: Connection): void {
     // Its number was used before: whatever this belongs to can't go on.
     if (used) return used.end("failed");
-    const refuse = (reason: PreviewWord) => this.line.send({ kind: "refused", id, reason });
+    const refuse = (reason: PreviewWord, resetIn?: number) => this.say({ kind: "refused", id, reason, ...(resetIn !== undefined && { resetIn }) });
     if (id <= this.last) return refuse("failed");
     this.last = id;
     let who: ReturnType<PreviewLine["who"]>;
     try { who = this.line.who(workspaceId); } catch { who = { reason: "failed" }; }
     if ("reason" in who) return refuse(who.reason);
+    this.account = who.account;
+    const paused = this.paused();
+    if (paused) return refuse("paused", paused.resetIn);
     if (!this.previews.admit(who.account)) return refuse("too-many");
     void new Connection(this, id, who.account, port, family ? [family] : [6, 4]).start(workspaceId).catch(() => this.open.get(id)?.end("failed"));
+  }
+
+  paused(): { resetIn?: number } | null {
+    const { account, line } = this;
+    return line.relayed && account !== null && this.previews.share?.paused(account, line.others?.(account) ?? false) || null;
   }
 
   /** The workspace's checkout is looked at once for all that a page opens at a time, and again behind the back of those that come later. */
@@ -201,12 +300,50 @@ class Channel implements PreviewChannel {
     return asked;
   }
 
-  /** The line is full, and doesn't say when it has room again. */
-  waitForRoom(): void {
-    this.retry ??= setTimeout(() => {
-      this.retry = null;
-      for (const connection of [...this.open.values()]) connection.pump();
-    }, RETRY_MS);
+  get waits(): boolean { return !this.closed && (this.words.length > 0 || this.ready.size > 0 || !!this.left); }
+
+  say(part: PreviewHostPart): void {
+    if (this.closed) return;
+    this.words.push(part);
+    if (this.words.length > MANY_WORDS) this.frame(0);
+    this.previews.wake();
+  }
+
+  /** `connection` has something to say, or has nothing any more. */
+  speaks(connection: Connection, something: boolean): void {
+    if (!something) this.ready.delete(connection);
+    else if (!this.closed) { this.ready.add(connection); this.previews.wake(); }
+  }
+
+  /** Sends one frame of what waits, and says how large it was. After `until` it packs no more into it. */
+  frame(until: number): number {
+    const parts: PreviewHostPart[] = [];
+    let size = AROUND_FRAME;
+    const fits = (part: PreviewHostPart, more: number) => {
+      if (size + more > PREVIEW_LIMITS.frame) return false;
+      parts.push(part);
+      size += more;
+      return true;
+    };
+    if (this.left) fits(this.left.part, this.left.size);
+    this.left = null;
+    while (parts.length < PREVIEW_LIMITS.parts) {
+      const [word] = this.words;
+      if (word) {
+        if (!fits(word, JSON.stringify(word).length + 1)) break;
+        this.words.shift();
+        continue;
+      }
+      const [connection] = this.ready;
+      if (!connection || PREVIEW_LIMITS.frame - size < WORTH_FILLING || (parts.length && performance.now() > until)) break;
+      // It goes to the end of the row when it has more.
+      this.ready.delete(connection);
+      const part = connection.next(), more = AROUND_PART + part.bytes.length;
+      if (!fits(part, more)) { this.left = { part, size: more }; break; }
+    }
+    if (!parts.length) return 0;
+    this.line.send(parts);
+    return size;
   }
 }
 
@@ -229,13 +366,18 @@ class Connection {
   /** Its bytes that wait here, in either direction. */
   waits = 0;
   private said = false;
+  /** So many pieces go without a try to pack them. */
+  private dull = 0;
   private ended = { app: false, server: false };
-  private over = false;
+  over = false;
 
   constructor(private readonly channel: Channel, readonly id: number, readonly account: string, private readonly port: number, private readonly families: readonly LoopbackFamily[]) {
     channel.open.set(id, this);
     channel.previews.connections.add(this);
   }
+
+  get relayed(): boolean { return this.channel.line.relayed === true; }
+  paused(): { resetIn?: number } | null { return this.channel.paused(); }
 
   async start(workspaceId: string): Promise<void> {
     const right = await this.channel.right(workspaceId);
@@ -285,7 +427,7 @@ class Connection {
   private stand(socket: Socket): void {
     this.trying = null;
     this.socket = socket;
-    this.channel.line.send({ kind: "opened", id: this.id });
+    this.channel.say({ kind: "opened", id: this.id });
     socket.on("readable", () => this.pump());
     socket.on("end", () => { this.said = true; this.pump(); });
     // It also closes once both sides are done, while the last of what the server said may still wait here.
@@ -319,7 +461,7 @@ class Connection {
       this.taken += bytes.length;
       this.count();
       if (this.taken < PREVIEW_LIMITS.window / 2) return;
-      this.channel.line.send({ kind: "took", id: this.id, bytes: this.taken });
+      this.channel.say({ kind: "took", id: this.id, bytes: this.taken });
       this.taken = 0;
     });
   }
@@ -338,28 +480,35 @@ class Connection {
     this.pump();
   }
 
-  /** Hands on what the server said, as far as the app and its line take it. The rest waits, and then so does the server. */
+  /** Takes what the server said once the last of it went on. Until then the server waits. */
   pump(): void {
     const { socket } = this;
-    while (socket && !this.over && !this.ended.server) {
-      if (!this.rest.length) this.rest = socket.read() as Buffer | null ?? NOTHING;
-      if (!this.rest.length) {
-        if (!this.said) break;
-        this.ended.server = true;
-        this.channel.line.send({ kind: "end", id: this.id });
-        this.finish();
-        break;
-      }
-      const size = Math.min(this.rest.length, PIECE, this.window);
-      if (!size) break;
-      if (!this.channel.line.room()) { this.channel.waitForRoom(); break; }
-      const bytes = this.rest.subarray(0, size);
-      this.rest = this.rest.subarray(size);
-      this.window -= size;
-      this.used = Date.now();
-      this.channel.line.send({ kind: "data", id: this.id, bytes: bytes.toString("base64") });
+    if (!socket || this.over || this.ended.server) return;
+    if (!this.rest.length) this.rest = socket.read() as Buffer | null ?? NOTHING;
+    if (!this.rest.length && this.said) {
+      this.ended.server = true;
+      this.channel.say({ kind: "end", id: this.id });
+      this.finish();
     }
     this.count();
+    this.channel.speaks(this, !this.over && this.rest.length > 0 && this.window > 0);
+  }
+
+  /** The next piece for a frame. Only with something to say. */
+  next(): Extract<PreviewHostPart, { kind: "data" }> {
+    let bytes = this.rest.subarray(0, Math.min(PREVIEW_LIMITS.piece, this.window)), packed: Buffer | null = null;
+    if (this.dull > 0) this.dull--;
+    else if (bytes.length > TINY) {
+      // Each piece by itself: what one page can see of a size says nothing about another's bytes.
+      packed = deflateRawSync(bytes, { level: 3 });
+      if (packed.length > Math.min(PIECE, bytes.length * 0.9)) { packed = null; this.dull = DULL; }
+    }
+    if (!packed) bytes = bytes.subarray(0, PIECE);
+    this.rest = this.rest.subarray(bytes.length);
+    this.window -= bytes.length;
+    this.used = Date.now();
+    this.pump();
+    return { kind: "data", id: this.id, bytes: (packed ?? bytes).toString("base64"), ...(packed && { packed: true as const }) };
   }
 
   /** Both sides said everything. What the server hasn't read yet still reaches it. */
@@ -381,10 +530,10 @@ class Connection {
     this.channel.previews.connections.delete(this);
   }
 
-  end(reason: PreviewWord): void {
+  end(reason: PreviewWord, resetIn?: number): void {
     const { socket, over } = this;
     this.drop();
-    if (!over) this.channel.line.send({ kind: socket ? "cut" : "refused", id: this.id, reason });
+    if (!over) this.channel.say({ kind: socket ? "cut" : "refused", id: this.id, reason, ...(resetIn !== undefined && { resetIn }) });
   }
 
   private forget(): void {
@@ -392,6 +541,7 @@ class Connection {
     this.held = [];
     this.rest = NOTHING;
     this.channel.open.delete(this.id);
+    this.channel.speaks(this, false);
     this.count();
   }
 }

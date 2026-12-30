@@ -1,11 +1,15 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { createServer, type AddressInfo, type Socket } from "node:net";
-import { deflateRawSync } from "node:zlib";
 import { spawn } from "node:child_process";
-import { readdirSync, readlinkSync } from "node:fs";
+import { mkdtempSync, readdirSync, readlinkSync, rmSync } from "node:fs";
+import { createServer, type AddressInfo, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PREVIEW_LIMITS, PreviewHostFrameSchema, type PreviewAppPart, type PreviewHostPart, type PreviewUnreadable } from "@zeros/protocol/remote-previews";
 import type { LoopbackFamily, PortLook } from "../port-listeners";
+import { encodeRemoteFrame } from "../../transport/remote-frames";
+import { PREVIEW_SHARE, PreviewShare } from "../preview-share";
 import { HostPreviews, PREVIEW_HOST_LIMITS, type PreviewLine, type PreviewWord } from "../previews";
 
 const cleanups: Array<() => unknown> = [];
@@ -25,15 +29,21 @@ async function serve(on: (socket: Socket) => void = () => {}, host = "127.0.0.1"
 function portsOf(look: (port: number, family: LoopbackFamily) => PortLook | null = port => ({ id: String(port), owner: "theirs" })) {
   return { known: vi.fn(() => null as PortLook | null), look: vi.fn(async (port: number, family: LoopbackFamily) => look(port, family)) };
 }
-function world({ ports = portsOf(), limits = {} as Partial<Record<keyof typeof PREVIEW_HOST_LIMITS, number>> } = {}) {
-  const previews = new HostPreviews(ports, { ...PREVIEW_HOST_LIMITS, ...limits });
+function world({ ports = portsOf(), share = null as PreviewShare | null, limits = {} as Partial<Record<keyof typeof PREVIEW_HOST_LIMITS, number>> } = {}) {
+  const previews = new HostPreviews(share, ports, { ...PREVIEW_HOST_LIMITS, ...limits });
   cleanups.push(() => previews.close());
   const app = (account = "ada", line: Partial<PreviewLine> = {}) => {
-    const said: PreviewHostPart[] = [], state = { refused: null as PreviewWord | null, room: true };
+    const said: PreviewHostPart[] = [], frames: PreviewHostPart[][] = [], state = { refused: null as PreviewWord | null, room: true };
     const channel = previews.open({
       who: () => ({ account }), right: async () => ({ refused: () => state.refused }), room: () => state.room,
       // Only what the protocol knows goes over the line.
-      send: part => { expect(PreviewHostFrameSchema.parse({ type: "preview", parts: [part] }).parts).toEqual([part]); said.push(part); }, ...line,
+      send: parts => {
+        const frame = { type: "preview", parts };
+        expect(PreviewHostFrameSchema.parse(frame)).toEqual(frame);
+        expect(encodeRemoteFrame(frame).length).toBeLessThanOrEqual(PREVIEW_LIMITS.frame + 4);
+        frames.push(parts);
+        said.push(...parts);
+      }, ...line,
     });
     let id = 0;
     const take = (...parts: Array<PreviewAppPart | PreviewUnreadable>) => channel.take(parts);
@@ -41,10 +51,10 @@ function world({ ports = portsOf(), limits = {} as Partial<Record<keyof typeof P
     const data = (at: number, bytes: string | Buffer, packed?: true) => take({ kind: "data", id: at, bytes: Buffer.from(bytes as string).toString("base64"), ...(packed && { packed }) });
     const of = (at: number) => said.filter(part => part.id === at);
     const kinds = (at: number) => of(at).map(part => part.kind).filter((kind, index, all) => kind !== all[index - 1]);
-    const got = (at: number) => Buffer.concat(of(at).flatMap(part => part.kind === "data" ? [Buffer.from(part.bytes, "base64")] : []));
+    const got = (at: number) => Buffer.concat(of(at).flatMap(part => part.kind === "data" ? [part.packed ? inflateRawSync(Buffer.from(part.bytes, "base64")) : Buffer.from(part.bytes, "base64")] : []));
     const over = (at: number) => vi.waitFor(() => { const last = of(at).at(-1)!; expect(["refused", "cut"], `${account} ${at}`).toContain(last?.kind); return { kind: last.kind, reason: (last as { reason?: string }).reason }; });
     const opened = (at: number) => vi.waitFor(() => expect(kinds(at)[0]).toBe("opened"));
-    return { channel, state, said, take, open, data, kinds, got, over, opened };
+    return { channel, state, said, frames, take, open, data, kinds, got, over, opened };
   };
   return { previews, app, ports };
 }
@@ -245,9 +255,9 @@ it("waits while the line is full, and goes on by itself", async () => {
   const server = await serve(socket => socket.end("later")), a = world().app();
   a.state.room = false;
   const id = a.open(server.port);
-  await a.opened(id);
+  await vi.waitFor(() => expect(server.sockets).toHaveLength(1));
   await pause(80);
-  expect(a.got(id).length).toBe(0);
+  expect(a.said).toEqual([]);
   a.state.room = true;
   await vi.waitFor(() => expect([a.got(id).toString(), a.kinds(id).at(-1)]).toEqual(["later", "end"]));
 });
@@ -311,12 +321,13 @@ it("keeps no more waiting than the computer can hold, at the cost of whoever has
   // A line that takes nothing: what the servers say waits here, and so in the end do they.
   a.state.room = false;
   const many = Array.from({ length: 20 }, () => a.open(fast.port));
-  await vi.waitFor(() => expect(a.said.filter(part => part.kind === "cut").length).toBeGreaterThan(0));
+  await vi.waitFor(() => expect(previews.connections.size).toBeLessThan(21));
   for (let sent = 0; sent < 20; sent++) { await pause(10); expect(waits()).toBeLessThanOrEqual(MB); }
-  expect(a.said.filter(part => part.kind === "cut").every(part => "reason" in part && part.reason === "made-room")).toBe(true);
   expect(b.said.map(part => part.kind)).toEqual(["opened"]);
   // Whoever was left gets everything, and nothing waits any more.
   a.state.room = true;
+  await vi.waitFor(() => expect(a.said.filter(part => part.kind === "cut")).toHaveLength(21 - previews.connections.size));
+  expect(a.said.filter(part => part.kind === "cut").every(part => "reason" in part && part.reason === "made-room")).toBe(true);
   const left = many.filter(id => a.kinds(id).at(-1) !== "cut"), told = new Map<number, number>();
   expect(left.length).toBeGreaterThan(5);
   await Promise.all(left.map(async id => { while (a.kinds(id).at(-1) !== "end") { const had = a.got(id).length; const more = had - (told.get(id) ?? 0); if (more) a.take({ kind: "took", id, bytes: more }); told.set(id, had); await pause(5); } }));
@@ -329,7 +340,7 @@ it("ends only the connection that a part it can't read belongs to, and answers o
   const server = await serve(), a = world().app(), id = a.open(server.port), stays = a.open(server.port);
   await Promise.all([a.opened(id), a.opened(stays)]);
   a.take({ kind: "unreadable", id }, { kind: "unreadable", id }, { kind: "unreadable", id: 9 }, { kind: "unreadable", id: 9 });
-  expect(a.said.slice(2)).toEqual([{ kind: "cut", id, reason: "failed" }, { kind: "refused", id: 9, reason: "failed" }]);
+  await vi.waitFor(() => expect(a.said.slice(2)).toEqual([{ kind: "cut", id, reason: "failed" }, { kind: "refused", id: 9, reason: "failed" }]));
   a.data(stays, "goes on");
   await vi.waitFor(() => expect(server.text()).toBe("goes on"));
 });
@@ -344,7 +355,128 @@ it("takes each number once, and drops what is said about one that is over", asyn
   a.take({ kind: "took", id, bytes: 5 }, { kind: "end", id }, { kind: "cut", id }, { kind: "cut", id: 99 });
   expect([a.said.length, server.text()]).toEqual([said, ""]);
   a.take({ kind: "open", id, workspaceId: HOME, port: server.port });
-  expect(a.said.at(-1)).toEqual({ kind: "refused", id, reason: "failed" });
+  await vi.waitFor(() => expect(a.said.at(-1)).toEqual({ kind: "refused", id, reason: "failed" }));
+});
+
+it("joins what several connections say at one time, packs it, and keeps each one's order", async () => {
+  const text = "export const answer = 42;\n".repeat(400), server = await serve(socket => socket.end(text)), a = world().app();
+  const ids = Array.from({ length: 30 }, () => a.open(server.port));
+  await vi.waitFor(() => expect(ids.every(id => a.kinds(id).at(-1) === "end")).toBe(true));
+  expect(ids.every(id => a.got(id).toString() === text && a.kinds(id).join() === "opened,data,end")).toBe(true);
+  // 90 words and pieces or more, in far fewer messages and bytes than that.
+  expect(a.said.length).toBeGreaterThanOrEqual(90);
+  expect(a.frames.length).toBeLessThan(30);
+  expect(JSON.stringify(a.frames).length).toBeLessThan(30 * text.length / 10);
+  // No piece holds anything of another connection: each unpacks by itself.
+  expect(a.said.filter(part => part.kind === "data" && part.packed).length).toBeGreaterThanOrEqual(30);
+});
+
+it("sends as they are what doesn't get smaller, and pieces too small to", async () => {
+  const noise = randomBytes(300 * 1024), a = world().app(), id = a.open((await serve(socket => socket.end(noise))).port);
+  let told = 0;
+  await vi.waitFor(() => { const had = a.got(id).length; if (had > told) { a.take({ kind: "took", id, bytes: had - told }); told = had; } expect(a.kinds(id).at(-1)).toBe("end"); }, { interval: 5 });
+  const small = a.open((await serve(socket => socket.end("a".repeat(200)))).port);
+  await vi.waitFor(() => expect(a.kinds(small).at(-1)).toBe("end"));
+  expect([a.got(id).equals(noise), a.said.some(part => part.kind === "data" && part.packed)]).toEqual([true, false]);
+});
+
+it("gives each line its turn, so that a large page of one person holds nobody else's up", async () => {
+  const large = await serve(socket => socket.end(randomBytes(4 * 1024 * 1024))), small = await serve(socket => socket.end("small"));
+  const root = mkdtempSync(join(tmpdir(), "zps-")); cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const { app } = world({ share: new PreviewShare(root) }), a = app("ada", { relayed: true }), b = app("ben", { relayed: true });
+  const taking = setInterval(() => { for (const id of ids) { const had = a.got(id).length - (told.get(id) ?? 0); if (had) { told.set(id, a.got(id).length); a.take({ kind: "took", id, bytes: had }); } } }, 5), told = new Map<number, number>();
+  cleanups.push(() => clearInterval(taking));
+  const ids = [1, 2, 3].map(() => a.open(large.port)), sent = () => ids.reduce((sum, id) => sum + a.got(id).length, 0);
+  await vi.waitFor(() => expect(sent()).toBeGreaterThan(500_000), { timeout: 5_000 });
+  const began = performance.now(), before = sent(), id = b.open(small.port);
+  await vi.waitFor(() => expect(b.kinds(id).at(-1)).toBe("end"), { interval: 5 });
+  expect(performance.now() - began).toBeLessThan(600);
+  // And the large one keeps to the pace of pages.
+  await pause(1_000);
+  expect((sent() - before) / ((performance.now() - began) / 1_000)).toBeLessThan(PREVIEW_SHARE.bytesPerSecond * 1.1);
+}, 20_000);
+
+it("pauses only what goes over the Relay once pages had their part of the day, and says until when", async () => {
+  const server = await serve(), share = { paused: vi.fn(() => null as { resetIn?: number } | null), wait: () => 0, sent: vi.fn(), heard: vi.fn(), save: vi.fn() };
+  const { app, previews } = world({ share: share as unknown as PreviewShare }), far = app("ada", { relayed: true }), near = app("ada");
+  const id = far.open(server.port), other = near.open(server.port);
+  await Promise.all([far.opened(id), near.opened(other)]);
+  expect([share.sent.mock.calls.length, share.heard.mock.calls.length]).toEqual([1, 1]);
+  share.paused.mockReturnValue({ resetIn: 5_000 });
+  previews.pause();
+  await vi.waitFor(() => expect(far.said.at(-1)).toEqual({ kind: "cut", id, reason: "paused", resetIn: 5_000 }));
+  const next = far.open(server.port);
+  await vi.waitFor(() => expect(far.said.at(-1)).toEqual({ kind: "refused", id: next, reason: "paused", resetIn: 5_000 }));
+  near.data(other, "goes on");
+  await vi.waitFor(() => expect(server.text()).toBe("goes on"));
+  previews.close();
+  expect(share.save).toHaveBeenCalled();
+});
+
+it("pauses the one who had their part, and tells the day's share whether others can use the computer", async () => {
+  const server = await serve(), share = { paused: vi.fn((account: string, others: boolean) => account === "ada" && others ? { resetIn: 5_000 } : null), wait: () => 0, sent: vi.fn(), heard: vi.fn(), save: vi.fn() };
+  let others = false;
+  const line = { relayed: true, others: () => others }, { app, previews } = world({ share: share as unknown as PreviewShare }), a = app("ada", line), again = app("ada", line), b = app("ben", line);
+  const mine = [a.open(server.port), again.open(server.port)], theirs = b.open(server.port);
+  await Promise.all([a.opened(mine[0]!), again.opened(mine[1]!), b.opened(theirs)]);
+  previews.pause();
+  expect(previews.connections.size).toBe(3);
+  others = true;
+  previews.pause();
+  await vi.waitFor(() => expect([a, again].map(({ said }) => said.at(-1))).toEqual([mine[0], mine[1]].map(id => ({ kind: "cut", id, reason: "paused", resetIn: 5_000 }))));
+  b.data(theirs, "goes on");
+  await vi.waitFor(() => expect(server.text()).toBe("goes on"));
+  expect(b.kinds(theirs)).toEqual(["opened"]);
+  expect(share.heard.mock.calls.map(([, account]) => account)).toEqual(["ada", "ada", "ben", "ben"]);
+  expect(new Set(share.sent.mock.calls.map(([, account]) => account))).toEqual(new Set(["ada", "ben"]));
+});
+
+it("shares a full line by person, not by how many lines somebody has", async () => {
+  const large = await serve(socket => socket.end(randomBytes(2 * 1024 * 1024))), { app } = world();
+  // Everybody's way out: one frame at a time.
+  let free = true, order: string[] = [];
+  const line = (name: string) => ({ room: () => free, send: (parts: PreviewHostPart[]) => { if (parts.some(part => part.kind === "data")) { free = false; order.push(name); } } });
+  const lines = [app("ada", line("ada")), app("ada", line("ada")), app("ada", line("ada")), app("ben", line("ben"))];
+  for (const one of lines) for (let page = 0; page < 6; page++) one.open(large.port);
+  await vi.waitFor(() => expect(order).toHaveLength(1));
+  await pause(100);
+  order = [];
+  for (let turn = 0; turn < 8; turn++) { free = true; await vi.waitFor(() => expect(order).toHaveLength(turn + 1), { interval: 1 }); }
+  expect(order.filter(name => name === "ben")).toHaveLength(4);
+});
+
+it("lets other work through while it packs", async () => {
+  const text = Buffer.from(Array.from({ length: 60_000 }, (_, at) => `const v${at * 7919 % 9973}=f(${at});`).join("\n")), server = await serve(socket => socket.write(text)), { app } = world(), a = app();
+  a.state.room = false;
+  for (let id = 0; id < 60; id++) a.open(server.port);
+  await pause(400);
+  // All of it waits, and is packed at one go otherwise. Its own work counts, not what else a busy computer does meanwhile.
+  const worked = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1_000; };
+  let longest = 0, last = worked(), looking = true;
+  const look = () => { const now = worked(); longest = Math.max(longest, now - last); last = now; if (looking) setImmediate(look); };
+  a.state.room = true;
+  look();
+  await vi.waitFor(() => expect(a.said.filter(part => part.kind === "data").length).toBeGreaterThanOrEqual(60), { timeout: 5_000 });
+  looking = false;
+  expect(longest).toBeLessThan(40);
+});
+
+it("forgets a line that closes while it is written to", async () => {
+  const server = await serve(socket => socket.end("hello")), { app, previews } = world(), lines = previews["channels"];
+  const a = app("ada", { send: () => a.channel.close() }), b = app("ben");
+  a.open(server.port);
+  const id = b.open(server.port);
+  await vi.waitFor(() => expect(b.kinds(id).at(-1)).toBe("end"));
+  await vi.waitFor(() => expect(lines.size).toBe(1));
+  await pause(30);
+  expect([lines.size, previews.connections.size]).toEqual([1, 1]);
+});
+
+it("lets no words pile up for an app that doesn't listen", async () => {
+  const { app } = world(), a = app("ada", { who: () => ({ reason: "no-workspace" }) });
+  a.state.room = false;
+  for (let sent = 0; sent < 5_000; sent++) a.open(5173);
+  expect(a.said.length).toBeGreaterThan(3_900);
 });
 
 it("closes every connection with its line, quietly, and lets the app give one up before it stands", async () => {
@@ -409,12 +541,12 @@ describe.runIf(process.platform === "linux")("every socket counts for as long as
   });
 
   it("counts one whose server is slow with the rest until that closes, and lets it make room", async () => {
-    const slow = await apart("c.pause();c.end('bye')"), { app, previews } = world({ limits: { person: 3, idleMs: 800, lingerMs: 60_000 } }), a = app(), before = sockets();
+    const slow = await apart("c.pause();c.end('bye')"), { app, previews } = world({ limits: { person: 3, idleMs: 60_000, lingerMs: 60_000 } }), a = app(), before = sockets(), now = Date.now;
     const ends = async () => {
       const id = a.open(slow.port, { family: 4 });
       await vi.waitFor(() => expect(a.kinds(id).at(-1)).toBe("end"));
-      // More than the system itself keeps for a server that doesn't read.
-      for (let sent = 0, quiet = 0; quiet < 20;) {
+      // More than the system itself keeps for a server that doesn't read. It may ask that one again after 200 ms.
+      for (let sent = 0, quiet = 0; quiet < 150;) {
         const took = a.said.reduce((sum, part) => sum + (part.id === id && part.kind === "took" ? part.bytes : 0), 0);
         if (sent - took + 60_000 > PREVIEW_LIMITS.window) { quiet++; await pause(2); continue; }
         a.data(id, Buffer.alloc(60_000));
@@ -425,8 +557,9 @@ describe.runIf(process.platform === "linux")("every socket counts for as long as
     for (let count = 0; count < 3; count++) await ends();
     expect([sockets() - before, previews.connections.size]).toEqual([3, 3]);
     expect(await a.over(a.open(slow.port, { family: 4 }))).toEqual({ kind: "refused", reason: "too-many" });
-    await pause(850);
-    await ends();
+    // Filling the three takes a slow computer longer than any short idle time, so that passes on the clock alone.
+    const later = vi.spyOn(Date, "now").mockImplementation(() => now() + 60_001);
+    try { await ends(); } finally { later.mockRestore(); }
     expect([sockets() - before, previews.connections.size]).toEqual([3, 3]);
     previews.close();
     expect([sockets() - before, previews.connections.size]).toEqual([0, 0]);
