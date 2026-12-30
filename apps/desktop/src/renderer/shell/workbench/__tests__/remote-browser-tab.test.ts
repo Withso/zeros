@@ -441,6 +441,19 @@ it("takes few pictures of a page that stands still, and none that nobody sees", 
   expect(pictures()).toBe(2);
 });
 
+it("shows the pins as they are once the page has marked them, and nothing it marks unasked", async () => {
+  const { frame } = await changes(""), pictures = () => did("picture").length;
+  await later(300);
+  const marked = pictures();
+  await hears(frame, "pins-status", { pins: [] });
+  await later(50);
+  expect(pictures()).toBe(marked + 1);
+  await later(1_000);
+  await hears(frame, "pins-status", { pins: [] });
+  await later(50);
+  expect(pictures()).toBe(marked + 1);
+});
+
 it("takes few pictures of a page that goes on loading something", async () => {
   const { frame } = await mount(CART), began = performance.now();
   for (let count = 0; count < 60; count += 1) { await says(frame, { loading: count % 2 === 0 }); await later(5); }
@@ -588,8 +601,11 @@ it("leaves a saved note that is being changed open while its page is away, as in
   ].entries()) {
     await goes();
     expect([note()!.textContent!.includes("and blue"), shown()]).toEqual([true, false]);
+    // What stands under the note is the page that came, and not the one that went.
+    native.answers.picture = `data:image/png;base64,ANEW${index}`;
     await reach({ connected: true });
     await says(frame, { loaded: index + 2 });
+    expect(host.querySelector("[data-browser-page-picture]")!.getAttribute("src")).toBe(native.answers.picture);
     expect([note()!.textContent!.includes("Make it larger and blue"), saves(), shown()]).toEqual([true, ["Make it larger"], false]);
   }
   await press("Save note");
