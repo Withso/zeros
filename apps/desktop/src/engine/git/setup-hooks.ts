@@ -399,7 +399,7 @@ export async function resolveRepositorySetupCommand(opts: {
  * like a terminal; a failure or a missing git-lfs is reported, never fatal.
  * Git can't tell by the time whether a file changed in the second in which its
  * list was written, so a second later it compares the files once more. */
-const GIT_LFS_SETUP_STEP = [
+export const GIT_LFS_SETUP_STEP = [
   "if command -v git-lfs >/dev/null 2>&1; then",
   "  if git lfs pull; then sleep 1; git status >/dev/null",
   "  else echo \"Zeros: git lfs pull failed. Run it in the terminal to download this repository's Git LFS files.\" >&2; fi",

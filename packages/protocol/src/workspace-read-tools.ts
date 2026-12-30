@@ -2,7 +2,70 @@
  * Local and cloud alike: one contract (names, inputs, limits, results), with
  * each runtime supplying its own terminals and Git. */
 
-export type WorkspaceReadToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
+import { getBuiltinCommands } from "./builtin-commands";
+import { redactLogSecrets } from "./scrub";
+import { SYSTEM_INSTRUCTION_CLOSE, SYSTEM_INSTRUCTION_OPEN } from "./system-instructions/templates";
+
+export type SetupReading = {
+  state: "starting" | "running" | "passed" | "failed" | "stopped" | "not_run";
+  exitCode?: number;
+};
+type SetupDetails = SetupReading | { repositories: (SetupReading & { repository: string })[] };
+export type PromptSetup = SetupReading & { repository?: string; command?: string };
+
+// Only describe the program and a plain subcommand. Never quote arguments after an option.
+function commandLabel(command: string): string {
+  const [first, second] = command.trim().split(/\s+/, 2);
+  const word = /^(?!-)[a-zA-Z._/-]+$/;
+  if (!word.test(first)) return "";
+  return quotedData(second && word.test(second) ? first + " " + second : first);
+}
+
+export function isNativeCommand(
+  prompt: readonly { type: string; text?: unknown }[], agentId: string, discovered?: readonly { name: string }[],
+): boolean {
+  const block = prompt.find(part => part.type === "text");
+  const name = typeof block?.text === "string" && /^\s*\/([^\s/.]+)(?:\s|$)/.exec(block.text)?.[1];
+  if (!name) return false;
+  const builtins = getBuiltinCommands(agentId);
+  if (!builtins.length && !discovered) return true;
+  return builtins.some(command => command.name === name) || !!discovered?.some(command => command.name === name);
+}
+
+function quotedData(value: string): string {
+  const plain = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim();
+  if (!plain || redactLogSecrets(plain) !== plain) return "";
+  return JSON.stringify(plain.length > 120 ? plain.slice(0, 119) + "…" : plain)
+    .replaceAll("<", "\\u003c").replaceAll(">", "\\u003e").replaceAll("\x60", "\\u0060");
+}
+
+const setupCheck = 'Before installing packages, building or testing, check GetTerminalOutput (source "setup").';
+const restoredSetup = "hasn't run since this workspace came back. Installed packages may be missing.";
+
+export function setupPromptNote(setups: PromptSetup[]): string {
+  const lines: string[] = [];
+  let pending = false;
+  for (const { state, repository, command, exitCode } of setups) {
+    if (state === "passed") continue;
+    const name = repository && quotedData(repository);
+    const subject = name ? "Setup for " + name : "Setup";
+    if (state === "starting" || state === "running") {
+      pending = true;
+      const label = command && commandLabel(command);
+      lines.push(subject + (state === "starting" ? " is about to start" : " is still running") +
+        (label ? " (command " + label + ")" : "") + ".");
+    } else if (state === "not_run") lines.push(subject + " " + restoredSetup);
+    else lines.push(subject + (state === "stopped" ? " was stopped." : " failed" + (exitCode == null ? "" : " with exit code " + exitCode) + "."));
+  }
+  if (!lines.length) return "";
+  if (pending) lines.push("Read and edit now.");
+  if (setups.some(item => item.state !== "not_run" && item.state !== "passed"))
+    lines.push(setupCheck);
+  if (pending) lines.push("While pending, wait unless setup is a long-running server or watcher.");
+  return [SYSTEM_INSTRUCTION_OPEN, ...lines, SYSTEM_INSTRUCTION_CLOSE].join(" ");
+}
+
+export type WorkspaceReadToolResult = { structuredContent?: SetupDetails; content: Array<{ type: "text"; text: string }>; isError?: boolean };
 export type WorkspaceReadToolDefinition = { name: string; description: string; inputSchema: { type: "object"; [key: string]: unknown } };
 
 /** The provider-visible server name; the renderer's tool rows key on it. */
@@ -28,7 +91,7 @@ export type TerminalSource = typeof TERMINAL_OUTPUT_SOURCES[number];
 export interface WorkspaceReadToolPorts {
   assertCurrent(): void;
   /** Undefined when no terminal of that kind (or id) exists. */
-  terminalOutput(input: { terminalId?: string; maxLines: number; source: TerminalSource }): Promise<{ terminalId: string; lines: string[]; truncated: boolean } | undefined>;
+  terminalOutput(input: { terminalId?: string; maxLines: number; source: TerminalSource }): Promise<{ setup?: SetupDetails; terminalId: string; lines: string[]; truncated: boolean } | undefined>;
   /** Throw an error with code VALIDATION_FAILED for a path outside the workspace. */
   diff(input: { stat?: boolean; file?: string }): Promise<{ text: string; truncated: boolean }>;
 }
@@ -37,7 +100,7 @@ const { defaultLines: DEFAULT_LINES, maxLines: MAX_LINES, idChars: MAX_ID, pathC
 const SOURCES = TERMINAL_OUTPUT_SOURCES;
 
 export const WORKSPACE_READ_TOOL_DEFINITIONS: readonly WorkspaceReadToolDefinition[] = [
-  { name: "GetTerminalOutput", description: "Read the newest lines of a terminal in this workspace, read-only. Without terminalId, the most recently active one of the chosen source.",
+  { name: "GetTerminalOutput", description: "Read the newest lines of a terminal in this workspace, read-only. Without terminalId, the most recently active one of the chosen source. Setup output begins with starting, running, passed, failed (with exit code when known), stopped or not_run.",
     inputSchema: { type: "object", additionalProperties: false, properties: {
       maxLines: { type: "integer", minimum: 1, maximum: MAX_LINES, default: DEFAULT_LINES, description: "Newest lines to return." },
       terminalId: { type: "string", minLength: 1, maxLength: MAX_ID, description: "A terminal's id; omit for the most recently active one." },
@@ -80,7 +143,10 @@ export async function callWorkspaceReadTool(name: WorkspaceReadToolName, raw: un
       ports.assertCurrent();
       if (!output) return failure("TERMINAL_NOT_FOUND", source === "setup" ? "This workspace has no setup output."
         : input.terminalId === undefined ? "This workspace has no open terminal of that kind." : "No open terminal of that kind has that id.");
-      return { content: [{ type: "text", text: output.lines.join("\n") + (output.truncated ? truncatedNote : "") }] };
+      const log = output.lines.join("\n") + (output.truncated ? truncatedNote : "");
+      if (source === "setup" && output.setup)
+        return { structuredContent: output.setup, content: [{ type: "text", text: JSON.stringify(output.setup) + (log ? "\n" + log : "") }] };
+      return { content: [{ type: "text", text: log }] };
     }
     const input = object(raw, ["stat", "file"]);
     if (input.stat !== undefined && typeof input.stat !== "boolean") throw new ToolInputError("INVALID_INPUT", "stat must be true or false.");

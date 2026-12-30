@@ -27,6 +27,8 @@ const namesName = /^workspace-names-(?:[a-f0-9]{12}-){2}[a-f0-9]{32}\.sealed$/;
 /** The most workspaces kept of one computer. */
 export const SAVED_WORKSPACE_LIMIT = 200;
 const draftName = /^workspace-draft-[a-f0-9]{64}\.sealed$/;
+/** The records that name a message's files. */
+const namingName = /^workspace-(queue|failed|draft)-([a-f0-9]{64})\.sealed$/;
 /** The chats a half-written message is kept for, the newest ones. */
 const DRAFT_LIMIT = 200;
 const historyName = /^workspace-saved-history-(?:[a-f0-9]{12}-){4}[a-f0-9]{32}\.sealed$/;
@@ -34,7 +36,7 @@ const historyName = /^workspace-saved-history-(?:[a-f0-9]{12}-){4}[a-f0-9]{32}\.
 const STATE_ROOM = 256;
 /** Tells the person what to do without repeating what was being saved. */
 export class WorkspaceStorageError extends Error {
-  constructor(readonly code: "unavailable" | "full" | "locked") {
+  constructor(readonly code: "unavailable" | "full" | "locked" | "no-space" | "files-full") {
     super(code === "full" ? "Workspace storage is full." : "Workspace storage unavailable.");
   }
 }
@@ -264,6 +266,8 @@ export interface StoredPromptQueue extends DevicePromptQueue {
   /** The chats an account has prompts for on one computer. One that can't be read is left out. */
   chats(host: Pick<RemoteScope, "accountId" | "hostId" | "profileId">,
     sendable?: { deviceId: string; pairingId: string; binding(workspaceId: string): number | undefined }): Promise<readonly { workspaceId: string; chatId: string }[]>;
+  /** The files that any message here names, in whatever state, or a half-written one. `unchanged`: none of them moved meanwhile. */
+  fileIds(): Promise<{ ids: ReadonlySet<string>; unchanged(): boolean }>;
   /** What is written in a chat's message box and not sent. One that can't be read counts as none. */
   draft(chat: ChatOwner): Promise<HalfWritten | null>;
   /** Null removes it. */
@@ -311,6 +315,13 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
   names: StoredWorkspaceNames;
   /** This account may use the computer no more. */
   forgetHost(owner: HostOwner): void;
+  /** For what is kept beside the records. */
+  vault: {
+    root: string;
+    verifyRoot(): void;
+    keyOf(kind: string, owner: string): string;
+    sealed(key: string): { encode(data: unknown): Promise<string>; decode(value: string): Promise<{ data: unknown }> };
+  };
 } {
   const root = realpathSync(ensurePrivateDirectory(dir));
   const initial = lstatSync(root, { bigint: true });
@@ -423,6 +434,22 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
         }
       }
       return chats;
+    }),
+    fileIds: () => protect(async () => {
+      verifyRoot();
+      // Every change puts another file in a record's place.
+      const stand = () => JSON.stringify(readdirSync(root).filter(name => namingName.test(name)).map(name => {
+        const { ino, mtimeNs } = lstatSync(path.join(root, name), { bigint: true });
+        return [name, String(ino), String(mtimeNs)];
+      }));
+      const before = stand(), ids = new Set<string>();
+      for (const [name] of JSON.parse(before) as [string][]) {
+        const [, kind, key] = namingName.exec(name)!, value = readPrivateFile(path.join(root, name));
+        if (value === null) continue;
+        const { data } = await decode(key!, value), messages = kind === "queue" ? rows.parse(data) : kind === "failed" ? failed.parse(data) : [halfWritten.parse(data) as HalfWritten];
+        for (const { files = [] } of messages) for (const { attachmentId } of files) ids.add(attachmentId);
+      }
+      return { ids, unchanged: () => before === stand() };
     }),
     draft: chat => protect(async () => {
       verifyRoot();
@@ -755,5 +782,5 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
     names.clear({ accountId, hostId });
     cache.clear({ accountId, hostId });
   };
-  return { queue, cache, names, forgetHost };
+  return { queue, cache, names, forgetHost, vault: { root, verifyRoot, keyOf, sealed } };
 }

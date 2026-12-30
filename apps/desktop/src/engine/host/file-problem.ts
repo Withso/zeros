@@ -11,12 +11,16 @@ const isFull = ({ code, errno }: { code?: unknown; errno?: unknown }) =>
 const FROM_THERE = /^\s*(?:remote:|(?:error|fatal): remote |! \[remote )/;
 const saysFull = (stderr: string) => stderr.split(/[\r\n]+/).some(line => !FROM_THERE.test(line) && /No space left on device|Disk quota exceeded/i.test(line));
 
-/** Whether something failed because this computer's disk is full, or its account's share of it. */
-export function noSpaceLeft(error: unknown): boolean {
+/** SQLite's own words for a write that failed. Behind it can be a share of the disk that was used up before, or anything else. */
+const couldNotWrite = ({ code }: { code?: unknown }) => typeof code === "string" && code.startsWith("SQLITE_IOERR");
+
+/** Whether something failed because this computer's disk is full, or its account's share of it.
+ * `look` answers for the database, which doesn't always say why it couldn't write. */
+export function noSpaceLeft(error: unknown, look?: () => boolean): boolean {
   if (error === null || typeof error !== "object") return false;
   const { context, cause } = error as { context?: { stderr?: unknown }; cause?: unknown };
   // Git says it only in words.
-  return isFull(error) || saysFull(String(context?.stderr ?? "")) || noSpaceLeft(cause);
+  return isFull(error) || saysFull(String(context?.stderr ?? "")) || (!!look && couldNotWrite(error) && look()) || noSpaceLeft(cause, look);
 }
 
 /** Whether `folder` can't take even a little more. Asked only once something failed there without a reason. */

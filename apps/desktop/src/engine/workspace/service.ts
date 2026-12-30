@@ -1,5 +1,6 @@
 import { getWorkspaceMeta, SETUP_RESTORE_KEY } from "../git/state";
 import { resolveRepositorySetupCommand } from "../git/setup-hooks";
+import type { PendingSetup } from "../git/setup-runner";
 import { handleDrive } from "../drive/window";
 import { driveFolders } from "../drive/folders";
 import { TranscriptPage, readRowPart } from "./transcript-page";
@@ -1901,6 +1902,24 @@ export class WorkspaceService {
   ): void {
     this.setupRunner = fn;
   }
+
+  readonly pendingSetup = new Map<string, PendingSetup>();
+
+  /** Counts a run as pending until the returned function is called: `command` for the one after creation, `cwd` for one by hand. */
+  holdSetup(workspaceId: string, run: { command: string | null } | { cwd: string }): () => void {
+    const pending: PendingSetup = this.pendingSetup.get(workspaceId) ?? { requests: 0 };
+    this.pendingSetup.set(workspaceId, pending);
+    if ("cwd" in run) {
+      pending.requests++;
+      pending.cwd = run.cwd;
+    } else pending.automatic = run;
+    return () => {
+      if ("cwd" in run) pending.requests--;
+      else pending.automatic = undefined;
+      if (!pending.requests && !pending.automatic) this.pendingSetup.delete(workspaceId);
+    };
+  }
+
   /** The engine's post-create submodule step (never rejects). Injected like
    *  the setup runner so create-from-branch shares the workspace.create order:
    *  submodules, then setup. */
@@ -3406,18 +3425,9 @@ export class WorkspaceService {
         const workspaceId = reqStr(params, "workspaceId");
         const ws = getWorkspaceById(workspaceId);
         const localRepoRoot = optStr(params, "repoRoot");
-        if (params.setupRestoreId !== undefined) {
-          const id = reqStr(params, "setupRestoreId");
-          if (!ws || ws.archivedAt != null || ws.setupState != null || this.restoreSetupStarts.has(workspaceId) ||
-              getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY) !== id) return { ok: false, hasCommand: false };
-          this.restoreSetupStarts.add(workspaceId);
-          try {
-            const started = await this.triggerWorkspaceSetup(ws, { setupRestoreId: id });
-            return { ok: started, hasCommand: started };
-          } finally {
-            this.restoreSetupStarts.delete(workspaceId);
-          }
-        }
+        const id = params.setupRestoreId === undefined ? undefined : reqStr(params, "setupRestoreId");
+        if (id !== undefined && (!ws || ws.archivedAt != null || ws.setupState != null || this.restoreSetupStarts.has(workspaceId) ||
+            getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY) !== id)) return { ok: false, hasCommand: false };
         if (remote && !ws) {
           throw new GitError({
             code: "REMOTE_RESTRICTED",
@@ -3431,10 +3441,17 @@ export class WorkspaceService {
             message: "Workspace not found.",
           });
         }
-        const started = ws
-          ? await this.triggerWorkspaceSetup(ws)
-          : await this.triggerLocalMainSetup(workspaceId, localRepoRoot!);
-        return { ok: started, hasCommand: started };
+        const settled = this.holdSetup(workspaceId, { cwd: ws?.path ?? localRepoRoot! });
+        if (id !== undefined) this.restoreSetupStarts.add(workspaceId);
+        try {
+          const started = ws
+            ? await this.triggerWorkspaceSetup(ws, { setupRestoreId: id })
+            : await this.triggerLocalMainSetup(workspaceId, localRepoRoot!);
+          return { ok: started, hasCommand: started };
+        } finally {
+          if (id !== undefined) this.restoreSetupStarts.delete(workspaceId);
+          settled();
+        }
       }
       // ── Setup tab: stop a live setup run (records "stopped", not "failed").
       // Cloud control is allowed only for a managed workspace id. ──
@@ -6231,6 +6248,7 @@ export class WorkspaceService {
           // A bounded create-time seed scan may still be completing. Do not let
           // setup read a half-copied .env/.npmrc, and do not hold the create RPC
           // open while that uncommon cold-disk pass finishes.
+          const settled = this.holdSetup(result.workspaceId, { command: null });
           void whenSeedingSettled(result.workspaceId)
             .then(() => this.submoduleFetcher?.(result.workspaceId))
             .then(async () => {
@@ -6245,7 +6263,7 @@ export class WorkspaceService {
                   err instanceof Error ? err.message : String(err)
                 }`,
               );
-            });
+            }).finally(settled);
         }
         return result;
       }

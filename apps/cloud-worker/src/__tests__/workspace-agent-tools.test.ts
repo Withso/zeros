@@ -2,7 +2,8 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterEach, expect, it } from "vitest";
+import { TurnService } from "../workspace/turns";
+import { afterEach, expect, it, vi } from "vitest";
 import { CloudWorker } from "../worker";
 import { CLIENT_A, FakeDriver, FakeRelay, browserFrame, config } from "./worker-fixtures";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
@@ -89,7 +90,9 @@ it("reads the setup output through GetTerminalOutput source setup, and says when
   cleanups.push(() => client.close());
   await client.connect(new StreamableHTTPClientTransport(new URL(tools.url), { requestInit: { headers: tools.headers } }));
   const read = async () => await client.callTool({ name: "GetTerminalOutput", arguments: { source: "setup" } }) as { isError?: boolean; content: Array<{ text: string }> };
-  await expect.poll(async () => (await read()).content[0].text).toBe("installing\ninstalled 42 packages");
+  await expect.poll(async () => (await read()).content[0].text).toBe('{"state":"passed"}\ninstalling\ninstalled 42 packages');
+  const details = await client.callTool({ name: "GetTerminalOutput", arguments: { source: "setup" } });
+  expect(details.structuredContent).toEqual({ state: "passed" });
   const shells = await client.callTool({ name: "GetTerminalOutput", arguments: { source: "run_script" } }) as { isError?: boolean; content: Array<{ text: string }> };
   expect(shells.isError).toBe(true); expect(shells.content[0].text).toContain("no open terminal of that kind");
 });
@@ -251,7 +254,87 @@ it.each([true, false])("binds the shared tools to the admitted Cloud turn and fe
   await expect(discover()).rejects.toThrow();
 });
 
-it.each(["claude", "codex", "cursor"] as const)("sends setup only to %s once per chat and phase, outside message history", async agentId => {
+it("sends the original first message if setup passes while the turn waits for its snapshot", async () => {
+  const f = await repositoryFixture(), relay = new FakeRelay(), driver = new FakeDriver();
+  let finish!: (code: number) => void, release!: () => void;
+  const result = new Promise<number>(resolve => { finish = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const begin = vi.spyOn(TurnService.prototype, "begin").mockImplementationOnce(() => held);
+  const worker = new CloudWorker({ directory: f.state, homeDirectory: f.directory, transport: relay, prepareCheckout: async () => ({ createdBranch: true }),
+    workspaceServices: { watch: false }, drivers: { codex: () => driver }, setupRunner: async () => result });
+  cleanups.push(async () => { release(); finish(0); begin.mockRestore(); await worker.dispose(); });
+  worker.start();
+  await relay.receive({ ...config, workspace: { ...f.scope.workspace, setup: "make install" } });
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const created = browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "chat", cwd: f.scope.key });
+  await relay.request(CLIENT_A, created);
+  const sessionId = (relay.response(created.id) as unknown as { session: { sessionId: string } }).session.sessionId;
+  const prompt = [{ type: "text", text: "test" }];
+  await relay.request(CLIENT_A, browserFrame("AGENT_PROMPT", { agentId: "codex", sessionId, userMessageId: "one", prompt }));
+  await expect.poll(() => begin.mock.calls.length).toBe(1);
+  finish(0);
+  await expect.poll(async () => {
+    const read = browserFrame("WORKSPACE_REQUEST", { op: "workspace.setupInfo", params: {} });
+    await relay.request(CLIENT_A, read);
+    return (relay.response(read.id) as { result?: { state: string } })?.result?.state;
+  }).toBe("passed");
+  release();
+  await expect.poll(() => driver.prompts).toEqual([prompt]);
+  driver.complete();
+});
+
+it.each(["an agent change", "a worker restart"])("remembers the wait after an opening /review across %s", async change => {
+  const f = await repositoryFixture();
+  let finish!: (code: number) => void;
+  const held = new Promise<number>(resolve => { finish = resolve; });
+  let relay: FakeRelay, worker: CloudWorker, driver: FakeDriver;
+  const start = async (createdBranch: boolean) => {
+    relay = new FakeRelay();
+    driver = new FakeDriver();
+    worker = new CloudWorker({ directory: f.state, homeDirectory: f.directory, transport: relay, prepareCheckout: async () => ({ createdBranch }),
+      workspaceServices: { watch: false }, drivers: { codex: () => driver, claude: () => (driver = new FakeDriver()) }, setupRunner: async () => held });
+    worker.start();
+    await relay.receive({ ...config, agents: { ...config.agents, claude: { oauthToken: "offline-claude-placeholder" } },
+      workspace: { ...f.scope.workspace, setup: "make install" } });
+    await relay.receive({ t: "open", clientId: CLIENT_A });
+  };
+  const request = async (type: string, fields: Record<string, unknown>) => {
+    const frame = browserFrame(type, fields);
+    await relay.request(CLIENT_A, frame);
+    return relay.response(frame.id);
+  };
+  const status = async () => (await request("WORKSPACE_REQUEST", { op: "workspace.setupInfo", params: {} }) as { result: { state: string } }).result.state;
+  const open = async (agentId: string) => (await request("AGENT_NEW_SESSION", { chatId: "chat", agentId, cwd: f.scope.key }) as unknown as { session: { sessionId: string } }).session.sessionId;
+  await start(true);
+  cleanups.push(async () => { finish(0); await worker.dispose(); });
+  await expect.poll(status).toBe("running");
+  let agentId = "codex", sessionId = await open(agentId);
+  const send = async (text: string) => {
+    const count = driver.prompts.length;
+    const frame = browserFrame("AGENT_PROMPT", { agentId, sessionId, chatId: "chat", userMessageId: text, prompt: [{ type: "text", text }] });
+    await relay.request(CLIENT_A, frame);
+    await expect.poll(() => driver.prompts.length).toBe(count + 1);
+    driver.complete();
+    await expect.poll(() => relay.response(frame.id)?.type).toBe("AGENT_PROMPT_COMPLETE");
+    return driver.prompts[count];
+  };
+  expect(await send("/review")).toEqual([{ type: "text", text: "/review" }]);
+  finish(0);
+  await expect.poll(status).toBe("passed");
+  if (change === "an agent change") {
+    expect(await request("WORKSPACE_REQUEST", { op: "chats.switchAgent", params: { chatId: "chat", fromAgentId: agentId, agentId: "claude" } }))
+      .toMatchObject({ type: "WORKSPACE_RESPONSE" });
+    agentId = "claude";
+    sessionId = await open(agentId);
+  } else {
+    await worker!.dispose();
+    await start(false);
+  }
+  expect(JSON.stringify(await send("next"))).toContain("Workspace setup finished.");
+  expect(await send("again")).toEqual([{ type: "text", text: "again" }]);
+});
+
+it.each([["claude", 7], ["codex", 7], ["cursor", 7], ["codex", 0]] as const)("sends setup only to %s once per chat and phase, outside message history (exit %i)", async (agentId, exit) => {
   const f = await repositoryFixture(), relay = new FakeRelay(), drivers: FakeDriver[] = [];
   let finish!: (code: number) => void;
   const result = new Promise<number>(resolve => { finish = resolve; });
@@ -279,19 +362,36 @@ it.each(["claude", "codex", "cursor"] as const)("sends setup only to %s once per
       return driver.prompts[count];
     };
   };
+  const custom = await open("custom");
+  drivers.at(-1)!.emit({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "project", description: "project" }] });
+  expect(await custom("/project test")).toEqual([{ type: "text", text: "/project test" }]);
+  const path = await open("path");
+  expect(JSON.stringify(await path("/tmp is full. Run the tests"))).toContain("still running");
+  const native = await open("native");
+  const command = agentId === "codex" ? "/review" : "/compact";
+  expect(await native(command)).toEqual([{ type: "text", text: command }]);
+  expect(await native("next")).toEqual([{ type: "text", text: "next" }]);
   const one = await open("one"), two = await open("two");
-  expect(JSON.stringify(await one("first"))).toContain("still running");
+  const initial = JSON.stringify(await one("first"));
+  expect(initial.match(/still running/g)).toHaveLength(1);
+  expect(initial).toContain("make install");
+  expect(initial).toContain("watcher");
   expect(await one("again")).toEqual([{ type: "text", text: "again" }]);
   expect(JSON.stringify(await two("second"))).toContain("still running");
-  finish(7);
+  finish(exit);
   await expect.poll(async () => {
     const read = browserFrame("WORKSPACE_REQUEST", { op: "workspace.setupInfo", params: {} });
     await relay.request(CLIENT_A, read);
     return (relay.response(read.id) as { result?: { state: string } })?.result?.state;
-  }).toBe("failed");
-  expect(JSON.stringify(await one("check"))).toMatch(/failed.*7.*install step failed/);
+  }).toBe(exit ? "failed" : "passed");
+  expect(await one(command)).toEqual([{ type: "text", text: command }]);
+  expect(JSON.stringify(await one("check"))).toMatch(exit ? /failed.*7.*install step failed/ : /Workspace setup finished/);
   expect(await one("retry")).toEqual([{ type: "text", text: "retry" }]);
-  expect(JSON.stringify(await two("also"))).toContain("install step failed");
+  expect(JSON.stringify(await two("also"))).toContain(exit ? "install step failed" : "Workspace setup finished");
+  const fresh = await open("failed");
+  expect(await fresh(command)).toEqual([{ type: "text", text: command }]);
+  if (exit) expect(JSON.stringify(await fresh("report"))).toContain("failed with exit code 7");
+  expect(await fresh("resume")).toEqual([{ type: "text", text: "resume" }]);
   const read = browserFrame("WORKSPACE_REQUEST", { op: "messages.window", params: { chatId: "one" } });
   await relay.request(CLIENT_A, read);
   expect(JSON.stringify(relay.response(read.id))).toContain("first");

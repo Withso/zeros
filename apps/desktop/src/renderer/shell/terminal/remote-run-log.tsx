@@ -34,5 +34,5 @@ export function RemoteRunLog({ workspaceId, actionId, operationId, running }: {
     void read();
     return () => { cancelled = true; clearTimeout(timer); };
   }, [workspaceId, actionId, operationId, running]);
-  return <div className="pointer-events-auto absolute inset-0"><LogTerminal ref={log} visible shown={shown} /></div>;
+  return <div className="pointer-events-auto absolute inset-0"><LogTerminal ref={log} visible shown={shown} sessionId={runSessionId(workspaceId, actionId)} /></div>;
 }

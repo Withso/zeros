@@ -2,7 +2,6 @@ import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { ATTACHMENT_LIMITS, type MessageFile } from "../../../../shared/remote-attachment-contract";
 import { RemoteFileTakenOut } from "../../platform/bridge/remote-attachments";
-import { ISSUE_SOURCE } from "../../platform/github-issues";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { messageFile, messageFilePath } from "../../platform/bridge/remote-message-files";
 import type { ComposerAttachment } from "../agent/composer-attachments";
@@ -12,25 +11,27 @@ import { reportSkippedAttachments } from "../agent/encode-attachments";
 import { ensureFileAttachment } from "../agent/file-attachment-transfer";
 import { createDrafts } from "./remote-create-drafts";
 
-/** The issues that files here were made from, so that another issue can take their place. A message doesn't keep that. */
-const issues = new Map<string, string>();
+/** What files here were made from: an issue, so that another one can take its place, a terminal, or words of a chat. And what the
+ * box calls those. A message keeps neither. */
+const sources = new Map<string, string>(), names = new Map<string, string>();
+export const nameSource = (sourceKey: string, name: string): void => { names.set(sourceKey, name); };
 /** A copy of a file, under an id of its own. */
 export function copyOf<F extends MessageFile>(file: F): F {
-  const attachmentId: string = crypto.randomUUID(), issue = issues.get(file.attachmentId);
-  if (issue) issues.set(attachmentId, issue);
+  const attachmentId: string = crypto.randomUUID(), source = sources.get(file.attachmentId);
+  if (source) sources.set(attachmentId, source);
   return { ...file, attachmentId };
 }
 
 /** The files of a message that is written again. The first thing the box does is to look whether its computer has them. */
 const inBox = (file: MessageFile): ComposerAttachment => ({
   id: `att-${file.attachmentId}`, contextAttachmentId: file.attachmentId, diskPath: messageFilePath(file), name: file.name, mimeType: file.mimeType, size: file.size,
-  kind: file.mimeType.startsWith("image/") ? "image" : "file", delivery: "reference", data: "", validation: { ok: true }, sourceKey: issues.get(file.attachmentId),
+  kind: file.mimeType.startsWith("image/") ? "image" : "file", delivery: "reference", data: "", validation: { ok: true }, sourceKey: sources.get(file.attachmentId),
 });
 
 /** What the box shows for a message. Where its files stood in the text isn't kept, so they stand in front of it, as in the chat. */
 export function boxContent(text: string, files: readonly MessageFile[] = []): ComposerInitialContent {
   const attachments = files.map(inBox), json = textToDoc(text) as { content: { content?: object[] }[] }, [line] = json.content;
-  line!.content = [...attachments.map(file => { const pill = attachmentNodeContent([file])[0]!; return file.sourceKey ? { ...pill, attrs: { ...pill.attrs, sourceKey: file.sourceKey } } : pill; }), ...line!.content ?? []];
+  line!.content = [...attachments.map(file => { const pill = attachmentNodeContent([file])[0]!; return file.sourceKey ? { ...pill, attrs: { ...pill.attrs, sourceKey: file.sourceKey, label: names.get(file.sourceKey) ?? "" } } : pill; }), ...line!.content ?? []];
   return { json, attachments };
 }
 
@@ -38,7 +39,7 @@ export function boxContent(text: string, files: readonly MessageFile[] = []): Co
 export const boxFiles = (attachments: readonly ComposerAttachment[]): MessageFile[] =>
   [...new Map(attachments.filter(file => !file.unavailable && file.validation.ok).map(attachment => {
     const file = messageFile(attachment);
-    if (attachment.sourceKey?.startsWith(ISSUE_SOURCE)) issues.set(file.attachmentId, attachment.sourceKey);
+    if (attachment.sourceKey) sources.set(file.attachmentId, attachment.sourceKey);
     return [file.attachmentId, file];
   })).values()];
 

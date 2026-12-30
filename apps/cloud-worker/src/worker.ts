@@ -39,7 +39,7 @@ import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
 import { checkoutFailureOf, cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
 import { fetchPlannedSubmodules } from "./workspace/submodules";
-import { setupNotice, setupOutput } from "./workspace/setup-notices";
+import { setupNotice, setupOutput, setupDetails } from "./workspace/setup-notices";
 import { WorkspaceSetup, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
 import { SyncService } from "./workspace/sync-service";
@@ -1357,7 +1357,9 @@ export class CloudWorker {
               return terminals!.output({ ...request, ...(source === "auto" ? {} : { kind: source }), ...(userId ? { userId } : {}) });
             }
             const output = await setupOutput(setups(), request.maxLines, scope.several);
-            return output && { terminalId: "setup", ...output, lines: output.lines.map(line => application.text(line)) };
+            const details = await setupDetails(setups(), scope.several);
+            return { terminalId: "setup", lines: output?.lines.map(line => application.text(line)) ?? [],
+              truncated: output?.truncated ?? false, setup: details };
           }, diff: request => workspace!.git.agentDiff(request),
           ...(this.localCommandsEnabled && this.options.transport.localCommand ? { localCommands: { checkout: scope.root, reason: this.localCommandReason,
             run: (command, signal) => {
@@ -1384,7 +1386,7 @@ export class CloudWorker {
         this.options.transport.reportFirstWords?.(deliveryId);
       };
       agents.reportPlanUsage = reading => this.options.transport.reportPlanUsage?.(reading);
-      if (!config.botParent) agents.setupNotice = previous => setupNotice(setups(), previous, scope.several);
+      if (!config.botParent) agents.setupNotice = (previous, first) => setupNotice(setups(), previous, scope.several, first);
       agents.instructions = () => workspaceAgentInstructions(scope, entry => (entry.checkoutPath === scope.workspace.checkoutPath ? workspace
         : repositories.get(entry.repository.toLowerCase())?.service)?.agentInstructionContext());
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),
@@ -1483,6 +1485,7 @@ export class CloudWorker {
       void setup?.reportCurrent();
       for (const entry of repositories.values()) void entry.setup?.reportCurrent();
       if (!config.botParent && !this.options.runtimeResume) {
+        for (const entry of repositories.values()) entry.setup?.planStart(entry.createdBranch || restored);
         asStarter(() => setup!.start(this.initialSetupNeeded || restored));
       }
       // Each other repository's setup runs in its own folder after the first's, one at a time.
