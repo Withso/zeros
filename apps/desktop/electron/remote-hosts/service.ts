@@ -1551,6 +1551,9 @@ export class RemoteHostsService {
     throw new PageRefused(answer?.reason === "unknown-workspace" ? "no-workspace" : answer?.reason === "not-available" ? "unavailable" : "offline");
   }
 
+  /** Whether this person may open pages of that workspace now, by the same answer as each connection gets. It fails with a {@link PageRefused}. */
+  async mayOpenPages(account: string, hostId: string, workspaceId: string): Promise<void> { await (await this.pageLine(account, hostId)).allowed(workspaceId); }
+
   /** The line for pages on a computer that this account is connected to now. */
   async pageLine(account: string, hostId: string): Promise<PageLine> {
     const session = this.owner?.account === account ? this.sessions.get(hostId) : undefined;
@@ -2231,7 +2234,7 @@ export class RemoteHostsService {
       this.opened.delete(`${hostId}/${workspaceId}`);
       this.shown.delete(`${hostId}/${workspaceId}`);
     }
-    this.deps.pages?.moved(hostId, [...changed, ...removed]);
+    this.deps.pages?.moved(hostId, changed, removed);
     void this.names.remove(hostId, removed);
     this.deps.notices?.lost(hostId, removed);
     const { generation } = this;

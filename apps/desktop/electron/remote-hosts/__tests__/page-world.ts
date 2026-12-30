@@ -31,5 +31,5 @@ export function lineThere(after: Clean, { relayed = false } = {}) {
   } });
   after(() => { line.close(); previews.close(); });
   const id = randomUUID();
-  return { previews, line, sent, heard, open: (port: number, family?: 4 | 6) => line.connect(id, port, family), refuse: (word: PreviewWord | null) => { refused = word; previews.recheck(); }, hold: (on: boolean) => { room = !on; } };
+  return { previews, line, sent, heard, open: (port: number, family?: 4 | 6) => line.connect(id, port, family), allowed: () => line.allowed(id), refuse: (word: PreviewWord | null) => { refused = word; previews.recheck(); }, hold: (on: boolean) => { room = !on; } };
 }

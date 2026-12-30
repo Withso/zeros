@@ -165,6 +165,7 @@ const pages = new RemotePages({ ...pageViews, line: (account, hostId) => service
 const tabs = new PageTabs({
   pages, ...pageLooks(getMainWindow), media: macMediaAccess(),
   closedOff: ({ account }, hostId, workspaceId) => service.closedOff(account, hostId, workspaceId),
+  allowed: ({ account }, hostId, workspaceId) => service.mayOpenPages(account, hostId, workspaceId),
   tell: (owner, name, payload) => sendOwnerEvent(owner, { name, payload }),
 });
 /** At the app's start, before a window: what a page kept and had to go with its computer or its account goes now at the latest. */

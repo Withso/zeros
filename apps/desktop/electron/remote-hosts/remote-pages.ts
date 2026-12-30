@@ -181,15 +181,15 @@ class Site<View extends PageView> {
 
   /** The way out stands and is proven before there is a page that could ask for anything. */
   private async start(): Promise<void> {
-    const session = this.session ??= await this.fresh();
+    const session = this.session ??= await this.fresh(), told = new WeakSet<PageRefused>();
     const proxy = this.proxy ??= await (this.deps.proxy ?? openPageProxy)({
       computer: async (port, family) => {
         const [page] = [...this.pages.values()].slice(-1);
         if (!page) throw new PageRefused("offline");
-        const { workspaceId } = page, no = (error: unknown) => { if (error instanceof PageRefused) this.refused(port, error, workspaceId); };
+        const { workspaceId } = page, no = (error: unknown) => { if (error instanceof PageRefused) { told.add(error); this.refused(port, error, workspaceId); } };
         try { return (await this.deps.line(this.home.account, this.home.hostId)).connect(workspaceId, port, family).once("error", no); } catch (error) { no(error); throw error; }
       },
-      refused: (port, why) => { if (port === null) this.refused(null, why); },
+      refused: (port, why) => { if (!told.has(why)) this.refused(port, why); },
     });
     await this.lead(session, { proxyRules: `http://127.0.0.1:${proxy.port}`, says: `PROXY 127.0.0.1:${proxy.port}` });
     if (await this.deps.probe(session, proxy.probe, asks => this.credentials(asks)) !== 204) throw new Error("A page's session doesn't reach its way out.");

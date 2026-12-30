@@ -21,6 +21,8 @@ export interface PageCarrier {
 const PIECE = 47 * 1024, AROUND_FRAME = 40, AROUND_PART = 80, WORTH_FILLING = 4 * 1024;
 const GATHER_MS = 2, RETRY_MS = 20;
 const known = new Set<string>(PREVIEW_CUTS);
+/** Only whoever may open a page hears one of these. */
+const ANSWERS: ReadonlySet<PageReason> = new Set(["closed", "not-allowed", "too-many", "paused", "server", "made-room"]);
 const said = ({ reason, resetIn }: { reason: string; resetIn?: number }) => new PageRefused(known.has(reason) ? reason as PageReason : "failed", resetIn);
 
 /** All connections of this Mac to pages of one computer, for as long as its session lasts. */
@@ -44,6 +46,13 @@ export class PageLine {
     this.open.set(id, connection);
     this.say({ kind: "open", id, workspaceId, port, ...(family && { family }) });
     return connection;
+  }
+
+  /** Whether this person may open pages of that workspace, as each connection asks it. Nobody serves one at this port. */
+  allowed(workspaceId: string): Promise<void> {
+    const asks = this.connect(workspaceId, 1);
+    return new Promise((done, fail) => asks.once("connect", () => { asks.destroy(); done(); })
+      .on("error", (error: PageRefused) => ANSWERS.has(error.reason) ? done() : fail(error)));
   }
 
   take(parts: readonly (PreviewHostPart | PreviewUnreadable)[]): void {

@@ -7,7 +7,6 @@ import { frameLeaveWatchScript, parseFrameLeaveReport } from "../browser/frame-l
 import { FramePermissionAsks, FrameSitePermissions, classifyFramePermission, type FrameMediaSystemAccess } from "../browser/frame-permissions";
 import { LocalCertificateAllowance, NoticeThrottle, SignInGate, httpOrigin, popupNoticeUrl } from "../browser/page-notices";
 import { PageRefused } from "./page-line";
-import { NOT_OPENED } from "./page-proxy";
 import type { PageTab, RemotePage, RemotePages } from "./remote-pages";
 
 /** The window's document that asked. Nobody else hears of its pages. */
@@ -27,6 +26,8 @@ export interface PageTabsDeps {
   pages: Pick<RemotePages<WebContentsView>, "open" | "leave">;
   /** Whether this workspace is closed off there, with ports of its own. It fails with a {@link PageRefused}. */
   closedOff: (owner: PageOwner, hostId: string, workspaceId: string) => Promise<boolean>;
+  /** Asks the computer itself whether this person may open pages of that workspace. It fails with a {@link PageRefused}. */
+  allowed: (owner: PageOwner, hostId: string, workspaceId: string) => Promise<void>;
   tell: (owner: PageOwner, name: string, payload: unknown) => void;
   window: () => PageWindow | null;
   icon: (contents: WebContents, url: string, named: readonly string[]) => Promise<string | null>;
@@ -42,10 +43,11 @@ const FREE = new Set(["fullscreen", "pointerLock"]);
 const RIGHTS: ReadonlySet<PageReason> = new Set(["capability-not-granted", "full-terminal-required", "isolation-unavailable", "not-a-member", "no-workspace"]);
 /** Told in words of its own. Anything else is a server that doesn't answer. */
 const WORDS: ReadonlySet<PageReason> = new Set([...RIGHTS, "paused", "offline", "unavailable", "address", "not-allowed"]);
-const NUMBERS: Partial<Record<PageReason, number>> = { closed: -102, "no-name": -105 };
-const BROKEN = -100, STOPPED = -3, NO_TUNNEL = -111;
+const NUMBERS: Partial<Record<PageReason, number>> = { closed: -102, "no-name": -105, unreadable: -370 };
+/** `NO_TUNNEL`, `NO_ANSWER`: its proxy had none, and knows why. */
+const BROKEN = -100, STOPPED = -3, NO_TUNNEL = -111, NO_ANSWER = -346;
 /** A page that hangs doesn't keep its tab. */
-const CLOSE_MS = 1_500, WATCH_AGAIN_MS = 250, HELD_MS = 1_000, DOING_MS = 5_000, CAME_MS = 1_000, TITLE = 1_000;
+const CLOSE_MS = 1_500, WATCH_AGAIN_MS = 250, HELD_MS = 1_000, ASK_AGAIN_MS = 2_000, DOING_MS = 5_000, CAME_MS = 1_000, TITLE = 1_000;
 /** As long as this Mac's own tabs wait for an answer. */
 const LATE_MS = 30_000, TOO_LATE = -7;
 
@@ -106,9 +108,12 @@ export class PageTabs {
     this.deps.pages.leave();
   }
 
-  /** What the person may do there changed, and with it perhaps which session is this workspace's. */
-  moved(hostId: string, workspaceIds: readonly string[]): void {
-    for (const tab of this.tabs.values()) if (tab.hostId === hostId && workspaceIds.includes(tab.workspaceId)) tab.moved();
+  /** What the person may do there changed, and with it perhaps which session is this workspace's. `removed`: they don't see these any more. */
+  moved(hostId: string, changed: readonly string[], removed: readonly string[]): void {
+    for (const tab of this.tabs.values()) if (tab.hostId === hostId) {
+      if (removed.includes(tab.workspaceId)) tab.forbids(new PageRefused("no-workspace"));
+      else if (changed.includes(tab.workspaceId)) tab.moved();
+    }
   }
 
   async answer(id: string, allow: boolean, kinds: readonly string[]): Promise<boolean> {
@@ -156,6 +161,9 @@ export class Tab {
   private dressed: ReturnType<PageTabsDeps["dress"]> | null = null;
   private appearance: PageAppearance = null;
   private waits: NodeJS.Timeout | null = null;
+  /** The last question whether the page may stay, and when it is asked again. */
+  private asked = 0;
+  private asks: NodeJS.Timeout | null = null;
   private late: NodeJS.Timeout | null = null;
   private telling = false;
   private icons = 0;
@@ -232,7 +240,8 @@ export class Tab {
   private readonly hooks: PageTab = {
     refused: (port, why) => {
       if (this.state.arriving) this.missed = { port, why };
-      if (RIGHTS.has(why.reason) || why.reason === "paused" || why.reason === "unavailable") {
+      if (RIGHTS.has(why.reason)) return this.forbids(why);
+      if (why.reason === "paused" || why.reason === "unavailable") {
         if (this.state.loading) this.stands = false;
         if (why.reason !== "paused") this.unsure = true;
         this.says(why);
@@ -278,10 +287,10 @@ export class Tab {
       this.set({ holds: false, ...(!isSameDocument && { loading: true, arriving: true, signIn: null }) });
       if (!isSameDocument) this.waitFor(asked);
     });
-    contents.on("did-navigate", (_event, url, _code, status) => {
+    contents.on("did-navigate", (_event, url) => {
       if (!mine()) return;
-      const missed = status === NOT_OPENED ? this.why(url) : null, { doing } = this;
-      this.stands = !missed;
+      const { doing } = this;
+      this.stands = true;
       this.came = performance.now();
       this.icons += 1;
       if (doing?.to !== undefined) {
@@ -290,7 +299,6 @@ export class Tab {
       } else {
         this.before = null;
         this.set({ url: shown(url), title: "", ...(httpOrigin(url) !== httpOrigin(this.state.url) && { favicon: null }), arriving: false, failed: null, refused: null, ...history() });
-        if (missed) this.says(missed);
       }
       if (doing) {
         // Asked for in the moment before this page came. The old page's answer to whether it may be left is lost then, and waited for forever.
@@ -309,7 +317,7 @@ export class Tab {
     contents.on("did-fail-load", (_event, code, _words, url, isMainFrame) => {
       if (!isMainFrame || code === STOPPED || !mine()) return;
       this.stands = false;
-      const missed = code === NO_TUNNEL ? this.why(url) : null;
+      const missed = code === NO_TUNNEL || code === NO_ANSWER ? this.why(url) : null;
       this.set({ ...(url && { url: shown(url) }), title: "", favicon: null, arriving: false, failed: code, refused: null, ...history() });
       if (missed) this.says(missed);
     });
@@ -384,19 +392,40 @@ export class Tab {
     else this.open(this.state.url);
   }
 
+  /** What stands of that computer goes: the person may not see it any more. A public site came from elsewhere. */
+  forbids(why: PageRefused): void {
+    this.unsure = true;
+    if (this.stands && !this.state.arriving && !this.theirs()) return;
+    this.asked += 1;
+    this.before = this.doing = this.held = null;
+    this.set({ holds: false, signIn: null });
+    this.fails(why);
+    void this.drop();
+  }
+
+  private theirs(): boolean {
+    const there = (value: string) => { try { return portOf(value) !== null; } catch { return false; } };
+    try { return this.contents!.mainFrame.framesInSubtree.some(({ origin, url }) => there(origin) || there(url)); } catch { return true; }
+  }
+
   moved(): void {
     this.unsure = true;
-    const { contents, state: { refused } } = this;
+    const { contents, state: { refused }, tabs: { deps } } = this;
     if (!contents) { if (refused) this.again(); return; }
-    this.chain = this.chain.then(async () => {
-      if (this.over || this.contents !== contents || !this.unsure) return;
-      const closedOff = await this.tabs.deps.closedOff(this.owner, this.hostId, this.workspaceId);
-      if (this.over || this.contents !== contents) return;
+    const mine = ++this.asked, still = () => mine === this.asked && !this.over && this.contents === contents;
+    void Promise.all([deps.allowed(this.owner, this.hostId, this.workspaceId), deps.closedOff(this.owner, this.hostId, this.workspaceId)]).then(([, closedOff]) => {
+      if (!still()) return;
       if (closedOff !== this.closedOff) return this.open(this.state.url);
       this.unsure = false;
       if (this.state.refused) this.again();
-    // It says so by itself at its next request.
-    }).catch(() => {});
+    }).catch(error => {
+      if (!still()) return;
+      if (error instanceof PageRefused && RIGHTS.has(error.reason)) return this.forbids(error);
+      // Nobody has answered, and the page asks for nothing by itself.
+      if (this.asks) clearTimeout(this.asks);
+      this.asks = setTimeout(() => { if (still()) this.moved(); }, ASK_AGAIN_MS);
+      this.asks.unref();
+    });
   }
 
   back(): void { this.does(() => this.contents?.navigationHistory.goBack()); }
@@ -562,6 +591,7 @@ export class Tab {
     this.over = true;
     this.turn += 1;
     if (this.waits) clearTimeout(this.waits);
+    if (this.asks) clearTimeout(this.asks);
     this.waitFor(false);
     this.hide();
     void this.page?.close();

@@ -3,7 +3,6 @@ import type { WebContentsView } from "electron";
 import { expect, it, vi } from "vitest";
 import { REMOTE_PAGE_EVENT, type RemotePageState } from "../../../shared/remote-pages";
 import { PageRefused } from "../page-line";
-import { NOT_OPENED } from "../page-proxy";
 import { PageTabs, type PageTabsDeps } from "../page-tabs";
 import type { PageHome, PageTab } from "../remote-pages";
 
@@ -42,7 +41,9 @@ class Contents extends EventEmitter {
   /** Its question before it goes. True: it goes. */
   asks(): boolean { let goes = false; this.emit("will-prevent-unload", { preventDefault: () => { goes = true; } }); return goes; }
   starts(url: string) { this.emit("did-start-navigation", { url, isMainFrame: true, isSameDocument: false }); }
-  comes(url: string, status = "OK") { this.url = url; this.mainFrame.framesInSubtree = [{ origin: new URL(url).origin }]; this.emit("did-navigate", {}, url, 200, status); this.emit("did-frame-navigate"); }
+  comes(url: string) { this.url = url; this.mainFrame.framesInSubtree = [{ origin: new URL(url).origin }]; this.emit("did-navigate", {}, url, 200, "OK"); this.emit("did-frame-navigate"); }
+  /** Its proxy had no answer for it. */
+  misses(url: string) { this.emit("did-fail-load", {}, url.startsWith("https") ? -111 : -346, "ERR", url, true); }
   settles() { this.emit("did-stop-loading"); }
 }
 
@@ -65,7 +66,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
         return { view: { get webContents() { return contents.gone ? undefined : contents; }, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async () => contents.close() };
       },
     },
-    closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
+    allowed: async () => {}, closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
     window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture",
     dress: (contents, openHere) => { links.push(openHere); (contents as unknown as Contents).calls.push("dressed"); return { appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
     media: null, ...change,
@@ -182,12 +183,12 @@ it("opens a closed-off workspace in a session of its own, also once it becomes o
   page.starts("http://localhost:5173/");
   page.comes("http://localhost:5173/");
   page.settles();
-  w.tabs.moved("studio", ["other"]);
-  w.tabs.moved("studio", ["shop"]);
+  w.tabs.moved("studio", ["other"], []);
+  w.tabs.moved("studio", ["shop"], []);
   await w.state();
   expect([w.views.length, page.gone]).toEqual([1, false]);
   w.allow(() => true);
-  w.tabs.moved("studio", ["shop"]);
+  w.tabs.moved("studio", ["shop"], []);
   await vi.waitFor(() => expect(w.views[1]?.calls).toContain("load http://localhost:5173/"));
   expect([w.opened.map(({ home }) => home.closedOff), page.gone]).toEqual([[undefined, "shop"], true]);
   expect(w.shown.size).toBe(1);
@@ -198,39 +199,111 @@ it("says why there is no page: a right, the allowance, an address, or a server t
   const answer = async (port: number | null, reason: Parameters<typeof refuse>[2], url = "http://localhost:5173/", resetIn?: number) => {
     page.starts(url);
     refuse(w, port, reason, resetIn);
-    if (url.startsWith("https")) page.emit("did-fail-load", {}, -111, "ERR_TUNNEL_CONNECTION_FAILED", url, true); else page.comes(url, NOT_OPENED);
+    page.misses(url);
     page.settles();
     const { failed, refused, loading } = await w.state();
     return { failed, why: refused?.why ?? null, loading };
   };
   expect(await answer(5173, "closed")).toEqual({ failed: -102, why: null, loading: false });
-  expect(await answer(5173, "too-many")).toEqual({ failed: -100, why: null, loading: false });
+  for (const broken of ["too-many", "failed", "server"] as const) expect(await answer(5173, broken)).toEqual({ failed: -100, why: null, loading: false });
+  expect(await answer(5173, "unreadable")).toEqual({ failed: -370, why: null, loading: false });
   expect(await answer(5173, "not-allowed")).toEqual({ failed: null, why: "not-allowed", loading: false });
   expect(await answer(5173, "offline")).toEqual({ failed: null, why: "offline", loading: false });
   expect(await answer(null, "address", "http://intranet.example/")).toEqual({ failed: null, why: "address", loading: false });
   expect(await answer(null, "address", "https://intranet.example/")).toEqual({ failed: null, why: "address", loading: false });
   expect(await answer(8443, "closed", "https://localhost:8443/")).toEqual({ failed: -102, why: null, loading: false });
   expect(await answer(null, "no-name", "https://nobody.example/")).toEqual({ failed: -105, why: null, loading: false });
-  // Another port's answer is not this one's, and a server may use these words itself.
-  expect(await answer(3000, "closed")).toEqual({ failed: null, why: null, loading: false });
+  // Another port's answer is not this one's. It still says that there is no page.
+  expect(await answer(3000, "closed")).toEqual({ failed: -346, why: null, loading: false });
   page.starts("https://localhost:5173/");
   page.emit("did-fail-load", {}, -202, "ERR_CERT_AUTHORITY_INVALID", "https://localhost:5173/", true);
   expect(await w.state()).toMatchObject({ failed: -202, refused: null });
 });
 
-it("stops a page whose right was taken, and goes on with it when the right is back", async () => {
-  const w = world(), { page } = await w.open("http://localhost:5173/");
-  page.starts("http://localhost:5173/");
-  page.comes("http://localhost:5173/");
+/** A page that came and asks for nothing more. */
+async function idle(url = "http://localhost:5173/", change: Partial<PageTabsDeps> = {}) {
+  const w = world(change), { page } = await w.open(url);
+  w.tab().show(place);
+  page.starts(url);
+  page.comes(url);
   page.settles();
+  return { w, page };
+}
+
+it("takes a page away whose right was taken, and opens it again when the right is back", async () => {
+  const { w, page } = await idle();
   refuse(w, 5173, "server");
   refuse(w, 5173, "closed");
   expect((await w.state()).refused).toBeNull();
   refuse(w, 5173, "full-terminal-required");
-  expect((await w.state()).refused).toEqual({ why: "full-terminal-required" });
-  w.tabs.moved("studio", ["shop"]);
-  await vi.waitFor(async () => expect((await w.state()).refused).toBeNull());
-  expect(page.calls.filter(call => call.startsWith("load"))).toHaveLength(1);
+  expect(await w.state()).toMatchObject({ refused: { why: "full-terminal-required" }, stands: false, loading: false });
+  expect([page.gone, w.shown.size]).toEqual([true, 0]);
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(() => expect(w.views[1]?.calls).toContain("load http://localhost:5173/"));
+  w.views[1]!.starts("http://localhost:5173/");
+  w.views[1]!.comes("http://localhost:5173/");
+  expect(await w.state()).toMatchObject({ stands: true, refused: null });
+});
+
+it("asks that computer at once when a right moved, also for a page that asks for nothing", async () => {
+  let answer: () => Promise<void> = async () => {}, asked = 0;
+  const { w, page } = await idle(undefined, { allowed: async (_owner, hostId, workspaceId) => { asked += 1; expect([hostId, workspaceId]).toEqual(["studio", "shop"]); await answer(); } });
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(() => expect(asked).toBe(1));
+  expect(await w.state()).toMatchObject({ stands: true, refused: null });
+  // A right that somebody has again counts, and not what was asked before that.
+  let first = () => {};
+  answer = () => new Promise((_done, fail) => { first = () => fail(new PageRefused("full-terminal-required")); });
+  w.tabs.moved("studio", ["shop"], []);
+  answer = async () => {};
+  w.tabs.moved("studio", ["shop"], []);
+  await w.state();
+  first();
+  expect(await w.state()).toMatchObject({ stands: true, refused: null });
+  answer = async () => { throw new PageRefused("full-terminal-required"); };
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(async () => expect(await w.state()).toMatchObject({ stands: false, loading: false, refused: { why: "full-terminal-required" } }));
+  expect([page.gone, w.shown.size, w.views.length]).toEqual([true, 0, 1]);
+});
+
+it("asks again until that computer has answered whether the page may stay", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    let reason: ConstructorParameters<typeof PageRefused>[0] = "offline", asked = 0;
+    const { w, page } = await idle(undefined, { allowed: async () => { asked += 1; throw new PageRefused(reason); } });
+    w.tabs.moved("studio", ["shop"], []);
+    await w.state();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(asked).toBeGreaterThan(2);
+    expect(await w.state()).toMatchObject({ stands: true, refused: null });
+    reason = "not-a-member";
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(await w.state()).toMatchObject({ stands: false, refused: { why: "not-a-member" } });
+    expect(page.gone).toBe(true);
+    const last = asked;
+    w.tabs.close(at.tab);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(asked).toBe(last);
+  } finally { vi.useRealTimers(); }
+});
+
+it("takes the page of a workspace away that the person doesn't see any more, without asking", async () => {
+  const { w, page } = await idle();
+  w.tabs.moved("studio", [], ["shop"]);
+  expect(await w.state()).toMatchObject({ stands: false, refused: { why: "no-workspace" } });
+  expect(page.gone).toBe(true);
+});
+
+it("leaves a public site where it is, unless something of that computer stands in it", async () => {
+  const no = { allowed: async () => { throw new PageRefused("full-terminal-required"); } };
+  const { w, page } = await idle("https://docs.example/", no);
+  w.tabs.moved("studio", ["shop"], []);
+  refuse(w, 5173, "full-terminal-required");
+  await w.state();
+  expect(await w.state()).toMatchObject({ stands: true, refused: null });
+  page.mainFrame.framesInSubtree.push({ origin: "http://localhost:5173" });
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(async () => expect(await w.state()).toMatchObject({ stands: false, refused: { why: "full-terminal-required" } }));
 });
 
 it("starts again by itself when the day's allowance does", async () => {
@@ -240,7 +313,7 @@ it("starts again by itself when the day's allowance does", async () => {
     page.starts("http://localhost:5173/");
     refuse(w, 5173, "paused", 60_000);
     expect((await w.state()).refused).toEqual({ why: "paused", until: Date.now() + 60_000 });
-    page.comes("http://localhost:5173/", NOT_OPENED);
+    page.misses("http://localhost:5173/");
     page.settles();
     await vi.advanceTimersByTimeAsync(60_000);
     await w.state();

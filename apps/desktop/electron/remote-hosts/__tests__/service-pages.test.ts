@@ -62,7 +62,7 @@ it("keeps what pages kept while a computer is only away, and clears it when it o
   expect(calls).toHaveLength(1);
   const workspace = randomUUID();
   (service as unknown as { accessMoved(hostId: string, access: { changed: []; removed: string[] }): void }).accessMoved(HOST, { changed: [], removed: [workspace] });
-  expect(calls[1]).toEqual(["clear", "arun", HOST, [workspace]]);
+  expect(calls.slice(1)).toEqual([["clear", "arun", HOST, [workspace]], ["moved", HOST, [], [workspace]]]);
   c.controller.forget(HOST);
   expect(calls.at(-1)).toEqual(["clear", "arun", HOST]);
 });

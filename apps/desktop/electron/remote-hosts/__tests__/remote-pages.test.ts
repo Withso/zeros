@@ -144,11 +144,13 @@ describe.runIf(process.platform !== "win32")("the session of another computer's 
     await ask(5174);
     expect([asked.splice(0), heard.splice(0)]).toEqual([["one:5174"], ["one 5174 closed"]]);
     away = true;
-    await expect(ask(5175)).rejects.toMatchObject({ reason: "offline" });
     // The proxy hears of the same one, and an address that leads nowhere is nobody's in particular.
-    w.routes.refused!(5175, new PageRefused("offline"));
+    w.routes.refused!(5175, await ask(5175).catch((error: PageRefused) => error) as PageRefused);
     w.routes.refused!(null, new PageRefused("address"));
     expect(heard.splice(0)).toEqual(["one 5175 offline", "two null address", "three null address", "one null address"]);
+    // Only the proxy knows that what a server said was no answer.
+    w.routes.refused!(5175, new PageRefused("unreadable"));
+    expect(heard.splice(0)).toEqual(["two 5175 unreadable", "three 5175 unreadable", "one 5175 unreadable"]);
     away = false;
     await one.close();
     await ask(5176);
@@ -173,7 +175,7 @@ describe.runIf(process.platform !== "win32")("the session of another computer's 
     await w.pages.open({ ...studio, hostId: "mini" }, "one");
     w.pages.leave();
     await vi.waitFor(() => expect(w.log.filter(step => step === "port free")).toHaveLength(2));
-    expect([w.views.every(view => view.webContents.isDestroyed()), w.log.includes("cleared"), w.list().some(({ gone }) => gone)]).toEqual([true, false, false]);
+    expect([w.views.every(view => !view.webContents), w.log.includes("cleared"), w.list().some(({ gone }) => gone)]).toEqual([true, false, false]);
     await w.pages.open(studio, "one");
     expect(w.sessions.size).toBe(2);
   });
