@@ -308,7 +308,7 @@ export class Tab {
 
   private listen(contents: WebContents): void {
     const { deps } = this.tabs, mine = () => this.contents === contents, popups = new NoticeThrottle();
-    deps.downloads()?.watchPage(contents, this.name);
+    deps.downloads()?.watchPage(contents, this.name, this.owner.account);
     const history = () => ({ back: contents.navigationHistory.canGoBack(), forward: contents.navigationHistory.canGoForward() });
     contents.setWindowOpenHandler(({ url }) => {
       const to = popupNoticeUrl(there(url) ?? "");

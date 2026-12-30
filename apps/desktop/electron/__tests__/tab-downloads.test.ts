@@ -213,8 +213,13 @@ describe("cards of a tab", () => {
     const { source: nobody } = page.start(frame("zeros-browser-tab-5", `${NOBODY}/`, page.mainFrame));
     page.downloads.sources.mockReturnValue([cloud!, closed!, local!, other!, nobody!]);
     page.tabs.closeTabs(["zeros-browser-tab-3"]);
-    page.tabs.signOut("account-1");
+    page.tabs.signOut({ signedOut: "account-1" });
     expect(page.downloads.stopAll.mock.calls).toEqual([[cloud], [closed]]);
+    page.downloads.stopAll.mockClear();
+    page.tabs.signOut({ held: ["account-1", "account-2"] });
+    expect(page.downloads.stopAll).not.toHaveBeenCalled();
+    page.tabs.signOut({ held: ["account-1"] });
+    expect(page.downloads.stopAll.mock.calls).toEqual([[other]]);
   });
 });
 
@@ -226,7 +231,7 @@ describe("a tab whose page runs on another computer", () => {
   };
   const view1 = (session: EventEmitter, name = ELSEWHERE, url = "http://localhost:3000/orders") => {
     const contents = Object.assign(new EventEmitter(), { mainFrame: frame("", url, null), focusedFrame: null, session, getTitle: () => "Orders there" });
-    page.tabs.watchPage(contents as unknown as WebContents, name);
+    page.tabs.watchPage(contents as unknown as WebContents, name, "account-2");
     goes(contents, url);
     return contents;
   };
@@ -291,7 +296,7 @@ describe("a tab whose page runs on another computer", () => {
     const there = new EventEmitter(), { source } = starts(there, view1(there));
     page.downloads.sources.mockReturnValue([source!]);
     expect(source!.site("http://localhost:3000/report.csv")).toBe("http://localhost:3000");
-    page.tabs.signOut("account-1");
+    page.tabs.signOut({ signedOut: "account-1" });
     expect(page.downloads.stopAll).not.toHaveBeenCalled();
   });
 
@@ -400,6 +405,36 @@ describe("while there is no window", () => {
     expect(page.tabs.open()).toEqual([]);
     source.show(view("failed", { id: "download-3" }));
     expect(page.emitted.at(-1)).toMatchObject({ id: "download-3", state: "failed" });
+  });
+
+  it("forgets what belonged to an account that isn't signed in any more, and keeps the rest", () => {
+    const fails = (source: DownloadSource, id: string) => source.show(view("failed", { id }));
+    const kept = () => page.tabs.open().map(({ id }) => id);
+    const preview = page.start(frame("zeros-browser-tab-2", `${GRANT}/orders`, page.mainFrame)).source!;
+    const there = new EventEmitter();
+    const contents = Object.assign(new EventEmitter(), { mainFrame: frame("", "http://localhost:3000/", null), focusedFrame: null, session: there, getTitle: () => "" });
+    page.tabs.watchPage(contents as unknown as WebContents, "zeros-browser-elsewhere:tab-3", "account-2");
+    there.emit("will-download", { preventDefault: vi.fn() }, { getURL: () => "http://localhost:3000/a.csv", getInitiatorOrigin: () => "" }, contents, null);
+    const elsewhere = page.started.at(-1)!, local = inTab();
+    const all = () => {
+      page.tabs.awaitWindow();
+      fails(preview, "preview");
+      fails(elsewhere, "elsewhere");
+      fails(local, "local");
+    };
+    all();
+    page.tabs.signOut({ signedOut: "account-1" });
+    expect(kept()).toEqual(["elsewhere", "local"]);
+    all();
+    page.tabs.signOut({ signedOut: "account-2" });
+    expect(kept()).toEqual(["preview", "local"]);
+    // A session that was ended from elsewhere shows only when somebody signs in.
+    all();
+    page.tabs.signOut({ held: ["account-1", "account-2"] });
+    expect(kept()).toEqual(["preview", "elsewhere", "local"]);
+    all();
+    page.tabs.signOut({ held: ["account-3"] });
+    expect(kept()).toEqual(["local"]);
   });
 
   it("keeps no more than fit", () => {

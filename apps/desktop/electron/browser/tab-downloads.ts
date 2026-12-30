@@ -7,6 +7,7 @@
 import type { DownloadItem, Session, WebContents, WebFrameMain } from "electron";
 
 import { downloadQuestion, type DownloadView, type TabDownload } from "../../shared/browser-downloads";
+import type { AccountsLeft } from "../ipc/commands/auth-session";
 import { downloadSite, pageTitle } from "./download-address";
 import { isPress, type DownloadClicks } from "./download-clicks";
 import type { BrowserDownloads, DownloadSource } from "./downloads";
@@ -70,18 +71,19 @@ export class TabDownloads {
   private readonly sessions = new WeakSet<Session>();
   /** Cards of tabs. The agent's downloads are answered in its chat only. */
   private readonly shown = new Set<string>();
-  /** The accounts of Cloud previews, also of tabs that are closed by now. */
+  /** The accounts of Cloud previews and of pages of other computers, also of
+   * tabs that are closed by now. */
   private readonly accounts = new WeakMap<DownloadSource, Set<string>>();
-  /** Pages of other computers: whose tab each is, and their sessions. */
+  /** Pages of other computers: whose tab each is, and whose each session. */
   private readonly pages = new WeakMap<WebContents, string>();
-  private readonly elsewhere = new WeakSet<Session>();
+  private readonly elsewhere = new WeakMap<Session, string>();
   private readonly fromElsewhere = new WeakSet<DownloadSource>();
   /** The sites each tab showed lately, by its frame's name. The tab that
    * changed last comes last. By session, since `localhost:3000` is another
    * page on each computer. */
   private readonly sites = new WeakMap<Session, Map<string, readonly string[]>>();
   /** What failed while no window could say so. Null: one listens. */
-  private missed: TabDownload[] | null = null;
+  private missed: { source: DownloadSource; download: TabDownload }[] | null = null;
 
   constructor(private readonly options: TabDownloadsOptions) {}
 
@@ -122,9 +124,9 @@ export class TabDownloads {
   }
 
   /** The same for a page of another computer. Call it before the page loads. */
-  watchPage(contents: WebContents, frameName: string): void {
+  watchPage(contents: WebContents, frameName: string, account: string): void {
     this.pages.set(contents, frameName);
-    this.elsewhere.add(contents.session);
+    this.elsewhere.set(contents.session, account);
     this.watchSession(contents.session);
     this.watchWindow(contents);
   }
@@ -173,7 +175,7 @@ export class TabDownloads {
   /** What a window that loads now has to show: what failed meanwhile, and what
    * is still open. A preview window asks itself. */
   open(): TabDownload[] {
-    const missed = this.missed ?? [];
+    const missed = (this.missed ?? []).map(({ download }) => download);
     this.missed = null;
     return [...missed, ...this.options.downloads.views().flatMap(({ source, view }) => {
       const tab = [...this.tabs.values()].find((each) => each.source === source);
@@ -210,11 +212,13 @@ export class TabDownloads {
     }
   }
 
-  /** Nothing more comes from the Cloud previews of an account that signed out. */
-  signOut(account: string): void {
-    for (const source of this.options.downloads.sources()) {
-      if (this.accounts.get(source)?.has(account)) this.options.downloads.stopAll(source);
-    }
+  /** Nothing more comes from the pages of an account that isn't signed in any
+   * more, and nobody who signs in next hears of its files. */
+  signOut(left: AccountsLeft): void {
+    const isGone = (source: DownloadSource) => [...(this.accounts.get(source) ?? [])]
+      .some((account) => "signedOut" in left ? account === left.signedOut : !left.held.includes(account));
+    if (this.missed) this.missed = this.missed.filter(({ source }) => !isGone(source));
+    for (const source of this.options.downloads.sources()) if (isGone(source)) this.options.downloads.stopAll(source);
   }
 
   private leave(key: string): void {
@@ -285,8 +289,10 @@ export class TabDownloads {
       if (window) contents?.once("destroyed", () => this.leave(key));
     }
     // There, an address of a preview here is another page.
-    for (const address of elsewhere ? [] : [url, item.getURL()]) {
-      const account = this.options.grantOf(address)?.account;
+    const accounts = elsewhere
+      ? [this.elsewhere.get(session)]
+      : [url, item.getURL()].map((address) => this.options.grantOf(address)?.account);
+    for (const account of accounts) {
       if (account) this.accounts.set(tab.source, (this.accounts.get(tab.source) ?? new Set()).add(account));
     }
     return tab;
@@ -297,11 +303,12 @@ export class TabDownloads {
     const emit = (view: DownloadView) => {
       this.shown.add(view.id);
       while (this.shown.size > MAX_SHOWN) this.shown.delete(this.shown.values().next().value!);
-      if (this.missed && view.state === "failed") this.missed = [...this.missed, { ...view, frameName }].slice(-MAX_MISSED);
-      else this.options.emit({ ...view, frameName });
+      const download = { ...view, frameName };
+      if (this.missed && view.state === "failed") this.missed = [...this.missed, { source, download }].slice(-MAX_MISSED);
+      else this.options.emit(download);
     };
     const sheet = window && new Sheet(window, (id, allow, count) => this.options.downloads.answer(id, allow, count));
-    return {
+    const source: DownloadSource = {
       key,
       isNewClick: (gesture) => this.options.clicks.isNew(key, gesture),
       answered: () => this.options.clicks.answered(key),
@@ -319,6 +326,7 @@ export class TabDownloads {
         emit(view);
       },
     };
+    return source;
   }
 
   private focusedPage(contents: WebContents): string | null {

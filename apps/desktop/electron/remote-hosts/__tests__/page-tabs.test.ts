@@ -69,7 +69,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
         return { view: { get webContents() { return contents.gone ? undefined : contents; }, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async () => contents.close() };
       },
     },
-    downloads: () => ({ watchPage: (contents, name) => { files.push(["watch", name, views.indexOf(contents as unknown as Contents)]); }, closeTabs: names => { files.push(["no", ...names]); }, leavePages: signedOut => { files.push(["leave", signedOut]); }, send: name => { files.push(["sent", name]); } }),
+    downloads: () => ({ watchPage: (contents, name, account) => { files.push(["watch", name, account, views.indexOf(contents as unknown as Contents)]); }, closeTabs: names => { files.push(["no", ...names]); }, leavePages: signedOut => { files.push(["leave", signedOut]); }, send: name => { files.push(["sent", name]); } }),
     allowed: async () => {}, closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
     window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture",
     dress: (contents, openHere, onScreen) => { const sight = { now: onScreen, gone: 0 }; seen.push(sight); links.push(openHere); (contents as unknown as Contents).calls.push("dressed"); return { outOfSight: () => { sight.gone += 1; }, appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
@@ -584,7 +584,7 @@ it("ends every page with the window or the person, and tells nobody of it", asyn
 it("has the files of a page asked for in its tab, before the page asks for anything", async () => {
   const w = world();
   await w.open("http://localhost:5173/");
-  expect(w.files).toEqual([["watch", at.tab, 0]]);
+  expect(w.files).toEqual([["watch", at.tab, "arun", 0]]);
   // Its tab may only be out of sight. The window says when it closed.
   w.tabs.close(at.tab);
   expect(w.files).toHaveLength(1);
