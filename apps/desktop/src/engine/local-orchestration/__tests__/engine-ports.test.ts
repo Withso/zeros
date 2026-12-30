@@ -14,6 +14,7 @@ import { upsertRepoByRoot } from "../../db/projects";
 import type { TransportClient } from "../../transport/types";
 import { createMessage, type EngineMessage } from "../../types";
 import { createLocalEnginePorts, isLocalOrchestrationReceiver, type LocalEngineHost } from "../engine-ports";
+import type { LocalStartTurnInput } from "../types";
 
 function chatRow(id: string, extra: Partial<ChatRow> = {}): ChatRow {
   return {
@@ -68,7 +69,7 @@ class FakeEngine {
       featureOpen: () => true,
       executionForChat: (chatId) => this.executions.get(chatId) ?? null,
       activePrompt: (executionId) => this.prompts.get(executionId) ?? null,
-      currentModeId: () => null,
+      session: () => undefined,
       chatForExecution: () => null,
       pendingPermissions: () => [],
       pendingQuestions: () => [],
@@ -183,7 +184,7 @@ afterEach(() => {
   closeZerosDb();
 });
 
-const turn = (chatId: string, extra: Partial<{ workspaceId: string }> = {}) => ({
+const turn = (chatId: string, extra: Partial<LocalStartTurnInput> = {}) => ({
   chatId,
   agentId: "claude",
   folder: "/tmp/zeros-local-ports/ws",
@@ -194,6 +195,46 @@ const turn = (chatId: string, extra: Partial<{ workspaceId: string }> = {}) => (
 });
 
 describe("Local CLI engine ports", () => {
+  it.each(["opencode", "antigravity"])("reads %s mode and permissions from the current execution and applies a child's choice before prompting", async agentId => {
+    const mode = agentId === "opencode" ? "build" : "default";
+    upsertChat(chatRow("child", { agentId, lastModeId: mode, permissionMode: "danger" }));
+    const option = (id: string, category: string, currentValue: string) => ({ id, name: id, category, type: "select" as const, currentValue, options: [] });
+    const posture = option("zeros.permissionPosture", "permission", "ask");
+    const host = engine.host();
+    host.session = () => ({ configRevision: 4, configOptions: [option("workflow", "mode", mode), posture], modes: { currentModeId: "stale", availableModes: [] } });
+    const dispatch = host.dispatchAgent;
+    host.dispatchAgent = async (message, client) => {
+      if (message.type !== "AGENT_UPDATE_CONFIG") return dispatch(message, client);
+      expect(message.option).toEqual({ configId: posture.id, value: "bypass", revision: 4 });
+      expect(engine.dispatched.map(m => m.type)).toEqual(["AGENT_NEW_SESSION"]);
+      posture.currentValue = "bypass";
+    };
+    const ports = createLocalEnginePorts(host);
+    expect(await ports.startTurn(turn("child", { agentId, env: { ZEROS_PERMISSION_MODE: mode }, permissionPosture: "bypass" }))).toMatchObject({ kind: "accepted" });
+    expect(ports.liveChat("child")).toMatchObject({ modeId: mode, permissionPosture: "bypass" });
+    posture.currentValue = "ask";
+    expect(ports.liveChat("child")).toMatchObject({ modeId: mode, permissionPosture: "ask" });
+  });
+
+  it("does not restore a saved Full access over a resumed session's Ask first", async () => {
+    const agentId = "opencode";
+    upsertChat(chatRow("child", { agentId, sessionId: "saved", lastModeId: "build", permissionMode: "danger" }));
+    const host = engine.host();
+    host.session = () => ({ configRevision: 2, configOptions: [
+      { name: "Permissions", id: "zeros.permissionPosture", type: "select", currentValue: "ask", options: [] },
+    ] });
+    const ports = createLocalEnginePorts(host);
+    expect(await ports.startTurn(turn("child", { agentId, env: { ZEROS_PERMISSION_MODE: "build" }, permissionPosture: "bypass" }))).toMatchObject({ kind: "accepted" });
+    expect(engine.dispatched.map(m => m.type)).toEqual(["AGENT_LOAD_SESSION", "AGENT_PROMPT"]);
+  });
+
+  it("does not prompt when a new chat could not enter Plan", async () => {
+    upsertChat(chatRow("child", { agentId: "opencode", lastModeId: "plan", permissionMode: "plan" }));
+    const ports = createLocalEnginePorts(engine.host());
+    expect(await ports.startTurn(turn("child", { agentId: "opencode", env: { ZEROS_PERMISSION_MODE: "plan" }, permissionPosture: "ask" }))).toMatchObject({ kind: "failed" });
+    expect(engine.dispatched.some(m => m.type === "AGENT_PROMPT")).toBe(false);
+  });
+
   it("starts a new provider conversation for a chat that has none, then prompts it", async () => {
     upsertChat(chatRow("c1"));
     const ports = createLocalEnginePorts(engine.host());
