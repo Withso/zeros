@@ -139,7 +139,20 @@ export async function openLayersDrawer(page) {
     toggleDesignLayersCard(id);
     ui.setState({ byWorkspace });
   });
-  await page.locator('[data-design-card-page] [role="tree"]:visible').first().waitFor({ state: "visible", timeout: 15_000 });
+  // The card shows once it has asked the canvas for room.
+  await page.locator('[data-design-card-page]:not([data-aside]) [role="tree"]:visible').first().waitFor({ state: "visible", timeout: 15_000 });
+  await waitForDesignCanvasGlide(page);
+}
+
+/** A card that opens without room moves the canvas sideways, and its new place
+ * is stored at the end. Until then the glide overwrites a stored camera, and a
+ * key or the wheel stops the canvas halfway. */
+async function waitForDesignCanvasGlide(page) {
+  await page.evaluate(async () => {
+    const { isDesignCanvasGliding } = await import("/apps/desktop/src/renderer/features/design-workspace/design-canvas-room.ts");
+    const world = document.querySelector("[data-design-workspace-surface]:not([inert]) [data-design-canvas-world]");
+    while (world?.isConnected && isDesignCanvasGliding(world)) await new Promise((next) => window.requestAnimationFrame(next));
+  });
 }
 
 /** Set up a gesture on the home frame without covering the pointer target
@@ -315,9 +328,13 @@ export async function beginDesignSourceRefresh(page) {
 
 /** Drawing tools are on the bar. Hand, Note and Live page are in its menu. */
 export async function chooseMoreTool(page, name) {
-  await page.getByRole("toolbar", { name: "Canvas tools" })
-    .getByRole("button", { name: "More tools", exact: true }).click();
+  const more = page.getByRole("toolbar", { name: "Canvas tools" })
+    .getByRole("button", { name: "More tools", exact: true });
+  await more.click();
   await page.getByRole("menuitem", { name }).click();
+  // The bar takes the tool a moment after its menu is gone. Asking the agent
+  // is no tool: the chat box shows that it began.
+  if (name !== "Ask agent") await expect(more).toHaveAttribute("data-active", "");
 }
 
 /** The words at the place that opened last, read from the file itself. */
