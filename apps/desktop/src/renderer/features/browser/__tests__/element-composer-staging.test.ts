@@ -54,6 +54,13 @@ async function readText(file: File): Promise<string> {
 }
 
 describe("buildElementDetailsText", () => {
+  it("names no place where none is known", () => {
+    const text = buildElementDetailsText([element({ selector: "", text: "Buy" })], "", "");
+    expect([text.includes("selector"), text.includes("text: Buy")]).toEqual([false, true]);
+    const earlier = buildElementDetailsText([element({ unchecked: true })], "", "");
+    expect([earlier.includes("selector: div#root"), earlier.includes("\n  note: place noted earlier, not checked again")]).toEqual([true, true]);
+  });
+
   it("leads with the prompt, then the element details", () => {
     expect(
       buildElementDetailsText([element()], "  Do you like the design  ", ""),

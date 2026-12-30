@@ -18,7 +18,7 @@ export function useHtmlPicker({ ref, name, kind, document: shown }: HtmlFrame, o
   const [loaded, setLoaded] = useState<object | null>(null);
   const isLoading = !shown || loaded !== shown;
   /** `asked`: whether this document was given a picker. Until then nothing is said to it, or heard from it. */
-  const now = useRef({ loads: 0, asked: false, isLoading });
+  const now = useRef({ asks: 0, asked: false, isLoading });
   now.current.isLoading = isLoading;
   const documents = useRef(0), leave = useRef(() => {});
   const page = useMemo<PickerPage>(() => ({
@@ -35,10 +35,11 @@ export function useHtmlPicker({ ref, name, kind, document: shown }: HtmlFrame, o
       return () => window.removeEventListener("message", onMessage);
     },
     inject: () => {
-      const { loads } = now.current;
+      const ask = ++now.current.asks;
       now.current.asked = true;
       void nativeInvoke<{ ok: boolean }>("html-frame:place-picker", { frameName: name }).catch(() => null).then(placed => {
-        if (!placed?.ok && now.current.loads === loads && !now.current.isLoading) leave.current();
+        // An answer about an earlier start, or a page that is gone, ends nothing.
+        if (!placed?.ok && now.current.asks === ask && !now.current.isLoading) leave.current();
       });
     },
     capture: (rect, fit) => captureFramePart(ref.current, name, rect, fit),
@@ -51,7 +52,7 @@ export function useHtmlPicker({ ref, name, kind, document: shown }: HtmlFrame, o
 
   /** For the frame's `load`. */
   const onLoad = () => {
-    now.current = { loads: now.current.loads + 1, asked: false, isLoading: false };
+    now.current = { asks: now.current.asks + 1, asked: false, isLoading: false };
     documents.current += 1;
     // An artifact that replaced its page itself: Annotate was for the old one.
     if (!isLoading && kind === "card") return setDesignMode(false);

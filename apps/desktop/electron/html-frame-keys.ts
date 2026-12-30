@@ -6,6 +6,7 @@ import { emitEvent } from "./ipc/events";
 import { waitsForShortcut } from "./shortcut-recording";
 import { shortcutStates } from "./shortcuts-store";
 import { inputPress } from "./side-key";
+import { isToldPress } from "./window-keys";
 
 /** Whether the page types this press in a field of its own, which keeps it as the app's fields do. */
 const IN_FIELD = `(() => {
@@ -31,7 +32,8 @@ function isAnnotateKey(input: Input, states: ShortcutStates = shortcutStates()):
 export function listenForAnnotateKey(win: BrowserWindow): void {
   const contents = win.webContents;
   contents.on("before-input-event", (_event, input) => {
-    if (!isAnnotateKey(input) || waitsForShortcut(win)) return;
+    // The window is told of ⌘R itself, wherever the keyboard is.
+    if (!isAnnotateKey(input) || isToldPress(input) || waitsForShortcut(win)) return;
     const at = contents.focusedFrame, frameName = at && htmlFrameWithKeyboard(contents);
     if (!frameName) return;
     at.executeJavaScript(IN_FIELD).then(inField => {

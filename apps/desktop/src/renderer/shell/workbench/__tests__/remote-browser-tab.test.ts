@@ -571,6 +571,34 @@ it("hears of a page that stands still only what was asked of it", async () => {
   await space("keyup");
 });
 
+it("sends where a part stands now, also when the page moved it behind the picture", async () => {
+  const { frame } = await annotates();
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  await drags(picture(), [500, 300], [700, 400]);
+  await readies(frame, [{ selector: "#lamp", tag: "img", text: "" }]);
+  await later(1_050);
+  await rests(() => did("still").length);
+  const [taken, boxes, count] = [did("still").length, frames(), host.querySelectorAll("[data-annotate-pill]").length];
+  // It counts for this part only, and only as its place.
+  for (const other of [{ reason: "resolved", picks: [] }, { reason: "resolved", picks: [pick("#a", { tag: "i" })] }, { reason: "click", picks: [pick("#a")] }])
+    await hears(frame, "picks-changed", { active: 0, ...other });
+  await hears(frame, "picks-changed", { reason: "resolved", active: 0, picks: [pick("main > h1:nth-of-type(2)", { rect: { x: 40, y: 260, width: 200, height: 30 } })] });
+  expect([did("still").length, frames(), host.querySelectorAll("[data-annotate-pill]").length]).toEqual([taken, boxes, count]);
+  await press("Add to chat");
+  const words = (await staged()).find(([name]) => /\.(md|txt)$/.test(name))![1];
+  expect([words.includes("selector: main > h1:nth-of-type(2)"), words.includes("#title"), words.includes("#a"), words.includes("Region 200 × 100")]).toEqual([true, false, false, true]);
+});
+
+it("knows a part of a saved note that went behind the picture as gone", async () => {
+  const { frame } = await changes("");
+  await rests(() => did("still").length);
+  const taken = did("still").length, asks = did("say").map(({ message }) => message as { type: string; pins?: Array<{ id: string }> }).filter(({ type }) => type === "zeros:picker:set-pins");
+  await later(1_050);
+  await hears(frame, "pins-status", { pins: asks.at(-1)!.pins!.map(({ id }) => ({ id, found: false, places: [null] })) });
+  expect([note()!.querySelectorAll("[data-annotate-pill] svg").length, did("still").length]).toEqual([1, taken]);
+});
+
 it("picks what the person presses beside a note, and gives the page back with Escape. The words stay", async () => {
   const { frame, shown } = await annotates();
   await picks(frame, "#title");

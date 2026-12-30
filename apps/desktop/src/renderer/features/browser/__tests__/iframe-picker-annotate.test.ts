@@ -11,6 +11,8 @@ const rects = new WeakMap<Element, DOMRect>();
 const realRect = Element.prototype.getBoundingClientRect;
 const realRects = Element.prototype.getClientRects;
 const realAttachShadow = Element.prototype.attachShadow;
+// It can't escape names either, and the picker leaves classes out of a place then.
+Object.assign(globalThis, { CSS: { escape: (name: string) => name.replace(/[^\w-]/g, "\\$&").replace(/^\d/, (digit) => `\\3${digit} `) } });
 let overlayRoot: ShadowRoot | null = null;
 let parent: { postMessage: ReturnType<typeof vi.fn> };
 
@@ -678,6 +680,9 @@ describe("Annotate finds a part again", () => {
   /** A page made of plain boxes: a bar, the headline with two links, and the end of the page. */
   const landing = (headline: string) =>
     `<div><b>Bakery</b><a>Contact</a></div><div><h1>${headline}</h1><p>Baked at night</p><p><a>Get started</a><a>Sign in</a></p></div><div><i>Imprint</i><a>Contact</a></div>`;
+  /** The same button in the bar and under the headline. */
+  const twice = (look: string, before = "", headline = "Fresh bread", box = "hero") =>
+    `<nav class="bar"><b>Bakery</b><a class="btn">Get started</a></nav>${before}<section class="${box}"><h1>${headline}</h1><a class="${look}">Get started</a><a class="btn">Sign in</a></section>`;
   const LONG = "Our bread sells best early on Saturday";
   const many = (...first: string[]) => list(...first, ...Array.from({ length: 2_100 }, (_, i) => `Item ${i}`));
 
@@ -722,6 +727,12 @@ describe("Annotate finds a part again", () => {
     ["stays on a heading that was only reworded", "<main><h1>Bakery</h1><p>Open</p></main>", "h1", "<main><h1>Our bakery</h1><p>Open</p></main>", "h1"],
     ["stays on a part with an id that was only reworded", '<ul><li>Rye</li><li id="oat">Oat</li></ul>', "#oat", '<ul><li>Spelt</li><li>Rye</li><li id="oat">Oat bread</li></ul>', "#oat"],
     ["stays on a part that got a class and a box around it", "<p>Rye</p><p>Oat</p>", "p:nth-of-type(2)", '<p>Rye</p><div><p class="red">Oat</p></div>', "p.red"],
+    ["stays when only its class changed, though the same words are elsewhere", twice("btn"), "section a", twice("lg:red"), "section a"],
+    ["stays when only the class of its box changed", twice("btn"), "section a", twice("btn", "", "Fresh bread", "wide"), "section a"],
+    ["is gone when it has another class and stands elsewhere", twice("btn"), "section a", twice("red", "<section><p>Offers</p></section>"), null],
+    ["is gone when it has another class and other words around it", twice("btn"), "section a", twice("red", "", "Cakes"), null],
+    ["is gone when a part with another class and the same words took the place of its row", rows("Rye", "Oat").replace(/<a>/g, '<a class="btn">'), "tr:nth-of-type(2) a", rows("Rye", "Spelt"), null],
+    ["is gone when its class changed and the only box around it is one of two now", '<div class="hero"><h1>Bread</h1><a class="btn">Order</a></div><p><a>Order</a></p>', "a", '<div class="hero"><h1>Bread</h1></div><div class="hero"><h1>Bread</h1><a class="red">Order</a></div><p><a>Order</a></p>', null],
     ["stays on words with a sign that the app does not keep", "<p>Rye</p><p>Oat\u0007bread</p>", "p:nth-of-type(2)", "<p>Rye</p><p>Oat\u0007bread</p>", "p:nth-of-type(2)"],
     ["moves with its row in a form whose fields carry the names of its own parts", `<form><input name="parentElement"><input name="contains">${rows("Rye", "Oat")}</form>`, "tr:nth-of-type(2) a", `<form><input name="parentElement"><input name="contains">${rows("Spelt", "Rye", "Oat")}</form>`, "tr:nth-of-type(3) a"],
     ["is gone when the page changed only far below its first words", `<p>${LONG}, ${LONG}, ${LONG}, ${LONG}</p><b>Late</b><i>Rye</i>`, "b", `<p>${LONG}, ${LONG}, ${LONG}, ${LONG}</p><b>Open</b><b>Late</b><i>Rye</i>`, null],
@@ -810,6 +821,31 @@ describe("Annotate finds a part again", () => {
     show(page("Cakes", "Tarts"));
     await vi.advanceTimersByTimeAsync(1200);
     expect((lastSent("pins-status").pins as Array<{ found: boolean }>).map(({ found }) => found)).toEqual([true]);
+  });
+
+  it("rests while nobody sees the page: it measures nothing of its own accord, and still says what stands elsewhere", async () => {
+    const { tag, text = "", around, selector } = await pickIn("<h1>Sales</h1><button>Order flour</button>", "button");
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector, tag, text, around }] }] });
+    await vi.advanceTimersByTimeAsync(1200);
+    let measured = 0;
+    const counted = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () { measured += 1; return counted.call(this); };
+    const during = async (ms: number) => { measured = 0; await vi.advanceTimersByTimeAsync(ms); return measured; };
+    expect(await during(2_000)).toBeGreaterThan(0);
+    fromParent("rest", { on: true });
+    expect(await during(5_000)).toBe(0);
+    $("h1").insertAdjacentHTML("afterend", "<button>Order salt</button>");
+    await flush();
+    expect(lastSent("pins-status").pins).toEqual([{ id: "n1", found: true, places: [expect.stringMatching(/nth-of-type\(2\)$/)] }]);
+    fromParent("rest", { on: false });
+    expect(await during(100)).toBeGreaterThan(0);
+    // Annotate that starts anew looks again, whatever was said before.
+    fromParent("rest", { on: true });
+    fromParent("deactivate");
+    fromParent("activate");
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector: "h1", tag: "h1", text: "Sales" }] }] });
+    await flush();
+    expect(await during(2_000)).toBeGreaterThan(0);
   });
 
   it("a note saved by an earlier version stays by its place and words, or by its words alone", async () => {

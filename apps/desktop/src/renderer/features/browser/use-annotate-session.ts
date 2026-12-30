@@ -100,7 +100,9 @@ import type {
 import type { BrowserBottomCardProps } from "./browser-bottom-card";
 
 /** Asks the page where the parts of the open note are that aren't picked in it. */
-const OPEN_NOTE_PIN = "open";
+const openNotePin = (key: number) => `open-${key}`, isOpenNotePin = (id: string) => /^open-\d+$/.test(id);
+/** The items whose place each open page has said, as that page is now. Any other place may be another part's by now. */
+const placesSaid = new Set<ReadonlySet<string>>();
 /** What of Annotate can have the keyboard. */
 const ANNOTATE_PARTS = "[data-annotate-layer], [data-annotate-toolbar]";
 
@@ -440,9 +442,13 @@ export function useAnnotateSession({
   // or the end of Annotate takes it off the page. This runs before the picks
   // below, so a reload's empty pick list finds no region left on the page.
   const { isLoading: pageLoading, document: pageDocument } = webview.state;
+  const [said] = useState(() => new Set<string>());
+  useEffect(() => { placesSaid.add(said); return () => void placesSaid.delete(said); }, [said]);
   useEffect(() => {
     detachRegions();
-  }, [annotating, pageLoading, pageDocument, pageKey, detachRegions]);
+    said.clear();
+    if (annotating && webviewRef.current.picksMeta.reason !== "sought") for (const id of pickIdsRef.current) said.add(id);
+  }, [annotating, pageLoading, pageDocument, pageKey, detachRegions, said]);
 
   useEffect(() => {
     if (!annotating) {
@@ -463,6 +469,8 @@ export function useAnnotateSession({
     pickIdsRef.current = nextIds;
     setPickIds(nextIds);
     picks.forEach((pick, index) => rememberAnnotateScreenshot(nextIds[index], pick.screenshot));
+    if (reason === "reset") for (const id of previousIds) said.delete(id);
+    else if (reason !== "sought" && reason !== "remove") for (const id of nextIds) said.add(id);
 
     const removed = previousItems.filter((item) => !nextIds.includes(item.id));
     const added = nextIds
@@ -519,7 +527,7 @@ export function useAnnotateSession({
     }
     // picksMeta changes with every picks change; the picks are the trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [annotating, picks, openNewNote, stashNote, mayTakeKeys]);
+  }, [annotating, picks, openNewNote, stashNote, mayTakeKeys, said]);
 
   // A click on a part the note has already adds no pill. It opens a closed note, and gives an open one the keyboard back.
   useEffect(() => {
@@ -616,7 +624,7 @@ export function useAnnotateSession({
   /** The items that each pin asked for, in the order of its targets. */
   const askedRef = useRef(new Map<string, string[]>());
   const questionRef = useRef("");
-  const openItems = note?.baseItems;
+  const openItems = note?.baseItems, noteKey = note?.key ?? 0;
   useEffect(() => {
     const specs: AnnotatePinSpec[] = [];
     askedRef.current = new Map();
@@ -631,12 +639,12 @@ export function useAnnotateSession({
       }
       // The open note names these without a live pick on the page.
       const open = annotateElementsOf(openItems ?? []);
-      if (open.length > 0) ask({ id: OPEN_NOTE_PIN, number: 1, quiet: true, targets: annotatePinTargets(open) }, open);
+      if (open.length > 0) ask({ id: openNotePin(noteKey), number: 1, quiet: true, targets: annotatePinTargets(open) }, open);
     }
     const question = JSON.stringify([annotating, [...askedRef.current], specs.map(({ targets, ...spec }) => [spec, targets.map(({ selector: _place, ...part }) => part)])]);
     setPins(specs, question === questionRef.current);
     questionRef.current = question;
-  }, [annotating, pageNotes, setPins, note?.noteId, openItems]);
+  }, [annotating, pageNotes, setPins, note?.noteId, noteKey, openItems]);
 
   const onPinsStatus = useCallback((pins: PickerPinStatus[]) => {
     const places = new Map<string, string | null>();
@@ -645,6 +653,7 @@ export function useAnnotateSession({
       if (asked?.length !== pin.places?.length) continue;
       asked?.forEach((itemId, index) => places.set(itemId, pin.places![index]));
     }
+    for (const id of places.keys()) said.add(id);
     if (places.size > 0) {
       keepAnnotatePlaces(optionsRef.current.scope, places, optionsRef.current.place);
       const current = noteRef.current;
@@ -654,13 +663,13 @@ export function useAnnotateSession({
     setMissingNoteIds((previous) => {
       const next = new Set(previous);
       for (const pin of pins) {
-        if (pin.id === OPEN_NOTE_PIN) continue;
+        if (isOpenNotePin(pin.id)) continue;
         if (pin.found) next.delete(pin.id);
         else next.add(pin.id);
       }
       return next;
     });
-  }, [commitNote]);
+  }, [commitNote, said]);
 
   const startEdit = useCallback(
     (target: AnnotateNote, rect: AnnotateRect | null, quiet = false) => {
@@ -1028,6 +1037,13 @@ export function useAnnotateSession({
     [note?.baseItems, pickItems],
   );
 
+  /** The page in front hasn't found a part again yet: its place isn't sent. On a page that isn't open, nobody can look for it. */
+  const toSend = useCallback((ofPage: string, items: AnnotateItem[]) => items.map((item) => {
+    if (item.kind !== "element") return item;
+    if (pages.key(ofPage) === pageKey) return said.has(item.id) ? item : { ...item, selector: "" };
+    return [...placesSaid].some((there) => there.has(item.id)) ? item : { ...item, unchecked: true };
+  }), [pages, pageKey, said]);
+
   const submitNote = useCallback(() => {
     const current = noteRef.current;
     if (!current) return;
@@ -1063,7 +1079,7 @@ export function useAnnotateSession({
     }
     const activeChatId = optionsRef.current.chat();
     const staged = stageAnnotateNotesInComposer({
-      notes: [{ pageUrl: current.pageUrl, segments, items }],
+      notes: [{ pageUrl: current.pageUrl, segments, items: toSend(current.pageUrl, items) }],
       activeChatId,
       screenshotOf: annotateScreenshot,
       regionPictureOf: annotateRegionPictureOf,
@@ -1089,7 +1105,7 @@ export function useAnnotateSession({
       } }],
     });
     optionsRef.current.onSent?.(staged.chatId);
-  }, [segmentsOf, multiEdit, finishNote, showCard, openChat]);
+  }, [segmentsOf, multiEdit, finishNote, showCard, openChat, toSend]);
   const deleteNote = useCallback(() => {
     const current = noteRef.current;
     if (!current?.noteId) return;
@@ -1192,7 +1208,7 @@ export function useAnnotateSession({
     const forChat: AnnotateNoteForChat[] = saved.map((entry) => ({
       pageUrl: entry.pageUrl,
       segments: entry.segments,
-      items: entry.items,
+      items: toSend(entry.pageUrl, entry.items),
       number: entry.number,
     }));
     const staged = stageAnnotateNotesInComposer({
@@ -1228,7 +1244,7 @@ export function useAnnotateSession({
       ],
     });
     optionsRef.current.onSent?.(staged.chatId);
-  }, [showCard, openChat]);
+  }, [showCard, openChat, toSend]);
 
   const anyRegionCapturing = useStore(useRegionMediaStore, (state) =>
     Object.values(state.byId).some((media) => media.capturing),

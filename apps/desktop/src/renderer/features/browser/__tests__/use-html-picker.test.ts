@@ -135,6 +135,18 @@ describe.each(["file", "card"] as const)("the page of a %s", (of) => {
     await act(async () => answer({ ok: false }));
     expect(picker.designModeActive).toBe(false);
   });
+
+  it("goes by its last start: an earlier one that fails late ends nothing", async () => {
+    const answers: Array<(placed: unknown) => void> = [];
+    native.places = () => new Promise(resolve => { answers.push(resolve); });
+    await on();
+    await act(async () => picker.setDesignMode(false));
+    await on();
+    const [first, second] = answers;
+    await act(async () => second!({ ok: true }));
+    await act(async () => first!({ ok: false }));
+    expect([answers.length, picker.designModeActive]).toEqual([2, true]);
+  });
 });
 
 it("ends for an artifact whose page leaves by itself, at once, and the next page gets nothing", async () => {

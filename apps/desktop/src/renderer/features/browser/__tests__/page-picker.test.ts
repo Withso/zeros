@@ -118,7 +118,7 @@ describe.each([["a frame of the window", frame], ["a page of another computer", 
     await world.anew();
     if (world.page.selectedElements.length) throw new Error("still picked");
     await act(async () => world.page.findPicks(held));
-    expect([world.page.selectedElements.map(({ selector }) => selector), world.page.picksMeta.reason, asks()]).toEqual([["#title", "#total"], "resolved", [["#title", "#total"]]]);
+    expect([world.page.selectedElements.map(({ selector }) => selector), world.page.picksMeta.reason, asks()]).toEqual([["#title", "#total"], "sought", [["#title", "#total"]]]);
     expect(JSON.stringify(world.posts)).not.toContain("data:image");
     // Its picker is there only now.
     await world.hears({ type: "zeros:picker:ready" });
@@ -127,8 +127,26 @@ describe.each([["a frame of the window", frame], ["a page of another computer", 
     const answer = picks("resolved", "#title", "#total");
     await world.hears({ ...answer, picks: [answer.picks[0], { ...answer.picks[1], missing: true }] });
     expect(world.page.selectedElements.map(({ selector, screenshot, missing }) => [selector, screenshot, missing])).toEqual([["#title", "data:image/png;base64,ANEW", undefined], ["#total", undefined, true]]);
+    expect(world.page.picksMeta.reason).toBe("resolved");
     await world.hears({ type: "zeros:picker:ready" });
     expect(asks()).toHaveLength(2);
+    // Only this window says that it looks for something.
+    await world.hears(picks("sought", "#title"));
+    expect(world.page.selectedElements).toHaveLength(2);
+  });
+
+  it("lets the page rest while its tab is out of sight, and look again once it is back", async () => {
+    const rests = () => world.posts.filter(({ type }) => type === "zeros:picker:rest").map(({ on: out }) => out);
+    await world.draw({ active: false });
+    await world.draw({ active: true });
+    expect(rests()).toEqual([]);
+    await on();
+    await world.draw({ active: false });
+    await world.draw({});
+    // Its picker came only now.
+    await world.hears({ type: "zeros:picker:ready" });
+    await world.draw({ active: true });
+    expect(rests()).toEqual([true, true, false]);
   });
 
   it("has the picture of what is picked last, though main takes only one at a time", async () => {

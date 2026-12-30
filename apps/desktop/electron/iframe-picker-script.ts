@@ -49,6 +49,8 @@
 //   flush-batch, fork-request        (unchanged; removals are not echoed)
 //                                   dragSize: the page lies over the parent, so a
 //                                   drag's box is painted here, its size in this CSS
+//   rest {on}                       nobody sees the page: no more look at it every so often.
+//                                   What changes in it is still told
 //   stand {still, bare}             a picture numbered still is about to be taken, to show in this
 //                                   page's place; bare: without the marks, which the answer tells.
 //                                   0: the page itself shows again
@@ -681,7 +683,8 @@ export const PICKER_SCRIPT = `
   // other words there are new words of the same part. An id with a number goes
   // to the next part when one before it is deleted, so it names nothing.
   function isOnlyOne(el, selector) {
-    if (selector.indexOf(":nth-of-type(") !== -1 || document.querySelectorAll(selector).length !== 1) return false;
+    var all = document.querySelectorAll(selector);
+    if (selector.indexOf(":nth-of-type(") !== -1 || all.length !== 1 || all[0] !== el) return false;
     var steps = selector.split(" > ");
     var id = /(?:^|[\\w-])(#.*|\\[id=.*)/.exec(steps[0]);
     var named = Boolean(id) && !/\\d/.test(id[1]);
@@ -701,6 +704,14 @@ export const PICKER_SCRIPT = `
     return text.replace(/[\\s\\d!-\\/:-@\\[-\`{-~]+/g, "").length >= NAMING_LETTERS;
   }
 
+  // What stands at a place whose classes the page switched since: the same steps
+  // down, and nothing else that they lead to.
+  function atPlace(selector) {
+    var place = placeOnly(selector);
+    var all = document.querySelectorAll((/#|\\[/.test(place) || place.split(" > ").length > 7 ? "" : "body > ") + place);
+    return all.length === 1 && placeOnly(buildSelector(all[0])) === place ? all[0] : null;
+  }
+
   // Find a part again after a reload or re-render. Words that stand once on the
   // page stay with their place; elsewhere, and for words that stand there more
   // often, the box around the part has to be the same. A note must not move to
@@ -708,7 +719,7 @@ export const PICKER_SCRIPT = `
   function resolveTarget(t) {
     if (!t.tag) return null;
     var at = null;
-    try { at = t.selector ? document.querySelector(t.selector) : null; } catch (e) { at = null; }
+    try { at = t.selector ? document.querySelector(t.selector) || atPlace(t.selector) : null; } catch (e) { at = null; }
     if (at && (isOwnNode(at) || at.tagName.toLowerCase() !== t.tag)) at = null;
     // Notes of earlier versions say nothing about what is around.
     var cut = typeof t.around === "string" ? t.around.indexOf("|") : -1;
@@ -2359,6 +2370,7 @@ export const PICKER_SCRIPT = `
   // ── Activate / deactivate ──────────────────────────────
   var observer = null;
   var refreshTimer = null;
+  var resting = false;
   function onMutations(records) {
     for (var i = 0; i < records.length; i++) {
       if (records[i].target !== hostEl) {
@@ -2372,6 +2384,7 @@ export const PICKER_SCRIPT = `
   function activate() {
     if (active) return;
     active = true;
+    resting = false;
     forgetParts();
     window.addEventListener("pointerdown", onPointerGuard, true);
     window.addEventListener("pointerup", onPointerGuard, true);
@@ -2400,7 +2413,7 @@ export const PICKER_SCRIPT = `
     } catch (e) { observer = null; }
     // CSS animations and transitions move elements without a DOM mutation.
     refreshTimer = setInterval(function() {
-      if (!document.hidden && (picks.length > 0 || pins.length > 0)) scheduleRender();
+      if (!document.hidden && !resting && (picks.length > 0 || pins.length > 0)) scheduleRender();
     }, RESOLVE_RETRY_MS);
     scheduleRender();
   }
@@ -3377,6 +3390,10 @@ export const PICKER_SCRIPT = `
       if (dragBox) removeLayer(dragBox);
       dragSizeLook = d.dragSize && typeof d.dragSize === "object" ? d.dragSize : null;
       activate();
+    }
+    else if (op === "rest") {
+      resting = d.on === true;
+      if (active && !resting) scheduleRender();
     }
     else if (op === "toggle-keys") toggleKeys = d.keys;
     else if (op === "deactivate") deactivate();

@@ -307,6 +307,8 @@ describe("Annotate session", () => {
     };
     const says = (id: string, places: Array<string | null>) => { act(() => session.onPinsStatus([{ id, found: places.some(Boolean), places }])); draw(); };
     const lines = (text: string) => text.split("\n").filter((line) => /selector|text:|note:/.test(line)).map((line) => line.trim());
+    /** What the open note asks under. */
+    const open = () => vi.mocked(webview.setPins).mock.calls.at(-1)![0].at(-1)!.id;
 
     it("sends each part's place as it was found last, and no place for one that is gone", async () => {
       const note = save(part("a", "li:nth-of-type(2) > button", "Buy"), part("b", "h2", "Cakes"));
@@ -347,10 +349,10 @@ describe("Annotate session", () => {
       const note = save(part("a", "li:nth-of-type(2) > button", "Buy"));
       act(() => session.startEdit(note, null));
       type("Dark ");
-      expect(vi.mocked(webview.setPins).mock.calls.at(-1)![0]).toEqual([{ id: "open", number: 1, quiet: true, targets: [{ selector: "li:nth-of-type(2) > button", tag: "button", text: "Buy" }] }]);
-      says("open", [null]);
+      expect(vi.mocked(webview.setPins).mock.calls.at(-1)![0]).toEqual([{ id: open(), number: 1, quiet: true, targets: [{ selector: "li:nth-of-type(2) > button", tag: "button", text: "Buy" }] }]);
+      says(open(), [null]);
       await act(async () => { await Promise.resolve(); });
-      expect([noteText().trim(), session.missingNoteIds.has("open"), host.querySelectorAll("[data-annotate-pill] svg").length]).toEqual(["Dark Red", false, 1]);
+      expect([noteText().trim(), session.missingNoteIds.size > 0, host.querySelectorAll("[data-annotate-pill] svg").length]).toEqual(["Dark Red", false, 1]);
       act(() => session.sendNotes());
       expect(lines(await sent())).toEqual(["text: Buy", "note: no longer on the page"]);
     });
@@ -359,10 +361,73 @@ describe("Annotate session", () => {
       picksNow([{ ...pick("#h2", 0), text: "Cakes" }], "click");
       type("Red ");
       picksNow([{ ...pick("#p", 0), text: "Fresh" }], "click");
-      expect(vi.mocked(webview.setPins).mock.calls.at(-1)![0]).toMatchObject([{ id: "open", quiet: true, targets: [{ selector: "#h2", text: "Cakes" }] }]);
-      says("open", [null]);
+      expect(vi.mocked(webview.setPins).mock.calls.at(-1)![0]).toMatchObject([{ id: open(), quiet: true, targets: [{ selector: "#h2", text: "Cakes" }] }]);
+      says(open(), [null]);
       act(() => session.submitNote());
       expect(lines(await sent()).sort()).toEqual(["note: no longer on the page", "selector: #p", "text: Cakes", "text: Fresh"]);
+    });
+
+    it("takes no late answer about the last open note for the next one", async () => {
+      const [first, second] = [save(part("a", "#one", "Buy")), save(part("b", "#two", "Sell"))];
+      says(first.id, ["#one"]);
+      says(second.id, ["#two"]);
+      act(() => session.startEdit(first, null));
+      const asked = open();
+      act(() => session.startEdit(second, null));
+      expect(open()).not.toBe(asked);
+      says(asked, [null]);
+      says(asked, ["#three"]);
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["selector: #one", "text: Buy", "selector: #two", "text: Sell"]);
+    });
+
+    it("names no place that the page, loaded again, hasn't said yet", async () => {
+      const [first, second] = [save(part("a", "#one", "Buy")), save(part("b", "#two", "Sell"))];
+      const turns = (loading: boolean) => { pageLoading = loading; picksNow([], "reset"); };
+      turns(true);
+      turns(false);
+      says(second.id, ["#three"]);
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["text: Buy", "selector: #three", "text: Sell"]);
+      // They go back as they were, and the page may still answer.
+      act(() => session.card?.actions?.[0]?.onClick());
+      draw();
+      says(first.id, ["#one"]);
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["selector: #one", "text: Buy", "selector: #three", "text: Sell"]);
+    });
+
+    it("says of a part on a page that isn't open that nobody looked for it again", async () => {
+      const elsewhere = PAGE.replace(/[^/]*$/, "menu"), item = part("c", "#three", "Edit");
+      const [note] = [save(part("a", "#one", "Buy"))];
+      says(note.id, ["#one"]);
+      addAnnotateNote(SCOPE, { pageUrl: elsewhere, segments: [{ type: "text", text: "Red " }, { type: "item", itemId: "c" }], items: [item] });
+      draw();
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["selector: #one", "text: Buy", "selector: #three", "text: Edit", "note: place noted earlier, not checked again"]);
+    });
+
+    it("does the same for what is picked, until the page has looked for it", async () => {
+      const again = async (...answers: Array<[Parameters<typeof picksNow>[0], PicksChangeReason]>) => {
+        picksNow([{ ...pick("#h2", 0), text: "Cakes" }], "click");
+        type("Red ");
+        pageLoading = true;
+        picksNow([], "reset");
+        if (answers.length > 0) {
+          pageLoading = false;
+          picksNow([], "reset");
+        }
+        for (const [now, reason] of answers) picksNow(now, reason);
+        act(() => session.submitNote());
+        const words = lines(await sent());
+        pageLoading = false;
+        picksNow([], "reset");
+        return words;
+      };
+      const cakes = (selector: string) => [{ ...pick(selector, 0), text: "Cakes" }];
+      expect(await again()).toEqual(["text: Cakes"]);
+      expect(await again([cakes("#h2"), "sought"])).toEqual(["text: Cakes"]);
+      expect(await again([cakes("#h2"), "sought"], [cakes("#h3"), "resolved"])).toEqual(["selector: #h3", "text: Cakes"]);
     });
   });
 

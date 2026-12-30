@@ -14,6 +14,8 @@ import { askRemotePage } from "./use-remote-page";
 const MARKS = /^zeros:picker:(picks-changed|pins-status|page-scroll)$/;
 /** What it says when the person did something in the page, or left Annotate there. */
 const DONE = /^zeros:picker:(single-selected|batch-selected|picks-changed|pin-hover|pin-click|pins-status|region-drag|space-held|exited)$/;
+/** What it says of its own accord when a part of it stands elsewhere or is gone. */
+const PLACES = /^zeros:picker:(picks-changed|pins-status)$/;
 /** What it says to what this window asks of it, and for how long that may take. */
 const ANSWERS: Record<string, readonly string[] | undefined> = {
   "move-pick": ["picks-changed"], "set-picks": ["picks-changed"], "set-pins": ["pins-status"], "press-at": ["picks-changed", "single-selected", "pin-click"], "flush-batch": ["picks-changed", "batch-selected"],
@@ -26,7 +28,7 @@ export interface StandingPicture { number: number; bare: () => Promise<number> }
 const parsed = (text: string): { type?: unknown; still?: unknown } | null => { try { return JSON.parse(text) as { type?: unknown } | null; } catch { return null; } };
 
 /** `hostRef`: where the page lies, as wide as what it is laid out for. `still`: a picture stands there instead. Nobody can do
- * anything in the page then, so it is heard only on what it was asked. */
+ * anything in the page then, so it is heard only on what it was asked, and on where the parts of a note stand meanwhile. */
 export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | null>, { url, arriving, loaded }: RemotePageState, still: RefObject<StandingPicture | null>, options: PagePickerOptions) {
   const latest = useRef({ url, loaded });
   latest.current = { url, loaded };
@@ -64,7 +66,11 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
       if (heard?.tab !== tab) return;
       keys.current = heard.keys;
       if (!isPickerSenderOrigin(heard.origin)) return;
-      const said = heard.said.map(parsed).filter(message => !still.current || !DONE.test(String(message?.type)) || performance.now() < (asked.current.get(message?.type) ?? 0));
+      const said = heard.said.map(parsed).filter(message => {
+        if (!still.current || !DONE.test(String(message?.type)) || performance.now() < (asked.current.get(message?.type) ?? 0)) return true;
+        if (PLACES.test(String(message?.type))) hear.current?.(message, heard.origin, true);
+        return false;
+      });
       for (const message of said) {
         saidOf.current = Number.isSafeInteger(message?.still) ? message!.still as number : 0;
         hear.current?.(message, heard.origin);

@@ -37,6 +37,8 @@ export interface AnnotateElementItem {
   rect: AnnotateRect;
   /** The page no longer had it when last seen. */
   missing?: boolean;
+  /** Only in what is sent: its page isn't open to be asked where it stands now. */
+  unchecked?: boolean;
 }
 
 /** A captured area of the page. Its screenshot and the user's drawings stay
@@ -202,6 +204,7 @@ export function elementItemAsSelection(
     ...(item.text ? { text: item.text } : {}),
     ...(screenshot ? { screenshot } : {}),
     ...(item.missing ? { missing: true } : {}),
+    ...(item.unchecked ? { unchecked: true } : {}),
   };
 }
 
@@ -224,7 +227,7 @@ export function reconcilePickIds(
   newId: () => string,
 ): string[] {
   if (
-    (reason === "move" || reason === "resolved") &&
+    (reason === "move" || reason === "resolved" || reason === "sought") &&
     previous.length === next.length &&
     previousIds.length === previous.length
   ) {

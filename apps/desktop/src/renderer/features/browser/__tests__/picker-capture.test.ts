@@ -70,6 +70,17 @@ describe("pick list screenshot reuse", () => {
     expect(shots({ ...moved, rect: { ...moved.rect, width: moved.rect.width + 1 } }, true)).toEqual([undefined]);
     expect(shots({ ...moved, text: "Sold" }, true)).toEqual([undefined]);
   });
+
+  it("keeps none where two parts read the same, or where another part stands now", () => {
+    const row = (n: number, text: string, colorIndex: number, screenshot?: string) =>
+      ({ ...element(), selector: `li:nth-of-type(${n})`, rect: { x: 0, y: n * 40, width: 100, height: 40 }, text, colorIndex, screenshot });
+    const shots = (before: SelectedElement[], ...now: SelectedElement[]) => reusePickerScreenshots(before, now, true).map((value) => value.screenshot);
+    expect(shots([row(1, "Buy", 0, "a"), row(2, "Buy", 0, "b")], row(2, "Buy", 0), row(3, "Buy", 0))).toEqual([undefined, undefined]);
+    // The one that has no picture yet counts as well.
+    expect(shots([row(1, "Buy", 0), row(2, "Buy", 0, "b")], row(3, "Buy", 0), row(4, "Buy", 0))).toEqual([undefined, undefined]);
+    expect(shots([row(1, "Rye", 0, "a"), row(2, "Oat", 1, "b")], row(2, "Rye", 0), row(1, "Oat", 1))).toEqual(["a", "b"]);
+    expect(shots([row(1, "Rye", 0, "a")], row(1, "Oat", 0))).toEqual([undefined]);
+  });
 });
 
 describe("region capture retries", () => {

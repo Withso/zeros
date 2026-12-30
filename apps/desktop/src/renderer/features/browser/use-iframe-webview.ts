@@ -118,6 +118,8 @@ export interface SelectedElement {
   around?: string;
   /** The page no longer has this element (reload, code change). */
   missing?: boolean;
+  /** Its page wasn't open to be asked where it stands now. */
+  unchecked?: boolean;
 }
 
 // Parent ↔ iframe main-world messages are all typed "zeros:picker:<op>".
@@ -208,7 +210,8 @@ export interface RegionCaptureResult {
 export const REGION_CAPTURE_READY_MS = 400;
 
 /** Why the pick list last changed: the page's own `picks-changed` reasons,
- *  or a selection message, or the parent's own removal. */
+ *  or a selection message, or the parent's own removal. "sought": the page
+ *  loaded again and hasn't said yet where they stand. */
 export type PicksChangeReason =
   | "click"
   | "toggle"
@@ -216,6 +219,7 @@ export type PicksChangeReason =
   | "add-related"
   | "escape"
   | "resolved"
+  | "sought"
   | "single"
   | "batch"
   | "remove"
@@ -1228,8 +1232,9 @@ export interface PickerPage {
   keys: () => { windowFocused: boolean; frameFocused: boolean };
   /** Only to a page that may have a picker. */
   post: (message: Record<string, unknown>) => void;
-  /** Whoever speaks for that page and nobody else. Everything it hears is page input. */
-  listen: (hear: (message: unknown, origin: string) => void) => () => void;
+  /** Whoever speaks for that page and nobody else. Everything it hears is page input. `behind`: a picture stands in the page's
+   * place, so of what is picked only the places in the page may change, and nothing that is seen. */
+  listen: (hear: (message: unknown, origin: string, behind?: boolean) => void) => () => void;
   /** Puts the newest picker in. */
   inject: () => void;
   /** Where the page lies over everything this window draws: how its picker paints a drag's size (`regionSizeLook`). */
@@ -1361,6 +1366,9 @@ export function usePagePicker(
     [cancelPendingFork, documentGenerationRef],
   );
 
+  const tabActiveRef = useRef(opts.active !== false);
+  tabActiveRef.current = opts.active !== false;
+
   /** Post a control message to the picker in the page. Fire-and-forget: a
    *  picker that isn't loaded yet drops it. The 'ready' event and
    *  `pageLoaded` re-sync it once it is. */
@@ -1375,6 +1383,7 @@ export function usePagePicker(
    *  picker starts with none, and deactivating clears them. */
   const activatePicker = useCallback(() => {
     postToPicker("activate", page.dragSize ? { dragSize: page.dragSize() } : {});
+    if (!tabActiveRef.current) postToPicker("rest", { on: true });
     if (pinsRef.current.length > 0)
       postToPicker("set-pins", { pins: pinsRef.current });
     if (soughtRef.current) postToPicker("set-picks", { picks: soughtRef.current });
@@ -1391,7 +1400,7 @@ export function usePagePicker(
     selectionGenerationRef.current += 1;
     soughtRef.current = sought;
     setSelectedElements(sought);
-    setPicksMeta({ reason: "resolved", activeIndex: sought.length - 1 });
+    setPicksMeta({ reason: "sought", activeIndex: sought.length - 1 });
     postToPicker("set-picks", { picks: sought });
   }, [postToPicker]);
 
@@ -1440,8 +1449,13 @@ export function usePagePicker(
   const pinsLimiterRef = useRef(createPickerRateLimiter());
   const latePinsRef = useRef<{ pins: PickerPinStatus[] | null; timer?: number }>({ pins: null });
   useEffect(() => () => window.clearTimeout(latePinsRef.current.timer), []);
-  const tabActiveRef = useRef(opts.active !== false);
-  tabActiveRef.current = opts.active !== false;
+  // Out of sight, the page isn't looked at every so often.
+  const restsRef = useRef(!tabActiveRef.current);
+  useEffect(() => {
+    const rests = opts.active === false;
+    if (rests !== restsRef.current && designModeActiveRef.current) postToPicker("rest", { on: rests });
+    restsRef.current = rests;
+  }, [opts.active, postToPicker]);
 
   /** Activate / deactivate picker + reinject latest script on enter. */
   useEffect(() => {
@@ -1478,7 +1492,7 @@ export function usePagePicker(
    *  real focus in it; selections are rate-limited and ignored outside Design
    *  Mode. A forged message can only change this page's selection UI. */
   useEffect(() => {
-    const onMessage = async (msg: unknown, origin: string) => {
+    const onMessage = async (msg: unknown, origin: string, behind = false) => {
       if (!isPickerMessage(msg)) return;
       const op = msg.type.slice(MSG_PREFIX.length);
       if (op === "ready") {
@@ -1668,6 +1682,10 @@ export function usePagePicker(
           closedOff: page.closedOff,
         });
         if (!update) return;
+        const shown = selectedElementsRef.current;
+        const same = update.reason === "resolved" && update.picks.length === shown.length &&
+          update.picks.every(({ tag, colorIndex }, i) => tag === shown[i].tag && colorIndex === shown[i].colorIndex);
+        if (behind && !same) return;
         soughtRef.current = null;
         const generation = documentGenerationRef.current;
         const selectionGeneration = ++selectionGenerationRef.current;
@@ -1676,11 +1694,9 @@ export function usePagePicker(
           generation === documentGenerationRef.current &&
           designModeActiveRef.current &&
           tabActiveRef.current;
-        const next = reusePickerScreenshots(
-          selectedElementsRef.current,
-          update.picks,
-          update.reason === "resolved",
-        );
+        const next = behind
+          ? shown.map((pick, i) => ({ ...pick, selector: update.picks[i].selector, missing: update.picks[i].missing }))
+          : reusePickerScreenshots(shown, update.picks, update.reason === "resolved");
         setSelectedElements(next);
         setPicksMeta({ reason: update.reason, activeIndex: update.activeIndex });
         if (next.every((element) => element.screenshot || element.missing))
@@ -1738,7 +1754,7 @@ export function usePagePicker(
         return;
       }
     };
-    return page.listen((message, origin) => void onMessage(message, origin));
+    return page.listen((message, origin, behind) => void onMessage(message, origin, behind));
   }, [
     page,
     documentGenerationRef,

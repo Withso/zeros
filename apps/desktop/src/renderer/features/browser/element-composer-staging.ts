@@ -25,11 +25,11 @@ export function elementBlock(el: SelectedElement, fallbackUrl: string): string {
     : `<${el.tag}>`;
   return (
     `${heading}\n` +
-    (el.missing ? "" : `  selector: ${el.selector}\n`) +
+    (el.missing || !el.selector ? "" : `  selector: ${el.selector}\n`) +
     `  ${annotatePageLine(fallbackUrl, el.href)}` +
     (el.text ? `\n  text: ${el.text}` : "") +
     (el.hasShadowRoot ? "\n  note: inside shadow-DOM" : "") +
-    (el.missing ? "\n  note: no longer on the page" : "") +
+    (el.missing ? "\n  note: no longer on the page" : el.unchecked ? "\n  note: place noted earlier, not checked again" : "") +
     (styleLines ? `\n  computed styles:\n${styleLines}` : "")
   );
 }

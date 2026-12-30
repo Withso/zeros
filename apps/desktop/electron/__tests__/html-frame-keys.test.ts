@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ emitEvent: vi.fn(), waits: false, changes: {} as Record<string, unknown>, field: false as unknown }));
 vi.mock("electron", () => ({ webFrameMain: { fromId: () => null } }));
 vi.mock("../ipc/events", () => ({ emitEvent: mocks.emitEvent }));
-vi.mock("../shortcut-recording", () => ({ waitsForShortcut: () => mocks.waits }));
+vi.mock("../shortcut-recording", () => ({ waitsForShortcut: () => mocks.waits, watchShortcutRecording: () => {} }));
+vi.mock("../window-command", () => ({ runWindowCommand: () => {} }));
 vi.mock("../shortcuts-store", async () => {
   const { resolveShortcuts } = await vi.importActual<typeof import("../../shared/shortcut-changes")>("../../shared/shortcut-changes");
   return { shortcutStates: () => resolveShortcuts(mocks.changes as never) };
@@ -14,6 +15,7 @@ vi.mock("../shortcuts-store", async () => {
 import { htmlFrameName } from "../../shared/html-frame-name";
 import { guardHtmlFrames } from "../html-frames";
 import { listenForAnnotateKey } from "../html-frame-keys";
+import { guardWindowKeys } from "../window-keys";
 
 const CARD = htmlFrameName("card", "b2"), FILE = htmlFrameName("file", "a1");
 interface Frame { name: string; frameTreeNodeId: number; parent: Frame | null; framesInSubtree: Frame[]; executeJavaScript: (script: string) => Promise<unknown> }
@@ -42,7 +44,7 @@ function app() {
     expect(preventDefault).not.toHaveBeenCalled();
     return mocks.emitEvent.mock.calls.map(([event, payload]) => { expect(event).toBe("html-frame-toggle-annotate"); return (payload as { frameName: string }).frameName; });
   };
-  return { mainFrame, add, press };
+  return { mainFrame, add, press, contents, win };
 }
 
 afterEach(() => { Object.assign(mocks, { waits: false, changes: {}, field: false }); });
@@ -87,6 +89,29 @@ describe("⇧⌘D in the page of an HTML file or artifact", () => {
     mocks.changes = {};
     mocks.waits = true;
     expect(await press(card)).toEqual([]);
+  });
+
+  it.each([["darwin", { meta: true, control: false }], ["linux", { meta: false, control: true }]] as const)("on %s, is told once when it is a key that the window is told of itself", async (platform, held) => {
+    const before = process.platform;
+    Object.defineProperty(process, "platform", { value: platform });
+    try {
+      const { contents, win, add } = app(), card = add(CARD);
+      guardWindowKeys(win);
+      contents.focusedFrame = card;
+      const told = async (keys: string, input: Partial<Input> = {}) => {
+        mocks.changes = { "browser-design-mode": { keys, code: "KeyR" } };
+        mocks.emitEvent.mockClear();
+        contents.emit("before-input-event", { preventDefault: () => {} }, { type: "keyDown", key: "r", code: "KeyR", alt: false, shift: false, isAutoRepeat: false, isComposing: false, ...held, ...input });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        return mocks.emitEvent.mock.calls.map(([event]) => event);
+      };
+      const [plain, shifted] = platform === "darwin" ? ["⌘R", "⇧⌘R"] : ["⌃R", "⌃⇧R"];
+      expect(await told(plain)).toEqual(["shortcut-pressed"]);
+      // This one it only keeps from the page.
+      expect(await told(shifted, { key: "R", shift: true })).toEqual(["html-frame-toggle-annotate"]);
+    } finally {
+      Object.defineProperty(process, "platform", { value: before });
+    }
   });
 
   it("stays with a text field of the page, and a page that answers anything else can't stop or start it", async () => {
