@@ -27,6 +27,7 @@ import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-cli
 import { TooltipProvider } from "../shared/ui/primitives";
 import { Toaster } from "../shared/ui/primitives/elements/toast";
 import { useWorkspaceStore } from "../state/workspace-store";
+import { mainFiles } from "./main-files";
 
 const id = (n: number) => `22222222-2222-4222-8222-${String(n).padStart(12, "0")}`;
 const [HOST, WORKSPACE, CHAT, DEVICE, ME, PRIYA] = [1, 2, 3, 4, 100, 101].map(id) as [string, string, string, string, string, string];
@@ -149,10 +150,13 @@ const read = async (_host: string, operation: string, _to: unknown, { before = I
   const left = entries.filter(entry => entry.seq < before && !taken.some(({ from, to }) => entry.seq >= from && entry.seq <= to)), page = left.slice(-limit);
   return ok({ chatId: CHAT, entries: structuredClone(page), hasOlder: left.length > page.length, ...(taken.length && { rewound: { ranges: taken.map(({ rewindId: _, ...range }) => range) } }) });
 };
+let isAway = false;
 const hosts = (): RemoteHostView[] => [{ hostId: HOST, name: "studio-linux", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {},
-  connected: true, reconnects: true, state: null, grant: { repositories: { web: query.has("reader") ? ["read"] : ["read", "run-agent"] } }, pairing: "a".repeat(32) }];
+  connected: !isAway, reconnects: true, state: null, grant: { repositories: { web: query.has("reader") ? ["read"] : ["read", "run-agent"] } }, pairing: "a".repeat(32) }];
 const refused = async () => ({ ok: false, reason: "not-available" });
+const main = mainFiles({ connected: () => !isAway, operate: async (_place, operation, params) => await operate(HOST, operation, null, params as AttachmentPiece) as { ok: boolean }, tell: moved => bridge.apply(moved) });
 const commands = {
+  files: main.files,
   list: async () => ({ enabled: true, hosts: hosts() }), operate, read, connect: refused, answer: async (_host: string, _request: unknown, response: object) => { calls.push(`answer ${JSON.stringify(response)}`); return ok(); }, resync: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused, history: refused,
   prompts: async (_chat: unknown, action: { do: string; text?: string; modeId?: string; operationId?: string; files?: MessageFile[] }) => {
     if (interruption && action.do === "save") {
@@ -207,7 +211,7 @@ const actions = {
   hydrateChat: show, ensureSession: async () => {}, holdQueue: () => {}, releaseQueue: () => {},
 } satisfies Partial<SessionsActions>;
 await loadAgents(actions.listAgents);
-const away = () => bridge.apply({ kind: "hosts", enabled: true, hosts: hosts().map(host => ({ ...host, connected: false })) });
+const away = () => { isAway = true; bridge.apply({ kind: "hosts", enabled: true, hosts: hosts() }); };
 Object.assign(window, { goingBack: { calls, pages, release, away, terminal: () => deliverTextAttachmentToChat(chatId, { sourceKey: "terminal:1", name: "terminal-output.txt", label: "pnpm test upload", text: "$ pnpm test upload\n1 failed" }), over: () => { deliver({ kind: "done", turnId: id(1_000 + turns), stopReason: "end_turn" }); }, compacted: () => { compaction = "done"; bridge.apply({ kind: "event", hostId: HOST, stream: id(20), seq: seq += 1, order: { bootId: id(21), sequence: sequence += 1 }, event: { kind: "queue", workspaceId: WORKSPACE, chatId: CHAT, paused: null } } as never); }, tooLate: () => { late = true; }, hers: () => { back(4, PRIYA); } } });
 
 function Chat() {

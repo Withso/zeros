@@ -18,7 +18,6 @@ import { useStore } from "zustand";
 import { MessageSquare } from "lucide-react";
 
 import { useWorkspaceStore, type Action } from "../../state/workspace-store";
-import { isAwayFromChat } from "../remote-hosts/adds-to-chat";
 import { annotateKeyDownAction, annotateKeyUpAction } from "./annotate-keys";
 import { browserChatTitle, openChatFromBrowserCard } from "./browser-element-chat-notice";
 import { CHAT_UNAVAILABLE_COPY } from "./browser-notice-copy";
@@ -62,6 +61,8 @@ import {
   addAnnotateNote,
   annotateDraftFor,
   annotateEditOf,
+  annotateNotesSeen,
+  openAnnotateEdit,
   annotateNotesFor,
   annotateScreenshot,
   deleteAnnotateNote,
@@ -177,6 +178,9 @@ function mergeItems(...lists: ReadonlyArray<readonly AnnotateItem[]>): AnnotateI
   for (const list of lists) for (const item of list) byId.set(item.id, item);
   return [...byId.values()];
 }
+
+/** A region of these was just drawn or moved, and its screenshot isn't in yet. */
+const picturesPending = (items: readonly AnnotateItem[]) => items.some((item) => isRegion(item) && regionMedia(item.id)?.capturing);
 
 function isRegion(item: AnnotateItem): item is AnnotateRegionItem {
   return item.kind === "region";
@@ -888,6 +892,18 @@ export function useAnnotateSession({
     webviewRef.current.clearSelectedElements();
   }, [detachRegions, commitNote]);
 
+  // What stands in a saved note that is open is what Send and Clear take, from whichever tab. It closes once its note is gone.
+  const editing = note?.mode === "edit" ? note.noteId : null;
+  useEffect(() => editing === null ? undefined : openAnnotateEdit(editing, () => {
+    const current = noteRef.current;
+    return current?.noteId === editing
+      ? { segments: segmentsOf(current), items: mergeItems(current.baseItems, pickItemsRef.current) }
+      : null;
+  }), [editing, segmentsOf]);
+  useEffect(() => {
+    if (editing !== null && !notes.some((entry) => entry.id === editing)) finishNote();
+  }, [editing, notes, finishNote]);
+
   const noteItems = useMemo(
     () => mergeItems(note?.baseItems ?? [], pickItems),
     [note?.baseItems, pickItems],
@@ -900,7 +916,7 @@ export function useAnnotateSession({
     if (!segmentsHaveText(segments)) return;
     // ↵ right after a drag or a move: the note goes once its region's
     // screenshot is in, so the picture that is sent is the one shown.
-    if (current.baseItems.some((item) => isRegion(item) && regionMedia(item.id)?.capturing)) {
+    if (picturesPending(current.baseItems)) {
       submitQueuedRef.current = true;
       return;
     }
@@ -927,7 +943,6 @@ export function useAnnotateSession({
       return;
     }
     const activeChatId = optionsRef.current.chat();
-    if (activeChatId && isAwayFromChat(activeChatId)) return;
     const staged = stageAnnotateNotesInComposer({
       notes: [{ pageUrl: current.pageUrl, segments, items }],
       activeChatId,
@@ -955,15 +970,6 @@ export function useAnnotateSession({
       } }],
     });
   }, [segmentsOf, multiEdit, finishNote, showCard, openChat]);
-  const anyRegionCapturing = useStore(useRegionMediaStore, (state) =>
-    Object.values(state.byId).some((media) => media.capturing),
-  );
-  useEffect(() => {
-    if (anyRegionCapturing || !submitQueuedRef.current) return;
-    submitQueuedRef.current = false;
-    submitNote();
-  }, [anyRegionCapturing, submitNote]);
-
   const deleteNote = useCallback(() => {
     const current = noteRef.current;
     if (!current?.noteId) return;
@@ -1043,16 +1049,20 @@ export function useAnnotateSession({
   }, [finishNote, stashNote, segmentsOf, commitNote, clearRegions]);
 
   // ── Send and clear ───────────────────────────────────────
+  const sendQueuedRef = useRef(false);
   const sendNotes = useCallback(() => {
     const { scope: currentScope, place: kept } = optionsRef.current;
-    const saved = annotateNotesFor(currentScope, kept);
+    const saved = annotateNotesSeen(currentScope, kept);
     if (saved.length === 0) return;
     const activeChatId = optionsRef.current.chat();
     if (!activeChatId) {
       showCard({ tone: "neutral", title: "Open a chat to send these notes" });
       return;
     }
-    if (isAwayFromChat(activeChatId)) return;
+    if (picturesPending(saved.flatMap((entry) => entry.items))) {
+      sendQueuedRef.current = true;
+      return;
+    }
     const forChat: AnnotateNoteForChat[] = saved.map((entry) => ({
       pageUrl: entry.pageUrl,
       segments: entry.segments,
@@ -1092,6 +1102,17 @@ export function useAnnotateSession({
       ],
     });
   }, [showCard, openChat]);
+
+  const anyRegionCapturing = useStore(useRegionMediaStore, (state) =>
+    Object.values(state.byId).some((media) => media.capturing),
+  );
+  useEffect(() => {
+    if (anyRegionCapturing) return;
+    const submits = submitQueuedRef.current, sends = sendQueuedRef.current;
+    submitQueuedRef.current = sendQueuedRef.current = false;
+    if (submits) submitNote();
+    if (sends) sendNotes();
+  }, [anyRegionCapturing, submitNote, sendNotes]);
 
   const clearNotes = useCallback(() => {
     const { scope: currentScope, place: kept } = optionsRef.current;

@@ -110,8 +110,8 @@ export class HostCheckoutAttachments {
     } finally { staged.finish(); }
   }
 
-  /** Whose half-sent files leave no room for another one. */
-  full(controllerId: string, size: number) { return this.deps.uploads?.full({ controllerId, size }) ?? null; }
+  /** Whose half-sent files leave no room for this one, which has none yet. */
+  full(controllerId: string, { attachmentId, size }: Pick<AttachedFile, "attachmentId" | "size">) { return this.deps.uploads?.full({ uploadId: attachmentId, controllerId, size }) ?? null; }
 
   /** The pieces of a file that nobody waits for any more. */
   discard(attachmentId: string): void { this.deps.uploads?.discard(attachmentId); }

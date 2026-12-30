@@ -764,7 +764,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["data-state", "role", "style"],
+      attributeFilter: ["data-state", "role", "style", "aria-hidden"],
     });
     window.addEventListener("resize", refresh);
     const unlistenIntent = listenForNativeSurfaceOverlayIntent((open) => {

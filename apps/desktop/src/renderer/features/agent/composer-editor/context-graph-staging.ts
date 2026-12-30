@@ -55,7 +55,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { writeContextAttachment } from "../agent-history-client";
-import { ensureFileAttachment, publishSavedAttachment } from "../file-attachment-transfer";
+import { ensureFileAttachment, publishSavedAttachment, saysNotAttached } from "../file-attachment-transfer";
 import { utf8ToBase64 } from "../encode-attachments";
 import { HARD_TEXT_CAP_BYTES, MAX_IMAGE_BYTES } from "../agent-attachments";
 import {
@@ -208,7 +208,7 @@ function reportStagingFailure(
     `[Zeros] context-graph staging failed in ${cwd} for "${filename}": ${message}`,
   );
   if (!isNativeRuntime() || err instanceof RemoteFileTakenOut) return;
-  if (err instanceof RemoteFileError) return void toast.error(`“${filename}” isn’t attached`, { id: `context-graph-staging:${cwd}`, description: message });
+  if (err instanceof RemoteFileError) return saysNotAttached(cwd, filename, message);
   if (notifiedFailureCwds.has(cwd)) return;
   notifiedFailureCwds.add(cwd);
   toast.error(`"${filename}" couldn't be added to the context graph`, {

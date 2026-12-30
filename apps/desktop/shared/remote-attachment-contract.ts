@@ -88,6 +88,25 @@ export type AttachmentProgress = z.infer<(typeof ATTACHMENT_CHANGES)["chats.atta
 export type AttachmentRead = z.infer<(typeof ATTACHMENT_READS)["chats.attachment"]["params"]>;
 export type MessageAttachments = z.infer<(typeof ATTACHMENT_READS)["chats.attachments"]["result"]>;
 
+/** What a text in the box was made from, and what the box calls it. Its message keeps neither, so an older app still reads that. */
+export const MAX_LABEL = 1_000;
+export const FileSourceSchema = z.strictObject({ key: z.string().min(1).max(1_000), label: z.string().max(MAX_LABEL) });
+export type FileSource = z.infer<typeof FileSourceSchema>;
+
+/**
+ * What a window has main do with a file of a message box. `begin`, then `write` for each part and `finish`: from there on it
+ * lies sealed on this device, and main brings it to its computer. `have`: the same for one that lies here already.
+ */
+export type DeviceFileAction =
+  | { do: "begin"; file: MessageFile; source?: FileSource }
+  | { do: "write"; attachmentId: string; base64: string }
+  | { do: "finish" | "have"; attachmentId: string }
+  | { do: "read"; attachmentId: string; offset: number; maxBytes: number }
+  /** Answers once they are on their computer. */
+  | { do: "bring"; files: readonly MessageFile[] }
+  /** The person took it out of the box. */
+  | { do: "remove"; attachmentId: string };
+
 /** Whether an answer is the one to this request. */
 export const answersAttachment = {
   piece(params: unknown, result: unknown): boolean {
@@ -108,6 +127,7 @@ export const answersAttachment = {
 
 /** Why the computer took no file, or no message with one. */
 export const ATTACHMENT_FAILURES = {
+  "uploads-full": "Other files are on their way to this computer. This one can come after them.",
   "attachments-full": "The files of this workspace would be more than 1 GB together.",
   "attachment-missing": "A file isn't on that computer any more. Attach it again.",
 } as const;

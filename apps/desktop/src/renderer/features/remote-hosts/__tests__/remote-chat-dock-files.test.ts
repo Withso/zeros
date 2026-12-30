@@ -2,10 +2,10 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Editor } from "@tiptap/react";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
-const h = vi.hoisted(() => ({ bridge: null as unknown, listeners: new Set<() => void>(), said: [] as string[], asks: { prompt: null as object | null, plan: null as string | null, answered: [] as unknown[] } }));
+const h = vi.hoisted(() => ({ bridge: null as unknown, listeners: new Set<() => void>(), said: [] as string[], released: [] as string[], asks: { prompt: null as object | null, plan: null as string | null, answered: [] as unknown[] } }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
 vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useAskedPlan: () => h.asks.plan, useRemoteAsk: () => ({ prompt: h.asks.prompt, answer: async (_prompt: unknown, answer: unknown) => { h.asks.answered.push(answer); return true; } }) }));
@@ -14,8 +14,9 @@ vi.mock("../../../shared/ui/primitives/elements", async original => {
   const say = (text: string) => { h.said.push(text); };
   return { ...await original<object>(), toast: Object.assign(say, { info: say, error: say, success: say, warning: say }) };
 });
-import type { MessageFile } from "../../../../../shared/remote-attachment-contract";
-import { RemoteAttachments } from "../../../platform/bridge/remote-attachments";
+import type { AttachmentPiece, MessageFile } from "../../../../../shared/remote-attachment-contract";
+import { mainFiles } from "../../../harnesses/main-files";
+import { RemoteAttachments, type FileMoved } from "../../../platform/bridge/remote-attachments";
 import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { withFiles } from "../../../platform/bridge/remote-message-files";
 import { RemoteChatDrafts, type RemoteDraft } from "../../../platform/bridge/remote-chat-drafts";
@@ -33,6 +34,7 @@ import { setSendKey } from "../../settings/send-key";
 import { RemoteChatDock } from "../remote-chat-dock";
 import { sendFromBox } from "../box-sends";
 import { useRemoteBox, type RemoteBox } from "../remote-box-deliveries";
+import { forgetSources, recallSources } from "../remote-file-sources";
 import { createDrafts } from "../remote-create-drafts";
 import { storeBytes } from "./stored-bytes";
 
@@ -42,7 +44,8 @@ const EMPTY: RemoteQueueView = { messages: [], failed: [], paused: null, pausedH
 const kept = (n: number, name = "plan.png", mimeType = "image/png"): MessageFile => ({ attachmentId: `66666666-6666-4666-8666-${String(n).padStart(12, "0")}`, name, mimeType, size: 3 });
 
 /** What stays when the app is quit: this device's own storage, and the files that are on that computer. */
-const world = () => ({ disk: {} as Record<string, RemoteDraft>, there: new Map<string, string>(), connected: true, takesFiles: true, saidBefore: undefined as boolean | undefined, view: EMPTY, acted: [] as RemotePromptAction[], did: [] as string[], asked: [] as string[], slow: null as Promise<void> | null, full: false });
+const world = () => ({ disk: {} as Record<string, RemoteDraft>, there: new Map<string, string>(), connected: true, takesFiles: true, saidBefore: undefined as boolean | undefined, view: EMPTY, acted: [] as RemotePromptAction[], did: [] as string[], asked: [] as string[], slow: null as Promise<void> | null, full: false, /** Main can't open what it keeps yet. */ locked: null as Promise<void> | null,
+  /** Its computer has not answered yet. */ answers: null as Promise<void> | null, /** Why this Mac takes no file. */ mine: null as string | null, main: undefined as ReturnType<typeof mainFiles> | undefined, taking: null as Promise<void> | null, tell: (_moved: FileMoved): void => {}, back: () => {} });
 type World = ReturnType<typeof world>;
 
 beforeEach(() => {
@@ -62,30 +65,49 @@ afterEach(() => { vi.useRealTimers(); });
 /** The app from its start on. */
 async function open(w: World, chat: object = { id: chatId, folder, agentId: "claude", title: "Menu" }) {
   const drafts = new RemoteChatDrafts(async (chatKey, action) => {
-    if (action.do === "draft") return w.disk[chatKey] ?? { text: null };
+    if (action.do === "draft") { await w.locked; return w.disk[chatKey] ?? { text: null }; }
     w.disk[chatKey] = { text: action.text, ...(action.files && { files: action.files }) };
     return null;
-  });
-  const attachments = new RemoteAttachments({
-    connected: () => w.connected, name: () => "studio",
-    attach: async (_target, { attachmentId, name, size, offset, base64 }) => {
+  }, (_chatKey, files) => recallSources(attachments, target, files));
+  // The window starts anew. What main keeps stays.
+  const main = w.main ??= mainFiles({
+    connected: () => w.connected, tell: moved => { w.tell(moved); },
+    operate: async (_place, operation, params) => {
       await w.slow;
-      if (w.full) throw new RemoteRefusedError("no-space");
-      if (w.there.has(attachmentId)) return { attachmentId, state: "attached" };
-      if (!base64 && size) return { attachmentId, state: "receiving", received: offset };
+      const { attachmentId, name = "", size = 0, offset = 0, base64 = "" } = params as Partial<AttachmentPiece> & { attachmentId: string }, answer = (result: object) => ({ ok: true, result: { attachmentId, ...result } });
+      if (operation === "chats.detach") { w.did.push(`detach ${w.there.get(attachmentId)}`); w.there.delete(attachmentId); return answer({ detached: true }); }
+      if (w.full) return { ok: false, reason: "failed", error: { code: "no-space", message: "" } };
+      if (w.there.has(attachmentId)) return answer({ state: "attached" });
+      if (!base64 && size) return answer({ state: "receiving", received: offset });
       w.there.set(attachmentId, name);
       w.did.push(`attach ${name}`);
-      return { attachmentId, state: "attached" };
+      return answer({ state: "attached" });
     },
-    detach: async (_target, attachmentId) => { w.did.push(`detach ${w.there.get(attachmentId)}`); w.there.delete(attachmentId); },
+  });
+  main.restart();
+  const attachments = new RemoteAttachments({
+    connected: () => w.connected, name: () => "studio",
+    files: async (place, action) => {
+      await w.taking;
+      if (w.mine) throw new RemoteRefusedError(w.mine);
+      return (await main.files(place, action).then(answer => { if (!answer.ok) throw new RemoteRefusedError(answer.reason!); return answer; })).result;
+    },
     has: async (_target, attachmentId) => { w.asked.push(attachmentId); return w.there.has(attachmentId); },
   });
+  w.tell = moved => attachments.told(moved);
+  w.back = () => { main.back(); attachments.connected(HOST); };
   h.bridge = {
     host: () => ({ name: "studio", grant: { repositories: {} } }), connected: () => w.connected, takesFiles: () => w.saidBefore ?? w.takesFiles, readTakesFiles: async () => { if (w.connected) return w.takesFiles; throw new Error("no answer"); }, attachments, rows: { subscribe: () => () => {}, view: () => [] },
     operate: async (_to: unknown, operation: string, params: { chat?: { title?: string } }) => { w.did.push(`${operation} ${params.chat?.title}`); return { ok: true, result: {} }; },
     queues: {
       drafts, subscribe: (_chat: string, listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); }, view: () => w.view, choice: () => undefined,
-      act: async (_chat: string, action: RemotePromptAction) => { w.acted.push(action); },
+      beginChange: async (_chat: string, { text, files = [] }: { text: string; files?: MessageFile[] }) => ({ text, files }), leaveChange: (_chat: string, id: string) => { h.released.push(id); },
+      act: async (_chat: string, action: RemotePromptAction) => {
+        // As main does: first the files of a changed message, then the change.
+        if (action.do === "change" && action.files?.length) await attachments.bring(target, action.files);
+        w.acted.push(action);
+        await w.answers;
+      },
     },
     agentLists: { subscribe: () => () => {}, answered: () => true, refresh: async () => {},
       view: () => list },
@@ -109,10 +131,16 @@ async function show(w: World, drafts: RemoteChatDrafts, chat: object) {
     await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
   };
   const send = async () => { await act(async () => named("Send message")!.click()); await settle(); };
+  const pill = (name: string) => { const [found] = [...parent.querySelectorAll<HTMLElement>("[data-attachment-pill]")].filter(one => one.textContent === name); return found && { busy: found.getAttribute("aria-busy") === "true", wrong: found.className.includes("border-yellow") }; };
   const pills = () => [...parent.querySelectorAll("[data-attachment-pill]")].map(pill => pill.textContent);
-  const change = async (next: Partial<World>) => { Object.assign(w, next); await act(async () => { for (const listener of [...h.listeners]) listener(); }); await settle(); };
+  const change = async (next: Partial<World>) => {
+    const back = next.connected && !w.connected;
+    Object.assign(w, next);
+    await act(async () => { if (back) w.back(); for (const listener of [...h.listeners]) listener(); });
+    await settle();
+  };
   await settle();
-  return { parent, drafts, box, type, pick, send, pills, named, settle, change, quit, leave, again: () => show(w, drafts, chat) };
+  return { parent, drafts, box, type, pick, send, pill, pills, named, settle, change, quit, leave, again: () => show(w, drafts, chat) };
 }
 const list = { agents: [{ provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [], models: [{ id: "opus", name: "Claude Opus 5.6" }] }], checkedAt: 1 };
 const file = (name: string, type: string, bytes = "abc") => new File([bytes], name, { type });
@@ -141,15 +169,14 @@ it("keeps a file in the box through one more letter and the app's end, and sends
   const [[id]] = [...w.there] as [[string, string]];
   expect(w.disk[chatId]).toEqual({ text: expect.stringContaining("Look at this"), files: [{ attachmentId: id, name: "plan.png", mimeType: "image/png", size: 3 }] });
 
-  // Without a connection it can only be written on, and another letter still loses nothing.
+  // Without a connection another letter still loses nothing.
   w.connected = false;
   const away = await open(w);
   expect(away.pills()).toEqual(["plan.png"]);
   await away.type("!");
-  // Whether its computer has it still is asked once that computer is there.
-  expect(w.asked).toEqual([]);
+  // It lies on this Mac too, so nobody has to be asked for it.
   await away.change({ connected: true });
-  expect(w.asked).toEqual([id]);
+  expect(w.asked).toEqual([]);
   await away.quit();
   expect(w.disk[chatId]?.files).toHaveLength(1);
 
@@ -161,23 +188,49 @@ it("keeps a file in the box through one more letter and the app's end, and sends
   expect([after.pills(), after.drafts.get(chatId), w.did]).toEqual([[], undefined, ["attach plan.png"]]);
 });
 
-it("waits with Send until every file is there, and sends one without a word", async () => {
-  const w = world(), at = await open(w);
-  let arrive = () => {};
-  w.slow = new Promise(resolve => { arrive = resolve; });
+it("lets a message go while its file is on its way or its computer isn't there, and sends one without a word", async () => {
+  const w = { ...world(), connected: false }, at = await open(w);
   await at.pick(file("notes.md", "text/markdown"));
+  await at.settle();
+  expect([at.pills(), at.pill("notes.md"), h.said]).toEqual([["notes.md"], { busy: false, wrong: false }, []]);
   await at.send();
-  expect([w.acted, at.pills()]).toEqual([[], ["notes.md"]]);
+  expect([w.acted, at.pills(), [...w.there]]).toMatchObject([[{ do: "save", text: "", files: [{ name: "notes.md", mimeType: "text/markdown" }] }], [], []]);
+  let arrive = () => {};
+  await at.change({ connected: true });
+  expect([...w.there.values()]).toEqual(["notes.md"]);
+
+  w.slow = new Promise(resolve => { arrive = resolve; });
+  await at.pick(file("film.mov", "video/quicktime"));
+  await at.settle();
+  // How far it is shows in the box only.
+  expect(at.pill("film.mov")).toEqual({ busy: true, wrong: false });
+  await at.send();
+  expect([w.acted.length, at.pills(), [...w.there.values()]]).toEqual([2, [], ["notes.md"]]);
   arrive();
   await at.settle();
-  expect(w.acted).toMatchObject([{ do: "save", text: "", files: [{ name: "notes.md", mimeType: "text/markdown" }] }]);
-  expect(at.pills()).toEqual([]);
+  expect([...w.there.values()]).toEqual(["notes.md", "film.mov"]);
+});
+
+it("keeps the message in the box while this Mac takes no file, and says why", async () => {
+  const w: World = { ...world(), connected: false, mine: "no-space-here" }, at = await open(w);
+  await at.pick(file("plan.png", "image/png"));
+  await at.type("Match this");
+  await at.send();
+  const full = "There is no space left on this Mac. Make some room there, then try again.";
+  expect([w.acted, h.said, at.pills(), at.box().getText().trim(), at.pill("plan.png")]).toEqual([[], [full], ["plan.png"], "Match this", { busy: false, wrong: true }]);
+  w.mine = "files-full";
+  await at.send();
+  expect([w.acted, h.said.at(-1)]).toEqual([[], "1 GB of files already waits on this Mac. Send or delete some first."]);
+  w.mine = null;
+  await at.send();
+  expect([w.acted, at.pills()]).toMatchObject([[{ do: "save", text: "Match this", files: [{ name: "plan.png" }] }], []]);
 });
 
 it("knows a message that is on its way when the person leaves its chat and comes back, and sends it once", async () => {
   const w = world(), at = await open(w);
   let arrive = () => {};
-  w.slow = new Promise(resolve => { arrive = resolve; });
+  // A large file takes a moment before this Mac has it.
+  w.taking = new Promise(resolve => { arrive = resolve; });
   await at.pick(file("plan.png", "image/png"));
   await at.type("Look at this");
   await at.send();
@@ -190,7 +243,7 @@ it("knows a message that is on its way when the person leaves its chat and comes
   expect([w.acted, back.pills(), back.box().getText(), back.drafts.get(chatId)]).toMatchObject([[{ text: "Look at this" }], [], "", undefined]);
 
   // Nobody is there when it goes.
-  w.slow = new Promise(resolve => { arrive = resolve; });
+  w.taking = new Promise(resolve => { arrive = resolve; });
   await back.pick(file("notes.md", "text/markdown"));
   await back.send();
   await back.leave();
@@ -207,7 +260,7 @@ it("begins a new chat with a file alone, without making up a name for it", async
   expect([w.did, w.acted]).toMatchObject([["attach plan.png", "chats.upsert undefined"], [{ do: "save", text: "", files: [{ name: "plan.png" }] }]]);
 });
 
-it("has no files for a computer that takes none, and says so where one isn't connected", async () => {
+it("has no files for a computer that takes none, and any for one that isn't connected", async () => {
   const w = world(), at = await open(w);
   const paste = async () => {
     const event = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), { clipboardData: { types: ["Files"], items: [], files: [file("a.png", "image/png")], getData: () => "" } });
@@ -219,10 +272,13 @@ it("has no files for a computer that takes none, and says so where one isn't con
   // The button stays where it is while a connection comes and goes.
   expect(!!at.named("Add attachment")).toBe(true);
   expect(await paste()).toBe(true);
+  await at.settle();
+  expect(at.pills()).toEqual(["a.png"]);
+  await act(async () => { at.box().commands.clearContent(true); });
   await at.change({ connected: true, takesFiles: false });
   expect(!!at.named("Add attachment")).toBe(false);
   expect(await paste()).toBe(true);
-  expect([h.said, at.pills()]).toEqual([["Connect to that computer first.", "This isn't available in a workspace on another computer yet."], []]);
+  expect([h.said, at.pills()]).toEqual([["This isn't available in a workspace on another computer yet."], []]);
 });
 
 it("pastes a line letter by letter, also where files can go along", async () => {
@@ -247,21 +303,26 @@ it("keeps the message in the box when a file can't go, and says why", async () =
   expect([w.acted, h.said.at(-1)]).toEqual([[], "A message to another computer can have up to 50 files."]);
 });
 
-it("says that its computer has no space left, keeps the message, and sends it once there is some", async () => {
-  const w = { ...world(), full: true }, at = await open(w);
-  await at.pick(file("plan.png", "image/png"));
+it("says that its computer has no space left for a file in the box, and doesn't answer a plan with a message that can't go", async () => {
+  const w = { ...world(), full: true }, before = await open(w);
+  await before.pick(file("plan.png", "image/png"));
+  await before.settle();
+  expect([h.said, before.pill("plan.png")]).toEqual([["“plan.png” isn’t attached"], { busy: false, wrong: true }]);
+  h.asks = { prompt: { requestId: "1" }, plan: "# Stop after a minute", answered: [] };
+  await before.leave();
+  const at = await before.again();
   await at.type("Match this");
   await at.send();
-  expect([w.acted, w.did, h.said, at.pills()]).toEqual([[], [], ["There is no space left on studio. Make some room there, then try again."], ["plan.png"]]);
+  expect([w.acted, h.asks.answered, h.said.at(-1), at.pills()]).toEqual([[], [], "There is no space left on studio. Make some room there, then try again.", ["plan.png"]]);
   w.full = false;
   await at.send();
-  expect([w.did, w.acted, h.said.length]).toMatchObject([["attach plan.png"], [{ do: "save", text: "Match this" }], 1]);
+  expect([w.did, w.acted, h.asks.answered.length]).toMatchObject([["attach plan.png"], [{ do: "save", text: "Match this" }], 1]);
 });
 
-it("saves no waiting message that was written on while its file was still going", async () => {
+it("saves no waiting message that was written on while this Mac still took its file", async () => {
   const w = { ...world(), view: { ...EMPTY, messages: [{ operationId: CHAT, text: "One plan", cut: false, sender: null, state: "unsent" as const }] } }, at = await open(w);
   let arrive = () => {};
-  w.slow = new Promise(resolve => { arrive = resolve; });
+  w.taking = new Promise(resolve => { arrive = resolve; });
   await act(async () => at.named("Edit")!.click());
   await at.pick(file("plan.png", "image/png"));
   await act(async () => at.named("Save queued message")!.click());
@@ -272,6 +333,112 @@ it("saves no waiting message that was written on while its file was still going"
   await act(async () => at.named("Save queued message")!.click());
   await at.settle();
   expect(w.acted).toMatchObject([{ do: "save", operationId: CHAT, text: expect.stringContaining("more"), files: [{ name: "plan.png" }] }]);
+});
+
+describe("a message that waits on its computer and is changed", () => {
+  // The box takes the focus back, and jsdom draws nothing.
+  beforeEach(() => { for (const kind of [Element, Range, Text]) Object.assign(kind.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() }); });
+  const waiting = () => ({ ...world(), view: { ...EMPTY, can: ["change" as const], messages: [[CHAT, "One plan"], [WORKSPACE, "Second"]].map(([operationId, text]) => ({ operationId: operationId!, text: text!, cut: false, sender: null, state: "waiting" as const })) } });
+  type At = Awaited<ReturnType<typeof open>>;
+  const then = async (at: At, work: () => void) => { await act(async () => work()); await at.settle(); };
+  const change = (at: At, n: number) => then(at, () => at.parent.querySelectorAll<HTMLElement>('[aria-label="Edit"]')[n]!.click());
+  const leave = (at: At) => then(at, () => at.box().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+  const save = (at: At) => then(at, () => at.named("Save queued message")!.click());
+  /** The first one, with a file that is still on its way as it is saved. */
+  async function saved() {
+    const w = waiting(), at = await open(w);
+    let arrive = () => {};
+    w.slow = new Promise(resolve => { arrive = resolve; });
+    await change(at, 0);
+    await at.pick(file("large.png", "image/png"));
+    await at.settle();
+    await save(at);
+    return { w, at, arrive: async () => { arrive(); await at.settle(); await at.settle(); } };
+  }
+
+  it("keeps what is written while its file is on its way there, and goes with that once it is saved again", async () => {
+    const { w, at, arrive } = await saved();
+    await at.type(" and these words too");
+    await arrive();
+    expect([w.acted, at.box().getText(), at.pills(), h.said]).toEqual([[], expect.stringMatching(/One plan +and these words too/), ["large.png"], ["Queued message changed while saving"]]);
+    await save(at);
+    expect(w.acted).toMatchObject([{ do: "change", operationId: CHAT, text: expect.stringContaining("and these words too"), files: [{ name: "large.png" }] }]);
+  });
+
+  it("stays as it was when the person leaves it before its file is there, and so does what is written for the next one", async () => {
+    const { w, at, arrive } = await saved();
+    await leave(at);
+    await change(at, 1);
+    await at.type(" with new words");
+    // The first one still waits for its file. That is nothing to this one.
+    await save(at);
+    expect(w.acted).toEqual([{ do: "change", operationId: WORKSPACE, text: "Second with new words" }]);
+    await arrive();
+    expect([w.acted.length, h.said, at.box().getText()]).toEqual([1, [], ""]);
+  });
+
+  it("is saved once, though another one that was left is done meanwhile", async () => {
+    const { w, at, arrive } = await saved();
+    let answer = () => {};
+    w.answers = new Promise(resolve => { answer = resolve; });
+    await leave(at);
+    await change(at, 1);
+    await at.type(" with new words");
+    await save(at);
+    await arrive();
+    await save(at);
+    answer();
+    await at.settle();
+    expect([w.acted, at.box().getText()]).toEqual([[{ do: "change", operationId: WORKSPACE, text: "Second with new words" }], ""]);
+  });
+
+  it("takes a file while its computer is away when it still waits here, as nothing has to be there first", async () => {
+    const w = { ...waiting(), connected: false };
+    w.view.messages[0]!.state = "unsent" as never;
+    const at = await open(w);
+    await change(at, 0);
+    await at.pick(file("plan.png", "image/png"));
+    await at.settle();
+    await save(at);
+    expect([w.acted, h.said]).toEqual([[{ do: "save", operationId: CHAT, text: "One plan", files: [expect.objectContaining({ name: "plan.png" })] }], []]);
+  });
+
+  it.each(["Save queued message", "Send now"])("leaves the next one and the box alone when its computer answers late: %s", async button => {
+    const w = waiting(), { released } = h;
+    Object.assign(w.view, { can: ["change", "steer"], turnId: "77777777-7777-4777-8777-777777777777" });
+    const at = await open(w);
+    let answer = () => {};
+    w.answers = new Promise(resolve => { answer = resolve; });
+    await at.type("My draft");
+    await change(at, 0);
+    await at.type(" now");
+    await then(at, () => at.named(button)!.click());
+    await leave(at);
+    await change(at, 1);
+    released.length = 0;
+    await at.type(" with new words");
+    answer();
+    await at.settle();
+    expect([w.acted[0], at.box().getText(), released]).toEqual([{ do: "change", operationId: CHAT, text: "One plan now" }, "Second with new words", []]);
+    await leave(at);
+    expect([at.box().getText(), released]).toEqual(["My draft", [WORKSPACE]]);
+  });
+
+  it("leaves in the box what is written while its computer has not answered yet, in front of the draft", async () => {
+    const w = waiting(), at = await open(w);
+    let answer = () => {};
+    w.answers = new Promise(resolve => { answer = resolve; });
+    await at.type("My draft");
+    await change(at, 0);
+    await at.type(" now");
+    const listeners = () => (at.box() as unknown as { callbacks: { transaction: unknown[] } }).callbacks.transaction.length, before = listeners();
+    await save(at);
+    await at.type(" And the next thing");
+    answer();
+    await at.settle();
+    expect(listeners()).toBe(before);
+    expect([w.acted, at.box().getText({ blockSeparator: "|" }), at.drafts.get(chatId)?.text]).toEqual([[{ do: "change", operationId: CHAT, text: "One plan now" }], "And the next thing|My draft", "And the next thing\nMy draft"]);
+  });
 });
 
 it("takes a file away again once it is out of the box, but not one that a waiting message has while it is changed", async () => {
@@ -326,6 +493,22 @@ it("keeps the files of a message that came back, to send it again and to change 
   await act(async () => at.named("Edit")!.click());
   await at.settle();
   expect([at.pills(), at.box().getText(), at.drafts.get(chatId)]).toEqual([["plan.png"], "Look", { text: "Look", files }]);
+});
+
+it("says that a file is gone beside the message that waits for it, and not beside one that came back", async () => {
+  const failed = [{ operationId: kept(8).attachmentId, text: "Look" }], messages = [{ operationId: CHAT, text: "Match this", cut: false, sender: null, state: "unsent" as const, files: [kept(1)] }];
+  const at = await open({ ...world(), connected: false, view: { ...EMPTY, messages, failed, problem: "file-gone" } });
+  expect(at.parent.textContent!.split("Its file is no longer on this Mac. Attach it again.")).toHaveLength(2);
+  expect(at.parent.querySelector("[data-turn-failure-card]")!.textContent).not.toContain("Its file");
+});
+
+it("asks for the name of a waiting message's file once, however often the messages change", async () => {
+  const w = world(), waits = (text: string) => ({ ...EMPTY, messages: [{ operationId: CHAT, text, cut: false, sender: null, state: "unsent" as const, files: [kept(1)] }] });
+  w.view = waits("Match this");
+  const at = await open(w), asked = vi.spyOn(w.main!, "files");
+  await at.change({ view: waits("Match that") });
+  await at.change({ view: waits("Match both") });
+  expect(asked).not.toHaveBeenCalled();
 });
 
 it("goes by what the computer says now, in a chat with nothing to choose too, and until then by what it said last", async () => {
@@ -405,8 +588,10 @@ it("takes a terminal's text as a file that looks as in a Local chat, and sends i
   expect(back.pills()).toEqual(["npm test"]);
   await back.quit();
 
+  // And after the app's end.
+  forgetSources();
   const after = await open(w), [[id]] = [...w.there] as [[string, string]];
-  expect(after.pills()).toHaveLength(1);
+  expect(after.pills()).toEqual(["npm test"]);
   await after.type("Why does this fail?");
   await after.send();
   expect(w.acted).toEqual([{ do: "save", operationId: expect.any(String), text: "Why does this fail?", files: [{ attachmentId: id, name: "terminal-output.txt", mimeType: "text/plain", size: 19 }] }]);
@@ -419,6 +604,20 @@ it("puts such a text behind words that are selected in the box, and loses none o
   await act(async () => deliverTextAttachmentToChat(chatId, log()));
   await at.settle();
   expect([at.pills(), at.box().getText().trim(), at.drafts.get(chatId)?.text.trim()]).toEqual([["npm test"], "Fix the login and the menu", "Fix the login and the menu"]);
+});
+
+it("calls the text of a waiting message what it was when that is changed after the app's end", async () => {
+  const w = { ...world(), connected: false }, before = await open(w);
+  await act(async () => deliverTextAttachmentToChat(chatId, log()));
+  await before.send();
+  const [{ files }] = w.acted as unknown as [{ files: MessageFile[] }];
+  await before.quit();
+  forgetSources();
+  w.view = { ...EMPTY, messages: [{ operationId: CHAT, text: "", cut: false, sender: null, state: "unsent", files }] };
+  const after = await open(w);
+  await act(async () => after.named("Edit")!.click());
+  await after.settle();
+  expect(after.pills()).toEqual(["npm test"]);
 });
 
 it("lets the person take such a text out again", async () => {
@@ -448,9 +647,24 @@ it("keeps what comes for another chat until that one is open, and gives it to th
   expect(again.pills()).toEqual(["npm test", "frame 1.jpg", "frame 2.jpg"]);
 });
 
+/** Pictures of a page, and behind them the words that belong to them. */
+const notes = (pictures: number) => [...Array.from({ length: pictures }, (_, index) => file(`h2-${index + 1}.png`, "image/png")), file("annotate-notes.txt", "text/plain")];
+
+it("sends pictures with the words behind them while its computer isn't there, and they get there in that order", async () => {
+  const w = { ...world(), connected: false }, at = await open(w);
+  await act(async () => { deliverFilesToChat(chatId, { id: "notes", files: notes(49) }); });
+  await at.settle();
+  await at.type("Like this");
+  await at.send();
+  const names = w.acted.flatMap(action => "files" in action ? action.files?.map(({ name }) => name) ?? [] : []);
+  expect([h.said, at.pills(), w.did, names.length, names[0], names.at(-1)]).toEqual([[], [], [], 50, "h2-1.png", "annotate-notes.txt"]);
+  await at.change({ connected: true });
+  expect(w.did).toEqual(names.map(name => `attach ${name}`));
+});
+
 it("keeps the words behind more pictures than a message can have, when the chat is left", async () => {
-  const w = world(), at = await open(w), pictures = Array.from({ length: 50 }, (_, index) => file(`h2-${index + 1}.png`, "image/png"));
-  await act(async () => { deliverFilesToChat(chatId, { id: "notes", files: [...pictures, file("annotate-notes.txt", "text/plain")] }); });
+  const w = world(), at = await open(w);
+  await act(async () => { deliverFilesToChat(chatId, { id: "notes", files: notes(50) }); });
   await at.settle();
   await at.send();
   expect([h.said, w.acted]).toEqual([["A message to another computer can have up to 50 files."], []]);
@@ -459,11 +673,11 @@ it("keeps the words behind more pictures than a message can have, when the chat 
   expect([names.length, names[0], names.slice(-2)]).toEqual([50, "h2-1.png", ["h2-49.png", "annotate-notes.txt"]]);
 });
 
-it("gives a text to the box once its computer is there again", async () => {
+it("gives a text to the box while its computer isn't there, and only once", async () => {
   const w = { ...world(), connected: false }, at = await open(w);
   await act(async () => deliverTextAttachmentToChat(chatId, log()));
   await at.settle();
-  expect([at.pills(), w.did]).toEqual([[], []]);
+  expect([at.pills(), w.did]).toEqual([["npm test"], []]);
   await at.change({ connected: true });
   expect([at.pills(), w.did]).toEqual([["npm test"], ["attach terminal-output.txt"]]);
   await at.change({ connected: false });
@@ -501,7 +715,7 @@ it("adds words of the chat to the box, and only while that shows and its compute
   expect([added, at.pills(), [...w.there.values()]]).toMatchObject([true, ["It's called withRetry now."], [expect.stringMatching(/\.txt$/)]]);
   await at.change({ connected: false });
   await act(async () => { added = box()!.add("selection", "Another", "Another"); });
-  expect([added, at.pills().length, h.said]).toEqual([false, 1, ["Connect to that computer first."]]);
+  expect([added, at.pills().length, h.said]).toEqual([true, 2, []]);
   await at.leave();
   expect(box()).toBeUndefined();
   const older = await open({ ...world(), takesFiles: false });
@@ -531,12 +745,12 @@ it("sends a reply at once beside what stands in the box, and a long quote as a f
   expect([went, w.acted, at.box().getText(), at.drafts.get(chatId)?.text]).toEqual([true, [{ do: "save", operationId: expect.any(String), text: "> Three tries\n\nMake it five" }], "Not done yet", "Not done yet"]);
   await act(async () => { went = await box()!.reply("a line of words ".repeat(2_000), "Shorter"); });
   expect([went, w.acted[1], at.pills()]).toMatchObject([true, { text: expect.stringMatching(/Shorter$/), files: [{ mimeType: "text/plain", size: 32_000 }] }, []]);
-  // Away the short one waits here, and one with a file doesn't go without it.
+  // Away both wait here, each with what it has.
   await at.change({ connected: false });
   await act(async () => { went = await box()!.reply("a line of words ".repeat(2_000), "Shorter"); });
-  expect([went, w.acted.length, h.said.length]).toEqual([false, 2, 1]);
+  expect([went, w.acted.length, w.acted[2]!, h.said]).toMatchObject([true, 3, { files: [{ size: 32_000 }] }, []]);
   await act(async () => { went = await box()!.reply("Three tries", "Make it six"); });
-  expect([went, w.acted.length, at.box().getText()]).toEqual([true, 3, "Not done yet"]);
+  expect([went, w.acted.length, at.box().getText()]).toEqual([true, 4, "Not done yet"]);
 });
 
 it("holds a reply back while the agent asks something, and answers a waiting plan with it", async () => {
@@ -552,17 +766,16 @@ it("holds a reply back while the agent asks something, and answers a waiting pla
   expect([went, w.acted.length, h.asks.answered]).toEqual([true, 1, [{ decision: "deny" }]]);
 });
 
-/** "First" with its picture, which is still going up until `arrive`. */
-async function sending(w: World, before?: (at: Awaited<ReturnType<typeof open>>) => Promise<void>) {
+/** "First" with its picture, which this Mac takes only on `arrive`. */
+async function sending(w: World) {
   let arrive!: () => void;
   const at = await open(w);
-  await before?.(at);
-  w.slow = new Promise(resolve => { arrive = resolve; });
+  w.taking = new Promise(resolve => { arrive = resolve; });
   await at.pick(file("plan.png", "image/png"));
   await at.type("First");
   await at.send();
   expect(w.acted).toEqual([]);
-  return { at, arrive: () => act(async () => { arrive(); w.slow = null; await new Promise(resolve => setTimeout(resolve, 60)); }) };
+  return { at, arrive: () => act(async () => { arrive(); w.taking = null; await new Promise(resolve => setTimeout(resolve, 60)); }) };
 }
 const said = (w: World) => w.acted.map(action => action.do === "save" ? [action.text, ...action.files?.map(({ name }) => name) ?? []] : action);
 
@@ -609,9 +822,9 @@ it("keeps new words whole that begin as the ones that are still going", async ()
 /** A message of words alone, which is on its way until `arrive`. `write`: takes all of it out, and types letter by letter. */
 async function words(w: World, text: string) {
   const at = await open(w), { queues } = h.bridge as { queues: { act: unknown } };
-  let arrive!: () => void;
-  queues.act = async (_chat: string, action: RemotePromptAction) => { await new Promise<void>(resolve => { arrive = resolve; }); w.acted.push(action); };
-  const go = async () => { arrive(); await at.settle(); };
+  let arrive!: (goes: boolean) => void;
+  queues.act = async (_chat: string, action: RemotePromptAction) => { if (!await new Promise<boolean>(resolve => { arrive = resolve; })) throw new RemoteRefusedError("unavailable"); w.acted.push(action); };
+  const go = async (goes = true) => { arrive(goes); await at.settle(); };
   await at.type(text);
   await at.send();
   return { at, go, drafts: at.drafts };
@@ -716,12 +929,125 @@ it("keeps all of the draft that somebody else changed after the chat was left", 
   }
 });
 
+const escape = async (at: Awaited<ReturnType<typeof open>>) => {
+  await act(async () => { at.box().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await at.settle();
+};
+
+it.each(["types on", "leaves a waiting message"])("loses nothing of an earlier start's draft when the person %s while its file is looked up", async does => {
+  for (const kind of [Element, Range, Text]) Object.assign(kind.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
+  forgetSources();
+  let unlock!: () => void, found!: () => void;
+  const w: World = { ...world(), locked: new Promise<void>(resolve => { unlock = resolve; }), disk: { [chatId]: { text: "Earlier words", files: [kept(1)] } }, view: { ...EMPTY, messages: [{ operationId: CHAT, text: "One plan", cut: false, sender: null, state: "unsent" }] } };
+  w.there.set(kept(1).attachmentId, "plan.png");
+  const at = await open(w), changes = does !== "types on";
+  await at.type("H");
+  if (changes) await act(async () => at.named("Edit")!.click());
+  await at.settle();
+  w.taking = new Promise(resolve => { found = resolve; });
+  unlock();
+  await at.settle();
+  if (changes) await escape(at);
+  await at.type("i");
+  found();
+  await at.settle();
+  await at.settle();
+  expect([at.box().getText({ blockSeparator: "\n" }), at.pills()]).toEqual([expect.stringMatching(/^Earlier words\s+Hi$/), ["plan.png"]]);
+  await at.quit();
+  expect(w.disk[chatId]).toEqual({ text: expect.stringMatching(/^Earlier words\s+Hi$/), files: [kept(1)] });
+});
+
+describe("a draft of an earlier start that comes late, while a waiting message is changed", () => {
+  /** "First" is on its way, "One plan" in the box, and "Earlier" comes just now. `since`: written before that, and "First" is out by then. */
+  async function late(since = "", typed = since, files: File[] = []) {
+    for (const kind of [Element, Range, Text]) Object.assign(kind.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
+    let unlock!: () => void;
+    const w = { ...world(), locked: new Promise<void>(resolve => { unlock = resolve; }), disk: { [chatId]: { text: "Earlier", files: [kept(1)] } }, view: { ...EMPTY, messages: [{ operationId: CHAT, text: "One plan", cut: false, sender: null, state: "unsent" as const }] } };
+    w.there.set(kept(1).attachmentId, "plan.png");
+    const { at, go, drafts } = await words(w, "First");
+    if (typed) await letters(at, typed);
+    if (since) await act(async () => { deliverTextAttachmentToChat(chatId, log()); });
+    if (files.length) await act(async () => { deliverFilesToChat(chatId, { id: "notes", files }); });
+    await act(async () => at.named("Edit")!.click());
+    await at.settle();
+    expect(at.box().getText()).toBe("One plan");
+    if (since) await go();
+    unlock();
+    await at.settle();
+    const draft = () => { const { text = "", files } = drafts.get(chatId) ?? {}; return [text.trim(), files?.map(({ name }) => name)]; };
+    expect([at.box().getText(), draft()]).toEqual(["One plan", [`Earlier\n\n${since.trim() || `First${typed}`}`, ["plan.png", ...since ? ["terminal-output.txt"] : [], ...files.map(({ name }) => name)]]]);
+    return { w, at, go, draft, shows: (box = at) => [box.box().getText({ blockSeparator: "\n" }).trim(), box.pills()] };
+  }
+
+  it("stays when the person leaves the chat before the message is out, and only what was sent goes", async () => {
+    const { w, at, go, draft, shows } = await late();
+    await at.leave();
+    await go();
+    expect([said(w), draft()]).toEqual([[["First"]], ["Earlier", ["plan.png"]]]);
+    expect(shows(await at.again())).toEqual(["Earlier", ["plan.png"]]);
+  });
+
+  it.each([["", ""], [" and why?", "\n\nand why?"]])("doesn't bring back what was sent once that message is left, with %j written since", async (since, left) => {
+    const { w, at, go, draft, shows } = await late("", since);
+    await go();
+    // Also when the app ends now.
+    expect([said(w), draft()]).toEqual([[["First"]], [`Earlier${left}`, ["plan.png"]]]);
+    await escape(at);
+    expect([shows(), draft()]).toEqual([[`Earlier${left}`, ["plan.png"]], [`Earlier${left}`, ["plan.png"]]]);
+    await behind(at, " Now");
+    expect(draft()[0]).toMatch(/^Earlier[^]*\sNow$/);
+  });
+
+  it("keeps the words behind the pictures when there are more files than a message can have", async () => {
+    const { at, go, draft } = await late("", " and why?", notes(49));
+    const kept = () => { const names = draft()[1] as string[]; return [names.length, names[0], names.slice(-2)]; };
+    await go();
+    expect(kept()).toEqual([50, "plan.png", ["h2-48.png", "annotate-notes.txt"]]);
+    // The same once the box has them all.
+    await escape(at);
+    expect(kept()).toEqual([50, "plan.png", ["h2-48.png", "annotate-notes.txt"]]);
+  });
+
+  it("keeps all of it when that message doesn't go", async () => {
+    const { w, at, go, draft, shows } = await late();
+    await go(false);
+    expect([said(w), draft()]).toEqual([[], ["Earlier\n\nFirst", ["plan.png"]]]);
+    await escape(at);
+    expect(shows()).toEqual(["Earlier\n\nFirst", ["plan.png"]]);
+  });
+
+  it("comes into the box when that message is left, and only what was sent goes", async () => {
+    const { w, at, go, draft, shows } = await late();
+    await escape(at);
+    expect([shows(), draft()]).toEqual([["Earlier\n\nFirst", ["plan.png"]], ["Earlier\n\nFirst", ["plan.png"]]]);
+    await go();
+    expect([said(w), shows(), draft()]).toEqual([[["First"]], ["Earlier", ["plan.png"]], ["Earlier", ["plan.png"]]]);
+  });
+
+  it("stands in front of what was written since, when the message was out by then", async () => {
+    const { w, at, draft, shows } = await late(" and why?");
+    await escape(at);
+    expect([said(w), shows(), draft()]).toEqual([[["First"]], ["Earlier\n\nand why?", ["plan.png", "npm test"]], ["Earlier\n\nand why?", ["plan.png", "terminal-output.txt"]]]);
+    await behind(at, " Now");
+    expect(draft()[0]).toMatch(/^Earlier\n\nand why\?\s+Now$/);
+  });
+
+  it("stands in front of what was written for a message that is gone", async () => {
+    const { at, go, draft, shows } = await late();
+    await behind(at, "!");
+    await at.change({ view: EMPTY });
+    expect([shows(), draft()]).toEqual([["Earlier\n\nOne plan!\nFirst", ["plan.png"]], ["Earlier\n\nOne plan!\nFirst", ["plan.png"]]]);
+    await go();
+    expect(draft()).toEqual(["Earlier\n\nOne plan!", ["plan.png"]]);
+  });
+});
+
 it("still has the files of the draft when the chat was left while a waiting message is changed", async () => {
   const w = { ...world(), view: { ...EMPTY, messages: [{ operationId: CHAT, text: "One plan", cut: false, sender: null, state: "unsent" as const }] } }, { at, arrive } = await sending(w);
   await act(async () => at.named("Edit")!.click());
   await at.leave();
   const back = await at.again();
-  w.full = true;
+  w.mine = "files-full";
   await arrive();
   expect([said(w), back.box().getText().trim(), back.pills(), back.drafts.get(chatId)?.files]).toMatchObject([[], "First", ["plan.png"], [{ name: "plan.png" }]]);
 });
@@ -732,7 +1058,7 @@ it("holds all of it in a box that was opened again when the message doesn't go, 
   await at.leave();
   const back = await at.again();
   await behind(back, " Now.");
-  w.full = true;
+  w.mine = "files-full";
   await arrive();
   const follow = vi.spyOn(SentContent.prototype, "follow");
   onTestFinished(() => follow.mockRestore());
@@ -779,7 +1105,7 @@ it("follows what is typed only while a message goes, also when it can't", async 
   onTestFinished(() => follow.mockRestore());
   await at.type(" and why?");
   expect(follow).toHaveBeenCalled();
-  w.full = true;
+  w.mine = "files-full";
   await arrive();
   follow.mockClear();
   await at.type(" Now.");
