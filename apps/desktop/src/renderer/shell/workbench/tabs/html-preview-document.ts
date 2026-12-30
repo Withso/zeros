@@ -37,7 +37,7 @@ export function resolveHtmlAssetPath(from: string, reference: string): string | 
   return parts.length ? parts.join("/") : null;
 }
 
-/** A static, scriptless copy of an HTML file for a `sandbox=""` srcdoc frame:
+/** A static, scriptless copy of an HTML file for the frame of its preview:
  *  parsed inertly, active content removed, relative stylesheets inlined and
  *  relative images embedded, then sanitized under a no-network policy. */
 export async function buildHtmlPreviewDocument(
@@ -91,7 +91,7 @@ export async function buildHtmlPreviewDocument(
     img.removeAttribute("srcset");
   }
   signal?.throwIfAborted();
-  // Links can't navigate the frame; in-page fragments still scroll.
+  // Links can't navigate the frame.
   for (const element of Array.from(doc.querySelectorAll("[href], [xlink\\:href]"))) {
     for (const name of ["href", "xlink:href"]) {
       const value = element.getAttribute(name);
@@ -109,6 +109,13 @@ export async function buildHtmlPreviewDocument(
     FORBID_ATTR: ["srcset", "action", "formaction", "ping", "poster", "background"],
   });
   const parsed = new DOMParser().parseFromString(clean, "text/html");
+  // A link within the page still scrolls. The page has the app's base address, so "#x" alone would lead to the app.
+  for (const link of Array.from(parsed.querySelectorAll("a, area"))) {
+    for (const name of ["href", "xlink:href"]) {
+      const value = link.getAttribute(name)?.trim();
+      if (value?.startsWith("#")) link.setAttribute(name, `about:srcdoc${value}`);
+    }
+  }
   const meta = parsed.createElement("meta");
   meta.setAttribute("http-equiv", "Content-Security-Policy");
   meta.setAttribute("content", HTML_PREVIEW_CSP);

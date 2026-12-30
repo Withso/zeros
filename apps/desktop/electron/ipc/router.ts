@@ -267,6 +267,7 @@ const commandTable: Record<string, CommandHandler> = {
   "iframe:clear-cache": notImpl("iframe:clear-cache", 0),
   "iframe:clear-cookies": notImpl("iframe:clear-cookies", 0),
   "iframe-picker:capture-region": notImpl("iframe-picker:capture-region", 0),
+  "html-frame:place-picker": notImpl("html-frame:place-picker", 0),
   "browser:reinject-picker": notImpl("browser:reinject-picker", 0),
   "browser:authorize-preview-origin": notImpl(
     "browser:authorize-preview-origin",

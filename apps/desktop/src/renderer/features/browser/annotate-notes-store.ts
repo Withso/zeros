@@ -1,6 +1,10 @@
 // Saved Annotate notes and drafts, per workspace (A4: they survive closing
 // the tab and restarting Zeros), plus the Multi-edit choice.
 //
+// The notes on HTML files and artifacts live in the same store under scopes
+// and a storage key of their own, so an older Zeros, which would drop their
+// pages, never reads them, and neither kind takes the other's room.
+//
 // Storage is local to this Mac and bounded: a workspace keeps at most
 // ANNOTATE_NOTES_MAX notes and ANNOTATE_DRAFTS_MAX page drafts, and only the
 // most recently used ANNOTATE_SCOPES_MAX workspaces are kept. Screenshots
@@ -10,6 +14,7 @@
 
 import { create } from "zustand";
 
+import { isHtmlNotesScope, parseHtmlPage } from "./annotate-html-page";
 import {
   ANNOTATE_NOTE_ITEMS_MAX,
   ANNOTATE_NOTE_TEXT_MAX,
@@ -26,6 +31,7 @@ import {
 import { PICKER_REGION_ELEMENTS_MAX as REGION_ELEMENTS_MAX } from "./picker-message-guard";
 
 export const ANNOTATE_STORAGE_KEY = "zeros:browser-annotate:v1";
+export const HTML_ANNOTATE_STORAGE_KEY = "zeros:html-annotate:v1";
 export const ANNOTATE_NOTES_MAX = 100;
 export const ANNOTATE_DRAFTS_MAX = 20;
 export const ANNOTATE_SCOPES_MAX = 50;
@@ -206,8 +212,8 @@ function draft(value: unknown): AnnotateDraft | null {
 }
 
 /** Parse stored notes; anything malformed is dropped, and every bound is
- * applied again. */
-export function parseAnnotateStorage(raw: string | null): AnnotateNotesState {
+ * applied again. `html` reads the notes on HTML files and artifacts. */
+export function parseAnnotateStorage(raw: string | null, html = false): AnnotateNotesState {
   const state: AnnotateNotesState = { byScope: {}, multiEdit: false };
   if (!raw) return state;
   let parsed: unknown;
@@ -222,14 +228,14 @@ export function parseAnnotateStorage(raw: string | null): AnnotateNotesState {
   const scopes = root.scopes;
   if (!scopes || typeof scopes !== "object" || Array.isArray(scopes)) return state;
   const entries = Object.entries(scopes as Record<string, unknown>)
-    .filter(([scope]) => str(scope, 4096) && scope.length > 0)
+    .filter(([scope]) => str(scope, 4096) && scope.length > 0 && isHtmlNotesScope(scope) === html)
     .map(([scope, value]) => {
       const record = (value ?? {}) as Record<string, unknown>;
       const notes = Array.isArray(record.notes)
         ? record.notes
             .slice(-ANNOTATE_NOTES_MAX)
             .map(note)
-            .filter((entry): entry is AnnotateNote => entry !== null)
+            .filter((entry): entry is AnnotateNote => entry !== null && (parseHtmlPage(entry.pageUrl) !== null) === html)
         : [];
       const unique = new Map<string, AnnotateNote>();
       for (const entry of notes) unique.set(entry.id, entry);
@@ -237,7 +243,7 @@ export function parseAnnotateStorage(raw: string | null): AnnotateNotesState {
       if (record.drafts && typeof record.drafts === "object" && !Array.isArray(record.drafts)) {
         for (const value of Object.values(record.drafts).slice(-ANNOTATE_DRAFTS_MAX)) {
           const entry = draft(value);
-          if (entry) drafts[entry.pageUrl] = entry;
+          if (entry && (parseHtmlPage(entry.pageUrl) !== null) === html) drafts[entry.pageUrl] = entry;
         }
       }
       const entryValue: ScopeNotes = {
@@ -261,15 +267,20 @@ export function serializeAnnotateStorage(state: AnnotateNotesState): string {
 function load(): AnnotateNotesState {
   if (typeof window === "undefined") return { byScope: {}, multiEdit: false };
   try {
-    return parseAnnotateStorage(window.localStorage.getItem(ANNOTATE_STORAGE_KEY));
+    const browser = parseAnnotateStorage(window.localStorage.getItem(ANNOTATE_STORAGE_KEY));
+    const html = parseAnnotateStorage(window.localStorage.getItem(HTML_ANNOTATE_STORAGE_KEY), true);
+    return { ...browser, byScope: { ...browser.byScope, ...html.byScope } };
   } catch {
     return { byScope: {}, multiEdit: false };
   }
 }
 
-function persist(state: AnnotateNotesState): void {
+const scopesOf = (byScope: Record<string, ScopeNotes>, html: boolean) =>
+  Object.entries(byScope).filter(([scope]) => isHtmlNotesScope(scope) === html);
+
+function write(key: string, value: string): void {
   try {
-    window.localStorage.setItem(ANNOTATE_STORAGE_KEY, serializeAnnotateStorage(state));
+    window.localStorage.setItem(key, value);
   } catch {
     /* Quota or unavailable storage: notes stay usable for this session. */
   }
@@ -277,17 +288,27 @@ function persist(state: AnnotateNotesState): void {
 
 export const useAnnotateNotesStore = create<AnnotateNotesState>(() => load());
 
-/** Persist every change; the store is the only writer of its key. */
-useAnnotateNotesStore.subscribe((state) => persist(state));
+/** Persist every change; the store is the only writer of its keys. */
+useAnnotateNotesStore.subscribe((state, before) => {
+  const changed = (html: boolean) => {
+    const now = scopesOf(state.byScope, html);
+    return now.length !== scopesOf(before.byScope, html).length || now.some(([scope, value]) => before.byScope[scope] !== value);
+  };
+  if (changed(false) || state.multiEdit !== before.multiEdit)
+    write(ANNOTATE_STORAGE_KEY, serializeAnnotateStorage({ ...state, byScope: Object.fromEntries(scopesOf(state.byScope, false)) }));
+  if (changed(true))
+    write(HTML_ANNOTATE_STORAGE_KEY, JSON.stringify({ v: 1, scopes: Object.fromEntries(scopesOf(state.byScope, true)) }));
+});
 
 function bounded(byScope: Record<string, ScopeNotes>): Record<string, ScopeNotes> {
-  const entries = Object.entries(byScope).filter(
-    ([, value]) => value.notes.length > 0 || Object.keys(value.drafts).length > 0,
-  );
-  if (entries.length <= ANNOTATE_SCOPES_MAX) return Object.fromEntries(entries);
-  return Object.fromEntries(
-    entries.sort((a, b) => a[1].usedAt - b[1].usedAt).slice(-ANNOTATE_SCOPES_MAX),
-  );
+  return Object.fromEntries([false, true].flatMap((html) => {
+    const entries = scopesOf(byScope, html).filter(
+      ([, value]) => value.notes.length > 0 || Object.keys(value.drafts).length > 0,
+    );
+    return entries.length <= ANNOTATE_SCOPES_MAX
+      ? entries
+      : entries.sort((a, b) => a[1].usedAt - b[1].usedAt).slice(-ANNOTATE_SCOPES_MAX);
+  }));
 }
 
 function updateScope(scope: string, update: (current: ScopeNotes) => ScopeNotes): void {

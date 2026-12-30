@@ -33,9 +33,24 @@ describe("HTML file preview document", () => {
     expect(HTML_PREVIEW_CSP).toContain("connect-src 'none'");
     expect(HTML_PREVIEW_CSP).toContain("img-src data:;");
     expect(out).toContain("<h1>Offline</h1>");
-    expect(out).toContain('<a href="#top">top</a>');
+    expect(out).toContain('<a href="about:srcdoc#top">top</a>');
     for (const banned of ["<script", "alert(", "onload", "onclick", "https://", "javascript:", "<iframe", "<object", "<embed", "<base", "refresh", "srcset", "formaction", "action="])
       expect(out).not.toContain(banned);
+  });
+
+  it("keeps links within the page in the page, and a drawing's own references as they are", async () => {
+    // A bare "#there" is resolved against the app's address and would load Zeros itself into the frame.
+    const out = await buildHtmlPreviewDocument(
+      `<a href=" #there">down</a><map><area href="#map"></map><a>none</a><a href="other.html#x">other</a>
+       <svg><defs><linearGradient id="g"></linearGradient><linearGradient id="h" href="#g"></linearGradient></defs>
+       <a href="#in"><text>t</text></a><a xlink:href="#old"><text>t</text></a></svg>`,
+      "index.html", async () => null);
+    expect(out).toContain('<a href="about:srcdoc#there">down</a>');
+    expect(out).toContain('<area href="about:srcdoc#map">');
+    expect(out).toContain('<a href="about:srcdoc#in">');
+    expect(out).toContain('xlink:href="about:srcdoc#old"');
+    expect(out).toContain('<linearGradient id="h" href="#g">');
+    expect(out).toContain("<a>none</a><a>other</a>");
   });
 
   it("inlines relative stylesheets and embeds relative images through the reader", async () => {
