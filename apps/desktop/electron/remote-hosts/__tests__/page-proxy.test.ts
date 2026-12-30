@@ -2,7 +2,6 @@ import { once } from "node:events";
 import { Agent, createServer, request, type IncomingMessage, type OutgoingHttpHeaders } from "node:http";
 import { connect, type AddressInfo, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
-import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PageRefused } from "../page-line";
 import { openPageProxy, type PageRoutes } from "../page-proxy";
@@ -38,7 +37,9 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     };
     /** The page's request fails, as one of this Mac's own pages would: this is no answer that anybody could read. */
     const fails = async (...asks: Parameters<typeof go>) => { await expect(go(...asks), asks[0]).rejects.toMatchObject({ code: "HPE_UNEXPECTED_CONTENT_LENGTH" }); };
-    return { there, proxy, refused, go, fails, raw, tunnel, word };
+    /** Every connection is over, at both ends. The limit stays below the 4 seconds for which the proxy keeps an idle one. */
+    const ended = () => vi.waitFor(() => expect(there.previews.connections.size).toBe(0), 3_000);
+    return { there, proxy, refused, go, fails, raw, tunnel, word, ended };
   }
 
   it("lets nobody through without the password, and tells them nothing", async () => {
@@ -113,7 +114,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
       const w = await world(), port = await web(`r.statusCode=413;${ends}`);
       expect(await uploads(w, `http://localhost:${port}/up`, size * 1_000_000)).toMatch(/^HTTP\/1\.1 413 [^]*too large$/);
       expect(w.refused).toEqual([]);
-      await vi.waitFor(() => expect(w.there.previews.connections.size).toBe(0));
+      await w.ended();
     }
   }, 60_000);
 
@@ -192,7 +193,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     await vi.waitFor(() => expect(text.endsWith("\x02hi")).toBe(true));
     socket.end();
     await once(socket, "close");
-    await vi.waitFor(() => expect(w.there.previews.connections.size).toBe(0));
+    await w.ended();
   });
 
   it("reaches one loopback when the page says which", async () => {
@@ -289,11 +290,10 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     for (const ends of [0, 30]) {
       const w = await world(), port = await bytes(["HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n#"], ends), at = `http://localhost:${port}/0`;
       expect(await body(await w.go(at))).toBe("1");
-      await sleep(80);
+      await w.ended();
       // Also not what may change something: that is asked only once.
       expect(await body(await w.go(at, { method: "POST", send: "x" }))).toBe("2");
-      await sleep(80);
-      expect(w.there.previews.connections.size).toBe(0);
+      await w.ended();
     }
     // In the middle of an answer its end is only that of the answer.
     const w = await world(), port = await web("if(n>1||!q.socket.used){q.socket.used=1;return r.end('first')}q.socket.end('HTTP/1.1 200 OK\\r\\n\\r\\nto the end')");
@@ -305,8 +305,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     const w = await world(), port = await web("r.write('x')"), answer = await w.go(`http://localhost:${port}/`), { socket } = await w.tunnel(`localhost:${port}`), over = [answer, socket].map(end => new Promise(done => end.on("error", () => {}).once("close", done)));
     await w.proxy.close();
     await Promise.all(over);
-    await sleep(20);
-    expect(w.there.previews.connections.size).toBe(0);
+    await w.ended();
     await expect(w.go(`http://localhost:${port}/`)).rejects.toThrow();
   });
 });

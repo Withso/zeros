@@ -1184,8 +1184,8 @@ it("puts a page aside only once the button is up that went down in it, and not w
   await vi.waitFor(() => expect([went, lies()]).toEqual([false, bounds]));
   // Another button never keeps it.
   mouse("mouseDown", { button: "right" });
-  await aside();
-  expect(went).toBe(true);
+  void aside();
+  await vi.waitFor(() => expect(went).toBe(true));
 });
 
 it("puts no picker where no page is, and has no picture of one that goes while it's drawn", async () => {
