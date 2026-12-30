@@ -693,6 +693,10 @@ async function performCaptureRegion(
 
 export function registerIframePickerCommands(opts: {
   mainWindow: BrowserWindow;
+  /** The person sent this tab somewhere from outside its page. */
+  onSend?: (frameName: string) => void;
+  /** The account that is signed in. */
+  account?: () => string | null;
 }): void {
   browserFrameNames.clear();
   pendingBrowserNavigations.clear();
@@ -700,6 +704,14 @@ export function registerIframePickerCommands(opts: {
   iframeFaviconGenerationByName.clear();
   iframeFaviconUrlByName.clear();
   mainWindowRef = opts.mainWindow;
+  const account = () => {
+    try {
+      return opts.account?.() ?? null;
+    } catch {
+      // The preview opens all the same.
+      return null;
+    }
+  };
   elsewhere = keepElsewhereTabsAway(opts.mainWindow, {
     name: (frame) => browserTabFrameName(frame, opts.mainWindow.webContents.mainFrame),
     allows: (frameName, url) => previewFrameAuthorizations.allows(frameName, url),
@@ -755,7 +767,7 @@ export function registerIframePickerCommands(opts: {
     return {
       ok:
         ownedRenderer &&
-        previewFrameAuthorizations.authorize(args, Date.now(), null),
+        previewFrameAuthorizations.authorize(args, Date.now(), null, account()),
     };
   });
   setCommand("browser:revoke-preview-origin", async (args, event) => {
@@ -775,11 +787,14 @@ export function registerIframePickerCommands(opts: {
     const request = parseBrowserIframeControl(args);
     if (!request) return { ok: false, frameTreeNodeId: null };
     const appOnly = request.action === "replace" || request.action === "close" || request.action === "form" || "leave" in request;
-    if (appOnly && !isOwnedMainRendererFrame({
+    const owned = isOwnedMainRendererFrame({
       windowDestroyed: opts.mainWindow.isDestroyed(), senderWebContents: event.sender,
       ownerWebContents: opts.mainWindow.webContents, senderFrame: event.senderFrame,
       ownerMainFrame: opts.mainWindow.webContents.mainFrame,
-    })) return { ok: false, frameTreeNodeId: null };
+    });
+    if (appOnly && !owned) return { ok: false, frameTreeNodeId: null };
+    // A preview that is renewed (`replace`) loads anew without the person.
+    if (owned && request.action !== "stop" && request.action !== "close" && request.action !== "replace") opts.onSend?.(request.frameName);
     const frame = currentBrowserFrame(opts.mainWindow, request.frameName);
     if (!frame) return { ok: false, frameTreeNodeId: null };
     const { frameName } = request;

@@ -128,6 +128,7 @@ function makeMainWindow() {
 }
 
 let main = makeMainWindow();
+let sent: unknown[] = [];
 
 function invoke(args: Record<string, unknown>, event?: unknown) {
   const handler = mocks.commands.get("browser:open-window");
@@ -150,8 +151,10 @@ beforeEach(() => {
   mocks.commands.clear();
   mocks.openExternal.mockClear();
   main = makeMainWindow();
+  sent = [];
   registerBrowserPreviewWindowCommands({
     mainWindow: main as never,
+    onSend: (contents) => sent.push(contents),
     isAppUrl: (url) => url.startsWith("http://localhost:5193"),
   });
 });
@@ -253,8 +256,10 @@ describe("browser:open-window windows", () => {
     expect(mocks.created).toHaveLength(1);
     expect(win.loadURL).toHaveBeenCalledTimes(1);
     expect(win.focus).toHaveBeenCalled();
+    expect(sent).toEqual([]);
     invoke({ key: "zeros-browser-tab-1", url: "https://example.com/docs" });
     expect(win.loadURL).toHaveBeenLastCalledWith("https://example.com/docs");
+    expect(sent).toEqual([win.webContents]);
     invoke({ key: "zeros-browser-tab-2", url: "https://example.com/" });
     expect(mocks.created).toHaveLength(2);
   });

@@ -65,9 +65,9 @@ describe("macOS automation packaging", () => {
     expect(builder).toMatch(/^ {4}NSMicrophoneUsageDescription:\s*\S.*Browser.*$/m);
   });
 
-  it("says why it saves simulator captures to Downloads", () => {
+  it("says what it saves to the Downloads folder", () => {
     expect(builder).toMatch(
-      /^    NSDownloadsFolderUsageDescription:\s*\S.*Downloads.*$/m,
+      /^    NSDownloadsFolderUsageDescription: Zeros saves your downloads, .*Downloads folder\.$/m,
     );
   });
 

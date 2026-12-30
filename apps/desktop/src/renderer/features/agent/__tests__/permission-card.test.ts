@@ -24,6 +24,7 @@ import {
   relativizePath,
 } from "../permission-card";
 import type { RequestPermissionRequest } from "../../../platform/bridge/agent-events";
+import { browserConfirmationToPermissionRequest } from "../../browser/browser-confirmation-store";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { goOnAskRequest } from "../../../../engine/agents/gateway/tool-approvals";
 import { mapApprovalToCanonical } from "../../../../engine/agents/adapters/codex/app-server-adapter";
@@ -41,6 +42,27 @@ const req = (
     toolCall: { toolCallId: "t", title, kind, status: "pending", rawInput },
     options: [],
   }) as unknown as RequestPermissionRequest;
+
+describe("a question of the browser", () => {
+  const card = (category: "download" | "external-submit") =>
+    renderToStaticMarkup(createElement(PermissionCard, {
+      request: browserConfirmationToPermissionRequest({
+        id: "confirmation-1", browserSessionId: "browser-1", workspaceId: "workspace-1", conversationId: "chat-1", category, createdAt: 1,
+        origin: "https://accounts.google.com.signin.security.check.evil.example", url: "https://accounts.google.com.signin.security.check.evil.example/",
+        label: "Download “report.csv” from …signin.security.check.evil.example",
+      }),
+      onRespond: () => {},
+      cwd: CWD,
+    }));
+
+  it("shows a download's words whole, and the end of its site beside them", () => {
+    const line = /<span class="([^"]*)">Download “report\.csv”/.exec(card("download"))![1]!;
+    expect(line).toContain("wrap-anywhere");
+    expect(line).not.toContain("truncate");
+    expect(card("download")).toContain(">…\u2060signin.security.check.evil.example</span>");
+    expect(/<span class="([^"]*)">Download “report\.csv”/.exec(card("external-submit"))![1]).toContain("truncate");
+  });
+});
 
 describe("relativizePath", () => {
   it("strips the cwd prefix to reveal the in-repo path", () => {
