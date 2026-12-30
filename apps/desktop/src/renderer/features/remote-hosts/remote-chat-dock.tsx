@@ -8,6 +8,7 @@ import { copyToClipboard } from "@/renderer/shared/lib/clipboard";
 import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
 import { TooltipProvider } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
+import type { RemoteDraft } from "../../platform/bridge/remote-chat-drafts";
 import type { RemoteChoiceChange, RemoteQueuedMessage, RemoteQueueView, SentChoice, WholeMessage } from "../../platform/bridge/remote-chat-queues";
 import { messageFile, withFiles } from "../../platform/bridge/remote-message-files";
 import { workOverWords, type RemotePrompt } from "../../platform/bridge/remote-transcripts";
@@ -56,7 +57,7 @@ import { remotePromptFits } from "./remote-create";
 import { useRemoteMachines } from "./remote-workspaces-sync";
 import { useMachinePage, useManagesAgents } from "./use-machine-page";
 import { useRemoteChatAgent } from "./use-remote-chat-agent";
-import { sendFromBox, sendingFrom, subscribeSends } from "./box-sends";
+import { boxInHand, goesOnFrom, sendFromBox, sendingFrom, subscribeSends, type SendingBox } from "./box-sends";
 import { useTakesFiles } from "./use-takes-files";
 import { shownModes } from "./offered-agents";
 
@@ -178,6 +179,8 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
 
   const takesFiles = useTakesFiles(bridge, hostId, surfaceActive && connected);
   const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef(NOTHING), draftRef = useRef(NOTHING), recallRef = useRef<PromptRecall | null>(null);
+  /** The chat was left while its message goes, and is opened again. */
+  const [before] = useState(() => boxInHand(chatId));
   const composer = useComposerEditor({
     agentId: provider, agentName: null, agentSupportsImage: false, modelId: null, cwd: chat.folder, originUrl: null, availableCommands: there.commands, offersCommand: there.offersCommand,
     attachmentImagesActive: surfaceActive, ...remoteBox(takesFiles, connected),
@@ -201,21 +204,36 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
       if (selectedRef.current) setSelectedId(null);
       draftRef.current();
     },
-    initialContent: useRef(boxContent(queues?.drafts.get(chatId)?.text ?? "", queues?.drafts.get(chatId)?.files)).current,
+    initialContent: useRef(before ?? boxContent(queues?.drafts.get(chatId)?.text ?? "", queues?.drafts.get(chatId)?.files)).current,
   });
+  /** The chat's draft as this box had it last. */
+  const mine = useRef<RemoteDraft | undefined>(undefined);
   const keep = (typed: ComposerSerialized | null) => {
     queues?.drafts.set(chatId, !typed || typed.isEmpty ? "" : typed.displayText, boxFiles(typed?.attachments ?? []).slice(0, ATTACHMENT_LIMITS.perMessage));
+    mine.current = queues?.drafts.get(chatId);
   };
   // What is typed is kept while this chat isn't shown. A waiting message in the box is no draft, nor is an old one that only shows there.
   draftRef.current = () => {
     const typed = composer.serialize();
     if (typed && !editingRef.current && !recallRef.current?.shown()) keep(typed);
   };
-  useEffect(() => draftRef.current(), [queues, composer.editor]);
   const showEarlier = useLatestCallback(() => {
     const draft = queues?.drafts.get(chatId), typed = composer.serialize(), said = ({ text, files }: { text?: string; files?: readonly MessageFile[] }) => JSON.stringify([text, files ?? []]);
     if (draft && !editingRef.current && said(draft) !== said({ text: typed?.displayText, files: boxFiles(typed?.attachments ?? []) })) composer.setContent(boxContent(draft.text, draft.files));
+    mine.current = draft;
   });
+  /** Once the chat is left, an earlier start's draft can come or somebody else sign in. An old message that only shows is no draft. */
+  const holdsDraft = () => !recallRef.current?.shown() && queues?.drafts.get(chatId) === mine.current;
+  const hands = useLatestCallback(() => holdsDraft() ? composer.sentBox() : undefined);
+  const ends = useLatestCallback((went: boolean) => {
+    const out = went && holdsDraft() ? composer.takeOutSent() : undefined;
+    if (out) keep(out.left);
+    composer.unfollowSent();
+  });
+  const box = useMemo<SendingBox>(() => ({ hands, ends }), [hands, ends]);
+  const { editor, followSent } = composer;
+  useEffect(() => { if (editor && goesOnFrom(chatId, box) && before) followSent(before); }, [before, box, chatId, editor, followSent]);
+  useEffect(() => draftRef.current(), [queues, composer.editor]);
   useEffect(() => {
     let shown = true;
     // What was left in the box when the app was last quit.
@@ -225,17 +243,6 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
 
   const ask = useRemoteAsk(chatId), plan = useAskedPlan(chat, ask.prompt);
   const clear = () => { composer.clear(); draftRef.current(); };
-  /** Gone from the box where it was sent, though the person may have left that one and come back. What came since stays. */
-  const sent = useLatestCallback((from?: string) => {
-    if (from !== chatId) return;
-    const out = composer.takeOutSent();
-    if (recallRef.current?.shown()) return;
-    if (out) keep(out.left);
-    else if (editingRef.current) return;
-    else if (queues?.drafts.get(chatId)) showEarlier();
-    else composer.clear();
-  });
-  useEffect(() => subscribeSends(sent), [sent]);
   /** A plan that waits is answered first, as on this Mac: a message refuses it, and "Approve" takes along what is written. */
   const submit = async (decision: "allow" | "deny" = "deny") => {
     if (sendingFrom(chatId) !== undefined) return;
@@ -251,14 +258,9 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     if (isNew && !connected) return void toast.info(firstWaits(host, machine));
     if (isNew && !agent) return;
     composer.followSent();
-    try {
-      await dispatchMessage(text, typed.attachments, decision);
-    } finally {
-      composer.unfollowSent();
-    }
+    await dispatchMessage(text, typed.attachments, decision);
   };
-  /** `beside`: what stands in the box isn't what goes. */
-  const dispatchMessage = async (text: string, attachments: readonly ComposerAttachment[], decision: "allow" | "deny", beside = false): Promise<boolean> => {
+  const dispatchMessage = async (text: string, attachments: readonly ComposerAttachment[], decision: "allow" | "deny"): Promise<boolean> => {
     if (!queues) return false;
     return sendFromBox(queues.drafts, chatId, isNew || !!attachments.length, async () => {
       // First its files, so that a plan is only answered once the message can go.
@@ -275,7 +277,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
         await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text, ...(files.length && { files }), ...rest, ...(modeId !== undefined && !left && { modeId }) });
         workspaceWork(chat.folder);
       });
-    }, beside);
+    }, box);
   };
   /** "Send immediately" of a reply to words in the chat. It waits for what the agent asked first, as on this Mac. */
   const reply = async (quote: string, words: string): Promise<boolean> => {
@@ -284,7 +286,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     if (blocker) return toast.info(blocker.title, { description: blocker.description }), false;
     const { text, attachQuote } = replyMessage(quote, words);
     if (!remotePromptFits(text)) return toast.error(TOO_LONG), false;
-    return dispatchMessage(text, attachQuote ? [textFileAttachment(chatAttachmentName("selection"), quote, undefined, true)] : [], "deny", true);
+    return dispatchMessage(text, attachQuote ? [textFileAttachment(chatAttachmentName("selection"), quote, undefined, true)] : [], "deny");
   };
   useRemoteBoxDeliveries({ chatId, composer, open: surfaceActive && mayRun, takesFiles, connected, reply });
   /** The message that its computer keeps back while it's changed here, all of it. */

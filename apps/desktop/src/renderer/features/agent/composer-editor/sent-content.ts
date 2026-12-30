@@ -29,6 +29,9 @@ function joined(ranges: readonly Range[]): Range[] {
   return all;
 }
 
+/** The box with its message still in it, as another box can go on with it. */
+export interface SentState { doc: object; sent: object; since: readonly Range[] }
+
 /**
  * What stood in the box as its message was taken from it, followed through everything that changes there until the message
  * is out. Then exactly that leaves the box, and what came since stays: letters, lines and files, wherever they went in.
@@ -46,6 +49,18 @@ export class SentContent {
 
   constructor(private readonly sent: ProseMirrorNode) {
     this.doc = sent;
+  }
+
+  /** In `doc`, the box that was opened after that one. Where that shows something else, all of it is new. */
+  static from({ doc: was, sent, since }: SentState, doc: ProseMirrorNode): SentContent {
+    const { schema } = doc.type, content = new SentContent(schema.nodeFromJSON(sent));
+    content.since = schema.nodeFromJSON(was).eq(doc) ? joined(since) : [{ from: 0, to: doc.content.size }];
+    content.doc = doc;
+    return content;
+  }
+
+  state(): SentState {
+    return { doc: this.doc.toJSON(), sent: this.sent.toJSON(), since: this.since };
   }
 
   follow(transaction: Transaction): void {

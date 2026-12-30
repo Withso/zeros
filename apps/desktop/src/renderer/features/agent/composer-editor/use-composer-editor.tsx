@@ -66,7 +66,7 @@ import {
 import { attachmentVideoFrames } from "../attachment-video-frames";
 import { attachmentNodeContent } from "./attachment-group";
 import { forgetHistory, resetComposerHistory } from "./history";
-import { SentContent } from "./sent-content";
+import { SentContent, type SentState } from "./sent-content";
 import { workspaceFileAccessKey } from "@/renderer/platform/workspace-file-scope";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import {
@@ -138,6 +138,11 @@ const EDITOR_CLASS = `composer-pm w-full ${EDITOR_MIN_HEIGHT_CLASS} max-h-[var(-
 export interface ComposerInitialContent {
   json: object | null;
   attachments: ComposerAttachment[];
+}
+
+/** The person's draft while its message goes, for the box that is opened next in that chat. Without `sent`: all of it goes. */
+export interface SentBox extends ComposerInitialContent {
+  sent?: SentState;
 }
 
 export interface UseComposerEditorOpts {
@@ -274,8 +279,11 @@ export interface ComposerEditorApi {
   stagedSourceKeys: readonly string[];
   /** Reset to an empty document and drop staged attachment bytes. */
   clear: () => void;
-  /** Call as a message is taken from the box. What stands there is followed until `takeOutSent`. */
-  followSent: () => void;
+  /** Call as a message is taken from the box. What stands there is followed until `takeOutSent`. `from`: it was taken from
+   *  the box before this one, which this one was opened with. */
+  followSent: (from?: SentBox) => void;
+  /** What is followed, for the box that is opened next. The draft, also while the box shows something aside of it. */
+  sentBox: () => SentBox | undefined;
   /** Call once its send has ended. A message that stayed in the box isn't followed any more; one that is out still leaves it. */
   unfollowSent: () => void;
   /** Its message is out: exactly that leaves the box, and what came since stays. `left`: what stays, or null. While the box
@@ -1484,9 +1492,13 @@ export function useComposerEditor(
     editor.on("transaction", follow);
     return () => { editor.off("transaction", follow); };
   }, [editor]);
-  const followSent = useCallback(() => {
+  const followSent = useCallback((from?: SentBox) => {
     const ed = editorRef.current;
-    sentRef.current = ed && { content: new SentContent(ed.state.doc), files: null, out: false };
+    sentRef.current = ed && { content: from?.sent ? SentContent.from(from.sent, ed.state.doc) : new SentContent(ed.state.doc), files: null, out: false };
+  }, []);
+  const sentBox = useCallback((): SentBox | undefined => {
+    const followed = sentRef.current, sent = followed?.content.state();
+    return sent && { json: sent.doc, attachments: [...(followed!.files ?? attachmentMapRef.current).values()], sent };
   }, []);
   const unfollowSent = useCallback(() => {
     if (!sentRef.current?.out) sentRef.current = null;
@@ -1748,6 +1760,7 @@ export function useComposerEditor(
     stagedSourceKeys,
     clear,
     followSent,
+    sentBox,
     unfollowSent,
     takeOutSent,
     setContent,

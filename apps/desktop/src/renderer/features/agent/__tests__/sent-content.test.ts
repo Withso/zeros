@@ -7,7 +7,7 @@ import { closeHistory, history, redo, undo } from "@tiptap/pm/history";
 import { EditorState, type Transaction } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import { AttachmentNode } from "../composer-editor/nodes";
-import { SentContent } from "../composer-editor/sent-content";
+import { SentContent, type SentState } from "../composer-editor/sent-content";
 
 const schema = getSchema([Document, Paragraph, Text, AttachmentNode]);
 /** A line each. `[a]` is a file. */
@@ -163,6 +163,26 @@ describe("undo and redo", () => {
   });
 });
 
+/** The box is left, and another one is opened with an editor of its own. */
+function reopened(content: SentContent, shows?: ProseMirrorNode) {
+  const next = getSchema([Document, Paragraph, Text, AttachmentNode]), state = JSON.parse(JSON.stringify(content.state())) as SentState;
+  const box = EditorState.create({ schema: next, doc: next.nodeFromJSON(shows?.toJSON() ?? state.doc), plugins: [history()] });
+  return { content: SentContent.from(state, box.doc), state: box };
+}
+
+it("goes on in a box that is opened after it, and only where that shows the same", () => {
+  const { content } = follow("ok", first("look at this, "), added("[log]"));
+  let { content: next, state } = reopened(content);
+  expect(textOf(next.left())).toBe("look at this, [log]");
+  for (const change of [typed(" ok"), before("look", "Now ")]) { const tr = change(state.tr); next.follow(tr); state = state.apply(tr); }
+  expect(textOf(next.left())).toBe("Now look at this, [log] ok");
+  // Deleted there and written again, it is new, and changed back it is what was sent.
+  const { content: same } = reopened(follow("ok", ...back(2), ...letters("ok")).content), { content: changed } = reopened(follow("ok", ...back(1)).content);
+  changed.follow(typed("k")(EditorState.create({ doc: changed["doc"] }).tr));
+  expect([textOf(same.left()), changed.left()]).toEqual(["ok", null]);
+  expect(textOf(reopened(content, doc("ok and ok")).content.left())).toBe("ok and ok");
+});
+
 it("keeps no more for a long text than for a short one", () => {
   const { content } = follow("First", ...letters("abcdefghij".repeat(300)).map((change, index): Change => tr => change(tr).setTime(1000 + index * 100)));
   expect([content["since"], content["before"].length]).toEqual([[{ from: 6, to: 3006 }], 1]);
@@ -170,14 +190,14 @@ it("keeps no more for a long text than for a short one", () => {
 });
 
 /** The same steps in a twin of the box where no two letters are alike, which tells of each whether it is new. */
-it.each([["one step after the other", true], ["as fast as they come", false]])("never takes a new letter, whatever is typed, deleted, undone and redone (%s)", (_name, apart) => {
+it.each([["one step after the other", true, false], ["as fast as they come", false, false], ["and left and opened again", true, true]])("never takes a new letter, whatever is typed, deleted, undone and redone (%s)", (_name, apart, leaves) => {
   let seed = 11;
   const random = (below: number) => (seed = seed * 16_807 % 2_147_483_647) % below, isNew = (letter: string) => letter >= "\u5e00";
   for (let round = 0; round < 4000; round++) {
     const sent = Array.from({ length: 1 + random(4) }, () => "ab"[random(2)]).join("");
     let next = 0x5e00, time = 1000;
     const [box, twin] = [sent, String.fromCharCode(...[...sent].map((_, index) => 0x4e00 + index))].map(text => ({ state: EditorState.create({ schema, doc: doc(text), plugins: [history()] }) })) as [{ state: EditorState }, { state: EditorState }];
-    const content = new SentContent(box.state.doc);
+    let content = new SentContent(box.state.doc);
     const both = (change: (state: EditorState, run: (tr: Transaction) => void, letter: string) => void, letter = "") => {
       change(box.state, tr => { content.follow(tr); box.state = box.state.apply(tr); }, letter);
       change(twin.state, tr => { twin.state = twin.state.apply(tr); }, String.fromCharCode(next++));
@@ -185,6 +205,10 @@ it.each([["one step after the other", true], ["as fast as they come", false]])("
     for (let step = 0; step < 12; step++) {
       const { size } = box.state.doc.firstChild!.content, what = random(10), end = random(3) > 0;
       time += apart || random(2) ? 1000 : 10;
+      if (leaves && !random(4)) {
+        ({ content, state: box.state } = reopened(content));
+        twin.state = EditorState.create({ schema, doc: twin.state.doc, plugins: [history()] });
+      }
       if (what < 4) { const place = 1 + (end ? size : random(size + 1)); both((state, run, letter) => run(state.tr.setTime(time).insertText(letter, place)), "ab"[random(2)]); }
       else if (what < 8 && size) { const to = end ? size + 1 : 2 + random(size), from = Math.max(1, to - 1 - random(3)); both((state, run) => run(state.tr.setTime(time).delete(from, to))); }
       else if (what > 7) both((state, run) => (what === 8 ? undo : redo)(state, run));

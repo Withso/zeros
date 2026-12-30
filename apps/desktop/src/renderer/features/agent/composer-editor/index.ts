@@ -7,6 +7,7 @@ export {
   type ComposerEditorApi,
   type UseComposerEditorOpts,
   type ComposerInitialContent,
+  type SentBox,
 } from "./use-composer-editor";
 export {
   serializeComposer,
