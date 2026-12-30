@@ -24,7 +24,6 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -42,6 +41,7 @@ import {
 import { cn } from "@/renderer/shared/ui/cn";
 import { Button } from "@/renderer/shared/ui/primitives/button";
 import {
+  ButtonShortcut,
   Checkbox,
   IconButton,
   Select,
@@ -183,6 +183,11 @@ function isAnswered(q: QuestionSpec, s: QState): boolean {
     return true;
   }
   return false;
+}
+
+function nextUnanswered(answered: boolean[], index: number): number {
+  const next = answered.indexOf(false, index + 1);
+  return next === -1 ? answered.indexOf(false) : next;
 }
 
 export function QuestionCard({ request, onRespond, onStop, expiryStops: stops, disabledReason }: QuestionCardProps) {
@@ -432,14 +437,16 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
 
   const sendKey = useSendKeyNames();
 
-  const q = questions[Math.min(index, questions.length - 1)];
+  const current = Math.min(index, questions.length - 1);
+  const q = questions[current];
   const qs = answers[q.id] ?? blankState(q);
   const multi = isMulti(q);
-  const allAnswered = useMemo(
-    () =>
-      questions.every((qq) => isAnswered(qq, answers[qq.id] ?? blankState(qq))),
-    [questions, answers],
-  );
+  const answered = questions.map(question => isAnswered(question, answers[question.id] ?? blankState(question)));
+  const next = nextUnanswered(answered, current);
+  const showNext = questions.length > 1 && next !== -1;
+  const canContinue = answered[current] && !disabledReason;
+  const written = qs.otherActive && !q.secret;
+  const shortcut = written ? sendKey.glyph : "↵";
 
   const patch = useCallback((qid: string, next: Partial<QState>) => {
     setAnswers((a) => ({
@@ -509,7 +516,11 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
   }, [notesAllowed, patch]);
 
   const submit = useCallback(() => {
-    if (!allAnswered) return;
+    if (!canContinue) return;
+    if (next !== -1) {
+      setIndex(next);
+      return;
+    }
     const values = questions.map((question) => {
       const state = answers[question.id] ?? blankState(question);
       const freeText = questionFreeTextValue(question, state.otherActive, state.freeText);
@@ -526,7 +537,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
       return;
     }
     onRespond({ outcome: { outcome: "answered", answers: values } });
-  }, [allAnswered, answers, notesAllowed, onRespond, questions]);
+  }, [answers, canContinue, next, notesAllowed, onRespond, questions]);
 
   const dismiss = useCallback(() => {
     onRespond({ outcome: { outcome: "dismissed" } });
@@ -550,18 +561,6 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
   const skipRemainingMs = useSkipCountdown(request.expiresAt);
   const showCountdown = skipRemainingMs !== null && skipRemainingMs > 0;
 
-  // Keyboard: digits pick rows (0 = free-text), ←/→ page questions, Enter
-  // submits, Esc is ×. Keys aimed at any OTHER control (an input, an
-  // open menu/dialog, any focused element outside this card) belong to that
-  // control, not this card — without the guard a stray Enter/Escape anywhere
-  // in the app would submit the question or stop the agent (same guards as
-  // PermissionCard: outside-target, auto-repeat, and a short arming delay
-  // that absorbs the keystroke already in flight when the card lands above
-  // the composer mid-typing). Keys typed into the composer stay the
-  // composer's: that is how the user steers while the card waits. The card's
-  // OWN textarea is exempt: Enter submits
-  // and Esc is × from inside it, while digits and arrows still
-  // type/move the caret there. Bound once.
   const rootRef = useRef<HTMLDivElement | null>(null);
   const optionsRef = useRef<HTMLDivElement | null>(null);
   const [optionsCut, setOptionsCut] = useState({ top: false, bottom: false });
@@ -632,7 +631,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
         return;
       }
       if (e.key === "Enter" && !e.shiftKey) {
-        // Enter presses the button that has focus, such as Skip. On an option it submits.
+        // Let the browser activate focused controls such as Skip. Options use the primary action.
         if (el instanceof HTMLButtonElement && !optionsRef.current?.contains(el)) return;
         // A secret is one value, so Enter still ends it.
         if (inCardInput && !stateRef.current.q.secret && !enterSends(e)) return;
@@ -771,7 +770,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="text-fg1 text-xs leading-4.5 wrap-anywhere">{opt.label}</span>
                   {opt.description ? (
-                    <span className="text-fg2 text-xs leading-4.5">{opt.description}</span>
+                    <span className="text-fg2 text-xs leading-4.5 wrap-anywhere">{opt.description}</span>
                   ) : null}
                 </span>
                 {multi ? (
@@ -852,7 +851,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
         {/* Footer: carousel (left) · skip or a tool's Cancel/Decline, submit (right) */}
         <div data-question-footer className="flex shrink-0 items-center justify-between">
           {questions.length > 1 ? (
-            <div className="text-fg2 -ml-1 flex items-center gap-1">
+            <div className="text-fg2 -ml-1 flex min-w-0 items-center gap-1">
               <IconButton
                 size="compact"
                 onMouseDown={suppressFocusOnClick}
@@ -863,9 +862,9 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
               >
                 <ChevronLeft />
               </IconButton>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center overflow-x-auto">
                 {questions.map((qq, i) => {
-                  const done = isAnswered(qq, answers[qq.id] ?? blankState(qq));
+                  const done = answered[i];
                   return (
                     <button
                       key={qq.id}
@@ -873,11 +872,13 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
                       onMouseDown={suppressFocusOnClick}
                       onClick={() => setIndex(i)}
                       aria-label={`Question ${i + 1}${done ? " (answered)" : ""}`}
-                      className={cn(
+                      className="grid size-5 shrink-0 place-items-center rounded-full"
+                    >
+                      <span className={cn(
                         "size-1.5 rounded-full transition-colors",
-                        i === index ? "bg-fg1" : done ? "bg-fg2" : "bg-border3",
-                      )}
-                    />
+                        i === current ? "bg-fg1" : done ? "bg-fg2" : "bg-border3",
+                      )} />
+                    </button>
                   );
                 })}
               </div>
@@ -933,20 +934,25 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
               </Tooltip>
             ) : null}
             <Tooltip
-              label={disabledReason ?? (allAnswered ? "Submit" : "Answer all questions")}
-              shortcut={allAnswered && !disabledReason ? (qs.otherActive && !q.secret ? sendKey.glyph : "↵") : undefined}
+              label={disabledReason ?? (showNext ? "Next" : canContinue ? "Submit" : "Answer all questions")}
+              shortcut={canContinue ? shortcut : undefined}
             >
               <Button
                 type="button"
-                size="icon"
+                size={showNext ? "standard" : "icon"}
                 variant="primary"
                 onMouseDown={suppressFocusOnClick}
                 onClick={submit}
-                disabled={!allAnswered && !disabledReason}
+                disabled={!answered[current] && !disabledReason}
                 aria-disabled={!!disabledReason || undefined}
-                aria-label="Submit answer"
+                aria-label={showNext ? "Next" : "Submit answer"}
+                aria-keyshortcuts={written ? sendKey.aria : "Enter"}
               >
-                <ArrowUp className="size-4" />
+                {showNext ? (
+                  <>Next <ButtonShortcut keys={shortcut} /></>
+                ) : (
+                  <ArrowUp className="size-4" />
+                )}
               </Button>
             </Tooltip>
           </div>
