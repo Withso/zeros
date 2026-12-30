@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type RemotePageState } from "../../../../../shared/remote-pages";
 import { clearPendingFileDeliveriesForTesting, hasPendingFileDelivery, registerLiveChatFileStager } from "../../../features/agent/composer-file-attachment-delivery";
@@ -74,7 +74,7 @@ async function mount(...urls: Array<string | undefined>) {
   useWorkspaceStore.setState(state => ({ workbenchByScope: { ...state.workbenchByScope, [scope]: { ...defaultScopeFor(scope), tabs, activeId: tabs[0]!.id } } }) as never);
   function Tabs() {
     const { tabs, activeId } = useWorkspaceStore(state => state.workbenchByScope[scope]!);
-    return tabs.filter(tab => tab.type === "browser").map(tab => createElement("div", { key: tab.id, "data-tab": tab.id },
+    return tabs.filter(tab => tab.type === "browser").map(tab => createElement("div", { key: tab.id, "data-tab": tab.id, "aria-hidden": tab.id !== activeId, className: tab.id === activeId ? undefined : "invisible", ...(tab.id !== activeId && { inert: "" }) },
       createElement(WorkbenchTabContent, { tab, active: tab.id === activeId, scope }),
       createElement(BrowserNoticeStack, { host: browserNoticeTabHost(scope, tab.id), hidden: tab.id !== activeId })));
   }
@@ -578,9 +578,9 @@ it("keeps a note's words when its page loads anew, goes away, or the person may 
 });
 
 /** A saved note, open and changed. */
-async function changes(words: string) {
+async function changes(words: string, ...urls: string[]) {
   setAnnotateMultiEdit(true);
-  const at = await annotates();
+  const at = await annotates(...urls);
   await picks(at.frame, "#title");
   await writes("Make it larger");
   await press("Save note");
@@ -674,6 +674,55 @@ it("does nothing with a pick while another tab is in front, and still has the no
   await picks(frame, "#total");
   await show(tab.id);
   expect([note()!.textContent!.includes("Make it larger"), did("part").length, shown()]).toEqual([true, 1, false]);
+});
+
+it("shows another tab's page while a note stays open in the tab that was left", async () => {
+  const sheet = document.head.appendChild(document.createElement("style"));
+  sheet.textContent = ".invisible { visibility: hidden }";
+  Object.defineProperty(Element.prototype, "checkVisibility", { configurable: true, value(this: Element, options?: { visibilityProperty?: boolean }) { return !options?.visibilityProperty || getComputedStyle(this).visibility !== "hidden"; } });
+  onTestFinished(() => { sheet.remove(); delete (Element.prototype as { checkVisibility?: unknown }).checkVisibility; });
+  const { tab, tabs, frame, show } = await annotates("http://localhost:6006/"), other = browserFrameName(tabs()[1]!.id, scope);
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  native.asked.length = 0;
+  await show(tabs()[1]!.id);
+  await says(other, { url: "http://localhost:6006/" });
+  const live = () => [did("show", "cover", "hide").filter(({ tab }) => tab === other).at(-1)?.do, host.querySelectorAll("[data-tab]:not([inert]) img").length];
+  expect(live()).toEqual(["show", 0]);
+  // One that lies over the window goes out of sight on its own.
+  const menu = document.createElement("div");
+  menu.innerHTML = '<div role="menu"></div>';
+  await act(async () => { document.body.append(menu); });
+  await flush();
+  expect(live()).toEqual(["cover", 1]);
+  await act(async () => { menu.className = "invisible"; menu.setAttribute("aria-hidden", "true"); });
+  await flush();
+  expect(live()).toEqual(["show", 0]);
+  menu.remove();
+  await show(tab.id);
+  expect(note()!.textContent).toContain("Make it larger");
+});
+
+it("sends the changed words of a saved note also from another tab, and after its page was put aside", async () => {
+  const { tab, tabs, frame, show } = await changes(" and blue", "http://localhost:6006/"), other = tabs()[1]!.id;
+  await show(other);
+  await says(browserFrameName(other, scope), { url: "http://localhost:6006/" });
+  await press(ANNOTATE);
+  await press("1Send");
+  const sent = async () => (await staged()).at(-1)![1].replace(/\s+/g, " ");
+  expect([await sent(), saves()]).toEqual([expect.stringContaining("Make it larger and blue"), []]);
+  // It is gone from the tab it was open in too: nothing is left to save there.
+  expect(note()).toBeNull();
+  await press("Undo");
+  expect(saves()).toEqual(["Make it larger and blue"]);
+
+  await show(tab.id);
+  await hears(frame, "pin-click", { id: annotateNotesFor(scope)[0]!.id, rect: { x: 100, y: 100, width: 20, height: 20 } });
+  await writes(" today");
+  await press(LEAVE);
+  await show(other);
+  await press("1Send");
+  expect([await sent(), saves()]).toEqual([expect.stringContaining("and blue today"), []]);
 });
 
 it("adds a note to the chat while its computer is offline, where it waits like any other file", async () => {

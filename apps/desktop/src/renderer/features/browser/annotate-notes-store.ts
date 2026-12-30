@@ -384,10 +384,22 @@ export function deleteAnnotateNote(scope: string, id: string, place = BROWSER_NO
   );
 }
 
-/** Remove every note of the workspace and return them, for Undo. */
+/** The notes as the person sees them: one that is being changed counts as it stands in its note, in any tab. One with nothing
+ * left in it counts as it was saved. */
+export function annotateNotesSeen(scope: string, place = BROWSER_NOTES): AnnotateNote[] {
+  return annotateNotesFor(scope, place).map((entry) => {
+    const change = openEdits.get(entry.id)?.() ?? edits.get(entry.id);
+    if (!change) return entry;
+    const seen = compactNote({ ...entry, ...change });
+    return seen.segments.some((part) => part.type === "item" || part.text.trim()) ? seen : entry;
+  });
+}
+
+/** Remove every note of the workspace and return them as they were seen, for Undo. */
 export function takeAnnotateNotes(scope: string, place = BROWSER_NOTES): AnnotateNote[] {
-  const taken = annotateNotesFor(scope, place);
+  const taken = annotateNotesSeen(scope, place);
   if (taken.length === 0) return [];
+  for (const { id } of taken) edits.delete(id);
   updateScope(place, scope, (value) => ({ ...value, notes: [] }));
   return taken;
 }
@@ -456,17 +468,27 @@ export function setAnnotateDraft(
 
 // ── Changes to a saved note that wait to go on (memory only) ──
 
-const edits = new Map<string, Pick<AnnotateNote, "segments" | "items">>();
+type AnnotateEdit = Pick<AnnotateNote, "segments" | "items">;
+const edits = new Map<string, AnnotateEdit>();
+const openEdits = new Map<string, () => AnnotateEdit | null>();
+
+/** A saved note is open to be changed, and `read` says what stands in it. Returns what to call once it is closed. */
+export function openAnnotateEdit(noteId: string, read: () => AnnotateEdit | null): () => void {
+  openEdits.set(noteId, read);
+  return () => {
+    if (openEdits.get(noteId) === read) openEdits.delete(noteId);
+  };
+}
 
 /** Keep what was changed in a saved note, or with null forget it. */
-export function setAnnotateEdit(noteId: string, value: Pick<AnnotateNote, "segments" | "items"> | null): void {
+export function setAnnotateEdit(noteId: string, value: AnnotateEdit | null): void {
   edits.delete(noteId);
   if (!value) return;
   edits.set(noteId, value);
   for (const stale of [...edits.keys()].slice(0, -ANNOTATE_DRAFTS_MAX)) edits.delete(stale);
 }
 
-export function annotateEditOf(noteId: string): Pick<AnnotateNote, "segments" | "items"> | null {
+export function annotateEditOf(noteId: string): AnnotateEdit | null {
   return edits.get(noteId) ?? null;
 }
 
@@ -493,5 +515,6 @@ export function annotateScreenshot(itemId: string): string | undefined {
 export function resetAnnotateNotesForTesting(state?: Partial<AnnotateNotesState>): void {
   screenshots.clear();
   edits.clear();
+  openEdits.clear();
   useAnnotateNotesStore.setState({ byScope: {}, multiEdit: false, ...state }, true);
 }
