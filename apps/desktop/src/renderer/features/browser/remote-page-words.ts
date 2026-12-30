@@ -16,8 +16,8 @@ export interface PageComputer {
 /** `nothing`: it isn't there yet. */
 export type InsteadOfPage = "nothing" | { failure: BrowserLoadFailureCopy } | { why: "offline" | "right" | "paused" | "address" | "unavailable"; words: string };
 
-export const offlineWords = ({ name, paused }: PageComputer, page: boolean): string =>
-  offlineLine(`${name} is offline.${page ? " The page loads again when it’s back." : ""}`, paused);
+export const offlineWords = ({ name, paused }: PageComputer, comes: boolean): string =>
+  offlineLine(`${name} is offline.${comes ? " The page loads again when it’s back." : ""}`, paused);
 
 /** Only whoever has a full terminal there may open its pages. The others get the sentence that Run shows them. */
 export const rightWords = (reason: string, name: string): string =>
@@ -31,7 +31,7 @@ const time = (at: number) => new Intl.DateTimeFormat(undefined, { hour: "numeric
 export function insteadOfPage(state: RemotePageState, computer: PageComputer): InsteadOfPage | null {
   // A public site doesn't come from that computer, so one that is there stays.
   const theirs = isLoopbackUrl(state.url);
-  if (computer.reach === "away" && (theirs || !state.stands)) return { why: "offline", words: offlineWords(computer, true) };
+  if (computer.reach === "away" && (theirs || !state.stands)) return { why: "offline", words: offlineWords(computer, !state.stopped) };
   const { refused, failed, url } = state;
   if (refused) switch (refused.why) {
     // It is asked again as soon as the computer answers.

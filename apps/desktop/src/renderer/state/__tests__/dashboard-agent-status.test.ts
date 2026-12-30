@@ -8,6 +8,7 @@ vi.mock("../../shared/ui/primitives/tooltip", () => ({
   Tooltip: ({ children }: { children: ReactNode }) => children,
 }));
 
+import { forgetChatUnread, noteChatsFinished } from "../../features/agent/chat-unread";
 import { BLANK, useSessionsStore } from "../../features/agent/sessions-store";
 import type { Workspace } from "../../platform/git";
 import { NO_SIGNAL } from "../../shell/sidebar-view-model";
@@ -23,6 +24,7 @@ afterEach(() => useSessionsStore.setState(useSessionsStore.getInitialState()));
 
 describe("Home agent status", () => {
   it("uses the sidebar row's words and ranks, and only those that draw a mark", () => {
+    expect(dashboardAgentStatus({ ...NO_SIGNAL, unread: "failed" })).toEqual({ label: "Failed", tone: "failed" });
     expect(dashboardAgentStatus(NO_SIGNAL)).toBeNull();
     expect(dashboardAgentStatus({ ...NO_SIGNAL, working: true })).toEqual({ label: "Working", tone: "working" });
     expect(dashboardAgentStatus({ ...NO_SIGNAL, working: true, awaiting: "input" })).toEqual({ label: "Needs input", tone: "attention" });
@@ -67,8 +69,15 @@ describe("Home agent status", () => {
       const renders = seen.length;
       await act(async () => useSessionsStore.getState().setSession("chat", { ...BLANK, status: "idle", agentId: "claude" }));
       expect(seen.length).toBe(renders);
+      await act(async () => noteChatsFinished(["chat"]));
+      expect(seen.length).toBe(renders);
+      await act(async () => root.render(createElement(Probe, { active: true })));
+      expect(seen.at(-1)).toBe("Done");
+      await act(async () => noteChatsFinished(["chat"], new Set(["chat"])));
+      expect(seen.at(-1)).toBe("Failed");
     } finally {
       await act(async () => root.unmount());
+      forgetChatUnread(["chat"]);
     }
   });
 });

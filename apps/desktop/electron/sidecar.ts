@@ -1225,6 +1225,7 @@ async function doSpawnEngine(
   const refresh = loginShellRefresh();
   if (refresh) extraEnv.ZEROS_LOGIN_SHELL_PENDING = "1";
   const shellVariables = loginShellVariables();
+  if (process.platform === "darwin") extraEnv.NODE_USE_SYSTEM_CA = "1";
   if (Object.keys(shellVariables).length > 0) extraEnv.ZEROS_LOGIN_SHELL_ENV = JSON.stringify(shellVariables);
   if (legacyAgentDb) extraEnv.ZEROS_LEGACY_AGENT_DB = legacyAgentDb;
 

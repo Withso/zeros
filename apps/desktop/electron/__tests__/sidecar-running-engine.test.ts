@@ -17,6 +17,7 @@ vi.mock("../ipc/events", () => ({ emitEvent: vi.fn() }));
 const ENGINE = `#!${process.execPath}
 const fs = require("node:fs"), dir = __dirname, argument = name => process.argv[process.argv.indexOf(name) + 1];
 fs.appendFileSync(dir + "/runs", "1");
+fs.writeFileSync(dir + "/system-ca", process.env.NODE_USE_SYSTEM_CA ?? "");
 const instance = "one", say = value => fs.writeSync(3, JSON.stringify(value) + "\\n");
 require("node:http").createServer((_request, response) => {
   response.setHeader("content-type", "application/json");
@@ -42,6 +43,7 @@ const project = () => join(home.dir, "project");
 beforeAll(() => {
   home.dir = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-sidecar-running-")));
   vi.stubEnv("HOME", home.dir);
+  vi.stubEnv("NODE_USE_SYSTEM_CA", undefined);
   vi.stubEnv("ZEROS_CHANNEL", "alpha");
   vi.stubEnv("ZEROS_DATA_DIR", join(home.dir, "data"));
   Object.defineProperty(process, "resourcesPath", { value: home.dir, configurable: true });
@@ -72,6 +74,7 @@ it.skipIf(process.platform === "win32")("gives a page that loads again the engin
     for (let page = 0; page < 3; page++)
       expect(await Promise.all([ask(getEnginePort), ask(getEngineToken), ask(getEngineRoot)])).toEqual([port, "a".repeat(64), project()]);
     expect(readFileSync(join(home.dir, "runs"), "utf8")).toBe("1");
+    expect(readFileSync(join(home.dir, "system-ca"), "utf8")).toBe(process.platform === "darwin" ? "1" : "");
     release();
     await vi.waitFor(() => expect(readFileSync(join(home.dir, "received"), "utf8")).toBe("yes"));
     writeFileSync(join(home.dir, "turns"), "2");

@@ -4,6 +4,7 @@
 // rest; PR marks step from one mark per state, to one combined group, to one
 // blue icon as the row narrows, and Archive never covers this line, so hover
 // moves nothing.
+import type { ChatUnread } from "../features/agent/chat-unread";
 import { Button } from "../shared/ui/primitives/button";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Cloud, CloudOff, GitPullRequest, Laptop, Server } from "lucide-react";
@@ -28,6 +29,7 @@ import {
 import { PAUSED_BY_ZEROS } from "../features/remote-hosts/remote-chat-words";
 import { cloudMarkState } from "./sidebar-cloud-mark";
 import {
+  prMarkDisplayTone,
   prMarkGroups,
   prMarkLayout,
   prMarkTooltip,
@@ -170,7 +172,7 @@ export function sidebarRowStatus(args: {
   compacting?: boolean;
   /** A queued message is being changed, and waits to be saved. */
   editing?: boolean;
-  unread: boolean;
+  unread: ChatUnread;
   /** The agent's own words (useStatusNotes). */
   note?: StatusNote | null;
 }): SidebarRowStatus | null {
@@ -191,6 +193,7 @@ export function sidebarRowStatus(args: {
   const cloud = args.cloudStatus ? cloudMarkState(args.cloudStatus) : null;
   if (cloud === "starting") return { label: "Waking", tone: "muted" };
   if (args.editing) return { label: "Editing", tone: "attention" };
+  if (args.unread === "failed") return { label: "Failed", tone: "failed" };
   if (args.unread) return { label: "Done", tone: "done" };
   if (cloud === "stopped") return { label: "Asleep", tone: "muted" };
   return null;
@@ -241,9 +244,9 @@ function PrMark({ pulls, label, className, children }: { pulls: readonly Sidebar
         <DropdownMenuLabel className="text-fg3 text-3xxs font-medium">Pull requests</DropdownMenuLabel>
         {pulls.map((pull) => (
           <DropdownMenuItem key={`${pull.repository ?? ""}#${pull.number}`} disabled={!pull.url} onSelect={() => openPull(pull)}>
-            <GitPullRequest strokeWidth={1.5} className={cn("size-3.5", PR_TONE_CLS[pull.tone])} />
+            <GitPullRequest strokeWidth={1.5} className={cn("size-3.5", PR_TONE_CLS[prMarkDisplayTone(pull)])} />
             <span className="min-w-0 flex-1 truncate">{pull.repository ? `${pull.repository} #${pull.number}` : `#${pull.number}`}</span>
-            <span className="text-fg3 text-3xxs">{PR_TONE_LABEL[pull.tone]}</span>
+            <span className="text-fg3 text-3xxs">{PR_TONE_LABEL[prMarkDisplayTone(pull)]}</span>
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
@@ -295,10 +298,10 @@ export function StaticPrMarks({ pulls, className }: { pulls: readonly SidebarPul
   return (
     <span className={cn("text-3xxs inline-flex shrink-0 items-center gap-1.5 tabular-nums", className)}>
       {pulls.map((pull) => (
-        <span key={`${pull.repository ?? ""}#${pull.number}`} className={cn("inline-flex items-center gap-0.5", PR_TONE_CLS[pull.tone])}
-          title={`${pull.repository ? `${pull.repository} ` : ""}#${pull.number} · ${PR_TONE_LABEL[pull.tone]}`}>
-          <GitPullRequest strokeWidth={1.5} className="size-3" aria-hidden="true" />
-          <span className="sr-only">{PR_TONE_LABEL[pull.tone]} pull request</span>
+        <span key={`${pull.repository ?? ""}#${pull.number}`} className={cn("inline-flex items-center gap-0.5", PR_TONE_CLS[prMarkDisplayTone(pull)])}
+          title={`${pull.repository ? `${pull.repository} ` : ""}#${pull.number} · ${PR_TONE_LABEL[prMarkDisplayTone(pull)]}`}>
+          <GitPullRequest strokeWidth={1.5} className="size-3 text-inherit" aria-hidden="true" />
+          <span className="sr-only">{PR_TONE_LABEL[prMarkDisplayTone(pull)]} pull request</span>
           <span>#{pull.number}</span>
         </span>
       ))}

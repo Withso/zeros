@@ -63,6 +63,29 @@ describe("friendlyAuthError", () => {
     expect(JSON.stringify(debug.mock.calls)).not.toContain("private-state");
   });
 
+  it.each(["exchange_failed", "callback_invalid", "unknown", "constructor", "known@example.test", "new@example.test"])(
+    "keeps the generic browser guidance fixed for %s", reason => {
+      expect(workOSSignInFailureMessage(reason, "ZR-ABCD-2345")).toBe(
+        "We couldn't finish signing you in from the browser. Please try again. If it keeps happening, contact hi@zeros.build.",
+      );
+    },
+  );
+
+  it("gives fixed certificate guidance without any provider detail", () => {
+    expect(workOSSignInFailureMessage("certificate_untrusted", "ZR-ABCD-2345")).toBe(
+      "Zeros doesn't trust this network's certificate. Ask your IT team, then click Sign in again.",
+    );
+  });
+
+  it("distinguishes the sign-in service from the account lookup", () => {
+    expect(workOSSignInFailureMessage("exchange_unavailable", "ZR-ABCD-2345")).toBe(
+      "We couldn't reach the sign-in service. Check your connection and click Sign in again.",
+    );
+    expect(workOSSignInFailureMessage("account_failed", null)).toBe(
+      "We signed you in, but couldn't reach your Zeros account. Check your connection and click Sign in again.",
+    );
+  });
+
   it("explains reviewed recovery without trusting an arbitrary locator", () => {
     expect(
       workOSSignInFailureMessage(

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { basename } from "node:path";
 
-import { stripEngineAuthorityEnv } from "./config-isolation";
+import { ambientAgentEnv, stripEngineAuthorityEnv } from "./config-isolation";
 import { replaceLoginShellEnv } from "../../../env/login-shell-env";
 import { withoutLocalDevelopment } from "../../../env/local-development";
 import {
@@ -248,7 +248,7 @@ async function resolveOnce(timeoutMs: number): Promise<ProbeResult> {
     let settled = false;
 
     const child = spawn(shell, args, {
-      env: withoutLocalDevelopment(process.env),
+      env: withoutLocalDevelopment(ambientAgentEnv()),
       stdio: ["ignore", "pipe", "pipe"],
       // Shell init can leave descendants holding probe pipes open; isolate their
       // process group so settling the probe can reap them together.
@@ -306,13 +306,7 @@ export async function buildSpawnEnvWithLoginPath(
   // below drops the launcher's npm_config_*/INIT_CWD before the agent runs a
   // package manager. See apps/desktop/src/engine/env/launcher-env.ts.
   const path = sanitizeProbedPath(await getLoginShellPath());
-  const env: Record<string, string> = completeEnv
-    ? { ...completeEnv }
-    : Object.fromEntries(
-        Object.entries(process.env).filter(
-          (entry): entry is [string, string] => typeof entry[1] === "string",
-        ),
-      );
+  const env = completeEnv ? { ...completeEnv } : ambientAgentEnv();
   pruneLauncherScriptEnv(env);
   if (!env.PATH) env.PATH = path;
   return stripEngineAuthorityEnv(env);

@@ -515,7 +515,7 @@ final class SessionFlowTests: SessionUploadCase {
     @MainActor func testAllowForThisChatOnReturning() throws {
         let app = try open("Needs you", in: Self.own, "-fixture-repeat-approval")
         press(app.buttons["ask-more"])
-        press(app.buttons["Allow for this chat"])
+        press(app.buttons["Allow all commands in this chat"])
         goes(app, "ask-approval")
         choose("Planning session", app)
         XCTAssertTrue(message(app, "What changed in the notebook?").waitForExistence(timeout: 10))

@@ -1,8 +1,13 @@
-import type { BrowserWindow, WebContents } from "electron";
+import type { BrowserWindow, Input, WebContents } from "electron";
 import { emitEvent } from "./ipc/events";
 import { waitsForShortcut, watchShortcutRecording } from "./shortcut-recording";
 import { sideKey } from "./side-key";
 import { runWindowCommand } from "./window-command";
+
+/** The platform's own ⌘R: ⌘R on macOS, Ctrl+R elsewhere. The window doesn't get it, and is told of it in words instead. */
+export function isToldPress({ key, control, alt, shift, meta }: Pick<Input, "key" | "control" | "alt" | "shift" | "meta">): boolean {
+  return key.toLowerCase() === "r" && !shift && !alt && (process.platform === "darwin" ? meta && !control : control && !meta);
+}
 
 /**
  * The presses the window must not get. Chromium reload shortcuts remain active even without menu items, so the window
@@ -33,10 +38,8 @@ export function guardKeys(win: BrowserWindow, contents: WebContents): void {
     const forTerminal = mac && reloadKey && !input.meta && !input.shift && !input.alt;
     if (forTerminal && !waitsForShortcut(win) && !inPage()) return;
     event.preventDefault();
-    // Only the platform's PRIMARY chord runs: ⌘R on macOS, Ctrl+R elsewhere.
-    const primary = mac ? input.meta && !input.control : input.control && !input.meta;
     const { key, code, control, alt, shift, meta, isAutoRepeat } = input;
-    if (isAutoRepeat || !(waitsForShortcut(win) || (reloadKey && primary && !shift && !alt))) return;
+    if (isAutoRepeat || !(waitsForShortcut(win) || isToldPress(input))) return;
     emitEvent("shortcut-pressed", { key, code, control, alt, shift, meta });
   });
 }

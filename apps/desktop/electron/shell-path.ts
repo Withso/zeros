@@ -171,7 +171,13 @@ export async function hydrateShellPath(options: {
     env.PATH = saved;
     if (options.development) restoreDevNodePath(env);
   }
-  shellVariables = {};
+  // The Mac sidecar enables system trust for the engine. Keep the user's
+  // inherited choice in both the startup and refresh messages.
+  const inherited: Record<string, string> = {};
+  if (process.platform === "darwin" && env.NODE_USE_SYSTEM_CA !== undefined) {
+    inherited.NODE_USE_SYSTEM_CA = env.NODE_USE_SYSTEM_CA;
+  }
+  shellVariables = inherited;
   refresh = (async () => {
     let confirmed = false;
     try {
@@ -182,7 +188,7 @@ export async function hydrateShellPath(options: {
         if (confirmed || !saved) {
           env.PATH = read.path || ["./node_modules/.bin", "/.nodebrew/current/bin", "/usr/local/bin", env.PATH].join(":");
         }
-        shellVariables = read.variables;
+        shellVariables = { ...read.variables, ...inherited };
         if (file && confirmed) {
           const folders = read.path.split(path.delimiter).filter(validFolder);
           if (fitsCache(folders)) await savePath(file, folders);

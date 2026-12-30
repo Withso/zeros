@@ -38,6 +38,7 @@ const item: AnnotateElementItem = {
   tag: "button",
   componentName: "LoginForm",
   text: "Continue",
+  around: "|form Email Continue",
   hasShadowRoot: false,
   href: PAGE,
   rect: { x: 1, y: 2, width: 3, height: 4 },

@@ -239,13 +239,13 @@ it("marks a draft ready, lets it merge by itself and stops that", async () => {
   onTestFinished(() => autoMergeWhenReady.set(false));
   g.checks = [g.check(null)];
   await shown.after({});
-  expect([shown.state, shown.text]).toEqual(["1 check pending…", "Merge when ready"]);
+  expect([shown.state, shown.text]).toEqual(["1 check pending…", "Auto-merge"]);
   await shown.press();
   await shown.after({});
   expect([shown.state, shown.text]).toEqual(["Auto-merge on· waiting for 1 check", "Cancel"]);
   await shown.press();
   await shown.after({});
-  expect(shown.text).toBe("Merge when ready");
+  expect(shown.text).toBe("Auto-merge");
   expect(g.changed).toEqual([{ op: "gh.prMarkReady", ...PULL, params: SEEN }, { op: "gh.prAutoMerge", ...PULL, params: { ...SEEN, enable: true, method: "squash" } },
     { op: "gh.prAutoMerge", ...PULL, params: { ...SEEN, enable: false } }]);
 });

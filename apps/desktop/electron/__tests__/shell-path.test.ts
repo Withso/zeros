@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { hydrateShellPath, loginShellRefresh } from "../shell-path";
+import { hydrateShellPath, loginShellRefresh, loginShellVariables } from "../shell-path";
 
 const directories: string[] = [];
 beforeEach(() => {
@@ -84,6 +84,21 @@ describe.skipIf(process.platform === "win32")(
       expect(env.PATH).toBe("/new:/usr/bin");
     });
 
+    it("keeps the Mac user's inherited certificate setting before and after a cached launch refresh", async () => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+      const shell = fakeShell(printPath("/usr/bin"));
+      const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-path-cache-"));
+      directories.push(cacheDir);
+      const env = { PATH: "/usr/bin", NODE_USE_SYSTEM_CA: "0" };
+      const options = { development: false, env, shells: [shell], cacheDir };
+      await hydrateShellPath(options);
+      await hydrateShellPath(options);
+      const initial = loginShellVariables();
+      const refreshed = await loginShellRefresh();
+      expect(refreshed?.variables.NODE_USE_SYSTEM_CA).toBe("0");
+      expect(initial.NODE_USE_SYSTEM_CA).toBe("0");
+    });
+
     it("saves and updates only absolute folders from a mixed PATH without changing the live answer", async () => {
       const shell = fakeShell(printPath("~/bin:/first:/usr/bin:"));
       const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-path-cache-"));
@@ -146,7 +161,6 @@ describe.skipIf(process.platform === "win32")(
     );
 
     it("keeps the variables the login shell added, without session or Zeros-owned names", async () => {
-      const { loginShellVariables } = await import("../shell-path");
       const env: NodeJS.ProcessEnv = { PATH: "/usr/bin", HOME: "/app-home" };
       const shell = fakeShell([
         "printf '_SHELL_ENV_DELIMITER_'",

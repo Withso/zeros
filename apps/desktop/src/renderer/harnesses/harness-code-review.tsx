@@ -683,7 +683,7 @@ function Harness() {
         </div>
         <p className="text-fg3 mb-2 text-xs">
           Click or drag line numbers. Shift extends a range. Command/Control
-          Shift M comments; Escape cancels; Command/Control Enter submits.
+          Shift M comments. Escape keeps drafts. Command/Control Enter submits.
         </p>
         <output
           data-testid="review-last-action"

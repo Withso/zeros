@@ -85,6 +85,7 @@ export interface EventMeta {
   /** Optional target — the path / pattern / command preview. Renders
    *  in mono font, truncated. */
   target?: string;
+  targetTone?: "neutral";
   /** When true, render `target` as a file/image TAG (FileTypeIcon + the
    *  bg1/border3 pill) instead of the plain command pill. */
   targetFile?: boolean;

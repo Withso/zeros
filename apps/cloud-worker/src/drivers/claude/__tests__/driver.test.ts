@@ -427,10 +427,30 @@ it.each([
     expect(request.options).toEqual([
       { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
       { optionId: "allow_always", name: "Allow for this chat", kind: "allow_always" },
-      { optionId: "allow_project", name: "Allow for this workspace", kind: "allow_always_project" },
+      { optionId: "allow_project", name: "Allow for this workspace: WebFetch domain:example.com", kind: "allow_always_project" },
       { optionId: "reject_once", name: "Deny", kind: "reject_once" },
     ]);
     expect(decision).toEqual({ behavior: "allow", updatedInput: { url: "https://example.com" }, ...(updatedPermissions ? { updatedPermissions } : {}) });
+  } finally { query.push(result(sent.uuid)); await turn; }
+});
+
+it("names every command rule offered in Plan without changing the chat choice", async () => {
+  const { driver, queries } = setup();
+  const onPermission = vi.fn(async () => ({ outcome: { outcome: "selected" as const, optionId: "allow_always" } }));
+  await driver.open({ ...input, modeId: "plan", onPermission });
+  const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read();
+  try {
+    const command = "pnpm vitest run && git status";
+    const suggestions = ["pnpm vitest *", "git status"].map(ruleContent => ({
+      type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: "Bash", ruleContent }],
+    }));
+    const decision = await query.args.options.canUseTool!("Bash", { command }, {
+      signal: new AbortController().signal, toolUseID: "tests", suggestions,
+    } as never);
+    const request = (onPermission.mock.calls[0] as unknown as [RequestPermissionRequest])[0];
+    expect(request.options.map(o => o.name)).toEqual(["Allow once", "Allow all commands in this chat",
+      "Allow for this workspace: pnpm vitest *, git status", "Deny"]);
+    expect(decision).toEqual({ behavior: "allow", updatedInput: { command } });
   } finally { query.push(result(sent.uuid)); await turn; }
 });
 

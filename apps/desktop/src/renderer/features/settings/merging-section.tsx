@@ -47,7 +47,7 @@ export function MergingSection() {
         </SettingsRow>
         <SettingsRow
           label={AUTO_MERGE_LABEL}
-          hint="While required checks run, the PR bar offers Merge when ready. GitHub merges once they pass, if the repository allows auto-merge."
+          hint="Offer Auto-merge while waiting for checks, reviews or other GitHub requirements."
         >
           <Switch aria-label={AUTO_MERGE_LABEL} checked={autoMerge} onCheckedChange={autoMergeWhenReady.set} />
         </SettingsRow>
