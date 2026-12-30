@@ -202,6 +202,8 @@ export interface AgentSessionState {
   lastStopReason: StopReason | null;
   /** The engine said that the last turn failed. A turn that this window didn't send tells it in no other way. */
   turnFailed?: boolean;
+  agentStarted?: boolean;
+  reportsToAgent?: boolean;
   /** Only the result survives a background update to an evicted transcript. */
   coldTurnOutcome?: { turnId: string; executionId: string; outcome: "failed" | "recovered" };
   /** Latest foreground turn for this exact execution. Retained after it settles
