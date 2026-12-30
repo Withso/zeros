@@ -1,10 +1,10 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listensOnMac, PortListeners, type PortSystem } from "../port-listeners";
+import { listensOnMac, PortListeners, portSystem, readOnMac, type PortSystem } from "../port-listeners";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -19,6 +19,44 @@ async function serve(on: string, { program = process.execPath, args = ["-e", SER
   cleanups.push(end);
   const port = await new Promise<number>((resolve, reject) => { child.stdout!.once("data", (line: Buffer) => resolve(Number(line))); child.once("error", reject); child.once("exit", () => reject(new Error("the server ended"))); });
   return { port, end };
+}
+
+/** The longest that nothing else had a turn while something went on, in the time that this thread really worked: a busy computer doesn't count. */
+async function holdsUp<T>(what: () => Promise<T>): Promise<{ result: T; ms: number }> {
+  const worked = () => { const { user, system } = (process as unknown as { threadCpuUsage(): NodeJS.CpuUsage }).threadCpuUsage(); return (user + system) / 1_000; };
+  let longest = 0, last = worked(), over = false;
+  const turn = () => { const now = worked(); longest = Math.max(longest, now - last); last = now; if (!over) setImmediate(turn); };
+  setImmediate(turn);
+  const result = await what();
+  await new Promise(resolve => setImmediate(resolve));
+  over = true;
+  return { result, ms: longest };
+}
+/** A program of somebody's with many files open, or many ports, that also has a server. It says where, and how many it got. `hides`: shows nobody what it holds. */
+async function crowded(cwd: string, { files = 0, ports = 0, first = false, hides = false, as = "/usr/bin/python3" }) {
+  const child = spawn("/usr/bin/python3", ["-I", "-c", `
+import ctypes, os, resource, socket, sys, time
+if ${hides ? "True" : "False"}: ctypes.CDLL(None).prctl(4, 0)
+hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+def serve():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(); return s
+early = serve() if ${first ? "True" : "False"} else None
+many = min(${files}, hard - 100)
+for at in range(many): os.dup(0)
+keep = []
+for at in range(min(${ports}, hard - 100)):
+    s = socket.socket()
+    # Somebody may have one of them already.
+    try: s.bind(("127.9.%d.1" % (at // 20000), 20000 + at % 20000)); s.listen(1); keep.append(s)
+    except OSError: s.close()
+server = early or serve()
+print(server.getsockname()[1], many + len(keep), flush=True)
+time.sleep(600)
+`], { cwd, argv0: as, stdio: ["ignore", "pipe", "inherit"] });
+  cleanups.push(() => child.kill("SIGKILL"));
+  const [port, many] = (await new Promise<string>((resolve, reject) => { child.stdout.once("data", (line: Buffer) => resolve(String(line))); child.once("exit", () => reject(new Error("the program ended"))); })).split(" ").map(Number);
+  return { port: port!, many: many! };
 }
 
 // A Windows computer offers no pages yet.
@@ -102,6 +140,52 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("w
     await other([script, "host", "run"]);
     expect(await owner((await other(["-e", mine])).port)).toBe("theirs");
   }, 30_000);
+});
+
+describe.runIf(process.platform === "linux" && existsSync("/usr/bin/python3"))("a computer with very many open files and ports", () => {
+  it("lets everything else through while it looks, however many there are", async () => {
+    const dir = folder(), ports = new PortListeners(), { port, many } = await crowded(dir, { files: 500_000 });
+    // Whose limit is lower can't have as many.
+    expect(many).toBeGreaterThan(50_000);
+    const theirs = await serve("127.0.0.1"), owner = await holdsUp(() => ports.look(theirs.port, 4)), list = await holdsUp(() => portSystem()!.inside(dir).catch(() => []));
+    expect([owner.result?.owner, list.result.some(row => row.port === port)]).toEqual(["theirs", false]);
+    expect(owner.ms).toBeLessThan(50);
+    expect(list.ms).toBeLessThan(50);
+    // Its own server is where no look comes to in time.
+    expect((await ports.look(port, 4))?.owner).toBe("unknown");
+  }, 60_000);
+
+  it("finds the server of a program that opened its many files later", async () => {
+    const dir = folder(), { port } = await crowded(dir, { files: 100_000, first: true });
+    expect((await new PortListeners().look(port, 4))?.owner).toBe("theirs");
+    expect((await portSystem()!.inside(dir)).map(row => row.port)).toEqual([port]);
+  }, 60_000);
+
+  it("tells nobody to go on while Zeros, or whoever it didn't look at to the end, may hold the port", async () => {
+    const dir = folder(), files = 10_100, owner = async (port: number) => (await new PortListeners().look(port, 4))?.owner;
+    // It would be taken for the one that has the port, as nobody else shows that he has.
+    await crowded(dir, { hides: true });
+    const own = await serve("127.0.0.1"), late = await crowded(dir, { files });
+    expect([await owner(own.port), await owner(late.port)]).toEqual(["theirs", "unknown"]);
+    // It may hold any of them too, as programs can share one.
+    const zeros = await crowded(dir, { files, as: "/opt/zeros/zeros-engine" });
+    expect([await owner(zeros.port), await owner(own.port)]).toEqual(["unknown", "unknown"]);
+  }, 60_000);
+
+  it("lets everything else through while it reads very many ports", async () => {
+    const dir = folder(), ports = new PortListeners(), { port, many } = await crowded(dir, { ports: 49_000, first: true });
+    expect(many).toBeGreaterThan(20_000);
+    const owner = await holdsUp(() => ports.look(port, 4)), list = await holdsUp(() => portSystem()!.inside(dir));
+    expect([owner.result?.owner, list.result.some(row => row.port === port)]).toEqual(["theirs", true]);
+    expect(owner.ms).toBeLessThan(50);
+    expect(list.ms).toBeLessThan(50);
+  }, 60_000);
+});
+
+it("lets everything else through while it reads what a Mac says of very many ports", async () => {
+  const said = `p100\ncnode\n${Array.from({ length: 49_000 }, (_, at) => `f${at}\ntIPv4\nd0x${at}\nn127.0.0.1:${at + 1_024}\n`).join("")}`, { result, ms } = await holdsUp(() => readOnMac(said));
+  expect(result).toEqual(listensOnMac(said));
+  expect(ms).toBeLessThan(50);
 });
 
 it("looks once for everybody who asks before it begins, and never answers with an earlier look", async () => {

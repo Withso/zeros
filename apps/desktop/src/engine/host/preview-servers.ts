@@ -11,8 +11,10 @@ const AT_ONCE = 8;
 /** Zeros' own ports are told apart by whoever connects (`reach`), not by their number. */
 const NONE = { ports: new Set<number>(), pids: new Set<number>() };
 
-/** A connection as a page gets it, or why there is none. `takers`: who may have taken it (port-listeners.ts). */
-export type Reach = (port: number, waitMs: number) => Promise<{ socket: Socket; takers: readonly string[] } | string>;
+/** An open closed space. `pid`: its first program, as this computer counts it. */
+export interface OpenSpace { native: string; account: string; pid: number | null }
+/** A connection as a page gets it, or why there is none. `takers`: who may have taken it (port-listeners.ts). In a space all are one person's. */
+export type Reach = (port: number, waitMs: number, space?: OpenSpace) => Promise<{ socket: Socket; takers?: readonly string[] } | string>;
 
 /** What runs in a workspace and answers as a page does, by the same rules as on this computer itself (local-dev-servers.ts). */
 export class PreviewServers {
@@ -20,31 +22,32 @@ export class PreviewServers {
 
   constructor(private readonly system: PortSystem, private readonly reach: Reach) {}
 
-  /** One look for everybody who asks about this folder at a time. */
-  list(folder: string): Promise<PreviewServer[]> {
+  /** One look for everybody who asks about this folder at a time. In a space it is a folder of the space. */
+  list(folder: string, space?: OpenSpace): Promise<PreviewServer[]> {
     const now = performance.now();
     for (const [name, { until }] of this.lists) if (until <= now) this.lists.delete(name);
-    const same = this.lists.get(folder);
+    const name = space ? JSON.stringify([space.native, space.account, space.pid]) : folder, same = this.lists.get(name);
     if (same) return same.servers;
-    const list = { until: Infinity, servers: this.look(folder) };
-    this.lists.set(folder, list);
+    const list = { until: Infinity, servers: this.look(folder, space) };
+    this.lists.set(name, list);
     list.servers.then(() => { list.until = performance.now() + SAME_MS; }, () => { list.until = 0; });
     return list.servers;
   }
 
-  private async look(folder: string): Promise<PreviewServer[]> {
-    const end = performance.now() + LOOK_MS, root = await realpath(folder);
+  private async look(folder: string, space?: OpenSpace): Promise<PreviewServer[]> {
+    if (space && !space.pid) return [];
+    const end = performance.now() + LOOK_MS, root = space ? folder : await realpath(folder);
     const ports = new Map<number, { rows: LocalServer[]; pid: null; command: string; port: number }>();
-    for (const row of await this.system.inside(root)) {
+    for (const row of await this.system.inside(root, space?.pid ?? undefined)) {
       const same = ports.get(row.port);
       if (same) same.rows.push(row); else ports.set(row.port, { rows: [row], pid: null, command: row.program, port: row.port });
     }
     const found: PreviewServer[] = [];
     const all = await runPool(filterCandidates([...ports.values()], NONE).slice(0, MAX_CANDIDATES), AT_ONCE, end, () => performance.now(), async ({ port, rows, command }) => {
-      const there = await this.reach(port, ANSWER_MS).catch(() => "failed");
+      const there = await this.reach(port, ANSWER_MS, space).catch(() => "failed");
       if (typeof there === "string") return;
       // Somebody else's server may be the one that answers there, on the other loopback too, and a page would get that one.
-      const [row, ...others] = there.takers.map(taker => rows.find(({ id }) => id === taker));
+      const [row, ...others] = there.takers?.map(taker => rows.find(({ id }) => id === taker)) ?? [rows.find(({ families }) => families.includes(6)) ?? rows[0]];
       if (!row || others.includes(undefined)) { there.socket.destroy(); return; }
       const answer = await probeHttp("127.0.0.1", port, ANSWER_MS, there.socket);
       if (!answer) return;

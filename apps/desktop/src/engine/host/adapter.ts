@@ -2436,7 +2436,7 @@ export class HostAdapter {
       if (reason) return refuse(reason);
       const scope = await this.scriptScope(session, target, binding.workspaceId, "run", true);
       if (!scope) return refuse(this.keepsPages(session, binding) ?? "not-available");
-      const servers = await previews.servers(scope.cwd);
+      const servers = await previews.servers(scope.cwd, scope.space && { native: scope.native, account: scope.account });
       if (!scope.current() || !scope.launch()) return refuse(this.keepsPages(session, binding) ?? "not-available");
       return { ok: true, result: PREVIEW_SERVER_READS[operation].result.parse({ servers }) };
     }
@@ -2941,7 +2941,7 @@ export class HostAdapter {
       if ("reason" in now) return now;
       const scope = await this.scriptScope(session, workspaceTarget(now.binding), workspaceId, "run", true);
       if (!scope) return { reason: why(workspaceId, "failed") };
-      return { refused: () => scope.current() && scope.launch() ? null : why(workspaceId, "no-workspace") };
+      return { ...(scope.space && { space: { native: scope.native, account: scope.account } }), refused: () => scope.current() && scope.launch() ? null : why(workspaceId, "failed") };
     } });
     return { take: channel.take.bind(channel), close: channel.close.bind(channel), read: request => {
       const parsed = ReadEnvelopeSchema.safeParse(request), spec = PREVIEW_READS["previews.open"];
@@ -2957,8 +2957,7 @@ export class HostAdapter {
   private keepsPages(session: RemotePrincipal, binding: RemoteWorkspaceBinding): Extract<LaunchDecision, { ok: false }>["reason"] | null {
     const run = this.launchDecision(session, binding, "run");
     if (!run.ok) return run.reason;
-    // What runs in a closed space has a network of its own, which isn't this computer's.
-    return run.shell === "full" ? null : "isolation-unavailable";
+    return run.shell === "full" || (run.shell === "space" && this.deps.previews?.spaces) ? null : "isolation-unavailable";
   }
 
   /** What waits here from agents elsewhere won't start: for one person, or for everybody. What runs goes on. */

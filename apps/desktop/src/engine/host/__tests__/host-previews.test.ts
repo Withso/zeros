@@ -1,15 +1,21 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
+import { connect, createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PreviewHostFrameSchema, type PreviewAppPart, type PreviewHostPart } from "@zeros/protocol/remote-previews";
 import { HostCredentialTripwire } from "../credential-sources";
+import { RealHostEnginePort } from "../engine-port";
 import { hostOperationCatalog } from "../operation-catalog";
+import type { Space } from "../space/space";
+import { HostTerminals } from "../terminals";
 import { peopleOnOneHost } from "./people-fixtures";
+import { notedSpaces } from "./space-fixture";
 
+// How full this computer is, is not what these tests are about.
+vi.mock("../space/watch", async original => ({ ...await original<typeof import("../space/watch")>(), free: () => 50 * 2 ** 30 }));
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 const ECHO = "const s=require('net').createServer(c=>{c.on('error',()=>{});c.on('data',b=>c.write(`<${b}>`))}).listen(0,'127.0.0.1',()=>console.log(s.address().port))";
@@ -24,10 +30,10 @@ async function serve(script = ECHO, cwd?: string) {
 }
 
 type Name = "arun" | "priya" | "sam";
-async function world({ personal = false } = {}) {
+async function world({ personal = false, createPort }: { personal?: boolean; createPort?: NonNullable<Parameters<typeof peopleOnOneHost>[3]>["createPort"] } = {}) {
   const refresh = vi.spyOn(HostCredentialTripwire.prototype, "refresh").mockImplementation(() => {});
   cleanups.push(() => refresh.mockRestore());
-  const w = await peopleOnOneHost(["arun", "priya", "sam"] as const, clean => cleanups.push(clean), personal);
+  const w = await peopleOnOneHost(["arun", "priya", "sam"] as const, clean => cleanups.push(clean), personal, { createPort });
   const id = await w.workspace("arun"), port = await serve();
   if (!personal) await w.share("arun", id, "project");
   const publish = async (change: Partial<Record<Name, Parameters<typeof w.member>[1]>> = {}) => {
@@ -203,4 +209,88 @@ it.runIf(process.platform === "linux" || process.platform === "darwin")("counts 
 
 it("isn't offered where the computer can't say who listens on a port", () => {
   expect(hostOperationCatalog(new Set()).operations.find(row => row.operation === "previews.open")).toMatchObject({ state: "unavailable", reason: "not-in-this-version" });
+});
+
+/** A space that is only noted down. Its network has other servers than this computer, on ports of the same number. */
+describe.runIf(process.platform === "linux")("pages of somebody whose terminal is closed off", () => {
+  async function closed() {
+    let noted!: ReturnType<typeof notedSpaces>;
+    const network = new Map<number, number>(), dialed: number[] = [];
+    const w = await world({ createPort: (repositories, emit) => {
+      noted = notedSpaces(repositories.profileRoot!, "");
+      const { open } = noted.host["deps"];
+      noted.host["deps"].open = async options => Object.assign(await open!(options), { pid: process.pid, connect: async (port: number, family: 4 | 6) => {
+        dialed.push(port);
+        const to = network.get(port);
+        if (!to || family === 6) return "closed" as const;
+        const socket = connect({ port: to, host: "127.0.0.1", allowHalfOpen: true });
+        void live().ended.then(() => socket.destroy());
+        return new Promise(resolve => socket.on("error", () => {}).once("connect", () => resolve(socket)));
+      } });
+      const outside = new HostTerminals(() => { let exit = () => {}; return { write() {}, resize() {}, kill: () => exit(), onData() {}, onExit: done => { exit = done; } }; });
+      return new RealHostEnginePort(repositories, emit, Date.now, null, outside, undefined, undefined, undefined, undefined, undefined, noted.host);
+    } });
+    const live = (): Space => noted.live.at(-1)!;
+    const isolated = { trusted: false, fullTerminal: false };
+    await w.publish({ priya: isolated });
+    w.accept("arun", "priya", "sam");
+    const hers = await w.workspace("priya");
+    const inside = await serve(ECHO.replace("<${b}>", "inside ${b}"));
+    // The computer's own server has the port that hers has in the space.
+    network.set(w.port, inside);
+    const terminal = async () => (await w.must<{ terminalId: string }>(w.operate("priya", "PTY_CREATE", hers, { cols: 80, rows: 24 }))).terminalId;
+    const servers = (name: Name) => w.app(name).then(({ client }) => client.call("read", { request: { principal: w.principals[name], operation: "previews.servers", destination: { kind: "workspace", hostId: w.hostId, workspaceId: hers }, params: {} } })) as Promise<{ ok: boolean; reason?: string; result?: { servers: unknown[] } }>;
+    return { ...w, noted, dialed, isolated, hers, terminal, servers };
+  }
+
+  it("leads into the space and never to this computer, and only while one is open", async () => {
+    const w = await closed(), priya = await w.app("priya");
+    expect(await priya.reach(w.port, w.hers)).toBe("closed");
+    // Asking opens none.
+    expect(w.noted.log).toEqual([]);
+    const terminalId = await w.terminal();
+    expect(await priya.reach(w.port, w.hers)).toBe("inside hi");
+    // One that only this computer has, and the space's own way out.
+    expect([await priya.reach(await serve(), w.hers), await priya.reach(3128, w.hers), w.dialed.includes(3128)]).toEqual(["closed", "not-allowed", false]);
+    // A page keeps no space open, and ends with it.
+    expect(await priya.reach(w.port, w.hers)).toBe("inside hi");
+    await w.must(w.operate("priya", "PTY_KILL", w.hers, { terminalId }));
+    expect(await priya.ended()).toBe("server");
+    await vi.waitFor(() => expect(w.noted.log).toContain("ends"));
+    expect(await priya.reach(w.port, w.hers)).toBe("closed");
+  }, 60_000);
+
+  it("opens them for nobody else, as nobody else runs anything there", async () => {
+    const w = await closed();
+    await w.share("priya", w.hers, "project");
+    await w.terminal();
+    const sam = await w.app("sam");
+    expect(await sam.reach(w.port, w.hers)).toBe("isolation-unavailable");
+    expect(await w.servers("sam")).toEqual({ ok: false, reason: "isolation-unavailable" });
+    expect(await w.operate("sam", "workspace.startRun", w.hers, { actionId: "absent" })).toMatchObject({ ok: false, reason: "isolation-unavailable" });
+    expect(w.dialed).toEqual([]);
+  }, 60_000);
+
+  it("names what runs in the space, and nothing that runs outside in the same folder", async () => {
+    const w = await closed(), outside = await serve(PAGE, w.checkout(w.hers));
+    expect(await w.servers("priya")).toEqual({ ok: true, result: { servers: [] } });
+    await w.terminal();
+    expect(await w.servers("priya")).toEqual({ ok: true, result: { servers: [] } });
+    expect(w.dialed).not.toContain(outside);
+    await w.publish();
+    const mine = await w.workspace("sam"), own = await serve(PAGE, w.checkout(mine)), sam = await w.app("sam");
+    expect(await sam.client.call("read", { request: { principal: w.principals.sam, operation: "previews.servers", destination: { kind: "workspace", hostId: w.hostId, workspaceId: mine }, params: {} } })).toMatchObject({ ok: true, result: { servers: [{ port: own }] } });
+  }, 60_000);
+
+  it("cuts what was open outside when somebody's terminal is closed off, and leads inside from then on", async () => {
+    const w = await closed();
+    await w.publish();
+    const theirs = await w.workspace("sam"), sam = await w.app("sam");
+    expect(await sam.reach(w.port, theirs)).toBe("<hi>");
+    await w.publish({ sam: w.isolated });
+    expect(await sam.ended()).toBe("failed");
+    expect(await sam.reach(w.port, theirs)).toBe("closed");
+    await w.must(w.operate("sam", "PTY_CREATE", theirs, { cols: 80, rows: 24 }));
+    expect(await sam.reach(w.port, theirs)).toBe("inside hi");
+  }, 60_000);
 });
