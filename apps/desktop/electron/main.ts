@@ -103,7 +103,7 @@ import {
   getMainWindow,
   setMainWindow,
   setLocalNavigationWindowOpener,
-  openMainWindowForNavigation,
+  tellWindow,
   emitEvent,
   whenRendererReady,
 } from "./ipc/events";
@@ -1961,8 +1961,7 @@ app.whenReady().then(async () => {
         return notification;
       },
       open(binding) {
-        openMainWindowForNavigation();
-        void whenRendererReady().then(() => emitEvent("open-account-sessions", binding));
+        tellWindow("open-account-sessions", binding);
       },
     });
     const authSecurityMonitor = new WorkOSDesktopSecurityMonitor({
@@ -2171,10 +2170,11 @@ app.whenReady().then(async () => {
   app.on("activate", () => { ensureMainWindow(); });
   setLocalNavigationWindowOpener(() => {
     const target = ensureMainWindow();
-    if (!target) return;
+    if (!target) return false;
     if (target.isMinimized()) target.restore();
     target.show();
     target.focus();
+    return true;
   });
 });
 

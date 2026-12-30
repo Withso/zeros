@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, Notification, powerMonitor, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { NotifyUserEvent } from "@zeros/protocol/notify-user";
-import { emitEvent, getMainWindow, openMainWindowForNavigation } from "../ipc/events";
+import { emitEvent, getMainWindow, showMainWindow } from "../ipc/events";
 import { setCommand } from "../ipc/router";
 import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { NotifyUserCenter } from "./center";
@@ -61,7 +61,7 @@ export function installNotifyUser(): {
     pendingOpen = { target, turnKey };
     const window = getMainWindow();
     // A window whose page is gone is brought back first; its new page takes the pending click.
-    if (!window || window.isDestroyed() || window.webContents.isCrashed()) { openMainWindowForNavigation(); return; }
+    if (!window || window.isDestroyed() || window.webContents.isCrashed()) { showMainWindow(); return; }
     if (window.isMinimized()) window.restore();
     window.show(); window.focus();
     emitEvent(NOTIFY_USER_OPEN_EVENT, null);
