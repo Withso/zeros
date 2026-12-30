@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetLoginShellPathForTests } from "../../agents/adapters/shared/login-shell-path";
 import { DIRENV_BLOCKED_NOTICE } from "../../env/direnv";
-import { buildRunCommandEnv } from "../shell-setup";
+import * as loginShell from "../../env/login-shell-env";
+import { buildPtyEnv, buildRunCommandEnv } from "../shell-setup";
 
 let root: string;
 let workspace: string;
@@ -33,8 +34,26 @@ beforeEach(() => {
 
 afterEach(() => {
   resetLoginShellPathForTests();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+it.each([undefined, "0", "1"])("Terminal and Run keep only the user's Mac certificate setting (%s)", async value => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+  vi.stubEnv("ZEROS_PTY_HOST_RUNTIME_ELECTRON", "1");
+  vi.stubEnv("NODE_USE_SYSTEM_CA", "1");
+  vi.stubEnv("SHELL_ONLY", undefined);
+  vi.spyOn(loginShell, "loginShellEnv").mockReturnValue(
+    loginShell.parseLoginShellEnv(JSON.stringify({ NODE_USE_SYSTEM_CA: value, SHELL_ONLY: "private" })),
+  );
+
+  const terminal = buildPtyEnv({ cwd: workspace });
+  const run = await buildRunCommandEnv({ cwd: workspace, workspaceId: "fixture" });
+  expect([terminal.NODE_USE_SYSTEM_CA, run.NODE_USE_SYSTEM_CA]).toEqual([value, value]);
+  expect([terminal.SHELL_ONLY, run.SHELL_ONLY]).toEqual([undefined, undefined]);
+  expect(buildPtyEnv({ scrub: true }).NODE_USE_SYSTEM_CA).toBeUndefined();
+  expect(process.env.NODE_USE_SYSTEM_CA).toBe("1");
 });
 
 describe.skipIf(process.platform === "win32")("Run and direnv", () => {

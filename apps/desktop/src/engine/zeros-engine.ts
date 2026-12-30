@@ -290,6 +290,7 @@ import { McpServerStartError } from "./agents/mcp-registration";
 import { noteMcpToolFailure } from "./agents/mcp-chat-notices";
 import {
   CONFIG_ROOT_ENV_VARS,
+  ambientAgentEnv,
   stripEngineAuthorityEnv,
 } from "./agents/adapters/shared/config-isolation";
 import { isRuntimeInjectionEnvName } from "./settings/env-names";
@@ -1242,14 +1243,7 @@ export class ZerosEngine {
         if (!path.isAbsolute(command)) {
           throw new Error("login shell must be an absolute path");
         }
-        const env = stripEngineAuthorityEnv(
-          Object.fromEntries(
-            Object.entries(process.env).filter(
-              (entry): entry is [string, string] =>
-                typeof entry[1] === "string",
-            ),
-          ),
-        );
+        const env = stripEngineAuthorityEnv(ambientAgentEnv());
         const prepared = await repoTaskBoundaryFactory({
           executionId: `login-shell-path-${randomBytes(12).toString("hex")}`,
           cwd: this.root,
