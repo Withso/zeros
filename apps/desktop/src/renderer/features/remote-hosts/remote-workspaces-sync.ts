@@ -23,7 +23,7 @@ import { useWorkspaceStore } from "../../state/workspace-store";
 import { forgetTyped, retainCreates } from "./remote-create-here";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
-import { noteChatsFinished } from "../agent/chat-unread";
+import { chatUnreadState, forgetChatUnread, noteChatsFinished } from "../agent/chat-unread";
 import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats, nameSavedRemoteWorkspaces } from "./open-remote-workspace";
 import { computersActive, useComputersActive, useComputersRefused } from "./computers-gate";
 
@@ -138,7 +138,10 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     commands: runtime.commands,
     menus: new RemoteMenus(savedHere()),
     active: () => live && runtime.active(),
-    chatFinished: chatKey => noteChatsFinished([chatKey]),
+    chatStarted: chatKey => {
+      if (chatUnreadState(chatKey) === "failed") forgetChatUnread([chatKey]);
+    },
+    chatFinished: (chatKey, ending) => noteChatsFinished([chatKey], new Set(ending === "failed" ? [chatKey] : [])),
     hostsChanged(listed) {
       const hosts = [...listed];
       if (activeRemoteHostBridge() !== bridge) return;

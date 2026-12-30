@@ -227,6 +227,19 @@ it("Creator pays: a refusal for the Creator's login keeps Retry but is not the s
   expect(cloudPromptView(record, "ready").rows.find(value => value.id === "one")!.recoveryFailure).toEqual({ kind: "creator-required",
     message: "This workspace has no Creator. An admin can reassign it." });
 });
+it("keeps the refused copy in chat while a new copy waits, without guessing from old refusal text", () => {
+  const record = journal(), original = record.entries[0]!;
+  original.phase = "refused";
+  original.state = undefined;
+  original.failure = "This message wasn't accepted. Retry to send it again.";
+  const old = cloudPromptView(record, "failed");
+  expect(old.rows[0]?.recoveryFailure?.kind).toBe("transport-closed");
+  original.refusal = { code: "workspace_unavailable" };
+  const waking = cloudPromptView(record, "waking", old);
+  expect(waking.rows[0]?.recoveryFailure).toEqual({ kind: "workspace-start-failed", message: original.failure });
+  expect(waking.rows.filter(row => row.queued).map(row => row.id)).toEqual(["two"]);
+  expect(cloudPromptView(record, "ready", waking).waiting).toBe(false);
+});
 it("labels a message cancelled because its workspace failed to start as a start failure, never as stopped by user", () => {
   const record = journal();
   record.entries[0] = { ...record.entries[0]!, state: "cancelled", cancelRequested: true, startFailed: true };

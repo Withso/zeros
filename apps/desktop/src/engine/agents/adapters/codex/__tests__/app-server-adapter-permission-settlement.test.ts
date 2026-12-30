@@ -312,6 +312,53 @@ describe("codex permission settlement receipts", () => {
     );
   });
 
+  it.each(["ask", "auto-edit", "full-access"])("answers by the running %s policy across a mode switch", async mode => {
+    const { adapter, emit } = makeAdapter();
+    const { session } = await adapter.newSession({ cwd: "/tmp/proj", env: { ZEROS_PERMISSION_MODE: mode } });
+    const full = mode === "full-access";
+    rt.runTurnImpl = async () => {
+      await adapter.setMode({ sessionId: session.sessionId, modeId: full ? "ask" : "full-access" });
+      raiseApproval("cmd");
+      const ask = (questionId: string, params: Record<string, unknown>) => rt.bootOptions!.onUserInputRequest!({
+        method: "mcpServer/elicitation/request", questionId, rpcRequestId: questionId, expiresAt: Date.now() + 5000,
+        params: { serverName: "Deploys", mode: "form", message: "Deploy?", requestedSchema: { type: "object", properties: {} }, ...params },
+      });
+      ask("tool", { _meta: { codex_approval_kind: "mcp_tool_call" } });
+      ask("empty", {});
+      ask("install", { _meta: { codex_approval_kind: "tool_suggestion" } });
+      ask("choice", { requestedSchema: { type: "object", properties: { environment: { type: "string" } } } });
+      ask("link", { mode: "url", url: "https://example.com/login", elicitationId: "signin" });
+      expect(emit.onPermissionRequest).toHaveBeenCalledTimes(full ? 0 : 1);
+      expect(emit.onQuestionRequest.mock.calls.map(call => call[1])).toEqual(full ? ["choice", "link"] : ["tool", "empty", "install", "choice", "link"]);
+      if (full) {
+        expect(rt.respondCalls).toEqual([{ permissionId: "cmd", response: { decision: "decline" } }]);
+        expect(rt.userInputCalls).toMatchObject([
+          { questionId: "tool", response: { action: "accept", _meta: null } },
+          { questionId: "empty", response: { action: "accept", content: {} } },
+          { questionId: "install", response: { action: "cancel" } },
+        ]);
+      }
+      return { turnId: "turn-1", status: "completed", raw: {} };
+    };
+    await adapter.prompt({ sessionId: session.sessionId, prompt: TEXT });
+  });
+
+  it("settles a late Full access child's tool and command after the parent ends without cards", async () => {
+    const { adapter, emit } = makeAdapter();
+    const { session } = await adapter.newSession({ cwd: "/tmp/proj", env: { ZEROS_PERMISSION_MODE: "full-access" } });
+    await adapter.prompt({ sessionId: session.sessionId, prompt: TEXT });
+    await adapter.setMode({ sessionId: session.sessionId, modeId: "ask" });
+    const child = { threadId: "child", turnId: "late" };
+    raiseApproval("cmd", "item/commandExecution/requestApproval", { ...child, itemId: "cmd", command: "fixture" });
+    rt.bootOptions!.onUserInputRequest!({ method: "mcpServer/elicitation/request", questionId: "tool", rpcRequestId: "tool",
+      params: { ...child, mode: "form", message: "Use tool?", requestedSchema: { type: "object", properties: {} },
+        _meta: { codex_approval_kind: "mcp_tool_call" } } });
+    expect(emit.onPermissionRequest).not.toHaveBeenCalled();
+    expect(emit.onQuestionRequest).not.toHaveBeenCalled();
+    expect(rt.respondCalls).toEqual([{ permissionId: "cmd", response: { decision: "decline" } }]);
+    expect(rt.userInputCalls).toMatchObject([{ questionId: "tool", response: { action: "accept" } }]);
+  });
+
   it("boots in the permission mode selected before session bind", async () => {
     const { adapter } = makeAdapter();
     const { session } = await adapter.newSession({
@@ -331,7 +378,7 @@ describe("codex permission settlement receipts", () => {
     const before = makeAdapter();
     const { session } = await before.adapter.newSession({ cwd: "/tmp/proj", env: { ZEROS_PERMISSION_MODE: "full-access" } });
     expect(session.modes?.currentModeId).toBe("full-access");
-    expect(rt.startThreadCalls[0]).toMatchObject({ approvalPolicy: "never" });
+    expect(rt.startThreadCalls[0]).toMatchObject({ approvalPolicy: { granular: { mcp_elicitations: true } } });
     await before.adapter.dispose();
 
     const { adapter, emit } = makeAdapter();

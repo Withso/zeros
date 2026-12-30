@@ -4,7 +4,7 @@
 // when some workspace's state actually flips.
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { cloudSendInFlight, combinedAgentActivity, workingActivity } from "../features/agent/agent-activity";
-import { chatUnread, subscribeChatUnread } from "../features/agent/chat-unread";
+import { unreadOfChats, subscribeChatUnread } from "../features/agent/chat-unread";
 import { readStatusNotes, statusNoteOf, useListedStatusNotes, useStatusNotes } from "../features/agent/chat-status-note";
 import { isSideChat } from "../features/agent/side-chat-seeds";
 import { awaitingKindOfChat, useSessionsStore, type ChatAwaitingKind } from "../features/agent/sessions-store";
@@ -39,7 +39,10 @@ export function useSidebarWorkspaceSignals(
   const unread = useSyncExternalStore(subscribeChatUnread, () => {
     if (!enabled) return "";
     let out = "";
-    for (const [id, chats] of unreadIdsByWorkspace) if (chats.some(chatUnread)) out += `${id}\u0001`;
+    for (const [id, chats] of unreadIdsByWorkspace) {
+      const mark = unreadOfChats(chats);
+      if (mark) out += `${id}\u0000${mark}\u0001`;
+    }
     return out;
   }, () => "");
   const drafts = useComposerDraftPresence((ids) => {
@@ -64,7 +67,10 @@ export function useSidebarWorkspaceSignals(
       signals.set(id!, { ...get(id!), awaiting: awaiting === "plan" || awaiting === "input" || awaiting === "approval" ? awaiting : null,
         working: working === "1", ...(sending === "1" ? { sending: true } : {}) });
     }
-    for (const id of unread.split("\u0001")) if (id) signals.set(id, { ...get(id), unread: true });
+    for (const entry of unread.split("\u0001")) {
+      const [id, mark] = entry.split("\u0000");
+      if (id) signals.set(id, { ...get(id), unread: mark === "failed" ? "failed" : true });
+    }
     for (const id of drafts.split("\u0001")) if (id) signals.set(id, { ...get(id), draft: true });
     for (const id of edits.split("\u0001")) if (id) signals.set(id, { ...get(id), editing: true });
     if (notes.size) for (const [id, chats] of unreadIdsByWorkspace) {
@@ -140,7 +146,7 @@ export function readSidebarWorkspaceSignals(
       ...NO_SIGNAL,
       awaiting,
       working,
-      unread: (unreadIdsByWorkspace.get(id) ?? EMPTY).some(chatUnread),
+      unread: unreadOfChats(unreadIdsByWorkspace.get(id) ?? EMPTY),
       draft: (draftIdsByWorkspace.get(id) ?? EMPTY).some((chat) => drafts.has(chat)),
       ...(note ? { note } : {}),
     };

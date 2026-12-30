@@ -206,8 +206,9 @@ export interface RemoteHostCommands {
 export interface RemoteHostBridgeDeps {
   commands: RemoteHostCommands;
   hostsChanged?(hosts: Iterable<RemoteHostView>): void;
+  chatStarted?(chatKey: string): void;
   /** An agent there ended its turn by itself, not by a Stop. */
-  chatFinished?(chatKey: string): void;
+  chatFinished?(chatKey: string, ending: "failed" | "done"): void;
   /** What the menus of the computers had last. */
   menus?: RemoteMenus;
   /** The effective internal gate, read at every dispatch. */
@@ -325,7 +326,7 @@ type RemoteRead = keyof typeof READ_RESULTS;
  * A workspace on a host, named by its qualified identity. It has no native
  * path: nothing here can be handed to Local or Cloud as a folder.
  */
-export type RemoteChange = "workspace.rename" | "workspace.setStatus" | "workspace.archive" | "workspace.restore" | "chats.rename";
+export type RemoteChange = "workspace.rename" | "workspace.setStatus" | "workspace.archive" | "workspace.restore" | "chats.rename" | "PTY_CREATE";
 
 export interface RemoteWorkspaceView {
   /** `remote://<host>/<workspace>`. */
@@ -588,7 +589,7 @@ export class RemoteHostBridge implements RemoteRouter {
     offers: async hostId => {
       const listed = await this.deps.commands.operations(hostId), operations = hostOffers(listed), pairing = this.hosts.get(hostId)?.pairing;
       if (pairing !== undefined && this.deps.menus?.keepPages(pairing, operations.has("previews.open"))) notifyRemoteRouter();
-      return { operations, archiveDetails: takesRevision(listed, "workspace.archive", 2) };
+      return { operations, archiveDetails: takesRevision(listed, "workspace.archive", 2), runsCommands: takesRevision(listed, "PTY_CREATE", 2) };
     },
     source: row => this.sourceOf(row.key),
     updatedAt: (hostId, workspaceId) => Math.max(0, ...(this.content(hostId)?.workspaces[workspaceId]?.chats ?? []).map(chat => chat.updatedAt)),
@@ -891,9 +892,12 @@ export class RemoteHostBridge implements RemoteRouter {
       const turnId = message.kind === "event" ? (message.event as RemoteChatEvent).turnId : undefined;
       // Not for each word an agent writes.
       if (!turnId || before?.live[turnId]?.done !== content.live[turnId]?.done) activityMoved();
-      const ended = turnId ? content.live[turnId] : undefined;
-      if (ended?.done && ended.done !== "cancelled" && !before?.live[turnId!]?.done)
-        this.deps.chatFinished?.(remoteScopedId({ hostId, workspaceId: ended.workspaceId }, ended.chatId));
+      const turn = turnId ? content.live[turnId] : undefined;
+      if (turn && turnId && !before?.live[turnId]?.done && before?.live[turnId]?.done !== turn.done) {
+        const key = remoteScopedId({ hostId, workspaceId: turn.workspaceId }, turn.chatId);
+        if (!turn.done) this.deps.chatStarted?.(key);
+        else if (turn.done !== "cancelled") this.deps.chatFinished?.(key, turn.done === "end_turn" ? "done" : "failed");
+      }
       if (outcome.kind !== "applied") return;
       // The host sends a snapshot instead of what this window missed.
       if (message.kind === "sync") {
@@ -1613,6 +1617,8 @@ export class RemoteHostBridge implements RemoteRouter {
     const target = targetOf(destination), host = target && this.hosts.get(target.hostId);
     if (!this.live() || !host || host.expired) return null;
     const { hostId, workspaceId } = target;
+    // An older host would open an ordinary terminal and leave the command out.
+    if (operation === "PTY_CREATE" && !this.rows.runsCommands(hostId)) return null;
     const repositoryId = this.rows.offered(hostId, workspaceId, operation), needed = remoteOperationCapability(operation);
     if (!repositoryId || !needed || !host.grant.repositories[repositoryId]?.includes(needed)) return null;
     return this.connectedHost(hostId) ? "yes" : "not-connected";

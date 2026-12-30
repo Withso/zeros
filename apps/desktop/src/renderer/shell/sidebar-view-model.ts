@@ -1,5 +1,6 @@
 // Pure helpers behind the sidebar's View menu: which workspaces a filter keeps,
 // the order they sort in, the extra groupings and a row's pull request marks.
+import type { ChatUnread } from "../features/agent/chat-unread";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import type {
@@ -20,7 +21,7 @@ import type { StatusNote } from "../state/status-note";
 export interface SidebarWorkspaceSignal {
   awaiting: "plan" | "input" | "approval" | null;
   working: boolean;
-  unread: boolean;
+  unread: ChatUnread;
   draft: boolean;
   /** A queued message is being changed. Only the row says so; it is no status to filter by. */
   editing?: boolean;

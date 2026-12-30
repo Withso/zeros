@@ -54,6 +54,13 @@ async function readText(file: File): Promise<string> {
 }
 
 describe("buildElementDetailsText", () => {
+  it("names no place where none is known", () => {
+    const text = buildElementDetailsText([element({ selector: "", text: "Buy" })], "", "");
+    expect([text.includes("selector"), text.includes("text: Buy")]).toEqual([false, true]);
+    const earlier = buildElementDetailsText([element({ unchecked: true })], "", "");
+    expect([earlier.includes("selector: div#root"), earlier.includes("\n  note: place noted earlier, not checked again")]).toEqual([true, true]);
+  });
+
   it("leads with the prompt, then the element details", () => {
     expect(
       buildElementDetailsText([element()], "  Do you like the design  ", ""),
@@ -91,7 +98,7 @@ describe("buildElementDetailsText", () => {
     );
   });
 
-  it("still sends an element the page no longer has, with a note", () => {
+  it("still sends an element the page no longer has, with a note and without a place", () => {
     expect(
       buildElementDetailsText(
         [element({ styles: undefined, missing: true, colorIndex: 2 })],
@@ -100,7 +107,6 @@ describe("buildElementDetailsText", () => {
       ),
     ).toBe(
       "Selected element: TaskApp (<li>)\n" +
-        "  selector: div#root > ul > li:nth-of-type(1)\n" +
         "  url: http://localhost:5173/\n" +
         "  note: no longer on the page",
     );

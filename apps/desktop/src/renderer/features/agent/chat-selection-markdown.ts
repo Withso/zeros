@@ -69,7 +69,7 @@ function renderSelectionNode(render: RenderNode, node: Node, lineStart: boolean,
     const label = node.querySelector("[data-local-link-label]");
     return label ? link(children(render, label, false, false), node.getAttribute("data-local-link-href")) : "";
   }
-  if (node.matches("button, script, style, [aria-hidden='true']")) return "";
+  if (node.matches("button, script, style, [aria-hidden='true'], [data-command-run]")) return "";
   switch (node.localName) {
     case "br": return node.closest("td, th") ? "<br>" : "\n";
     case "h1":

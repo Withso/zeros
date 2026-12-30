@@ -614,6 +614,16 @@ function allowsEmptyString(property: Record<string, unknown>): boolean {
   );
 }
 
+/** The granular switch also delivers Codex's tool gates. Preserve Full access
+ * for those without granting persistent approval or accepting an install. */
+export function codexFullAccessElicitation(request: McpElicitationRequestLike): McpElicitationResponseLike | undefined {
+  if (codexToolSuggestionMeta(request)) return { action: "cancel", content: null, _meta: null };
+  if (!canRenderMcpForm(request, true)) return;
+  const properties = asRecord(asRecord(request.requestedSchema)?.properties);
+  if (!properties || Object.keys(properties).length) return;
+  return { action: "accept", content: codexMcpToolApprovalMeta(request) ? null : {}, _meta: null };
+}
+
 /** Codex 0.146 routes MCP tool approvals through an otherwise ordinary empty
  * form. Its private-to-Codex metadata is a capability hint, not form content:
  * sticky choices must be returned in response `_meta.persist`. */

@@ -15,7 +15,7 @@ import { BackgroundCommandOutput, COMMAND_STATE_LABEL } from "./background-comma
 import { AgentActivityIndicator } from "../../../features/agent/agent-activity-indicator";
 import { chatAgentActivity, cloudSendInFlight } from "../../../features/agent/agent-activity";
 import { AgentIcon } from "../../../features/agent/agent-icon";
-import { chatUnread, subscribeChatUnread } from "../../../features/agent/chat-unread";
+import { chatUnreadState, subscribeChatUnread, type ChatUnread } from "../../../features/agent/chat-unread";
 import { formatCompactAge } from "../../../features/agent/format-age";
 import { useNativeSubagentOwners, useNativeSubagents, type NativeSubagent } from "../../../features/agent/native-subagents";
 import { useStatusNotes } from "../../../features/agent/chat-status-note";
@@ -68,13 +68,16 @@ export function useSessionStatuses(ids: readonly string[]): readonly AgentsSessi
 }
 
 /** Which of these chats finished off screen, as one primitive. */
-function useUnreadIds(ids: readonly string[]): ReadonlySet<string> {
+function useUnreadIds(ids: readonly string[]): ReadonlyMap<string, ChatUnread> {
   const key = useSyncExternalStore(
     subscribeChatUnread,
-    () => ids.filter((id) => chatUnread(id)).join("\u0001"),
+    () => ids.map(id => {
+      const mark = chatUnreadState(id);
+      return mark === "failed" ? "f" : mark ? "1" : "0";
+    }).join(""),
     () => "",
   );
-  return useMemo(() => new Set(key ? key.split("\u0001") : []), [key]);
+  return useMemo(() => new Map(ids.map((id, i) => [id, key[i] === "f" ? "failed" : key[i] === "1"])), [ids, key]);
 }
 
 /** Which of these chats have a cloud send this Mac still holds (cloudSendInFlight), as one primitive. */
@@ -198,7 +201,7 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
     return agentsRowSignal(chat, {
       place,
       status: statusOf.get(chat.id) ?? "idle",
-      unread: unread.has(chat.id),
+      unread: unread.get(chat.id) ?? false,
       setupFailed: !!own && setupFailureShown(own, acknowledged.has(own.id)),
       errorFolders: cloudErrors,
       asleepFolders: cloudAsleep,

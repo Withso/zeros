@@ -4,8 +4,9 @@
 // picks into the note's pills and answers its pin messages.
 //
 // The note follows the user, not the page: picks cleared on the page, a
-// reload, a navigation, leaving Annotate or closing the tab keep its words as
-// the page's draft (A2), and the draft comes back on that page.
+// navigation, leaving Annotate or closing the tab keep its words as the page's
+// draft (A2), and the draft comes back on that page. An open note stays while
+// its page loads again, and its picks are looked for there.
 //
 // A drag on the page makes a region (A1): this hook keeps the regions drawn on
 // the current document ("live"), screenshots them, and puts each in the note
@@ -23,13 +24,17 @@ import { browserChatTitle, openChatFromBrowserCard } from "./browser-element-cha
 import { CHAT_UNAVAILABLE_COPY } from "./browser-notice-copy";
 import {
   ANNOTATE_NOTE_ITEMS_MAX,
+  annotateElementsOf,
   annotateId,
+  annotateItemsAt,
   annotatePinSpec,
+  annotatePinTargets,
   elementItemFromPick,
   noteItemsInOrder,
   reconcilePickIds,
   segmentItemIds,
   segmentsHaveText,
+  type AnnotateElementItem,
   type AnnotateItem,
   type AnnotateNote,
   type AnnotateRect,
@@ -65,12 +70,14 @@ import {
   openAnnotateEdit,
   annotateNotesFor,
   annotateScreenshot,
+  keepAnnotatePlaces,
   deleteAnnotateNote,
   rememberAnnotateScreenshot,
   restoreAnnotateNotes,
   setAnnotateDraft,
   setAnnotateEdit,
   setAnnotateMultiEdit,
+  setOpenAnnotateDraft,
   takeAnnotateNotes,
   updateAnnotateNote,
   useAnnotateMultiEdit,
@@ -82,7 +89,7 @@ import {
   type AnnotateNoteForChat,
   type AnnotateRegionPicture,
 } from "./annotate-composer-staging";
-import type { PickerRegionDrag, PickerRegionKey } from "./picker-message-guard";
+import type { PickerPinStatus, PickerRegionDrag, PickerRegionKey } from "./picker-message-guard";
 import type {
   AnnotatePinEvent,
   AnnotatePinSpec,
@@ -91,6 +98,13 @@ import type {
   SelectedElement,
 } from "./use-iframe-webview";
 import type { BrowserBottomCardProps } from "./browser-bottom-card";
+
+/** Asks the page where the parts of the open note are that aren't picked in it. */
+const openNotePin = (key: number) => `open-${key}`, isOpenNotePin = (id: string) => /^open-\d+$/.test(id);
+/** The items whose place each open page has said, as that page is now. Any other place may be another part's by now. */
+const placesSaid = new Set<ReadonlySet<string>>();
+/** What of Annotate can have the keyboard. */
+const ANNOTATE_PARTS = "[data-annotate-layer], [data-annotate-toolbar]";
 
 /** Grace before a pin's preview closes, so the pointer can reach it. */
 export const ANNOTATE_PIN_PREVIEW_CLOSE_MS = 200;
@@ -103,10 +117,12 @@ export interface AnnotateWebview {
   setDesignMode: (active: boolean) => void;
   clearSelectedElements: () => void;
   removeSelectedElementAt: (index: number) => void;
+  findPicks: (picks: readonly SelectedElement[]) => void;
+  pageHasKeys: () => boolean;
   movePick: (direction: "up" | "down", add: boolean) => void;
   holdSpace: (held: boolean) => void;
   lightPick: (index: number | null) => void;
-  setPins: (pins: readonly AnnotatePinSpec[]) => void;
+  setPins: (pins: readonly AnnotatePinSpec[], told?: boolean) => void;
   highlightPin: (id: string | null) => void;
   /** `document`: counts its loads, where one can be over before it was seen. */
   state: { isLoading: boolean; document?: number };
@@ -145,6 +161,8 @@ export interface AnnotateNoteDraftState {
   from?: string;
   /** Where the note opened, when no pick places it. */
   anchor: AnnotateRect | null;
+  /** The page opened it while the person wrote elsewhere: the keyboard stays there. */
+  quiet?: boolean;
 }
 
 export type AnnotateCard = Omit<BrowserBottomCardProps, "onClose" | "className"> & {
@@ -173,8 +191,12 @@ interface Options {
   chat?: () => string | null;
   /** Annotate can end here without the person, so what they changed in a saved note is kept as well. */
   keepsEdits?: boolean;
+  /** Notes are in that chat's message box now. */
+  onSent?: (chatId: string) => void;
 }
 
+/** While a person types, their words are kept this often. */
+const KEEP_WORDS_MS = 500;
 const chatInFront = () => useWorkspaceStore.getState().activeChatId;
 
 function mergeItems(...lists: ReadonlyArray<readonly AnnotateItem[]>): AnnotateItem[] {
@@ -220,6 +242,7 @@ export function useAnnotateSession({
   place = BROWSER_NOTES,
   chat = chatInFront,
   keepsEdits = false,
+  onSent,
 }: Options) {
   const { pages } = place;
   const pageKey = pages.key(pageUrl);
@@ -253,8 +276,8 @@ export function useAnnotateSession({
 
   const webviewRef = useRef(webview);
   webviewRef.current = webview;
-  const optionsRef = useRef({ scope, pageUrl, onNavigate, dispatch, tabFrame, place, chat });
-  optionsRef.current = { scope, pageUrl, onNavigate, dispatch, tabFrame, place, chat };
+  const optionsRef = useRef({ scope, pageUrl, onNavigate, dispatch, tabFrame, place, chat, onSent });
+  optionsRef.current = { scope, pageUrl, onNavigate, dispatch, tabFrame, place, chat, onSent };
   const annotatingRef = useRef(annotating);
   annotatingRef.current = annotating;
 
@@ -327,6 +350,8 @@ export function useAnnotateSession({
   // ── Picks → pills ────────────────────────────────────────
   const pickIdsRef = useRef<string[]>([]);
   const prevPicksRef = useRef<SelectedElement[]>([]);
+  // The picks of the open note `key`, while its page loads again.
+  const awayRef = useRef<{ key: number; picks: SelectedElement[]; ids: string[] } | null>(null);
   const [pickIds, setPickIds] = useState<string[]>([]);
   const picks = webview.selectedElements;
   const pickItems = useMemo(
@@ -337,7 +362,16 @@ export function useAnnotateSession({
     [picks, pickIds],
   );
   const pickItemsRef = useRef(pickItems);
-  pickItemsRef.current = pickItems;
+  // Leaving Annotate empties the picks at once, and the note is kept after that.
+  if (annotating) pickItemsRef.current = pickItems;
+
+  /** Keep the words of a note that stays open: the window may close before the note does. */
+  const keepOpen = useCallback((current: AnnotateNoteDraftState) => {
+    const segments = segmentsOf(current);
+    setOpenAnnotateDraft(optionsRef.current.scope, current.pageUrl, segmentsHaveText(segments)
+      ? { segments, items: mergeItems(current.baseItems, pickItemsRef.current) } : null, optionsRef.current.place);
+  }, [segmentsOf]);
+  const keepSoonRef = useRef<number | null>(null);
 
   /** Keep a note's words for its page and close it. */
   const stashNote = useCallback((current: AnnotateNoteDraftState, frozen: AnnotateItem[]) => {
@@ -346,12 +380,12 @@ export function useAnnotateSession({
     if (current.mode === "new" && keepsDraft(segments, items)) {
       setAnnotateDraft(optionsRef.current.scope, current.pageUrl, { segments, items }, optionsRef.current.place);
       stashedFromRef.current = current.pageUrl;
-    }
+    } else if (current.mode === "new") keepOpen(current);
     detachRegions();
     commitNote(null);
     setNoteHasText(false);
     liveSegmentsRef.current = null;
-  }, [segmentsOf, detachRegions, commitNote]);
+  }, [segmentsOf, keepOpen, detachRegions, commitNote]);
 
   const keepEdit = useCallback((current: AnnotateNoteDraftState) => {
     const { scope: currentScope, place: kept } = optionsRef.current;
@@ -363,11 +397,17 @@ export function useAnnotateSession({
     setAnnotateEdit(saved.id, { segments, items: mergeItems(current.baseItems, pickItemsRef.current), at: wroteRef.current });
   }, [keepsEdits, segmentsOf]);
 
+  // A page can say at any time that something was clicked in it. That must not take the keyboard out of another field of the app.
+  const mayTakeKeys = useCallback(() => {
+    const at = document.activeElement, part = at?.closest(ANNOTATE_PARTS);
+    return !at || at === document.body || webviewRef.current.pageHasKeys() || (!!part && !!optionsRef.current.tabFrame()?.contains(part));
+  }, []);
+
   const openNewNote = useCallback(
     (
       initialPills: AnnotateItem[],
       anchor: AnnotateRect | null,
-      options: { ownItems?: AnnotateItem[]; open?: boolean } = {},
+      options: { ownItems?: AnnotateItem[]; open?: boolean; quiet?: boolean } = {},
     ) => {
       const { scope: currentScope, pageUrl: currentPage } = optionsRef.current;
       const draft = annotateDraftFor(currentScope, currentPage, optionsRef.current.place);
@@ -393,6 +433,7 @@ export function useAnnotateSession({
         baseItems: mergeItems(draft?.items ?? [], options.ownItems ?? []),
         segments,
         anchor: anchor ?? draft?.items[0]?.rect ?? null,
+        quiet: options.quiet,
       });
     },
     [commitNote],
@@ -402,9 +443,13 @@ export function useAnnotateSession({
   // or the end of Annotate takes it off the page. This runs before the picks
   // below, so a reload's empty pick list finds no region left on the page.
   const { isLoading: pageLoading, document: pageDocument } = webview.state;
+  const [said] = useState(() => new Set<string>());
+  useEffect(() => { placesSaid.add(said); return () => void placesSaid.delete(said); }, [said]);
   useEffect(() => {
     detachRegions();
-  }, [annotating, pageLoading, pageDocument, pageKey, detachRegions]);
+    said.clear();
+    if (annotating && webviewRef.current.picksMeta.reason !== "sought") for (const id of pickIdsRef.current) said.add(id);
+  }, [annotating, pageLoading, pageDocument, pageKey, detachRegions, said]);
 
   useEffect(() => {
     if (!annotating) {
@@ -425,6 +470,8 @@ export function useAnnotateSession({
     pickIdsRef.current = nextIds;
     setPickIds(nextIds);
     picks.forEach((pick, index) => rememberAnnotateScreenshot(nextIds[index], pick.screenshot));
+    if (reason === "reset") for (const id of previousIds) said.delete(id);
+    else if (reason !== "sought" && reason !== "remove") for (const id of nextIds) said.add(id);
 
     const removed = previousItems.filter((item) => !nextIds.includes(item.id));
     const added = nextIds
@@ -437,6 +484,11 @@ export function useAnnotateSession({
     // (a click starting over, Esc, a reload) keeps pills the words already
     // name, as items of the note.
     const explicit = reason === "toggle" || reason === "remove";
+    if (current?.open && reason === "reset") {
+      if (awayRef.current?.key !== current.key) awayRef.current = { key: current.key, picks: previous, ids: previousIds };
+      commitNote({ ...current, baseItems: mergeItems(current.baseItems, removed) });
+      return;
+    }
     if (current) {
       const segments = segmentsOf(current);
       const hasText = segmentsHaveText(segments);
@@ -459,10 +511,11 @@ export function useAnnotateSession({
         setNote({
           ...current,
           open: current.open || added.length > 0,
+          quiet: added.length > 0 ? !mayTakeKeys() : current.quiet,
           baseItems: mergeItems(current.baseItems, frozen),
         });
       }
-      for (const item of added) editor?.insertItem(item.id);
+      for (const item of added) editor?.insertItem(item.id, !mayTakeKeys());
       return;
     }
     if (added.length > 0) {
@@ -470,11 +523,40 @@ export function useAnnotateSession({
       openNewNote(
         nextIds.map((id, index) => elementItemFromPick(picks[index], id)),
         active?.rect ?? null,
+        { quiet: !mayTakeKeys() },
       );
     }
     // picksMeta changes with every picks change; the picks are the trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [annotating, picks, openNewNote, stashNote]);
+  }, [annotating, picks, openNewNote, stashNote, mayTakeKeys, said]);
+
+  // A click on a part the note has already adds no pill. It opens a closed note, and gives an open one the keyboard back.
+  useEffect(() => {
+    if (!["click", "single"].includes(webview.picksMeta.reason) || !mayTakeKeys()) return;
+    setNote((shown) => (shown && (!shown.open || shown.quiet) ? { ...shown, open: true, quiet: false } : shown));
+    editorRef.current?.focus();
+  }, [webview.picksMeta, mayTakeKeys]);
+
+  useEffect(() => {
+    const away = awayRef.current, current = noteRef.current;
+    if (!away) return;
+    const waits = annotating && current?.key === away.key, back = waits && pages.key(current.pageUrl) === pageKey;
+    if (back && pageLoading) return;
+    awayRef.current = null;
+    if (!waits) return;
+    if (!back) {
+      if (current.mode === "new") stashNote(current, []);
+      return;
+    }
+    const pilled = new Set(segmentItemIds(segmentsOf(current)));
+    const ids = away.ids.filter((id) => pilled.has(id));
+    if (ids.length === 0) return;
+    prevPicksRef.current = away.picks.filter((_, index) => pilled.has(away.ids[index]));
+    pickIdsRef.current = ids;
+    setPickIds(ids);
+    commitNote({ ...current, baseItems: current.baseItems.filter((item) => !ids.includes(item.id)) });
+    webviewRef.current.findPicks(prevPicksRef.current);
+  }, [annotating, picks, pageLoading, pageKey, pages, stashNote, segmentsOf, commitNote]);
 
   // ── Drafts follow their page ─────────────────────────────
   useEffect(() => {
@@ -519,17 +601,19 @@ export function useAnnotateSession({
   }, [annotating, keepEdit, stashNote]);
   useEffect(
     () => () => {
+      if (keepSoonRef.current !== null) window.clearTimeout(keepSoonRef.current);
+      keepSoonRef.current = null;
       const current = noteRef.current;
       if (current) keepEdit(current);
       if (!current || current.mode !== "new") return;
       const segments = segmentsOf(current);
-      if (!segmentsHaveText(segments)) return;
+      if (!segmentsHaveText(segments)) return keepOpen(current);
       setAnnotateDraft(optionsRef.current.scope, current.pageUrl, {
         segments,
         items: mergeItems(current.baseItems, pickItemsRef.current),
       }, optionsRef.current.place);
     },
-    [keepEdit, segmentsOf],
+    [keepEdit, keepOpen, segmentsOf],
   );
 
   // ── Pins ─────────────────────────────────────────────────
@@ -538,29 +622,58 @@ export function useAnnotateSession({
     [notes, pageKey],
   );
   const setPins = webview.setPins;
+  /** The items that each pin asked for, in the order of its targets. */
+  const askedRef = useRef(new Map<string, string[]>());
+  const questionRef = useRef("");
+  const openItems = note?.baseItems, noteKey = note?.key ?? 0;
   useEffect(() => {
-    const specs = annotating
-      ? pageNotes
-          .filter((entry) => entry.id !== noteRef.current?.noteId)
-          .map(annotatePinSpec)
-          .filter((spec): spec is AnnotatePinSpec => spec !== null)
-      : [];
-    setPins(specs);
-  }, [annotating, pageNotes, setPins, note?.noteId]);
+    const specs: AnnotatePinSpec[] = [];
+    askedRef.current = new Map();
+    const ask = (spec: AnnotatePinSpec | null, elements: AnnotateElementItem[]) => {
+      if (!spec) return;
+      specs.push(spec);
+      askedRef.current.set(spec.id, elements.map((item) => item.id));
+    };
+    if (annotating) {
+      for (const entry of pageNotes) {
+        if (entry.id !== noteRef.current?.noteId) ask(annotatePinSpec(entry), annotateElementsOf(noteItemsInOrder(entry.segments, entry.items)));
+      }
+      // The open note names these without a live pick on the page.
+      const open = annotateElementsOf(openItems ?? []);
+      if (open.length > 0) ask({ id: openNotePin(noteKey), number: 1, quiet: true, targets: annotatePinTargets(open) }, open);
+    }
+    const question = JSON.stringify([annotating, [...askedRef.current], specs.map(({ targets, ...spec }) => [spec, targets.map(({ selector: _place, ...part }) => part)])]);
+    setPins(specs, question === questionRef.current);
+    questionRef.current = question;
+  }, [annotating, pageNotes, setPins, note?.noteId, noteKey, openItems]);
 
-  const onPinsStatus = useCallback((pins: Array<{ id: string; found: boolean }>) => {
+  const onPinsStatus = useCallback((pins: PickerPinStatus[]) => {
+    const places = new Map<string, string | null>();
+    for (const pin of pins) {
+      const asked = askedRef.current.get(pin.id);
+      if (asked?.length !== pin.places?.length) continue;
+      asked?.forEach((itemId, index) => places.set(itemId, pin.places![index]));
+    }
+    for (const id of places.keys()) said.add(id);
+    if (places.size > 0) {
+      keepAnnotatePlaces(optionsRef.current.scope, places, optionsRef.current.place);
+      const current = noteRef.current;
+      const baseItems = current && annotateItemsAt(current.baseItems, places);
+      if (current && baseItems && baseItems !== current.baseItems) commitNote({ ...current, baseItems });
+    }
     setMissingNoteIds((previous) => {
       const next = new Set(previous);
       for (const pin of pins) {
+        if (isOpenNotePin(pin.id)) continue;
         if (pin.found) next.delete(pin.id);
         else next.add(pin.id);
       }
       return next;
     });
-  }, []);
+  }, [commitNote, said]);
 
   const startEdit = useCallback(
-    (target: AnnotateNote, rect: AnnotateRect | null) => {
+    (target: AnnotateNote, rect: AnnotateRect | null, quiet = false) => {
       const current = noteRef.current;
       if (current) stashNote(current, pickItemsRef.current);
       webviewRef.current.clearSelectedElements();
@@ -582,6 +695,7 @@ export function useAnnotateSession({
         segments,
         from: JSON.stringify(target.segments),
         anchor: rect ?? noteItemsInOrder(segments, items)[0]?.rect ?? null,
+        quiet,
       });
     },
     [stashNote],
@@ -606,7 +720,7 @@ export function useAnnotateSession({
         ? annotateNotesFor(optionsRef.current.scope, optionsRef.current.place).find((entry) => entry.id === event.id)
         : undefined;
       if (event.type === "click") {
-        if (target) startEdit(target, event.rect);
+        if (target) startEdit(target, event.rect, !mayTakeKeys());
         return;
       }
       if (!target) {
@@ -616,7 +730,7 @@ export function useAnnotateSession({
       cancelPinClose();
       setPinPreview({ note: target, rect: event.rect });
     },
-    [startEdit, cancelPinClose, closePinPreviewSoon],
+    [startEdit, cancelPinClose, closePinPreviewSoon, mayTakeKeys],
   );
 
   // ── Regions: drag, screenshot, move, draw ───────────────
@@ -634,9 +748,9 @@ export function useAnnotateSession({
     if (!openAfterCaptureRef.current.delete(id)) return;
     const current = noteRef.current;
     if (current && !current.open && current.baseItems.some((item) => item.id === id)) {
-      commitNote({ ...current, open: true, segments: segmentsOf(current) });
+      commitNote({ ...current, open: true, quiet: !mayTakeKeys(), segments: segmentsOf(current) });
     }
-  }, [commitNote, segmentsOf]);
+  }, [commitNote, segmentsOf, mayTakeKeys]);
 
   /** Take one queued screenshot of a live region, where it is now. */
   const shootLiveRegion = useCallback(
@@ -749,14 +863,14 @@ export function useAnnotateSession({
       if (current) {
         if (!current.open) openAfterCaptureRef.current.add(item.id);
         commitNote({ ...current, baseItems: [...current.baseItems, item] });
-        editorRef.current?.insertItem(item.id);
+        editorRef.current?.insertItem(item.id, !mayTakeKeys());
       } else {
         openAfterCaptureRef.current.add(item.id);
-        openNewNote([item], viewportRect, { ownItems: [item], open: false });
+        openNewNote([item], viewportRect, { ownItems: [item], open: false, quiet: !mayTakeKeys() });
       }
       captureLiveRegion(item.id);
     },
-    [pageScroll, commitRegions, commitNote, openNewNote, captureLiveRegion],
+    [pageScroll, commitRegions, commitNote, openNewNote, captureLiveRegion, mayTakeKeys],
   );
 
   const onRegionDrag = useCallback(
@@ -924,6 +1038,13 @@ export function useAnnotateSession({
     [note?.baseItems, pickItems],
   );
 
+  /** The page in front hasn't found a part again yet: its place isn't sent. On a page that isn't open, nobody can look for it. */
+  const toSend = useCallback((ofPage: string, items: AnnotateItem[]) => items.map((item) => {
+    if (item.kind !== "element") return item;
+    if (pages.key(ofPage) === pageKey) return said.has(item.id) ? item : { ...item, selector: "" };
+    return [...placesSaid].some((there) => there.has(item.id)) ? item : { ...item, unchecked: true };
+  }), [pages, pageKey, said]);
+
   const submitNote = useCallback(() => {
     const current = noteRef.current;
     if (!current) return;
@@ -959,7 +1080,7 @@ export function useAnnotateSession({
     }
     const activeChatId = optionsRef.current.chat();
     const staged = stageAnnotateNotesInComposer({
-      notes: [{ pageUrl: current.pageUrl, segments, items }],
+      notes: [{ pageUrl: current.pageUrl, segments, items: toSend(current.pageUrl, items) }],
       activeChatId,
       screenshotOf: annotateScreenshot,
       regionPictureOf: annotateRegionPictureOf,
@@ -984,7 +1105,8 @@ export function useAnnotateSession({
         openChat(staged.chatId);
       } }],
     });
-  }, [segmentsOf, multiEdit, finishNote, showCard, openChat]);
+    optionsRef.current.onSent?.(staged.chatId);
+  }, [segmentsOf, multiEdit, finishNote, showCard, openChat, toSend]);
   const deleteNote = useCallback(() => {
     const current = noteRef.current;
     if (!current?.noteId) return;
@@ -1001,7 +1123,12 @@ export function useAnnotateSession({
     liveSegmentsRef.current = segments;
     wroteRef.current = Date.now();
     setNoteHasText(segmentsHaveText(segments));
-  }, []);
+    // Not put off by the next letter, or a person who types on has nothing kept.
+    keepSoonRef.current ??= window.setTimeout(() => {
+      keepSoonRef.current = null;
+      if (noteRef.current?.mode === "new") keepOpen(noteRef.current);
+    }, KEEP_WORDS_MS);
+  }, [keepOpen]);
 
   const onItemsRemoved = useCallback((itemIds: string[]) => {
     const current = noteRef.current;
@@ -1082,7 +1209,7 @@ export function useAnnotateSession({
     const forChat: AnnotateNoteForChat[] = saved.map((entry) => ({
       pageUrl: entry.pageUrl,
       segments: entry.segments,
-      items: entry.items,
+      items: toSend(entry.pageUrl, entry.items),
       number: entry.number,
     }));
     const staged = stageAnnotateNotesInComposer({
@@ -1117,7 +1244,8 @@ export function useAnnotateSession({
         } },
       ],
     });
-  }, [showCard, openChat]);
+    optionsRef.current.onSent?.(staged.chatId);
+  }, [showCard, openChat, toSend]);
 
   const anyRegionCapturing = useStore(useRegionMediaStore, (state) =>
     Object.values(state.byId).some((media) => media.capturing),

@@ -135,7 +135,9 @@ import type { SkillSource } from "../../../platform/skill-source";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { FileMediaPreview } from "./file-media-preview";
 import { MarkdownPreview } from "./markdown-preview";
+import { fileText } from "@/renderer/features/command-runs/file-runs";
 import { HtmlPreview } from "./html-preview";
+import { useHtmlPreviewSlots } from "./html-preview-slots";
 import { CsvPreview } from "./csv-preview";
 import { csvHasRows, isCsvPath } from "./csv-table";
 import { useCsvFile } from "./use-csv-file";
@@ -348,6 +350,7 @@ export function FileViewer({
   const addsToChat = useAddsToChat(useWorkspaceStore((state) => state.activeChatId), "words", active);
   const [bodyElement, setBodyElement] = useState<HTMLDivElement | null>(null);
   const [mediaActionsContainer, setMediaActionsContainer] = useState<HTMLSpanElement | null>(null);
+  const htmlSlots = useHtmlPreviewSlots();
   const editorPreferences = useFileEditorPreferences();
   const editorDiffView = fileEditor && (diffViewIntent || editorPreferences.diffView);
   function changeDiffView(diffView: boolean) {
@@ -529,6 +532,7 @@ export function FileViewer({
     diskResult?.kind === "error" &&
     diskResult.error === "file no longer exists on disk";
   const result = pendingPreview ?? diskResult;
+  const runs = useMemo(() => fileEditor && cwd && isMarkdown ? fileText(cwd, path, active) : undefined, [fileEditor, cwd, isMarkdown, path, active]);
   // A confirmed deletion has its own placeholder or Git diff in this tab.
   const fileReadError = result?.kind === "error" && !fileMissing;
   // The editable source stays mounted while an SVG shows its preview, so a
@@ -935,6 +939,7 @@ export function FileViewer({
             </TabsList>
           </Tabs>
         )}
+        {previewShown && isHtml && <span ref={htmlSlots.setButton} className="contents" />}
         {previewToggle && (
           <Tooltip
             label={mode === "preview" ? "Show code" : "Show preview"}
@@ -983,7 +988,7 @@ export function FileViewer({
     <WorkbenchTabStatusScope active={active}>
       <div ref={viewerRef} className="bg-bg1 flex h-full min-h-0 flex-col">
         {headerContainer === undefined ? (
-          <WorkbenchTabToolbar>{header}</WorkbenchTabToolbar>
+          <WorkbenchTabToolbar>{htmlSlots.annotating ? <div ref={htmlSlots.setBar} /> : header}</WorkbenchTabToolbar>
         ) : headerContainer ? (
           createPortal(header, headerContainer)
         ) : null}
@@ -1062,6 +1067,8 @@ export function FileViewer({
                 cwd={cwd}
                 path={path}
                 active={active}
+                slots={headerContainer === undefined ? htmlSlots : undefined}
+                onReload={() => void loadWorkspaceFileRead(readQuery, { force: true }).catch(() => {})}
               />
             )}
             {previewShown && csv.table && (
@@ -1077,6 +1084,7 @@ export function FileViewer({
                   path={path}
                   onOpenFile={openPreviewLink}
                   onWarmFile={warmPreviewLink}
+                  runs={runs}
                 />
               </div>
             )}

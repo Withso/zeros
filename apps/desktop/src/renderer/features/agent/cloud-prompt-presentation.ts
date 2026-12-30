@@ -74,6 +74,7 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
       : state === "failed" ? { kind: "protocol-error", message: entry.begun ? "The agent could not complete this request."
         : "This message could not be delivered. Retry to send it again." }
       : startFailed ? { kind: WORKSPACE_START_FAILED, message: "The workspace failed to start before this message ran. Retry to send it again." }
+      : entry.refusal?.code === "workspace_unavailable" && entry.failure ? { kind: WORKSPACE_START_FAILED, message: entry.failure }
       : entry.refusal?.code === "workspace_creator_required" && entry.failure ? { kind: "creator-required", message: entry.failure }
       : entry.refusal?.code === "agent_login_required" && entry.failure ? { kind: "auth-required", message: entry.failure,
           cloud: { source: "provider" as const, provider: entry.refusal.agent, reason: "auth-required" as const,
