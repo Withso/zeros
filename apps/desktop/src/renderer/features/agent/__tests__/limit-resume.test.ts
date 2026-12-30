@@ -19,6 +19,9 @@ type Place = keyof typeof PLACES;
 const prompt = (id: string, patch: Partial<AgentTextMessage> = {}): AgentTextMessage =>
   ({ id, kind: "text", role: "user", text: "Fix the race", createdAt: START, ...patch });
 const answer: AgentTextMessage = { id: "a", kind: "text", role: "agent", text: "Reading the file", createdAt: START };
+/** Another chat ended while this one worked, and its note joined the running turn. */
+const note = (turnId: string | undefined, id = "note"): AgentTextMessage => prompt(id, { text: "Chat finished", steeredTurnId: turnId,
+  localNote: { chatId: "child", title: "Research", agentId: "codex", link: "zeros://chat/child", event: "done", status: "completed" } });
 const limit = (turnId: string, resetsAt: number | undefined, at = START): AgentErrorNoticeMessage => ({
   id: `notice-${turnId}`, kind: "error_notice", severity: "error", recoverable: false, message: "Claude rate limit: You've hit your session limit",
   turnFailure: { turnId, kind: "rate-limited" }, failureKind: "rate-limited", createdAt: at, ...(resetsAt ? { limitResetsAt: resetsAt } : {}),
@@ -115,6 +118,19 @@ describe.each(Object.keys(PLACES) as Place[])("a chat that stopped at a usage li
     w.stop(place, "next", next);
     await w.until(next + MINUTE);
     expect(w.sent.map((sent) => sent.turnId)).toEqual(["next"]);
+  });
+
+  it.each(["a click", "the setting"])("sends the person's own message again when another chat's note joined the turn (%s)", async (how) => {
+    const w = window_({ on: how === "the setting" });
+    now += MINUTE;
+    module.noteCloudMessageSent(PLACES[place].chatId, "turn", STOPPED);
+    const id = w.stop(place);
+    w.show(id, [prompt("turn"), answer, note("turn"), limit("turn", RESET, now)], "turn");
+    if (how === "a click") expect(w.resumes.wait(id)).toBe(true);
+    expect(saved().waits?.[id]).toMatchObject({ turnId: "turn" });
+    await w.until(RESET + HOUR);
+    expect(w.sent).toMatchObject([{ chatId: id, turnId: "turn" }]);
+    expect(waits()).toEqual([]);
   });
 
   it("leaves chats alone that stopped before the setting was turned on, and drops its own waits when it is turned off", async () => {
@@ -283,6 +299,33 @@ describe("a resumed message that stops at a limit again", () => {
   });
 });
 
+describe("after an update from a version that took a joined note for the last message", () => {
+  /** The app starts again with what the earlier version had saved. */
+  const updated = async (earlier: object, options: { on?: boolean } = {}) => {
+    const { chats } = (() => { const w = window_(); w.stop("Local"); return w; })();
+    values.set("zeros-limit-resumes-v1", JSON.stringify(earlier));
+    vi.resetModules();
+    module = await import("../limit-resume");
+    const w = window_(options);
+    w.chats = chats;
+    w.show("chat", [prompt("turn"), answer, note("turn"), limit("turn", RESET)]);
+    return w;
+  };
+
+  it("keeps the wait, and sends the person's own message", async () => {
+    const w = await updated({ waits: { chat: { turnId: "note", resetsAt: RESET, by: "person", agentId: "claude", folder: "/repo" } } });
+    expect(waits()).toEqual(["chat"]);
+    await w.until(RESET + HOUR);
+    expect(w.sent).toMatchObject([{ chatId: "chat", turnId: "turn" }]);
+  });
+
+  it("keeps the Cancel", async () => {
+    const w = await updated({ onSince: START - HOUR, cancelled: ["note"] }, { on: true });
+    await w.until(RESET + HOUR);
+    expect([w.sent, waits()]).toEqual([[], []]);
+  });
+});
+
 it("starts chats that were due together one after another", async () => {
   const w = window_(), ids = ["a", "b", "c"].map((id) => w.stop("Local", `turn-${id}`, RESET, START, id));
   for (const id of ids) expect(w.resumes.wait(id)).toBe(true);
@@ -442,9 +485,14 @@ describe("limitStop", () => {
     // A message that still waits in the queue is not the last one.
     expect(module.limitStop(session([...stopped, prompt("queued", { queued: true })]))).toMatchObject({ prompt: { id: "turn" } });
     // A note about a failed check that joined the turn doesn't take its place.
-    const note = prompt("note", { localNote: { chatId: "chat", title: "Fix", agentId: "claude", link: "zeros://chat/chat", event: "check" } });
-    expect(module.limitStop(session([prompt("turn"), answer, { ...note, steeredTurnId: "turn" }, limit("turn", RESET)]))).toMatchObject({ prompt: { id: "turn" } });
-    expect(module.limitStop(session([...stopped, note, limit("note", RESET)]))).toMatchObject({ prompt: { id: "note" } });
+    const check = prompt("note", { localNote: { chatId: "chat", title: "Fix", agentId: "claude", link: "zeros://chat/chat", event: "check" } });
+    expect(module.limitStop(session([prompt("turn"), answer, { ...check, steeredTurnId: "turn" }, limit("turn", RESET)]))).toMatchObject({ prompt: { id: "turn" } });
+    expect(module.limitStop(session([...stopped, check, limit("note", RESET)]))).toMatchObject({ prompt: { id: "note" } });
+    // A note that joined the turn isn't the person's message. One that opened its own turn, or joined such a turn, is all there is.
+    expect(module.limitStop(session([prompt("turn"), answer, note("turn"), limit("turn", RESET)]))).toMatchObject({ prompt: { id: "turn" }, events: [answer, limit("turn", RESET)] });
+    expect(module.limitStop(session([...stopped, note(undefined, "own"), limit("own", RESET)]))).toMatchObject({ prompt: { id: "own" } });
+    expect(module.limitStop(session([...stopped, note(undefined, "own"), note("own"), limit("own", RESET)]))).toMatchObject({ prompt: { id: "note" } });
+    expect(module.limitStop(session([answer, note("turn"), limit("turn", RESET)], { leadingPrompt: prompt("turn") as never }))).toMatchObject({ prompt: { id: "turn" } });
     // The opening of a long turn can lie outside the loaded window.
     expect(module.limitStop(session([answer, limit("turn", RESET)], { leadingPrompt: prompt("turn") as never }))).toMatchObject({ prompt: { id: "turn" } });
   });

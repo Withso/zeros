@@ -5,6 +5,7 @@ import {
   authenticationTurnOutput,
   authenticationFailureMessage,
   authenticationTurnState,
+  lastUserPrompt,
   pendingAuthenticationPrompts,
 } from "../auth-prompt-recovery";
 import type { AgentMessage, AgentTextMessage } from "../use-agent-session";
@@ -169,5 +170,30 @@ describe("authentication recovery", () => {
         } as AgentMessage,
       ]),
     ).toBe(false);
+  });
+});
+
+describe("the chat's last message", () => {
+  const row = (id: string, patch: Partial<AgentTextMessage> = {}): AgentTextMessage => ({ id, kind: "text", role: "user", text: id, createdAt: 1, ...patch });
+  const from = { chatId: "child", title: "Research", agentId: "codex", link: "zeros://chat/child" };
+  const note = (id: string, steeredTurnId?: string) => row(id, { steeredTurnId, localNote: { ...from, event: "done", status: "completed" } });
+  const own = row("own"), agent = row("agent", { localFrom: from }), other = row("other");
+  it.each<[string, AgentTextMessage[], AgentTextMessage | undefined, string | undefined]>([
+    ["the person's", [other, own], undefined, "own"],
+    ["the person's, when a note joined", [other, own, note("n", "own")], undefined, "own"],
+    ["the person's, when several notes joined", [own, note("n", "own"), note("m", "own")], undefined, "own"],
+    ["the person's last one in the turn", [own, row("steer", { steeredTurnId: "own" }), note("n", "own")], undefined, "steer"],
+    ["the person's, when another agent wrote too", [own, row("asked", { steeredTurnId: "own", localFrom: from }), note("n", "own")], undefined, "own"],
+    ["the person's, outside the loaded part", [note("n", "own")], own, "own"],
+    ["the person's, not one still queued", [own, note("n", "own"), row("queued", { queued: true })], undefined, "own"],
+    ["the note that opened the turn", [own, note("n")], undefined, "n"],
+    ["the note, when a note opened the turn", [own, note("n"), note("m", "n")], undefined, "m"],
+    ["the note, when another agent opened the turn", [own, agent, note("n", "agent")], undefined, "n"],
+    ["the note, when the opening belongs to another turn", [note("n", "gone")], own, "n"],
+    ["another agent's", [own, agent], own, "agent"],
+    ["the opening of a long turn", [], own, "own"],
+    ["none", [], undefined, undefined],
+  ])("is %s", (_name, messages, opening, id) => {
+    expect(lastUserPrompt(messages, opening)?.id).toBe(id);
   });
 });

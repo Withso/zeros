@@ -98,9 +98,7 @@ function ownsRetrySource(
   if (!session || session.transcriptState !== "resident" || session.transcriptPresentation) return false;
   // The opening of a long turn may sit outside the resident window. Only
   // the engine-confirmed opening can authorize this explicit retry.
-  const opening = session.leadingPrompt;
-  const lastPrompt = lastUserPrompt(session.messages) ??
-    (opening?.kind === "text" && !opening.queued ? opening : undefined);
+  const lastPrompt = lastUserPrompt(session.messages, session.leadingPrompt);
   if (
     deps.sessions.getSendGeneration(source.id) !== generation ||
     chat?.agentId !== source.agentId ||

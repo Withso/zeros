@@ -4858,7 +4858,7 @@ export function AgentSessionsProvider({
       // A teammate's later message isn't among this person's receipts, so read the conversation again too.
       await reconcileChatMessagesRef.current(chatId);
       const slot = getStore().sessions[chatId];
-      if (!cloudPrompts.available(chatId) || !slot || (lastUserPrompt(slot.messages) ?? slot.leadingPrompt)?.id !== turnId) return true;
+      if (!cloudPrompts.available(chatId) || !slot || (lastUserPrompt(slot.messages, slot.leadingPrompt) ?? slot.leadingPrompt)?.id !== turnId) return true;
     }
     if (cloudPrompts.available(chatId)) return cloudPrompts.recover(chatId, turnId, retry, resumeAs);
     const original = getStore().sessions[chatId];
@@ -4871,7 +4871,7 @@ export function AgentSessionsProvider({
       return cloudCatalogGeneration() === account && cancelGeneration(cancelGenerationsRef.current, chatId) === generation &&
         slot?.cwd === original.cwd && slot.agentId === original.agentId &&
         (!slot.foregroundTurnId || slot.foregroundTurnId === turnId) &&
-        (lastUserPrompt(slot.messages) ?? slot.leadingPrompt)?.id === turnId;
+        (lastUserPrompt(slot.messages, slot.leadingPrompt) ?? slot.leadingPrompt)?.id === turnId;
     };
     if (!current() || original.cloudStop) return true;
     const response = await bridge.recoverCloudPrompt(chatId, turnId, original.agentId);

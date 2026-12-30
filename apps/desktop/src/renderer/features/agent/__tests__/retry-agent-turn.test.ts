@@ -5,6 +5,7 @@ import type { SessionsActions } from "../sessions-context";
 import type { ComposerAttachment } from "../composer-attachments";
 import { compactAndRetryAgentTurn, retryAgentTurn } from "../retry-agent-turn";
 import { BLANK } from "../sessions-store";
+import { groupMessagesIntoTurns } from "../turn-grouping";
 import type { AgentSessionState } from "../use-agent-session";
 
 const { encode, transcript } = vi.hoisted(() => ({
@@ -40,6 +41,12 @@ const source: ChatThread = {
 
 const output: AgentTextMessage = {
   id: "a1", kind: "text", role: "agent", text: "Work completed so far", createdAt: 2,
+};
+
+/** Another chat ended while this one worked, and its note joined the running turn. */
+const joinedNote: AgentTextMessage = {
+  id: "note", kind: "text", role: "user", text: 'Chat "Research" finished its turn: completed.', createdAt: 3, steeredTurnId: prompt.id,
+  localNote: { chatId: "child", title: "Research", agentId: "codex", link: "zeros://chat/child", event: "done", status: "completed" },
 };
 
 function harness(initial: Partial<AgentSessionState> = {}) {
@@ -166,6 +173,32 @@ describe("explicit failed-turn recovery", () => {
       expect(args[1]).toContain(prompt.retryText);
       expect(transcript).toHaveBeenCalledTimes(newChat ? 1 : 0);
     });
+
+    it.each([false, true])("sends the person's own message again when another chat's note joined the turn, new chat: %s", async (newChat) => {
+      const h = harness({
+        cwd: folder, transcriptState: "resident",
+        messages: offWindow ? [output, joinedNote] : [prompt, output, joinedNote],
+        leadingPrompt: offWindow ? prompt : null,
+      });
+      h.chats.set(source.id, { ...source, folder });
+      await retryAgentTurn({ chatId: source.id, prompt, events: [output, joinedNote], newChat }, h.dependencies);
+      expect(h.sessions.sendPrompt).toHaveBeenCalledOnce();
+      const [, sent, shown] = h.sessions.sendPrompt.mock.calls[0] as unknown[];
+      expect(sent).toContain(prompt.retryText); expect(sent).not.toContain("Research"); expect(shown).toBe("Continue");
+    });
+  });
+
+  it("offers the person's last own message for a turn that a note joined, and still leaves a newer message alone", async () => {
+    const steer = { ...prompt, id: "u2", text: "Only in a.ts", retryText: undefined, steeredTurnId: prompt.id, createdAt: 2 };
+    const messages = [prompt, output, steer, joinedNote];
+    const turn = groupMessagesIntoTurns(messages).at(-1)!;
+    const h = harness({ messages });
+    await retryAgentTurn({ chatId: source.id, prompt: turn.userPrompt!, events: turn.providerEvents, newChat: false }, h.dependencies);
+    expect((h.sessions.sendPrompt.mock.calls[0] as unknown[])[1]).toContain("Only in a.ts");
+    // A note that opened its own turn is newer than the message whose Retry was clicked.
+    const later = harness({ messages: [prompt, output, { ...joinedNote, steeredTurnId: undefined }] });
+    await retryAgentTurn({ chatId: source.id, prompt, events: [output], newChat: false }, later.dependencies);
+    expect(later.sessions.sendPrompt).not.toHaveBeenCalled();
   });
 
   it.each(["cold", "loading"] as const)("does not retry an off-window prompt from a %s transcript", async (transcriptState) => {
@@ -453,6 +486,17 @@ describe("compact and retry after a full context", () => {
     await done;
     expect(h.sessions.sendPrompt).toHaveBeenCalledOnce();
     expect(h.sessions.sendPrompt.mock.calls[0]).toEqual(expect.arrayContaining([source.id, "Continue"]));
+    expect(String((h.sessions.sendPrompt.mock.calls[0] as unknown[])[1])).toContain(prompt.retryText);
+  });
+
+  it("resends the person's own message when another chat's note joined the turn", async () => {
+    vi.useFakeTimers();
+    const h = compactHarness({ messages: [prompt, output, joinedNote] });
+    const done = h.run();
+    await vi.advanceTimersByTimeAsync(0);
+    h.update({ messages: [prompt, output, joinedNote, compaction("completed")] });
+    await vi.advanceTimersByTimeAsync(250);
+    await done;
     expect(String((h.sessions.sendPrompt.mock.calls[0] as unknown[])[1])).toContain(prompt.retryText);
   });
 
