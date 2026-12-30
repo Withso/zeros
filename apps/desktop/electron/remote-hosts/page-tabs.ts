@@ -20,6 +20,8 @@ export interface PageWindow {
   webContents: Pick<WebContents, "focus">;
   getContentSize(): number[];
   isDestroyed(): boolean;
+  isFullScreen(): boolean;
+  setFullScreen(on: boolean): void;
   on(event: "resize", listener: () => void): unknown;
   off(event: "resize", listener: () => void): unknown;
 }
@@ -33,13 +35,14 @@ export interface PageTabsDeps {
   window: () => PageWindow | null;
   icon: (contents: WebContents, url: string, named: readonly string[]) => Promise<string | null>;
   picture: (contents: WebContents) => Promise<string | null>;
-  /** The keys that the window keeps for itself, the menu of a right click, and how its colors are set. `openHere`: a link of that computer. */
-  dress: (contents: WebContents, openHere: (url: string) => void) => { appearance: (to: PageAppearance) => Promise<boolean> };
+  /** The keys that the window keeps for itself, the menu of a right click, what the page may ask the person, and how its colors
+   * are set. `openHere`: a link of that computer. */
+  dress: (contents: WebContents, openHere: (url: string) => void, onScreen: () => boolean) => { appearance: (to: PageAppearance) => Promise<boolean>; outOfSight: () => void };
   media: FrameMediaSystemAccess | null;
 }
 
 /** What the window lets every page do. */
-const FREE = new Set(["fullscreen", "pointerLock"]);
+const FREE = new Set(["fullscreen", "pointerLock"]), FULL = "fullscreen";
 /** The person, or the workspace, has no pages there now. */
 const RIGHTS: ReadonlySet<PageReason> = new Set(["capability-not-granted", "full-terminal-required", "isolation-unavailable", "not-a-member", "no-workspace"]);
 /** Told in words of its own. Anything else is a server that doesn't answer. */
@@ -103,10 +106,27 @@ export class PageTabs {
   /** The window or the person who had them is gone. */
   leave(): void {
     for (const tab of [...this.tabs.keys()]) this.close(tab);
-    for (const { asks, signIn, certificates } of this.sites.values()) { asks.dispose(); signIn.clear(); certificates.clear(); }
-    this.sites.clear();
+    this.forgetSites(() => true);
     this.owner = null;
     this.deps.pages.leave();
+  }
+
+  /** A computer is gone, or these closed-off workspaces of it, and with it what the person once said to its sites. */
+  forget(account: string, hostId?: string, closedOff?: readonly string[]): void {
+    if (this.owner?.account !== account) return;
+    const goes = (host: string, workspace: string | null) => (hostId === undefined || host === hostId) && (closedOff === undefined || (workspace !== null && closedOff.includes(workspace)));
+    for (const tab of this.tabs.values()) if (goes(tab.hostId, tab.closedOff ? tab.workspaceId : null)) tab.loses(new PageRefused("offline"));
+    this.forgetSites(goes);
+  }
+
+  private forgetSites(goes: (hostId: string, closedOff: string | null) => boolean): void {
+    for (const [key, { asks, signIn, certificates }] of this.sites) {
+      if (!goes(...JSON.parse(key) as [string, string | null])) continue;
+      asks.dispose();
+      signIn.clear();
+      certificates.clear();
+      this.sites.delete(key);
+    }
   }
 
   /** What the person may do there changed, and with it perhaps which session is this workspace's. `removed`: they don't see these any more. */
@@ -145,7 +165,7 @@ export class PageTabs {
 export class Tab {
   site: Site | null = null;
   private page: RemotePage<WebContentsView> | null = null;
-  private closedOff = false;
+  closedOff = false;
   /** Whether that is still so has to be asked again. */
   private unsure = true;
   /** Moved on by whatever makes an opening under way pointless. */
@@ -158,6 +178,10 @@ export class Tab {
   private place: PagePlace | null = null;
   private window: PageWindow | null = null;
   private full = false;
+  /** Its window filled the screen before the page did. */
+  private wasFull = false;
+  /** Something of the app lies over it, and its tab is still in front. */
+  private covered = false;
   private scaled = false;
   private dressed: ReturnType<PageTabsDeps["dress"]> | null = null;
   private appearance: PageAppearance = null;
@@ -225,7 +249,7 @@ export class Tab {
     this.dressed = deps.dress(contents, url => {
       const to = there(url);
       if (to && !this.over) deps.tell(this.owner, "browser-frame-link", { frameName: this.name, url: to });
-    });
+    }, () => this.contents === contents && this.onScreen());
     if (this.appearance) void this.dressed.appearance(this.appearance);
     this.lay();
   }
@@ -233,6 +257,7 @@ export class Tab {
   private async drop(): Promise<void> {
     const { page } = this;
     this.lift();
+    this.leavesFull();
     this.page = this.contents = null;
     this.stands = false;
     await page?.close();
@@ -249,6 +274,12 @@ export class Tab {
       }
     },
     asks: (permission, { requestingUrl, ...details }, answer) => {
+      if (permission === FULL) {
+        const may = this.onScreen();
+        if (may && !this.full) this.wasFull = this.tabs.deps.window()?.isFullScreen() ?? false;
+        answer(may);
+        return true;
+      }
       if (FREE.has(permission)) { answer(true); return true; }
       const { mediaTypes, securityOrigin } = details as { mediaTypes?: unknown; securityOrigin?: string };
       const origin = httpOrigin(requestingUrl), asked = classifyFramePermission(permission, mediaTypes), { site } = this;
@@ -348,8 +379,12 @@ export class Tab {
       // Its own link or form. What that was, only the page can say, and does so next.
       this.heldAt = performance.now();
     });
-    contents.on("enter-html-full-screen", () => { this.full = true; this.lay(); });
-    contents.on("leave-html-full-screen", () => { this.full = false; this.lay(); });
+    contents.on("enter-html-full-screen", () => { if (mine()) { const seen = this.onScreen(); this.full = true; if (seen) this.lay(); else this.leavesFull(); } });
+    contents.on("leave-html-full-screen", () => {
+      if (!mine()) return;
+      this.full = false;
+      if (this.place) this.lay(); else this.hide(this.covered);
+    });
     contents.on("render-process-gone", (_event, { reason }) => {
       if (reason === "clean-exit" || !mine()) return;
       this.set({ loading: false, arriving: false });
@@ -359,6 +394,7 @@ export class Tab {
       this.framesMoved();
       if (!mine()) return;
       this.lift();
+      this.leavesFull();
       this.page = this.contents = null;
       const closed = this.stands && !this.over && !this.shuts;
       this.stands = false;
@@ -397,6 +433,12 @@ export class Tab {
   forbids(why: PageRefused): void {
     this.unsure = true;
     if (this.stands && !this.state.arriving && !this.theirs()) return;
+    this.loses(why);
+  }
+
+  /** The page is gone, whatever it was doing. */
+  loses(why: PageRefused): void {
+    this.unsure = true;
     this.asked += 1;
     this.before = this.doing = this.held = null;
     this.set({ holds: false, signIn: null });
@@ -532,11 +574,28 @@ export class Tab {
 
   show(place: PagePlace): void {
     this.place = place;
+    this.covered = false;
     this.lay();
     this.tell();
   }
 
-  hide(): void { this.place = null; this.lift(); }
+  /** `covered`: by something of the app. In full screen it stays until the person ends that: nothing of the app is seen then. */
+  hide(covered: boolean): void {
+    this.place = null;
+    this.covered = covered;
+    if (this.full) return;
+    this.lift();
+    if (!covered) this.dressed?.outOfSight();
+  }
+
+  private onScreen(): boolean { return this.place !== null || this.covered || this.full; }
+
+  /** A page that goes in full screen doesn't say so any more, and would leave its window filling the screen for nobody. */
+  private leavesFull(): void {
+    const window = this.tabs.deps.window();
+    if (this.full && !this.wasFull && window && !window.isDestroyed()) window.setFullScreen(false);
+    this.full = false;
+  }
 
   /** The next page lies where this one was. */
   private lift(): void {
@@ -551,16 +610,17 @@ export class Tab {
 
   private readonly lay = (): void => {
     const { place, page, contents } = this, window = this.tabs.deps.window();
-    if (!place || !page || !contents || !window || window.isDestroyed()) return;
+    if (!place && !this.full) return;
+    if (!page || !contents || !window || window.isDestroyed()) return;
     if (this.window !== window) {
       this.window = window;
       window.contentView.addChildView(page.view);
       window.on("resize", this.lay);
       page.use();
     }
-    const [width = 0, height = 0] = window.getContentSize(), { bounds, scale } = place;
-    page.view.setBounds(this.full ? { x: 0, y: 0, width, height } : bounds);
-    const scales = scale !== 1 && !this.full;
+    const [width = 0, height = 0] = window.getContentSize();
+    page.view.setBounds(this.full || !place ? { x: 0, y: 0, width, height } : place.bounds);
+    const { bounds, scale } = place ?? { bounds: { width, height }, scale: 1 }, scales = scale !== 1 && !this.full;
     if (scales) {
       // It keeps the width it had, so that it looks the same when it is small.
       const size = { width: Math.round(bounds.width / scale), height: Math.round(bounds.height / scale) };
@@ -594,7 +654,8 @@ export class Tab {
     if (this.waits) clearTimeout(this.waits);
     if (this.asks) clearTimeout(this.asks);
     this.waitFor(false);
-    this.hide();
+    this.lift();
+    this.leavesFull();
     void this.page?.close();
     this.framesMoved();
   }

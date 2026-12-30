@@ -137,7 +137,7 @@ it("lays the page where its tab is, and puts it away before anything of the app 
   native.asked.length = 0;
   const menu = document.createElement("div");
   menu.setAttribute("role", "menu");
-  act(() => { publishNativeSurfaceOverlayIntent(true); expect(did("hide").length).toBeGreaterThan(0); document.body.append(menu); });
+  act(() => { publishNativeSurfaceOverlayIntent(true); expect([did("cover").length > 0, did("hide")]).toEqual([true, []]); document.body.append(menu); });
   await flush();
   expect(did("show")).toEqual([]);
   expect(host.querySelector("img")!.getAttribute("src")).toBe("data:image/png;base64,AA");

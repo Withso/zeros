@@ -8,6 +8,7 @@ import { setupContextMenu } from "../context-menu";
 import { resolveIframeFaviconDataUrl } from "../iframe-favicon";
 import { leadsHere } from "../this-computer";
 import { guardKeys } from "../window-keys";
+import { askInWindow } from "./page-questions";
 import type { PageTabsDeps } from "./page-tabs";
 import type { RemotePagesDeps } from "./remote-pages";
 
@@ -34,7 +35,7 @@ export const pageLooks = (window: () => BrowserWindow | null): Pick<PageTabsDeps
   window,
   icon: (contents, pageUrl, advertised) => resolveIframeFaviconDataUrl({ browserSession: contents.session, pageUrl, advertised }),
   picture: contents => captureBrowserSurface(contents, PICTURE_BYTES),
-  dress: (contents, openHere) => {
+  dress: (contents, openHere, onScreen) => {
     const win = window();
     if (win) {
       guardKeys(win, contents);
@@ -46,6 +47,6 @@ export const pageLooks = (window: () => BrowserWindow | null): Pick<PageTabsDeps
     }
     const colors = createBrowserAppearanceController({ debugger: contents.debugger, isAlive: () => !contents.isDestroyed() });
     contents.once("destroyed", () => colors.dispose());
-    return { appearance: to => colors.set(to) };
+    return { appearance: to => colors.set(to), ...askInWindow(contents, window, onScreen) };
   },
 });

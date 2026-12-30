@@ -52,8 +52,10 @@ function world(change: Partial<PageTabsDeps> = {}) {
   const told: Array<[string, unknown]> = [], views: Contents[] = [], opened: Array<{ home: PageHome; tab: PageTab; used: number }> = [], shown = new Set<unknown>();
   const window = Object.assign(new EventEmitter(), {
     contentView: { addChildView: (view: unknown) => { shown.add(view); }, removeChildView: (view: unknown) => { shown.delete(view); } },
-    webContents: { focus: vi.fn() }, getContentSize: () => [1200, 800], isDestroyed: () => false,
+    webContents: { focus: vi.fn() }, getContentSize: () => [1200, 800], isDestroyed: () => false, full: false,
+    isFullScreen(): boolean { return this.full; }, setFullScreen(on: boolean): void { this.full = on; },
   });
+  const seen: Array<{ now: () => boolean; gone: number }> = [];
   let closedOff: () => boolean = () => false;
   const links: ((url: string) => void)[] = [];
   const tabs = new PageTabs({
@@ -69,12 +71,12 @@ function world(change: Partial<PageTabsDeps> = {}) {
     },
     allowed: async () => {}, closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
     window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture",
-    dress: (contents, openHere) => { links.push(openHere); (contents as unknown as Contents).calls.push("dressed"); return { appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
+    dress: (contents, openHere, onScreen) => { const sight = { now: onScreen, gone: 0 }; seen.push(sight); links.push(openHere); (contents as unknown as Contents).calls.push("dressed"); return { outOfSight: () => { sight.gone += 1; }, appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
     media: null, ...change,
   });
   const state = async () => { await new Promise(done => setImmediate(done)); return told.filter(([name]) => name === REMOTE_PAGE_EVENT).at(-1)?.[1] as RemotePageState; };
   const open = async (url: string) => { const was = views.length; expect(tabs.open(owner, { ...at, url })).toBe(true); await vi.waitFor(() => expect(views.at(-1)?.calls.some(call => call.startsWith("load"))).toBe(true)); return { page: views.at(-1)!, fresh: views.length > was }; };
-  return { tabs, tab: () => tabs.get(at.tab)!, told, links, views, opened, window, shown, state, open, allow: (now: () => boolean) => { closedOff = now; } };
+  return { tabs, tab: () => tabs.get(at.tab)!, told, links, seen, views, opened, window, shown, state, open, allow: (now: () => boolean) => { closedOff = now; } };
 }
 const refuse = (w: ReturnType<typeof world>, port: number | null, reason: ConstructorParameters<typeof PageRefused>[0], resetIn?: number) => w.opened.at(-1)!.tab.refused!(port, new PageRefused(reason, resetIn));
 
@@ -363,10 +365,108 @@ it("lies over the window only while its tab shows it, keeps its width when it is
   expect(page.emulated).toBe(200);
   tab.show(place);
   expect(page.emulated).toBeNull();
-  tab.hide();
+  tab.hide(false);
   expect([w.shown.size, w.window.webContents.focus.mock.calls.length, w.window.listenerCount("resize")]).toEqual([0, 1, 0]);
   page.emit("enter-html-full-screen");
   expect(w.shown.size).toBe(0);
+});
+
+/** As Electron does it: the page asks first, and its window fills the screen with it. */
+function fills(w: ReturnType<typeof world>, page: Contents): boolean {
+  let may = false;
+  w.opened.at(-1)!.tab.asks!("fullscreen", { requestingUrl: "http://localhost:5173/" } as never, granted => { may = granted; });
+  if (!may) return false;
+  w.window.full = true;
+  page.emit("enter-html-full-screen");
+  return true;
+}
+const bounds = (w: ReturnType<typeof world>) => ([...w.shown] as Array<{ bounds: unknown[] }>).map(view => view.bounds.at(-1));
+const WHOLE = { x: 0, y: 0, width: 1200, height: 800 };
+
+it("gives the window back when a page in full screen closes itself, and the next one lies where its tab is", async () => {
+  const { w, page } = await idle(), clock = vi.spyOn(performance, "now");
+  try {
+    expect([fills(w, page), bounds(w)]).toEqual([true, [WHOLE]]);
+    const now = performance.now();
+    clock.mockImplementation(() => now + 1_500);
+    page.close();
+    await vi.waitFor(() => expect(w.views[1]?.calls).toContain("load http://localhost:5173/"));
+    expect([w.window.full, bounds(w)]).toEqual([false, [place.bounds]]);
+    w.window.emit("resize");
+    w.tab().show(place);
+    expect(bounds(w)).toEqual([place.bounds]);
+    // Whose window filled the screen before keeps it that way.
+    w.window.full = true;
+    fills(w, w.views[1]!);
+    w.tabs.close(at.tab);
+    expect([w.window.full, w.shown.size]).toEqual([true, 0]);
+  } finally { clock.mockRestore(); }
+});
+
+it.each([
+  ["its right is taken", (w: ReturnType<typeof world>) => w.tabs.moved("studio", [], ["shop"])],
+  ["its tab closes", (w: ReturnType<typeof world>) => w.tabs.close(at.tab)],
+  ["the person signs out", (w: ReturnType<typeof world>) => w.tabs.leave()],
+])("gives the window back when %s while its page is in full screen", async (_, ends) => {
+  const { w, page } = await idle();
+  fills(w, page);
+  ends(w);
+  await w.state();
+  expect([w.window.full, w.shown.size, page.gone]).toEqual([false, 0, true]);
+});
+
+it("stays in full screen while the app moves on behind it, until the person leaves that, and never begins out of sight", async () => {
+  const { w, page } = await idle();
+  fills(w, page);
+  w.tab().hide(false);
+  expect(bounds(w)).toEqual([WHOLE]);
+  w.window.emit("resize");
+  expect(bounds(w)).toEqual([WHOLE]);
+  page.emit("leave-html-full-screen");
+  expect([w.shown.size, w.window.listenerCount("resize")]).toEqual([0, 0]);
+  w.window.full = false;
+  expect([fills(w, page), w.shown.size]).toEqual([false, 0]);
+  w.tab().show(place);
+  expect(bounds(w)).toEqual([place.bounds]);
+});
+
+it("lets only a page on screen ask something, also while something of the app lies over it", async () => {
+  const { w, page } = await idle(), [sight] = w.seen as [{ now: () => boolean; gone: number }];
+  expect([sight.now(), sight.gone]).toEqual([true, 0]);
+  w.tab().hide(true);
+  expect([sight.now(), sight.gone, w.shown.size]).toEqual([true, 0, 0]);
+  w.tab().hide(false);
+  expect([sight.now(), sight.gone]).toEqual([false, 1]);
+  w.tab().show(place);
+  fills(w, page);
+  w.tab().hide(false);
+  expect([sight.now(), sight.gone]).toEqual([true, 1]);
+  page.emit("leave-html-full-screen");
+  expect([sight.now(), sight.gone]).toEqual([false, 2]);
+});
+
+it("forgets what a removed computer was trusted with, and nothing of another", async () => {
+  const w = world(), there = (tab: string, hostId: string) => w.tabs.open(owner, { ...at, tab, hostId, url: "https://localhost:5443/" });
+  const trusted = (page: Contents) => { let yes = false; page.emit("certificate-error", { preventDefault: () => {} }, "https://localhost:5443/", "ERR", { fingerprint: "one" }, (answer: boolean) => { yes = answer; }); return yes; };
+  for (const [nth, [tab, hostId]] of ([["a", "studio"], ["b", "mini"]] as const).entries()) {
+    there(tab, hostId);
+    await vi.waitFor(() => expect(w.views[nth]).toBeDefined());
+    const page = w.views[nth]!;
+    page.starts("https://localhost:5443/");
+    expect(trusted(page)).toBe(false);
+    expect([w.tabs.get(tab)!.trust(), trusted(page)]).toEqual([true, true]);
+    page.comes("https://localhost:5443/");
+  }
+  w.tabs.forget("priya", "studio");
+  expect(trusted(w.views[0]!)).toBe(true);
+  w.tabs.forget("arun", "studio");
+  expect([w.views[0]!.gone, w.views[1]!.gone, trusted(w.views[1]!)]).toEqual([true, false, true]);
+  await w.state();
+  expect(w.views).toHaveLength(2);
+  // It was added again.
+  there("a", "studio");
+  await vi.waitFor(() => expect(w.views).toHaveLength(3));
+  expect(trusted(w.views[2]!)).toBe(false);
 });
 
 it("keeps its place when its page closes itself, which brings back one that was there for a while and no other", async () => {
@@ -440,6 +540,7 @@ it("passes on a pop-up, a crash, a sign-in and what it wants of this Mac, and le
   expect([signs(), (await w.state()).signIn]).toEqual([[], "http://localhost:5173"]);
   expect([tab.signIn("http://localhost:3000", "maya", "pw"), tab.signIn("http://localhost:5173", "maya", "pw")]).toEqual([false, true]);
   expect([signs(), signs(), page.calls.at(-1)]).toEqual([["maya", "pw"], [], "reload"]);
+  tab.show(place);
   const granted: boolean[] = [], ask = (permission: string, details: object = {}) => asks!(permission, { requestingUrl: "http://localhost:5173/", ...details } as never, yes => { granted.push(yes); });
   expect([ask("fullscreen"), ask("usb"), ask("openExternal"), ask("notifications"), granted]).toEqual([true, false, false, true, [true, false]]);
   expect(said("browser-frame-permission-blocked")).toHaveLength(1);

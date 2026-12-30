@@ -175,7 +175,7 @@ export function sweepRemotePages(): void {
 
 service = new RemoteHostsService({
   online: () => net.isOnline(),
-  pages: { clear: (...what) => pages.clear(...what), keep: (...what) => pages.keep(...what), leave: () => tabs.leave(), moved: (...where) => tabs.moved(...where) },
+  pages: { clear: (...what) => { tabs.forget(...what); pages.clear(...what); }, keep: (...what) => pages.keep(...what), leave: () => tabs.leave(), moved: (...where) => tabs.moved(...where) },
   ownComputers: () => { const owner = signedInIdentity(); return owner && machinesOf(owner).adding; },
   consent: process.platform === "darwin" ? {
     devices: localDevicesAt(),
@@ -194,7 +194,7 @@ service = new RemoteHostsService({
   // Every build: a sign-out also clears what an earlier build with other computers left there.
   forgetSaved: account => {
     if (!app.isReady()) return;
-    try { pages.clear(account); } finally { forgetSavedIn(accountControllerRoot(app.getPath("userData"), account), account); }
+    try { tabs.forget(account); pages.clear(account); } finally { forgetSavedIn(accountControllerRoot(app.getPath("userData"), account), account); }
   },
 });
 
@@ -616,7 +616,7 @@ export const remoteHostsPage: CommandHandler = async (args, event) => {
       tab?.show({ bounds, scale: asked.scale * zoom });
       return !!tab;
     }
-    case "hide": tab?.hide(); return !!tab;
+    case "hide": case "cover": tab?.hide(asked.do === "cover"); return !!tab;
     case "picture": return await tab?.picture() ?? null;
     case "back": tab?.back(); return !!tab;
     case "forward": tab?.forward(); return !!tab;

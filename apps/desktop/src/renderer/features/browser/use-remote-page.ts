@@ -116,7 +116,7 @@ export function useRemotePage({ tab, folder, url, reach, appearance, openLink }:
 export function useRemotePagePlace({ tab, shown: wanted, hostRef, width }: { tab: string; shown: boolean; hostRef: RefObject<HTMLElement | null>; width?: number }): boolean {
   // Each time it was put away at once, it has to be laid anew, also when nothing covers it in the end.
   const [aways, away] = useReducer((count: number) => count + 1, 0);
-  const covered = useOverlayCover(wanted, hostRef, () => { void askRemotePage({ do: "hide", tab }); away(); });
+  const covered = useOverlayCover(wanted, hostRef, () => { void askRemotePage({ do: "cover", tab }); away(); });
   const shown = wanted && !covered;
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -142,9 +142,11 @@ export function useRemotePagePlace({ tab, shown: wanted, hostRef, width }: { tab
       cancelAnimationFrame(frame);
       sizes.disconnect();
       for (const move of moves) window.removeEventListener(move, soon, true);
-      void askRemotePage({ do: "hide", tab });
+      void askRemotePage({ do: "cover", tab });
     };
   }, [shown, aways, tab, hostRef, width]);
+  // After the one above: its tab itself went out of sight, and what the page still asks goes with it.
+  useLayoutEffect(() => wanted ? () => { void askRemotePage({ do: "hide", tab }); } : undefined, [wanted, tab]);
   return shown;
 }
 
