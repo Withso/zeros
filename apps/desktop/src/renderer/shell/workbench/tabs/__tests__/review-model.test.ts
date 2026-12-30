@@ -396,6 +396,29 @@ describe("approvingViewer", () => {
 
 describe("derivePrStatusView", () => {
   const branch = "zeros/x";
+  const armed = pr({ mergeableState: "blocked", autoMerge: { method: "squash", enabledAt: 1 } });
+  it("shows auto-merge above repository rules without counting running checks twice", () => {
+    const running = check({ status: "in_progress", conclusion: null });
+    expect(derivePrStatusView({ pr: armed, branch, checks: checks([running, running, check()]), timeline: [] }))
+      .toMatchObject({ title: "Auto-merge on", tone: "neutral", action: "cancel-auto-merge",
+        detail: "waiting for 2 checks", done: "1 check passed", blockers: [] });
+  });
+
+  it("states the review wait even when the viewer cannot cancel", () => {
+    const value = { ...armed, reviewDecision: "review_required" as const, canDisableAutoMerge: false };
+    expect(derivePrStatusView({ pr: value, branch, checks: checks([]), timeline: [] }))
+      .toMatchObject({ title: "Auto-merge on", detail: "waiting for review", action: null, blockers: [] });
+  });
+
+  it.each([
+    ["conflicts", { mergeableState: "dirty" }, []],
+    ["review", { reviewDecision: "changes_requested" }, []],
+    ["check", {}, [check({ conclusion: "failure" })]],
+  ] as const)("keeps the %s blocker and Cancel visible", (kind, patch, rows) => {
+    expect(derivePrStatusView({ pr: { ...armed, ...patch }, branch, checks: checks([...rows]), timeline: [] }))
+      .toMatchObject({ title: "Auto-merge on", action: "cancel-auto-merge", tone: "danger", blockers: [{ kind }] });
+  });
+
   it.each([[false, "Ready to merge"], [true, "Merge blocked"]] as const)(
     "derives the unstable verdict with a failed check whose required flag is %s",
     (required, title) => {

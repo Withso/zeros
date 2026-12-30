@@ -84,8 +84,11 @@ export function capturePrActionDraft(chat: Pick<ChatThread, "id" | "folder" | "c
       if (!sameDraft(original, currentDraft(chatId))) return;
       const mounted = owners.get(chatId);
       if (mounted && !mounted.clear(snapshot, designFrame)) return;
-      setLiveChatDraft(chatId, null);
-      useWorkspaceStore.getState().dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
+      const before = original?.beforeTakeBack;
+      setLiveChatDraft(chatId, mounted && before ? before : null);
+      useWorkspaceStore.getState().dispatch(before
+        ? { type: "SET_CHAT_DRAFT", chatId, draft: before }
+        : { type: "CLEAR_CHAT_DRAFT", chatId });
     },
   };
 }

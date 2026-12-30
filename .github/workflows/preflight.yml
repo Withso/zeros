@@ -536,6 +536,10 @@ jobs:
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check system and default certificates in Electron
+        if: runner.os == 'macOS'
+        run: pnpm exec electron scripts/ci/electron-system-ca.cjs
+
       - name: Open a workspace in a moved macOS app
         if: runner.os == 'macOS'
         run: pnpm exec vitest run apps/desktop/electron/__tests__/open-apps-macos.test.ts

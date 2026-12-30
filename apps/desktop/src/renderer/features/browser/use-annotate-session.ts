@@ -362,7 +362,8 @@ export function useAnnotateSession({
     [picks, pickIds],
   );
   const pickItemsRef = useRef(pickItems);
-  pickItemsRef.current = pickItems;
+  // Leaving Annotate empties the picks at once, and the note is kept after that.
+  if (annotating) pickItemsRef.current = pickItems;
 
   /** Keep the words of a note that stays open: the window may close before the note does. */
   const keepOpen = useCallback((current: AnnotateNoteDraftState) => {
@@ -624,7 +625,8 @@ export function useAnnotateSession({
   /** The items that each pin asked for, in the order of its targets. */
   const askedRef = useRef(new Map<string, string[]>());
   const questionRef = useRef("");
-  const openItems = note?.baseItems, noteKey = note?.key ?? 0;
+  // A saved note stays open when its page goes. Another page would answer about parts of its own.
+  const openItems = note && pages.key(note.pageUrl) === pageKey ? note.baseItems : undefined, noteKey = note?.key ?? 0;
   useEffect(() => {
     const specs: AnnotatePinSpec[] = [];
     askedRef.current = new Map();
@@ -646,7 +648,10 @@ export function useAnnotateSession({
     questionRef.current = question;
   }, [annotating, pageNotes, setPins, note?.noteId, noteKey, openItems]);
 
-  const onPinsStatus = useCallback((pins: PickerPinStatus[]) => {
+  const onPinsStatus = useCallback((pins: PickerPinStatus[], page?: string) => {
+    // A page can change its content before this window hears of its new address.
+    const { place: { pages: ofPlace }, pageUrl: inFront } = optionsRef.current;
+    if (page !== undefined && ofPlace.key(page) !== ofPlace.key(inFront)) return;
     const places = new Map<string, string | null>();
     for (const pin of pins) {
       const asked = askedRef.current.get(pin.id);

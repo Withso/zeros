@@ -83,6 +83,71 @@ beforeEach(() => { vi.useFakeTimers({ now: START }); });
 afterEach(() => { watch?.stop(); watch = undefined; vi.useRealTimers(); });
 
 describe("when GitHub is asked", () => {
+  it("refreshes settled rows together by PR address, including manual statuses, and skips recent window reads", async () => {
+    const h = harness([{ ...workspace("a", 1), status: "cancelled" }, workspace("b", 2), workspace("c", 3), workspace("d", 4, "fork/r")]);
+    const passed = [check("test", "success")];
+    for (const number of [1, 2, 3]) h.answer(number, passed, {}, longAgo);
+    h.answer(4, passed, {}, longAgo, "fork/r");
+    (watch = h.make()).start();
+    await minutes(5);
+    expect(h.read).toHaveBeenCalledTimes(2);
+    h.answer(2, [], { state: "merged" });
+    h.answer(3, [], { state: "closed" });
+    h.answer(4, passed, { state: "draft" }, {}, "fork/r");
+    watch.observeWindowRead(windowRead(passed));
+    await minutes(0.1);
+    watch.refreshRows();
+    watch.refreshRows();
+    await minutes(0.1);
+    expect(h.read.mock.calls.slice(2).map(([request]) => request)).toEqual([
+      { owner: "o", repo: "r", numbers: [2, 3] }, { owner: "fork", repo: "r", numbers: [4] },
+    ]);
+    expect(h.state.workspaces.map(row => row.prState)).toEqual(["ready", "merged", "closed", "draft"]);
+    h.answer(1, passed, { mergeableState: "dirty", isMergeable: false });
+    await minutes(5);
+    watch.refreshRows();
+    await minutes(0.1);
+    expect(watch.observations().find(row => row.workspaceId === "a")?.pr.mergeableState).toBe("dirty");
+  });
+
+  it("remembers a return after one minute until the last look is 90 seconds old", async () => {
+    const h = harness([workspace("a", 1), workspace("b", 2)]);
+    const passed = [check("test", "success")];
+    for (const number of [1, 2]) h.answer(number, passed, {}, longAgo);
+    (watch = h.make()).start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    h.answer(2, [], { state: "merged" });
+    await minutes(1);
+    watch.refreshRows();
+    watch.refreshRows();
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The window refreshed the first row after the return.
+    watch.observeWindowRead(windowRead(passed));
+    await vi.advanceTimersByTimeAsync(28_999);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.read.mock.calls.map(([request]) => request.numbers)).toEqual([[1, 2], [2]]);
+    expect(h.state.workspaces[1]!.prState).toBe("merged");
+    await minutes(5);
+    expect(h.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("batches twenty settled rows in two repositories over an hour without repeating announcements", async () => {
+    const rows = Array.from({ length: 20 }, (_, i) => workspace(String(i), i + 1, i < 10 ? "o/a" : "o/b"));
+    const h = harness(rows);
+    rows.forEach((_, i) => h.answer(i + 1, [check("test", "success")], {}, longAgo, i < 10 ? "o/a" : "o/b"));
+    (watch = h.make()).start();
+    await minutes(5);
+    for (let tick = 1; tick < 12; tick++) {
+      watch.refreshRows();
+      await minutes(5);
+    }
+    expect(h.read).toHaveBeenCalledTimes(24);
+    expect(h.readLimits).toHaveBeenCalledTimes(12);
+    expect(h.changed).toHaveLength(2);
+    expect(h.record).not.toHaveBeenCalled();
+  });
+
   it("looks once at every open pull request, then every two minutes only where checks still run", async () => {
     const h = harness([workspace("a", 1), workspace("b", 2), workspace("c", 3)]);
     h.answer(1, [check("test", null)]);

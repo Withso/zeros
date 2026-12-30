@@ -2,11 +2,16 @@ import { FILE_MEDIA_CHUNK_BYTES, fileMediaDescriptorSchema, type FileMediaDescri
 import { createWorkspaceMediaReader } from "./files";
 import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 
+interface DownloadOptions {
+  onProgress(received: number): void;
+  signal: AbortSignal;
+}
+
 export interface FileMediaLease {
   url: string;
   release(): void;
   /** The saved path, or null when the person cancels. */
-  download(filename: string): Promise<string | null>;
+  download(filename: string, options?: DownloadOptions): Promise<string | null>;
 }
 interface RangeRequest { sourceId: string; requestId: string; offset: number; length: number }
 type Reader = (request: RangeRequest) => Promise<string>;
@@ -33,29 +38,45 @@ export async function openWorkspaceMedia(input: { cwd: string; path: string; byt
   const descriptor = fileMediaDescriptorSchema.parse(input.media);
   const readRange = reader ?? createWorkspaceMediaReader(input.cwd), sourceId = crypto.randomUUID();
   await listen();
+  let progress: DownloadOptions["onProgress"] | undefined;
   readers.set(sourceId, async request => {
     if (!Number.isSafeInteger(request.offset) || !Number.isSafeInteger(request.length) || request.offset < 0 || request.length < 1 || request.length > FILE_MEDIA_CHUNK_BYTES || request.offset + request.length > input.bytes) throw new Error("Invalid media range");
     const result = await readRange({ path: input.path, version: descriptor.version, offset: request.offset, length: request.length });
     if (result.bytes !== request.length) throw new Error("The media file changed");
+    progress?.(request.offset + result.bytes);
     return result.base64;
   });
   let url: string;
   try { url = await nativeInvoke<string>("file_media_open", { sourceId, bytes: input.bytes, mimeType: descriptor.mimeType }); }
   catch (error) { readers.delete(sourceId); throw error; }
-  let leases = 1, released = false;
-  const release = () => {
-    if (--leases !== 0) return;
-    readers.delete(sourceId);
-    void nativeInvoke("file_media_close", { sourceId }).catch(() => {});
+  const close = () => {
+    if (readers.delete(sourceId)) void nativeInvoke("file_media_close", { sourceId }).catch(() => {});
   };
+  let released = false, downloading = false;
   return {
     url,
-    release: () => { if (!released) { released = true; release(); } },
-    download: async filename => {
-      if (released) throw new Error("The preview is closed");
-      leases++;
-      try { return await nativeInvoke<string | null>("file_media_download", { url, filename }); }
-      finally { release(); }
+    release: () => {
+      released = true;
+      if (!downloading) close();
+    },
+    download: async (filename, options) => {
+      if (released || downloading) throw new Error("The download source is unavailable");
+      if (options?.signal.aborted) return null;
+      downloading = true;
+      progress = options?.onProgress;
+      options?.signal.addEventListener("abort", close, { once: true });
+      try {
+        // The rename can win a late cancellation. Keep the confirmed saved path.
+        return await nativeInvoke<string | null>("file_media_download", { url, filename });
+      } catch (error) {
+        if (options?.signal.aborted) return null;
+        throw error;
+      } finally {
+        options?.signal.removeEventListener("abort", close);
+        progress = undefined;
+        downloading = false;
+        if (released) close();
+      }
     },
   };
 }

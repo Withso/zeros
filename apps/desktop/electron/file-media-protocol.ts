@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { basename, dirname, join } from "node:path";
 import { FILE_MEDIA_SCHEME } from "@zeros/protocol/file-media";
+import { NativeCommandError } from "@zeros/protocol/native-error";
 import { FileMediaStreams } from "./file-media-stream";
 import { recordSavedMedia } from "./media-saves";
 
@@ -51,7 +52,8 @@ export async function downloadFileMediaSource(args: Record<string, unknown>, eve
 
 /** The saved path, or null when the person cancels the save dialog. */
 export async function downloadWindowFileMedia(win: BrowserWindow, url: string, filename: string): Promise<string | null> {
-  if (!streams.owns(win.webContents.id, url) || downloads >= 2) throw new Error("Media download unavailable");
+  if (!streams.owns(win.webContents.id, url)) throw new Error("Media download unavailable");
+  if (downloads >= 2) throw new NativeCommandError("Two downloads are already running. Try again when one finishes.", "downloadLimit");
   downloads++;
   let temporary: string | undefined;
   try {

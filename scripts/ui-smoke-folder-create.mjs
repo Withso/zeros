@@ -1,7 +1,9 @@
+/* global window, getComputedStyle, localStorage, sessionStorage */
 import { GitBranch } from "@wonder-design/icons-react";
 import { designEmptyStateIcon } from "./ui-smoke-design-helpers.mjs";
 import { expect } from "@playwright/test";
 
+const gitSetupMessage = "Create sets up Git in this folder and commits its files.";
 const folder = "/fixture/To-do app";
 const snapshot = async (page) =>
   JSON.parse(await page.locator("[data-folder-state]").textContent());
@@ -47,6 +49,32 @@ const openFixture = async (page, query, confirm = true) => {
   }
 };
 
+async function checkPublishAfterRetry(page, check) {
+  await openCleanPage(page);
+  await page.evaluate(() => window.setFolderCreationFails(true));
+  const showCreate = page.getByRole("button", { name: "Show Create", exact: true });
+  const create = page.locator("section").getByRole("button", { name: "Create", exact: true });
+  const notice = page.getByText("To-do app has no remote", { exact: true });
+  await showCreate.click();
+  await page.getByRole("button", { name: "Choose project", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Open project", exact: true }).click();
+  await expect(page.getByText(gitSetupMessage)).toBeVisible();
+  await create.click();
+  await expect(page.getByText(/Couldn't create workspace: Workspace creation failed/)).toBeVisible();
+  await expect(notice).toHaveCount(0);
+
+  await page.evaluate(() => window.setFolderCreationFails(false));
+  await showCreate.click();
+  await expect(page.getByText(gitSetupMessage)).toHaveCount(0);
+  await create.click();
+  await expect(notice).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish to GitHub", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.folderWorkspaceRequests.filter(({ op }) =>
+    op === "git.initInPlace",
+  ).length)).toBe(1);
+  check("Retrying a failed workspace offers Publish after success without initializing Git twice", true);
+}
+
 export async function runCreateProjectSelectionSmoke({ page, check }) {
   await openCleanPage(page,
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-folder-workspace.html?create`,
@@ -61,6 +89,7 @@ export async function runCreateProjectSelectionSmoke({ page, check }) {
   await projectPicker.click();
   await page.getByRole("menuitem", { name: "Open project", exact: true }).click();
   await expect(projectPicker).toHaveText("To-do app");
+  await expect(page.getByText(gitSetupMessage)).toHaveCount(0);
   await expect(editor).toHaveText(prompt);
   expect((await snapshot(page)).page).toBe("create");
   expect((await snapshot(page)).chats).toEqual([]);
@@ -95,16 +124,16 @@ export async function runCreateProjectSelectionSmoke({ page, check }) {
   await projectPicker.click();
   await page.getByRole("menuitem", { name: "Open project", exact: true }).click();
   await expect(projectPicker).toHaveText("To-do app");
-  await expect(editor).toBeEmpty();
+  await expect(editor).toHaveText(prompt);
   await projectPicker.click();
   await page.getByRole("menuitem", { name: "Another project", exact: true }).click();
   await expect(editor).toHaveText(prompt);
   await projectPicker.click();
   await page.getByRole("menuitem", { name: "To-do app", exact: true }).click();
-  await editor.fill(prompt);
+  await expect(editor).toHaveText(prompt);
   expect((await snapshot(page)).page).toBe("create");
   expect((await snapshot(page)).chats).toEqual(created.chats);
-  check("Reopening a project selects it even when Create originally targeted it, without opening its existing workspace", true);
+  check("Reopening a project and switching back keeps the prompt without opening a workspace", true);
 
   await page.evaluate(() => {
     const invoke = window.__ZEROS_NATIVE__.invoke;
@@ -136,6 +165,8 @@ export async function runCreateProjectSelectionSmoke({ page, check }) {
   expect((await snapshot(page)).chats).toEqual(created.chats);
   check("Opening a project outside the composer still opens its workspace while Create is visible", true);
 
+  await checkPublishAfterRetry(page, check);
+
   const resetCreate = async () => {
     await openCleanPage(page);
     await page.getByRole("button", { name: "Show Create", exact: true }).click();
@@ -151,17 +182,42 @@ export async function runCreateProjectSelectionSmoke({ page, check }) {
       /^(workspace\.(prepareCreate|create|adoptExisting)|git\.initInPlace)$/.test(op),
     ))).toEqual([]);
   };
+  await resetCreate();
+  await page.evaluate(() => window.setFolderInspection(true, "https://github.com/example/empty", false, false));
+  await projectPicker.click();
+  await page.getByRole("menuitem", { name: "Open project", exact: true }).click();
+  await expectSelectionOnly();
+  await expect(page.getByText(gitSetupMessage)).toHaveCount(0);
+  await expect(page.getByText("To-do app has no remote")).toHaveCount(0);
+
   for (const isRepo of [false, true]) {
     await resetCreate();
     await page.evaluate((isRepo) => window.setFolderInspection(isRepo, null, false, false), isRepo);
     await projectPicker.click();
     await page.getByRole("menuitem", { name: "Open project", exact: true }).click();
     await expectSelectionOnly();
-    await page.locator("section").getByRole("button", { name: "Create", exact: true }).click();
+    await expect(page.getByText(gitSetupMessage, { exact: true })).toBeVisible();
+    const publishNotice = page.getByText("To-do app has no remote");
+    await expect(publishNotice).toHaveCount(0);
+    const create = page.locator("section").getByRole("button", { name: "Create", exact: true });
+    if (!isRepo) {
+      await page.evaluate(() => window.failFolderInitialization(true));
+      await create.click();
+      await expect(page.getByText(/Couldn't create workspace: Git initialization failed/)).toBeVisible();
+      await expect(publishNotice).toHaveCount(0);
+      expect((await snapshot(page)).chats).toEqual([]);
+      await page.evaluate(() => window.failFolderInitialization(false));
+    }
+    await create.click();
     await expect.poll(async () => (await snapshot(page)).chats.length).toBe(1);
     expect(await page.evaluate(() => window.folderWorkspaceRequests.filter(({ op }) =>
       op === "git.initInPlace",
-    ).length)).toBe(1);
+    ).length)).toBe(isRepo ? 1 : 2);
+    await expect(publishNotice).toBeVisible();
+    await expect(page.getByRole("button", { name: "Publish to GitHub", exact: true })).toBeVisible();
+    const card = page.locator("[data-above-composer]").filter({ has: publishNotice });
+    await expect.poll(() => card.evaluate(node => node.getBoundingClientRect().bottom))
+      .toBeLessThan(page.viewportSize().height - 120);
   }
   check("Plain folders and empty Git repositories defer initialization and workspace creation until submission", true);
 
@@ -457,7 +513,7 @@ export async function runFolderAutoSetupSmoke({ page, check }) {
   });
   await expect(dialog).toBeVisible();
   await expect(
-    dialog.getByText("Set up Git to create a workspace for this folder.", {
+    dialog.getByText(gitSetupMessage, {
       exact: true,
     }),
   ).toBeVisible();
@@ -576,6 +632,7 @@ export async function runFolderAutoSetupSmoke({ page, check }) {
     window.setFolderInspection(true, null, false, false),
   );
   await open.click();
+  await confirmFolderSetup(page);
   await expect
     .poll(async () => (await snapshot(page)).activeFolder)
     .toBe("/fixture/zeros/workspaces/to-do-app/ws_fixture_1");

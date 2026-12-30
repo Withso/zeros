@@ -1,3 +1,4 @@
+import { localAlertBurstKind, localAlertBursts } from "../../shared/local-agent-alerts";
 import { cloudWorkspaceDocumentTitle } from "../../shared/workspace-title";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -23,7 +24,7 @@ const agentMessages = {
   approval: "Needs your approval",
   answer: "Has a question",
   finished: "Agent finished",
-  failed: "Agent finished",
+  failed: "Agent failed",
 } satisfies Record<AgentNotificationKind, string>;
 
 /** macOS answers only when the person does, which may be never. */
@@ -46,7 +47,9 @@ export function installNotifyUser(): {
   const shown = new Map<string, { notification: Notification; turnKey?: string }>();
   const pending = new Map<string, { turnKey?: string }>();
   const shownTurns = new Set<string>();
+  const bursts = localAlertBursts();
   const closeShown = () => {
+    bursts.clear();
     pending.clear();
     for (const { notification } of shown.values()) notification.close();
     shown.clear();
@@ -71,7 +74,7 @@ export function installNotifyUser(): {
     if (shownTurns.size > SHOWN_TURNS_LIMIT) shownTurns.delete(shownTurns.keys().next().value!);
   };
   const show = async (target: NotifyUserTarget, workspaceName: string, body: string, turnKey?: string,
-    needless = () => center.isInFocusedView(target)): Promise<boolean> => {
+    needless = () => center.isInFocusedView(target), burst?: AgentNotificationKind): Promise<boolean> => {
     if (!agentNotificationsEnabled() || needless()) return false;
     const key = notifyUserViewKey(target);
     const turn = turnKey ? JSON.stringify([key, turnKey]) : null;
@@ -82,6 +85,10 @@ export function installNotifyUser(): {
     if (pending.get(key) !== attempt) return false;
     pending.delete(key);
     if (permission === "denied" || permission === "not-determined" || needless() || !Notification.isSupported()) return false;
+    if (burst && "chatId" in target && bursts.joins(burst, target.chatId)) {
+      if (turn) rememberTurn(turn);
+      return true;
+    }
     const title = `Zeros · ${workspaceName.trim() || "Workspace"}`;
     const id = notificationId(key);
     const notification = new Notification({ id, groupId: id, title, body });
@@ -220,7 +227,9 @@ export function installNotifyUser(): {
           typeof args.organizationId !== "string" || !UUID.test(args.organizationId)) throw new Error("Invalid notification.");
       target = { chatId, workspaceId: args.workspaceId, organizationId: args.organizationId };
     }
-    return show(target, text(args.workspaceName, 120, true), notifyUserBody(agentMessages[kind], chatTitle(args.chatTitle)), turnKey(args.turnId));
+    const burst = target.workspaceId ? undefined : localAlertBurstKind(kind, args.agentStarted === true, args.followedQuestion === true);
+    return show(target, text(args.workspaceName, 120, true), notifyUserBody(agentMessages[kind], chatTitle(args.chatTitle)),
+      turnKey(args.turnId), undefined, burst);
   });
   /** The bridge path: an attached app saw the worker's `attention` update. */
   setCommand("notify_user_attention", (args, event) => {

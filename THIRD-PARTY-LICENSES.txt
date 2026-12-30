@@ -3407,7 +3407,7 @@ js-tokens@4.0.0
   Source: https://github.com/lydell/js-tokens
   License documents: 2213d91c6062
 
-js-yaml@4.3.2
+js-yaml@4.3.3
   License: MIT
   Surfaces: root pnpm workspace
   Author: Vladimir Zapparov <dervus.grim@gmail.com>
@@ -5266,7 +5266,7 @@ wrappy@1.0.2
   Source: https://github.com/npm/wrappy
   License documents: 4ec3d4c66cd8
 
-ws@8.23.1
+ws@8.23.2
   License: MIT
   Surfaces: control plane, root pnpm workspace
   Author: Einar Otto Stangvik <einaros@gmail.com> (http://2x.io)
@@ -10345,8 +10345,8 @@ THE SOFTWARE.
 ================================================================================
 DOCUMENT 2b29dcfe0d64
 SHA-256: 2b29dcfe0d6471f7e8c92c5fb38c9f93edee10330937055440192f1832b1ecef
-Applies to: ws@8.23.1
-Source labels: ws@8.23.1 — LICENSE
+Applies to: ws@8.23.2
+Source labels: ws@8.23.2 — LICENSE
 ================================================================================
 
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
@@ -21380,8 +21380,8 @@ THE SOFTWARE.
 ================================================================================
 DOCUMENT a07bc24468b9
 SHA-256: a07bc24468b9654ce76a547d47a2db282d07733b715db4c73a98bd63961f9550
-Applies to: js-yaml@4.3.2
-Source labels: js-yaml@4.3.2 — LICENSE
+Applies to: js-yaml@4.3.3
+Source labels: js-yaml@4.3.3 — LICENSE
 ================================================================================
 
 (The MIT License)

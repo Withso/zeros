@@ -463,6 +463,11 @@ export function sanitizePickerPinsStatus(value: unknown): PickerPinStatus[] | nu
   return out;
 }
 
+/** The address of the page that says something, as that page has it. */
+export function pickerPageAddress(value: object): string | undefined {
+  return cleanString((value as { page?: unknown }).page, STRING_MAX) ?? undefined;
+}
+
 /** One element under a region, as the page described it. */
 export interface PickerRegionElement {
   selector: string;

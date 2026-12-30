@@ -72,10 +72,11 @@ export function reviewStepTargets(
 }
 
 /** Discussions wholly above and wholly below the viewport, each in reading
- *  order. One partly on screen is in neither list. */
+ *  order. Hidden discussions on visible lines are the first Next targets. */
 export function splitReviewStepTargets(
   targets: readonly ReviewStepTarget[],
   observed: ReviewStepObservation,
+  hideComments = false,
 ): ReviewStepSplit {
   const { viewport } = observed;
   let first: number | undefined;
@@ -92,7 +93,7 @@ export function splitReviewStepTargets(
   for (const target of targets) {
     const place = position(target, observed, first, last);
     if (place === "above") above.push(target);
-    else if (place === "below") below.push(target);
+    else if (place === "below" || hideComments) below.push(target);
   }
   return { above, below };
 }

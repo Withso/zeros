@@ -140,17 +140,21 @@ describe("SHORTCUT_CATEGORIES", () => {
     ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
   });
 
-  it("never gives two shortcuts the same keys in the same place", () => {
+  it("lists the editable message box fallback right after adding a selection", () => {
+    const rows = SHORTCUT_CATEGORIES.find(category => category.id === "chats")!.shortcuts;
+    const index = rows.findIndex(row => row.id === "add-selection-to-chat");
+    expect(rows[index + 1]).toMatchObject({ id: "focus-message-box", label: "Go to the message box", keys: ["⌘L"] });
+    expect(rows[index + 1].fixed).toBeUndefined();
+  });
+
+  it("only shares keys where context decides which command runs", () => {
     const owners = new Map<string, string[]>();
     for (const { id, keys } of SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts)) {
       for (const chord of new Set(keys.flatMap(pressedChords))) owners.set(chord, [...(owners.get(chord) ?? []), id]);
     }
     const shared = Object.fromEntries([...owners].filter(([, ids]) => ids.length > 1));
-    // Each pair is told apart by where the keyboard is: a terminal takes ⌘T and
-    // ⌘W, the composer takes the arrows, ⌥ with an arrow moves the focused
-    // header or message, and an open find bar takes ⇧⌘G. Add a pair only with
-    // such a place.
     expect(shared).toEqual({
+      "⌘L": ["add-selection-to-chat", "focus-message-box"],
       "⌘K": ["command-palette", "clear-terminal"],
       "⌘T": ["new-chat", "new-terminal"],
       "⌘W": ["close-tab", "close-terminal"],

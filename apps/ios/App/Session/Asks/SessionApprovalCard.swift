@@ -143,11 +143,19 @@ private struct SessionWayButton: View {
 
     var body: some View {
         switch way.kind {
-        case .chat:
-            Button { choose(.chat) } label: { Label("Allow for this chat", image: "lucide-message-square") }
+        case .chat(let name):
+            Button { choose(.chat) } label: {
+                Label { Text(verbatim: name) } icon: { Image("lucide-message-square") }
+            }
         case .project(let name):
             Button { choose(.option(way.option)) } label: {
-                Label { name.map { Text(verbatim: $0) } ?? Text("Allow for this project") } icon: { Image("lucide-folder") }
+                if let split = name.range(of: ": ") {
+                    Text(verbatim: String(name[..<split.lowerBound]))
+                    Text(verbatim: String(name[split.upperBound...]))
+                } else {
+                    Text(verbatim: name)
+                }
+                Image("lucide-folder")
             }
         case .command(let words):
             Button { choose(.option(way.option)) } label: {

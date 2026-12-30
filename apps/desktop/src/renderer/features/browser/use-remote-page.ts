@@ -16,7 +16,7 @@ import { useOverlayCover } from "./use-overlay-cover";
 export const askRemotePage = <T = boolean>(args: Record<string, unknown>): Promise<T | false> => nativeInvoke<T>("remote_hosts_page", args).catch(() => false as const);
 
 const none = (tab: string, url: string): RemotePageState => ({
-  tab, url, title: "", favicon: null, loading: !!url, arriving: !!url, stands: false, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, loaded: 0,
+  tab, url, title: "", favicon: null, loading: !!url, arriving: !!url, stands: false, back: false, forward: false, failed: null, refused: null, stopped: false, holds: false, signIn: null, loaded: 0,
 });
 
 /** The computer of the workspace, and whether it answers. */
@@ -84,7 +84,7 @@ export function useRemotePage({ tab, folder, url, reach, appearance, openLink }:
 
   const navigate = useCallback((to: string) => {
     latest.current.url = to;
-    setState(now => ({ ...now, url: to, loading: true, arriving: true, ...(now.url !== to && { failed: null, refused: null }) }));
+    setState(now => ({ ...now, url: to, loading: true, arriving: true, stopped: false, ...(now.url !== to && { failed: null, refused: null }) }));
     if (heard.current) open(to);
   }, [open]);
 

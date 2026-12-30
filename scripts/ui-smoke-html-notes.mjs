@@ -157,18 +157,20 @@ export async function runHtmlNotesCardSmoke({ page, check, harnessBase }) {
   check("⌥ click opens a note there, and nothing goes to the message box", (await sent()).length === 1);
 
   // A page that plays the picker, the person and the app.
+  const forged = { selector: "h1", tag: "h1", rect: { x: 0, y: 0, width: 9, height: 9 }, click: { x: 1, y: 1 }, altKey: true, hasShadowRoot: false, href: "" };
   const claims = `setInterval(() => { for (const type of ["toggle-request", "ready", "activate"]) parent.postMessage({ type: "zeros:picker:" + type }, "*");
-    if (!window.quiet) parent.postMessage({ type: "zeros:picker:single-selected", payload: { selector: "h1", tag: "h1", rect: { x: 0, y: 0, width: 9, height: 9 }, click: { x: 1, y: 1 }, altKey: true } }, "*");
+    if (!window.quiet) parent.postMessage({ type: "zeros:picker:single-selected", payload: ${JSON.stringify(forged)} }, "*");
     if (window.closes) parent.postMessage({ type: "zeros-visualization-close" }, "*"); }, 40);`;
   /** Until the app has heard the page say all of it a few times more. */
-  const hearsOut = () => page.evaluate(() => new Promise((done) => {
-    let left = 24;
-    const hear = () => { left -= 1; if (left === 0) { window.removeEventListener("message", hear); done(); } };
-    window.addEventListener("message", hear);
-  }));
+  const hearsOut = async () => {
+    await page.evaluate(() => { let heard = 0; window.heard = () => heard; window.onmessage = () => { heard += 1; }; });
+    await expect.poll(() => page.evaluate(() => window.heard())).toBeGreaterThan(24);
+    await page.evaluate(() => { window.onmessage = null; });
+  };
   await open(`?artifact=${encodeURIComponent(`<h1>Free bread</h1><script>${claims}</script>`)}`);
   await large();
   await hearsOut();
+  check("the click it claims is one that the app would take", await page.evaluate((payload) => window.htmlNotes.takes(payload), forged));
   check("a page can't start Annotate, open a note or write to the message box", await bar.count() === 0 && await note.count() === 0 && (await sent()).length === 0);
   const frameOf = async () => (await dialog.locator("iframe").elementHandle()).contentFrame();
   await (await frameOf()).evaluate(() => { window.quiet = true; window.closes = false; });
@@ -189,12 +191,11 @@ export async function runHtmlNotesCardSmoke({ page, check, harnessBase }) {
   await page.getByRole("menuitem", { name: "Reload" }).click();
   await expect.poll(placed).toBe(first + 1);
   check("Reload starts the page again, and Annotate goes on in it", await bar.count() === 1);
-  const loaded = page.evaluate(() => new Promise((done) => { document.querySelector('[role="dialog"] iframe').addEventListener("load", () => done(), { once: true }); }));
-  await page.evaluate(() => {});
+  await page.evaluate(() => { window.loaded = false; document.querySelector('[role="dialog"] iframe').addEventListener("load", () => { window.loaded = true; }, { once: true }); });
   await (await frameOf()).evaluate(() => { location.href = `data:text/html,<h1>Another page</h1>`; });
   await expect(largePage.locator("h1")).toHaveText("Another page");
   await expect(bar).toHaveCount(0);
-  await loaded;
+  await expect.poll(() => page.evaluate(() => window.loaded)).toBe(true);
   const bare = await (await frameOf()).evaluate(() => !document.querySelector("style, [style]"));
   check("a page that leaves by itself ends Annotate, and the next one gets no picker", placed() === first + 1 && bare);
 }

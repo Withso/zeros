@@ -148,6 +148,15 @@ describe("cloud request account boundaries", () => {
     await expect(editCloudV2Chat(target, "chat/1", { archived: true })).rejects.toThrow("identity");
   });
 
+  it("enables take-back only when this workspace advertises it", async () => {
+    state.session.mockResolvedValue(session);
+    const id = "11111111-1111-4111-8111-111111111111", target = { organizationId: id, workspaceId: id };
+    for (const promptTakeBack of [1, undefined, 2, "1"]) {
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: { ...v2Workspace(id, "stopped"), promptTakeBack } })));
+      expect((await getCloudWorkspaceDocument(target, "events")).capabilities.promptTakeBack).toBe(promptTakeBack === 1 ? 1 : undefined);
+    }
+  });
+
   it("enables chat edits only from a top-level chatEdits: 1 on the workspace", async () => {
     state.session.mockResolvedValue(session);
     const id = "11111111-1111-4111-8111-111111111111", target = { organizationId: id, workspaceId: id };

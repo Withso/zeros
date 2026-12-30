@@ -113,11 +113,11 @@ describe("the newest pushed commit", () => {
 it("records a merge and leaves a row in review to the check that archives", () => {
   const merged = { number: 1, state: "merged", url: "https://github.com/o/r/pull/1", title: "PR 1", baseBranch: "main", mergeableState: "unknown", isMergeable: null, mergedAt: 1 } as const;
   for (const status of ["in-review", "in-progress"] as const) {
-    insertWorkspace(row(status, { path: `${repo}/${status}`, branch: status, status, prNumber: 1, prState: "ready" }));
+    insertWorkspace(row(status, { path: `${repo}/${status}`, branch: status, status, prNumber: 1, prState: "ready", lastActiveAt: 123 }));
     pullRequestWatchPorts(host()).record(getWorkspaceById(status)!, merged);
   }
-  expect(getWorkspaceById("in-review")).toMatchObject({ prState: "merged", status: "in-review" });
-  expect(getWorkspaceById("in-progress")).toMatchObject({ prState: "merged", status: "done" });
+  expect(getWorkspaceById("in-review")).toMatchObject({ lastActiveAt: 123, prState: "merged", status: "in-review" });
+  expect(getWorkspaceById("in-progress")).toMatchObject({ lastActiveAt: 123, prState: "merged", status: "done" });
 });
 
 it("remembers the told commit in the database", () => {

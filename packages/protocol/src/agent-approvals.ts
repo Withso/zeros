@@ -1,5 +1,24 @@
 import type { PermissionOption, RequestPermissionRequest, RequestPermissionResponse } from "./agent-events";
 
+const SHELLS = new Set(["Bash", "PowerShell", "Shell"]);
+
+export function chatApprovalName(title: string, command: unknown): string {
+  if (typeof command !== "string" || !command.trim()) return "Allow for this chat";
+  // Legacy command approvals match the saved (possibly shortened) title.
+  if (title.startsWith("Run: ")) return `Yes, and don't ask again for: ${title.slice(5)}`;
+  return SHELLS.has(title) ? "Allow all commands in this chat" : "Allow for this chat";
+}
+
+export function claudeRuleName(scope: "project" | "workspace", updates: readonly {
+  rules: readonly { toolName: string; ruleContent?: string }[];
+}[]): string {
+  const rules = updates.flatMap(update => update.rules.map(({ toolName, ruleContent }) => {
+    if (!ruleContent) return toolName;
+    return SHELLS.has(toolName) ? ruleContent : `${toolName} ${ruleContent}`;
+  }));
+  return `Allow for this ${scope}${rules.length ? ": " + rules.join(", ") : ""}`;
+}
+
 const approvalMethods = [
   "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval",
   // Migrated sessions can still emit the pinned app-server's v1 requests.
@@ -51,7 +70,7 @@ function nativeCommandChoice(
     return {
       option: {
         optionId: `acceptWithExecpolicyAmendment:${index}`,
-        name: "Approve and remember command rule",
+        name: `Approve and remember command rule: ${execPolicy.join(" ")}`,
         kind: "allow_always",
       },
       decision,

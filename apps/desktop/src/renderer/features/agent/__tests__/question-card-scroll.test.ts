@@ -18,6 +18,7 @@ afterEach(() => {
 
 const longOption = (i: number) => ({
   id: `o${i}`,
+  description: "https://example.org/" + "a".repeat(256),
   label: `Option ${i}: migrate the module to the new storage layer and keep the old adapter until every caller has moved`,
 });
 
@@ -62,6 +63,15 @@ describe("a long agent question", () => {
     expect(footer.className).toContain("shrink-0");
     expect(options.contains(host.querySelector('[aria-label="Submit answer"]'))).toBe(false);
     expect(options.querySelectorAll("[data-question-option]")).toHaveLength(14);
+  });
+
+  it("wraps unbroken names and descriptions inside the option text column", () => {
+    const option = render(1).querySelector("[data-question-option]")!;
+    const { label, description } = longOption(1);
+    for (const text of [label, description]) {
+      const span = [...option.querySelectorAll("span")].find(node => node.textContent === text);
+      expect(span?.classList.contains("wrap-anywhere")).toBe(true);
+    }
   });
 
   it("brings an option picked by its number into view", () => {

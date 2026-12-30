@@ -37,7 +37,8 @@ export function listenForAnnotateKey(win: BrowserWindow): void {
     const at = contents.focusedFrame, frameName = at && htmlFrameWithKeyboard(contents);
     if (!frameName) return;
     at.executeJavaScript(IN_FIELD).then(inField => {
-      if (inField !== true) emitEvent("html-frame-toggle-annotate", { frameName });
+      // The person may have gone on while the page looked.
+      if (inField !== true && htmlFrameWithKeyboard(contents) === frameName && !waitsForShortcut(win)) emitEvent("html-frame-toggle-annotate", { frameName });
     }, () => {});
   });
 }

@@ -69,8 +69,10 @@ import { openPrOnGithub, PrBadgeMenu } from "./pr-badge-menu";
 import { isMacPlatform } from "../../platform/mac";
 import { GitStatusCard } from "./git-status-card";
 import {
+  autoMergeActions,
   deriveGitStatus,
   derivePrIslandState,
+  prMarkKind,
   PR_CHECKING_STATE,
   isActionDisabledByIslandClaim,
   isActionGatedWhileAgentWorking,
@@ -115,6 +117,7 @@ import {
   shouldRefreshPrStatusOnResume,
 } from "./pr-status-refresh";
 import { optimisticPushGeneration } from "./pr-status-optimistic";
+import { invalidateWorkspacePrRefs } from "./pr-ref-version";
 import { registerPrWorkspaceCacheForget } from "./pr-cache-forget";
 import { useDocumentActive } from "../../state/use-document-active";
 import { isCloudWorkspace, parseCloudScopedId } from "../../platform/bridge/cloud-workspace-key";
@@ -253,10 +256,9 @@ function rememberAutoMergeRefused(key: string): void {
   if (autoMergeRefused.size > 64) autoMergeRefused.delete(autoMergeRefused.values().next().value!);
 }
 
-/** "Squash and merge once required checks pass" — the method Merge when ready arms. */
 function mergeWhenReadyTooltip(allowed: PR["allowedMergeMethods"]): string {
   const method = defaultGithubMergeMethod(allowed);
-  return method ? `${GITHUB_MERGE_METHOD_LABELS[method]} once required checks pass` : "Merge once required checks pass";
+  return method ? `Auto-merge · ${GITHUB_MERGE_METHOD_LABELS[method]} once GitHub’s requirements are met` : "Auto-merge";
 }
 
 // `enabled:` hovers (not `disabled:pointer-events-none`): a disabled button
@@ -763,7 +765,8 @@ export function PrStatusIsland({
               pr: d.pr ? { ...d.pr, autoMerge: armed.autoMerge ?? { method, enabledAt: Date.now() }, canDisableAutoMerge: true } : d.pr,
               at: Date.now(),
             }));
-            toast.success(`PR #${prNumber} will merge when ready`);
+            invalidateWorkspacePrRefs([workspace.id]);
+            toast.success(`Auto-merge on for PR #${prNumber}`);
             break;
           }
           case "cancel-auto-merge": {
@@ -774,7 +777,8 @@ export function PrStatusIsland({
               enable: false,
               revision: { headSha: data.pr.headSha, baseSha: data.pr.baseSha },
             });
-            applyOptimistic((d) => ({ ...d, pr: d.pr ? { ...d.pr, autoMerge: null, canEnableAutoMerge: true } : d.pr, at: Date.now() }));
+            applyOptimistic((d) => ({ ...d, pr: d.pr ? { ...d.pr, autoMerge: null, canEnableAutoMerge: false } : d.pr, at: Date.now() }));
+            invalidateWorkspacePrRefs([workspace.id]);
             break;
           }
           case "continue": {
@@ -954,12 +958,13 @@ export function PrStatusIsland({
           checks,
       }
     : null;
-  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, {
+  const options = {
     allowContinue: localDesktop && nativeReads && canContinueOnNewBranch(workspace),
     waitForAllChecks,
     autoMerge: autoMergeSetting && githubAutoMergeReachable(workspace.id) &&
       !autoMergeRefused.has(`${dataKey}@${pr?.headSha ?? ""}`),
-  }) : null;
+  };
+  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, options) : null;
   // A raw "checking" derivation (GitHub recomputing mergeability) is masked by
   // the generation's last definitive state, so a resume never flaps the row
   // (pr-status-stability.ts). Before the first settled batch, render the durable
@@ -973,7 +978,19 @@ export function PrStatusIsland({
   const state = derived
     ? stabilizePrIslandState(stabilityKey, derived, { verdictHoldsMerge: waitForAllChecks && !!checks?.partial })
     : lastReadyHeld ? PR_CHECKING_STATE : lastState;
-  const island = state && computer ? { ...state, actions: remoteActions(state.actions, computer, { read: !!pr, conflicts: !!inputs?.status.conflicts }) } : state;
+  // A remembered verdict can outlive both the account’s opt-in and GitHub’s permission.
+  const actions = state?.actions.flatMap(action => {
+    if (action.behavior === "auto-merge" && state !== derived) {
+      return derived?.kind === "checking" && inputs ? autoMergeActions(inputs, options) : [];
+    }
+    if (action.behavior === "cancel-auto-merge" &&
+      (!pr?.autoMerge || pr.canDisableAutoMerge === false || !githubAutoMergeReachable(workspace.id))) return [];
+    return action;
+  }) ?? [];
+  const island = state && {
+    ...state,
+    actions: computer ? remoteActions(actions, computer, { read: !!pr, conflicts: !!inputs?.status.conflicts }) : actions,
+  };
 
   // Persist each freshly DERIVED render (never the fallback echoing itself,
   // never an unmasked "checking") so the next relaunch resumes from it. The
@@ -1018,14 +1035,11 @@ export function PrStatusIsland({
     return () => window.clearTimeout(timer);
   }, [observing, stabilityKey, rawKind, dataAt]);
 
-  // Publish the rendered (stabilized) kind for the top bar's workspace tabs. It
-  // is retained after unmount; a null derivation clears it, so a stale kind can't
-  // outrank the row's fresher persisted state.
-  const islandKind = island?.kind ?? null;
+  const islandKind = inputs && derived ? prMarkKind(derived.kind, inputs, waitForAllChecks) : island?.kind ?? null;
   const githubAt = data?.githubAt ?? 0;
   const isDerived = derived !== null;
   useEffect(() => {
-    if (prNumber != null) {
+    if (prNumber != null && islandKind !== undefined) {
       // Only a Local pull request has a second reader.
       publishPrIslandKind(workspace.id, prNumber, islandKind, local ? { at: githubAt, derived: isDerived } : undefined);
     }
@@ -1109,7 +1123,6 @@ export function PrStatusIsland({
 
   const tone: PrIslandTone = island?.tone ?? "neutral";
   const prWebUrl = data?.pr?.url || workspace.prUrl || null;
-  const wakingForMerge = acting?.kind === "merge" && (cloudDocument?.status === "stopped" || cloudDocument?.status === "waking");
 
   return (
     <div
@@ -1139,8 +1152,8 @@ export function PrStatusIsland({
           {island.kind === "closed" && (
             <GitPullRequestClosed className="text-red-on-bg size-3.5 shrink-0" />
           )}
-          <span className="min-w-0 truncate">{wakingForMerge ? "Waking cloud workspace…" : island.label}</span>
-          {!wakingForMerge && island.note && <span className="min-w-0 truncate font-normal">· {island.note}</span>}
+          <span className="min-w-0 truncate">{island.label}</span>
+          {island.note && <span className="min-w-0 truncate font-normal">· {island.note}</span>}
         </span>
       ) : (
         // Workspace metadata confirms this PR before detailed checks arrive.

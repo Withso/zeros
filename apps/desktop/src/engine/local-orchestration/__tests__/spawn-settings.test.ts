@@ -30,7 +30,7 @@ function parent(extra: Partial<ChatRow> = {}): ChatRow {
   };
 }
 
-const known = (id: string) => ["claude", "codex", "cursor"].includes(id);
+const known = (id: string) => ["claude", "codex", "cursor", "opencode", "antigravity"].includes(id);
 
 function resolve(requested: Parameters<typeof resolveChildSettings>[0]["requested"], from = parent(), sameFolder = true,
   extra: Partial<Parameters<typeof resolveChildSettings>[0]> = {}) {
@@ -153,6 +153,21 @@ describe("new chat settings", () => {
   it.each(["constructor", "__proto__", "toString", "unknown"])("refuses an unknown parent mode %s instead of dropping its ceiling", (mode) => {
     expect(() => resolve({ mode: "bypass" }, parent({ lastModeId: mode, permissionMode: mode }))).toThrow(/permission|mode/i);
     expect(() => resolve({}, parent({ lastModeId: mode }))).toThrow(/permission|mode/i);
+  });
+
+  it.each([["opencode", "build", "build"], ["antigravity", "default", "accept-edits"]])("translates levels for %s children", (agent, ask, auto) => {
+    expect(chatModeOf(parent({ agentId: agent, lastModeId: null, permissionMode: "auto" }))).toEqual({ modeId: ask, level: "ask" });
+    expect(resolve({ agent }, parent({ lastModeId: "default" }))).toMatchObject({ modeId: ask, level: "ask" });
+    expect(resolve({ agent })).toMatchObject({ modeId: auto, level: agent === "opencode" ? "ask" : "auto" });
+    expect(resolve({ agent }, parent({ lastModeId: "bypass" }))).toMatchObject({ level: "full", permissionMode: "danger" });
+    expect(() => resolve({ agent, mode: "wrong" })).toThrow(new RegExp(ask));
+    expect(chatModeOf(parent({ agentId: agent, lastModeId: ask, permissionMode: "danger" }), null, "ask").level).toBe("ask");
+    expect(chatModeOf(parent({ agentId: agent, lastModeId: "future", permissionMode: "danger" })).level).toBeNull();
+  });
+
+  it("does not grant a family or an unknown posture the saved ceiling", () => {
+    expect(chatModeOf(parent({ agentId: "future", lastModeId: null, permissionMode: "danger" })).level).toBeNull();
+    expect(chatModeOf(parent({ agentId: "opencode", lastModeId: "build" }), "build", "future").level).toBeNull();
   });
 
   it("reads modes from the live session first, then the row", () => {
