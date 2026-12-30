@@ -314,6 +314,62 @@ it("leaves a public site where it is, unless something of that computer stands i
   await vi.waitFor(async () => expect(await w.state()).toMatchObject({ stands: false, refused: { why: "full-terminal-required" } }));
 });
 
+it("fetches a file at a tab's address once, however often its computer or its right goes and comes", async () => {
+  const url = "http://localhost:5173/report.csv", rights = { allowed: async () => { if (gone) throw new PageRefused("full-terminal-required"); } };
+  let gone = false;
+  const w = world(rights), { page } = await w.open(url), loads = () => w.views.flatMap(({ calls }) => calls).filter(call => call === `load ${url}`).length;
+  const comes = (from: Contents) => { from.starts(url); from.settles(); };
+  page.starts(url);
+  refuse(w, 5173, "offline");
+  page.misses(url);
+  page.settles();
+  expect(await w.state()).toMatchObject({ refused: { why: "offline" } });
+  // It's asked for until the computer answers, and what comes is no page.
+  w.tab().again();
+  await vi.waitFor(() => expect(loads()).toBe(2));
+  comes(page);
+  const quiet = { url, stands: false, loading: false, arriving: false, failed: null, refused: null };
+  expect(await w.state()).toMatchObject(quiet);
+  w.tab().again();
+  w.tab().renew();
+  await w.state();
+  expect(loads()).toBe(2);
+  gone = true;
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(async () => expect(await w.state()).toMatchObject({ refused: { why: "full-terminal-required" } }));
+  w.tabs.moved("studio", ["shop"], []);
+  await w.state();
+  expect(await w.state()).toMatchObject({ refused: { why: "full-terminal-required" } });
+  gone = false;
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(async () => expect(await w.state()).toMatchObject(quiet));
+  // The person may: with Reload, and with the address.
+  w.tab().reload(false);
+  await vi.waitFor(() => expect(loads()).toBe(3));
+  comes(w.views.at(-1)!);
+  await w.open(url);
+  await vi.waitFor(() => expect(loads()).toBe(4));
+  comes(w.views.at(-1)!);
+  // Its new session is there for the next time.
+  w.allow(() => true);
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(() => expect(w.views.at(-1)!.gone).toBe(true));
+  await w.state();
+  expect([loads(), w.opened.at(-1)!.home.closedOff]).toEqual([4, undefined]);
+  w.tab().reload(false);
+  await vi.waitFor(() => expect([loads(), w.opened.at(-1)!.home.closedOff]).toEqual([5, "shop"]));
+  // A page there is one again.
+  w.views.at(-1)!.starts(url);
+  w.views.at(-1)!.comes(url);
+  w.views.at(-1)!.settles();
+  w.tab().renew();
+  expect(w.views.at(-1)!.calls).toContain("reload");
+  w.views.at(-1)!.starts(url);
+  w.views.at(-1)!.misses(url);
+  w.tab().renew();
+  await vi.waitFor(() => expect(loads()).toBe(6));
+});
+
 it("starts again by itself when the day's allowance does", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {

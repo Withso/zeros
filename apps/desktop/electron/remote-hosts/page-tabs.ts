@@ -180,6 +180,8 @@ export class Tab {
   private missed: { port: number | null; why: PageRefused } | null = null;
   /** What its tab said of the page that is still there while another is asked for. */
   private before: Pick<RemotePageState, "url" | "title" | "favicon"> | null = null;
+  /** Its address gave a file to save or nothing, and no page. */
+  private gave = false;
   private place: PagePlace | null = null;
   private window: PageWindow | null = null;
   private full = false;
@@ -224,6 +226,7 @@ export class Tab {
     const again = this.state.url === shown(url);
     if (this.state.refused) this.unsure = true;
     this.missed = null;
+    this.gave = false;
     if (this.stands && !this.state.arriving) this.before = { url: this.state.url, title: this.state.title, favicon: this.state.favicon };
     this.set({ url: shown(url), loading: true, arriving: true, signIn: null, holds: false, ...(!again && { title: "", favicon: null, failed: null, refused: null }) });
     this.waitFor(true);
@@ -321,7 +324,7 @@ export class Tab {
       const asked = this.doing !== null || !this.stands;
       this.doing = this.held = null;
       this.leaving = false;
-      if (!isSameDocument) this.missed = null;
+      if (!isSameDocument) { this.missed = null; this.gave = false; }
       this.set({ holds: false, ...(!isSameDocument && { loading: true, arriving: true, signIn: null }) });
       if (!isSameDocument) this.waitFor(asked);
     });
@@ -363,6 +366,7 @@ export class Tab {
     contents.on("did-stop-loading", () => {
       if (!mine() || this.doing?.to !== undefined) return;
       // It asked for something that isn't a page, a file to save for one, and shows what it showed before.
+      if (this.state.arriving && !this.stands) { this.gave = true; this.set({ failed: null, refused: null }); }
       this.set({ loading: false, ...(this.state.arriving && this.stays()), arriving: false, ...history() });
       if (this.stands && !this.state.favicon) this.icon(contents, []);
     });
@@ -432,6 +436,12 @@ export class Tab {
   again(): void {
     if (!this.state.refused) return;
     if (this.stands && !this.unsure) this.set({ refused: null });
+    else this.reopens();
+  }
+
+  /** By itself. A file that came isn't fetched once more for that: only the person asks for it again. */
+  private reopens(): void {
+    if (this.gave) this.set({ failed: null, refused: null });
     else this.open(this.state.url);
   }
 
@@ -461,11 +471,11 @@ export class Tab {
   moved(): void {
     this.unsure = true;
     const { contents, state: { refused }, tabs: { deps } } = this;
-    if (!contents) { if (refused) this.again(); return; }
+    if (!contents && !this.gave) { if (refused) this.again(); return; }
     const mine = ++this.asked, still = () => mine === this.asked && !this.over && this.contents === contents;
     void Promise.all([deps.allowed(this.owner, this.hostId, this.workspaceId), deps.closedOff(this.owner, this.hostId, this.workspaceId)]).then(([, closedOff]) => {
       if (!still()) return;
-      if (closedOff !== this.closedOff) return this.open(this.state.url);
+      if (closedOff !== this.closedOff) { if (this.gave) void this.drop(); return this.reopens(); }
       this.unsure = false;
       if (this.state.refused) this.again();
     }).catch(error => {
@@ -482,11 +492,11 @@ export class Tab {
   sent(): void { this.tabs.deps.downloads()?.send(this.name); }
   back(): void { this.sent(); this.does(() => this.contents?.navigationHistory.goBack()); }
   forward(): void { this.sent(); this.does(() => this.contents?.navigationHistory.goForward()); }
-  reload(hard: boolean): void { this.sent(); this.renew(hard); }
+  reload(hard: boolean): void { this.sent(); this.gave = false; this.renew(hard); }
   /** Its computer is back, or the person asked. */
   renew(hard = false): void {
-    const { state: { failed, refused, url } } = this;
-    if (!this.contents || !this.stands || failed !== null || refused) this.open(url);
+    const { state: { failed, refused } } = this;
+    if (!this.contents || !this.stands || failed !== null || refused) this.reopens();
     else this.does(() => hard ? this.contents?.reloadIgnoringCache() : this.contents?.reload());
   }
   stop(): void {
