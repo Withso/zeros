@@ -611,6 +611,37 @@ it("puts the picker into each page once it has loaded, and passes on what that s
   expect(picks()).toHaveLength(1);
 });
 
+it("stops waiting for a page that never finishes loading, as this Mac's own tabs do", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/slow"), scripts = () => page.calls.filter(call => call === "script").length;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    page.starts("http://localhost:5173/slow");
+    page.comes("http://localhost:5173/slow");
+    vi.advanceTimersByTime(29_000);
+    expect([await w.state(), scripts()]).toMatchObject([{ loading: true, loaded: 0 }, 0]);
+    vi.advanceTimersByTime(1_000);
+    expect([await w.state(), scripts()]).toMatchObject([{ loading: false, stands: true, loaded: 1 }, 1]);
+    // It finishes after all: what was picked in it stays.
+    page.settles();
+    expect([(await w.state()).loaded, scripts()]).toEqual([1, 1]);
+    // Each page has its own time, and one that is gone has none.
+    page.starts("http://localhost:5173/");
+    page.comes("http://localhost:5173/");
+    vi.advanceTimersByTime(20_000);
+    page.starts("http://localhost:5173/slow");
+    page.comes("http://localhost:5173/slow");
+    vi.advanceTimersByTime(20_000);
+    expect((await w.state()).loaded).toBe(0);
+    page.starts("http://localhost:5173/next");
+    vi.advanceTimersByTime(10_000);
+    // The next one is asked for meanwhile, and still on its way.
+    expect(await w.state()).toMatchObject({ loading: true, arriving: true, loaded: 2 });
+    page.misses("http://localhost:5173/next");
+    vi.advanceTimersByTime(60_000);
+    expect(await w.state()).toMatchObject({ stands: false, loaded: 0 });
+  } finally { vi.useRealTimers(); }
+});
+
 it("gives a picture of a part of the page and of nothing beside it, however small the page is drawn", async () => {
   const parts: unknown[] = [], w = world({ part: async (_contents, region, fit) => { parts.push([region, fit]); return { ok: true, dataUrl: "data:part" }; } });
   const { page } = await w.open("http://localhost:5173/cart");
