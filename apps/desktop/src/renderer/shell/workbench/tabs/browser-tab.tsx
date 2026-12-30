@@ -396,7 +396,10 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
 
   const bodyRef = useRef<HTMLDivElement>(null);
   const toggleFloat = () => {
-    if (floatRequested) return dockBrowserTab(floatKey);
+    if (floatRequested) {
+      dockBrowserTab(floatKey);
+      return;
+    }
     const body = bodyRef.current;
     floatBrowserTab({ scope, tabId: tab.id, viewport: body ? { width: body.clientWidth, height: body.clientHeight } : null });
     requestWorkbenchCollapse();
