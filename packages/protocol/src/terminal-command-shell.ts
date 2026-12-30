@@ -4,7 +4,8 @@
  * It is the person's own shell from the start: its first prompt runs the command, as if it was typed there, with its own job
  * control. So its files run once, and what the command changed is there afterwards. Bash and zsh have no option for that, so a
  * small program starts them with a file of ours that they read first. Nothing of the command stands in the arguments of a
- * program as it reads, since a command may look for programs by their arguments.
+ * program as it reads, since a command may look for programs by their arguments. All of ours is called `__zcmd_`, as a terminal
+ * of the app has other `__zeros_` things that stay.
  */
 import { TERMINAL_COMMAND_MARK } from "./terminal-command";
 
@@ -108,13 +109,15 @@ builtin trap '${QUIET("__zcmd_code=$?")}; __zcmd_end; __zcmd_again' EXIT
 ${TERMINAL}
 `;
 
+const ZSH_PLACES = [1, 2, 3, 4, 5, 6];
+
 /** `prompt`: read as the first of its files, or run by a shell that ends with it. */
 function zshText(mark: (what: string) => string, again: string, prompt: boolean): string {
   const run = `${around(mark, ":", again)}
 TRAPUSR2() { [ -z "\${__zcmd_stop-}" ] || return 0; __zcmd_stop=1; return 143; }
 {
   builtin printf '${mark("start")}'
-  builtin eval "$__zcmd_command"
+  builtin eval "${prompt ? `{ builtin disown ${ZSH_PLACES.map(place => `%${place}`).join(" ")}; } 2>/dev/null; ` : ""}$__zcmd_command"
   ${QUIET("__zcmd_code=$?")}
 } always {
   ${QUIET(": ${__zcmd_code=1}")}
@@ -132,8 +135,10 @@ TRAPUSR2() { [ -z "\${__zcmd_stop-}" ] || return 0; __zcmd_stop=1; return 143; }
 if [ "$__zcmd_zdotdir" ]; then ZDOTDIR=$__zcmd_zdotdir; else unset ZDOTDIR; fi; unset __zcmd_zdotdir
 __zcmd_run=${shellQuote(run)}
 # After all that a first prompt does, whatever the person's files make of its hooks, and not within a line that they ask for.
-__zcmd_early() { zle && sched +1 "$1"; }
-zmodload zsh/sched && sched +0 '__zcmd_early "\${(q)__zcmd_run}" 2>/dev/null || builtin eval "$__zcmd_run"'
+# Zsh counts what is around a program among its jobs. For the first ones of the command to be 1, 2 and so on, others keep the
+# places until it runs.
+zmodload zsh/sched && sched +0 '[[ -o monitor ]] && __zcmd_jobs=1; unsetopt monitor; ${ZSH_PLACES.map(() => "/bin/sleep 3 &").join(" ")}
+(( \${+__zcmd_jobs} )) && setopt monitor; zle 2>/dev/null || builtin eval "$__zcmd_run"'
 [[ ! -f \${ZDOTDIR:-$HOME}/.zshenv ]] || source "\${ZDOTDIR:-$HOME}/.zshenv"`;
 }
 

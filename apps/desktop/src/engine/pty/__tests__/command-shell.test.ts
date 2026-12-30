@@ -147,10 +147,11 @@ for (const shell of shells) {
         await it.ended();
         const server = Number(/server (\d+)/.exec(it.output)![1]);
         // A slow computer still throws away what is typed after the key.
-        const presses = async (after: string) => {
-          it.pty.write("\x03");
+        const answers = async (after: string) => {
           await expect.poll(() => { if (!it.shown.includes(`${after}-prompt`)) it.pty.write(`echo ${after}''-prompt\r`); return it.shown; }, { interval: 300, timeout: 10_000 }).toContain(`${after}-prompt`);
         };
+        const presses = async (after: string) => { it.pty.write("\x03"); await answers(after); };
+        await answers("the");
         await presses("first");
         it.pty.write("sleep 30\r");
         await new Promise(resolve => setTimeout(resolve, 300));
@@ -183,8 +184,9 @@ for (const shell of shells) {
           await it.ended();
           expect(it.command.end).toEqual({ exitCode });
           // A terminal shows what is typed before the prompt twice. Only what stands between the two words was printed.
+          // `_` is a shell's own last word.
           it.pty.write(fish ? "echo from-(math 0+1); functions -a | string match '__zcmd_*' | string match -v __zcmd_term; set -n | string match '__zcmd_*'; functions -q exit; echo exit-$status\r"
-            : "echo from-$((0+1)); typeset -f | grep -E '__zcmd_|^exit'; typeset -p | grep __zcmd_; trap | grep EXIT; echo exit-$((0+1))\r");
+            : "echo from-$((0+1)); typeset -f | grep -E '__zcmd_|^exit'; typeset -p | grep __zcmd_ | grep -v ' _='; trap | grep EXIT; echo exit-$((0+1))\r");
           await it.until("the answer", () => /exit-\d/.test(it.shown));
           expect(/from-1\r\n([^]*)$/.exec(it.shown)?.[1]).toMatch(/^exit-1/);
         } finally { await it.close(); }
@@ -205,6 +207,15 @@ for (const shell of shells) {
         it.pty.write(fish ? "echo path-$PATH[1]\r" : "echo path-${PATH%%:*}\r");
         await it.prints("path-/first");
       } finally { await it.close(); }
+    });
+
+    it("counts the programs that it starts in the background from one", async ({ expect }) => {
+      const ended = await run(shell, `sleep 377 & sleep 378 &\nsleep 0.3; kill %2 && kill %1 && echo both ended`);
+      expect(ended).toMatchObject({ output: expect.stringContaining("both ended\n"), exitCode: 0 });
+      // Only zsh says the numbers here.
+      expect(ended.output).toMatch(/^(\[1\] \d+\n\[2\] \d+\n)?both ended/);
+      const { output } = await run(shell, `${fish ? "jobs >/dev/null" : "jobs"}; echo none`);
+      expect(output).toBe("none\n");
     });
 
     it("stops every line at once, also when the program takes Ctrl+C itself", async ({ expect }) => {
@@ -389,7 +400,7 @@ for (const bash of shells.filter(shell => shell.endsWith("bash"))) describe.conc
     try {
       await it.ended();
       expect(it.command.end).toEqual({ exitCode: 5 });
-      it.pty.write("echo $PWD-$LEFT; set | grep -c __zcmd_; trap; echo $PROMPT_COMMAND | grep -c zeros; echo do''ne\r");
+      it.pty.write("echo $PWD-$LEFT; set | grep -c __zcmd_; trap; echo $PROMPT_COMMAND | grep -cE 'zeros|zcmd'; echo do''ne\r");
       await it.prints("done");
       expect(it.shown).toMatch(/\/usr-there\r\n0\r\n[^]*\r\n0\r\ndone/);
       expect(it.shown).not.toContain("DEBUG");
