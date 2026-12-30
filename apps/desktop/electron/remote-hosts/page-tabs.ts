@@ -7,6 +7,7 @@ import { REMOTE_PAGE_EVENT, type PageReason, type RemotePageState } from "../../
 import { frameLeaveWatchScript, parseFrameLeaveReport } from "../browser/frame-leave-asks";
 import { FramePermissionAsks, FrameSitePermissions, classifyFramePermission, type FrameMediaSystemAccess } from "../browser/frame-permissions";
 import { LocalCertificateAllowance, NoticeThrottle, SignInGate, httpOrigin, popupNoticeUrl } from "../browser/page-notices";
+import { portOf } from "./page-address";
 import { PageRefused } from "./page-line";
 import type { TabDownloads } from "../browser/tab-downloads";
 import type { PageTab, RemotePage, RemotePages } from "./remote-pages";
@@ -73,11 +74,6 @@ function there(value: string): string | null {
 const shown = (value: string): string => {
   try { const url = new URL(value); url.username = ""; url.password = ""; return url.href; } catch { return value; }
 };
-/** As its proxy names it: a port of that computer, or null. */
-function portOf(value: string): number | null {
-  const url = new URL(value), host = url.hostname.replace(/\.$/, "");
-  return host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "[::1]" ? Number(url.port) || (url.protocol === "https:" ? 443 : 80) : null;
-}
 
 export class PageTabs {
   private readonly tabs = new Map<string, Tab>();
@@ -269,7 +265,7 @@ export class Tab {
     this.leavesFull();
     this.page = this.contents = null;
     this.stands = false;
-    await page?.close();
+    await page?.close(false);
   }
 
   private readonly hooks: PageTab = {

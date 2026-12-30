@@ -62,8 +62,8 @@ function world(change: Partial<RemotePagesDeps<View>> = {}, root = mkdtempSync(p
   };
   const pages = new RemotePages(deps), list = () => JSON.parse(readFileSync(path.join(root, "pages.json"), "utf8")) as (PageHome & { name: string; gone?: true })[];
   cleanups.push(() => Promise.all(views.map(view => view.webContents?.close())));
-  /** A file that begins to load in the session made first. */
-  const loads = () => { const item = new EventEmitter(); [...sessions.values()][0]!.emit("will-download", {}, item); return item; };
+  /** A file that begins to load in the session made first, from the page made last. */
+  const loads = (url = "http://localhost:5173/report.csv") => { const item = Object.assign(new EventEmitter(), { getURL: () => url }); [...sessions.values()][0]!.emit("will-download", {}, item, views.at(-1)?.webContents); return item; };
   return { root, pages, log, views, sessions, proxies, list, loads, reached: () => { const was = reached; reached = []; return was; }, folders: () => readdirSync(partitions), get routes() { return routes; } };
 }
 interface Handlers {
@@ -189,12 +189,38 @@ describe.runIf(process.platform !== "win32")("the session of another computer's 
     w.log.length = 0;
     await page.close();
     expect(w.log).toEqual(["page closed"]);
-    await expect(w.routes.computer(5173)).rejects.toMatchObject({ reason: "offline" });
+    await expect(w.routes.computer(3000)).rejects.toMatchObject({ reason: "offline" });
     first.emit("done");
     await settled();
     expect(w.log).toEqual(["page closed"]);
     second.emit("done");
     await vi.waitFor(() => expect(w.log).toEqual(["page closed", "nowhere", "connections closed", "port free"]));
+  });
+
+  it("lets a file that broke off come again from where it was, also when its page is gone", async () => {
+    const w = world(), shop = await w.pages.open(studio, "shop"), file = w.loads("http://app.localhost:5173/big.zip"), secure = w.loads("https://127.0.0.1/a.zip");
+    for (const url of ["blob:http://localhost:3000/1", "data:,hi", "https://files.example/b.zip"]) w.loads(url);
+    await w.pages.open(studio, "blog").then(blog => { w.loads("http://localhost:4000/c.zip"); return blog.close(); });
+    await shop.close();
+    w.reached();
+    for (const port of [5173, 443, 4000]) await w.routes.computer(port);
+    await settled();
+    expect(w.reached()).toEqual(["arun studio shop:5173", "arun studio shop:443", "arun studio blog:4000"]);
+    for (const port of [3000, 80]) await expect(w.routes.computer(port), String(port)).rejects.toMatchObject({ reason: "offline" });
+    file.emit("done");
+    secure.emit("done");
+    await expect(w.routes.computer(5173)).rejects.toMatchObject({ reason: "offline" });
+    await settled();
+    expect(w.reached()).toEqual([]);
+  });
+
+  it("lets it come again from nowhere once its page had to go", async () => {
+    // By now its workspace may be a closed-off one, where this address is another file.
+    const w = world(), page = await w.pages.open(studio, "shop");
+    w.loads();
+    await page.close(false);
+    await expect(w.routes.computer(5173)).rejects.toMatchObject({ reason: "offline" });
+    expect(w.reached()).toEqual([]);
   });
 
   it("goes on over the same way out when a page comes while a file loads, and stays for that page", async () => {

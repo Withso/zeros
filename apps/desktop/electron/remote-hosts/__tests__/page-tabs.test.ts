@@ -57,7 +57,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
   });
   const seen: Array<{ now: () => boolean; gone: number }> = [];
   let closedOff: () => boolean = () => false;
-  const links: ((url: string) => void)[] = [], files: unknown[][] = [];
+  const links: ((url: string) => void)[] = [], files: unknown[][] = [], closes: boolean[] = [];
   const tabs = new PageTabs({
     pages: {
       leave: () => {},
@@ -66,7 +66,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
         views.push(contents);
         opened.push(entry);
         const bounds: unknown[] = [];
-        return { view: { get webContents() { return contents.gone ? undefined : contents; }, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async () => contents.close() };
+        return { view: { get webContents() { return contents.gone ? undefined : contents; }, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async goesOn => { closes.push(goesOn ?? true); contents.close(); } };
       },
     },
     downloads: () => ({ watchPage: (contents, name, account) => { files.push(["watch", name, account, views.indexOf(contents as unknown as Contents)]); }, closeTabs: names => { files.push(["no", ...names]); }, leavePages: signedOut => { files.push(["leave", signedOut]); }, send: name => { files.push(["sent", name]); } }),
@@ -77,7 +77,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
   });
   const state = async () => { await new Promise(done => setImmediate(done)); return told.filter(([name]) => name === REMOTE_PAGE_EVENT).at(-1)?.[1] as RemotePageState; };
   const open = async (url: string) => { const was = views.length; expect(tabs.open(owner, { ...at, url })).toBe(true); await vi.waitFor(() => expect(views.at(-1)?.calls.some(call => call.startsWith("load"))).toBe(true)); return { page: views.at(-1)!, fresh: views.length > was }; };
-  return { tabs, tab: () => tabs.get(at.tab)!, told, links, files, seen, views, opened, window, shown, state, open, allow: (now: () => boolean) => { closedOff = now; } };
+  return { tabs, tab: () => tabs.get(at.tab)!, told, links, files, closes, seen, views, opened, window, shown, state, open, allow: (now: () => boolean) => { closedOff = now; } };
 }
 const refuse = (w: ReturnType<typeof world>, port: number | null, reason: ConstructorParameters<typeof PageRefused>[0], resetIn?: number) => w.opened.at(-1)!.tab.refused!(port, new PageRefused(reason, resetIn));
 
@@ -213,6 +213,9 @@ it("ends what the page still asked when its workspace becomes a closed-off one",
   w.tabs.moved("studio", ["shop"], []);
   await vi.waitFor(() => expect(w.views).toHaveLength(2));
   expect(w.files).toEqual([["no", at.tab], ["watch", at.tab, "arun", 1]]);
+  // Nor may a file of the old one that breaks off come again: from there it would be another. One of a closed tab may.
+  w.tabs.close(at.tab);
+  expect(w.closes).toEqual([false, true]);
 });
 
 it("says why there is no page: a right, the allowance, an address, or a server that doesn't answer", async () => {
