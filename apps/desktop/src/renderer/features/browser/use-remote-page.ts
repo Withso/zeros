@@ -16,7 +16,7 @@ import { useOverlayCover } from "./use-overlay-cover";
 export const askRemotePage = <T = boolean>(args: Record<string, unknown>): Promise<T | false> => nativeInvoke<T>("remote_hosts_page", args).catch(() => false as const);
 
 const none = (tab: string, url: string): RemotePageState => ({
-  tab, url, title: "", favicon: null, loading: !!url, arriving: !!url, stands: false, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null,
+  tab, url, title: "", favicon: null, loading: !!url, arriving: !!url, stands: false, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, loaded: 0,
 });
 
 /** The computer of the workspace, and whether it answers. */
@@ -113,11 +113,12 @@ export function useRemotePage({ tab, folder, url, reach, appearance, openLink }:
 
 /** Lays the page over the host while `shown`, and none of the app's own overlays lies there. False: it is out of sight.
  * `width`: what the page is laid out for, when it is drawn smaller than that. */
-export function useRemotePagePlace({ tab, shown: wanted, hostRef, width }: { tab: string; shown: boolean; hostRef: RefObject<HTMLElement | null>; width?: number }): boolean {
+export function useRemotePagePlace({ tab, shown: wanted, aside = false, hostRef, width }: { tab: string; shown: boolean; /** Its picture is there instead. */ aside?: boolean; hostRef: RefObject<HTMLElement | null>; width?: number }): boolean {
   // Each time it was put away at once, it has to be laid anew, also when nothing covers it in the end.
   const [aways, away] = useReducer((count: number) => count + 1, 0);
-  const covered = useOverlayCover(wanted, hostRef, () => { void askRemotePage({ do: "cover", tab }); away(); });
-  const shown = wanted && !covered;
+  const covered = useOverlayCover(wanted && !aside, hostRef, () => { void askRemotePage({ do: "cover", tab }); away(); });
+  const shown = wanted && (aside || !covered), stands = useRef(aside), again = useRef(() => {});
+  stands.current = aside;
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!shown || !host) return;
@@ -126,7 +127,7 @@ export function useRemotePagePlace({ tab, shown: wanted, hostRef, width }: { tab
       const rect = host.getBoundingClientRect();
       if (rect.width < 1 || rect.height < 1) return;
       const bounds = { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) };
-      const place = { bounds, scale: width ? Math.min(5, Math.max(0.05, rect.width / width)) : 1 }, words = JSON.stringify(place);
+      const place = { bounds, scale: width ? Math.min(5, Math.max(0.05, rect.width / width)) : 1, ...(stands.current && { aside: true }) }, words = JSON.stringify(place);
       if (words === last) return;
       last = words;
       void askRemotePage({ do: "show", tab, ...place });
@@ -138,21 +139,93 @@ export function useRemotePagePlace({ tab, shown: wanted, hostRef, width }: { tab
     const moves = ["resize", "scroll", "transitionend", "transitioncancel"] as const;
     for (const move of moves) window.addEventListener(move, soon, true);
     lay();
+    again.current = lay;
     return () => {
+      again.current = () => {};
       cancelAnimationFrame(frame);
       sizes.disconnect();
       for (const move of moves) window.removeEventListener(move, soon, true);
       void askRemotePage({ do: "cover", tab });
     };
   }, [shown, aways, tab, hostRef, width]);
+  useLayoutEffect(() => again.current(), [aside]);
   // After the one above: its tab itself went out of sight, and what the page still asks goes with it.
   useLayoutEffect(() => wanted ? () => { void askRemotePage({ do: "hide", tab }); } : undefined, [wanted, tab]);
-  return shown;
+  return shown && !aside;
+}
+
+/** A page whose picture doesn't come stands still without a new one. */
+const STILL_MS = 400;
+/** From one picture of it to the next: a page can give a reason for one at any time. */
+const AGAIN_MS = 250;
+/** The picture goes on lying under the page, until that is surely back. */
+const BACK_MS = 150;
+const LIVE = { still: false, picture: null as string | null };
+
+/** Stands the page still for as long as `wanted`: it shows until a picture of it can take its place. That one follows what its
+ * picker marks (`onMarks`), and its size, for as long as somebody sees it (`seen`). */
+export function useRemotePageStill({ tab, wanted, seen, hostRef, onMarks }: {
+  tab: string; wanted: boolean; seen: boolean; hostRef: RefObject<HTMLElement | null>; onMarks: (listener: () => void) => () => void;
+}): typeof LIVE {
+  const [now, setNow] = useState(LIVE), sees = useRef(seen), goOn = useRef(() => {});
+  sees.current = seen;
+  useEffect(() => {
+    if (!wanted) return;
+    let over = false, taking = false, again = false, pause: ReturnType<typeof setTimeout> | undefined;
+    const stand = (picture: string | null) => { if (!over) setNow(before => ({ still: true, picture: picture ?? before.picture })); };
+    const late = setTimeout(stand, STILL_MS, null);
+    const take = async () => {
+      if (taking || !sees.current || document.hidden) { again = true; return; }
+      taking = true;
+      again = false;
+      const taken = await askRemotePage<string | null>({ do: "picture", tab, drawn: true });
+      if (taken) await decoded(taken);
+      clearTimeout(late);
+      stand(taken || null);
+      if (!over) pause = setTimeout(() => { taking = false; goOn.current(); }, AGAIN_MS);
+    };
+    const more = goOn.current = () => { if (again) void take(); };
+    document.addEventListener("visibilitychange", more);
+    void take();
+    const stop = onMarks(() => void take()), host = hostRef.current;
+    let width = host?.clientWidth, height = host?.clientHeight;
+    const sizes = new ResizeObserver(() => {
+      if (host?.clientWidth === width && host?.clientHeight === height) return;
+      width = host?.clientWidth;
+      height = host?.clientHeight;
+      void take();
+    });
+    if (host) sizes.observe(host);
+    return () => {
+      over = true;
+      goOn.current = () => {};
+      document.removeEventListener("visibilitychange", more);
+      clearTimeout(late);
+      clearTimeout(pause);
+      stop();
+      sizes.disconnect();
+      setNow(({ picture }) => ({ still: false, picture }));
+    };
+  }, [tab, wanted, hostRef, onMarks]);
+  useEffect(() => { if (seen) goOn.current(); }, [seen]);
+  const { still, picture } = now;
+  useEffect(() => {
+    if (still || !picture) return;
+    const back = setTimeout(setNow, BACK_MS, LIVE);
+    return () => clearTimeout(back);
+  }, [still, picture]);
+  return now;
+}
+
+async function decoded(picture: string): Promise<void> {
+  const image = new Image();
+  image.src = picture;
+  await image.decode?.().catch(() => {});
 }
 
 /** What the page looks like, for the moments something of the app lies over it. */
 export function useRemotePagePicture({ tab, page, shown }: { tab: string; page: string | null; shown: boolean }): string | null {
-  const [picture, setPicture] = useState<string | null>(null), of = useRef<string | null>(null);
+  const [picture, setPicture] = useState<string | null>(null), of = useRef<string | null>(null), next = useRef(0);
   useEffect(() => {
     if (page === null) {
       of.current = null;
@@ -161,12 +234,17 @@ export function useRemotePagePicture({ tab, page, shown }: { tab: string; page: 
     }
     if (shown && of.current === page) return;
     let over = false;
-    void askRemotePage<string | null>({ do: "picture", tab }).then(taken => {
+    const take = async () => {
+      next.current = performance.now() + AGAIN_MS;
+      const taken = await askRemotePage<string | null>({ do: "picture", tab });
       if (over || !taken) return;
       of.current = page;
       setPicture(taken);
-    });
-    return () => { over = true; };
+    };
+    const wait = next.current - performance.now();
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    if (wait > 0) soon = setTimeout(() => void take(), wait); else void take();
+    return () => { over = true; clearTimeout(soon); };
   }, [tab, page, shown]);
   return picture;
 }

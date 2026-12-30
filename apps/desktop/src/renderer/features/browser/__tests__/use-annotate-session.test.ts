@@ -8,6 +8,7 @@ import { useWorkspaceStore } from "../../../state/workspace-store";
 import {
   clearPendingFileDeliveriesForTesting,
   hasPendingFileDelivery,
+  registerLiveChatFileStager,
 } from "../../agent/composer-file-attachment-delivery";
 import {
   ANNOTATE_NOTES_MAX,
@@ -255,6 +256,65 @@ describe("Annotate session", () => {
     const undo = session.card?.actions?.[0];
     act(() => undo?.onClick());
     expect(annotateNotesFor(SCOPE)).toHaveLength(1);
+  });
+
+  /** A saved note about "First", open again with more words in front. */
+  const change = (words: string) => {
+    act(() => setAnnotateMultiEdit(true));
+    picksNow([pick("#h2", 0)], "click");
+    type("First ");
+    act(() => session.submitNote());
+    picksNow([], "clear");
+    act(() => session.openListedNote(annotateNotesFor(SCOPE)[0]!));
+    draw();
+    if (words) type(words);
+  };
+  const sent = async () => {
+    const files: File[] = [];
+    registerLiveChatFileStager("chat-1", (delivery) => { files.push(...delivery.files); return true; })();
+    return new Promise<string>((done) => {
+      const reader = new FileReader();
+      reader.onload = () => done(String(reader.result));
+      reader.readAsText(files.find((file) => file.type.startsWith("text/"))!);
+    });
+  };
+  const words = () => annotateNotesFor(SCOPE).map((note) => note.segments.map((part) => part.type === "text" ? part.text : "").join("").trim());
+
+  it("sends a saved note as it stands while it is changed, and Undo brings those words back", async () => {
+    change("Twice as large. ");
+    expect(words()).toEqual(["First"]);
+    act(() => session.sendNotes());
+    expect(await sent()).toContain("Twice as large. First");
+    expect([words(), session.note]).toEqual([[], null]);
+    act(() => session.card?.actions?.[0]?.onClick());
+    expect(words()).toEqual(["Twice as large. First"]);
+  });
+
+  it("leaves the change open when no chat takes it", () => {
+    change("Twice as large. ");
+    useWorkspaceStore.setState({ activeChatId: null } as never);
+    act(() => session.sendNotes());
+    expect([words(), noteText().trim()]).toEqual([["First"], "Twice as large. First"]);
+    act(() => session.submitNote());
+    expect(words()).toEqual(["Twice as large. First"]);
+  });
+
+  it("sends the words that were saved when everything is deleted in the note", async () => {
+    change("");
+    act(() => {
+      session.editorRef.current!.setSegments([]);
+      session.onNoteChange([]);
+    });
+    act(() => session.sendNotes());
+    expect(await sent()).toContain("First");
+  });
+
+  it("closes a note that is cleared while it is changed, and Undo brings the change back", () => {
+    change("Twice as large. ");
+    act(() => session.clearNotes());
+    expect([words(), session.note]).toEqual([[], null]);
+    act(() => session.card?.actions?.[0]?.onClick());
+    expect(words()).toEqual(["Twice as large. First"]);
   });
 
   it("steps back with Esc: note, then picks, then the mode", () => {
@@ -617,6 +677,24 @@ describe("Annotate session regions", () => {
     await settle();
     expect(hasPendingFileDelivery("chat-1")).toBe(true);
     expect(session.note).toBeNull();
+  });
+
+  it("sends the notes right after a move in one of them once the new screenshot is in", async () => {
+    act(() => setAnnotateMultiEdit(true));
+    await dragRegion();
+    type("Here ");
+    act(() => session.submitNote());
+    act(() => session.openListedNote(annotateNotesFor(SCOPE)[0]!));
+    draw();
+    await dragRegion({ x: 200, y: 30, width: 40, height: 40 });
+    const [, id] = regionItemIds();
+    const release = deferredCapture();
+    act(() => session.moveRegion(id, { x: 60, y: 30, width: 100, height: 60 }));
+    act(() => session.sendNotes());
+    expect(hasPendingFileDelivery("chat-1")).toBe(false);
+    release();
+    await settle();
+    expect([hasPendingFileDelivery("chat-1"), session.note, annotateNotesFor(SCOPE)]).toEqual([true, null, []]);
   });
 
   it("takes one screenshot at a time, so a second region keeps its picture", async () => {
