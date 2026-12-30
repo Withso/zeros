@@ -930,6 +930,9 @@ async function diskBlobOid(cwd: string, path: string, lfs: boolean): Promise<str
   return oid;
 }
 
+/** File names for Git, which takes "[id].txt" for a pattern otherwise. */
+const literal = (paths: readonly string[]) => paths.map(path => `:(literal)${path}`);
+
 function turnPath(cwd: string, relative: string): string {
   const root = nodePath.resolve(cwd), target = nodePath.resolve(root, relative);
   if (target === root || !target.startsWith(root + nodePath.sep) || nodePath.relative(root, target).split(nodePath.sep).includes(".git"))
@@ -1127,7 +1130,7 @@ export async function turnPatch(
   try {
     const { stdout } = await runGit(
       cwd,
-      ["-c", "core.quotePath=false", "diff", "--no-color", "-U3", pre, post, "--", ...paths],
+      ["-c", "core.quotePath=false", "diff", "--no-color", "-U3", pre, post, "--", ...literal(paths)],
       { maxBufferBytes: 64 * 1024 * 1024 },
     );
     return stdout;
@@ -1221,7 +1224,7 @@ function resetHost(cwd: string, chatId: string, identities?: ReadonlySet<string>
     restoreIndex: async (path, revision) => {
       // An older snapshot can hold the real file, and that is never staged.
       if (await isLfs(path) && !isLfsStandIn(await blobBytes(cwd, (await blobOid(cwd, revision, path))!))) return;
-      await runGit(cwd, ["restore", `--source=${revision}`, "--staged", "--", path]);
+      await runGit(cwd, ["restore", `--source=${revision}`, "--staged", "--", ...literal([path])]);
     },
     removeIndex: path => runGit(cwd, ["update-index", "--force-remove", "--", path]),
     readDiskText: path => readDiskText(cwd, path),

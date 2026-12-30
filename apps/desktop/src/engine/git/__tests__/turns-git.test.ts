@@ -1227,6 +1227,25 @@ PATCH"`;
     expect(stillStaged.trim()).toBe(stagedOid.trim()); // untouched
   });
 
+  it("takes file names literally when it unstages a file and when it shows its changes", async () => {
+    // To Git, "b/[id].txt" is also a pattern, and "b/i.txt" matches it.
+    const git = async (...args: string[]) => (await exec("git", args, { cwd: root })).stdout;
+    const odd = "b/[id].txt", sibling = "b/i.txt";
+    await mkdir(path.join(root, "b"));
+    for (const file of [odd, sibling]) await writeFile(path.join(root, file), "base\n");
+    await git("add", "-A");
+    await git("commit", "-qm", "base");
+    const pre = await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"), { largeFiles: [] });
+    for (const file of [odd, sibling]) await writeFile(path.join(root, file), "changed\n");
+    await git("add", "-A");
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "t", "post"), { largeFiles: [] });
+
+    expect(await turnPatch(root, pre!, post!, [odd])).not.toContain(sibling);
+    const res = await applyTurnSpanReset(root, "c", [{ paths: [odd], preSnapshot: pre, postSnapshot: post }]);
+    expect(res.applied).toMatchObject([{ path: odd, result: "restored" }]);
+    expect(await git("status", "--porcelain")).toBe(`M  ${sibling}\n`);
+  });
+
   it("span reset records a post-reset snapshot (undo's merge base)", async () => {
     await writeFile(path.join(root, "a.txt"), "before\n");
     const pre = await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"), { largeFiles: [] });
