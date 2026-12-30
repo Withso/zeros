@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { dueCommandTerminals, stopTerminalCommand, TERMINAL_COMMAND_STOP_KEY, TerminalCommand, type HiddenCommandTerminal, type TerminalCommandPart } from "@zeros/protocol/terminal-command";
+import { dueCommandTerminals, stopTerminalCommand, TerminalCommand, type HiddenCommandTerminal, type TerminalCommandPart } from "@zeros/protocol/terminal-command";
+import { TERMINAL_COMMAND_STOP_KEY } from "@zeros/protocol/terminal-command-shell";
 import { IDLE_TERMINAL_LINE, TERMINAL_BUFFER, TERMINAL_PAGE, TerminalLimitError, WORKSPACE_TERMINALS, type TerminalChange, type TerminalQuery } from "../../../shared/remote-terminal-contract";
 
 export interface IsolatedPty {
@@ -17,7 +18,7 @@ export interface IsolatedPty {
   force?(): void;
   onExit(cb: (code?: number | null) => void): void;
 }
-/** Runs first (`commandShellArgs`). A shell that can't throws. */
+/** Runs first (`commandShellLaunch`). A shell that can't throws. */
 export interface ShellCommand { text: string; token: string }
 export type IsolatedShell = (directory: string, size: { cols: number; rows: number }, authorized: () => boolean, command?: ShellCommand) => IsolatedPty;
 export interface HostTerminalScope {
@@ -198,7 +199,8 @@ export class HostTerminals {
 
   private runsFull(scope: HostTerminalScope) {
     const key = owner(scope), runs = [...this.running.values()].filter(shell => shell.hidden() && !shell.over());
-    return runs.length >= HOST_RUNS || runs.filter(shell => shell.owner === key).length >= WORKSPACE_RUNS;
+    if (runs.filter(shell => shell.owner === key).length >= WORKSPACE_RUNS) return "workspace-run-limit" as const;
+    return runs.length >= HOST_RUNS ? "host-run-limit" as const : undefined;
   }
 
   private async makeRoom(scope: HostTerminalScope, allowed: () => boolean) {
@@ -236,7 +238,8 @@ export class HostTerminals {
     // Count even shells still starting or exiting. Reserve the slot before awaiting readiness.
     const key = owner(scope);
     const who = person(scope);
-    if (options.command !== undefined && this.runsFull(scope)) throw unavailable();
+    const crowded = options.command === undefined ? undefined : this.runsFull(scope);
+    if (crowded) throw new TerminalLimitError(crowded);
     if (options.command === undefined && options.lifetimeMs === undefined && !this.replacing.has(who) && (this.workspaceFull(scope) || this.hostFull())) {
       this.replacing.set(who, undefined);
       try { await this.makeRoom(scope, authorized); }

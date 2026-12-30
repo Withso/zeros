@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  commandShell, dueCommandTerminals, stopTerminalCommand, TerminalCommand, type HiddenCommandTerminal, type TerminalCommandPart,
+  dueCommandTerminals, stopTerminalCommand, TerminalCommand, type HiddenCommandTerminal, type TerminalCommandPart,
 } from "@zeros/protocol/terminal-command";
+import { commandShell, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
 import type { PtyExitReason } from "@zeros/protocol/messages";
 import { worktreesRoot } from "../git/state";
 import type { TransportClient } from "../transport/types";
 import { pickShell } from "./shell-setup";
+import { endTerminalPrograms } from "./terminal-programs";
 
 /** Whether this computer's terminals can start with a command. */
 export const startsCommands = (): boolean => process.platform !== "win32" && commandShell(pickShell()) !== null;
@@ -120,7 +122,7 @@ export class CommandTerminals {
     stopTerminalCommand(terminal.command, {
       signal: () => {
         const pid = this.shells.pid(sessionId);
-        try { if (pid) process.kill(pid, "SIGTERM"); } catch { /* it is over */ }
+        try { if (pid) process.kill(pid, TERMINAL_COMMAND_STOP_SIGNAL); } catch { /* it is over */ }
       },
       write: data => this.shells.write(sessionId, data),
       kill: () => this.end(terminal),
@@ -129,6 +131,8 @@ export class CommandTerminals {
 
   /** Ends the shell and everything it started. What the command printed stays. */
   private end(terminal: CommandTerminal): void {
+    const pid = this.shells.pid(terminal.sessionId);
+    if (pid) endTerminalPrograms(pid);
     this.shells.kill(terminal.sessionId);
     this.exited(terminal.sessionId, null);
   }

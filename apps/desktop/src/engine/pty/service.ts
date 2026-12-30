@@ -49,7 +49,7 @@ export interface PtySpawnRequest {
   interactive?: boolean;
   /** The one-shot command reads end-of-file, so a prompt fails instead of waiting; output stays on the terminal. */
   noInput?: boolean;
-  /** The person's interactive shell runs this first, then is an ordinary terminal (`commandShellArgs`). */
+  /** The person's interactive shell runs this first, then is an ordinary terminal (`commandShellLaunch`). */
   startCommand?: { text: string; token: string };
   /** Setup and Run scripts use sh syntax, so a non-POSIX login shell is replaced for them. */
   repositoryScript?: boolean;

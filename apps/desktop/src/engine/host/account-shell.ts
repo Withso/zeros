@@ -2,8 +2,9 @@ import { linuxWorkload } from "./linux-workload";
 import { shellIdle, terminalMark } from "./terminal-activity";
 import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { commandShell, commandShellArgs } from "@zeros/protocol/terminal-command";
+import { commandShell, commandShellLaunch, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
 import { buildLoginArgs, pickShell } from "../pty/shell-setup";
+import { endTerminalPrograms } from "../pty/terminal-programs";
 import { spawnPty } from "./host-pty";
 import type { HostGithubCommands } from "./github-commands";
 import type { IsolatedShell } from "./terminals";
@@ -29,12 +30,12 @@ export const accountShell = (github: Pick<HostGithubCommands, "terminal"> | null
   Object.assign(env, mark);
   const through = github?.terminal(shell, env);
   const inside = through?.env ?? env, plain = [...buildLoginArgs(), ...through?.args ?? []];
-  const args = command ? commandShellArgs(shell, plain, command.text, command.token, { prompt: inside.PROMPT_COMMAND }) : plain;
-  if (!args) throw new Error("terminal-unavailable");
-  const pty = spawnPty(...linuxWorkload(shell, args), { ...size, cwd, env: inside, name: env.TERM });
+  const launch = command ? commandShellLaunch(shell, plain, command.text, command.token) : { file: shell, args: plain };
+  if (!launch) throw new Error("terminal-unavailable");
+  const pty = spawnPty(...linuxWorkload(launch.file, launch.args), { ...size, cwd, env: inside, name: env.TERM });
   let force: NodeJS.Timeout | undefined, hungUp = false;
-  // What such a command started shares the shell's group. It ends with it, also when it ignores a hangup.
-  const everything = () => { if (command) try { process.kill(-pty.pid, "SIGKILL"); } catch { /* Nothing is left. */ } };
+  // What such a command started ends with the shell, also when it ignores a hangup.
+  const everything = () => { if (command) endTerminalPrograms(pty.pid); };
   pty.onExit(() => { clearTimeout(force); if (hungUp) everything(); });
   return {
     idle: shellIdle(pty.pid, shell, mark.ZEROS_TERMINAL),
@@ -46,7 +47,7 @@ export const accountShell = (github: Pick<HostGithubCommands, "terminal"> | null
       force = setTimeout(() => { everything(); pty.kill(signal); }, 2_000).unref();
       pty.kill("SIGHUP");
     },
-    terminate: () => pty.kill("SIGTERM"), force: everything,
+    terminate: () => pty.kill(TERMINAL_COMMAND_STOP_SIGNAL), force: everything,
     onData: receive => pty.onData(receive), onExit: end => pty.onExit(({ exitCode, signal }) => end(signal ? null : exitCode)),
   };
 };

@@ -8,7 +8,7 @@ import {
   configureInteractiveShell,
   pickShell,
 } from "./shell-setup";
-import { commandShellArgs } from "@zeros/protocol/terminal-command";
+import { commandShellLaunch } from "@zeros/protocol/terminal-command-shell";
 import { TerminalMirror } from "./mirror";
 import { spawnPtyViaHost } from "./pty-host-client";
 import type { PtyHandle, PtyMirrorFactory, PtySpawnRequest } from "./service";
@@ -32,16 +32,16 @@ export function createNodePtyShell(req: PtySpawnRequest): PtyHandle {
   const script = oneShot && req.repositoryScript === true
     ? buildRepositoryScriptLaunch(req.command as string, req.interactive === true, req.noInput === true)
     : null;
-  const shell = script?.shell ?? pickShell();
+  let shell = script?.shell ?? pickShell();
   let args = script?.args ?? (oneShot
     ? buildOneShotArgs(shell, req.command as string, req.interactive === true, req.noInput === true)
     : buildLoginArgs());
   const env = req.env ? { ...req.env } : buildPtyEnv({ scrub: req.scrubEnv === true, cwd: req.cwd });
   if (!oneShot) configureInteractiveShell(shell, args, env);
   if (req.startCommand) {
-    const starting = commandShellArgs(shell, args, req.startCommand.text, req.startCommand.token, { prompt: env.PROMPT_COMMAND });
+    const starting = commandShellLaunch(shell, args, req.startCommand.text, req.startCommand.token);
     if (!starting) throw new Error("This shell can't start with a command.");
-    args = starting;
+    ({ file: shell, args } = starting);
   }
   const launch = req.wrapSpawn
     ? req.wrapSpawn({

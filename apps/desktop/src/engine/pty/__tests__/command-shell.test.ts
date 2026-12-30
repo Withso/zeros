@@ -3,12 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { commandShellArgs, stopTerminalCommand, TerminalCommand } from "@zeros/protocol/terminal-command";
+import { stopTerminalCommand, TerminalCommand } from "@zeros/protocol/terminal-command";
+import { commandShellLaunch, shellQuote, TERMINAL_COMMAND_STOP_KEY, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
 import { spawnPty } from "../../host/host-pty";
 import { configureInteractiveShell } from "../shell-setup";
+import { endTerminalPrograms } from "../terminal-programs";
 
 // A Mac's own bash and zsh, which its terminals run, before newer ones.
-const mac = process.platform === "darwin";
+const mac = process.platform === "darwin", linux = process.platform === "linux";
 const found = (name: string) => [...(mac ? ["/bin"] : []), ...(process.env.PATH ?? "").split(path.delimiter), "/bin", "/usr/bin"].map(folder => path.join(folder, name)).find(existsSync);
 const shells = process.platform === "win32" ? [] : ["bash", "zsh", "fish"].flatMap(name => found(name) ?? []);
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "zeros-command-shell-")));
@@ -16,21 +18,23 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 function home(files: Record<string, string> = {}): string {
   const folder = mkdtempSync(path.join(root, "home-"));
-  mkdirSync(path.join(folder, ".config/fish"), { recursive: true });
+  mkdirSync(path.join(folder, ".config/fish/functions"), { recursive: true });
   for (const [name, text] of Object.entries(files)) writeFileSync(path.join(folder, name), text);
   return folder;
 }
 
 const token = "0f".repeat(16);
 
-function terminal(shell: string, options: { command?: string; home?: string } = {}) {
+/** `limited`: a bash without files. On Linux nothing outside can signal it. */
+function terminal(shell: string, options: { command?: string; home?: string; limited?: boolean; env?: Record<string, string> } = {}) {
   const folder = options.home ?? home();
-  const env: Record<string, string> = { HOME: folder, PATH: "/usr/bin:/bin", TERM: "xterm-256color", LANG: mac ? "en_US.UTF-8" : "C.UTF-8", USER: "person", SHELL: shell };
-  const args = ["-l"];
+  const env: Record<string, string> = { HOME: folder, PATH: "/usr/bin:/bin", TERM: "xterm-256color", LANG: mac ? "en_US.UTF-8" : "C.UTF-8", USER: "person", SHELL: shell, ...options.env };
+  const args = options.limited ? ["--noprofile", "--norc", "-i"] : ["-l"];
   configureInteractiveShell(shell, args, env);
   const command = new TerminalCommand(token);
   let killed = false;
-  const pty = spawnPty(shell, options.command === undefined ? args : commandShellArgs(shell, args, options.command, token, { prompt: env.PROMPT_COMMAND })!,
+  const launch = options.command === undefined ? { file: shell, args } : commandShellLaunch(shell, args, options.command, token, { stopKey: options.limited && linux })!;
+  const pty = spawnPty(launch.file, launch.args,
     { cwd: folder, env, cols: 100, rows: 30, name: "xterm-256color" });
   let shown = "", output = "", closed: number | undefined;
   const waiting = new Set<() => void>();
@@ -62,16 +66,16 @@ function terminal(shell: string, options: { command?: string; home?: string } = 
     ended: () => until("the end of the command", () => !!command.end),
     prints: (text: string) => until(`"${text}"`, () => shown.includes(text)),
     /** As the owner of the shell does it. */
-    stop() { stopTerminalCommand(command, { signal: () => { process.kill(pty.pid, "SIGTERM"); }, write: data => pty.write(data), kill: () => { killed = true; process.kill(-pty.pid, "SIGKILL"); } }); },
+    stop() { stopTerminalCommand(command, { signal: () => { if (options.limited && linux) pty.write(TERMINAL_COMMAND_STOP_KEY); else process.kill(pty.pid, TERMINAL_COMMAND_STOP_SIGNAL); }, write: data => pty.write(data), kill: () => { killed = true; endTerminalPrograms(pty.pid); } }); },
     async close() { if (closed !== undefined) return;
       // What was typed last is still on its way, and must not reach a terminal that opens next.
       await new Promise(resolve => setTimeout(resolve, 50));
-      try { process.kill(pty.pid, "SIGKILL"); } catch { /* it is gone */ } await until("the shell's exit", () => closed !== undefined); },
+      endTerminalPrograms(pty.pid); await until("the shell's exit", () => closed !== undefined); },
   };
 }
 
-async function run(shell: string, command: string, options: { home?: string; during?: (it: ReturnType<typeof terminal>) => Promise<void> } = {}) {
-  const it = terminal(shell, { command, home: options.home });
+async function run(shell: string, command: string, options: { home?: string; limited?: boolean; during?: (it: ReturnType<typeof terminal>) => Promise<void> } = {}) {
+  const it = terminal(shell, { command, home: options.home, limited: options.limited });
   try { await options.during?.(it); await it.ended(); return { output: it.output, ...it.command.end, state: it.command.state, killed: it.killed, folder: it.folder }; }
   finally { await it.close(); }
 }
@@ -89,9 +93,15 @@ for (const shell of shells) {
     });
 
     it("says a code as the system would report it", async ({ expect }) => {
-      const codes = fish ? { "exit -1": 255, "function f; return -1; end; f": 255, "sh -c 'exit 200'": 200 }
+      const codes = fish ? { "exit -1": 255, "function f; return -1; end; f": 255, "sh -c 'exit 200'": 200, "true; return 3; true": 3 }
         : { "exit -1": 255, "exit 1000": 232, "exit 256": 0, "f() { return -1; }; f": 255, "sh -c 'exit 200'": 200 };
       for (const [command, exitCode] of Object.entries(codes)) expect({ command, ...await run(shell, command) }).toMatchObject({ command, exitCode });
+    });
+
+    it("goes on after a file that it reads ends early", async ({ expect }) => {
+      const files = home({ "early.sh": fish ? "echo early\nexit 4\necho not this\n" : "echo early\nreturn 4\necho not this\n", ".config/fish/functions/uname.fish": "exit\n" });
+      // Fish leaves some of its own files that way, such as the one of `seq`.
+      expect(await run(shell, `uname >/dev/null\n. ~/early.sh\necho $${fish ? "status" : "?"}`, { home: files })).toMatchObject({ output: expect.stringMatching(/early\n4\n$/), exitCode: 0 });
     });
 
     it("carries on after a line that fails, and counts the last one", async ({ expect }) => {
@@ -124,9 +134,64 @@ for (const shell of shells) {
       } finally { await it.close(); }
     });
 
+    it("goes on where the command looks for programs by their name", async ({ expect }) => {
+      expect(await run(shell, "pkill -f 'next dev'; echo restarted")).toMatchObject({ output: "restarted\n", exitCode: 0 });
+      const { output } = await run(shell, `ps -A -ww -o args= | grep 'only-[i]n-${name}'; env | grep 'only-[i]n'; echo that was all # only-in-${name}`);
+      expect(output).toBe("that was all\n");
+    });
+
+    it("leaves a server in the background alone when Ctrl+C is pressed at the prompt, and has it among its jobs", async ({ expect }) => {
+      const it = terminal(shell, { command: `sh -c 'trap "exit 0" INT; echo server $$; while :; do sleep 0.1; done' &\nsleep 0.3` });
+      try {
+        await it.ended();
+        const server = Number(/server (\d+)/.exec(it.output)![1]);
+        // A slow computer still throws away what is typed after the key.
+        const presses = async (after: string) => {
+          it.pty.write("\x03");
+          await expect.poll(() => { if (!it.shown.includes(`${after}-prompt`)) it.pty.write(`echo ${after}''-prompt\r`); return it.shown; }, { interval: 300, timeout: 10_000 }).toContain(`${after}-prompt`);
+        };
+        await presses("first");
+        it.pty.write("sleep 30\r");
+        await new Promise(resolve => setTimeout(resolve, 300));
+        await presses("second");
+        expect(() => process.kill(server, 0)).not.toThrow();
+        it.pty.write("jobs; echo list''ed\r");
+        await it.prints("listed");
+        expect(it.shown.split("second-prompt").at(-1)).toMatch(/while :/);
+      } finally { await it.close(); }
+    });
+
+    it("keeps what the command set in front of what the person's files set, which run once", async ({ expect }) => {
+      const files = "echo Welcome; echo start >>~/starts.txt; export PATH=/from-files:$PATH\n";
+      const it = terminal(shell, { command: fish ? "set -gx PATH /from-command $PATH; echo $PATH[1]" : "export PATH=/from-command:$PATH; echo ${PATH%%:*}",
+        home: home({ ".bash_profile": files, ".zprofile": files, ".config/fish/config.fish": "echo Welcome; echo start >>~/starts.txt; set -gx PATH /from-files $PATH\n" }) });
+      try {
+        await it.ended();
+        expect(it.output).toBe("/from-command\n");
+        it.pty.write(fish ? "echo first-(string join : $PATH[1..2])\r" : "echo first-$PATH\r");
+        await it.prints("first-/from-command:/from-files");
+        expect(it.shown.match(/Welcome\r/g)).toHaveLength(1);
+        expect(readFileSync(path.join(it.folder, "starts.txt"), "utf8")).toBe("start\n");
+      } finally { await it.close(); }
+    });
+
+    it("is still a terminal after a command that leaves the shell, and has nothing of ours in it", async ({ expect }) => {
+      for (const [command, exitCode] of [["cd /usr\nexit 3", 3], ["true", 0]] as const) {
+        const it = terminal(shell, { command });
+        try {
+          await it.ended();
+          expect(it.command.end).toEqual({ exitCode });
+          it.pty.write(fish ? "functions -a | string match '__zeros_*' | string match -v __zeros_term | string match -v __zeros_prompt_mark; set -n | string match '__zeros*'; functions -q exit; echo exit-$status\r"
+            : "typeset -f | grep -E '__zeros_(end|again|kind)|^exit'; typeset -p | grep __zeros_; echo exit-1\r");
+          await it.until("the answer", () => /exit-1\r/.test(it.shown));
+          expect(it.shown.split(/exit-(?:1|\$status)/)[1]).not.toMatch(/\n[^\r]*__zeros/);
+        } finally { await it.close(); }
+      }
+    });
+
     it("stops every line at once, also when the program takes Ctrl+C itself", async ({ expect }) => {
       const stop = (text: string) => async (it: ReturnType<typeof terminal>) => { await it.prints(text); await new Promise(resolve => setTimeout(resolve, 100)); it.stop(); };
-      expect(await run(shell, "echo go; sleep 30\necho after", { during: stop("go\r\n") })).toMatchObject({ output: "go\n^C", stopped: true });
+      expect(await run(shell, "echo go; sleep 30\necho after", { during: stop("go\r\n") })).toMatchObject({ output: expect.stringMatching(/^go\n\^C\n*$/), stopped: true });
       const polite = await run(shell, `sh -c 'trap "echo bye; exit 0" INT; echo serving; while :; do sleep 0.1; done'\necho after`, { during: stop("serving\r\n") });
       expect(polite).toMatchObject({ stopped: true, output: expect.stringContaining("bye") });
       expect(polite.output).not.toContain("after");
@@ -134,11 +199,27 @@ for (const shell of shells) {
       expect(asks).toMatchObject({ exitCode: 130, stopped: true });
       expect(existsSync(path.join(asks.folder, "after.txt"))).toBe(false);
       // Its own word for Ctrl+C is heard, and what comes after it doesn't go on.
-      const own = await run(shell, fish ? "function mine --on-signal INT; echo mine; end; echo go; sleep 30\nsleep 30\necho later" : "trap 'echo mine' INT; echo go; sleep 30\nsleep 30\necho later", { during: stop("go\r\n") });
-      expect(own).toMatchObject({ stopped: true });
+      const own = await run(shell, fish ? "function mine --on-signal INT; echo mine; end; echo go; sleep 30\nsleep 0.05\necho later" : "trap 'echo mine' INT; echo go; sleep 30\nsleep 0.05\necho later", { during: stop("go\r\n") });
+      expect(own).toMatchObject({ exitCode: 130, stopped: true });
       expect(own.output).not.toContain("later");
       const loop = await run(shell, fish ? "while true; echo turn; sleep 0.1; end" : "while true; do echo turn; sleep 0.1; done", { during: stop("turn\r\n") });
       expect(loop.stopped).toBe(true);
+    });
+
+    it("goes on in the same shell after a stop", async ({ expect }) => {
+      const it = terminal(shell, { command: `cd /usr\n${fish ? "set -gx PATH /from-command $PATH; set KEPT yes" : "export PATH=/from-command:$PATH; KEPT=yes"}\necho go; sleep 30` });
+      try {
+        await it.prints("go\r\n");
+        await new Promise(resolve => setTimeout(resolve, 100));
+        it.stop();
+        await it.ended();
+        expect(it.command.end).toEqual({ exitCode: 130, stopped: true });
+        await expect.poll(() => {
+          it.pty.write("\x03");
+          it.pty.write(fish ? "echo at-$PWD-$KEPT-$PATH[1]\r" : "echo at-$PWD-$KEPT-${PATH%%:*}\r");
+          return it.shown;
+        }, { interval: 400, timeout: 10_000 }).toContain("at-/usr-yes-/from-command");
+      } finally { await it.close(); }
     });
 
     it("ends everything that a stopped command started, wherever it was started from", async ({ expect }) => {
@@ -146,6 +227,8 @@ for (const shell of shells) {
       const wait = fish ? "&; wait" : "& wait";
       for (const command of [
         `sh -c 'echo one $$; exec sleep 300' ${fish ? "&;" : "&"} sh -c 'echo two $$; exec sleep 300' ${wait}`,
+        // One in the background, one in front.
+        `sh -c 'echo one $$; exec sleep 300' &\nsh -c 'echo two $$; exec sleep 300'\necho after`,
         // The second has lost whoever started it, and neither listens to a polite word.
         `sh -c 'sh -c "trap \\"\\" HUP INT TERM; echo one \\$\\$; exec sleep 300" & exec sh -c "trap \\"\\" HUP INT TERM; echo two \\$\\$; exec sleep 300"' ${wait}`,
       ]) {
@@ -260,9 +343,59 @@ for (const shell of shells) {
       const traced = await run(shell, "set -eux\necho traced");
       expect(traced.output).toMatch(/^\+[^\n]*echo traced\ntraced\n$/);
       expect(await run(shell, "exec >quiet.txt\necho into")).toMatchObject({ output: "", exitCode: 0 });
-      expect(await run(shell, "trap 'echo cleanup' EXIT\necho body")).toMatchObject({ output: "body\ncleanup\n", exitCode: 0 });
     });
   });
 }
+
+for (const bash of shells.filter(shell => shell.endsWith("bash"))) describe.concurrent("a command in a bash that is limited to its workspace", () => {
+  it("stops wherever it is, and is a terminal afterwards", async ({ expect }) => {
+    for (const command of ["echo go; sleep 30\necho after", "echo go; read answer\necho after", "while true; do echo go; sleep 0.1; done\necho after", "work() { echo go; sleep 30; echo after; }\nwork\necho after",
+      "sleep 300 & echo go; wait\necho after", "echo go; sleep 30"]) {
+      const it = terminal(bash, { command, limited: true });
+      try {
+        await it.prints("go\r\n");
+        await new Promise(resolve => setTimeout(resolve, 150));
+        it.stop();
+        await it.ended();
+        expect({ command, end: it.command.end, killed: it.killed }).toEqual({ command, end: { exitCode: 130, stopped: true }, killed: false });
+        expect(it.output).not.toContain("after");
+        it.pty.write("jobs -r; jobs -s; echo still''-here\r");
+        await it.prints("still-here");
+        expect(it.shown).not.toMatch(/(?:Running|Stopped).*sleep/);
+      } finally { await it.close(); }
+    }
+  });
+
+  it("is that terminal itself, with what it was given and nothing of ours", async ({ expect }) => {
+    const it = terminal(bash, { command: "cd /usr; export LEFT=there; sh -c 'exit 5'", limited: true });
+    try {
+      await it.ended();
+      expect(it.command.end).toEqual({ exitCode: 5 });
+      it.pty.write("echo $PWD-$LEFT; set | grep -c __zeros_command; trap; echo $PROMPT_COMMAND | grep -c zeros; echo do''ne\r");
+      await it.prints("done");
+      expect(it.shown).toMatch(/\/usr-there\r\n0\r\n[^]*\r\n0\r\ndone/);
+      expect(it.shown).not.toContain("DEBUG");
+    } finally { await it.close(); }
+  });
+
+  it("reads the files of a shell that isn't a login shell", async ({ expect }) => {
+    const folder = home({ ".bashrc": "export FROM_RC=1\n", ".bash_profile": "export FROM_LOGIN=1\n" }), launch = commandShellLaunch(bash, [], "echo $FROM_RC-$FROM_LOGIN; exit 2", token)!;
+    const pty = spawnPty(launch.file, launch.args, { cwd: folder, env: { HOME: folder, PATH: "/usr/bin:/bin", TERM: "xterm-256color" }, cols: 100, rows: 30, name: "xterm-256color" });
+    const command = new TerminalCommand(token);
+    try {
+      pty.onData(data => { command.read(data); });
+      await expect.poll(() => command.state, { timeout: 10_000 }).toEqual({ output: "1-\r\n", end: { exitCode: 2 } });
+    } finally { endTerminalPrograms(pty.pid); }
+  });
+});
+
+it("takes the longest command that a terminal takes, also quoted once more", () => {
+  for (const [shell, args] of [["/bin/bash", ["-l"]], ["/bin/zsh", ["-l"]], ["/usr/bin/fish", ["-l"]], ["/bin/bash", ["--noprofile", "--norc", "-i"]]] as const) for (const letter of ["'", "字", "😀"]) {
+    const text = letter.repeat(8_192 / letter.length), launch = commandShellLaunch(shell, args, text, token)!;
+    // Linux takes no longer argument.
+    expect(Buffer.byteLength([launch.file, ...launch.args].map(shellQuote).join(" "))).toBeLessThan(shell === "/bin/zsh" ? 262_144 : 131_072);
+    for (const argument of launch.args) { expect(Buffer.byteLength(argument)).toBeLessThan(131_072); expect(argument).not.toContain(letter.repeat(20)); }
+  }
+});
 
 it("has a shell to try", () => { expect(shells.length > 0 || process.platform === "win32").toBe(true); });

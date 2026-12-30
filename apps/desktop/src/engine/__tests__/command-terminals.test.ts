@@ -176,7 +176,7 @@ describe("a Local terminal that starts with a command", () => {
     vi.useFakeTimers();
     for (const shell of shells) shell.start();
     await one.send("PTY_KILL", { sessionId: "a", stop: true }); await one.send("PTY_KILL", { sessionId: "b", stop: true });
-    expect(signal.mock.calls).toEqual(shells.map(shell => [shell.pid, "SIGTERM"]));
+    expect(signal.mock.calls).toEqual(shells.map(shell => [shell.pid, "SIGUSR2"]));
     expect(shells.map(shell => shell.killed)).toEqual([false, false]);
     vi.advanceTimersByTime(100);
     expect(shells.map(shell => shell.written)).toEqual([["\x03"], ["\x03"]]);

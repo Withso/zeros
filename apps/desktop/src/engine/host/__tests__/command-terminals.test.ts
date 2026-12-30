@@ -129,7 +129,7 @@ it("never takes the place of a terminal, also while its command runs", async () 
   expect(pool.list(user, {})).toHaveProperty("terminals.length", 4);
   // They have a limit of their own.
   while (runs.length < 17) runs.push(await run());
-  await expect(run()).rejects.toThrow("terminal-unavailable");
+  await expect(run()).rejects.toMatchObject({ code: "workspace-run-limit", message: "Sixteen commands are running in this workspace. Stop one and try again." });
   for (const { shell } of runs) { shell.start(); shell.end(0); }
   await run();
 });

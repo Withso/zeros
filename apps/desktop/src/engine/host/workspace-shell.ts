@@ -4,7 +4,7 @@ import type { IsolatedPty, ShellCommand } from "./terminals";
 import type { WorkspaceCommand } from "./text-turns";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { commandShellArgs, shellQuote } from "@zeros/protocol/terminal-command";
+import { commandShellLaunch, shellQuote } from "@zeros/protocol/terminal-command-shell";
 
 // Only for private, disposable checkouts. Deny sockets and special
 // files, hard links and nested filesystems before exposing a writable mount.
@@ -34,7 +34,8 @@ export const LIMITED_TERMINAL = "This terminal is limited to this workspace, wit
 /** Bash as a limited terminal starts it, for a line that a shell reads. */
 export function limitedBash(command?: ShellCommand, stopKey = false): string {
   const args = ["--noprofile", "--norc", "-i"];
-  return ["/bin/bash", ...command ? commandShellArgs("/bin/bash", args, command.text, command.token, { stopKey })!.map(shellQuote) : args].join(" ");
+  const { file, args: all } = command ? commandShellLaunch("/bin/bash", args, command.text, command.token, { stopKey })! : { file: "/bin/bash", args };
+  return [file, ...all].map(shellQuote).join(" ");
 }
 
 export function readyShell(pty: IPty): IsolatedPty {

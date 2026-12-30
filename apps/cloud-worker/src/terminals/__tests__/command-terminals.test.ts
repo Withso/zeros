@@ -21,7 +21,9 @@ class Shell implements TerminalProcess {
   resize(cols: number, rows: number) { this.size = [cols, rows]; }
   kill() { this.exit({ exitCode: 0, signal: 9 }); }
   pause() {} resume() {}
-  get token() { return /7717;([0-9a-f]{32});start/.exec(this.options.args.at(-1)!)![1]!; }
+  /** What a program that looks through the arguments doesn't see. */
+  get text() { return this.options.args.join("\n").replace(/\\x([0-9a-f]{2})/g, (_, code: string) => String.fromCharCode(Number.parseInt(code, 16))); }
+  get token() { return /7717;([0-9a-f]{32});start/.exec(this.text)![1]!; }
   start() { this.data(`Welcome\r\n\x1b]7717;${this.token};start\x07`); }
   print(data: string) { this.data(data); }
   finish(code: number) { this.data(`\x1b]7717;${this.token};${code}\x07$ `); }
@@ -68,8 +70,10 @@ it("starts the workspace's own shell with the command, which only its viewers an
   await one.send("PTY_CREATE", { sessionId: "plain" });
   notices.length = 0;
   await one.run("a", "echo hi\necho there");
-  expect(shells[1]!.options.args.slice(0, 3)).toEqual(["-l", "-i", "-c"]);
-  expect({ ...shells[1]!.options, args: [], cwd: "" }).toEqual({ ...shells[0]!.options, args: [], cwd: "" });
+  // Its shell gets what any other gets here, and no program can read the command from the arguments.
+  expect(shells[1]!.options.args.slice(-3)).toEqual(["/bin/bash", "-l", "-i"]);
+  expect(shells[1]!.options.args.join("\n")).not.toContain("echo there");
+  expect({ ...shells[1]!.options, shell: "", args: [], cwd: "" }).toEqual({ ...shells[0]!.options, shell: "", args: [], cwd: "" });
   expect(JSON.stringify(shells[1]!.options.env)).not.toContain(shells[1]!.token);
   expect(one.last("PTY_CREATED")).toMatchObject({ sessionId: "a", replay: "", command: { output: "" } });
   shells[1]!.start(); shells[1]!.print("hi\r\n"); shells[1]!.finish(3); await service.flush();

@@ -10,7 +10,7 @@ import { openPages, type Pages } from "./space/pages";
 import { groupsProblems, removeSlice, systemdGroups, type Limits, type SpaceGroups } from "./space/groups";
 import { discard, openSpace, spaceProblems, type Job, type JobOptions, type Space, type SpaceProblem } from "./space/space";
 import { free, watchComputer, type EndedFor } from "./space/watch";
-import { commandShellArgs } from "@zeros/protocol/terminal-command";
+import { commandShellLaunch } from "@zeros/protocol/terminal-command-shell";
 import type { IsolatedShell } from "./terminals";
 
 const GB = 2 ** 30, STAYS_FREE = 10 * GB;
@@ -240,7 +240,8 @@ export class HostSpaces {
       let paused = false, pending: (() => void) | undefined;
       const readNext = (resume: () => void) => { if (paused) pending = resume; else resume(); };
       // It runs inside, where a space has its own group.
-      const [shell, args] = linuxWorkload("/bin/bash", command ? commandShellArgs("/bin/bash", [], command.text, command.token, { stopKey: true })! : [], undefined, null);
+      const launch = command ? commandShellLaunch("/bin/bash", [], command.text, command.token, { stopKey: true })! : { file: "/bin/bash", args: [] };
+      const [shell, args] = linuxWorkload(launch.file, launch.args, undefined, null);
       const ready = this.job(native, account, checkout, [shell, ...args], { size: [cols, rows], readNext, onData: bytes => emit(decoder.decode(bytes, { stream: true })) }, () => !killed && authorized(), note).then(found => {
         running = found;
         void found.over.then(({ code, why }) => { if (why && !killed) last(why); else exit(code); });

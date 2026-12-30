@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  COMMAND_TERMINAL_LIMITS, commandShell, commandShellArgs, dueCommandTerminals, stopTerminalCommand, TERMINAL_COMMAND_OUTPUT,
+  COMMAND_TERMINAL_LIMITS, dueCommandTerminals, stopTerminalCommand, TERMINAL_COMMAND_OUTPUT,
   TERMINAL_COMMAND_STOP_MS, TerminalCommand,
   type HiddenCommandTerminal, type TerminalCommandPart,
 } from "../terminal-command";
+import { commandShell, commandShellLaunch } from "../terminal-command-shell";
 
 const token = "k7f3", start = `\x1b]7717;${token};start\x07`, end = (code: number) => `\x1b]7717;${token};${code}\x07`;
 const printed = (parts: TerminalCommandPart[]) => parts.flatMap(part => part.end === undefined && part.command ? [part.data] : []).join("");
@@ -113,7 +114,7 @@ describe("the shell of a command", () => {
   it("is only one that can say where the command ends", () => {
     for (const [shell, kind] of [["/bin/bash", "bash"], ["/bin/zsh", "zsh"], ["-zsh", "zsh"], ["/opt/homebrew/bin/fish", "fish"], ["/usr/bin/bash-5.2", "bash"],
       ["/bin/sh", null], ["/usr/bin/nu", null], ["/bin/tcsh", null], ["C:\\Windows\\cmd.exe", null]] as const) expect(commandShell(shell)).toBe(kind);
-    expect(commandShellArgs("/bin/sh", ["-l"], "ls", token)).toBeNull();
+    expect(commandShellLaunch("/bin/sh", ["-l"], "ls", token)).toBeNull();
   });
 });
 

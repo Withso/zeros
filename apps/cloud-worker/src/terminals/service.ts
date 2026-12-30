@@ -3,7 +3,8 @@ import { isRunSessionId, runActionOneShot, runSessionId, type RunAction } from "
 import { mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { createMessage, type BridgeMessage, type PtyCreateMessage, type PtySpawnFailure, type PtyTerminalInfo } from "@zeros/protocol/messages";
-import { commandShellArgs, dueCommandTerminals, stopTerminalCommand, TerminalCommand, type HiddenCommandTerminal, type TerminalCommandPart } from "@zeros/protocol/terminal-command";
+import { dueCommandTerminals, stopTerminalCommand, TerminalCommand, type HiddenCommandTerminal, type TerminalCommandPart } from "@zeros/protocol/terminal-command";
+import { commandShellLaunch, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
 import type { AppClient } from "../agents";
 import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/agent-environment";
 import { CheckedFiles, descriptorPath } from "../workspace/checked-files";
@@ -282,7 +283,7 @@ export class Terminals {
 
   private stop(session: Session, why: true | "unattended" = true): void {
     if (session.started) stopTerminalCommand(session.started.command, {
-      signal: () => { try { (this.options.terminate ?? (pid => process.kill(pid, "SIGTERM")))(session.native.pid); } catch { /* It is over. */ } },
+      signal: () => { try { (this.options.terminate ?? (pid => process.kill(pid, TERMINAL_COMMAND_STOP_SIGNAL)))(session.native.pid); } catch { /* It is over. */ } },
       write: data => { try { session.native.write(data); } catch { /* It is over. */ } },
       kill: () => this.end(session),
     }, why);
@@ -460,8 +461,8 @@ export class Terminals {
       const token = randomUUID().replaceAll("-", ""), prompt = setupPrompt(terminalName(this.scope.workspace.id, [this.scope.workspace.repository]));
       const args = this.options.shellArgs ?? ["-l"];
       if (run && pending.stopped) throw new StoppedCommand();
-      native = await as("pty_unavailable", () => (this.options.spawn ?? nativeSpawn)({ shell: "/bin/bash",
-        args: action ? ["-lc", action.command] : run ? commandShellArgs("/bin/bash", args, run, token, { prompt })! : args,
+      const launch = run ? commandShellLaunch("/bin/bash", args, run, token)! : { file: "/bin/bash", args: action ? ["-lc", action.command] : args };
+      native = await as("pty_unavailable", () => (this.options.spawn ?? nativeSpawn)({ shell: launch.file, args: launch.args,
         // Keep the descriptor owned by the worker while the native fork chdirs.
         cwd: `/proc/${process.pid}/fd/${descriptor.fd}`, cols, rows,
         // bash keeps an inherited PWD that names its working directory, so the

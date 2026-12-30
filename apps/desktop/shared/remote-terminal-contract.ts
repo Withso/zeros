@@ -52,11 +52,15 @@ export type TerminalChange = {
   [K in keyof typeof terminalChanges]: { operation: K; params: z.infer<typeof terminalChanges[K]> }
 }[keyof typeof terminalChanges];
 
+const LIMITS = {
+  "workspace-terminal-limit": () => "Four terminals are open in this workspace. Close one and try again.",
+  "host-terminal-limit": (computer: string) => `Too many terminals are open on ${computer}. Close one and try again.`,
+  "workspace-run-limit": () => "Sixteen commands are running in this workspace. Stop one and try again.",
+  "host-run-limit": (computer: string) => `Too many commands are running on ${computer}. Stop one and try again.`,
+};
+export const isTerminalLimit = (code: string | undefined): code is keyof typeof LIMITS => !!code && Object.hasOwn(LIMITS, code);
+
 /** Only the code travels into the app's copy. It knows the computer by its own name. */
 export class TerminalLimitError extends Error {
-  constructor(readonly code: "workspace-terminal-limit" | "host-terminal-limit", computer = "this computer") {
-    super(code === "workspace-terminal-limit"
-      ? "Four terminals are open in this workspace. Close one and try again."
-      : `Too many terminals are open on ${computer}. Close one and try again.`);
-  }
+  constructor(readonly code: keyof typeof LIMITS, computer = "this computer") { super(LIMITS[code](computer)); }
 }

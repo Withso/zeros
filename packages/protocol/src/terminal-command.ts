@@ -33,124 +33,8 @@ export function isTerminalCommandRequest(value: unknown): value is TerminalComma
   return !more.length && (key === "run" ? isTerminalCommandText(wanted) : (key === "attach" || key === "show") && wanted === true);
 }
 
-// ── The shell ───────────────────────────────────────────
-
-const OSC = 7717;
-/** Ctrl+Z. The shell leads its terminal, so the programs in its group can't be suspended and only the shell hears it. */
-export const TERMINAL_COMMAND_STOP_KEY = "\x1a";
-export const shellQuote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
-const fishQuote = (text: string) => `'${text.replace(/[\\']/g, "\\$&")}'`;
-
-/**
- * Ends every program in the terminal of the shell that runs it, wherever a program was started from: asked first, and forced
- * after a second. Linux has /proc and not always ps, macOS only ps. Where neither can be seen it asks the shell's group,
- * and fails. It never touches a program outside this terminal, nor the one that leads it.
- */
-const END_PROGRAMS = `
-trap '' INT TERM TSTP
-PATH=/usr/bin:/bin told=' ' turn=0 last=10
-programs() {
-  ids=''
-  if [ -r /proc/$$/stat ]; then
-    for at in /proc/$$ /proc/[0-9]*; do
-      { read -r line < "$at/stat"; } 2>/dev/null || continue
-      set -- \${line##*) }
-      [ "$at" = /proc/$$ ] && { here=$4; continue; }
-      [ "$4" = "$here" ] && [ "$1" != Z ] && [ "$2" != $$ ] || continue
-      case \${at#/proc/} in $PPID|"$here") ;; *) ids="$ids \${at#/proc/}";; esac
-    done
-  else
-    here=$(ps -o tty= -p $$) && list=$(ps -A -o pid= -o ppid= -o stat= -o tty=) || return
-    set -- $here
-    # Without a terminal, "?" would stand for every program that has none.
-    case $1 in *[0-9]) here=$1;; *) return 1;; esac
-    last=7 own=" $$ $PPID "
-    while read -r id from state at; do
-      [ "$at" = "$here" ] || continue
-      case "$state $own" in Z*|*" $id "*) continue;; esac
-      [ "$from" = $$ ] && own="$own$id " && continue
-      [ "$from" != $PPID ] && case "$own" in *" $from "*) continue;; esac
-      ids="$ids $id"
-    done <<END
-$list
-END
-  fi
-  return 0
-}
-while programs || { kill -TERM 0; exit 1; }; [ "$ids" ]; do
-  turn=$((turn + 1))
-  for id in $ids; do
-    if [ $turn -gt $last ]; then kill -KILL $id
-    else case "$told" in *" $id "*) ;; *) told="$told$id "; kill -TERM $id;; esac; fi
-  done 2>/dev/null
-  sleep 0.1
-done`;
-
-/** Whoever stops it may send another signal before the end is heard, which would end the shell that follows. */
-const SETTLE = "/bin/sleep 0.2";
-
-/** Which of them a shell is, or null for one that can't start with a command. */
-export function commandShell(shell: string): "bash" | "zsh" | "fish" | null {
-  return /^(bash|zsh|fish)[-.\d]*$/.exec(shell.split("/").pop()!.replace(/^-/, ""))?.[1] as "bash" | "zsh" | "fish" | undefined ?? null;
-}
-
-/**
- * The arguments that make `shell` run `command` first and then be the terminal that `args` alone would open. Null for a
- * shell that can't. `token` stands in the arguments only, never in what the command inherits. `prompt`: the PROMPT_COMMAND
- * that a bash gets in its environment here, which running it may have used up. `stopKey`: nothing outside can signal this
- * bash, so TERMINAL_COMMAND_STOP_KEY does.
- */
-export function commandShellArgs(shell: string, args: readonly string[], command: string, token: string,
-  { prompt, stopKey }: { prompt?: string; stopKey?: boolean } = {}): string[] | null {
-  const kind = commandShell(shell);
-  if (!kind) return null;
-  const start = args.includes("-i") ? args : [...args, "-i"];
-  const mark = (what: string) => `\\033]${OSC};${token};${what}\\007`;
-  if (kind === "fish") {
-    // Its files run once more for the prompt, as those of the others do.
-    const prompt = [shell, ...start].map(fishQuote).join(" ");
-    return [...start, "-c", [
-      // Its programs stay in the terminal's own group, as in the other shells.
-      "status job-control none",
-      // What a terminal's first prompt sets up, such as a folder's own variables.
-      "emit fish_prompt",
-      `function __zeros_end --on-event fish_exit; set -l code $status; set -q __zeros_stop; and set code 130; and /bin/sh -c ${fishQuote(END_PROGRAMS)} 2>/dev/null; printf '${mark("%s")}' $code >/dev/tty; set -q __zeros_stop; and ${SETTLE}; exec ${prompt} </dev/tty >/dev/tty 2>/dev/tty; end`,
-      // Not \`exit\`: while \`read\` waits for an answer, that would only end the \`read\`.
-      "function __zeros_interrupt --on-signal INT --on-signal TERM; set -g __zeros_stop 1; __zeros_end; end",
-      `printf '${mark("start")}' >/dev/tty`,
-      `eval ${fishQuote(command)}`,
-    ].join("\n")];
-  }
-  const bash = kind === "bash";
-  const terminal = "[ -t 0 ] && [ -t 1 ] && [ -t 2 ] || exec <>/dev/tty >&0 2>&0";
-  const end = [
-    "{ __zeros_code=$?; builtin set +xv; builtin trap - EXIT; builtin trap '' INT TERM TSTP; } 2>/dev/null",
-    // A program that doesn't end keeps the end from being said, and is then ended with this shell.
-    `{ [ -z "\${__zeros_stop-}" ] || /bin/sh -c ${shellQuote(END_PROGRAMS)} || builtin wait; } 2>/dev/null`,
-    terminal,
-    // Zsh says a code as it was asked for, such as -1.
-    `builtin printf '${mark("%s")}' "$(( __zeros_code & 255 ))"`,
-    `[ -z "\${__zeros_stop-}" ] || ${SETTLE}`,
-    "builtin trap - INT TERM TSTP",
-    // As the terminal would have started: what the command changed is in its folder and environment.
-    `exec ${[...(prompt === undefined ? [] : ["/usr/bin/env", `PROMPT_COMMAND=${prompt}`]), shell, ...start].map(shellQuote).join(" ")}`,
-  ].join("\n");
-  const script = [
-    // Its processes stay in the terminal's own group, so that Ctrl+C reaches the shell too and ends every line.
-    bash ? "builtin set +m 2>/dev/null" : "builtin unsetopt login 2>/dev/null",
-    // What a terminal's first prompt sets up, such as a folder's own variables.
-    bash ? 'for __zeros_hook in "${PROMPT_COMMAND[@]-}"; do builtin eval "$__zeros_hook"; done; builtin unset __zeros_hook'
-      : 'for __zeros_hook in precmd "${precmd_functions[@]}"; do (( ${+functions[$__zeros_hook]} )) && "$__zeros_hook"; done; builtin unset __zeros_hook',
-    // An interactive bash says "logout" or "exit" when a command leaves it.
-    ...(bash ? ['exit() { builtin exit "${1-$?}" 2>/dev/null; }'] : []),
-    terminal,
-    `builtin trap ${shellQuote(end)} EXIT`,
-    `builtin trap '__zeros_stop=1; builtin exit 130${bash ? " 2>/dev/null" : ""}' INT TERM${stopKey ? " TSTP" : ""}`,
-    `builtin printf '${mark("start")}'`,
-    `builtin eval ${shellQuote(command)}`,
-  ].join("\n");
-  return [...start, ...(bash ? [] : ["+m"]), "-c", script];
-}
+/** The number of the marks (`terminal-command-shell`). */
+export const TERMINAL_COMMAND_MARK = 7717;
 
 // ── Its output ──────────────────────────────────────────
 
@@ -205,8 +89,8 @@ export class TerminalCommand {
   end: TerminalCommandEnd | undefined;
 
   constructor(token: string) {
-    this.startMark = `\x1b]${OSC};${token};start\x07`;
-    this.endMark = `\x1b]${OSC};${token};`;
+    this.startMark = `\x1b]${TERMINAL_COMMAND_MARK};${token};start\x07`;
+    this.endMark = `\x1b]${TERMINAL_COMMAND_MARK};${token};`;
   }
 
   /** Its shell has yet to run it, as far as anybody can tell. */
@@ -319,7 +203,7 @@ export function stopTerminalCommand(command: TerminalCommand, shell: { signal?()
   shell.signal?.();
   // A key pressed while a shell starts a program can miss the program.
   later(50, () => shell.write("\x03"));
-  // Bash forgets the first one where the command says itself what Ctrl+C does.
+  // It leaves out the lines that the key interrupts, and with them what it didn't get to yet.
   later(150, () => shell.signal?.());
   later(TERMINAL_COMMAND_STOP_MS, () => shell.kill());
 }
