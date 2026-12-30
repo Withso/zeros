@@ -20,7 +20,7 @@ import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteWorkspaceKey, type 
 
 import { getSetting, setSetting } from "../../platform/settings";
 import { useWorkspaceStore } from "../../state/workspace-store";
-import { chatAgentActivity, chatTurnFailed } from "./agent-activity";
+import { awaitingTurnResult, chatAgentActivity, chatTurnFailed, chatTurnOutcome } from "./agent-activity";
 import { promptTerminal } from "./cloud-prompt-channel";
 import { cloudPromptWithdrawn } from "./cloud-prompt-presentation";
 import { useSessionsStore } from "./sessions-store";
@@ -222,7 +222,7 @@ export function finishedChats(
       prev.pendingLocalTurns[id] === next.pendingLocalTurns[id]
     )
       continue;
-    if (chatAgentActivity(after, next.pendingLocalTurns[id]) !== null) continue;
+    if (awaitingTurnResult(after) || chatAgentActivity(after, next.pendingLocalTurns[id]) !== null) continue;
     if (after.cloudOutbox?.pendingCount || after.messages.some(
       (message) => message.kind === "text" && message.role === "user" && message.queued,
     )) continue;
@@ -231,7 +231,7 @@ export function finishedChats(
     const cloudReceiptFinished = turnId && turnId === after.foregroundTurnId &&
       before.cloudOutbox?.pendingCount && before.cloudOutbox.states[turnId] &&
       !promptTerminal(before.cloudOutbox.states[turnId]) && promptTerminal(after.cloudOutbox?.states[turnId]);
-    if (chatAgentActivity(before, prev.pendingLocalTurns[id]) === null && !cloudReceiptFinished) continue;
+    if (!awaitingTurnResult(before) && chatAgentActivity(before, prev.pendingLocalTurns[id]) === null && !cloudReceiptFinished) continue;
     if (
       after.lastStopReason === "cancelled" ||
       cloudPromptWithdrawn(before, after.cloudOutbox) ||
@@ -267,10 +267,26 @@ export function startChatUnreadTracking(): () => void {
       const failures = finished.filter(id => chatTurnFailed(state.sessions[id]!));
       noteChatsFinished(finished, new Set(failures));
     }
-    for (const id of failed) {
-      if (state.sessions[id] === prev.sessions[id] && state.pendingLocalTurns[id] === prev.pendingLocalTurns[id]) continue;
-      if (chatAgentActivity(state.sessions[id], state.pendingLocalTurns[id]) !== null) forgetChatUnread([id]);
+    let corrected = false;
+    for (const id of current()) {
+      const before = prev.sessions[id], after = state.sessions[id];
+      if (after === before && state.pendingLocalTurns[id] === prev.pendingLocalTurns[id]) continue;
+      if (chatAgentActivity(after, state.pendingLocalTurns[id]) !== null) {
+        if (failed.has(id)) forgetChatUnread([id]);
+        continue;
+      }
+      // Claude publishes idle before its final notice. Correct only the unread result for that same turn.
+      if (!before || !after || markedByHand.has(id) || finished.includes(id) ||
+          (before.messages === after.messages && before.coldTurnOutcome === after.coldTurnOutcome) ||
+          before.foregroundTurnId !== after.foregroundTurnId ||
+          (before.executionId ?? before.sessionId) !== (after.executionId ?? after.sessionId)) continue;
+      const outcome = chatTurnOutcome(after);
+      if (!outcome || failed.has(id) === (outcome === "failed")) continue;
+      if (outcome === "failed") failed.add(id);
+      else failed.delete(id);
+      corrected = true;
     }
+    if (corrected) write([...current()]);
   });
   const stopChats = useWorkspaceStore.subscribe((state, prev) => {
     if (state.chats === prev.chats) return;

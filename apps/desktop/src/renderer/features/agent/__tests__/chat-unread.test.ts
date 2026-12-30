@@ -142,6 +142,8 @@ describe("chat unread state", () => {
   it.each([
     slot({ cwd: "/personal", status: "auth-required" }),
     slot({ cwd: "/organization", status: "ready", error: "Interrupted after output" }),
+    slot({ status: "ready", lastStopReason: "blocking_limit" }),
+    slot({ status: "ready", lastStopReason: "prompt_too_long" }),
     slot({ status: "ready", turnFailed: true }),
     slot({ status: "failed", error: "Usage limit" }),
     slot({ cwd: "cloud://org/workspace", status: "ready", foregroundTurnId: "t",
@@ -167,6 +169,49 @@ describe("chat unread state", () => {
       expect(unreadOfChats(["a"])).toBe(true);
     } finally {
       track();
+      useSessionsStore.setState(useSessionsStore.getInitialState());
+    }
+  });
+
+  it.each([
+    ["/personal", false], ["/organization", true], ["cloud://org/workspace", false], ["cloud://org/workspace", true],
+  ] as const)("corrects a late background result in %s only while unread (evicted %s)", (cwd, evicted) => {
+    const store = useSessionsStore.getState();
+    const sessionId = "execution", turnId = "t";
+    const sendNotice = (noticeId: string, recovered = false) => store.applyBridgeUpdate({ sessionId, turnId, update: {
+      sessionUpdate: "error_notice", noticeId, message: "Result", severity: recovered ? "warning" : "error",
+      recoverable: recovered, code: recovered ? "claude-background-recovered" : "claude-background-failed",
+    } });
+    const stop = startChatUnreadTracking();
+    try {
+      store.setSession("chat", slot({ cwd, sessionId, foregroundTurnId: turnId, status: "streaming", messages: [
+        { id: turnId, kind: "text", role: "user", text: "Run", createdAt: 1 },
+      ] }));
+      store.applyBridgeUpdate({ sessionId, update: { sessionUpdate: "turn_state", state: "completed", turnId, startedAt: 1, stopReason: "end_turn" } });
+      expect(unreadOfChats(["chat"])).toBe(true);
+      if (evicted) store.evictTranscript("chat");
+      sendNotice("failed");
+      expect(unreadOfChats(["chat"])).toBe("failed");
+      store.applyBridgeUpdate({ sessionId, turnId: "other", update: { sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Late answer" }, messageId: "other-answer" } });
+      expect(unreadOfChats(["chat"])).toBe("failed");
+      sendNotice("recovered", true);
+      expect(unreadOfChats(["chat"])).toBe(true);
+      sendNotice("disconnected");
+      expect(unreadOfChats(["chat"])).toBe("failed");
+      store.applyBridgeUpdate({ sessionId, turnId, update: { sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "All done" }, messageId: "answer" } });
+      expect(unreadOfChats(["chat"])).toBe(true);
+      if (evicted) expect(useSessionsStore.getState().sessions.chat.messages).toEqual([]);
+      setChatsInView(["chat"]);
+      setChatsInView([]);
+      sendNotice("seen");
+      expect(chatUnread("chat")).toBe(false);
+      markChatUnread("chat");
+      sendNotice("manual");
+      expect(unreadOfChats(["chat"])).toBe(true);
+    } finally {
+      stop();
       useSessionsStore.setState(useSessionsStore.getInitialState());
     }
   });

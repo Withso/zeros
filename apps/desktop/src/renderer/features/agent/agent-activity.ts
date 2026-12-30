@@ -2,12 +2,61 @@ import type { AgentMessage, AgentSessionState } from "./use-agent-session";
 import { agentFamily } from "./model-catalog";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { cloudPresentationRunning, cloudTurnEnding } from "./cloud-turn-presentation";
+import { isProviderWorkEvent } from "./transcript-notices";
+import { presentLeadingPrompt } from "./transcript-leading-prompt";
+import { groupMessagesIntoTurns } from "./turn-grouping";
+import { isBackgroundFailure, latestTerminalNotice, turnFailureRecovered } from "./turn-failure";
 import { backgroundBlocksPrompt, hasRunningBackgroundCommand } from "./background-task-state";
 
 export type AgentActivity = "running" | "waiting" | null;
 
+/** Claude reports idle before its foreground result carries the actual stop reason. */
+export function awaitingTurnResult(slot: AgentSessionState | undefined): boolean {
+  return slot?.status === "streaming" && !!slot.foregroundTurnId && slot.backgroundActivity?.state === "idle" &&
+    !cloudTurnEnding(slot);
+}
+
+function noticeOutcome(events: readonly AgentMessage[], turnId: string): "failed" | "recovered" | undefined {
+  if (turnFailureRecovered(events, turnId)) return "recovered";
+  if (isBackgroundFailure(latestTerminalNotice(events, turnId))) return "failed";
+}
+
+/** A hidden chat can release its transcript between the idle update and the continuation result. */
+export function coldClaudeOutcome(
+  slot: AgentSessionState, events: AgentMessage[], executionId: string,
+): AgentSessionState["coldTurnOutcome"] {
+  const turnId = slot.foregroundTurnId;
+  if (!turnId || !events.length || (slot.executionId ?? slot.sessionId) !== executionId || agentFamily(slot.agentId) !== "claude") return;
+  const own = events.filter(event => !event.turnId || event.turnId === turnId);
+  const outcome = noticeOutcome(own, turnId);
+  if (outcome) return { executionId, turnId, outcome };
+  const previous = slot.coldTurnOutcome;
+  const failed = previous?.turnId === turnId && previous.executionId === executionId
+    ? previous.outcome === "failed" : slot.turnFailed;
+  if (failed && own.some(isProviderWorkEvent)) return { executionId, turnId, outcome: "recovered" };
+  return undefined;
+}
+
+/** A continuation can supersede the foreground result without changing the session status. */
+export function chatTurnOutcome(slot: AgentSessionState): "failed" | "recovered" | undefined {
+  const stop = slot.lastStopReason ?? cloudTurnEnding(slot)?.stopReason;
+  if (stop === "blocking_limit" || stop === "prompt_too_long") return "failed";
+  const cold = slot.coldTurnOutcome;
+  if (slot.transcriptState !== "resident" && cold && cold.turnId === slot.foregroundTurnId &&
+      cold.executionId === (slot.executionId ?? slot.sessionId)) return cold.outcome;
+  if (agentFamily(slot.agentId) !== "claude" || !slot.messages.some(message => message.kind === "error_notice")) return;
+  const turns = groupMessagesIntoTurns(presentLeadingPrompt(slot.messages, slot.leadingPrompt));
+  const turn = slot.foregroundTurnId
+    ? turns.reverse().find(t => t.recordedTurnId === slot.foregroundTurnId)
+    : turns.at(-1);
+  if (!turn?.recordedTurnId) return;
+  return noticeOutcome(turn.providerEvents, turn.recordedTurnId);
+}
+
 /** After partial output a transport failure leaves the session ready for another prompt. */
 export function chatTurnFailed(slot: AgentSessionState): boolean {
+  const outcome = chatTurnOutcome(slot);
+  if (outcome) return outcome === "failed";
   return slot.status === "failed" || slot.status === "auth-required" || !!slot.turnFailed ||
     (slot.status === "ready" && !!(slot.failure || slot.error)) || cloudTurnEnding(slot)?.status === "failed";
 }
