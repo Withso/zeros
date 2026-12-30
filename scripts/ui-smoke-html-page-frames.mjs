@@ -154,6 +154,16 @@ export async function runHtmlPageFramesSmoke({ page, check, harnessBase }) {
   const top = await inFrame("within").locator("p").evaluate((node) => Math.abs(node.getBoundingClientRect().top));
   check("a link within the page scrolls to its place and loads nothing", top < 60 && await address("within") === "about:srcdoc#there", `${top}`);
 
+  // The clean-up takes every way out of a drawing as well, however it is written. Only a browser reads these names right.
+  const drawing = await page.evaluate((html) => window.htmlFrames.cleaned(html), `<svg id="s">
+    <a xlink:href="${ELSEWHERE}1"><text>a</text></a><a XLINK:HREF=" ${ELSEWHERE}2"><text>b</text></a><a href="${ELSEWHERE}3" xlink:href="#in"><text>c</text></a>
+    <image xlink:href="${ELSEWHERE}4.png"/><image xlink:href="data:image/gif;base64,R0lGODlhAQABAAAAACw="/>
+    <linearGradient id="g"/><linearGradient xlink:href="#g"/></svg><math><mi xlink:href="${ELSEWHERE}5">x</mi></math>`);
+  const left = await page.evaluate((html) => [...new DOMParser().parseFromString(html, "text/html").querySelectorAll("*")]
+    .flatMap((node) => [...node.attributes].filter(({ localName }) => /href$/i.test(localName)).map(({ value }) => `${node.localName} ${value.slice(0, 16)}`)), drawing);
+  check("a drawing keeps its own references and pictures, and no address of a link", !drawing.includes("elsewhere")
+    && left.join() === "a about:srcdoc#in,image data:image/gif;b,linearGradient #g", left.join());
+
   // Nothing of this shows: the page is drawn as in the frame without scripts it had before.
   const drawn = await page.evaluate((html) => window.htmlFrames.cleaned(html), `<style>body{background:linear-gradient(gold,teal);font:italic 14px serif}</style>
     <h2>Plans</h2><details open><summary>More</summary><button>Buy</button></details><noscript>No scripts</noscript>`);

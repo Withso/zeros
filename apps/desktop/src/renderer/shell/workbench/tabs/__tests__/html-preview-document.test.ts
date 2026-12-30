@@ -53,6 +53,16 @@ describe("HTML file preview document", () => {
     expect(out).toContain("<a>none</a><a>other</a>");
   });
 
+  it("keeps the pictures in a drawing, and none from elsewhere", async () => {
+    const out = await buildHtmlPreviewDocument(
+      `<svg><image href="${PIXEL}"/><image xlink:href="${PIXEL}"/><image href="https://x.example/a.png"/><image xlink:href="https://x.example/b.png"/>
+       <a href="${PIXEL}"><text>t</text></a></svg>`, "index.html", async () => null);
+    expect(out).toContain(`<image href="${PIXEL}">`);
+    expect(out).toContain(`<image xlink:href="${PIXEL}">`);
+    expect(out).toContain("<a><text>t</text></a>");
+    expect(out).not.toContain("https://");
+  });
+
   it("inlines relative stylesheets and embeds relative images through the reader", async () => {
     const loadAsset = vi.fn(async (path: string) =>
       path === "public/css/site.css"

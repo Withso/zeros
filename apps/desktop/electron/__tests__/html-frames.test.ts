@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const electron = vi.hoisted(() => ({ byId: new Map<string, unknown>() }));
@@ -173,4 +174,12 @@ describe("the picker in a closed-off frame", () => {
     expect(currentHtmlFrame(window.contents, CARD)).toBe(card);
     expect(currentHtmlFrame(window.contents, "renamed")).toBeNull();
   });
+});
+
+it("guards the frames of every main window before it loads anything", () => {
+  const main = readFileSync("apps/desktop/electron/main.ts", "utf8");
+  const create = main.slice(main.indexOf("function createMainWindow"), main.indexOf("setupDeepLink();"));
+  const guard = create.search(/^ {2}guardHtmlFrames\(win\.webContents\);$/m);
+  expect(guard).toBeGreaterThan(0);
+  expect(guard).toBeLessThan(create.search(/win\.load(URL|File)\(/));
 });
