@@ -232,6 +232,40 @@ describe("Ask every time", () => {
   });
 });
 
+describe("when the person sends the page elsewhere", () => {
+  it("drops what it still asks, not what loads, nor what another page asks", async () => {
+    const source = page(), other = page({ key: "zeros-browser-tab-2" });
+    const loading = new FakeItem({ name: "loads.zip", manual: true });
+    const loaded = start(loading, source);
+    downloads.answer((await until("ask")).id, true);
+    await until("progress");
+    clicks += 1;
+    const asked = start(new FakeItem({ name: "old.csv" }), source);
+    void start(new FakeItem({ name: "other.csv" }), other);
+    await vi.waitFor(() => expect(last()).toMatchObject({ state: "ask", fileName: "other.csv" }));
+    downloads.dropQuestions(source);
+    expect(await asked).toMatchObject({ state: "denied", name: "old.csv" });
+    expect(downloads.views().map(({ view }) => [view.state, view.fileName])).toEqual([["progress", "loads.zip"], ["ask", "other.csv"]]);
+    loading.complete();
+    expect(await loaded).toMatchObject({ state: "saved" });
+    // Nobody said no: the page that comes next may ask.
+    void start(new FakeItem({ name: "next.csv" }), source);
+    await vi.waitFor(() => expect(last()).toMatchObject({ state: "ask", fileName: "next.csv" }));
+  });
+
+  it("doesn't ask for a file any more that was only about to ask, and saves it when nothing has to be asked", async () => {
+    const source = page();
+    const late = start(new FakeItem(), source);
+    downloads.dropQuestions(source);
+    expect(await late).toMatchObject({ state: "denied" });
+    expect(shown).toEqual([]);
+    setting.permission = "always";
+    const saved = start(new FakeItem(), source);
+    downloads.dropQuestions(source);
+    expect(await saved).toMatchObject({ state: "saved" });
+  });
+});
+
 describe("Always allow", () => {
   beforeEach(() => { setting.permission = "always"; });
 

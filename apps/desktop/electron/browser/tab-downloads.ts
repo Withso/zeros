@@ -98,6 +98,7 @@ export class TabDownloads {
         event.preventDefault();
         return;
       }
+      if (this.options.clicks.replaces(page.source.key)) this.options.downloads.dropQuestions(page.source);
       void this.options.downloads.start(item, page.source);
     });
   }
@@ -117,7 +118,8 @@ export class TabDownloads {
     contents.on("did-frame-navigate", (_event, url, _code, _status, isMain, processId, routingId) => {
       const frame = this.options.frameById(processId, routingId);
       const page = this.ownPage(contents, frame, isMain);
-      if (page) this.options.clicks.arrive(page);
+      const left = page && this.options.clicks.arrive(page) ? this.tabs.get(page) : undefined;
+      if (left) this.options.downloads.dropQuestions(left.source);
       const name = this.pages.get(contents) ?? (frame && this.tabName(frame, contents.mainFrame));
       if (name) this.visited(contents.session, name, url);
     });

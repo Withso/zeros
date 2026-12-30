@@ -13,6 +13,8 @@ interface Page {
   countedAt: number;
   /** Where the person sent it: not under way yet, or no page arrived yet. */
   sent: "asked" | "loading" | null;
+  /** A file that comes now may be what the person sent it to. */
+  replaces: boolean;
 }
 
 export class DownloadClicks {
@@ -27,14 +29,17 @@ export class DownloadClicks {
   press(page: string | null): void {
     this.lastAt = this.now();
     if (page === null) this.elsewhere += 1;
-    else this.page(page).clicks += 1;
+    else {
+      this.page(page).clicks += 1;
+      this.page(page).replaces = false;
+    }
   }
 
   /** The person sent the page somewhere from outside it: Reload, Back, an
    * address. That is a click too. */
   send(page: string): void {
     this.press(page);
-    this.page(page).sent = "asked";
+    Object.assign(this.page(page), { sent: "asked", replaces: true });
   }
 
   /** A load starts in it. Chromium doesn't say when one leads to no page (a
@@ -47,11 +52,23 @@ export class DownloadClicks {
   }
 
   /** A page arrived. Where the person sent it, its files are apart from those
-   * the page before it still started. */
-  arrive(page: string): void {
+   * the page before it still started, and the answer is true. */
+  arrive(page: string): boolean {
     const known = this.pages.get(page);
-    if (known?.sent === "loading") known.clicks += 1;
-    if (known) known.sent = null;
+    if (!known) return false;
+    const isSent = known.sent === "loading";
+    if (isSent) known.clicks += 1;
+    Object.assign(known, { sent: null, replaces: false });
+    return isSent;
+  }
+
+  /** A file comes. True once when it stands for the page that the person asked
+   * for: an address can be a file, and then no page arrives. */
+  replaces(page: string): boolean {
+    const known = this.pages.get(page);
+    if (!known?.replaces) return false;
+    known.replaces = false;
+    return true;
   }
 
   /** The person answered this page's card, which isn't a click in the page. */
@@ -88,7 +105,7 @@ export class DownloadClicks {
   private page(name: string): Page {
     let page = this.pages.get(name);
     if (!page) {
-      page = { clicks: 0, seen: 0, seenElsewhere: this.elsewhere, countedAt: 0, sent: null };
+      page = { clicks: 0, seen: 0, seenElsewhere: this.elsewhere, countedAt: 0, sent: null, replaces: false };
       this.pages.set(name, page);
     }
     return page;

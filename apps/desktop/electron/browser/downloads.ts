@@ -62,6 +62,8 @@ interface DownloadFile {
   /** Ended, or stopped getting data, while its question was open. */
   completed: boolean;
   interrupted: boolean;
+  /** Its page was left before it could ask. */
+  outdated: boolean;
   timer?: NodeJS.Timeout;
   /** Ends the copy to the person's folder. */
   placing?: AbortController;
@@ -207,7 +209,14 @@ export class BrowserDownloads {
   leave(source: DownloadSource, { stopLoading }: { stopLoading: boolean }): void {
     this.closed.add(source);
     this.budgets.delete(source.key);
-    if (stopLoading) return this.stopAll(source);
+    if (stopLoading) this.stopAll(source);
+    else this.dropQuestions(source);
+  }
+
+  /** The person left what the page still asks unanswered. What loads goes on,
+   * and the page may ask anew. */
+  dropQuestions(source: DownloadSource): void {
+    for (const [file, from] of this.arriving) if (from === source) file.outdated = true;
     for (const group of [...this.groups.values()]) {
       if (group.source === source && group.state === "ask") this.refuse(group);
     }
@@ -286,6 +295,7 @@ export class BrowserDownloads {
       total: Math.max(0, item.getTotalBytes()),
       completed: false,
       interrupted: false,
+      outdated: false,
       bytes: 0,
       mimeType: item.getMimeType() || "application/octet-stream",
       saved: false,
@@ -315,6 +325,7 @@ export class BrowserDownloads {
     const { permission, folder } = await this.options.setting.read();
     if (hasEnded(file)) return;
     if (this.disposed || this.closed.has(source)) return this.drop(file, "stopped");
+    if (file.outdated && permission === "ask") return this.drop(file, "denied");
 
     let budget = this.budgets.get(source.key);
     if (!budget || isNewClick) {

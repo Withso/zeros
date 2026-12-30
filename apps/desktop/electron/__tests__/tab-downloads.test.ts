@@ -42,7 +42,7 @@ function setup() {
   const downloads = {
     start: vi.fn(async (_item: unknown, source: DownloadSource) => { started.push(source); }),
     sources: vi.fn((): DownloadSource[] => []),
-    answer: vi.fn(() => true), stop: vi.fn(() => true), stopAll: vi.fn(), leave: vi.fn(), savedPath: vi.fn(() => null),
+    answer: vi.fn(() => true), stop: vi.fn(() => true), stopAll: vi.fn(), dropQuestions: vi.fn(), leave: vi.fn(), savedPath: vi.fn(() => null),
     views: vi.fn((): { source: DownloadSource; view: DownloadView }[] => []),
   };
   const ask = vi.fn<PreviewWindow["ask"]>();
@@ -368,6 +368,29 @@ describe("where the person sends a tab", () => {
     page.starts(own, inPage);
     page.shows(own);
     expect(isNew(own)).toBe(false);
+  });
+
+  it("ends the old question when the new page or file is there, and only then", () => {
+    const own = tab(), { source } = page.start(own), dropped = () => page.downloads.dropQuestions.mock.calls.splice(0);
+    page.shows(own);
+    expect(dropped()).toEqual([]);
+    page.tabs.send("zeros-browser-tab-1");
+    page.starts(own);
+    // Stop, or an answer that never comes: the page that asked is still there.
+    page.shows(frame("ad", "https://ads.example/", own));
+    expect(dropped()).toEqual([]);
+    page.shows(own);
+    expect(dropped()).toEqual([]);
+    page.tabs.send("zeros-browser-tab-1");
+    page.shows(own, "https://shop.example/");
+    expect(dropped()).toEqual([[source]]);
+    page.start(own);
+    expect(dropped()).toEqual([]);
+    page.tabs.send("zeros-browser-tab-1");
+    page.starts(own);
+    page.start(own);
+    page.start(own);
+    expect(dropped()).toEqual([[source]]);
   });
 
   it("counts in a separate preview window too, and nowhere on the Design canvas", () => {
