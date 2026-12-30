@@ -93,7 +93,7 @@ it("keeps real snapshot policy independent of page-authored DOM prototype overri
     const snapshotResult = new Function("randomBytes", "browserDomMarkers", "success", "asRecord",
       ts.transpileModule([...selected, ...extra].map(n => n.getText(ast)).join("\n") + '\nreturn snapshotResult;',
         { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText)(randomBytes, browserDomMarkers, (value: unknown) => value, (value: unknown) => value);
-    const result = await snapshotResult({ refAttribute: "data-test", consoleErrors: [], networkErrors: [], downloads: [], view: { webContents: {
+    const result = await snapshotResult({ refAttribute: "data-test", consoleErrors: [], networkErrors: [], downloads: [], downloadsNotSaved: [], view: { webContents: {
       isLoading: () => false,
       executeJavaScript: (code: string) => page.evaluate(code),
       executeJavaScriptInIsolatedWorld: async (_world: number, scripts: { code: string }[]) => {
