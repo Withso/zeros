@@ -248,6 +248,7 @@ describe("Annotate picking: click and ⇧ click", () => {
     key("keyup", "Shift");
     const batch = lastSent("batch-selected").elements as Pick[];
     expect(batch.map((p) => [p.tag, p.colorIndex])).toEqual([["input", 0], ["form", 1]]);
+    expect(lastSent("batch-selected").page).toBe(location.href);
     // A second release without changes sends nothing more.
     key("keyup", "Shift");
     fromParent("flush-batch");
@@ -465,7 +466,7 @@ describe("Annotate page changes", () => {
     click($("ul"));
     fromParent("set-picks", { picks: [held("#gone", "h1", "Welcome", 3), held(".bz-in", "input", "", 1), held("form button", "button", "Continue", 0)] });
     await flush();
-    expect(lastSent("picks-changed")).toMatchObject({ reason: "resolved", active: 2 });
+    expect(lastSent("picks-changed")).toMatchObject({ reason: "resolved", active: 2, page: location.href });
     expect(lastPicks().map((p) => [p.tag, p.colorIndex, p.missing])).toEqual([["h1", 3, true], ["input", 1, false], ["button", 0, false]]);
     // The one that is there says where it is now; the one that is gone, where it was.
     expect((lastPicks() as unknown as Array<{ rect: object }>).map(({ rect }) => rect)).toEqual([{ x: 1, y: 2, width: 3, height: 4 }, { x: 50, y: 140, width: 300, height: 32 }, { x: 50, y: 200, width: 120, height: 32 }]);

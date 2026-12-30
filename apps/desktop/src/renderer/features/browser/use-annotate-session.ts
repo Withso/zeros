@@ -444,10 +444,17 @@ export function useAnnotateSession({
   const { isLoading: pageLoading, document: pageDocument } = webview.state;
   const [said] = useState(() => new Set<string>());
   useEffect(() => { placesSaid.add(said); return () => void placesSaid.delete(said); }, [said]);
+  const lastPageRef = useRef(pageKey);
   useEffect(() => {
+    const wentOn = lastPageRef.current !== pageKey;
+    lastPageRef.current = pageKey;
     detachRegions();
     said.clear();
-    if (annotating && webviewRef.current.picksMeta.reason !== "sought") for (const id of pickIdsRef.current) said.add(id);
+    if (!annotating) return;
+    // Without a load the picks are still in the page, which may have taken other parts for them since. So it is asked for them anew.
+    if (wentOn) {
+      if (!pageLoading && prevPicksRef.current.length > 0) webviewRef.current.findPicks(prevPicksRef.current);
+    } else if (webviewRef.current.picksMeta.reason !== "sought") for (const id of pickIdsRef.current) said.add(id);
   }, [annotating, pageLoading, pageDocument, pageKey, detachRegions, said]);
 
   useEffect(() => {
@@ -470,7 +477,7 @@ export function useAnnotateSession({
     setPickIds(nextIds);
     picks.forEach((pick, index) => rememberAnnotateScreenshot(nextIds[index], pick.screenshot));
     if (reason === "reset") for (const id of previousIds) said.delete(id);
-    else if (reason !== "sought" && reason !== "remove") for (const id of nextIds) said.add(id);
+    else if (reason !== "sought" && reason !== "remove") picks.forEach((pick, index) => { if (!pick.unchecked) said.add(nextIds[index]); });
 
     const removed = previousItems.filter((item) => !nextIds.includes(item.id));
     const added = nextIds

@@ -17,12 +17,13 @@
 // Picker → parent, all typed "zeros:picker:<op>":
 //   ready, exited, toggle-request, fork-result      (unchanged)
 //   single-selected {payload}       plain click, ⌥ click or ↵ on the hover
-//   batch-selected {elements, click} Shift released after ⇧ adds/drops; the
+//   batch-selected {elements, click, page} Shift released after ⇧ adds/drops; the
 //                                   whole ordered pick list
-//   picks-changed {picks, reason, active}
+//   picks-changed {picks, reason, active, page}
 //                                   every pick-list change the page makes
 //                                   itself (coalesced); each pick carries
-//                                   colorIndex (0-7), text and missing
+//                                   colorIndex (0-7), text and missing; page: the
+//                                   address that this is about, here and in every other
 //   space-held {held}               Space pauses / resumes picking
 //   pin-hover {id|null, rect?}, pin-click {id, rect?}  rect: the pin's
 //                                   viewport box
@@ -59,7 +60,7 @@
 //   stand-kept {still}              the parent has it
 //   press-at {x, y, shift, alt, still}  a click on that picture: picks what stood there on it
 //   set-picks {picks}               the parent's picks from before this page
-//                                   loaded again; answered by picks-changed
+//                                   loaded again or went on; answered by picks-changed
 //   move-pick {direction: "up"|"down", add, index?}
 //   space-hold {held}               Space forwarded from the app chrome
 //   toggle-keys {keys}              the person's own keys for toggle-request
@@ -101,7 +102,7 @@ export const PICKER_SCRIPT = `
   var MSG_PREFIX = ${JSON.stringify(MSG_PREFIX)};
   var PICK_COLORS = ${JSON.stringify(ANNOTATE_PICK_COLORS)};
   var SENTINEL = "__zerosPickerInstalled__";
-  var PICKER_VERSION = 23;
+  var PICKER_VERSION = 24;
   // Upgrade path: tear down older picker installs so fork handlers
   // stay in sync after hot reload / electron restart without
   // requiring a full page navigation. The page can define or replace the
@@ -1169,7 +1170,8 @@ export const PICKER_SCRIPT = `
     postToParent("picks-changed", {
       picks: picks.map(pickPayload),
       reason: picksPostReason,
-      active: activePick
+      active: activePick,
+      page: location.href
     });
   }
 
@@ -1269,7 +1271,8 @@ export const PICKER_SCRIPT = `
     if (picks.length === 0) return;
     postToParent("batch-selected", {
       elements: picks.map(pickPayload),
-      click: { x: lastMousePos.x, y: lastMousePos.y }
+      click: { x: lastMousePos.x, y: lastMousePos.y },
+      page: location.href
     });
   }
 

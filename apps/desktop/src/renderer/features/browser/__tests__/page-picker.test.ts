@@ -135,6 +135,52 @@ describe.each([["a frame of the window", frame], ["a page of another computer", 
     expect(world.page.selectedElements).toHaveLength(2);
   });
 
+  it("keeps what was picked on another page as it was, and takes the page's word for its own, whichever marks go or come", async () => {
+    const SHOP = "http://localhost:3000/shop", now = () => world.page.selectedElements.map(({ selector, href, unchecked }) => [selector, href === PAGE, unchecked === true]);
+    const at = (page: string, ...marks: Array<[string, number]>) => marks.map(([selector, colorIndex]) => pick(selector, { colorIndex, href: page }));
+    const says = (reason: string, page: string, list: object[], active = list.length - 1) => world.hears({ type: "zeros:picker:picks-changed", reason, active, picks: list, page });
+    await on();
+    await says("toggle", PAGE, at(PAGE, ["#a", 0], ["#b", 1], ["#c", 2]));
+    await vi.waitFor(() => expect(world.page.selectedElements.every(({ screenshot }) => screenshot)).toBe(true));
+    const taken = native.asked.filter(([, { rect }]) => rect).length;
+    await says("resolved", SHOP, at(SHOP, ["#a4", 0], ["#b4", 1], ["#c4", 2]));
+    expect(now()).toEqual([["#a", true, true], ["#b", true, true], ["#c", true, true]]);
+    // The person drops the second one, adds one of this page, and goes to the part around that.
+    await says("toggle", SHOP, at(SHOP, ["#a4", 0], ["#c4", 2], ["#d", 1]));
+    expect(now()).toEqual([["#a", true, true], ["#c", true, true], ["#d", false, false]]);
+    await says("move", SHOP, at(SHOP, ["#a4", 0], ["#c4", 2], ["#row", 1]));
+    await world.hears({ type: "zeros:picker:batch-selected", elements: at(SHOP, ["#a4", 0], ["#c4", 2], ["#row", 1]), click: { x: 1, y: 1 }, page: SHOP });
+    expect(now()).toEqual([["#a", true, true], ["#c", true, true], ["#row", false, false]]);
+    // An arrow key moves the frame of the first one here. That is no word about where it was picked.
+    await says("move", SHOP, at(SHOP, ["#table", 0], ["#c4", 2], ["#row", 1]), 0);
+    expect(now()).toEqual([["#a", true, true], ["#c", true, true], ["#row", false, false]]);
+    // Of what isn't there, no picture is taken.
+    expect(native.asked.filter(([, { rect }]) => rect).length - taken).toBeLessThanOrEqual(3);
+    await says("resolved", PAGE, at(PAGE, ["#a2", 0], ["#c2", 2], ["#x", 1]));
+    expect(now()).toEqual([["#a2", true, false], ["#c2", true, false], ["#row", false, true]]);
+    // A click starts over, also with the colour of the first.
+    await says("click", SHOP, at(SHOP, ["#e", 0]));
+    expect(now()).toEqual([["#e", false, false]]);
+  });
+
+  it("follows the page with what Canvas has picked", async () => {
+    await world.draw({ live: false });
+    await on();
+    await world.hears({ ...single("#title"), page: PAGE });
+    await world.hears({ ...picks("resolved", "#row"), page: "http://localhost:3000/shop" });
+    expect(world.page.selectedElements.map(({ selector, unchecked }) => [selector, unchecked])).toEqual([["#row", undefined]]);
+  });
+
+  it("takes no picture of a part that is on another page", async () => {
+    await on();
+    native.shot = null;
+    await world.hears({ ...picks("click", "#title"), page: PAGE });
+    native.shot = "data:image/png;base64,SHOP";
+    native.asked.length = 0;
+    await world.hears({ ...picks("resolved", "#row"), page: "http://localhost:3000/shop" });
+    expect([picked(), native.asked.filter(([, { rect }]) => rect)]).toEqual([[["#title", undefined]], []]);
+  });
+
   it("asks a page that loaded again out of sight once more when its tab is back, because nobody heard its answer", async () => {
     const asks = () => world.posts.filter(({ type }) => type === "zeros:picker:set-picks").length;
     await on();

@@ -613,6 +613,33 @@ it("takes the picture of a part where it stands in the page that loaded again, h
   expect((await staged()).find(([name]) => /\.(md|txt)$/.test(name))![1]).toContain("selector: main > h1:nth-of-type(3)");
 });
 
+it.each([false, true])("leaves an open note to the page it was made on, and asks that one again once it is back (back: %s)", async (back) => {
+  const { frame } = await annotates(), shop = "http://localhost:5173/shop";
+  const at = (selector: string, page: string) => hears(frame, "picks-changed", { reason: "resolved", active: 0, picks: [pick(selector, { href: page })], page });
+  const sought = () => did("say").map(({ message }) => message as { type: string; picks: Array<{ selector: string }> }).filter(({ type }) => type === "zeros:picker:set-picks").map(({ picks }) => picks.map(({ selector }) => selector));
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  // With Space the person goes on in the page, which loads nothing. Its row 4 reads the same.
+  await space("keydown");
+  await at("tr:nth-of-type(4) > h1", shop);
+  await says(frame, { url: shop });
+  await space("keyup");
+  await at("tr:nth-of-type(4) > h1", shop);
+  await rests(() => did("still").length);
+  native.asked.length = 0;
+  if (back) {
+    await says(frame, { url: CART });
+    expect(sought()).toEqual([["#title"]]);
+    await at("main > h1:nth-of-type(2)", CART);
+    await rests(() => did("still").length);
+  }
+  expect(note()!.querySelectorAll("[data-annotate-pill] svg")).toHaveLength(0);
+  await press("Add to chat");
+  const words = (await staged()).find(([name]) => /\.(md|txt)$/.test(name))![1];
+  expect(words.split("\n").map(line => line.trim()).filter(line => /^(selector|url|note):/.test(line))).toEqual(back
+    ? ["selector: main > h1:nth-of-type(2)", `url: ${CART}`] : ["selector: #title", `url: ${CART}`, "note: place noted earlier, not checked again"]);
+});
+
 it("knows a part of a saved note that went behind the picture as gone", async () => {
   const { frame } = await changes("");
   await rests(() => did("still").length);

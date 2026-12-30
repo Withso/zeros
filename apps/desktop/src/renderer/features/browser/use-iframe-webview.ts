@@ -51,6 +51,7 @@ import {
   type PickerRegionKey,
   type PickerViewport,
 } from "./picker-message-guard";
+import { annotatePageKey } from "./annotate-model";
 import {
   onlyHistoryStep,
   reconcileObservedIframeHistory,
@@ -1248,6 +1249,21 @@ export interface PickerPage {
   closedOff?: true;
 }
 
+/** What a page says of its picks, as far as it has the say. An app can go on to another page without a load. Its picker then takes
+ * another part there for what was picked before, so a pick of another page stays as this window knows it, `unchecked`. */
+function picksOfTheirPage(said: string | undefined, shown: readonly SelectedElement[], picks: SelectedElement[]): SelectedElement[] {
+  const page = said && annotatePageKey(said);
+  if (!page) return picks;
+  let from = 0;
+  // The picker keeps their order and colours, and adds at the end.
+  return picks.map((pick) => {
+    const at = shown.findIndex(({ colorIndex }, i) => i >= from && colorIndex === pick.colorIndex);
+    if (at < 0) return pick;
+    from = at + 1;
+    return annotatePageKey(shown[at].href) === page ? pick : { ...shown[at], unchecked: true };
+  });
+}
+
 /** Picking on one page: its picks and their pictures, pins, regions and Fork. `documentGenerationRef` counts its documents. */
 export function usePagePicker(
   page: PickerPage,
@@ -1257,6 +1273,9 @@ export function usePagePicker(
 ) {
   const livePicksRef = useRef(opts.livePicks === true);
   livePicksRef.current = opts.livePicks === true;
+  /** For a note, which belongs to its page. What Canvas or a page on the design canvas has picked follows the page. */
+  const annotatesRef = useRef(false);
+  annotatesRef.current = opts.livePicks ?? opts.onPinsStatus !== undefined;
   const onPinEventRef = useRef(opts.onPinEvent);
   onPinEventRef.current = opts.onPinEvent;
   const onPinsStatusRef = useRef(opts.onPinsStatus);
@@ -1504,6 +1523,7 @@ export function usePagePicker(
     const onMessage = async (msg: unknown, origin: string, behind = false) => {
       if (!isPickerMessage(msg)) return;
       const op = msg.type.slice(MSG_PREFIX.length);
+      const of = page.closedOff ? undefined : pickerPageAddress(msg);
       if (op === "ready") {
         // Picker booted (initial inject or post-navigation re-inject).
         // If design mode is supposed to be on, tell it to activate.
@@ -1582,7 +1602,6 @@ export function usePagePicker(
         if (!designModeActiveRef.current || loadingRef.current) return;
         const pins = sanitizePickerPinsStatus(msg);
         if (!pins) return;
-        const of = page.closedOff ? undefined : pickerPageAddress(msg);
         const tell = () => {
           const known = new Set(pinsRef.current.map((pin) => pin.id));
           onPinsStatusRef.current?.(pins.filter((pin) => known.has(pin.id)), of);
@@ -1658,11 +1677,12 @@ export function usePagePicker(
         if (!designModeActiveRef.current || !tabActiveRef.current) return;
         if (!selectionLimiterRef.current(performance.now())) return;
         // Bounded length; malformed entries are skipped.
-        const valid = sanitizePickerBatch(
+        const batch = sanitizePickerBatch(
           (msg as { elements?: unknown }).elements,
           { origin, viewport: page.viewport(), closedOff: page.closedOff },
         );
-        if (!valid || valid.length === 0) return;
+        if (!batch || batch.length === 0) return;
+        const valid = annotatesRef.current ? picksOfTheirPage(of, selectedElementsRef.current, batch) : batch;
         const generation = documentGenerationRef.current;
         const selectionGeneration = ++selectionGenerationRef.current;
         setSelectedElements(valid);
@@ -1694,6 +1714,8 @@ export function usePagePicker(
         });
         if (!update) return;
         const shown = selectedElementsRef.current;
+        // A click starts over, so nothing in it is from before.
+        if (annotatesRef.current && update.reason !== "click") update.picks = picksOfTheirPage(of, shown, update.picks);
         const same = update.reason === "resolved" && update.picks.length === shown.length &&
           update.picks.every(({ tag, colorIndex }, i) => tag === shown[i].tag && colorIndex === shown[i].colorIndex);
         if (behind && !same) return;
@@ -1706,11 +1728,11 @@ export function usePagePicker(
           designModeActiveRef.current &&
           tabActiveRef.current;
         const next = behind
-          ? shown.map((pick, i) => ({ ...pick, selector: update.picks[i].selector, missing: update.picks[i].missing }))
+          ? shown.map((pick, i) => ({ ...pick, selector: update.picks[i].selector, missing: update.picks[i].missing, unchecked: update.picks[i].unchecked }))
           : reusePickerScreenshots(shown, update.picks, update.reason === "resolved");
         setSelectedElements(next);
         setPicksMeta({ reason: update.reason, activeIndex: update.activeIndex });
-        if (next.every((element) => element.screenshot || element.missing))
+        if (next.every((element) => element.screenshot || element.missing || element.unchecked))
           return;
         const enriched = await capturePickerSelection(
           next,

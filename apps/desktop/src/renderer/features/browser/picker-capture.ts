@@ -37,7 +37,8 @@ function samePart(a: SelectedElement, b: Omit<SelectedElement, "screenshot">): b
 /** Keep selection metadata immediate and bound optional thumbnails. Duplicate
  * rectangles share one capture; a retired page must start no more native work.
  * Elements that already carry a screenshot keep it, and an element the page
- * no longer has is never captured: its rect is where it used to be. */
+ * no longer has, or that is on another one, is never captured: its rect is
+ * where it used to be. */
 export async function capturePickerSelection(
   elements: readonly SelectedElement[],
   capture: (rect: SelectedElement["rect"]) => Promise<string | undefined>,
@@ -48,7 +49,7 @@ export async function capturePickerSelection(
   let attempts = 0, pixels = 0, retainedBytes = 0;
   for (const element of elements) {
     if (!current()) return [];
-    if (element.screenshot || element.missing) {
+    if (element.screenshot || element.missing || element.unchecked) {
       const kept =
         element.screenshot && retainedBytes + element.screenshot.length <= RETAINED_MAX
           ? element.screenshot
