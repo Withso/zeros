@@ -71,6 +71,19 @@ describe("SuggestionStore", () => {
     expect(s.getSnapshot().items).toHaveLength(1);
   });
 
+  it("keeps the choice while only its place in the box changes", () => {
+    const s = new SuggestionStore(), before = vi.fn(), command = vi.fn();
+    const at = (left: number) => ({ element: {} as HTMLElement, dismiss: noop, getBoundingClientRect: () => ({ left }) as DOMRect });
+    s.open("#", { from: 9, query: "f", items: [item(1), item(2)], status: "ready", command: before, anchor: at(9) });
+    s.move(1);
+    const { items } = s.getSnapshot(), anchor = at(1);
+    s.update({ from: 1, query: "f", items: [], status: "ready", command, anchor, loading: true });
+    expect([s.getSnapshot().selectedIndex, s.getSnapshot().items, s.getSnapshot().anchor]).toEqual([1, items, anchor]);
+    s.update({ from: 1, query: "f", items: [item(3), item(1), item(2)], status: "ready", command, anchor });
+    s.choose();
+    expect([before.mock.calls, command.mock.calls]).toEqual([[], [[item(2)]]]);
+  });
+
   it("setData flips a loading menu to its results without a keystroke", () => {
     const s = new SuggestionStore();
     s.open("#", { query: "", items: [], status: "loading", command: noop });

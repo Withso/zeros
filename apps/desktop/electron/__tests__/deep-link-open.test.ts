@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // refusal is now reported to the renderer instead of dying in a console.error.
 
 const emitEvent = vi.fn<(name: string, payload: unknown) => void>();
+const tellWindow = vi.fn<(name: string, payload: unknown, options?: { open?: boolean }) => void>();
+const windowListens = vi.fn<(name: string, about: string) => Promise<boolean>>(async () => true);
 const spawnEngine = vi.fn<(p: string) => Promise<number>>(async () => 4242);
 const assertIsDirectory = vi.fn<(p: string) => void>();
 const isSystemDir = vi.fn<(p: string) => boolean>(() => false);
@@ -14,6 +16,8 @@ const isPlausibleProject = vi.fn<(p: string) => boolean>(() => true);
 vi.mock("electron", () => ({ app: { on: vi.fn(), setAsDefaultProtocolClient: vi.fn() } }));
 vi.mock("../ipc/events", () => ({
   emitEvent: (name: string, payload: unknown) => emitEvent(name, payload),
+  tellWindow: (...args: Parameters<typeof tellWindow>) => tellWindow(...args),
+  windowListens: (name: string, about: string) => windowListens(name, about),
 }));
 vi.mock("../sidecar", () => ({
   assertIsDirectory: (p: string) => assertIsDirectory(p),
@@ -28,8 +32,8 @@ vi.mock("../../src/engine/runtime", () => ({
 
 const { handleUrl } = await import("../deep-link");
 
-const emitted = (name: string) =>
-  emitEvent.mock.calls.filter((c) => c[0] === name).map((c) => c[1]);
+const told = (name: string) =>
+  tellWindow.mock.calls.filter((c) => c[0] === name).map((c) => c[1]);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -50,16 +54,34 @@ describe("zeros://open", () => {
   it("re-roots the engine and announces the root for a real project", async () => {
     await handleUrl("zeros://open?path=/Users/me/proj");
     expect(spawnEngine).toHaveBeenCalledWith("/Users/me/proj");
-    expect(emitted("project-changed")).toEqual([
+    expect(told("project-changed")).toEqual([
       { root: "/Users/me/proj", port: 4242 },
     ]);
-    expect(emitted("project-open-failed")).toEqual([]);
+    expect(told("project-open-failed")).toEqual([]);
+  });
+
+  it("leaves the engine where it is until the window's page can add the folder", async () => {
+    let listen!: (listening: boolean) => void;
+    windowListens.mockImplementationOnce(() => new Promise((resolve) => { listen = resolve; }));
+    const opening = handleUrl("zeros://open?path=/Users/me/proj");
+    expect(windowListens).toHaveBeenCalledExactlyOnceWith("project-changed", "/Users/me/proj");
+    expect(spawnEngine).not.toHaveBeenCalled();
+    listen(true);
+    await opening;
+    expect(spawnEngine).toHaveBeenCalledOnce();
+  });
+
+  it("forgets the folder when the window went away meanwhile", async () => {
+    windowListens.mockResolvedValueOnce(false);
+    await handleUrl("zeros://open?path=/Users/me/proj");
+    expect(spawnEngine).not.toHaveBeenCalled();
+    expect(tellWindow).not.toHaveBeenCalled();
   });
 
   it("reports a link with no path instead of failing silently", async () => {
     await handleUrl("zeros://open");
     expect(spawnEngine).not.toHaveBeenCalled();
-    expect(emitted("project-open-failed")).toEqual([
+    expect(told("project-open-failed")).toEqual([
       { root: null, reason: expect.stringContaining("folder") },
     ]);
   });
@@ -70,7 +92,7 @@ describe("zeros://open", () => {
     isSystemDir.mockReturnValue(true);
     await handleUrl("zeros://open?path=/");
     expect(spawnEngine).not.toHaveBeenCalled();
-    const [failure] = emitted("project-open-failed") as {
+    const [failure] = told("project-open-failed") as {
       root: string;
       reason: string;
     }[];
@@ -83,24 +105,31 @@ describe("zeros://open", () => {
     await handleUrl("zeros://open?path=/Users/me/Downloads");
     expect(spawnEngine).not.toHaveBeenCalled();
     expect(
-      (emitted("project-open-failed") as { reason: string }[])[0].reason,
+      (told("project-open-failed") as { reason: string }[])[0].reason,
     ).toContain("not a project folder");
   });
 
   it("reports a failed engine respawn", async () => {
     spawnEngine.mockRejectedValueOnce(new Error("port in use"));
     await handleUrl("zeros://open?path=/Users/me/proj");
-    expect(emitted("project-changed")).toEqual([]);
+    expect(told("project-changed")).toEqual([]);
     expect(
-      (emitted("project-open-failed") as { reason: string }[])[0].reason,
+      (told("project-open-failed") as { reason: string }[])[0].reason,
     ).toBe("port in use");
   });
 
-  it("still forwards unknown actions as deep-link", async () => {
+  it("opens the window for an invite, and for nothing else that it can't use", async () => {
     // The team-invite handler is the sole `deep-link` subscriber — routing
     // open-failures away from that channel must not strand invites.
-    await handleUrl("zeros://invite?code=abc");
-    expect(emitted("deep-link")).toEqual(["zeros://invite?code=abc"]);
-    expect(emitted("project-open-failed")).toEqual([]);
+    for (const link of ["zeros://invite?token=abc", "zeros://invite?invitation_token=abc"]) {
+      await handleUrl(link);
+      expect(tellWindow).toHaveBeenLastCalledWith("deep-link", link);
+    }
+    tellWindow.mockClear();
+    for (const link of ["zeros://invite?code=abc", "zeros://something"]) {
+      await handleUrl(link);
+      expect(emitEvent).toHaveBeenLastCalledWith("deep-link", link);
+    }
+    expect(tellWindow).not.toHaveBeenCalled();
   });
 });

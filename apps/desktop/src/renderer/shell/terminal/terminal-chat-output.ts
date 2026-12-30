@@ -22,8 +22,10 @@ interface Tracked {
 }
 
 const tracked = new Map<string, Set<Tracked>>();
+/** `command`: empty where another computer runs it, which doesn't say. */
+export interface TerminalRun { name: string; command: string }
 /** A Run tab's PTY runs its action directly, without a prompt to read. */
-const runCommands = new Map<string, string>();
+const runs = new Map<string, TerminalRun>();
 
 export function trackTerminalOutput(sessionId: string, term: OutputTerminal): () => void {
   const entry: Tracked = { term, prompts: [], outputs: [] };
@@ -51,8 +53,12 @@ export function trackTerminalOutput(sessionId: string, term: OutputTerminal): ()
   };
 }
 
-export function setTerminalRunCommands(commands: Iterable<readonly [string, string]>): void {
-  for (const [sessionId, command] of commands) runCommands.set(sessionId, command);
+export function setTerminalRuns(actions: Iterable<readonly [string, TerminalRun]>): void {
+  for (const [sessionId, { name, command }] of actions) runs.set(sessionId, { name, command });
+}
+
+export function terminalRunName(sessionId: string): string | undefined {
+  return runs.get(sessionId)?.name;
 }
 
 export function hasTerminalOutput(sessionId: string): boolean {
@@ -140,7 +146,7 @@ export function terminalOutputText(sessionId: string): string | null {
   if (!view) return null;
   const lines = rows(view.term.buffer.normal, 0, view.term.buffer.normal.length);
   if (!lines.length) return null;
-  const run = runCommands.get(sessionId);
+  const run = runs.get(sessionId)?.command;
   return run ? `$ ${run}\n${boundTerminalText(lines)}` : boundTerminalText(lines);
 }
 
@@ -155,12 +161,12 @@ export function terminalSelectionText(
   const body = boundTerminalText(selected.replace(/\s+$/, "").split("\n"));
   const view = [...(tracked.get(sessionId) ?? [])].find((candidate) => candidate.term === term);
   const block = view ? blocks(view).filter((candidate) => candidate.start <= startRow).at(-1) : undefined;
-  const command = runCommands.get(sessionId) ?? (block && startRow >= block.output
+  const command = runs.get(sessionId)?.command || (block && startRow >= block.output
     ? commandFromPromptLine(rows(term.buffer.normal, block.start, block.output).join(" ")) || null : null);
   return { text: command ? `$ ${command}\n${body}` : body, command };
 }
 
 export function clearTerminalOutputForTesting(): void {
   tracked.clear();
-  runCommands.clear();
+  runs.clear();
 }

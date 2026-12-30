@@ -15,7 +15,7 @@
 //   menu-open-project  {} (File → Open Folder / Cmd+O → renderer openProject)
 //   menu-edit-history  { direction: "undo" | "redo" } (focused app surface)
 //   menu-app-command   { command } (Settings…, View panel toggles; renderer shell/menu-app-commands.ts)
-//   menu-help          { item: "shortcuts" | "feedback" | "whats-new" } (Help menu)
+//   menu-help          { item: "shortcuts" | "feedback" } (Help menu)
 //   deep-link          string
 //   local-navigation   string (validated Local chat/workspace, cloud workspace or Create link; navigation only)
 //   app-zoom-changed   number (window zoom factor from View or Settings)
@@ -58,6 +58,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { onWindowClosed } from "../window-closed";
+import { WindowRequests } from "./window-requests";
 import type { BrowserWindow } from "electron";
 
 export const IPC_EVENT_CHANNEL = "zeros:event";
@@ -70,11 +71,51 @@ export interface ZerosEventEnvelope {
 let mainWindow: BrowserWindow | null = null;
 let localNavigationReady = false;
 let pendingLocalNavigation: { url: string; wanted?: () => boolean } | null = null;
-let openLocalNavigationWindow: (() => void) | undefined;
+let openLocalNavigationWindow: (() => boolean) | undefined;
+const requests = new WindowRequests();
 
-/** Window construction stays in main, shared with macOS dock activation. */
-export function setLocalNavigationWindowOpener(open: () => void): void {
+/** Window construction stays in main, shared with macOS dock activation. `open` says whether there is a window now. */
+export function setLocalNavigationWindowOpener(open: () => boolean): void {
   openLocalNavigationWindow = open;
+}
+
+/** Brings the window forward, or opens it as a Dock click does. False when there is none: Zeros quits, or still starts. */
+export function showMainWindow(): boolean {
+  try {
+    return openLocalNavigationWindow?.() ?? false;
+  } catch (error) {
+    console.error("[Zeros] the window couldn't be opened:", error);
+    return false;
+  }
+}
+
+/** Whether what a person asked for can still come to the window. Before the first one, Zeros starts and it will open. */
+function reachesWindow(open: boolean): boolean {
+  return (open && showMainWindow()) || !!getMainWindow() || !everHadWindow;
+}
+
+/** Sends the window what a person asked for, once its page listens: the window opens or comes forward first. Chosen again
+ * while it waits, it is still sent once. See window-requests.ts for when it is forgotten.
+ * `open: false`: it makes no sense without a window, so it never opens one. */
+export function tellWindow(
+  name: string,
+  payload: unknown,
+  { open = true, sent }: { open?: boolean; sent?: (win: BrowserWindow) => void } = {},
+): void {
+  if (!reachesWindow(open)) return;
+  requests.ask(name, JSON.stringify([name, payload]), (listening) => {
+    const win = getMainWindow();
+    if (!listening || !win) return;
+    send(win, { name, payload });
+    sent?.(win);
+  });
+}
+
+/** For what takes long and is then told to the window: opens it, and says whether its page listens for `name`. False when
+ * it doesn't in time, or when the same `about` waits already. */
+export function windowListens(name: string, about: string): Promise<boolean> {
+  if (!reachesWindow(true)) return Promise.resolve(false);
+  return new Promise((resolve) => requests.ask(name, JSON.stringify([name, about]), resolve));
 }
 
 /** Navigation is one latest intent, not a replay of windowless agent traffic.
@@ -85,12 +126,7 @@ export function emitLocalNavigation(url: string, wanted?: () => boolean): void {
   } else {
     emitEvent("local-navigation", url);
   }
-  openLocalNavigationWindow?.();
-}
-
-/** A notification click with no window: reopen it as dock activation does. */
-export function openMainWindowForNavigation(): void {
-  openLocalNavigationWindow?.();
+  showMainWindow();
 }
 
 export function takePendingLocalNavigation(): string | null {
@@ -138,6 +174,7 @@ export function getMainWindow(): BrowserWindow | null {
 export function setMainWindow(win: BrowserWindow): void {
   mainWindow = win;
   localNavigationReady = false;
+  requests.attach(win);
   win.webContents.on("did-start-navigation", (details) => {
     if (mainWindow === win && details.isMainFrame && !details.isSameDocument) {
       localNavigationReady = false;

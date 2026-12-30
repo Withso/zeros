@@ -13,6 +13,7 @@ import {
   elementScreenshotFile,
   imageFileFromDataUrl,
 } from "./element-composer-staging";
+import { annotatePageLine, htmlPageLabel, parseHtmlPage } from "./annotate-html-page";
 import {
   WEB_PAGES,
   annotatePromptText,
@@ -44,12 +45,13 @@ export interface AnnotateRegionPicture {
   drawn: boolean;
 }
 
-function regionElementLine(element: AnnotateRegionElement, index: number): string {
+function regionElementLine(element: AnnotateRegionElement, index: number, withText: boolean): string {
   const heading = element.componentName
     ? `${element.componentName} (<${element.tag}>)`
     : `<${element.tag}>`;
   return (
     `    ${index + 1}. ${heading}\n       selector: ${element.selector}` +
+    (withText && element.text ? `\n       text: ${element.text}` : "") +
     (element.hasShadowRoot ? "\n       note: inside shadow-DOM" : "")
   );
 }
@@ -64,7 +66,7 @@ export function regionBlock(
   const lines = [
     `Region ${Math.round(item.rect.width)} × ${Math.round(item.rect.height)} ` +
       `at ${Math.round(item.rect.x)}, ${Math.round(item.rect.y)} (page px)`,
-    `  url: ${item.href || url}`,
+    `  ${annotatePageLine(url, item.href)}`,
     picture.fileName
       ? `  picture: ${picture.fileName}${picture.drawn ? " (red marks are the user’s drawings)" : ""}`
       : "  picture: not available",
@@ -72,7 +74,8 @@ export function regionBlock(
   const elements = item.elements ?? [];
   if (elements.length > 0) {
     lines.push("  elements under it:");
-    elements.forEach((element, index) => lines.push(regionElementLine(element, index)));
+    const withText = parseHtmlPage(url) !== null;
+    elements.forEach((element, index) => lines.push(regionElementLine(element, index, withText)));
   }
   return lines.join("\n");
 }
@@ -134,10 +137,11 @@ export function buildAnnotateComposerFiles(
     }
     allElements.push(...elements);
     regionCount += regions.length;
+    const page = parseHtmlPage(note.pageUrl);
     const heading =
       notes.length === 1
         ? null
-        : `Note ${note.number ?? index + 1} · ${note.pageUrl}`;
+        : `Note ${note.number ?? index + 1} · ${page ? htmlPageLabel(page) : note.pageUrl}`;
     sections.push(noteDetails(note, heading, elements, regions));
   });
   const text =

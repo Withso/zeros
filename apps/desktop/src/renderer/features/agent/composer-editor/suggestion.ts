@@ -92,6 +92,7 @@ const EMPTY_STATE: SuggestionState = {
 export class SuggestionStore {
   private unmatchedMentionQuery: string | null = null;
   private mentionStart?: number;
+  private from = 0;
   private placed: object | null = null;
   private placing = false;
   private state: SuggestionState = EMPTY_STATE;
@@ -124,6 +125,7 @@ export class SuggestionStore {
   ): void {
     this.unmatchedMentionQuery = null;
     this.mentionStart = trigger === "@" ? props.from : undefined;
+    this.from = props.from ?? 0;
     this.set({
       open: true,
       trigger,
@@ -139,12 +141,24 @@ export class SuggestionStore {
   }
 
   update(props: {
+    from?: number;
     query: string;
     items: SuggestionItem[];
     status: SuggestionStatus;
     command: (item: SuggestionItem) => void;
     anchor?: SuggestionAnchor;
+    /** Its items are still to come. */
+    loading?: boolean;
   }): void {
+    const { from = this.from } = props, moved = from - this.from;
+    this.from = from;
+    // The box changed around it, and the person's choice is the same.
+    if (this.state.open && props.query === this.state.query) {
+      if (this.mentionStart !== undefined) this.mentionStart += moved;
+      this.set({ command: props.command, ...(props.anchor ? { anchor: props.anchor } : {}) });
+      if (!props.loading) this.setData(props);
+      return;
+    }
     this.set({
       query: props.query,
       items: props.items,
@@ -322,6 +336,8 @@ function makeRender(
     onUpdate: (props: SuggestionProps<SuggestionItem, SuggestionItem>) => {
       const status = getStatus(trigger);
       store.update({
+        from: props.range.from,
+        loading: props.loading,
         query: props.query,
         items: props.items,
         status,

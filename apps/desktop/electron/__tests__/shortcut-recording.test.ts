@@ -2,8 +2,8 @@ import { EventEmitter } from "node:events";
 import type { BrowserWindow, Input } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ emitEvent: vi.fn(), pause: vi.fn() }));
-vi.mock("../ipc/events", () => ({ emitEvent: mocks.emitEvent, getMainWindow: () => null }));
+const mocks = vi.hoisted(() => ({ emitEvent: vi.fn(), tellWindow: vi.fn(), pause: vi.fn() }));
+vi.mock("../ipc/events", () => ({ emitEvent: mocks.emitEvent, tellWindow: mocks.tellWindow, getMainWindow: () => null }));
 vi.mock("../menu", () => ({ setMenuKeysPaused: mocks.pause }));
 vi.mock("../shortcuts-store", async () => {
   const { resolveShortcuts } = await vi.importActual<typeof import("../../shared/shortcut-changes")>("../../shared/shortcut-changes");
@@ -82,11 +82,11 @@ describe("the window doesn't get", () => {
     contents.focusedFrame = {};
     // The menu bar runs this one there.
     expect(press({ key: "b", code: "KeyB" })).toBe(false);
-    expect(mocks.emitEvent).not.toHaveBeenCalled();
+    expect(mocks.tellWindow).not.toHaveBeenCalled();
     expect(press(search)).toBe(true);
     expect(press({ ...search, isAutoRepeat: true })).toBe(true);
     expect(press({ key: "f", code: "KeyF" })).toBe(false);
-    expect(mocks.emitEvent.mock.calls).toEqual([["menu-app-command", { command: "search-text" }]]);
+    expect(mocks.tellWindow).toHaveBeenCalledExactlyOnceWith("menu-app-command", { command: "search-text" }, expect.anything());
   });
 });
 

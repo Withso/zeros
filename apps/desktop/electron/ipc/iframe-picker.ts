@@ -56,6 +56,9 @@ import {
 } from "../iframe-frame-control";
 import { isOwnedMainRendererFrame } from "../preview-frame-ipc-authority";
 import { attachIframeLeaveAsks } from "./iframe-leave-asks";
+import { htmlFrameKind } from "../../shared/html-frame-name";
+import { HTML_FRAME_BACK_SCRIPT, htmlFrameAloneScript } from "../html-frame-alone-script";
+import { currentHtmlFrame, isHtmlFrame, placePickerInHtmlFrame } from "../html-frames";
 
 let mainWindowRef: BrowserWindow | null = null;
 let elsewhere: ReturnType<typeof keepElsewhereTabsAway> | null = null;
@@ -103,6 +106,8 @@ function isTopLevelChildFrame(
 function browserFrameName(frame: WebFrameMain): string | null {
   const known = browserFrameNames.get(frame.frameTreeNodeId);
   if (known) return known;
+  // The page of an artifact can rename its own frame, and is no Browser page for it.
+  if (isHtmlFrame(frame)) return null;
   const initial = frame.name;
   if (!initial.startsWith("zeros-browser-")) return null;
   browserFrameNames.set(frame.frameTreeNodeId, initial);
@@ -566,6 +571,14 @@ function attachAutoInject(win: BrowserWindow): void {
 // Capture region — renderer-driven, for picker chip thumbnails
 // ──────────────────────────────────────────────────────────
 
+/** The app takes what lies over a closed-off frame aside for its picture, and gets it back whatever became of it. */
+async function captureFrameRegion(win: BrowserWindow, args: unknown, budget: CaptureBudget): Promise<CapturedPart> {
+  const result = await performCaptureRegion(win, args, budget);
+  if (!htmlFrameKind((args as { frameName?: unknown } | null)?.frameName) || win.isDestroyed()) return result;
+  const alone = await withTimeout(win.webContents.mainFrame.executeJavaScript(HTML_FRAME_BACK_SCRIPT, false), FRAME_SCRIPT_TIMEOUT_MS).catch(() => false);
+  return result.ok && alone !== true ? { ok: false, error: "capture covered" } : result;
+}
+
 async function performCaptureRegion(
   win: BrowserWindow,
   args: unknown,
@@ -581,7 +594,8 @@ async function performCaptureRegion(
   if (!request) {
     return { ok: false, error: "frameName/x/y/width/height required" };
   }
-  if (!currentBrowserFrame(win, request.frameName)) {
+  const closedOff = htmlFrameKind(request.frameName) !== null;
+  if (!(closedOff ? currentHtmlFrame(win.webContents, request.frameName) : currentBrowserFrame(win, request.frameName))) {
     return { ok: false, error: "browser frame not available" };
   }
   let frameBounds;
@@ -589,7 +603,7 @@ async function performCaptureRegion(
     frameBounds = parseFrameBounds(
       await withTimeout(
         win.webContents.mainFrame.executeJavaScript(
-          browserFrameBoundsScript(request.frameName),
+          closedOff ? htmlFrameAloneScript(request.frameName, request.rect) : browserFrameBoundsScript(request.frameName),
           false,
         ),
         FRAME_SCRIPT_TIMEOUT_MS,
@@ -645,8 +659,15 @@ export function registerIframePickerCommands(opts: {
       ownerWebContents: opts.mainWindow.webContents, senderFrame: event.senderFrame,
       ownerMainFrame: opts.mainWindow.webContents.mainFrame,
     })) return { ok: false, error: "capture renderer authority is unavailable" };
-    return withCaptureBudget(opts.mainWindow, (budget) => performCaptureRegion(opts.mainWindow, args, budget));
+    return withCaptureBudget(opts.mainWindow, (budget) => captureFrameRegion(opts.mainWindow, args, budget));
   });
+  setCommand("html-frame:place-picker", async (args, event) => ({
+    ok: isOwnedMainRendererFrame({
+      windowDestroyed: opts.mainWindow.isDestroyed(), senderWebContents: event.sender,
+      ownerWebContents: opts.mainWindow.webContents, senderFrame: event.senderFrame,
+      ownerMainFrame: opts.mainWindow.webContents.mainFrame,
+    }) && await placePickerInHtmlFrame(opts.mainWindow.webContents, args.frameName, injectPicker),
+  }));
   setCommand("browser:reinject-picker", async (args) => {
     const frameName = isBrowserFrameName(args.frameName)
       ? args.frameName

@@ -89,9 +89,17 @@ async function listens(program: number | "self", hear: (listener: Listener & { u
 
 /** So many files are looked at of one program, and of all of them together. A server opens its port long before these. */
 const FILES_EACH = 10_000, FILES_ALL = 200_000;
+/** One name at a time: Node looks again at what ended while it was listed, and when that throws, all that it had read with it is lost. */
 const files = function* (path: string) {
-  const folder = opendirSync(path, { bufferSize: 256 });
-  try { for (let file; (file = folder.readSync());) yield file.name; } finally { folder.closeSync(); }
+  const folder = opendirSync(path, { bufferSize: 1 });
+  const next = () => {
+    try { return folder.readSync()?.name; } catch (error) {
+      const { syscall, path: gone } = error as NodeJS.ErrnoException;
+      if (syscall === "lstat" && gone) return basename(gone);
+      throw error;
+    }
+  };
+  try { for (let name; (name = next());) yield name; } finally { folder.closeSync(); }
 };
 interface Walk {
   /** Programs that show nobody what they hold, such as a Node that may use port 80, or anything of another account. */
