@@ -19,7 +19,8 @@ interface CloudTerminalPeers {
 }
 interface DirectSession { workspaceId: string; scope: CloudRuntimeScope; native: string }
 type Transport = DirectSession | "relay";
-type Created = WireRecord & { type: "PTY_CREATED"; sessionId: string };
+/** `PTY_EXIT`: it refuses that create. */
+type Created = WireRecord & { type: "PTY_CREATED" | "PTY_EXIT"; sessionId: string };
 
 /** Each cloud terminal's transport, chosen at its first create in this renderer and kept until its shell exits:
  * a live pty never moves between the direct socket and the relay. */
@@ -64,9 +65,10 @@ function receive(event: CloudTerminalFrameEvent): void {
     for (const handler of dataHandlers) handler(frame);
   } else if (frame.type === "PTY_EXIT") {
     // A refused create answers with an exit and no PTY_CREATED.
-    for (const [, create] of creates) if (create.sessionId === sessionId) create.settle(null);
+    const refused = typeof frame.requestId === "string";
+    for (const [id, create] of creates) if (create.sessionId === sessionId && (!refused || id === frame.requestId)) create.settle(refused ? frame as Created : null);
     forget(sessionId);
-    for (const handler of exitHandlers) handler(frame);
+    if (!refused) for (const handler of exitHandlers) handler(frame);
   }
 }
 
@@ -125,9 +127,11 @@ export interface DirectPtyCreateArgs {
   ephemeral?: boolean; loginProvider?: "claude" | "codex"; restore?: boolean;
   resumeFrom?: { outputStream: string; outputOffset: number };
   scrollbackBytes?: number;
+  show?: true;
+  command?: { run: string } | { attach: true };
 }
 
-/** A cloud terminal's create on its own transport: the worker's PTY_CREATED (null when refused or unanswered), or
+/** A cloud terminal's create on its own transport: the worker's PTY_CREATED (null when unanswered, or its refusal), or
  * "relay" for the caller's relay request. */
 export async function directPtyCreate(bridge: RuntimeClient, args: DirectPtyCreateArgs, timeoutMs: number): Promise<Created | null | "relay"> {
   const session = await transport(bridge, args);
@@ -141,6 +145,7 @@ export async function directPtyCreate(bridge: RuntimeClient, args: DirectPtyCrea
   const sent = await sendDirect(session, { type: "PTY_CREATE", id, sessionId: args.sessionId, cwd: args.cwd, cols: args.cols, rows: args.rows,
     ...(args.restore ? { restore: true } : {}),
     ...(args.scrollbackBytes === undefined ? {} : { scrollbackBytes: args.scrollbackBytes }),
+    ...(args.command || args.show ? { command: args.command ?? { show: true } } : {}),
     ...(args.resumeFrom ? { outputStream: args.resumeFrom.outputStream, outputOffset: args.resumeFrom.outputOffset } : {}) });
   if (!sent) creates.get(id)?.settle(null);
   try { return await reply; }

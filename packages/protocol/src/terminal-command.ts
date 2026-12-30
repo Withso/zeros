@@ -39,7 +39,7 @@ export const TERMINAL_COMMAND_MARK = 7717;
 // ── Its output ──────────────────────────────────────────
 
 /** The latest output of one command, from the start of a line. */
-class CommandOutput {
+export class TerminalCommandOutput {
   private chunks: string[] = [];
   private length = 0;
   private fullScreen = false;
@@ -85,7 +85,7 @@ export class TerminalCommand {
   private phase: "starting" | "running" | "after" = "starting";
   private held = "";
   private stopping: true | "unattended" | undefined;
-  private readonly kept = new CommandOutput();
+  private readonly kept = new TerminalCommandOutput();
   end: TerminalCommandEnd | undefined;
 
   constructor(token: string) {

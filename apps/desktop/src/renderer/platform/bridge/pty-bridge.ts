@@ -3,12 +3,15 @@ import { terminalEchoMetrics } from "./terminal-echo-metrics";
 import type { RuntimeClient } from "./ws-client";
 import type { BridgeMessage } from "./messages";
 import type {
+  PtyCommandReply,
   PtySessionInfo,
   PtyDataEvent,
   PtyExitEvent,
   PtyOutputPosition,
 } from "../pty";
 import type { PtyExitReason, PtyWriteMessage } from "@zeros/protocol/messages";
+import type { TerminalCommandEnd, TerminalCommandState } from "@zeros/protocol/terminal-command";
+import { TerminalLimitError } from "../../../../shared/remote-terminal-contract";
 import { isCloudWorkspace } from "./cloud-workspace-key";
 import { directPtyCreate, directPtySend, forgetRelayPty, subscribeDirectPtyData, subscribeDirectPtyExit } from "./direct-terminals";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
@@ -31,6 +34,7 @@ interface PtyCreatedLike {
   outputStream?: unknown;
   outputOffset?: unknown;
   resumed?: unknown;
+  command?: TerminalCommandState;
 }
 interface PtyDataLike {
   type: "PTY_DATA";
@@ -38,7 +42,14 @@ interface PtyDataLike {
   data: string;
   outputOffset?: unknown;
   clear?: unknown;
+  command?: unknown;
+  commandEnd?: TerminalCommandEnd;
+  aside?: unknown;
 }
+/** What a frame says of the command that its terminal started with. */
+const aboutCommand = ({ command, commandEnd, aside }: Pick<PtyDataLike, "command" | "commandEnd" | "aside">): Partial<PtyDataEvent> => ({
+  ...(command === true && { command }), ...(commandEnd && { commandEnd }), ...(aside === true && { aside }),
+});
 const offset = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 const stream = (value: unknown): string | undefined =>
@@ -50,6 +61,9 @@ interface PtyExitLike {
   exitCode: number | null;
   signal: number | null;
   reason?: PtyExitReason;
+  /** It answers this create, so no terminal ended. */
+  requestId?: unknown;
+  aside?: unknown;
 }
 
 /** Undefined for a Local or Cloud terminal. One on a paired computer never falls back to either. */
@@ -58,6 +72,11 @@ function remoteTerminals(sessionId: string) {
   const router = remoteRouter();
   if (!router) throw remoteUnavailableError();
   return router.terminals;
+}
+
+/** The same for the output of the command that such a terminal started with. */
+export function watchRemoteCommand(sessionId: string, shown: boolean): () => void {
+  return shown && isRemoteDestinationValue(sessionId) && remoteRouter()?.terminals.watchCommand(sessionId) || (() => {});
 }
 
 /** Output of a paired computer's terminal is read only while a view shows it. */
@@ -78,14 +97,17 @@ export async function bridgePtyCreate(
     restore?: boolean;
     resumeFrom?: PtyOutputPosition;
     scrollbackBytes?: number;
+    show?: true;
   },
   timeoutMs = 10_000,
 ): Promise<PtySessionInfo | null> {
+  const missing = { sessionId: args.sessionId, pid: 0, cwd: args.cwd, shell: "", cols: args.cols, rows: args.rows, missing: true as const };
   if (isRemoteDestinationValue(args.cwd) || isRemoteDestinationValue(args.sessionId)) {
     const terminals = remoteRouter()?.terminals;
     if (!terminals || args.loginProvider || !isRemoteDestinationValue(args.sessionId) || (args.ephemeral && !terminals.isSignIn(args.sessionId))) return null;
     const { cols, rows } = args;
-    return { ...await terminals.create(args.sessionId, args.cwd, { cols, rows }) as unknown as PtySessionInfo, shell: "" };
+    const created = args.show ? await terminals.show(args.sessionId, args.cwd, { cols, rows }) : await terminals.create(args.sessionId, args.cwd, { cols, rows });
+    return created ? { ...created as unknown as PtySessionInfo, shell: "" } : missing;
   }
   try {
     const direct = isCloudWorkspace(args.cwd) ? await directPtyCreate(bridge, args, timeoutMs) : "relay";
@@ -100,9 +122,11 @@ export async function bridgePtyCreate(
         ...(args.loginProvider ? { loginProvider: args.loginProvider } : {}),
         ...(args.restore ? { restore: true } : {}),
         ...(args.scrollbackBytes === undefined ? {} : { scrollbackBytes: args.scrollbackBytes }),
+        ...(args.show ? { command: { show: true } } : {}),
       } as Partial<BridgeMessage> & { type: string },
       timeoutMs,
     )) as PtyCreatedLike;
+    if (args.show && notFound(resp)) return missing;
     if (!resp || resp.type !== "PTY_CREATED" || resp.sessionId !== args.sessionId) return null;
     return {
       sessionId: resp.sessionId,
@@ -126,6 +150,45 @@ export async function bridgePtyCreate(
     // Local engine refusals emit an uncorrelated PTY_EXIT instead of PTY_CREATED, so those requests time out here.
     return null;
   }
+}
+
+const notFound = (reply: unknown): boolean => {
+  const { type, reason } = (reply ?? {}) as Partial<PtyExitLike>;
+  return type === "PTY_EXIT" && reason === "not-found";
+};
+
+const within = (ms: number, signal?: AbortSignal): AbortSignal => signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
+
+/** A terminal that starts with a command, for a workspace that is awake. Finding one again never opens a connection. */
+export async function bridgePtyCommand(
+  bridge: RuntimeClient,
+  { sessionId, cwd, cols, rows, command, signal }: { sessionId: string; cwd: string; cols: number; rows: number; command: { run: string } | { attach: true }; signal?: AbortSignal },
+  timeoutMs = 15_000,
+): Promise<PtyCommandReply> {
+  try {
+    if (isRemoteDestinationValue(cwd) || isRemoteDestinationValue(sessionId)) {
+      const terminals = remoteRouter()?.terminals;
+      if (!terminals) return { refused: "unanswered" };
+      return await terminals.command(sessionId, cwd, { cols, rows }, "run" in command ? command.run : undefined) ?? { refused: "not-found" };
+    }
+    const direct = isCloudWorkspace(cwd) ? await directPtyCreate(bridge, { sessionId, cwd, cols, rows, command }, timeoutMs) : "relay";
+    const message = { type: "PTY_CREATE", sessionId, cwd, cols, rows, command } as Partial<BridgeMessage> & { type: string };
+    // One that still waits for its connection by then is taken back, so that it never starts later by itself.
+    const reply = (direct !== "relay" ? direct : "run" in command ? await bridge.request(message, { timeoutMs, signal: within(timeoutMs, signal) })
+      : await bridge.requestConnected(message, timeoutMs)) as unknown as PtyCreatedLike | null;
+    if (reply?.type === "PTY_CREATED" && reply.sessionId === sessionId && reply.command) return { sessionId, state: reply.command };
+    return { refused: notFound(reply) ? "not-found" : reply ? "failed" : "unanswered" };
+  } catch (error) {
+    if (error instanceof TerminalLimitError) return { refused: "failed", message: error.message };
+    return { refused: "unanswered" };
+  }
+}
+
+export function bridgePtyStopCommand(bridge: RuntimeClient, { sessionId }: { sessionId: string }): void {
+  const remote = remoteTerminals(sessionId);
+  if (remote) return remote.stopCommand(sessionId);
+  const message = { type: "PTY_KILL" as const, sessionId, stop: true as const };
+  if (!directPtySend(message)) bridge.send(message);
 }
 
 export function bridgePtyWrite(
@@ -299,7 +362,7 @@ export function subscribeBridgePtyData(
     const m = msg as unknown as PtyDataLike;
     if (m.clear !== true) terminalEchoMetrics.output(m.sessionId);
     const outputOffset = offset(m.outputOffset);
-    handler({ sessionId: m.sessionId, data: m.data, ...(outputOffset === undefined ? {} : { outputOffset }), ...(m.clear === true ? { clear: true } : {}) });
+    handler({ sessionId: m.sessionId, data: m.data, ...(outputOffset === undefined ? {} : { outputOffset }), ...(m.clear === true ? { clear: true } : {}), ...aboutCommand(m) });
   });
 }
 
@@ -314,6 +377,7 @@ export function subscribeBridgePtyExit(
 ): () => void {
   return bridge.on("PTY_EXIT", (msg) => {
     const m = msg as unknown as PtyExitLike;
+    if (m.requestId !== undefined) return;
     terminalEchoMetrics.closed(m.sessionId);
     handler({
       sessionId: m.sessionId,
@@ -321,6 +385,7 @@ export function subscribeBridgePtyExit(
       signal: m.signal,
       reason: m.reason,
       ...(m.idle && isRemoteDestinationValue(m.sessionId) && { idle: true }),
+      ...(m.aside === true && { aside: true }),
     });
   });
 }
@@ -334,7 +399,7 @@ export function subscribeDirectPtyStreams(
     if (m.clear !== true) terminalEchoMetrics.output(sessionId);
     const outputOffset = offset(m.outputOffset);
     handlers.data!({ sessionId, data: typeof m.data === "string" ? m.data : "",
-      ...(outputOffset === undefined ? {} : { outputOffset }), ...(m.clear === true ? { clear: true } : {}) });
+      ...(outputOffset === undefined ? {} : { outputOffset }), ...(m.clear === true ? { clear: true } : {}), ...aboutCommand(m) });
   }) : () => {};
   const offExit = handlers.exit ? subscribeDirectPtyExit((m) => {
     const sessionId = String(m.sessionId);

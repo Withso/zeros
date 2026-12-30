@@ -663,6 +663,25 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     if (attachInFlightRef.current || xtermRef.current !== term) return;
     const mayFocus = captureDeferredFocus(hostRef.current);
     const target = parseCloudWorkspaceKey(cwd);
+    const adopting = useTerminalStore.getState().sessions.find((session) => session.id === sessionId)?.adopting;
+    const ended = (hint: boolean) => {
+      keyboardRef.current?.resetAfterOutput();
+      markExited(sessionId);
+      createdRef.current = false;
+      exitedRef.current = true;
+      if (!hint) return;
+      const message = "\x1b[2m[terminal session ended — press any key to restart]\x1b[0m";
+      term.write("\r\n");
+      if (localOutputRef.current) localOutputRef.current.writeStatus(message);
+      else term.writeln(message);
+    };
+    // One that started with a command and is gone since: what its command printed stays, as in the chat.
+    const showWhatIsLeft = () => {
+      if (adopting?.output) term.write(adopting.output);
+      useTerminalStore.getState().adopted(sessionId);
+      ended(true);
+    };
+    if (adopting?.gone) return showWhatIsLeft();
     if (target && !attachOnly && !ephemeral && !loginProvider &&
         !["ready", "busy"].includes(cloudWorkspaceDocument(target)?.status ?? "")) {
       // A shown shell waits calmly for the existing wake path. Merely showing
@@ -707,16 +726,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
             /* buffer unavailable — fall through to the exited state */
           }
           if (xtermRef.current !== term) return;
-          keyboardRef.current?.resetAfterOutput();
-          markExited(sessionId);
-          createdRef.current = false;
-          exitedRef.current = true;
-          if (reconnect && !attachOnly && restartOnKeyRef.current) {
-            const message = "\x1b[2m[terminal session ended — press any key to restart]\x1b[0m";
-            term.write("\r\n");
-            if (localOutputRef.current) localOutputRef.current.writeStatus(message);
-            else term.writeln(message);
-          }
+          ended(reconnect && !attachOnly && restartOnKeyRef.current);
           return;
         }
       }
@@ -749,9 +759,12 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
           // A plain cloud shell comes back with its screen and directory after
           // the VM sleeps. Run, setup and agent terminals must launch again.
           ...(isCloudWorkspace(cwd) && !attachOnly && !ephemeral && !loginProvider &&
-            !initialCommand?.trim() && !agentId ? { restore: true } : {}),
+            !initialCommand?.trim() && !agentId && !adopting ? { restore: true } : {}),
+          ...(adopting ? { show: true } : {}),
           ...(resumeFrom ? { resumeFrom } : {}),
         });
+        if (info?.missing) return xtermRef.current === term ? showWhatIsLeft() : undefined;
+        if (info && adopting) useTerminalStore.getState().adopted(sessionId);
         if (info && xtermRef.current === term) {
           if (localOutput && info.reattached) keyboardRef.current?.resetAfterOutput();
           await localOutput?.attach(info);
@@ -1228,7 +1241,7 @@ function withAlpha(
   return /^#[0-9a-fA-F]{6}$/.test(hex) ? `${hex}${alphaHex}` : undefined;
 }
 
-function resolveTerminalTheme(
+export function resolveTerminalTheme(
   surfaceToken = "--bg1",
   themeColors?: ThemeColors | null,
 ) {

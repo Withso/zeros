@@ -27,6 +27,7 @@ const originalOrder = [
   "chat-selection",
   "chat-find",
   "diagrams",
+  "command-runs",
   "git-review-actions",
   "code-review",
   "review-composer-in-view",
