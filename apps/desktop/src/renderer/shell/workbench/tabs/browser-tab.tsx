@@ -3016,7 +3016,7 @@ interface BrowserChromeProps {
   startPageNav?: React.MutableRefObject<BrowserStartPageNav | null>;
 }
 
-function BrowserChrome({
+export function BrowserChrome({
   webview,
   elsewhere,
   displayUrl,
@@ -3058,6 +3058,7 @@ function BrowserChrome({
   const [focused, setFocused] = useState(false);
   const addressAtRest =
     !focused && address === displayUrl ? browserAddressParts(address) : null;
+  const needed = elsewhere ? browserAddressParts(displayUrl) : null;
 
   // Sync the address to the webview's canonical URL when the user isn't editing.
   // Without this guard, an internal navigation would yank the cursor
@@ -3084,6 +3085,41 @@ function BrowserChrome({
       inputRef.current?.blur();
     },
     [address, displayUrl, feedback, onNavigate, reload, startPageNav, state.currentUrl],
+  );
+
+  const field = (
+    <>
+      <input
+        ref={inputRef}
+        type="text"
+        value={address}
+        onChange={(e) => setAddress(e.target.value)}
+        onFocus={(e) => {
+          setFocused(true);
+          e.currentTarget.select();
+        }}
+        onBlur={() => {
+          setFocused(false);
+        }}
+        onKeyDown={(e) => {
+          // ↑ ↓ move the start page's highlighted server (frame 02).
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          if (address.trim() || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+          if (startPageNav?.current?.move(e.key === "ArrowDown" ? 1 : -1)) e.preventDefault();
+        }}
+        placeholder={electron ? "Search or enter URL" : "Mac app only"}
+        disabled={!electron}
+        spellCheck={false}
+        autoCorrect="off"
+        autoCapitalize="off"
+        aria-label="Browser URL"
+        className={cn(
+          "text-fg1 placeholder:text-fg3 w-full min-w-0 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed",
+          addressAtRest && "text-transparent",
+        )}
+      />
+      {addressAtRest && <BrowserAddressAtRest parts={addressAtRest} />}
+    </>
   );
 
   return (
@@ -3151,50 +3187,40 @@ function BrowserChrome({
               aria-hidden="true"
             />
           )}
-          <span className="relative flex min-w-0 flex-1">
-  <input
-              ref={inputRef}
-              type="text"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              onFocus={(e) => {
-                setFocused(true);
-                e.currentTarget.select();
-              }}
-              onBlur={() => {
-                setFocused(false);
-              }}
-              onKeyDown={(e) => {
-                // ↑ ↓ move the start page's highlighted server (frame 02).
-                if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-                if (address.trim() || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
-                if (startPageNav?.current?.move(e.key === "ArrowDown" ? 1 : -1)) e.preventDefault();
-              }}
-              placeholder={electron ? "Search or enter URL" : "Mac app only"}
-              disabled={!electron}
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              aria-label="Browser URL"
-              className={cn(
-                "text-fg1 placeholder:text-fg3 w-full min-w-0 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed",
-                addressAtRest && "text-transparent",
-              )}
-            />
-            {addressAtRest && <BrowserAddressAtRest parts={addressAtRest} />}
-          </span>
-          {elsewhere?.name ? (
-            <span
-              role="status"
-              data-browser-computer=""
-              className={cn(
-                "bg-selected-bg -mr-1 ml-2 max-w-40 shrink-0 truncate rounded-sm px-1.5 text-3xxs leading-5",
-                elsewhere.reconnecting ? "text-yellow-text" : "text-fg3",
-              )}
-            >
-              {elsewhere.reconnecting ? "Reconnecting" : elsewhere.name}
+          {elsewhere ? (
+            // The port and the start of the path come first. A name that doesn't fit beside them
+            // goes to a second line, which isn't seen.
+            <span className="-mr-1 flex h-5 min-w-0 flex-1 flex-wrap overflow-hidden">
+              <span className="relative h-5 min-w-0 grow">
+                <span
+                  aria-hidden="true"
+                  className="invisible flex min-w-24 text-xs whitespace-nowrap"
+                >
+                  <span className="shrink-0">{needed?.host}</span>
+                  <span className="max-w-16 truncate">{needed?.path}</span>
+                </span>
+                <span className="absolute inset-0 flex items-center">
+                  <span className="relative flex min-w-0 flex-1">{field}</span>
+                </span>
+              </span>
+              {elsewhere.name ? (
+                <span className="flex max-w-max min-w-0 grow-999 basis-12 pl-2">
+                  <span
+                    role="status"
+                    data-browser-computer=""
+                    className={cn(
+                      "bg-selected-bg max-w-40 min-w-0 truncate rounded-sm px-1.5 text-3xxs leading-5",
+                      elsewhere.reconnecting ? "text-yellow-text" : "text-fg3",
+                    )}
+                  >
+                    {elsewhere.reconnecting ? "Reconnecting" : elsewhere.name}
+                  </span>
+                </span>
+              ) : null}
             </span>
-          ) : null}
+          ) : (
+            <span className="relative flex min-w-0 flex-1">{field}</span>
+          )}
         </div>
       </form>
 
