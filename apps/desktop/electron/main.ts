@@ -136,6 +136,7 @@ import { installMediaSaveNotices } from "./media-saves";
 import { installDevToolsGuard } from "./devtools";
 import { installDevMainRestartCheck } from "./dev-main-restart";
 import { setupDeepLink } from "./deep-link";
+import { installSystemCertificates } from "./system-certificates";
 import { holdSingleInstanceLock } from "./single-instance-lock";
 import { chooseRendererProfile } from "./renderer-profile-location";
 import { setupUpdater } from "./updater";
@@ -855,6 +856,7 @@ function setupLogFile(): void {
 }
 
 setupLogFile();
+installSystemCertificates();
 for (const line of rendererProfileDiagnostics.splice(0)) console.warn(`[Zeros] ${line}`);
 
 // Pinned to the Mac-app Vite port (see vite.config.ts). Must NOT be

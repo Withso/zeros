@@ -71,6 +71,12 @@ describe("friendlyAuthError", () => {
     },
   );
 
+  it("gives fixed certificate guidance without any provider detail", () => {
+    expect(workOSSignInFailureMessage("certificate_untrusted", "ZR-ABCD-2345")).toBe(
+      "Zeros doesn't trust this network's certificate. Ask your IT team, then click Sign in again.",
+    );
+  });
+
   it("distinguishes the sign-in service from the account lookup", () => {
     expect(workOSSignInFailureMessage("exchange_unavailable", "ZR-ABCD-2345")).toBe(
       "We couldn't reach the sign-in service. Check your connection and click Sign in again.",
