@@ -33,7 +33,7 @@ export function liveChatDraftEntries(): IterableIterator<[string, ComposerDraft]
 /** Mounted composer owners, keyed exactly by chat. A failed queued send must
  * restore through this owner so the TipTap document and its unmount-persisted
  * live ref change atomically with the module snapshot. */
-type LiveChatDraftRestorer = (draft: ComposerDraft) => boolean;
+type LiveChatDraftRestorer = (draft: ComposerDraft, takeBack?: boolean) => boolean;
 const liveChatDraftRestorers = new Map<string, LiveChatDraftRestorer>();
 
 /** Keystroke observers. Deliberately NOT a store subscription: these fire on
@@ -92,6 +92,16 @@ export function registerLiveChatDraftRestorer(
       liveChatDraftRestorers.delete(chatId);
     }
   };
+}
+
+/** A taken-back message replaces the box, keeping any newer typing for after Send or Escape. */
+export function editTakenBackMessage(chatId: string, message: ComposerDraft, saved?: ComposerDraft): ComposerDraft | undefined {
+  const current = getLiveChatDraft(chatId) ?? saved;
+  const beforeTakeBack = composerDraftHasPayload(current) ? current : current?.beforeTakeBack;
+  const draft = beforeTakeBack ? { ...message, beforeTakeBack } : message;
+  if (!liveChatDraftRestorers.get(chatId)?.(draft, true)) return draft;
+  setLiveChatDraft(chatId, draft);
+  return undefined;
 }
 
 /** Restore a dropped send only when no newer live edit exists. A mounted

@@ -22,8 +22,8 @@ import { agentActivity, chatAgentActivity } from "../agent-activity";
 import { finishedChats } from "../chat-unread";
 import { groupMessagesIntoTurns } from "../turn-grouping";
 import { CloudPromptRuntime } from "../use-cloud-prompt-outbox";
-import { registerQueuedEditComposer } from "../queued-edits";
-import { withReturnedEdit } from "../../../state/composer-draft-payload";
+import { registerLiveChatDraftRestorer, setLiveChatDraft } from "../composer-live-drafts";
+import type { ComposerDraft } from "../../../state/store";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { cloudScopedId, cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { accountPresentationOwner, bindAccountPresentationOwner } from "../../../platform/account-presentation-cache";
@@ -881,24 +881,26 @@ describe("a resume that the server refuses because someone stopped the workspace
   });
 });
 
-it("returns a withdrawn file and text once, above the existing draft, to the sending chat", async () => {
+it("returns only the authored files and text to the sending chat, setting the current draft aside", async () => {
   f.doc.status = "starting"; f.doc.capabilities.promptTakeBack = 1;
   f.api.takeBack = vi.fn(async () => true);
   const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
-  const restore = vi.fn((_draft: Parameters<typeof withReturnedEdit>[0]) => true);
-  const unregister = registerQueuedEditComposer(chatId, restore);
+  const restore = vi.fn((_draft: ComposerDraft) => true);
+  const before = { text: "Draft", attachments: [], json: null };
+  setLiveChatDraft(chatId, before);
+  const unregister = registerLiveChatDraftRestorer(chatId, restore);
   try {
     await runtime.send(chatId, { text: "Check", bubbleAttachments: [{ kind: "text", name: "notes.md", mimeType: "text/markdown",
-      attachmentId: "file", diskPath: ".context/attachments/assets/file/notes.md", delivery: "reference" }] }, { id: "waiting" });
+      attachmentId: "file", diskPath: ".context/attachments/assets/file/notes.md", delivery: "reference" },
+      { kind: "text", name: "design-selection.md", mimeType: "text/markdown", attachmentId: "att-design-context-old" }] }, { id: "waiting" });
     f.workspace.activeChatId = "different";
     await Promise.all([runtime.takeBack(chatId, "waiting", true), runtime.takeBack(chatId, "waiting", true)]);
     expect(f.api.takeBack).toHaveBeenCalledTimes(1);
     expect(restore).toHaveBeenCalledTimes(1);
-    const combined = withReturnedEdit(restore.mock.calls[0][0], { text: "Draft", attachments: [], json: null });
-    expect(combined).toMatchObject({ text: "Check\n\nDraft", attachments: [{ name: "notes.md", contextAttachmentId: "file", owner: { cwd } }] });
+    expect(restore.mock.calls[0][0]).toMatchObject({ text: "Check", beforeTakeBack: before, attachments: [{ name: "notes.md", contextAttachmentId: "file", owner: { cwd } }] });
     expect(useSessionsStore.getState().sessions[chatId].cloudOutbox?.rows).toEqual([]);
     expect(f.api.stop).not.toHaveBeenCalled();
-  } finally { unregister(); }
+  } finally { unregister(); setLiveChatDraft(chatId, null); }
 });
 
 it("reports the lost race without editing or stopping the running turn", async () => {
@@ -929,4 +931,60 @@ it("retires the optimistic head if the workspace becomes ready during take-back"
   await removal;
   expect(useSessionsStore.getState().sessions[chatId]).toMatchObject({ status: "ready", foregroundTurnId: null });
   expect(useSessionsStore.getState().pendingLocalTurns[chatId]).toBeUndefined();
+});
+
+it.each([false, true])("recovers an Edit once from status after a lost reply (offline during refresh: %s)", async offline => {
+  f.doc.capabilities.promptTakeBack = 1;
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  const restore = vi.fn((_draft: ComposerDraft) => true);
+  const unregister = registerLiveChatDraftRestorer(chatId, restore);
+  try {
+    await runtime.send(chatId, { text: "Work" }, { id: "running" });
+    await runtime.send(chatId, { text: "Recover me" }, { id: "held" });
+    const page = await f.api.list();
+    f.api.takeBack = vi.fn(async () => {
+      Object.assign(page.items[1], { state: "cancelled", takeBack: "withdrawn", cancelRequested: true, cancelCause: "user", payload: null });
+      if (offline) f.api.list.mockRejectedValueOnce(new Error("offline"));
+      throw new Error("timeout");
+    });
+    await runtime.takeBack(chatId, "held", true);
+    if (!offline) {
+      expect(f.toastError).not.toHaveBeenCalled();
+      expect(restore).toHaveBeenCalledTimes(1);
+    }
+    runtime.refresh(chatId);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(restore.mock.calls[0][0].text).toBe("Recover me");
+    expect(useSessionsStore.getState().sessions[chatId].foregroundTurnId).toBe("running");
+  } finally { unregister(); setLiveChatDraft(chatId, null); }
+});
+
+it("does not read history for a withdrawal or on subsequent sends", async () => {
+  f.doc.capabilities.promptTakeBack = 1;
+  const history = vi.fn(), runtime = new CloudPromptRuntime(history); cleanup = runtime.start();
+  await runtime.send(chatId, { text: "Work" }, { id: "head" });
+  await runtime.send(chatId, { text: "Remove" }, { id: "next" });
+  history.mockClear();
+  f.api.takeBack = vi.fn(async () => true);
+  await runtime.takeBack(chatId, "next", false);
+  for (let i = 0; i < 5; i++) await runtime.send(chatId, { text: "More" }, { id: "later-" + i });
+  expect(history).not.toHaveBeenCalled();
+});
+
+it("does not return a message after a failed Edit followed by Delete", async () => {
+  f.doc.capabilities.promptTakeBack = 1;
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  const restore = vi.fn(() => true);
+  const unregister = registerLiveChatDraftRestorer(chatId, restore);
+  try {
+    await runtime.send(chatId, { text: "Work" }, { id: "head" });
+    await runtime.send(chatId, { text: "Next" }, { id: "next" });
+    f.api.takeBack = vi.fn(async () => true).mockRejectedValueOnce(new Error("offline"));
+    await runtime.takeBack(chatId, "next", true);
+    expect(f.toastError).toHaveBeenCalledWith("Couldn’t take back the message. Try again.");
+    await runtime.takeBack(chatId, "next", false);
+    expect(f.api.takeBack).toHaveBeenCalledTimes(2);
+    expect(restore).not.toHaveBeenCalled();
+  } finally { unregister(); setLiveChatDraft(chatId, null); }
 });

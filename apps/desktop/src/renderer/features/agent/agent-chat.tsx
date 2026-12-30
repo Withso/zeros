@@ -589,15 +589,7 @@ function AgentChatBody({
   );
   // Latest live-draft snapshot for the sidebar's synchronous read + the
   // unmount persist. Seeded so a remount before any edit keeps the draft.
-  const composerLiveRef = useRef<{
-    text: string;
-    attachments: ComposerAttachment[];
-    json: object | null;
-  }>({
-    text: seededDraft?.text ?? "",
-    attachments: seededDraft?.attachments ?? [],
-    json: seededDraft?.json ?? null,
-  });
+  const composerLiveRef = useRef<ComposerDraft>(seededDraft ?? { text: "", attachments: [], json: null });
   // Indirections so the once-built editor + early keybind handlers reach the
   // current handlers (which are defined below the editor hook).
   const submitRef = useRef<(recordActivity?: boolean) => void>(() => {});
@@ -2314,7 +2306,15 @@ function AgentChatBody({
     placeholder: resolveComposerPlaceholder(conversationStarted),
     onSubmit: () => submitRef.current(),
     onOpenRow: () => queueKeysRef.current.openRow(),
-    onEscape: () => queueKeysRef.current.escape() || escapeCanvasComposer(chatId),
+    onEscape: () => {
+      if (queueKeysRef.current.escape()) return true;
+      const before = composerLiveRef.current.beforeTakeBack;
+      if (!chatId || !before) return escapeCanvasComposer(chatId);
+      setComposerContent(parkedTurnContent(before));
+      composerLiveRef.current = before;
+      setLiveChatDraft(chatId, before);
+      return true;
+    },
     onModEnter: () => queueKeysRef.current.modEnter(),
     onArrowUp: () => queueKeysRef.current.arrowUp() || !!recallRef.current?.older(),
     onArrowDown: () => queueKeysRef.current.arrowDown() || !!recallRef.current?.newer(),
@@ -3489,9 +3489,11 @@ function AgentChatBody({
   const updateLiveDraft = useCallback(() => {
     if (!chatId) return;
     const s = serializeComposerState();
+    const before = composerLiveRef.current.beforeTakeBack;
     composerLiveRef.current = !s || s.isEmpty
       ? { text: "", attachments: [], json: null }
       : { text: s.displayText, attachments: s.attachments, json: s.json };
+    if (before) composerLiveRef.current.beforeTakeBack = before;
     // Saved history stores nothing, but a message given back to its composer
     // must still be there when the chat can be used again.
     if (!readOnly) setLiveChatDraft(chatId, { ...composerLiveRef.current });
@@ -3499,20 +3501,21 @@ function AgentChatBody({
   updateLiveDraftRef.current = updateLiveDraft;
   const persistComposerDraft = useCallback(() => {
     if (readOnly || !chatId) return;
-    const { text, attachments: atts, json } = composerLiveRef.current;
-    if (text.trim() === "" && atts.length === 0) {
+    const current = composerLiveRef.current;
+    const draft = composerDraftHasPayload(current) ? current : current.beforeTakeBack;
+    if (!draft) {
       dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
       return;
     }
     dispatch({
       type: "SET_CHAT_DRAFT",
       chatId,
-      draft: { text, attachments: atts, json },
+      draft,
     });
   }, [chatId, dispatch, readOnly]);
   useEffect(() => {
     if (readOnly || !chatId) return;
-    return registerLiveChatDraftRestorer(chatId, (draft) => {
+    return registerLiveChatDraftRestorer(chatId, (draft, takeBack) => {
       // Newer typing owns the editor now. The live draft coordinator also
       // checks its keystroke-fresh mirror, while this final editor read covers
       // imperative content that deliberately paused live persistence. Behind a
@@ -3521,14 +3524,10 @@ function AgentChatBody({
         if (!queueKeysRef.current.restoreDraft(parkedTurnContent(draft))) return false;
       } else {
         const current = serializeComposerState();
-        if (current && !current.isEmpty) return false;
+        if (!takeBack && current && !current.isEmpty) return false;
         setComposerContent(parkedTurnContent(draft));
       }
-      composerLiveRef.current = {
-        text: draft.text,
-        attachments: draft.attachments,
-        json: draft.json ?? null,
-      };
+      composerLiveRef.current = draft;
       return true;
     });
   }, [chatId, editingQueuedRef, queueKeysRef, serializeComposerState, setComposerContent, readOnly]);
@@ -3976,7 +3975,11 @@ function AgentChatBody({
     dispatch({ type: "PARK_TURN", chatId: parkChatId, turn: {
       id: newParkedTurnId(), text: snapshot.displayText, attachments: snapshot.attachments, json: snapshot.json,
     } });
-    clearComposerEditor();
+    const before = composerLiveRef.current.beforeTakeBack;
+    if (before) {
+      setComposerContent(parkedTurnContent(before));
+      composerLiveRef.current = before;
+    } else clearComposerEditor();
     updateLiveDraftRef.current();
     return state.pendingAutoSend[parkChatId] === undefined;
   };
@@ -4020,17 +4023,20 @@ function AgentChatBody({
 
   /** The composer's message is out: only what came in since stays there, and is the chat's draft now. True: nothing did. */
   const releaseSent = (): boolean => {
+    const before = composerLiveRef.current.beforeTakeBack;
     const sent = takeOutSent();
     if (!sent) return false;
     // An earlier message that only shows there is no draft yet.
     const left = recallRef.current?.shown() ? null : sent.left, had = composerLiveRef.current.json, open = !composerEditor?.isDestroyed;
-    const draft = left ? { text: left.displayText, attachments: left.attachments, json: left.json } : { text: "", attachments: [], json: null };
+    const draft = left ? { text: left.displayText, attachments: left.attachments, json: left.json, ...(before && { beforeTakeBack: before }) }
+      : before ?? { text: "", attachments: [], json: null };
+    if (open && !left && before) setComposerContent(parkedTurnContent(before));
     composerLiveRef.current = draft;
     if (!chatId) return !left;
     if (open) setLiveChatDraft(chatId, { ...draft });
     // Once this composer is gone, a newer one may have saved the draft.
-    if (left && (open || useWorkspaceStore.getState().chatComposerDrafts[chatId]?.json === had)) dispatch({ type: "SET_CHAT_DRAFT", chatId, draft });
-    return !left;
+    if ((left || before) && (open || useWorkspaceStore.getState().chatComposerDrafts[chatId]?.json === had)) dispatch({ type: "SET_CHAT_DRAFT", chatId, draft });
+    return !left && !before;
   };
 
   const runSend = async (

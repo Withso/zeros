@@ -49,16 +49,12 @@ export function returnQueuedEdit(chatId: string, whole = false): boolean {
   if (!edit) return false;
   const written = returnedEditDraft(edit) ??
     (!whole ? null : composerDraftHasPayload(edit.draft) ? edit.draft : { text: edit.said, attachments: [], json: null });
-  returnToComposer(chatId, written);
-  endQueuedEdit(chatId);
-  return written !== null;
-}
-
-export function returnToComposer(chatId: string, written: ComposerDraft | null): void {
   if (!composers.get(chatId)?.(written) && written) {
     const { dispatch, chatComposerDrafts } = useWorkspaceStore.getState();
     dispatch({ type: "SET_CHAT_DRAFT", chatId, draft: withReturnedEdit(written, chatComposerDrafts[chatId])! });
   }
+  endQueuedEdit(chatId);
+  return written !== null;
 }
 
 /** What a chat's composer keeps of an edit. `editable` is false while the chat only shows its history. */

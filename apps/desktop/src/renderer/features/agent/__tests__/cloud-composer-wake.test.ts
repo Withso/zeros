@@ -1233,3 +1233,29 @@ it("captures Cloud Design context before handoff and supplies it to the Cloud qu
   expect(atHandoff).toBe(true);
   expect(h.composer.cloudQueuedPrompt.mock.calls[0]?.[0].prepareAdditional).toBe(prepare);
 });
+
+it("sends the taken-back message by itself and restores the draft it set aside", async () => {
+  const h = harness(true, "ready");
+  const before = { text: "Keep this draft", attachments: [], json: { text: "Keep this draft" } };
+  h.composer.composerLiveRef.current.beforeTakeBack = before;
+  h.composer.setComposerContent = vi.fn();
+  h.composer.session.sendPrompt = vi.fn(async (...args: Array<() => void>) => { args[5]!(); });
+  h.ready();
+  await h.send();
+  expect(h.composer.session.sendPrompt.mock.calls[0][1]).toBe("Inspect this attachment");
+  expect(h.composer.setComposerContent).toHaveBeenCalledWith({ json: before.json, attachments: [] });
+  expect(h.composer.composerLiveRef.current).toEqual(before);
+  expect(h.dispatch).toHaveBeenCalledWith({ type: "SET_CHAT_DRAFT", chatId: "chat", draft: before });
+});
+
+it("restores the previous draft when the edited message waits for setup", async () => {
+  const h = harness(true, "ready");
+  const before = { text: "Keep this draft", attachments: [], json: { text: "Keep this draft" } };
+  h.composer.composerLiveRef.current.beforeTakeBack = before;
+  h.composer.setComposerContent = vi.fn();
+  h.composer.workspaceProvisioning = true;
+  await h.send();
+  expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "PARK_TURN" }));
+  expect(h.composer.setComposerContent).toHaveBeenCalledWith({ json: before.json, attachments: [] });
+  expect(h.composer.composerLiveRef.current).toEqual(before);
+});
