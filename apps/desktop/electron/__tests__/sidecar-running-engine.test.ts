@@ -53,7 +53,14 @@ afterAll(async () => {
 });
 
 it.skipIf(process.platform === "win32")("gives a page that loads again the engine that already runs, and says how many agents work", { timeout: 30_000 }, async () => {
-  const { engineAgents, shutdown, spawnEngine } = await import("../sidecar");
+  const { engineAgents: readEngineAgents, shutdown, spawnEngine } = await import("../sidecar");
+  const engineAgents = () => {
+    const activity = readEngineAgents();
+    if (!activity) return null;
+    const { needsKeepAwake, ...agents } = activity;
+    expect(needsKeepAwake).toBe(false);
+    return agents;
+  };
   const { getEnginePort, getEngineRoot, getEngineToken } = await import("../ipc/commands/sidecar");
   const ask = (command: typeof getEnginePort) => command({}, {} as Parameters<typeof getEnginePort>[1]);
   try {
@@ -65,9 +72,9 @@ it.skipIf(process.platform === "win32")("gives a page that loads again the engin
     expect(readFileSync(join(home.dir, "runs"), "utf8")).toBe("1");
     expect(readFileSync(join(home.dir, "system-ca"), "utf8")).toBe(process.platform === "darwin" ? "1" : "");
     writeFileSync(join(home.dir, "turns"), "2");
-    await vi.waitFor(() => expect(engineAgents()).toEqual({ count: 2, needsKeepAwake: false, recent: true }), { timeout: 5_000 });
+    await vi.waitFor(() => expect(engineAgents()).toEqual({ count: 2, recent: true }), { timeout: 5_000 });
     writeFileSync(join(home.dir, "turns"), "0");
-    await vi.waitFor(() => expect(engineAgents()).toEqual({ count: 0, needsKeepAwake: false, recent: true }), { timeout: 5_000 });
+    await vi.waitFor(() => expect(engineAgents()).toEqual({ count: 0, recent: true }), { timeout: 5_000 });
   } finally { shutdown(); }
   expect(engineAgents()).toBeNull();
 });
