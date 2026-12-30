@@ -38,6 +38,7 @@ describe("reading a CSV file", () => {
   it.each([
     ["never closes", 'a,b\n1,2\n"three,4\n5,6\n', 3],
     ["never closes in the first line", '"a,b\n1,2\n', 1],
+    ["closes at the next quote of the first line", '"a,b,"c","d",e\n1,2,"3","4",5\n', 1],
     ["has text after it", 'a,b\n1,2\n1,"two"2\n', 3],
     ["closes at the next quote, lines below", 'a,b\n1,"two\n3,4\n5,"six"\n', 2],
     ["never closes after a space", 'a, b\n"1", "two\n"3", "4"\n', 2],
@@ -79,6 +80,7 @@ describe("the separator", () => {
     ["semicolons below a title with a comma, without a header", "Umsatz, Girokonto\n01.01.2026;1,50\n02.01.2026;2,50\n", [["Umsatz, Girokonto"], ["01.01.2026", "1,50"], ["02.01.2026", "2,50"]]],
     ["commas below titles, with quotes", 'Campaign performance\n"January 1, 2026"\n\nCampaign,Cost\n"Brand, DE",12\nOther,5\n', [["Campaign performance"], ["January 1, 2026"], [""], ["Campaign", "Cost"], ["Brand, DE", "12"], ["Other", "5"]]],
     ["commas below a title, all in quotes", 'Report for Q3\n"name","n"\n"Ann","1"\n', [["Report for Q3"], ["name", "n"], ["Ann", "1"]]],
+    ["commas below a title, with a quoted cell further down", 'Export 01.02.2026\nname,note\nfine; thanks,ok\n"well, maybe",no\n', [["Export 01.02.2026"], ["name", "note"], ["fine; thanks", "ok"], ["well, maybe", "no"]]],
     ["commas below a title, without quotes", "Report for Q3\nname,n,m\nAnn,1,2\nBo,3,4\nTotal\n", [["Report for Q3"], ["name", "n", "m"], ["Ann", "1", "2"], ["Bo", "3", "4"], ["Total"]]],
     ["commas when one of the first rows is longer", "a,b,c\n1,2,3\n1,2,3,4\n5,6,7\n", [["a", "b", "c"], ["1", "2", "3"], ["1", "2", "3", "4"], ["5", "6", "7"]]],
   ])("is right for %s", (_what, text, rows) => {
@@ -202,6 +204,7 @@ describe("a large file", () => {
     ["one endless line", "x".repeat(2_000_000), 1, 1],
     ["a cell of 1 MB in quotes", `a,b\n1,"${"y\n".repeat(500_000)}"\n2,z\n`, 3, 2],
     ["a header cell of 100 KB in quotes", `"${"a; ".repeat(33_000)}",b\n1,2\n`, 2, 2],
+    ["60,000 tabs in one line", `a,b\n1,${"\t".repeat(60_000)}\n`, 2, 2],
     ["500 columns", Array.from({ length: 500 }, () => Array.from({ length: 500 }, (_, n) => n).join(",")).join("\n"), 500, 500],
     ["50,000 rows", Array.from({ length: 50_000 }, (_, n) => `${n},Ann,2026-09-01,120`).join("\n"), 50_000, 4],
   ])("with %s is read whole", (_what, text, rows, columns) => {
