@@ -187,13 +187,14 @@ it("keeps the page while the connection comes back, and loads it again after its
   await reach({ connected: false, recovering: true });
   expect([end(), instead(), did("hide")]).toEqual([["Reconnecting", true, false], null, []]);
   await reach({ connected: true });
-  expect([end(), did("reload")]).toEqual([["studio-linux", false, true], []]);
+  expect([end(), did("reload", "renew")]).toEqual([["studio-linux", false, true], []]);
   await away();
   expect([instead(), did("hide").length > 0]).toEqual(["studio-linux is offline. The page loads again when it’s back.", true]);
   // Nothing is tried on this Mac instead.
   expect([did("open").length, native.others.filter(command => command.startsWith("browser:"))]).toEqual([1, []]);
   await reach({ connected: true });
-  expect([instead(), did("reload").length]).toEqual([null, 1]);
+  // By itself: only the person's own Reload counts like a click.
+  expect([instead(), did("reload", "renew").map(({ do: it }) => it)]).toEqual([null, ["renew"]]);
 });
 
 it("asks again, not all the time, for what its computer couldn't give while it was away", async () => {
@@ -210,7 +211,7 @@ it("asks again, not all the time, for what its computer couldn't give while it w
     expect(did("again").length).toBe(3);
     await says(frame);
     await act(async () => { vi.advanceTimersByTime(60_000); });
-    expect(did("again", "reload").length).toBe(3);
+    expect(did("again", "reload", "renew").length).toBe(3);
   } finally { vi.useRealTimers(); }
 });
 
@@ -220,7 +221,7 @@ it("leaves a public site alone while the computer is away", async () => {
   await away();
   expect(instead()).toBeNull();
   await reach({ connected: true });
-  expect(did("reload", "again")).toEqual([]);
+  expect(did("reload", "renew", "again")).toEqual([]);
 });
 
 it("stands a globe over one sentence in place of the page, whatever keeps it away", async () => {
@@ -455,15 +456,23 @@ it("shows the pins as they are once the page has marked them, and nothing it mar
 });
 
 it("takes few pictures of a page that goes on loading something", async () => {
-  const { frame } = await mount(CART), began = performance.now();
-  for (let count = 0; count < 60; count += 1) { await says(frame, { loading: count % 2 === 0 }); await later(5); }
-  await says(frame, { url: "http://localhost:5173/pay" });
-  const most = 1 + (performance.now() - began) / 250;
-  expect([did("picture").length > 0, did("picture").length <= most]).toEqual([true, true]);
-  // The last one is of what is there now.
-  const taken = did("picture").length;
-  await later(300);
-  expect(did("picture").length).toBe(taken + 1);
+  const { frame } = await mount(CART), pictures = () => did("picture").length;
+  // A clock of its own: on a slow computer the last wait was over before the page had changed.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const passes = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
+    for (let count = 0; count < 60; count += 1) { await says(frame, { loading: count % 2 === 0 }); await passes(5); }
+    await says(frame, { url: "http://localhost:5173/pay" });
+    // 300 ms have passed: one at once, and one 250 ms later.
+    expect(pictures()).toBe(2);
+    await passes(190);
+    expect(pictures()).toBe(2);
+    // The last one is of what is there now.
+    await passes(20);
+    expect(pictures()).toBe(3);
+    await passes(1_000);
+    expect(pictures()).toBe(3);
+  } finally { vi.useRealTimers(); }
 });
 
 it("hears of a page that stands still only what was asked of it", async () => {

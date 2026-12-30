@@ -76,9 +76,7 @@ export function installBrowserDownloads({
     if (permission === "never") downloads.refuseAll();
     downloads.startAfresh();
   });
-  onMainAccountsLeft((left) => {
-    if ("signedOut" in left) tabs.signOut(left.signedOut);
-  });
+  onMainAccountsLeft((left) => tabs.signOut(left));
   app.once("will-quit", () => downloads.dispose());
   return { setting, clicks, downloads, tabs };
 }

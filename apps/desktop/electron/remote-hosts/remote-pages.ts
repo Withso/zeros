@@ -4,10 +4,11 @@ import { randomBytes } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { PermissionCheckHandlerHandlerDetails, PermissionRequest, Session, WebContents } from "electron";
+import type { DownloadItem, PermissionCheckHandlerHandlerDetails, PermissionRequest, Session, WebContents } from "electron";
 import { z } from "zod";
 import { readPrivateFile, writePrivateFile } from "../../src/engine/host/private-file";
 import { ensurePrivateDirectory } from "./controller-identity";
+import { portOf } from "./page-address";
 import { PageRefused, type PageLine } from "./page-line";
 import { openPageProxy, type PageProxy } from "./page-proxy";
 
@@ -54,7 +55,8 @@ export interface RemotePage<View> {
   readonly view: View;
   /** The person looks at it: what its session asks for from now on is asked as for this one's workspace. */
   use(): void;
-  close(): Promise<void>;
+  /** `goesOn`: a file of it that breaks off may come again, although the page is gone. */
+  close(goesOn?: boolean): Promise<void>;
 }
 
 export class RemotePages<View extends PageView> {
@@ -134,12 +136,14 @@ export class RemotePages<View extends PageView> {
   }
 }
 
-/** One computer's pages, which share a session. It has a way out only while one of them is open. */
+/** One computer's pages, which share a session. It has a way out only while one of them is open, or a file of one still loads. */
 class Site<View extends PageView> {
   private session: Session | null = null;
   private proxy: PageProxy | null = null;
   /** The session was led to this proxy, and that was proven. */
   private ready = false;
+  /** Files that still load, and from where. A person closes the tab of a download that goes on. */
+  private readonly loads = new Map<DownloadItem, { view: View; workspaceId: string; port: number } | null>();
   /** In the order in which they were looked at last. A view doesn't name its page any more once that is gone. */
   private readonly pages = new Map<View, { workspaceId: string; tab: PageTab; webContents: PageView["webContents"]; gone: Promise<void> }>();
   private turn: Promise<unknown> = Promise.resolve();
@@ -160,7 +164,7 @@ class Site<View extends PageView> {
       if (!this.ready) try { await this.start(); } catch (error) { await this.stop().catch(() => {}); throw error; }
       const view = this.deps.view(this.session!), { webContents } = view;
       // However it goes.
-      const gone = new Promise<void>(done => webContents.once("destroyed", () => { this.pages.delete(view); done(); void this.next(async () => { if (!this.pages.size) await this.stop(); }).catch(() => {}); }));
+      const gone = new Promise<void>(done => webContents.once("destroyed", () => { this.pages.delete(view); done(); this.rest(); }));
       this.pages.set(view, { workspaceId, tab, webContents, gone });
       // Nothing of a page goes past the proxy, a call between browsers included.
       webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
@@ -174,19 +178,28 @@ class Site<View extends PageView> {
       return {
         view,
         use: () => { const page = this.pages.get(view); if (page) { this.pages.delete(view); this.pages.set(view, page); } },
-        close: async () => { if (!webContents.isDestroyed()) webContents.close(); await gone; await this.turn; },
+        close: async (goesOn = true) => {
+          if (!goesOn) for (const [item, from] of this.loads) if (from?.view === view) this.loads.set(item, null);
+          if (!webContents.isDestroyed()) webContents.close();
+          await gone;
+          await this.turn;
+        },
       };
     });
   }
+
+  /** Without a page, a file that still loads keeps the connection it has, and nothing else gets a new one. */
+  private rest(): void { void this.next(async () => { if (!this.pages.size && !this.loads.size) await this.stop(); }).catch(() => {}); }
 
   /** The way out stands and is proven before there is a page that could ask for anything. */
   private async start(): Promise<void> {
     const session = this.session ??= await this.fresh(), told = new WeakSet<PageRefused>();
     const proxy = this.proxy ??= await (this.deps.proxy ?? openPageProxy)({
       computer: async (port, family) => {
-        const [page] = [...this.pages.values()].slice(-1);
-        if (!page) throw new PageRefused("offline");
-        const { workspaceId } = page, no = (error: unknown) => { if (error instanceof PageRefused) { told.add(error); this.refused(port, error, workspaceId); } };
+        // The browser asks for the rest of a file that broke off, also when nobody has its page open any more.
+        const from = [...this.pages.values()].at(-1) ?? [...this.loads.values()].find(file => file?.port === port);
+        if (!from) throw new PageRefused("offline");
+        const { workspaceId } = from, no = (error: unknown) => { if (error instanceof PageRefused) { told.add(error); this.refused(port, error, workspaceId); } };
         try { return (await this.deps.line(this.home.account, this.home.hostId)).connect(workspaceId, port, family).once("error", no); } catch (error) { no(error); throw error; }
       },
       refused: (port, why) => { if (!told.has(why)) this.refused(port, why); },
@@ -216,6 +229,11 @@ class Site<View extends PageView> {
     await this.lead(session, NOWHERE);
     session.setPermissionRequestHandler((contents, permission, answer, details) => { if (!this.tabOf(contents)?.asks?.(permission, details, answer)) answer(false); });
     session.setPermissionCheckHandler((contents, permission, origin, details) => this.tabOf(contents)?.may?.(permission, origin, details) ?? false);
+    session.on("will-download", (_event, item, contents) => {
+      const [view, page] = [...this.pages].find(([, { webContents }]) => webContents === contents) ?? [], url = item.getURL(), port = URL.canParse(url) ? portOf(url) : null;
+      this.loads.set(item, view && page && port !== null ? { view, workspaceId: page.workspaceId, port } : null);
+      item.once("done", () => { this.loads.delete(item); this.rest(); });
+    });
     return session;
   }
 
