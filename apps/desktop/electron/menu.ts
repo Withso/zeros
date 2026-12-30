@@ -47,6 +47,7 @@ function appCommandItem(
 ): MenuItemConstructorOptions {
   return {
     label,
+    enabled: appCommandsEnabled,
     ...menuKeys(shortcut, options.windowOwnsKey),
     click: () => runWindowCommand(command),
   };
@@ -68,6 +69,7 @@ function menuKeys(id: ShortcutId, windowOwnsKey = false): Pick<MenuItemConstruct
 }
 
 let menuInstalled = false;
+let appCommandsEnabled = IS_LOCAL_DEVELOPMENT;
 let keysPaused = false;
 let rebuild = () => {};
 let fixtureWorkflowRunning = false;
@@ -104,6 +106,13 @@ function currentFixtureTarget() {
   } catch {
     return null;
   }
+}
+
+export function setAppMenuSignedIn(signedIn: boolean): void {
+  const enabled = IS_LOCAL_DEVELOPMENT || signedIn;
+  if (appCommandsEnabled === enabled) return;
+  appCommandsEnabled = enabled;
+  rebuild();
 }
 
 /** Shows the keys the commands have now. */
@@ -147,6 +156,7 @@ export function installAppMenu(): void {
     const fileSubmenu: MenuItemConstructorOptions[] = [
       {
         label: "Open Folder…",
+        enabled: appCommandsEnabled,
         // macOS menu accelerators run before webContents: leave plain Cmd+O for
         // the renderer's open-in-default-app shortcut.
         ...menuKeys("open-folder"),
@@ -242,7 +252,7 @@ export function installAppMenu(): void {
           { role: "selectAll" },
           { type: "separator" },
           // Without its key: macOS would run a key of the menu bar before the window has seen it.
-          { label: "Search Text in Files…", click: () => runWindowCommand("search-text") },
+          { label: "Search Text in Files…", enabled: appCommandsEnabled, click: () => runWindowCommand("search-text") },
         ],
       },
 
@@ -290,14 +300,17 @@ export function installAppMenu(): void {
         submenu: [
           {
             label: "Keyboard Shortcuts",
+            enabled: appCommandsEnabled,
             click: () => tellWindow("menu-help", { item: "shortcuts" }),
           },
           {
             label: "Send Feedback…",
+            enabled: appCommandsEnabled,
             click: () => tellWindow("menu-help", { item: "feedback" }),
           },
           {
             label: "What's New",
+            enabled: appCommandsEnabled,
             // A web page, so it needs no window.
             click: () => { void shell.openExternal(CHANGELOG_URL).catch(() => {}); },
           },

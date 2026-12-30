@@ -4,7 +4,7 @@ import {
   WorkOSDesktopAuthorizationFlow,
   type WorkOSDesktopAuthorizationFlowDeps,
 } from "../workos-desktop-flow";
-import type { WorkOSDesktopSession } from "../workos-desktop-client";
+import { WorkOSDesktopClient, type WorkOSDesktopSession } from "../workos-desktop-client";
 
 const session: WorkOSDesktopSession = {
   accessToken: "access-token",
@@ -447,6 +447,38 @@ describe("WorkOS desktop hosted authorization", () => {
       expect(refused.lookup).toHaveBeenCalledOnce();
       expect(refused.onError).toHaveBeenCalledExactlyOnceWith("account_inactive");
     });
+  });
+
+  it.each([
+    ["no response", "exchange_unavailable"],
+    ["HTTP 503", "exchange_failed"],
+    ["key check", "exchange_failed"],
+  ])("reports the right sign-in failure for %s", async (failure, reason) => {
+    const verifyAccessToken = vi.fn(async () => { throw new Error("key check failed"); });
+    const client = new WorkOSDesktopClient({
+      config: {
+        clientId: "client_example", issuer: "https://auth.example.test",
+        jwksUrl: "https://auth.example.test/keys", audience: "https://api.example.test",
+      },
+      fetch: async () => {
+        if (failure === "no response") throw new Error("offline");
+        if (failure === "HTTP 503") return Response.json({ code: "exchange_unavailable" }, { status: 503 });
+        return Response.json({
+          access_token: session.accessToken, refresh_token: session.refreshToken,
+          user: { id: session.providerSubject, email: session.email, email_verified: true },
+        });
+      },
+      verifyAccessToken,
+    });
+    const error = deferred<void>();
+    const onError = vi.fn(() => error.resolve());
+    const harness = setup({ client, onError });
+    await harness.flow.start();
+    harness.flow.acceptCallback({ state: callbackState(harness.openedUrl!), code: "fixture-code" });
+    await error.promise;
+    expect(verifyAccessToken).toHaveBeenCalledTimes(failure === "key check" ? 1 : 0);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(reason);
+    expect(harness.persistSession).not.toHaveBeenCalled();
   });
 
   it("still reports an unnamed exchange failure as the generic reason", async () => {

@@ -45,7 +45,11 @@ const MAIN = (dir: string) => `
     return { canceled: true, filePaths: [] };
   };
   globalThis.probe = {
-    ready: app.whenReady().then(() => require("./apps/desktop/electron/menu").installAppMenu()),
+    ready: app.whenReady().then(() => {
+      const menu = require("./apps/desktop/electron/menu");
+      menu.setAppMenuSignedIn(true);
+      menu.installAppMenu();
+    }),
     open, pickers, events,
     pick: () => require("./apps/desktop/electron/ipc/pick-folder").pickFolder(),
     choose: label => Menu.getApplicationMenu().items.flatMap(menu => menu.submenu.items).find(item => item.label === label).click(),
