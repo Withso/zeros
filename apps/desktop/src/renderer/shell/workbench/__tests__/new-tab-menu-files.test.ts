@@ -200,7 +200,7 @@ it("offers a browser, a simulator and a side chat only where they work", async (
   expect(await offered(cloudFolder)).toEqual(["File", "Terminal", "Side chat"]);
   expect(await offered(remote)).toEqual(["File", "Terminal"]);
   // That computer opens its pages here. A simulator runs on this Mac all the same.
-  setRemoteRouter({ opensPages: folder => folder === remote } as unknown as RemoteRouter);
+  setRemoteRouter({ opensPages: (folder: unknown) => folder === remote } as unknown as RemoteRouter);
   fixture.simulators = true;
   try {
     expect(await offered(remote)).toEqual(["File", "Browser", "Terminal"]);

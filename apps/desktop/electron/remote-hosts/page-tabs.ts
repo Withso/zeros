@@ -31,8 +31,8 @@ export interface PageTabsDeps {
   window: () => PageWindow | null;
   icon: (contents: WebContents, url: string, named: readonly string[]) => Promise<string | null>;
   picture: (contents: WebContents) => Promise<string | null>;
-  /** The keys that the window keeps for itself, the menu of a right click, and how its colors are set. */
-  dress: (contents: WebContents) => { appearance: (to: PageAppearance) => Promise<boolean> };
+  /** The keys that the window keeps for itself, the menu of a right click, and how its colors are set. `openHere`: a link of that computer. */
+  dress: (contents: WebContents, openHere: (url: string) => void) => { appearance: (to: PageAppearance) => Promise<boolean> };
   media: FrameMediaSystemAccess | null;
 }
 
@@ -208,7 +208,10 @@ export class Tab {
     this.page = page;
     const contents = this.contents = page.view.webContents;
     this.listen(contents);
-    this.dressed = deps.dress(contents);
+    this.dressed = deps.dress(contents, url => {
+      const to = there(url);
+      if (to && !this.over) deps.tell(this.owner, "browser-frame-link", { frameName: this.name, url: to });
+    });
     if (this.appearance) void this.dressed.appearance(this.appearance);
     this.lay();
   }

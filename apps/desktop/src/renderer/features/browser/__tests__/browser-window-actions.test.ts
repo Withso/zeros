@@ -45,7 +45,7 @@ describe("browserWindowUnavailableReason", () => {
   });
 
   it("keeps every page of a computer that opens its pages here in its tab, where its sign-ins are", async () => {
-    setRemoteRouter({ opensPages: folder => folder === remoteScope } as RemoteRouter);
+    setRemoteRouter({ opensPages: (folder: unknown) => folder === remoteScope } as unknown as RemoteRouter);
     for (const url of ["http://localhost:3000/", "https://www.apple.com/in/"]) {
       expect(browserWindowUnavailableReason({ url, scope: remoteScope })).toBe(BROWSER_WINDOW_PREVIEW_UNSUPPORTED);
       await expect(openBrowserWindow({ url, scope: remoteScope, frameName: "zeros-browser-tab-1" })).resolves.toMatchObject({ ok: false });

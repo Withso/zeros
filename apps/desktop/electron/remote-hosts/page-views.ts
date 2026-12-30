@@ -34,13 +34,13 @@ export const pageLooks = (window: () => BrowserWindow | null): Pick<PageTabsDeps
   window,
   icon: (contents, pageUrl, advertised) => resolveIframeFaviconDataUrl({ browserSession: contents.session, pageUrl, advertised }),
   picture: contents => captureBrowserSurface(contents, PICTURE_BYTES),
-  dress: contents => {
+  dress: (contents, openHere) => {
     const win = window();
     if (win) {
       guardKeys(win, contents);
       // `localhost` is that computer's, so such a link stays in the app. No other link may lead to this Mac either.
       setupContextMenu(win, { page: { contents, openLink: url => {
-        if (leadsToThisComputer(url)) return win.webContents.send("zeros:event", { name: "open-loopback-link", payload: url });
+        if (leadsToThisComputer(url)) return openHere(url);
         void leadsHere(contents.session, url).then(here => { if (!here) void shell.openExternal(url); });
       } } });
     }

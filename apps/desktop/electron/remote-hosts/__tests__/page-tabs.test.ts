@@ -53,6 +53,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
     webContents: { focus: vi.fn() }, getContentSize: () => [1200, 800], isDestroyed: () => false,
   });
   let closedOff: () => boolean = () => false;
+  const links: ((url: string) => void)[] = [];
   const tabs = new PageTabs({
     pages: {
       leave: () => {},
@@ -66,12 +67,12 @@ function world(change: Partial<PageTabsDeps> = {}) {
     },
     closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
     window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture",
-    dress: contents => { (contents as unknown as Contents).calls.push("dressed"); return { appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
+    dress: (contents, openHere) => { links.push(openHere); (contents as unknown as Contents).calls.push("dressed"); return { appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
     media: null, ...change,
   });
   const state = async () => { await new Promise(done => setImmediate(done)); return told.filter(([name]) => name === REMOTE_PAGE_EVENT).at(-1)?.[1] as RemotePageState; };
   const open = async (url: string) => { const was = views.length; expect(tabs.open(owner, { ...at, url })).toBe(true); await vi.waitFor(() => expect(views.at(-1)?.calls.some(call => call.startsWith("load"))).toBe(true)); return { page: views.at(-1)!, fresh: views.length > was }; };
-  return { tabs, tab: () => tabs.get(at.tab)!, told, views, opened, window, shown, state, open, allow: (now: () => boolean) => { closedOff = now; } };
+  return { tabs, tab: () => tabs.get(at.tab)!, told, links, views, opened, window, shown, state, open, allow: (now: () => boolean) => { closedOff = now; } };
 }
 const refuse = (w: ReturnType<typeof world>, port: number | null, reason: ConstructorParameters<typeof PageRefused>[0], resetIn?: number) => w.opened.at(-1)!.tab.refused!(port, new PageRefused(reason, resetIn));
 
@@ -271,6 +272,18 @@ it("asks before it leaves a page that isn't saved, whoever wanted to leave", asy
   tab.goOn(true);
   expect(page.gone).toBe(true);
   expect(await tab.closing()).toBe(true);
+});
+
+it("opens a link of that computer from the right-click menu beside its own tab, never on this Mac", async () => {
+  const w = world();
+  await w.open("http://localhost:5173/");
+  w.links[0]!("http://0.0.0.0:6006/docs?code=1");
+  w.links[0]!("file:///etc/hosts");
+  expect(w.told.filter(([name]) => name === "browser-frame-link")).toEqual([["browser-frame-link", { frameName: at.tab, url: "http://localhost:6006/docs?code=1" }]]);
+  // Its tab is closed: nobody waits for it any more.
+  w.tabs.close(at.tab);
+  w.links[0]!("http://localhost:6006/");
+  expect(w.told.filter(([name]) => name === "browser-frame-link")).toHaveLength(1);
 });
 
 it("passes on a pop-up, a crash, a sign-in and what it wants of this Mac, and lets a page have nothing by itself", async () => {
