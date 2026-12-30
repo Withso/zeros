@@ -498,6 +498,7 @@ export interface PrStatusBlocker {
 export interface PrStatusView {
   title: string;
   mergeabilityChecking?: true;
+  autoMerge?: true;
   detail: string | null;
   tone: "success" | "danger" | "neutral" | "merged" | "closed";
   action: "merge" | "ready" | "cancel-auto-merge" | null;
@@ -631,6 +632,7 @@ export function derivePrStatusView(args: {
     const outstanding = pending + waiting + (checks?.expected?.length ?? 0);
     return {
       title: "Auto-merge on",
+      autoMerge: true,
       detail: autoMergeNote(blockingChecks.length, outstanding, pr.reviewDecision) ?? null,
       tone: blockers.length ? "danger" : "neutral",
       action: pr.canDisableAutoMerge === false ? null : "cancel-auto-merge",

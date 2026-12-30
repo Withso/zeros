@@ -6,7 +6,9 @@ import { cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key"
 import type { Workspace } from "../../../platform/git";
 import { autoMergeWhenReady } from "../../../platform/merge-preferences";
 import { rememberPrIslandLastState } from "../pr-island-last-state";
+import { invalidateWorkspacePrRefs } from "../pr-ref-version";
 import { PrStatusIsland } from "../pr-status-island";
+import { claimWorkspaceGitAction, releaseWorkspaceGitAction, workspaceGitActionClaim } from "../workspace-git-action-claims";
 
 const calls = vi.hoisted(() => ({
   error: vi.fn(),
@@ -15,16 +17,19 @@ const calls = vi.hoisted(() => ({
   armed: false,
   eligible: true,
   offline: false,
+  waitingForReview: false,
+  checking: false,
   head: "a",
 }));
 vi.mock("../../../platform/git", async importOriginal => ({
   ...await importOriginal<typeof import("../../../platform/git")>(),
   ghPrGet: vi.fn(async () => calls.offline ? Promise.reject(new Error("offline")) : ({
-    number: 1, url: "https://github.com/example/project/pull/1", state: "ready", mergeableState: "blocked", isMergeable: true,
+    number: 1, url: "https://github.com/example/project/pull/1", state: "ready", mergeableState: calls.checking ? "unknown" : "blocked", isMergeable: true,
+    reviewDecision: calls.waitingForReview ? "review_required" : null,
     headSha: calls.head.repeat(40), baseSha: "b".repeat(40), headBranch: "feature", baseBranch: "main",
     allowedMergeMethods: ["squash", "merge"], canMerge: true, canEnableAutoMerge: calls.eligible && !calls.armed, autoMerge: calls.armed ? { method: "squash", enabledAt: 1 } : null,
   })),
-  ghPrChecks: vi.fn(async () => ({ total: 1, passed: 0, failed: 0, pending: 1,
+  ghPrChecks: vi.fn(async () => calls.waitingForReview ? { total: 0, passed: 0, failed: 0, pending: 0, checks: [] } : ({ total: 1, passed: 0, failed: 0, pending: 1,
     checks: [{ name: "test", status: "in_progress", conclusion: null, required: true }] })),
   ghPrAutoMerge: calls.autoMerge,
 }));
@@ -63,6 +68,7 @@ vi.mock("../use-agent-working", () => ({ useWorkspaceAgentWorking: () => false }
 
 beforeEach(() => {
   identity.accountId = "first";
+  calls.waitingForReview = calls.checking = false;
   calls.offline = false;
   calls.head = "a";
   calls.armed = false;
@@ -84,15 +90,48 @@ async function mount(workspace: Workspace, local: boolean) {
   const container = document.createElement("div");
   const root = createRoot(container);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  await act(async () => root.render(createElement(PrStatusIsland, { workspace, active: true, localDesktop: local })));
+  const render = () => act(async () => root.render(createElement(PrStatusIsland, { workspace: { ...workspace }, active: true, localDesktop: local })));
+  await render();
   const button = (label: string) => [...container.querySelectorAll("button")].find(b => b.textContent === label);
   onTestFinished(async () => {
     await act(async () => root.unmount());
     autoMergeWhenReady.set(false);
     vi.unstubAllGlobals();
   });
-  return { container, button };
+  return { container, button, refresh: () => {
+    invalidateWorkspacePrRefs([workspace.id]);
+    return render();
+  } };
 }
+
+it.each(["Local", "Cloud"] as const)("keeps the eligible review-wait offer during %s revalidation", async placement => {
+  calls.waitingForReview = true;
+  autoMergeWhenReady.set(true);
+  const view = await mount(workspaceFor(placement), placement === "Local");
+  expect(view.container.textContent).toContain("Waiting for review");
+  expect(view.button("Auto-merge")).toBeDefined();
+  calls.checking = true;
+  await view.refresh();
+  expect(view.container.textContent).toContain("Waiting for review");
+  expect(view.button("Auto-merge")).toBeDefined();
+  await act(async () => autoMergeWhenReady.set(false));
+  expect(view.button("Auto-merge")).toBeUndefined();
+  await act(async () => autoMergeWhenReady.set(true));
+  calls.eligible = false;
+  await view.refresh();
+  expect(view.button("Auto-merge")).toBeUndefined();
+});
+
+it("drops the armed bar when GitHub reports cancellation while recomputing", async () => {
+  calls.armed = true;
+  calls.waitingForReview = true;
+  const view = await mount(workspaceFor("Local"), true);
+  expect(view.container.textContent).toContain("Auto-merge on");
+  calls.armed = false;
+  calls.checking = true;
+  await view.refresh();
+  expect(view.container.textContent).not.toContain("Auto-merge on");
+});
 
 it("hides Auto-merge before the first opt-in", async () => {
   const view = await mount(workspaceFor("Local"), true);
@@ -113,11 +152,16 @@ it.each([false, true])("never restores an offer from disk without current permis
   expect(view.button("Auto-merge")).toBeUndefined();
 });
 
-it("keeps Cancel when auto-merge was enabled externally and the setting is off", async () => {
+it("cancels external auto-merge during a prompt even with the setting off", async () => {
   calls.armed = true;
   autoMergeWhenReady.set(false);
-  const view = await mount(workspaceFor("Local"), true);
-  expect(view.button("Cancel")).toBeDefined();
+  const workspace = workspaceFor("Local");
+  const prompt = claimWorkspaceGitAction(workspace.id, { kind: "commit-and-push", behavior: "prompt" })!;
+  onTestFinished(() => releaseWorkspaceGitAction(prompt));
+  const view = await mount(workspace, true);
+  await act(async () => view.button("Cancel")!.click());
+  expect(calls.autoMerge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ enable: false }));
+  expect(workspaceGitActionClaim(workspace.id)).toBe(prompt);
 });
 
 it("removes Auto-merge immediately when switched off again", async () => {

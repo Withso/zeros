@@ -689,7 +689,7 @@ export function PrStatusCard({
             onMerge={onMerge}
           />
         ) : view.action === "cancel-auto-merge" && armed && onCancelAutoMerge ? (
-          <Button variant="secondary" disabled={!!acting} loading={busy} onClick={onCancelAutoMerge}>
+          <Button variant="secondary" disabled={!!acting && acting !== "prompt"} loading={busy} onClick={onCancelAutoMerge}>
             Cancel
           </Button>
         ) : view.action === "ready" ? (

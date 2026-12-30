@@ -311,6 +311,16 @@ it("keeps a draft Ready action available while merge status reads are unknown", 
   expect(unavailableHtml).toContain("Merge readiness unavailable");
 });
 
+it.each([true, false])("drops an externally cancelled auto-merge during revalidation (can cancel: %s)", canDisableAutoMerge => {
+  resetPrIslandStabilityForTesting();
+  const pr = { state: "ready", mergeableState: "unknown", canDisableAutoMerge, autoMerge: { method: "squash", enabledAt: 1 } } as PR;
+  const args = { branch: "feature", checks: null, timeline: null };
+  const armed = derivePrStatusView({ ...args, pr });
+  expect(stabilizeReviewPrStatusView("same-head", armed)?.title).toBe("Auto-merge on");
+  const checking = derivePrStatusView({ ...args, pr: { ...pr, autoMerge: null } });
+  expect(stabilizeReviewPrStatusView("same-head", checking)).toBeNull();
+});
+
 it("keeps a confirmed conflict and Cancel visible if Review cannot read the checks", () => {
   const pr = { state: "ready", mergeableState: "dirty", baseBranch: "main", autoMerge: { method: "squash", enabledAt: 1 } } as PR;
   const view = derivePrStatusView({ pr, branch: "feature", checks: null, timeline: null });
@@ -322,6 +332,12 @@ it("keeps a confirmed conflict and Cancel visible if Review cannot read the chec
   const html = renderToString(createElement(PrStatusCard, props));
   expect(html).toContain("Conflicts with main");
   expect(html).toContain("Cancel");
+  for (const acting of ["prompt", "push"] as const) {
+    const card = renderToString(createElement(PrStatusCard, { ...props, acting }));
+    const cancel = new DOMParser().parseFromString(card, "text/html").querySelector("button");
+    expect(cancel?.textContent).toBe("Cancel");
+    expect(cancel?.disabled).toBe(acting !== "prompt");
+  }
   expect(renderToString(createElement(PrStatusCard, { ...props, confirmed: false }))).not.toContain("Cancel");
 });
 

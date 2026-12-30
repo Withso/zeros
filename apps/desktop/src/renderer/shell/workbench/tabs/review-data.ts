@@ -807,7 +807,13 @@ export function useReviewLiveData(args: {
     const entry = entryFor(key);
     if (!provider.cancelAutoMerge || !shownPr?.autoMerge || shownPr.canDisableAutoMerge === false) return;
     if (!currentReviewEntry(provider, target, key, entry)) throw new Error("Your GitHub connection changed. Refresh before continuing.");
-    await provider.cancelAutoMerge(shownTarget(target, shownPr));
+    try {
+      await provider.cancelAutoMerge(shownTarget(target, shownPr));
+    } catch (error) {
+      // A push can invalidate the displayed revision. A retry must use the newly displayed head.
+      if (currentReviewEntry(provider, target, key, entry)) await refresh();
+      throw error;
+    }
     if (!currentReviewEntry(provider, target, key, entry)) return;
     invalidateWorkspacePrRefs([target.workspaceId]);
     if (entry.snap.pr === shownPr) patchAuthoritative(key, { pr: { ...shownPr, autoMerge: null } });

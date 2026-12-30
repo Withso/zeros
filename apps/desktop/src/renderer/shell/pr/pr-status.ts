@@ -301,11 +301,27 @@ export const PR_CHECKING_STATE: PrIslandState = {
   actions: [],
 };
 
+interface PrStatusOptions {
+  allowContinue?: boolean;
+  waitForAllChecks?: boolean;
+  /** The person opted in and the workspace's backend supports auto-merge. */
+  autoMerge?: boolean;
+}
+
+export function autoMergeActions({ pr, checks }: PrStatusInputs, options: PrStatusOptions): PrIslandAction[] {
+  if (options.autoMerge !== true || pr?.canEnableAutoMerge !== true || pr.mergeableState?.toLowerCase() === "dirty" ||
+    pr.reviewDecision === "changes_requested") return [];
+  // GitHub waits only for required checks. A partial list can't rule out a running optional check.
+  if (options.waitForAllChecks && (checks?.partial || checks?.checks?.some(check => check.required !== true &&
+    (checkOutcome(check) === "pending" || checkOutcome(check) === "waiting")))) return [];
+  const disabledReason = prMergeDisabledReason(pr);
+  return [disabledReason ? { ...mergeWhenReadyAction, disabledReason } : mergeWhenReadyAction];
+}
+
 /** Resolve the single state the island renders. */
 export function derivePrIslandState(
   input: PrStatusInputs,
-  /** `autoMerge`: Settings › Git & PR › Merging offers Auto-merge, and this workspace's backend supports it. */
-  options: { allowContinue?: boolean; waitForAllChecks?: boolean; autoMerge?: boolean } = {},
+  options: PrStatusOptions = {},
 ): PrIslandState {
   const { prState, status, pr } = input;
   const prStateEff = pr?.state ?? prState;
@@ -455,18 +471,6 @@ export function derivePrIslandState(
       ],
     };
   }
-  // GitHub auto-merge waits only for required checks, so with Wait for every check on it is offered only while
-  // nothing optional is still running, which a partial list can't tell.
-  const optionalRunning = rows.some((check) => check.required !== true &&
-    (checkOutcome(check) === "pending" || checkOutcome(check) === "waiting"));
-  const offerAutoMerge = options.autoMerge === true && pr.canEnableAutoMerge === true &&
-    mergeable !== "dirty" && pr.reviewDecision !== "changes_requested" &&
-    !(options.waitForAllChecks === true && (optionalRunning || !!input.checks?.partial));
-  const autoMergeActions = (): PrIslandAction[] => {
-    if (!offerAutoMerge) return [];
-    const disabledReason = prMergeDisabledReason(pr);
-    return [disabledReason ? { ...mergeWhenReadyAction, disabledReason } : mergeWhenReadyAction];
-  };
   if (!optionalHold && !requiredFailure && pendingRequired === 0 && waitingRequired === 0 && (passing || mergeableWithChecks)) {
     const note = [checkFailureNote(optional, true), checkFailureNote(unknown, false),
       unseenTrouble ? "a check hasn't passed" : input.checks?.partial && mergeable === "unstable" ? "some checks may be missing" : ""]
@@ -518,7 +522,7 @@ export function derivePrIslandState(
       kind: "checks-waiting",
       label: `${waiting} ${waiting === 1 ? "check" : "checks"} waiting for approval`,
       tone: "neutral",
-      actions: [showChecksAction, ...autoMergeActions()],
+      actions: [showChecksAction, ...autoMergeActions(input, options)],
     };
   }
 
@@ -528,7 +532,7 @@ export function derivePrIslandState(
       kind: "checks-pending",
       label: `${pending} ${pending === 1 ? "check" : "checks"} pending…`,
       tone: "neutral",
-      actions: autoMergeActions(),
+      actions: autoMergeActions(input, options),
     };
   }
 
@@ -564,7 +568,7 @@ export function derivePrIslandState(
           label: "Waiting for review",
           ...(note ? { note } : {}),
           tone: "neutral",
-          actions: autoMergeActions(),
+          actions: autoMergeActions(input, options),
         };
       }
       const unseen = input.checks?.partial?.unseen ?? [];
@@ -573,7 +577,7 @@ export function derivePrIslandState(
         label: "Blocked from merging",
         ...(unseen.length > 0 ? { note: `${shortList(unseen)} not shown` } : {}),
         tone: "neutral",
-        actions: autoMergeActions(),
+        actions: autoMergeActions(input, options),
       };
     }
     default:

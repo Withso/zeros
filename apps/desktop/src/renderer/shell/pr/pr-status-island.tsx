@@ -69,6 +69,7 @@ import { openPrOnGithub, PrBadgeMenu } from "./pr-badge-menu";
 import { isMacPlatform } from "../../platform/mac";
 import { GitStatusCard } from "./git-status-card";
 import {
+  autoMergeActions,
   deriveGitStatus,
   derivePrIslandState,
   PR_CHECKING_STATE,
@@ -956,12 +957,13 @@ export function PrStatusIsland({
           checks,
       }
     : null;
-  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, {
+  const options = {
     allowContinue: localDesktop && nativeReads && canContinueOnNewBranch(workspace),
     waitForAllChecks,
     autoMerge: autoMergeSetting && githubAutoMergeReachable(workspace.id) &&
       !autoMergeRefused.has(`${dataKey}@${pr?.headSha ?? ""}`),
-  }) : null;
+  };
+  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, options) : null;
   // A raw "checking" derivation (GitHub recomputing mergeability) is masked by
   // the generation's last definitive state, so a resume never flaps the row
   // (pr-status-stability.ts). Before the first settled batch, render the durable
@@ -976,10 +978,13 @@ export function PrStatusIsland({
     ? stabilizePrIslandState(stabilityKey, derived, { verdictHoldsMerge: waitForAllChecks && !!checks?.partial })
     : lastReadyHeld ? PR_CHECKING_STATE : lastState;
   // A remembered verdict can outlive both the account’s opt-in and GitHub’s permission.
-  const actions = state?.actions.filter(action => {
-    if (action.behavior === "auto-merge") return state === derived;
-    if (action.behavior === "cancel-auto-merge") return !!pr?.autoMerge && pr.canDisableAutoMerge !== false && githubAutoMergeReachable(workspace.id);
-    return true;
+  const actions = state?.actions.flatMap(action => {
+    if (action.behavior === "auto-merge" && state !== derived) {
+      return derived?.kind === "checking" && inputs ? autoMergeActions(inputs, options) : [];
+    }
+    if (action.behavior === "cancel-auto-merge" &&
+      (!pr?.autoMerge || pr.canDisableAutoMerge === false || !githubAutoMergeReachable(workspace.id))) return [];
+    return action;
   }) ?? [];
   const island = state && {
     ...state,
