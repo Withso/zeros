@@ -867,7 +867,7 @@ describe("Annotate regions", () => {
     await flush();
     expect(visibleLayers("4")).toHaveLength(0);
     key("keydown", "Escape");
-    fromParent("activate", { dragSize: { color: "rgb(1, 2, 3)", "font-size": "11px" } });
+    fromParent("activate", { dragSize: { color: "red", "font-size": "11px" } });
     click($("input"));
     await flush();
     drag();
@@ -877,7 +877,7 @@ describe("Annotate regions", () => {
     expect(channels(box.style.getPropertyValue("border-top-color"))).toEqual(hexChannels(ANNOTATE_PICK_COLORS[1]));
     expect(channels(box.style.getPropertyValue("background-color"))).toEqual(hexChannels(ANNOTATE_PICK_COLORS[1], 0.06));
     expect([at(box, "border-top-width", "border-top-style", "left", "top", "width", "height"), size.textContent, at(size, "color", "font-size", "top", "bottom")]).toEqual([
-      ["2px", "dashed", "60px", "110px", "140px", "140px"], "140 × 140", ["rgb(1, 2, 3)", "11px", "100%", "auto"],
+      ["2px", "dashed", "60px", "110px", "140px", "140px"], "140 × 140", ["red", "11px", "100%", "auto"],
     ]);
     // At the page's foot its size stands inside. It follows at once, without another message.
     mouse("mousemove", $("form"), 220, window.innerHeight - 10, { buttons: 1 });

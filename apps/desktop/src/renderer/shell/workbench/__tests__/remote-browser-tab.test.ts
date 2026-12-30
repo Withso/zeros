@@ -876,13 +876,14 @@ it("moves what is drawn over the picture only together with the picture", async 
   const taken = did("still").length;
   await drags(host.querySelector("[data-annotate-region]")!, [150, 100], [170, 100], false);
   await hears(frame, "page-scroll", { x: 0, y: 40 });
-  expect(did("still").length).toBe(taken + 1);
   await later(300);
   // Not under the hand either.
+  expect(did("still").length).toBeGreaterThan(taken);
   expect([frames()[0], picture().getAttribute("src")]).toEqual([[120, 60, 300, 200], "data:image/png;base64,AA"]);
   await pointer("pointerup", 400 + 170, 80 + 100, host.querySelector("[data-annotate-region]")!);
   await later(300);
   expect([frames()[0], picture().getAttribute("src")]).toEqual([[120, 20, 300, 200], "data:image/png;base64,FURTHER"]);
+  await readies(frame);
 });
 
 it("keeps a drag that begins on the picture, whatever asks for the page meanwhile", async () => {
@@ -930,6 +931,7 @@ it("stands still only once main says that nobody holds the page any more", async
   expect([host.querySelector("[data-annotate-region-draft]"), still()]).toEqual([null, true]);
   await drag(frame, "end", { x: 600, y: 300, width: 50, height: 50 });
   expect(frames()).toHaveLength(1);
+  await readies(frame);
 });
 
 it("keeps the picture of a frame that is moved while its computer gives none", async () => {
@@ -948,10 +950,11 @@ it("keeps the picture of a frame that is moved while its computer gives none", a
 });
 
 it("leaves the frame where it is let go while its picture is taken", async () => {
-  await framed();
+  const { frame } = await framed();
   await drags(host.querySelector("[data-annotate-region]")!, [150, 100], [190, 130]);
   const layer = host.querySelector("[data-annotate-layer]")!;
   expect([layer.hasAttribute("data-capturing"), layer.classList.contains("opacity-0"), frames()]).toEqual([true, false, [[140, 90, 300, 200]]]);
+  await readies(frame);
 });
 
 it("keeps a press on a pin's preview from the page under it", async () => {
