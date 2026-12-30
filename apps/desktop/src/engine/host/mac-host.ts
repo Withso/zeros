@@ -1,10 +1,15 @@
+import { join } from "node:path";
 import type Database from "better-sqlite3";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { RemoteHostTransport, type ControllerListener } from "../transport/remote-host";
 import { HostAdapter } from "./adapter";
+import { HostAttachments } from "./attachments";
 import { HostWorkspaceBindings } from "./bindings";
+import { HostCheckoutAttachments } from "./checkout-attachments";
+import { HostCheckoutUploads } from "./checkout-uploads";
 import { controllerAuthority, type HostControllers } from "./controllers";
 import { DirectoryRequests, type AskDirectory } from "./directory-requests";
+import { diskFull } from "./file-problem";
 import type { HostIdentity } from "./host-db";
 import { HostDirectory } from "./host-directory";
 import { MacEnginePort } from "./mac-engine-port";
@@ -18,6 +23,8 @@ type Options = Omit<ConstructorParameters<typeof MacEnginePort>[0], "emit"> & {
   db: Database.Database;
   identity: HostIdentity;
   bootId: string;
+  /** This account's own folder on the Mac. */
+  root: string;
   runtimeDir: string;
   recoveredHosts?: Set<string>;
   signer: RemoteDeviceSigner;
@@ -29,10 +36,13 @@ type Options = Omit<ConstructorParameters<typeof MacEnginePort>[0], "emit"> & {
   swept?(): void;
 };
 
+/** Half-sent files of paired devices. */
+export const macUploads = (root: string) => join(root, "uploads");
+
 /** Attach to the existing profile writer. Only waiting messages need durable
  * text in the remote queue. Finished chats are read directly from Local. */
 export function composeMacHost(options: Options) {
-  const { db, identity, signer, bootId, runtimeDir, accountId } = options;
+  const { db, identity, signer, bootId, root, runtimeDir, accountId } = options;
   const port = new MacEnginePort({ ...options, emit: event => adapter.onAgentEvent(event) });
   const controllers: HostControllers = port.controllers(db, identity, () => directory);
   const directory = HostDirectory.open({ db, identity, signer, devices: controllers });
@@ -42,7 +52,8 @@ export function composeMacHost(options: Options) {
   // rights of the work it belongs to, never the person's "Always allow", and what can't start is tried again by the minute's look.
   const adapter: HostAdapter = new HostAdapter({
     ...identity, bindings, port, access: directory, grant: id => controllers.grant(id),
-    ledger: new HostReceiptLedger(db, bootId), promptStore: new SqlitePromptStore(db),
+    ledger: new HostReceiptLedger(db, bootId), promptStore: new SqlitePromptStore(db), diskFull: () => diskFull(root),
+    attachments: new HostAttachments(db, new HostCheckoutAttachments({ uploads: new HostCheckoutUploads(macUploads(root)), proven: at => port.proven(at), writesNoRule: true }), bindings),
     recordPayer: (turnId, provider) => recordMachinePayer(db, turnId, provider),
     macInterruptions: {
       record: (turnId, reason) => db.prepare("INSERT OR IGNORE INTO host_turn_interruptions (turn_id, reason) VALUES (?, ?)").run(turnId, reason),

@@ -1,7 +1,7 @@
 import { canonicalRemoteOperationInput } from "@zeros/protocol/remote-host";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, vi } from "vitest";
@@ -10,7 +10,7 @@ import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../../db";
 import { getChat, setChatWorkspaceResolver, upsertChat } from "../../db/chats";
 import { upsertChatMessagesBulk } from "../../db/messages";
 import { projectForRoot, removeRepoByRoot, renameRepoByRoot, upsertRepoByRoot } from "../../db/projects";
-import { getWorkspaceByPath, insertWorkspace, setWorkspaceRemoteRestricted, updateWorkspace } from "../../git/state";
+import { getWorkspaceByPath, insertWorkspace, setWorkspaceMeta, setWorkspaceRemoteRestricted, updateWorkspace, WORKSPACE_OWNERSHIP_META_KEY } from "../../git/state";
 import { CredentialTripwire } from "../credential-tripwire";
 import { MacWorkspaces, type ProjectSelection } from "../mac-workspaces";
 
@@ -343,7 +343,7 @@ async function servedMac() {
     cancelTurn: vi.fn(async () => "stopped"), ownerActivity: undefined as undefined | (() => void) };
   const wire = new CredentialTripwire(() => {});
   wire.add("synthetic", "unit-test-private-marker-000000");
-  const host = composeMacHost({ db, identity, signer, bootId, runtimeDir: root, relay: () => relay, doubted, askDirectory: askDirectoryAt(plane.origin),
+  const host = composeMacHost({ db, identity, signer, bootId, root, runtimeDir: root, relay: () => relay, doubted, askDirectory: askDirectoryAt(plane.origin),
     accountId: owner, currentAccount: () => owner, projects: () => selected, ports: ports as never, tripwire: wire });
   const close = async () => {
     await host.stop();
@@ -450,17 +450,21 @@ it("serves a Mac's existing and later chats through its signed directory and sep
   } finally { await close(); }
 });
 
+/** What a paired device asks this Mac to do in one workspace. */
+const operating = ({ host, principal, identity, a }: Pick<Awaited<ReturnType<typeof servedMac>>, "host" | "principal" | "identity" | "a">) =>
+  (operation: string, params: Record<string, unknown>, operationId: string = randomUUID()) => {
+    const input = { operationId, principal, operation, destination: { kind: "workspace" as const, hostId: identity.hostId, workspaceId: a.canonicalId } };
+    const payloadDigest = createHash("sha256").update(canonicalRemoteOperationInput(input, params)).digest("hex");
+    return host.adapter.operate(principal, { ...input, payloadDigest }, params);
+  };
+
 async function activeMac() {
   const fixture = await servedMac();
   const { host, principal, identity, ports, a, live, cards } = fixture;
   const [chat] = await host.port.listChats(a.id);
   const chatId = chat!.chatId;
   const destination = { kind: "workspace" as const, hostId: identity.hostId, workspaceId: a.canonicalId };
-  const operate = (operation: string, params: Record<string, unknown>) => {
-    const input = { operationId: randomUUID(), principal, operation, destination };
-    const payloadDigest = createHash("sha256").update(canonicalRemoteOperationInput(input, params)).digest("hex");
-    return host.adapter.operate(principal, { ...input, payloadDigest }, params);
-  };
+  const operate = operating(fixture);
   const sync = async () => {
     ports.ownerActivity?.();
     await new Promise(resolve => setImmediate(resolve));
@@ -680,7 +684,7 @@ it("keeps secrets, expired permissions and requests from an earlier turn on the 
 });
 
 async function sharedCheckout() {
-  const { host, a, principal, identity, close } = await servedMac();
+  const fixture = await servedMac(), { host, a, principal, identity, close } = fixture;
   vi.stubEnv("ZEROS_WORKSPACES_DIR", root);
   try {
     const git = (cwd: string, ...args: string[]) => execFileSync("git", [
@@ -697,7 +701,7 @@ async function sharedCheckout() {
     writeFileSync(join(checkout, "untracked"), "private");
     const destination = { kind: "workspace", hostId: identity.hostId, workspaceId: a.canonicalId };
     const read = (operation: string, params = {}) => host.adapter.read(principal, { principal, destination, operation, params });
-    return { host, a, read, checkout, file, git: (...args: string[]) => git(checkout, ...args), close: async () => {
+    return { ...fixture, read, checkout, file, operate: operating(fixture), git: (...args: string[]) => git(checkout, ...args), close: async () => {
       vi.unstubAllEnvs();
       await close();
     } };
@@ -855,4 +859,212 @@ it("takes a chat's new name from a paired device and tells its own window, but n
     const state = (name: string) => host.adapter.operationCatalog().operations.find(row => row.operation === name)?.state;
     expect([state("chats.rename"), state("workspace.rename")]).toEqual(["available", "unavailable"]);
   } finally { await close(); }
+});
+
+const PICTURE = Buffer.from("a picture, for all that the Mac knows"), files = ".context/attachments";
+
+/** The pieces one file is sent in, and what a message keeps of it. */
+function fileOf(bytes = PICTURE, name = "plan.png", mimeType = "image/png") {
+  const attachmentId = randomUUID(), shown = { attachmentId, name, mimeType, size: bytes.length };
+  return { ...shown, shown, piece: (offset = 0, length = bytes.length) => ({ ...shown, digest: createHash("sha256").update(bytes).digest("hex"),
+    offset, encoding: "base64", base64: bytes.subarray(offset, offset + length).toString("base64") }) };
+}
+
+/** This Mac with one real checkout, the chat in it, and how a device sends a file and a message. */
+async function macWithFiles() {
+  const mac = await sharedCheckout(), [chat] = await mac.host.port.listChats(mac.a.id), chatId = chat!.chatId;
+  const attach = async (file = fileOf()) => {
+    expect(await mac.operate("chats.attach", file.piece())).toMatchObject({ ok: true, result: { state: "attached" } });
+    return file;
+  };
+  const say = (prompt: string, ids?: string[], operationId?: string) => mac.operate("AGENT_PROMPT", { chatId, prompt, ...(ids && { attachments: ids }) }, operationId);
+  const lies = (file: ReturnType<typeof fileOf>) => join(mac.checkout, files, file.attachmentId, file.name);
+  const staged = () => existsSync(join(root, "uploads")) ? readdirSync(join(root, "uploads")) : [];
+  return { ...mac, chatId, attach, say, lies, staged, starts: () => mac.start.mock.calls.map(([input]) => input as { turnId: string; text: string; presentation?: unknown }) };
+}
+
+it("takes a file from a paired device, tells the agent where it lies, and shows the Mac's own chat the person's words and the file", async () => {
+  const mac = await macWithFiles();
+  try {
+    const offered = new Map(mac.host.adapter.operationCatalog().operations.map(row => [row.operation, row.state]));
+    expect(["chats.attach", "chats.detach", "chats.attachment", "chats.attachments"].map(name => offered.get(name))).toEqual(Array(4).fill("available"));
+    const picture = fileOf(), operationId = randomUUID();
+    expect(await mac.operate("chats.attach", picture.piece(0, 0))).toMatchObject({ ok: true, result: { state: "receiving", received: 0 } });
+    expect(await mac.operate("chats.attach", picture.piece(0, 10))).toMatchObject({ ok: true, result: { state: "receiving", received: 10 } });
+    // Half a file waits in the Mac's own folder, never in the project.
+    expect(existsSync(join(mac.checkout, files))).toBe(false);
+    expect(mac.staged()).toHaveLength(2);
+    expect(await mac.operate("chats.attach", picture.piece(10))).toMatchObject({ ok: true, result: { state: "attached" } });
+    expect(readFileSync(mac.lies(picture)).equals(PICTURE)).toBe(true);
+    expect(mac.staged()).toEqual([]);
+    // As for a file attached on the Mac itself, nothing is written into the project that says what Git ignores.
+    expect(readdirSync(join(mac.checkout, files))).toEqual([picture.attachmentId]);
+
+    expect(await mac.say("What is this?", [picture.attachmentId], operationId)).toMatchObject({ ok: true, result: { state: "started" } });
+    await vi.waitFor(() => expect(mac.start).toHaveBeenCalledOnce());
+    const [started] = mac.starts();
+    expect(started).toMatchObject({ turnId: operationId, presentation: { displayText: "What is this?", files: [picture.shown] } });
+    expect(started!.text).toMatch(/^What is this\?\n\n/);
+    expect(started!.text).toContain(`${files}/${picture.attachmentId}/plan.png`);
+
+    expect(await mac.read("chats.attachments", { operationIds: [operationId, randomUUID()] })).toMatchObject({ ok: true, result: { messages: [{ operationId, files: [picture.shown] }] } });
+    expect(await mac.read("chats.attachment", { attachmentId: picture.attachmentId, offset: 2, maxBytes: 7 })).toMatchObject({ ok: true,
+      result: { size: PICTURE.length, offset: 2, base64: PICTURE.subarray(2, 9).toString("base64") } });
+    // A message has it now, so nobody takes it away again.
+    expect(await mac.operate("chats.detach", { attachmentId: picture.attachmentId })).toMatchObject({ ok: true, result: { detached: false } });
+    expect(existsSync(mac.lies(picture))).toBe(true);
+  } finally { await mac.close(); }
+});
+
+it("takes a file without a word and a message without a file as before, and lets a file go that nobody sent", async () => {
+  const mac = await macWithFiles();
+  try {
+    const first = await mac.attach(), second = await mac.attach(fileOf(Buffer.from("rows"), "rows.csv", "text/csv"));
+    expect(await mac.operate("chats.detach", { attachmentId: first.attachmentId })).toMatchObject({ ok: true, result: { detached: true } });
+    expect(readdirSync(join(mac.checkout, files))).toEqual([second.attachmentId]);
+    expect(await mac.say("With it", [first.attachmentId])).toMatchObject({ ok: false, error: { code: "attachment-missing" } });
+    expect(await mac.say("", [second.attachmentId])).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(mac.start).toHaveBeenCalledOnce());
+    expect(mac.starts()[0]).toMatchObject({ presentation: { displayText: "", files: [second.shown] } });
+    mac.start.mock.calls[0]![1].settled!("completed");
+    expect(await mac.say("Only words")).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(mac.start).toHaveBeenCalledTimes(2));
+    expect(mac.starts()[1]).toMatchObject({ text: "Only words" });
+    expect(mac.starts()[1]).not.toHaveProperty("presentation");
+  } finally { await mac.close(); }
+});
+
+it("keeps the files of a message that waits for the Mac's own reply, also when its words are changed", async () => {
+  const mac = await macWithFiles();
+  try {
+    const picture = await mac.attach(), operationId = randomUUID();
+    mac.live.activeTurn = { turnId: "local", startedAt: 1, cancelled: false };
+    expect(await mac.say("Loko at it", [picture.attachmentId])).toMatchObject({ ok: true, result: { state: "queued" } });
+    const queue = await mac.read("chats.queue", { chatId: mac.chatId }) as { result: { waiting: { sender: { operationId: string } }[] } };
+    expect(await mac.operate("AGENT_PROMPT", { chatId: mac.chatId, prompt: "Look at it", replaces: queue.result.waiting[0]!.sender.operationId }, operationId)).toMatchObject({ ok: true });
+    expect(await mac.read("chats.attachments", { operationIds: [operationId] })).toMatchObject({ result: { messages: [{ files: [picture.shown] }] } });
+    expect(mac.start).not.toHaveBeenCalled();
+    mac.live.activeTurn = null;
+    mac.host.adapter.workspaceChanged();
+    await vi.waitFor(() => expect(mac.start).toHaveBeenCalledOnce());
+    expect(mac.starts()[0]).toMatchObject({ turnId: operationId, presentation: { displayText: "Look at it", files: [picture.shown] } });
+    expect(mac.starts()[0]!.text).toContain(`${files}/${picture.attachmentId}/plan.png`);
+  } finally { await mac.close(); }
+});
+
+it.each<[string, "attached" | "restart" | null, (mac: Awaited<ReturnType<typeof macWithFiles>>) => (() => void) | void]>([
+  ["its project isn't shared any more", "attached", () => { selected = new Set(); return () => { selected = "all"; }; }],
+  ["the workspace went to an organization", "attached", mac => {
+    const move = (to: string | null) => openZerosDb().prepare("UPDATE workspaces SET organization_id = ? WHERE id = ?").run(to, mac.a.id);
+    move(randomUUID());
+    return () => { move(null); };
+  }],
+  // The Mac only finds that out with the whole file in its hands.
+  ["another folder lies where it was", "restart", mac => {
+    renameSync(mac.checkout, mac.checkout + "-before");
+    mkdirSync(mac.checkout);
+    return () => { rmSync(mac.checkout, { recursive: true }); renameSync(mac.checkout + "-before", mac.checkout); };
+  }],
+  ["the device was removed", null, mac => { mac.host.controllers.revoke(mac.principal.controllerId); }],
+])("takes no more of a file once %s, and leaves nothing of it in the project", async (_why, then, end) => {
+  const mac = await macWithFiles();
+  try {
+    const sent = await mac.attach(), picture = fileOf();
+    expect(await mac.operate("chats.attach", picture.piece(0, 10))).toMatchObject({ ok: true });
+    const again = end(mac);
+    expect((await mac.operate("chats.attach", picture.piece(10))).ok).toBe(false);
+    expect((await mac.operate("chats.attach", fileOf().piece())).ok).toBe(false);
+    expect((await mac.read("chats.attachment", { attachmentId: sent.attachmentId, offset: 0, maxBytes: 5 })).ok).toBe(false);
+    expect(existsSync(mac.lies(picture))).toBe(false);
+    if (!again) return;
+    again();
+    expect(await mac.operate("chats.attach", picture.piece(10))).toMatchObject({ ok: true, result: { state: then } });
+    await mac.attach(picture);
+    expect(await mac.read("chats.attachment", { attachmentId: sent.attachmentId, offset: 0, maxBytes: 5 })).toMatchObject({ ok: true });
+  } finally { await mac.close(); }
+});
+
+it("puts no file there when access ends in the very moment it is whole", async () => {
+  const mac = await macWithFiles();
+  const worktree = await import("../../git/worktree"), verify = worktree.workspaceOwnsManagedCheckout;
+  const owns = vi.spyOn(worktree, "workspaceOwnsManagedCheckout");
+  try {
+    const picture = fileOf();
+    expect(await mac.operate("chats.attach", picture.piece(0, 10))).toMatchObject({ ok: true });
+    owns.mockImplementationOnce(async (...args) => {
+      const answer = await verify(...args);
+      selected = new Set();
+      return answer;
+    });
+    expect((await mac.operate("chats.attach", picture.piece(10))).ok).toBe(false);
+    expect(owns).toHaveBeenCalled();
+    expect(existsSync(join(mac.checkout, files))).toBe(false);
+  } finally {
+    owns.mockRestore();
+    await mac.close();
+  }
+});
+
+it("keeps a file's folder proven while the agent works in it, and not once it is another one or isn't shared", async () => {
+  const mac = await macWithFiles(), prove = (repositoryId = mac.a.repositoryId) => mac.host.port.proven({ nativeWorkspaceId: mac.a.id, repositoryId });
+  try {
+    const proof = (await prove())!;
+    expect(proof.root).toBe(mac.checkout);
+    const holds = () => [proof.owned(), proof.current()];
+    mac.git("add", "untracked");
+    mac.git("switch", "-c", "feature");
+    updateWorkspace(mac.a.id, { branch: "feature" });
+    mac.git("commit", "-m", "work");
+    mac.git("checkout", "--detach");
+    expect(holds()).toEqual([true, true]);
+    selected = new Set();
+    expect(holds()).toEqual([false, false]);
+    selected = "all";
+    expect(holds()).toEqual([true, true]);
+    const link = join(mac.checkout, ".git"), other = mac.checkout + "-other", away = mac.checkout + "-away";
+    // Registered anew with Git, though the folder is the same.
+    renameSync(link, away);
+    writeFileSync(link, readFileSync(away));
+    expect(holds()).toEqual([false, false]);
+    renameSync(away, link);
+    expect(holds()).toEqual([true, true]);
+    // Another folder, though Git takes it for the same.
+    mkdirSync(other);
+    renameSync(link, join(other, ".git"));
+    renameSync(mac.checkout, away);
+    renameSync(other, mac.checkout);
+    expect(holds()).toEqual([false, false]);
+    renameSync(link, join(away, ".git"));
+    rmSync(mac.checkout, { recursive: true });
+    renameSync(away, mac.checkout);
+    expect(holds()).toEqual([true, true]);
+    // The same files under the same name, and still not the folder that was proven.
+    cpSync(mac.checkout, mac.checkout + "-copy", { recursive: true });
+    rmSync(mac.checkout, { recursive: true });
+    renameSync(mac.checkout + "-copy", mac.checkout);
+    expect(holds()).toEqual([false, false]);
+    expect(await prove()).not.toBeNull();
+    expect(await prove(randomUUID())).toBeNull();
+    // A worktree that another tool made is only opened here. Its files aren't served either.
+    setWorkspaceMeta(mac.a.id, WORKSPACE_OWNERSHIP_META_KEY, "adopted");
+    expect(await prove()).toBeNull();
+    expect((await mac.operate("chats.attach", fileOf().piece())).ok).toBe(false);
+  } finally { await mac.close(); }
+});
+
+it("goes on with a file while the agent commits and switches branches, and puts none through a link", async () => {
+  const mac = await macWithFiles();
+  try {
+    const picture = fileOf();
+    expect(await mac.operate("chats.attach", picture.piece(0, 10))).toMatchObject({ ok: true });
+    mac.git("switch", "-c", "feature");
+    mac.git("commit", "-am", "work");
+    expect(await mac.operate("chats.attach", picture.piece(10))).toMatchObject({ ok: true, result: { state: "attached" } });
+    const outside = join(root, "outside");
+    mkdirSync(outside);
+    rmSync(join(mac.checkout, ".context"), { recursive: true });
+    symlinkSync(outside, join(mac.checkout, ".context"));
+    expect((await mac.operate("chats.attach", fileOf().piece())).ok).toBe(false);
+    expect(readdirSync(outside)).toEqual([]);
+  } finally { await mac.close(); }
 });

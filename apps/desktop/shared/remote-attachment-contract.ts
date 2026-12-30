@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { safeAttachmentFilename, validateAttachmentFile } from "@zeros/protocol/attachment-policy";
+import type { AgentMessage, AgentTextMessageAttachment } from "@zeros/protocol/agent-messages";
+import { contextAttachmentPath, safeAttachmentFilename, validateAttachmentFile } from "@zeros/protocol/attachment-policy";
 import { RemoteCheckoutPathSchema } from "@zeros/protocol/remote-operation-catalog";
 import { base64, base64Bytes, MAX_TRANSFER_BYTES } from "./remote-checkout-contract";
 
@@ -41,6 +42,24 @@ export const MessageFileSchema = z.strictObject(file);
 export type MessageFile = z.infer<typeof MessageFileSchema>;
 /** Empty: none is left of those that a message had. */
 export const MessageFilesSchema = z.array(MessageFileSchema).max(ATTACHMENT_LIMITS.perMessage).refine(files => distinct(files.map(row => row.attachmentId))).readonly();
+/** Where a message's file lies in its workspace. */
+export const messageFilePath = ({ attachmentId, name }: Pick<MessageFile, "attachmentId" | "name">) => contextAttachmentPath(attachmentId, attachmentFileName(name));
+
+/** As a message here or in Cloud names its file. */
+const shownFile = (file: MessageFile): AgentTextMessageAttachment => ({
+  name: file.name, mimeType: file.mimeType, size: file.size, kind: file.mimeType.startsWith("image/") ? "image" : "file",
+  delivery: "reference", attachmentId: file.attachmentId, diskPath: messageFilePath(file),
+});
+
+/** Where a file stood in the text isn't kept, so they stand in front of it. */
+export function withFiles<M extends AgentMessage>(message: M, files: readonly MessageFile[] | undefined): M {
+  if (!files?.length || message.kind !== "text") return message;
+  const attachments = files.map(shownFile);
+  return { ...message, attachments, segments: [
+    ...attachments.map(file => ({ ...file, type: "attachment" as const })), ...(message.text ? [{ type: "text" as const, text: message.text }] : []),
+  ] };
+}
+
 /** A file can go without a word, as in Local and Cloud. Nothing at all can't. */
 export const saysSomething = (text: string, files: readonly unknown[] | undefined) => !!text || !!files?.length;
 

@@ -9,8 +9,9 @@ import { resolveChildSettings } from "../local-orchestration/spawn-settings";
 import type { HostAgentEvent, HostChatClaim, HostEnginePort } from "./adapter";
 import { HostControllers } from "./controllers";
 import type { HostAccessDirectory } from "./workspace-access";
+import type { AttachmentPlace } from "./checkout-attachments";
 import { CheckoutLists } from "./checkout-lists";
-import { readMacCheckout, readMacDiff } from "./mac-checkout";
+import { provenMacCheckout, readMacCheckout, readMacDiff } from "./mac-checkout";
 import { MacActivity } from "./mac-activity";
 import { MacWorkspaces, newMacChatId, type ProjectSelection } from "./mac-workspaces";
 import type { HostSessionProvider } from "./agent-sessions";
@@ -72,6 +73,11 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
 
   readCheckout(native: string, repository: string, request: Parameters<NonNullable<HostEnginePort["readCheckout"]>>[2]) {
     return readMacCheckout(() => this.checkout(native, repository), request, this.checkoutLists);
+  }
+
+  /** Where a paired device's files go, by the checks a read of this checkout makes. */
+  proven({ nativeWorkspaceId, repositoryId }: Pick<AttachmentPlace, "nativeWorkspaceId" | "repositoryId">) {
+    return provenMacCheckout(() => this.checkout(nativeWorkspaceId, repositoryId));
   }
 
   diff(native: string, repository: string, limits: { maxBytes: number; maxFiles: number }, file?: string) {
@@ -215,6 +221,7 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
     const result = await ports.startTurn({
       chatId: chat.id, workspaceId: native, folder: chat.folder, agentId: chat.agentId,
       text: input.prompt, turnId: operation, env: this.environment(chat, input.choice ? input.choice.modelId : chat.model),
+      ...(input.sent && { presentation: { displayText: input.sent.text, files: input.sent.files } }),
     }, {
       current,
       allowsLink: (workspaceId, localId) => {

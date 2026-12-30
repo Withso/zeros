@@ -782,6 +782,25 @@ it("shows messages without their files while nobody answers for them, and with t
   expect((await host.show())[0]).toMatchObject({ text: "Look", attachments: [{ name: "plan.png" }] });
 });
 
+it("shows the files of a message that came while it asked for another one's", async () => {
+  const plan: MessageFile = { attachmentId: id(9, 1), name: "plan.png", mimeType: "image/png", size: 3 }, host = setup({ files: { [id(7, 1)]: [plan], [id(7, 2)]: [plan] } });
+  host.record(1, sentBy(1, "One"));
+  const answer = host.read.getMockImplementation()!;
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  host.read.mockImplementation(async (...asked) => { if (asked[1] === "chats.attachments") await slow; return answer(...asked); });
+  const early = host.show(), asked = () => host.read.mock.calls.map(call => call[1]);
+  await vi.waitFor(() => expect(asked()).toContain("chats.attachments"));
+  host.record(2, sentBy(2, "Two"));
+  host.say(2, chunk("m", "Working"));
+  const late = host.show();
+  await vi.waitFor(() => expect(asked().filter(operation => operation === "messages.window")).toHaveLength(2));
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  await early;
+  expect((await late).filter(row => row.role === "user")).toMatchObject([{ text: "One", attachments: [{ name: "plan.png" }] }, { text: "Two", attachments: [{ name: "plan.png" }] }]);
+});
+
 it("asks a computer from before files for none", async () => {
   const host = setup();
   host.record(1, sentBy(1, "Look"));

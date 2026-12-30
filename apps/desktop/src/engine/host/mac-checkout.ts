@@ -6,6 +6,7 @@ import type { Workspace } from "../git/types";
 import { workspaceOwnsManagedCheckout } from "../git/worktree";
 import type { CheckoutLists } from "./checkout-lists";
 import { openedAt, readCheckout, readDiff } from "./checkout";
+import type { ProvenCheckout } from "./checkout-attachments";
 import { directoryIdentity, gitFileIdentity, managedGitIdentity } from "./checkout-identity";
 
 function identity(ws: Workspace) {
@@ -58,6 +59,29 @@ async function withCheckout<T>(selected: Selected, read: (ws: Workspace, current
     return null;
   }
   return null;
+}
+
+/** Which folder a workspace has, whatever is checked out in it. */
+function placeOf(ws: Workspace) {
+  const folder = directoryIdentity(ws.path), git = managedGitIdentity(ws.path, ws.repoRoot, ws.branch, true);
+  return folder && git && JSON.stringify([ws.canonicalId, ws.path, ws.repoRoot, folder, git.git]);
+}
+
+/** For a file beside the tracked ones: an agent may commit and switch branches while it arrives. */
+export async function provenMacCheckout(selected: Selected): Promise<ProvenCheckout | null> {
+  try {
+    const ws = selected(), proof = ws && identity(ws), place = proof && placeOf(ws);
+    if (!place || !await workspaceOwnsManagedCheckout(ws.id, proof.checkedOut)) return null;
+    const current = () => {
+      try {
+        const next = selected();
+        return !!next && placeOf(next) === place;
+      } catch { return false; }
+    };
+    return current() ? { root: ws.path, owned: current, current } : null;
+  } catch {
+    return null;
+  }
 }
 
 export function readMacDiff(selected: Selected, limits: { maxBytes: number; maxFiles: number }, file?: string) {

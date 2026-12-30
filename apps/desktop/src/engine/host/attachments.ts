@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { attachmentReferenceBlock, contextAttachmentPath } from "@zeros/protocol/attachment-policy";
 import {
   ATTACHMENT_LIMITS, AttachmentRefused, attachmentFileName, type AttachmentPiece, type AttachmentProgress, type AttachmentRead, type MessageAttachments,
+  type MessageFile,
 } from "../../../shared/remote-attachment-contract";
 import type { HostWorkspaceBindings } from "./bindings";
 import type { AttachedFile, AttachmentPlace, HostCheckoutAttachments } from "./checkout-attachments";
@@ -15,6 +16,7 @@ type Row = {
   name: string; mime_type: string; file: string; size: number; digest: string; placed: 0 | 1; unsent_since: number | null;
 };
 const fileOf = (row: Row): AttachedFile => ({ attachmentId: row.attachment_id, file: row.file, size: row.size, digest: row.digest });
+const shown = (row: Row): MessageFile => ({ attachmentId: row.attachment_id, name: row.name, mimeType: row.mime_type, size: row.size });
 const HOUR = 60 * 60_000;
 /** As long as the pieces of an upload wait. */
 const HALF_SENT_MS = 24 * HOUR;
@@ -101,12 +103,14 @@ export class HostAttachments {
     return [...(prompt ? [prompt] : []), ...rows.map(row => attachmentReferenceBlock({ name: row.name, mimeType: row.mime_type, path: contextAttachmentPath(row.attachment_id, row.file) }))].join("\n\n");
   }
 
+  /** The files a message came with, as its chat shows them. */
+  sent(operationId: string): MessageFile[] { return this.sentWith(operationId).map(shown); }
+
   ids(operationId: string): string[] { return this.sentWith(operationId).map(row => row.attachment_id); }
 
   of(at: AttachmentPlace, operationIds: readonly string[]): MessageAttachments {
     return { messages: operationIds.flatMap(operationId => {
-      const files = this.sentWith(operationId).filter(row => this.here(row, at))
-        .map(row => ({ attachmentId: row.attachment_id, name: row.name, mimeType: row.mime_type, size: row.size }));
+      const files = this.sentWith(operationId).filter(row => this.here(row, at)).map(shown);
       return files.length ? [{ operationId, files }] : [];
     }) };
   }

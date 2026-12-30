@@ -569,7 +569,7 @@ export class RemoteHostBridge implements RemoteRouter {
     hidden: (hostId, key) => this.focused.get(hostId)?.has(key) === false,
     now: () => this.deps.now?.() ?? Date.now(), files: this.messageFiles,
   });
-  private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId) });
+  private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId), files: this.messageFiles });
   /** What was taken back here, by the number that undoes it. */
   private readonly rewound = new Map<string, { chatKey: string; messages: number }>();
   private readonly saved = new RemoteSavedChats(async (chatKey, page) => {

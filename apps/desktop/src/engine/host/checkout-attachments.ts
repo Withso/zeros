@@ -11,7 +11,7 @@ import { noSpaceLeft } from "./file-problem";
 export type AttachedFile = { attachmentId: string; file: string; size: number; digest: string };
 export type AttachmentPlace = { workspaceId: string; bindingGeneration: number; repositoryId: string; nativeWorkspaceId: string };
 /** `owned` also verifies the repository; `current` reads only what `owned` read before. */
-type ProvenCheckout = { root: string; owned(): boolean; current(): boolean };
+export type ProvenCheckout = { root: string; owned(): boolean; current(): boolean };
 
 const pathOf = ({ attachmentId, file }: AttachedFile) => contextAttachmentPath(attachmentId, file);
 
@@ -30,13 +30,14 @@ function openAttached(root: string, file: AttachedFile): number | null {
 }
 
 /** Makes each folder on the way itself and refuses one that is a link, `.context` included. */
-function folderFor(root: string, file: AttachedFile): boolean {
+function folderFor(root: string, file: AttachedFile, ignored: boolean): boolean {
   let folder = root;
   for (const part of path.posix.dirname(pathOf(file)).split("/")) {
     folder = path.join(folder, part);
     try { mkdirSync(folder); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
     if (!lstatSync(folder).isDirectory() || realpathSync(folder) !== folder) return false;
   }
+  if (!ignored) return true;
   // These files are for the agent and no part of the work, whatever the repository ignores.
   const ignore = path.join(root, CONTEXT_ATTACHMENTS_DIR, ".gitignore");
   try { writeFileSync(ignore, "*\n", { flag: "wx" }); }
@@ -48,8 +49,8 @@ function folderFor(root: string, file: AttachedFile): boolean {
   return true;
 }
 
-function place(root: string, file: AttachedFile, content: CheckoutContent, current: () => boolean): boolean {
-  if (!current() || !folderFor(root, file)) return false;
+function place(root: string, file: AttachedFile, content: CheckoutContent, ignored: boolean, current: () => boolean): boolean {
+  if (!current() || !folderFor(root, file, ignored)) return false;
   const full = path.join(root, pathOf(file));
   let fd: number;
   try {
@@ -88,6 +89,8 @@ export class HostCheckoutAttachments {
   constructor(private readonly deps: {
     uploads: HostCheckoutUploads | null;
     proven(place: AttachmentPlace): Promise<ProvenCheckout | null>;
+    /** The app on this Mac leaves its own attachments out of the work by itself, and writes no rule into the person's project. */
+    writesNoRule?: true;
   }) {}
 
   /** The pieces wait in the host's profile, and the file is placed once it is whole. Null: this workspace can't take it. */
@@ -106,7 +109,7 @@ export class HostCheckoutAttachments {
     try {
       const checkout = await this.deps.proven(at);
       return checkout && await withWorkspaceGitMutation(checkout.root, async () => checkout.owned() && authorize() &&
-        place(checkout.root, file, staged.content, () => checkout.current() && authorize()) ? { attachmentId, state: "attached" as const } : null, { scope: "worktree" });
+        place(checkout.root, file, staged.content, !this.deps.writesNoRule, () => checkout.current() && authorize()) ? { attachmentId, state: "attached" as const } : null, { scope: "worktree" });
     } finally { staged.finish(); }
   }
 
