@@ -353,7 +353,8 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   const annotates = useAddsToChat(activeChatId, "file", active);
   const annotatable = isPickerPageUrl(url) && stands && instead === null, pickable = annotates && isPickerPageUrl(url) && !floating;
   const pins = useRef({ event: (_event: AnnotatePinEvent) => {}, status: (_pins: Array<{ id: string; found: boolean }>) => {} });
-  const picker = useRemotePicker(frameName, pageRef, state, { active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found) => pins.current.status(found) });
+  const standsStill = useRef(false);
+  const picker = useRemotePicker(frameName, pageRef, state, standsStill, { active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found) => pins.current.status(found) });
   const annotating = pickable && picker.designModeActive;
   const annotate = useAnnotateSession({
     scope, active, annotating, pageUrl: url, webview: picker, dispatch, onNavigate: navigate, keepsEdits: true,
@@ -370,16 +371,13 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   // still under a note.
   const { note, pinPreview } = annotate, noted = annotating && annotatable && !annotate.spaceHeld && (note?.open === true || pinPreview !== null);
   const { still, picture: stillPicture } = useRemotePageStill({ tab: frameName, wanted: noted, hostRef: pageRef, onMarks: picker.onMarks });
+  standsStill.current = still;
   const visible = !!url && instead === null && (floating ? floatResting : active);
   const shown = useRemotePagePlace({ tab: frameName, shown: visible && (floating || !noticeLayout.spread), aside: still, hostRef: pageRef, width: floating ? floatViewport.width : undefined });
   const lastPicture = useRemotePagePicture({ tab: frameName, page: stands && !arriving ? `${url}\u0000${loading}` : null, shown: shown || still });
   const picture = stillPicture ?? lastPicture;
   const onPin = useStillPin({ hostRef: pageRef, rect: pinPreview?.rect ?? null, still: still && pinPreview !== null, stay: annotate.keepPinPreview, leave: annotate.closePinPreviewSoon });
-  pins.current = {
-    // Out of sight it says that the pointer left it, wherever that is.
-    event: (event) => { if (!still || event.id !== null) annotate.onPinEvent(event); },
-    status: annotate.onPinsStatus,
-  };
+  pins.current = { event: annotate.onPinEvent, status: annotate.onPinsStatus };
 
   const reload = useCallback(() => void tell("reload"), [tell]);
   useRemoteBrowserTabNotices({

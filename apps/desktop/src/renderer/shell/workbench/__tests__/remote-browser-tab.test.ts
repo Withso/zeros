@@ -322,6 +322,9 @@ const picks = (tab: string, selector: string, change?: object) => hears(tab, "si
 const told = () => did("say").map(({ message }) => (message as { type: string }).type.slice("zeros:picker:".length));
 const note = () => host.querySelector<HTMLElement>("[data-annotate-note]:not([aria-hidden])");
 const writes = async (words: string) => { const field = note()!.querySelector<HTMLElement>("[contenteditable]")!; await act(async () => { field.append(document.createTextNode(words)); field.dispatchEvent(new InputEvent("input", { bubbles: true })); }); await flush(); };
+/** ↑ in a note without words: the element around the one that is picked. */
+const steps = async () => { await act(async () => { note()!.querySelector("[contenteditable]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })); }); await flush(); };
+const space = (type: "keydown" | "keyup") => act(async () => { document.body.dispatchEvent(new KeyboardEvent(type, { key: " ", bubbles: true })); });
 /** What reached the box of the chat, in letters. */
 async function staged() {
   const got: Array<[string, string]> = [], files: File[] = [];
@@ -381,6 +384,7 @@ it("shows in the still page what its picker marks, and gives the live one to who
   const { frame, shown } = await annotates(), still = () => host.querySelector("[data-browser-page-picture]")!.getAttribute("src");
   await picks(frame, "#title");
   native.answers.picture = "data:image/png;base64,MOVED";
+  await steps();
   await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick("#row", { tag: "div" })] });
   expect([note()!.textContent!.includes("div"), still(), shown()]).toEqual([true, "data:image/png;base64,MOVED", false]);
   // While one is taken the page may change again.
@@ -395,13 +399,38 @@ it("shows in the still page what its picker marks, and gives the live one to who
   gives[1]!("data:image/png;base64,TWO");
   await flush();
   expect([gives.length, still()]).toEqual([2, "data:image/png;base64,TWO"]);
-  const key = (type: string) => act(async () => { document.body.dispatchEvent(new KeyboardEvent(type, { key: " ", bubbles: true })); });
-  await key("keydown");
+  await space("keydown");
   expect([shown(), note() !== null, told().at(-1)]).toEqual([true, true, "space-hold"]);
-  await key("keyup");
+  await space("keyup");
   gives.at(-1)!("data:image/png;base64,THREE");
   await flush();
   expect([shown(), still(), note() !== null]).toEqual([false, "data:image/png;base64,THREE", true]);
+});
+
+it("hears of a page that stands still only what was asked of it", async () => {
+  const { frame, shown } = await changes(""), [saved] = annotateNotesFor(scope), words = note()!.textContent, pictures = did("picture").length;
+  await press("Save note");
+  await picks(frame, "#total", { tag: "b" });
+  const before = note()!.textContent, taken = did("picture").length;
+  expect([before === words, taken > pictures]).toEqual([false, true]);
+  const rect = { x: 100, y: 100, width: 20, height: 20 };
+  for (const [op, more] of [
+    ["single-selected", { payload: pick("#a", { tag: "i" }) }], ["batch-selected", { elements: [pick("#a", { tag: "i" })], click: { x: 1, y: 1 } }],
+    ["picks-changed", { reason: "resolved", active: -1, picks: [] }], ["picks-changed", { reason: "toggle", active: 0, picks: [pick("#a", { tag: "i" })] }],
+    ["pin-hover", { id: saved!.id, rect }], ["pin-click", { id: saved!.id, rect }], ["space-held", { held: true }], ["exited", {}],
+  ] as const) {
+    await hears(frame, op, more);
+    expect([op, note()?.textContent, host.querySelector("[data-annotate-pin-preview]"), button(LEAVE) !== undefined, shown(), did("picture").length]).toEqual([op, before, null, true, false, taken]);
+  }
+  await steps();
+  expect(told().at(-1)).toBe("move-pick");
+  await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick("#row", { tag: "div" })] });
+  expect(note()!.textContent).toContain("div");
+  // Space gives the page back, and with it its word.
+  await space("keydown");
+  await hears(frame, "exited");
+  expect([note(), button(LEAVE)]).toEqual([null, undefined]);
+  await space("keyup");
 });
 
 it("gives the page back when the person presses beside a new note, whose words stay", async () => {
@@ -537,8 +566,8 @@ it("has the changed words of a saved note again after Annotate went off by itsel
   for (const [ends, again] of [
     [async () => { await act(async () => { floatBrowserTab({ scope, tabId: tab.id, viewport: null }); registerBrowserFloatSlot(key, slot); }); await flush(); }, async () => { await act(async () => { dockBrowserTab(key); registerBrowserFloatSlot(key, null); }); await flush(); }],
     [() => rights(["read", "terminal"]), () => rights(["read", "terminal", "run-agent"])],
-    // It can only say so while it is seen: Space gives it back.
-    [async () => { await hears(frame, "space-held", { held: true }); await hears(frame, "exited"); }, async () => {}],
+    // The page itself says so, while Space gives it back.
+    [async () => { await space("keydown"); await hears(frame, "exited"); await space("keyup"); }, async () => {}],
   ] as const) {
     native.asked.length = 0;
     await ends();

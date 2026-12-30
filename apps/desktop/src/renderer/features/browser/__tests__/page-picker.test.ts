@@ -53,7 +53,7 @@ async function elsewhere(url = PAGE): Promise<World> {
   const made = {} as World, tab = "zeros-browser-elsewhere:1", where = { current: { clientWidth: 800, clientHeight: 600 } as HTMLElement };
   let set: { live?: boolean; active?: boolean } = { live: true, active: true }, loaded = 1;
   function Probe() {
-    made.page = useRemotePicker(tab, where, { url, arriving: false, loaded } as RemotePageState, { active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
+    made.page = useRemotePicker(tab, where, { url, arriving: false, loaded } as RemotePageState, { current: false }, { active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
     return null;
   }
   made.draw = async change => { set = { ...set, ...change }; await act(async () => root.render(createElement(Probe))); };
