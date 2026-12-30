@@ -172,6 +172,19 @@ describe("a file that changes under the finger", () => {
     expect([world.sent, menu().length]).toEqual([[], 0]);
   });
 
+  it("takes none either when the file was gone for a moment and came back with another command", async () => {
+    await show(README);
+    await wait(500);
+    await show(null);
+    await wait(150);
+    await show(other);
+    await wait(30);
+    await pointer("click", 0);
+    expect(world.sent).toEqual([]);
+    await run(0);
+    expect(world.sent).toEqual([["run", "/repo", "rm -rf dist"]]);
+  });
+
   it("closes the menu when its command changes, and only then", async () => {
     await show(README);
     await wait(500);

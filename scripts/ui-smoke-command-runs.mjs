@@ -105,6 +105,7 @@ export async function runCommandRunsSmoke({ page, check, harnessBase }) {
   const files = page.getByRole("region", { name: "Workbench" });
   const dev = files.locator(".zeros-md-codeblock", { hasText: "pnpm dev" });
   await dev.hover();
+  await page.waitForTimeout(600);
   await dev.getByRole("button", { name: "Run" }).click();
   const inFile = files.locator("[data-command-run]");
   await expect(inFile).toContainText("http://localhost:5173/");

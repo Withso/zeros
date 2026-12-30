@@ -33,7 +33,8 @@ function numbered(source: string, part: string, commands: readonly (string | nul
 
 /** What a file's commands need to run where they stand. */
 export function useFileRuns(text: RunnableText | undefined, segments: readonly MarkdownSegment[]): { places: readonly number[]; runs: RunnableText | undefined } {
-  const { source, part = "" } = text ?? {}, changed = useRef(-Infinity);
+  // A file that was gone for a moment comes back in a new preview, maybe changed: that counts as a change too.
+  const { source, part = "" } = text ?? {}, changed = useRef(performance.now());
   useLayoutEffect(() => () => { changed.current = performance.now(); }, [segments]);
   const commands = useMemo(() => source === undefined ? [] : commandsIn(segments), [source, segments]);
   const now = () => source === undefined ? "" : numbered(source, part, commands).join();
