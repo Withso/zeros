@@ -3,6 +3,7 @@ import type { RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
 import { z } from "zod";
 import { NATIVE_MODE_BY_POSTURE, PERMISSION_MODE_ORDER, POSTURE_BY_NATIVE } from "../../../shared/chat-permission-modes";
 import { openZerosDb } from "../db";
+import { chatFiles, type ChatFiles } from "../db/chat-files";
 import { getChat, renameChat, resolveWorkspaceIdForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
 import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
 import { resolveChildSettings } from "../local-orchestration/spawn-settings";
@@ -75,7 +76,7 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
     return readMacCheckout(() => this.checkout(native, repository), request, this.checkoutLists);
   }
 
-  /** Where a paired device's files go, by the checks a read of this checkout makes. */
+  /** Where a paired device's files go: wherever this workspace's own chat puts its files. */
   proven({ nativeWorkspaceId, repositoryId }: Pick<AttachmentPlace, "nativeWorkspaceId" | "repositoryId">) {
     return provenMacCheckout(() => this.checkout(nativeWorkspaceId, repositoryId));
   }
@@ -86,10 +87,12 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
 
   readonly requiresCommandAccess = true;
   readonly macOwner: NonNullable<HostEnginePort["macOwner"]>;
+  readonly chatFiles: ChatFiles;
   private readonly started = new Map<string, { local: string; operation: string; chat: string; native: string }>();
 
   constructor(private readonly options: Options) {
     super(() => options.accountId && options.currentAccount() === options.accountId ? options.projects() : null, options.tripwire);
+    this.chatFiles = chatFiles(options.accountId);
     this.activity = new MacActivity(options.ports, options.tripwire, local => this.sharedChat(local), (local, operation) => {
       for (const [id, active] of this.started) if (active.local === local && active.operation === operation) return id;
     });
@@ -233,6 +236,8 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
       },
       dispatch: () => {
         if (openZerosDb().prepare("SELECT 1 FROM chat_messages WHERE chat_id = ? AND msg_id = ?").get(chat.id, operation)) return false;
+        // Noted before the message counts as sent. A note that can't be saved costs only that its files stay here when the chat goes.
+        if (input.sent?.files.length) try { this.chatFiles.note(chat.id, input.sent.files.map(file => file.attachmentId)); } catch { /* As said. */ }
         if (!dispatch()) return false;
         this.started.set(turnId, { local: chat.id, operation, chat: chatId, native });
         return true;

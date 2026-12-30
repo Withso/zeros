@@ -31,10 +31,10 @@ const name = z.string().min(1).max(255).refine(value => value !== "." && value !
   !/[/\\\p{Cc}\p{Cs}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(value));
 const file = { attachmentId: uuid, name, mimeType: z.string().max(128).regex(/^[\w.+-]+\/[\w.+-]+$/), size };
 
-/** The name on the computer's disk, which every system takes. */
+/** The name on the computer's disk, which every system takes. One Git would read as a rule could undo the rule that keeps these files out of the work. */
 export function attachmentFileName(shown: string): string {
   const kept = safeAttachmentFilename(shown).replace(/\.+$/, "") || "attachment";
-  return RemoteCheckoutPathSchema.safeParse(kept).success ? kept : `_${kept}`;
+  return RemoteCheckoutPathSchema.safeParse(kept).success && kept.toLowerCase() !== ".gitignore" ? kept : `_${kept}`;
 }
 
 /** What a message keeps of a file: enough to show it and to name it to the computer, never what is in it. */

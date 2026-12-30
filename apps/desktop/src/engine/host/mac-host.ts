@@ -53,7 +53,7 @@ export function composeMacHost(options: Options) {
   const adapter: HostAdapter = new HostAdapter({
     ...identity, bindings, port, access: directory, grant: id => controllers.grant(id),
     ledger: new HostReceiptLedger(db, bootId), promptStore: new SqlitePromptStore(db), diskFull: () => diskFull(root),
-    attachments: new HostAttachments(db, new HostCheckoutAttachments({ uploads: new HostCheckoutUploads(macUploads(root)), proven: at => port.proven(at), writesNoRule: true }), bindings),
+    attachments: new HostAttachments(db, new HostCheckoutAttachments({ uploads: new HostCheckoutUploads(macUploads(root)), proven: at => port.proven(at), ruleBeside: true }), bindings, Date.now, port.chatFiles),
     recordPayer: (turnId, provider) => recordMachinePayer(db, turnId, provider),
     macInterruptions: {
       record: (turnId, reason) => db.prepare("INSERT OR IGNORE INTO host_turn_interruptions (turn_id, reason) VALUES (?, ?)").run(turnId, reason),

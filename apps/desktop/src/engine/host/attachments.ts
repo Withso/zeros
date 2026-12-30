@@ -4,6 +4,7 @@ import {
   ATTACHMENT_LIMITS, AttachmentRefused, attachmentFileName, type AttachmentPiece, type AttachmentProgress, type AttachmentRead, type MessageAttachments,
   type MessageFile,
 } from "../../../shared/remote-attachment-contract";
+import type { ChatFiles } from "../db/chat-files";
 import type { HostWorkspaceBindings } from "./bindings";
 import type { AttachedFile, AttachmentPlace, HostCheckoutAttachments } from "./checkout-attachments";
 import { noSpaceLeft } from "./file-problem";
@@ -33,7 +34,9 @@ export class HostAttachments {
   private readonly leaving = new Map<string, object>();
 
   constructor(private readonly db: Database.Database, private readonly files: HostCheckoutAttachments,
-    private readonly bindings: Pick<HostWorkspaceBindings, "get">, private readonly now: () => number = Date.now) {}
+    private readonly bindings: Pick<HostWorkspaceBindings, "get">, private readonly now: () => number = Date.now,
+    /** Where a computer deletes chats with all they have. */
+    private readonly chats?: ChatFiles) {}
 
   async attach(at: AttachmentPlace, sender: Owner, piece: AttachmentPiece, authorize: () => boolean): Promise<AttachmentProgress | null> {
     const { attachmentId, name, mimeType, size, digest, offset } = piece;
@@ -122,10 +125,10 @@ export class HostAttachments {
     return bytes && { attachmentId, digest: row.digest, size: row.size, offset, encoding: "base64" as const, base64: bytes.toString("base64") };
   }
 
-  /** Once an hour: takes away what nobody sent. A file whose message was taken back has its days from then on. */
+  /** Once an hour, and once a chat was deleted: takes away what nobody sent. A file whose message was taken back has its days from then on. */
   async prune(): Promise<void> {
-    const now = this.now();
-    if (now - this.pruned < HOUR && now >= this.pruned) return;
+    const now = this.now(), deleted = this.withDeletedChats();
+    if (!deleted && now - this.pruned < HOUR && now >= this.pruned) return;
     this.pruned = now;
     withImmediate(this.db, () => {
       // The folder of a workspace that was removed for good goes with its files.
@@ -137,6 +140,26 @@ export class HostAttachments {
     const old = this.db.prepare<unknown[], Row>("SELECT * FROM host_attachments WHERE unsent_since <= CASE placed WHEN 1 THEN ? ELSE ? END")
       .all(now - ATTACHMENT_LIMITS.unsentMs, now - HALF_SENT_MS);
     for (const row of old) await this.letGo(row);
+  }
+
+  /** The files of a chat that was deleted have waited long enough. Those that another chat has too are that one's from then on. */
+  private withDeletedChats(): boolean {
+    let any = false;
+    for (const { chatId, ids } of this.chats?.deleted() ?? []) {
+      // Its last turn hasn't ended, and may still read them. Or a message that waits elsewhere has one.
+      if (ids.some(id => this.db.prepare("SELECT 1 FROM host_prompt_attachments JOIN host_prompt_queue USING (operation_id) WHERE attachment_id = ?").get(id))) continue;
+      for (const id of ids) {
+        const row = this.row(id), other = row && this.chats!.other(row.workspace_id, id);
+        if (other) this.chats!.note(other, [id]);
+        else if (row) withImmediate(this.db, () => {
+          this.db.prepare("DELETE FROM host_prompt_attachments WHERE attachment_id = ?").run(id);
+          this.db.prepare("UPDATE host_attachments SET unsent_since = 0 WHERE attachment_id = ?").run(id);
+        });
+      }
+      this.chats!.forget(chatId);
+      any = true;
+    }
+    return any;
   }
 
   /** An app that quits in the middle of a file leaves its pieces here, and only so many fit. */
