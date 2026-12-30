@@ -561,6 +561,44 @@ it("leaves a page that the person stopped alone when its computer is back or its
   }
 });
 
+it("knows whether the person stopped it, and loads it when its address is pressed elsewhere", async () => {
+  const url = "http://localhost:5173/", w = world(), { page } = await w.open(url), asked = () => page.calls.filter(call => /^load|^reload/.test(call)).length;
+  // One that is on its way comes by itself.
+  w.tab().visit();
+  await w.state();
+  expect([asked(), (await w.state()).stopped]).toEqual([1, false]);
+  page.starts(url);
+  w.tab().stop();
+  expect(await w.state()).toMatchObject({ stopped: true, stands: false });
+  w.files.length = 0;
+  w.tab().visit();
+  await vi.waitFor(() => expect(asked()).toBe(2));
+  // It counts like a click, as Reload does.
+  expect([w.files[0], await w.state()]).toEqual([["sent", at.tab], expect.objectContaining({ stopped: false, arriving: true })]);
+  // One that stands is there already, stopped or not.
+  page.starts(url);
+  page.comes(url);
+  w.tab().stop();
+  page.settles();
+  w.tab().visit();
+  expect([asked(), await w.state()]).toEqual([2, expect.objectContaining({ stopped: true, stands: true })]);
+  // Asked for anew, it isn't stopped any more, also where nothing comes of that.
+  w.tabs.open(owner, { ...at, url: `${url}cart` });
+  expect((await w.state()).stopped).toBe(false);
+});
+
+it("keeps a page that came in the moment in which the person stopped it, when its workspace becomes closed off", async () => {
+  const url = "http://localhost:5173/", w = world(), { page } = await w.open(url);
+  page.starts(url);
+  w.tab().stop();
+  page.comes(url);
+  page.settles();
+  expect(await w.state()).toMatchObject({ stands: true, stopped: true });
+  w.allow(() => true);
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(() => expect(w.views[1]?.calls).toContain(`load ${url}`));
+});
+
 it("doesn't load a page anew that stands and was stopped, until the person goes on in it", async () => {
   const url = "http://localhost:5173/", { w, page } = await idle(url), reloads = () => page.calls.filter(call => call === "reload").length;
   page.starts(url);

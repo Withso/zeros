@@ -198,8 +198,6 @@ export class Tab {
   private before: Pick<RemotePageState, "url" | "title" | "favicon"> | null = null;
   /** Its address gave a file to save or nothing, or the person stopped it before there was a page. */
   private gave = false;
-  /** The person stopped it, and has asked for nothing since. */
-  private stopped = false;
   private place: PagePlace | null = null;
   private window: PageWindow | null = null;
   private full = false;
@@ -245,7 +243,7 @@ export class Tab {
   private state: RemotePageState;
 
   constructor(private readonly tabs: PageTabs, private readonly owner: PageOwner, private readonly name: string, readonly hostId: string, readonly workspaceId: string) {
-    this.state = { tab: name, url: "", title: "", favicon: null, loading: false, arriving: false, stands: false, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, loaded: 0 };
+    this.state = { tab: name, url: "", title: "", favicon: null, loading: false, arriving: false, stands: false, back: false, forward: false, failed: null, refused: null, stopped: false, holds: false, signIn: null, loaded: 0 };
   }
 
   private get stands(): boolean { return this.state.stands; }
@@ -268,7 +266,7 @@ export class Tab {
     this.missed = null;
     this.gave = false;
     if (this.stands && !this.state.arriving) this.before = { url: this.state.url, title: this.state.title, favicon: this.state.favicon };
-    this.set({ url: shown(url), loading: true, arriving: true, signIn: null, holds: false, ...(!again && { title: "", favicon: null, failed: null, refused: null }) });
+    this.set({ url: shown(url), loading: true, arriving: true, signIn: null, stopped: false, holds: false, ...(!again && { title: "", favicon: null, failed: null, refused: null }) });
     this.waitFor(true);
     const turn = ++this.turn, current = () => turn === this.turn && !this.over;
     const go = () => { void this.contents?.loadURL(url).catch(() => {}); };
@@ -371,14 +369,15 @@ export class Tab {
       const asked = this.doing !== null || !this.stands;
       this.doing = this.held = null;
       this.leaving = false;
-      if (!isSameDocument) { this.missed = null; this.gave = this.stopped = false; }
-      this.set({ holds: false, ...(!isSameDocument && { loading: true, arriving: true, signIn: null }) });
+      if (!isSameDocument) { this.missed = null; this.gave = false; }
+      this.set({ holds: false, ...(!isSameDocument && { loading: true, arriving: true, signIn: null, stopped: false }) });
       if (!isSameDocument) this.waitFor(asked);
     });
     contents.on("did-navigate", (_event, url) => {
       if (!mine()) return;
       const { doing } = this;
       this.stands = true;
+      this.gave = false;
       this.came = performance.now();
       this.icons += 1;
       if (doing?.to !== undefined) {
@@ -552,12 +551,14 @@ export class Tab {
   sent(): void { this.tabs.deps.downloads()?.send(this.name); }
   back(): void { this.sent(); this.does(() => this.contents?.navigationHistory.goBack()); }
   forward(): void { this.sent(); this.does(() => this.contents?.navigationHistory.goForward()); }
-  reload(hard: boolean): void { this.sent(); this.gave = this.stopped = false; this.renew(hard); }
+  reload(hard: boolean): void { this.sent(); this.gave = false; this.set({ stopped: false }); this.renew(hard); }
+  /** The person pressed its address elsewhere. What they had stopped comes now, and a page that is there stays as it is. */
+  visit(): void { if (this.state.stopped && !this.stands) this.reload(false); }
   /** Its computer is back, or the person asked. */
   renew(hard = false): void {
     const { state: { failed, refused } } = this;
     if (!this.contents || !this.stands || failed !== null || refused) this.reopens();
-    else if (!this.stopped) {
+    else if (!this.state.stopped) {
       this.tabs.deps.downloads()?.renew(this.name);
       this.does(() => hard ? this.contents?.reloadIgnoringCache() : this.contents?.reload());
     }
@@ -566,10 +567,9 @@ export class Tab {
     const { arriving, loading, refused } = this.state;
     this.turn += 1;
     this.doing = null;
-    if (loading) this.stopped = true;
     if (arriving && !this.stands) this.gave = true;
     // That computer was away the last time. Said any longer, it would be asked for again.
-    this.set({ loading: false, ...(arriving && this.stays()), arriving: false, ...(arriving && refused?.why === "offline" && { refused: null }) });
+    this.set({ loading: false, ...(loading && { stopped: true }), ...(arriving && this.stays()), arriving: false, ...(arriving && refused?.why === "offline" && { refused: null }) });
     // It says at once that it stopped, which would read like a file that came.
     this.contents?.stop();
   }

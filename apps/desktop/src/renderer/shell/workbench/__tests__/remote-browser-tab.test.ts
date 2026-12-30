@@ -15,6 +15,7 @@ import { useRemotePagePlace } from "../../../features/browser/use-remote-page";
 import { notifyRemoteRouter, setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { useWorkspaceStore } from "../../../state/workspace-store";
+import { openPage } from "../open-page";
 import { WorkbenchTabContent } from "../tab-content";
 import { createBrowserTab, defaultScopeFor, type WorkbenchTab } from "../tab-model";
 
@@ -99,7 +100,7 @@ async function mount(...urls: Array<string | undefined>) {
 }
 const emit = async (event: string, payload: unknown) => { await act(async () => { for (const listener of [...native.listeners.get(event) ?? []]) listener(payload); }); await flush(); };
 /** What main says of a page, from nothing on. */
-const says = (tab: string, change: Partial<RemotePageState> = {}) => emit(REMOTE_PAGE_EVENT, { tab, url: CART, title: "Your cart", favicon: null, loading: false, arriving: false, stands: true, back: false, forward: false, failed: null, refused: null, holds: false, signIn: null, loaded: 1, ...change });
+const says = (tab: string, change: Partial<RemotePageState> = {}) => emit(REMOTE_PAGE_EVENT, { tab, url: CART, title: "Your cart", favicon: null, loading: false, arriving: false, stands: true, back: false, forward: false, failed: null, refused: null, stopped: false, holds: false, signIn: null, loaded: 1, ...change });
 /** Its computer's connection. */
 const reach = async (change: Partial<typeof native.host>) => { Object.assign(native.host, { recovering: undefined, state: null }, change); await act(async () => notifyRemoteRouter()); await flush(); };
 const away = () => reach({ connected: false, state: "relay-disconnected" });
@@ -236,6 +237,24 @@ it("asks again, not all the time, for what its computer couldn't give while it w
     await act(async () => { vi.advanceTimersByTime(60_000); });
     expect(did("again", "reload", "renew").length).toBe(3);
   } finally { vi.useRealTimers(); }
+});
+
+it("promises nothing for a page that the person stopped, and has it loaded when its address is pressed in the chat", async () => {
+  const { frame, tabs } = await mount(CART), quiet = { stands: false, title: "", stopped: true };
+  await says(frame, quiet);
+  await away();
+  expect(instead()).toBe("studio-linux is offline.");
+  await reach({ connected: true });
+  // Main knows whether it was stopped.
+  await act(async () => { expect(openPage(scope, { url: CART })).toBe(true); });
+  expect([did("visit"), tabs().length]).toEqual([[{ do: "visit", tab: frame }], 1]);
+  // Without an address its tab only comes to the front, and another address has a tab of its own.
+  await act(async () => { openPage(scope, {}); openPage(scope, { url: "http://localhost:6006/" }); });
+  expect([did("visit").length, tabs().length]).toEqual([1, 2]);
+  // Its own address again, in its tab, is asked for: what it says is true from there on.
+  await away();
+  await says(frame, { ...quiet, stopped: false, refused: { why: "offline" } });
+  expect(instead()).toBe("studio-linux is offline. The page loads again when it’s back.");
 });
 
 it("leaves a public site alone while the computer is away", async () => {
