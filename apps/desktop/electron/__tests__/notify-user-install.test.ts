@@ -776,8 +776,8 @@ describe("Auto-fix paused, said exactly once", () => {
   const WORDS = "Auto-fix paused on #42";
   const makeWindow = () => {
     const win = Object.assign(new EventEmitter(), {
-      visible: true, minimized: false, isDestroyed: () => false, isVisible: () => win.visible, isMinimized: () => win.minimized,
-      webContents: Object.assign(new EventEmitter(), { mainFrame: {}, isCrashed: () => false }),
+      visible: true, minimized: false, gone: false, isDestroyed: () => false, isVisible: () => win.visible, isMinimized: () => win.minimized,
+      webContents: Object.assign(new EventEmitter(), { mainFrame: {}, isCrashed: () => win.gone }),
     });
     return win;
   };
@@ -829,7 +829,7 @@ describe("Auto-fix paused, said exactly once", () => {
     ["it is hidden", () => { win.visible = false; }],
     ["the screen is locked", () => { h.power.emit("lock-screen"); }],
     ["the Mac sleeps", () => { h.power.emit("suspend"); }],
-    ["its page is gone", () => { win.webContents.isCrashed = () => true; }],
+    ["its page is gone", () => { win.gone = true; }],
   ])("is one notification and no toast while %s", async (_name, away) => {
     h.focused = true;
     view("workspace:ws_a");
@@ -839,7 +839,7 @@ describe("Auto-fix paused, said exactly once", () => {
     expect(bodies()).toEqual([WORDS]);
     pause();
     expect(take()).toEqual([]);
-    win.webContents.isCrashed = () => false;
+    win.gone = false;
     comesToFront();
     view("workspace:ws_a");
     pause();

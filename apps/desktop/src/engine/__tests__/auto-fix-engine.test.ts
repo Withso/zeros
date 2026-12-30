@@ -309,6 +309,31 @@ describe("who made the newest commit from here", () => {
     await expect(madeByPerson(theirs, { id: "elsewhere" })).resolves.toBe(true);
   });
 
+  it("is the person while Claude only waits for the wake-up it set, and Claude for what it makes once it wakes", async () => {
+    inWorkspace();
+    const claude = new ClaudeStreamTranslator({ sessionId: "exec-chat", emit: ({ update }) => report(update) });
+    const says = (event: object) => claude.feed(event as never);
+    const state = (state: string) => says({ type: "system", subtype: "session_state_changed", state });
+    at(Date.now() - 60_000);
+    claude.beginTurn(Date.now());
+    says({ type: "system", subtype: "init", session_id: "s", model: "claude-haiku-4-5" });
+    says({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "I’ll look again later." }], stop_reason: "end_turn" }, parent_tool_use_id: null });
+    claude.setScheduledWakeups([{ id: "1", schedule: "3 19 31 7 *", recurring: false, prompt: "Check CI again" }]);
+    says({ type: "result", subtype: "success", session_id: "s", is_error: false });
+    state("idle");
+    vi.mocked(Date.now).mockRestore();
+    // What the rest of Zeros knows stays the same.
+    expect(engine.sessionLoadResponses.get("exec-chat")).toMatchObject({ backgroundTasks: { tasks: [{ taskType: "scheduled_wakeup" }], activity: { state: "idle" } } });
+    await expect(madeByPerson(commit(repo, "mine"))).resolves.toBe(true);
+    at(Date.now() - 5_000);
+    state("running");
+    vi.mocked(Date.now).mockRestore();
+    const theirs = commit(repo, "after waking");
+    await expect(madeByPerson(theirs)).resolves.toBe(false);
+    state("idle");
+    await expect(madeByPerson(theirs)).resolves.toBe(false);
+  });
+
   it("isn't the person for what the agent made in the background before its process ended", async () => {
     inWorkspace();
     at(Date.now() - 5_000);

@@ -25,6 +25,24 @@ it("counts a command and the agent's own next step, but not a process that waits
   }
 });
 
+const wakeup = { taskId: "scheduled-wakeup:1", taskType: "scheduled_wakeup" } as never;
+it("doesn't count an agent that only waits for the wake-up it set for itself", () => {
+  report(0, { ...says("idle"), tasks: [wakeup] });
+  expect(ranAt(0)).toBe(false);
+  report(10, { ...over, tasks: [wakeup] });
+  expect(ranAt(10)).toBe(false);
+  report(20, { ...says("idle"), tasks: [wakeup, { taskId: "1" } as never] });
+  expect(ranAt(20)).toBe(true);
+});
+
+it("counts the agent from the moment it wakes, also when another wake-up is set", () => {
+  report(0, { ...says("idle"), tasks: [wakeup] });
+  report(20, { ...says("running"), tasks: [wakeup] });
+  expect(ranAt(20)).toBe(true);
+  report(30, { ...says("idle"), tasks: [wakeup] });
+  expect([10, 19, 20, 25, 30, 31].filter((at) => ranAt(at))).toEqual([20, 25, 30]);
+});
+
 it("knows each period afterwards, to the second a commit is dated with", () => {
   report(10, says("running"));
   report(12.5, command);

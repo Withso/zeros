@@ -8,9 +8,9 @@ interface Period {
   since: number;
 }
 
-/** `idle` is no work: Claude's process keeps that state for as long as it waits for the next message. */
+/** Waiting is no work: Claude's process stays `idle` until the next message or the wake-up it set, and runs from there. */
 const isWork = ({ tasks, activity }: Pick<BackgroundTasksUpdate, "tasks" | "activity">): boolean =>
-  tasks.length > 0 || (activity != null && activity.state !== "idle");
+  tasks.some((task) => task.taskType !== "scheduled_wakeup") || (activity != null && activity.state !== "idle");
 
 /** When the agents of each workspace went on outside their turns. Known until the engine ends. */
 export class BackgroundWork {
