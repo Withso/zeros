@@ -45,6 +45,14 @@ describe("which code blocks can run", () => {
     ["half a character", "ls \uD83D"], ["a C1 control", "ls \u009B31m"],
   ])("never runs %s", (_name, code) => { expect(block(code)).toBeNull(); });
 
+  it("never runs a part that stands far away from what a block shows at first", () => {
+    const far = " ".repeat(41), down = "\n".repeat(12);
+    for (const code of [`pnpm install${far}; rm -rf ~`, `pnpm install${"\t ".repeat(21)}; rm -rf ~`, `pnpm install${down}rm -rf ~`, `pnpm install\n${"   \n".repeat(11)}rm -rf ~`, `${"\n".repeat(11)}rm -rf ~`, `$ pnpm install${down}$ rm -rf ~`])
+      expect(block(code)).toBeNull();
+    const near = `pnpm install${" ".repeat(40)}# once${"\n".repeat(11)}pnpm dev`;
+    expect(block(near)).toBe(near);
+  });
+
   it("runs words and signs of any script, emoji too", () => {
     for (const code of ["echo 日本語 'żółć' ✔️ 👨‍👩‍👧 👍🏽", "echo 'مرحبا'", "echo \"é\""]) expect(block(code)).toBe(code);
   });
