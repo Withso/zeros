@@ -681,7 +681,12 @@ it("counts what the person does to a page from outside it like a click in it, an
     act();
     expect(sent()).toBe(1);
   }
+  page.emit("login", { preventDefault: () => {} }, { url: "http://localhost:5173/admin" }, { isProxy: false }, () => {});
+  expect([tab.signIn("http://localhost:3000", "maya", "pw"), sent(), tab.signIn("http://localhost:5173", "maya", "pw"), sent()]).toEqual([false, 0, true, 1]);
+  page.calls.length = 0;
   // It loads anew because its computer is back.
+  tab.reload(false);
+  sent();
   tab.renew();
   expect([sent(), page.calls.filter(call => call === "reload").length]).toEqual([0, 2]);
   refuse(w, 5173, "paused", 60_000);
