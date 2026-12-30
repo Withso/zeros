@@ -8,6 +8,9 @@ import type { ChatUnread } from "../features/agent/chat-unread";
 import { Button } from "../shared/ui/primitives/button";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Cloud, CloudOff, GitPullRequest, Laptop, Server } from "lucide-react";
+import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { isRemoteWorkspaceRow } from "../state/remote-destination";
+import type { SidebarWorkspaceItem } from "./sidebar-workspace-model";
 import type { Workspace } from "../platform/git";
 import { shellOpenUrl } from "../platform/app";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
@@ -29,6 +32,7 @@ import {
 import { PAUSED_BY_ZEROS } from "../features/remote-hosts/remote-chat-words";
 import { cloudMarkState } from "./sidebar-cloud-mark";
 import {
+  prMarkDisplayTone,
   prMarkGroups,
   prMarkLayout,
   prMarkTooltip,
@@ -36,6 +40,7 @@ import {
   type PrMarkDisplayTone,
   type PrMarkGroup,
   type SidebarPullRequest,
+  type SidebarWorkspaceSignal,
 } from "./sidebar-view-model";
 import "./sidebar-workspace-status.css";
 
@@ -160,6 +165,7 @@ const CLOUD_ERROR = new Set(["error", "failed", "setup_failed", "unhealthy"]);
 /** The status word a row shows; null leaves line 2 to the time alone. A
  * setup or run failure the user has acknowledged is passed in as false. */
 export function sidebarRowStatus(args: {
+  folded?: FoldedStatus;
   archiving: boolean;
   setupFailed: boolean;
   /** A run action failed since the user last saw it (run-failure-store). */
@@ -180,15 +186,17 @@ export function sidebarRowStatus(args: {
   // error names itself first; only its own setup_failed is a setup failure.
   const cloudError = !!args.cloudStatus && CLOUD_ERROR.has(args.cloudStatus);
   if (cloudError && args.cloudStatus !== "setup_failed") return { label: "Cloud error", tone: "failed" };
-  if (args.setupFailed) return { label: "Setup failed", tone: "failed" };
+  if (args.setupFailed || args.folded?.setupFailed) return { label: "Setup failed", tone: "failed" };
   if (cloudError) return { label: "Cloud error", tone: "failed" };
   if (args.awaiting) return { label: AWAITING_WORDS[args.awaiting], tone: "attention" };
   if (args.note?.waiting) return { label: args.note.text, tone: "attention", prefix: "Waits for you" };
+  if (args.folded?.tone === "attention" || args.folded?.tone === "failed") return args.folded;
   if (args.runFailed) return { label: "Run failed", tone: "failed" };
   // Callers pass `working` already following the cloud lifecycle (cloudWorkspaceAsleep, cloudSendInFlight).
   if (args.working) return args.note && !args.compacting
     ? { label: args.note.text, tone: "working", prefix: "Working" }
     : { label: args.compacting ? "Compacting" : "Working", tone: "working" };
+  if (args.folded?.tone === "working" && args.unread !== "failed") return args.folded;
   const cloud = args.cloudStatus ? cloudMarkState(args.cloudStatus) : null;
   if (cloud === "starting") return { label: "Waking", tone: "muted" };
   if (args.editing) return { label: "Editing", tone: "attention" };
@@ -196,6 +204,31 @@ export function sidebarRowStatus(args: {
   if (args.unread) return { label: "Done", tone: "done" };
   if (cloud === "stopped") return { label: "Asleep", tone: "muted" };
   return null;
+}
+
+export type FoldedStatus = SidebarRowStatus & { setupFailed?: boolean };
+
+/** Display only. The Dock and filters count the actual workspaces, including hidden ones. */
+export function foldedStatus(
+  item: Extract<SidebarWorkspaceItem, { kind: "workspace" }>,
+  signalOf: (workspace: Workspace) => SidebarWorkspaceSignal,
+): FoldedStatus | undefined {
+  if (!item.folded) return;
+  const local = (row: Workspace) => row.placement !== "cloud" && !isCloudWorkspace(row.path) && !isRemoteWorkspaceRow(row);
+  if (!local(item.workspace)) return;
+  let best: SidebarRowStatus | undefined;
+  for (const row of item.folded) {
+    if (!local(row) || (row.organizationId ?? null) !== (item.workspace.organizationId ?? null)) continue;
+    const signal = signalOf(row);
+    const status = sidebarRowStatus({
+      ...signal, archiving: false, cloudStatus: null, setupFailed: !!signal.setupFailed,
+      note: signal.note?.waiting ? signal.note : null, editing: false, unread: signal.unread === "failed" ? "failed" : false,
+    });
+    if (!status) continue;
+    if (signal.setupFailed) return { ...status, setupFailed: true };
+    if (!best || status.tone === "attention" || (status.tone === "failed" && best.tone === "working")) best = status;
+  }
+  return best;
 }
 
 /** Whether a cloud catalog status reads as an error the user must see. */
@@ -243,9 +276,9 @@ function PrMark({ pulls, label, className, children }: { pulls: readonly Sidebar
         <DropdownMenuLabel className="text-fg3 text-3xxs font-medium">Pull requests</DropdownMenuLabel>
         {pulls.map((pull) => (
           <DropdownMenuItem key={`${pull.repository ?? ""}#${pull.number}`} disabled={!pull.url} onSelect={() => openPull(pull)}>
-            <GitPullRequest strokeWidth={1.5} className={cn("size-3.5", PR_TONE_CLS[pull.tone])} />
+            <GitPullRequest strokeWidth={1.5} className={cn("size-3.5", PR_TONE_CLS[prMarkDisplayTone(pull)])} />
             <span className="min-w-0 flex-1 truncate">{pull.repository ? `${pull.repository} #${pull.number}` : `#${pull.number}`}</span>
-            <span className="text-fg3 text-3xxs">{PR_TONE_LABEL[pull.tone]}</span>
+            <span className="text-fg3 text-3xxs">{PR_TONE_LABEL[prMarkDisplayTone(pull)]}</span>
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
@@ -297,10 +330,10 @@ export function StaticPrMarks({ pulls, className }: { pulls: readonly SidebarPul
   return (
     <span className={cn("text-3xxs inline-flex shrink-0 items-center gap-1.5 tabular-nums", className)}>
       {pulls.map((pull) => (
-        <span key={`${pull.repository ?? ""}#${pull.number}`} className={cn("inline-flex items-center gap-0.5", PR_TONE_CLS[pull.tone])}
-          title={`${pull.repository ? `${pull.repository} ` : ""}#${pull.number} · ${PR_TONE_LABEL[pull.tone]}`}>
-          <GitPullRequest strokeWidth={1.5} className="size-3" aria-hidden="true" />
-          <span className="sr-only">{PR_TONE_LABEL[pull.tone]} pull request</span>
+        <span key={`${pull.repository ?? ""}#${pull.number}`} className={cn("inline-flex items-center gap-0.5", PR_TONE_CLS[prMarkDisplayTone(pull)])}
+          title={`${pull.repository ? `${pull.repository} ` : ""}#${pull.number} · ${PR_TONE_LABEL[prMarkDisplayTone(pull)]}`}>
+          <GitPullRequest strokeWidth={1.5} className="size-3 text-inherit" aria-hidden="true" />
+          <span className="sr-only">{PR_TONE_LABEL[prMarkDisplayTone(pull)]} pull request</span>
           <span>#{pull.number}</span>
         </span>
       ))}

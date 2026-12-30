@@ -94,6 +94,12 @@ export function getLocalLink(chatId: string): LocalLinkRow | null {
     : null;
 }
 
+/** A provider can save its resume binding before the worker has taken its first turn. */
+export function isUnstartedLocalChild(chatId: string): boolean {
+  return !!openZerosDb().prepare(`SELECT 1 FROM local_orchestration_links WHERE chat_id = @chatId
+    AND NOT EXISTS (SELECT 1 FROM turns WHERE chat_id = @chatId)`).get({ chatId });
+}
+
 /** The root of a chat's family: the chat the user drives at the top. */
 export function localRootOf(chatId: string): string {
   return getLocalLink(chatId)?.rootChatId ?? chatId;

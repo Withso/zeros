@@ -3397,6 +3397,14 @@ describe("shared host turns", () => {
       expect(host.prompts().join()).not.toContain("After the stop");
     });
 
+    it("refuses work for a chat with an unknown saved mode even after confirmation", async () => {
+      const host = await handing();
+      Object.assign(host.port, { chatProvider: () => "opencode", chatChoice: () => ({ modeId: "future", modelId: null }) });
+      const work = host.handover({ to: host.toChat(host.chatId) });
+      expect(await host.hand(work, true)).toEqual({ state: "refused", reason: "not-possible" });
+      expect(host.start).not.toHaveBeenCalled();
+    });
+
     it("keeps the mode, the model and its settings that a chat has for the next work it is handed", async () => {
       const host = await handing(), saved = new Map<string, HostPromptChoice>(), upsert = host.port.upsertChatIfOwnedOrAbsent.bind(host.port);
       Object.assign(host.port, { chatChoice: (id: string) => saved.get(id) ?? { modeId: null, modelId: null },

@@ -21,6 +21,7 @@ import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteWorkspaceKey, type 
 import { getSetting, setSetting } from "../../platform/settings";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { awaitingTurnResult, chatAgentActivity, chatTurnFailed, chatTurnOutcome } from "./agent-activity";
+import { waitingForLocalRetry } from "./session-close-lifecycle";
 import { promptTerminal } from "./cloud-prompt-channel";
 import { cloudPromptWithdrawn } from "./cloud-prompt-presentation";
 import { useSessionsStore } from "./sessions-store";
@@ -223,7 +224,8 @@ export function finishedChats(
     )
       continue;
     if (awaitingTurnResult(after) || chatAgentActivity(after, next.pendingLocalTurns[id]) !== null) continue;
-    if (after.cloudOutbox?.pendingCount || after.messages.some(
+    if (after.cloudOutbox?.pendingCount) continue;
+    if (!waitingForLocalRetry(id, after) && after.messages.some(
       (message) => message.kind === "text" && message.role === "user" && message.queued,
     )) continue;
     const turnId = before?.foregroundTurnId;

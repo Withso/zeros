@@ -57,6 +57,7 @@ export interface LocalLiveChat {
   activeTurn: { turnId: string; cancelled: boolean; startedAt: number } | null;
   /** The engine-held current mode id (provider-applied), when known. */
   modeId: string | null;
+  permissionPosture?: string;
 }
 
 export interface LocalPendingCardRecord {
@@ -105,6 +106,7 @@ export interface LocalStartTurnInput {
   /** Composer settings env (model, effort, Fast, mode, Claude knobs). Provider
    * credentials are filled by the gateway's trusted fallback, never here. */
   env: Record<string, string>;
+  permissionPosture?: "ask" | "bypass";
   text: string;
   turnId: string;
   presentation?: LocalMessagePresentation;

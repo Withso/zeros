@@ -26,6 +26,7 @@ import {
   SIDEBAR_ROW_META_TEXT_CLS,
   SidebarPlacementIcon,
   SidebarPrMarks,
+  StaticPrMarks,
   sidebarCompactShowsTime,
   sidebarRowEndMark,
   sidebarRowLead,
@@ -173,6 +174,18 @@ describe("sidebar PR marks: only ready is green", () => {
       .toEqual([open]);
   });
 
+  it.each([
+    ["ready-to-merge", "Ready", "text-green-text"],
+    ["merge-conflicts", "Needs attention", "text-yellow-text"],
+    ["checks-pending", "Open", "text-fg2"],
+  ])("gives the command palette icon the row's %s colour and label", (kind, label, colour) => {
+    const markup = renderToStaticMarkup(createElement(StaticPrMarks, { pulls: workspacePullRequests(open, kind) }));
+    expect(markup).toContain(`${label} pull request`);
+    expect(markup).toContain(colour);
+    // CommandItem paints every SVG without its own text class grey.
+    expect(markup).toMatch(/<svg[^>]*class="[^"]*text-inherit/);
+  });
+
   it("colours the ready mark green and a waiting one neutral", () => {
     const groups = prMarkGroups([
       { number: 1, url: null, repository: null, tone: "open", ready: true },
@@ -278,6 +291,17 @@ describe("sidebar review regressions", () => {
     const live = workspacePullRequests(ws("solo", { prNumber: 5, prState: "open" } as unknown as Partial<Workspace>), "merge-conflicts")[0]?.tone;
     expect(live).toBe("conflicts");
     expect(workspacePullRequests(workspace, "merge-conflicts").map((pull) => pull.tone)).toEqual(["open", live]);
+  });
+
+  it("keeps the primary warning on the right Cloud repository when numbers overlap", () => {
+    const workspace = ws("multi", {
+      placement: "cloud", prNumber: 5, prState: "ready",
+      repositories: [
+        { repository: "a/one", prNumber: 5, prState: "draft", prUrl: null },
+        { repository: "a/two", prNumber: 5, prState: "ready", prUrl: null },
+      ],
+    } as unknown as Partial<Workspace>);
+    expect(workspacePullRequests(workspace, "unable-to-merge").map(pull => pull.tone)).toEqual(["draft", "conflicts"]);
   });
 
   it("groups recency by calendar day across a clock change", () => {

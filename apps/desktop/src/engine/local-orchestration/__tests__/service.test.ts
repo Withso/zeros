@@ -262,7 +262,7 @@ beforeEach(() => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-local-svc-db-"));
   setZerosDbPathForTesting(path.join(dir, "zeros.db"));
   ports = new FakePorts();
-  service = new LocalOrchestrationService(ports, { isKnownAgent: (id) => ["claude", "codex", "cursor"].includes(id) });
+  service = new LocalOrchestrationService(ports, { isKnownAgent: (id) => ["claude", "codex", "cursor", "opencode", "antigravity"].includes(id) });
   ports.upsertChat(chat("p", WS_A, { title: "Parent" }));
   ports.upsertChat(chat("s", WS_A, { title: "Sibling tab" }));
   ports.upsertChat(chat("x", WS_B, { title: "Other workspace" }));
@@ -384,6 +384,62 @@ describe("Local CLI visibility", () => {
   });
 });
 
+describe.each([["opencode", "build"], ["antigravity", "default"]])("%s chat permissions", (agentId, mode) => {
+  const caller = { ...parent, agentId };
+  beforeEach(() => {
+    ports.upsertChat(chat("p", WS_A, { agentId, lastModeId: mode }));
+    ports.setLive("p", "turn-p", mode);
+  });
+
+  it("lists beside another agent, starts a chat and messages only a shared workspace", async () => {
+    const sibling = { ...parent, chatId: "s", executionId: "exec-s" };
+    for (const scope of [caller, sibling]) {
+      expect(ok(await call(scope, "chat.list")).chats).toEqual(expect.arrayContaining([
+        expect.objectContaining({ chatId: "p", modeLevel: "ask" }),
+      ]));
+    }
+    expect(code(await call(caller, "message.send", { chat: "x", message: "hello" }))).toBe("NOT_FOUND");
+    service.onUserMessagePersisted({ chatId: "p", messageId: "m", text: "zeros-dev://chat/x", human: true });
+    ok(await call(caller, "message.send", { chat: "x", message: "hello" }));
+    ok(await call(caller, "chat.messages", { chat: "x" }));
+    expect(ok(await call(caller, "chat.create", { message: "work" }))).toMatchObject({ mode, modeLevel: "ask" });
+    expect(code(await call(caller, "chat.create", { agent: "claude", mode: "auto", message: "work" }))).toBe("MODE_FORBIDS");
+  });
+
+  it("reads the current permission choice every turn and keeps Plan read-only", async () => {
+    ports.live.get("p")!.permissionPosture = "bypass";
+    const created = ok<{ chatId: string }>(await call(caller, "chat.create", { message: "work" }));
+    expect(created).toMatchObject({ mode, modeLevel: "full" });
+    expect(ports.chats.get(created.chatId)).toMatchObject({ permissionMode: "danger", lastModeId: mode });
+    expect(ports.started[0]).toMatchObject({ permissionPosture: "bypass" });
+    expect(ok(await call(caller, "chat.create", { message: "less", mode }))).toMatchObject({ modeLevel: "ask" });
+    ports.setLive("p", "next", mode);
+    ports.live.get("p")!.permissionPosture = "ask";
+    expect(ok(await call(caller, "chat.create", { message: "again" }))).toMatchObject({ modeLevel: "ask" });
+    ports.setLive("p", "next", "plan");
+    ports.live.get("p")!.permissionPosture = "bypass";
+    ok(await call(caller, "chat.messages", { chat: "s" }));
+    expect(code(await call(caller, "chat.create", { message: "work" }))).toBe("MODE_FORBIDS");
+    expect(code(await call(caller, "message.send", { chat: "s", message: "work" }))).toBe("MODE_FORBIDS");
+  });
+
+  it("keeps unknown modes readable without granting any mutations, even with Full access", async () => {
+    ports.setLive("p", "next", "future");
+    ports.live.get("p")!.permissionPosture = "bypass";
+    expect(ok(await call(caller, "chat.list")).chats).toContainEqual(expect.objectContaining({ chatId: "p", mode: "future", modeLevel: null }));
+    ok(await call(caller, "chat.messages", { chat: "s" }));
+    expect(ok(await call(caller, "whoami"))).toMatchObject({ canMutate: false });
+    for (const [command, args] of [
+      ["chat.create", { message: "work" }], ["message.send", { chat: "s", message: "work" }],
+      ["workspace.archive", { workspace: "ws_a" }], ["card.answer", { card: "perm:p", deny: true }],
+      ["tools", { operation: "message.send", input: { sessionId: "s", text: "work" } }],
+    ] as const) {
+      expect(await call(caller, command, args, "no")).toMatchObject({ ok: false, error: { code: "MODE_FORBIDS", message: expect.stringContaining(mode) } });
+    }
+    expect(ports.started).toHaveLength(0);
+  });
+});
+
 describe("Local CLI chat creation", () => {
   it("copies the creator's agent, model, effort and exact mode", async () => {
     const created = ok<{ chatId: string; state: string }>(await call(parent, "chat.create", { message: "Write the docs", title: "Docs" }));
@@ -478,6 +534,13 @@ describe("Local CLI chat creation", () => {
     expect(ports.announced).toContain(kept);
     expect(limited.ok ? null : limited.error.details).toMatchObject({ chatId: kept });
     expect(ports.removed).toHaveLength(1);
+  });
+
+  it("refuses changes when neither the session nor the saved chat has a known level", async () => {
+    ports.upsertChat(chat("p", WS_A, { lastModeId: null, permissionMode: "" }));
+    ok(await call(parent, "chat.list"));
+    expect(code(await call(parent, "message.send", { chat: "s", message: "work" }))).toBe("MODE_FORBIDS");
+    expect(code(await call(parent, "workspace.archive", { workspace: "ws_a" }))).toBe("MODE_FORBIDS");
   });
 
   it("never gives a new chat more permission than its creator", async () => {
@@ -926,6 +989,29 @@ describe("Local CLI waiting and following", () => {
     expect(code(await call(parent, "chat.wait", { targets: [{ chat: "p" }], timeoutMs: 10 }))).toBe("USAGE");
   });
 
+  it.each(["ordinary", "side"])("keeps alerts for a person's followed %s chat", async kind => {
+    if (kind === "side") insertLocalLink({ chatId: "s", parentChatId: "p" });
+    ok(await call(parent, "chat.follow", { chat: "s" }));
+    expect(localFollowersOf("s")).toMatchObject([{ followerChatId: "p" }]);
+    expect(service.reportsToAgent("s", "done", "turn")).toBe(false);
+    expect(service.reportsToAgent("s", "question")).toBe(false);
+    expect(service.localAlertHints("s", "done", "turn")).toEqual({});
+  });
+
+  it("marks an agent-started chat for grouping even without a follower", async () => {
+    const { chatId, turnId } = ok<{ chatId: string; turnId: string }>(await call(parent, "chat.create", { message: "work", notify: false }));
+    expect(service.localAlertHints(chatId, "done", turnId)).toEqual({ agentStarted: true });
+  });
+
+  it("reports only the followed turn to an eligible agent", async () => {
+    const { chatId, turnId } = ok<{ chatId: string; turnId: string }>(await call(parent, "chat.create", { message: "work", notify: true }));
+    expect(service.reportsToAgent(chatId, "done", turnId)).toBe(true);
+    expect(service.reportsToAgent(chatId, "question")).toBe(true);
+    expect(service.reportsToAgent(chatId, "done", "later")).toBe(false);
+    ports.upsertChat({ ...ports.chats.get("p")!, archived: true });
+    expect(service.reportsToAgent(chatId, "done", turnId)).toBe(false);
+  });
+
   it("notifies a follower once when a followed turn ends, steering it while it works", async () => {
     const created = ok<{ chatId: string; turnId: string }>(await call(parent, "chat.create", { message: "work", notify: true }));
     ports.setLive(created.chatId, null);
@@ -1099,6 +1185,17 @@ describe("Local CLI cards", () => {
     ports.setLive("c", "turn-c");
     ports.cards.push({ id: "perm-1", type: "permission", chatId: "c", executionId: "exec-c", agentId: "claude", permission: request });
   }
+
+  it("does not approve a plan restoring an unknown mode", async () => {
+    childWithCard({ lastModeId: "plan", prePlanModeId: "future" }, planRequest("exec-c"));
+    expect(code(await call(parent, "card.answer", { card: "perm:perm-1", option: "allow" }))).toBe("MODE_FORBIDS");
+    expect(ports.answers).toHaveLength(0);
+  });
+
+  it("refuses approvals when the target level is unknown", async () => {
+    childWithCard({ lastModeId: "future" });
+    expect(code(await call(parent, "card.answer", { card: "perm:perm-1", option: "allow" }))).toBe("MODE_FORBIDS");
+  });
 
   it("lets an Auto caller approve a card of a chat at its level, and records who did", async () => {
     childWithCard({ lastModeId: "auto" });
@@ -2016,6 +2113,19 @@ describe("work for another computer", () => {
       send: vi.fn(async (_draft, agreed) => agreed ? begun : { state: "ask" as const, computer: "Server", repository: "website" }) };
     ports.elsewhere = elsewhere;
     service.onUserMessagePersisted({ chatId: "p", messageId: "m", text: "Test this on the server", human: true });
+  });
+
+  it("allows reads but sends nothing to another computer when the live mode becomes unknown", async () => {
+    ok(await tool("session.create", input, "first"));
+    elsewhere.send.mockClear();
+    ports.setLive("p", "turn-p", "future");
+    ok(await tool("computer.list"));
+    ok(await tool("session.status", { sessionId: remote }));
+    expect(code(await tool("session.create", input, "second"))).toBe("MODE_FORBIDS");
+    expect(code(await tool("message.send", { sessionId: remote, text: "again" }, "third"))).toBe("MODE_FORBIDS");
+    expect(code(await tool("session.cancel", { sessionId: remote }))).toBe("MODE_FORBIDS");
+    expect(elsewhere.send).not.toHaveBeenCalled();
+    expect(elsewhere.stop).not.toHaveBeenCalled();
   });
 
   it("leaves one line in the engine's log for a fault that nobody foresaw, without its words, and none for a refusal", async () => {

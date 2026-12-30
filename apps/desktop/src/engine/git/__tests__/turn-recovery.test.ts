@@ -26,7 +26,7 @@ import {
   TURN_ATTRIBUTION_REPAIR_CURSOR,
   readJanitorCursor,
 } from "../../db/janitor-state";
-import { upsertChatMessagesBulk } from "../../db/messages";
+import { getChatMessagesFrom, upsertChatMessagesBulk } from "../../db/messages";
 import { snapshotWorkingTree, snapshotRef } from "../turns-git";
 import {
   repairUnattributedFinishedTurns,
@@ -91,6 +91,75 @@ describe("turn-recovery (crash janitor)", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  function openTurn(turnId: string) {
+    startTurn({ chatId: "c1", turnId, workspaceId: null, folder: root, agentId: "codex",
+      summary: null, startedAt: 1000, preSnapshot: null });
+    upsertChatMessagesBulk("c1", [{ msgId: turnId, kind: "text", createdAt: 1,
+      payload: JSON.stringify({ id: turnId, kind: "text", role: "user", text: "try this" }) }]);
+  }
+
+  function transcript() {
+    return getChatMessagesFrom("c1", "u1")!.rows.map(row => JSON.parse(row.payload));
+  }
+
+  const failure = {
+    kind: "error_notice", severity: "error", recoverable: false,
+    message: "Zeros closed before this turn finished.",
+    turnFailure: { turnId: "u1", kind: "transport-closed" },
+  };
+
+  it("leaves the original prompt retryable when nothing came back before restart", async () => {
+    openTurn("u1");
+    await settleOrphanRunningTurns(5000);
+    expect(transcript()).toMatchObject([{ text: "try this" }, failure]);
+  });
+
+  it.each([failure.turnFailure, undefined])("keeps the turn's own error as the only reason (%j)", async turnFailure => {
+    openTurn("u1");
+    const saved = { ...failure, turnFailure, id: "saved", message: "Provider unavailable" };
+    upsertChatMessagesBulk("c1", [{ msgId: saved.id, kind: saved.kind, createdAt: 2, payload: JSON.stringify(saved) }]);
+    await settleOrphanRunningTurns(5000);
+    expect(transcript()).toMatchObject([{ id: "u1" }, { id: "saved", message: saved.message }]);
+  });
+
+  it.each([
+    ["answer", { kind: "text", role: "agent", text: "partial" }, true],
+    ["tool invocation", { kind: "tool", status: "in_progress" }, true],
+    ["completed call", { kind: "tool", status: "completed", rawInput: {} }, true],
+    ["empty answer", { kind: "text", role: "agent", text: "  " }, false],
+    ["thought", { kind: "text", role: "thought", text: "planning" }, false],
+    ["child tool", { kind: "tool", status: "in_progress", parentToolId: "child" }, false],
+    ["child output", { kind: "text", role: "agent", text: "partial", parentToolId: "child" }, false],
+    ["another turn", { kind: "text", role: "agent", text: "partial", turnId: "other" }, false],
+    ["late tool result", { kind: "tool", status: "completed" }, false],
+  ] as const)("only replaces a failed attempt after new work on this turn (%s)", async (_, event, resumed) => {
+    openTurn("u1");
+    const saved = { ...failure, id: "saved", message: "First attempt failed" };
+    upsertChatMessagesBulk("c1", [
+      { msgId: saved.id, kind: saved.kind, createdAt: 2, payload: JSON.stringify(saved) },
+      { msgId: "later", kind: event.kind, createdAt: 3, payload: JSON.stringify({ id: "later", turnId: "u1", ...event }) },
+    ]);
+    await settleOrphanRunningTurns(5000);
+    expect(transcript().filter(row => row.kind === "error_notice")).toMatchObject(resumed ? [saved, failure] : [saved]);
+  });
+
+  it("does not append an older orphan's error to a newer turn or backfill a historical failure", async () => {
+    openTurn("u1");
+    openTurn("u2");
+    finishTurn("c1", "u2", { endedAt: 4000, status: "failed", stopReason: null, postSnapshot: null, files: [] });
+    await settleOrphanRunningTurns(5000);
+    expect(transcript()).toMatchObject([{ id: "u1" }, { id: "u2" }]);
+    expect(getTurn("c1", "u1")?.status).toBe("failed");
+  });
+
+  it("does not attach a failure after a newer prompt still awaiting its snapshot", async () => {
+    openTurn("u1");
+    upsertChatMessagesBulk("c1", [{ msgId: "u2", kind: "text", createdAt: 2,
+      payload: JSON.stringify({ id: "u2", kind: "text", role: "user", text: "next" }) }]);
+    await settleOrphanRunningTurns(5000);
+    expect(transcript()).toHaveLength(2);
+  });
+
   it("keeps the pre-check after a crash, without backfilling a shrunken file as an addition", async () => {
     const file = path.join(root, "a.txt");
     await writeFile(file, "");
@@ -142,6 +211,7 @@ describe("turn-recovery (crash janitor)", () => {
     // Idempotent: a second boot finds nothing running.
     expect(await settleOrphanRunningTurns(9999)).toBe(0);
     expect(getTurn("c1", "u1")?.endedAt).toBe(9000);
+    expect(transcript()).toMatchObject([{ id: "u1" }, { kind: "tool" }, failure]);
   });
 
   it("settles a snapshot-less / non-git orphan plainly (no phantom files)", async () => {

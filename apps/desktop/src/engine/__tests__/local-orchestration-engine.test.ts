@@ -12,12 +12,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { initialAgentControlAvailability } from "@zeros/protocol/agent-control-rollout";
 import type { EngineMessage } from "../types";
+import { resumedMessageId } from "../../../shared/resumed-message";
 import { ZerosEngine } from "../index";
 import { setAgentControlAvailability } from "../agent-control/availability";
 import { closeZerosDb, setZerosDbPathForTesting } from "../db";
 import { upsertChat, type ChatRow } from "../db/chats";
 import { AgentFailureError } from "../agents/types";
-import { upsertLocalFollow, isHumanStopped, localSharesForChats, recordHumanStop } from "../db/local-orchestration";
+import { insertLocalLink, upsertLocalFollow, isHumanStopped, localSharesForChats, recordHumanStop } from "../db/local-orchestration";
 import { listChatMessagesAfterOrd } from "../db/messages";
 import { engineRuntimeDir } from "../db/paths";
 import { upsertRepoByRoot } from "../db/projects";
@@ -44,7 +45,7 @@ interface Internals {
   sessionAgent: Map<string, string>;
   sessionChat: Map<string, string>;
   conversationExecution: Map<string, string>;
-  activePromptContexts: Map<string, { turnId: string }>;
+  activePromptContexts: Map<string, { turnId: string; startedAt: number; lastActivityAt: number }>;
   localOrchestration: { ports: LocalEnginePorts; service: LocalOrchestrationService } | null;
   localOrchestrationWorkspaces: Set<string>;
   agentSpawnOpts: (...args: unknown[]) => Promise<unknown>;
@@ -141,6 +142,18 @@ describe("Zeros Local CLI in the engine", () => {
     expect(rows.map(row => JSON.parse(row.payload).text)).toEqual(["work"]);
     if (waited) expect(note).toBe("");
     else expect(note).toContain("about to start");
+  });
+
+  it.each(["opencode", "antigravity"])("recognizes %s before the first registry refresh", async agent => {
+    const { state, repo } = setup(31_101);
+    const { ports, service } = state.localOrchestration!;
+    upsertChat(chatRow("caller", repo));
+    vi.spyOn(ports, "currentInitialize").mockResolvedValue({ protocolVersion: 1,
+      _meta: { models: [{ value: "live-model", label: "Live model" }] } });
+    vi.spyOn(ports, "agentConnection").mockReturnValue({ connected: true });
+    const result = await service.call({ chatId: "caller", executionId: "exec", agentId: "claude", surface: "cli" },
+      { protocol: 1, command: "models", args: { agent } });
+    expect(result).toMatchObject({ ok: true, result: { models: [{ agent, model: "live-model" }] } });
   });
 
   it("binds and prompts an agent-started chat through the desktop's own handlers", async () => {
@@ -305,6 +318,50 @@ describe("Zeros Local CLI in the engine", () => {
     if (action === "send") expect(body).toContain("Next task");
     const messages = listChatMessagesAfterOrd("p", 0, 10).map(row => JSON.parse(row.payload));
     expect(messages.filter(row => row.localNote)).toMatchObject([{ localNote: { status: "interrupted", chatId: "worker" } }]);
+  });
+
+  it("publishes alert hints before delivering the limit and resumed completion notes", async () => {
+    const { state, repo } = setup(31_117);
+    const { client, messages } = renderer();
+    state.router.register(client);
+    for (const id of ["lead", "worker"]) upsertChat(chatRow(id, repo));
+    insertLocalLink({ chatId: "worker", parentChatId: "lead", requestId: "create" });
+    upsertLocalFollow({ followerChatId: "lead", targetChatId: "worker", turnId: "work", events: ["done"] });
+    state.sessionAgent.set("exec-lead", "claude");
+    state.sessionChat.set("exec-lead", "lead");
+    state.conversationExecution.set("lead", "exec-lead");
+    state.activePromptContexts.set("exec-lead", { turnId: "busy", startedAt: Date.now(), lastActivityAt: Date.now() });
+    const { service, ports } = state.localOrchestration!;
+    const steer = vi.spyOn(ports, "steer").mockResolvedValue({ kind: "delivered" });
+    const terminal = vi.spyOn(service, "onTurnTerminal");
+    const reset = Date.now() + 60_000;
+    vi.spyOn(state.agents, "newSession").mockResolvedValue({ executionId: "child", sessionId: "child" });
+    vi.spyOn(state.agents, "prompt")
+      .mockRejectedValueOnce(new AgentFailureError({ kind: "rate-limited", message: "Usage limit", limitResetsAt: reset }))
+      .mockResolvedValue({ stopReason: "end_turn" });
+    const run = async (turnId: string, status: "failed" | "completed") => {
+      await ports.startTurn({ chatId: "worker", agentId: "claude", folder: repo, env: {}, text: "work", turnId });
+      await vi.waitFor(() => expect(terminal).toHaveBeenCalledWith(expect.objectContaining({ turnId, status })));
+      expect(messages).toContainEqual(expect.objectContaining({
+        type: "AGENT_SESSION_UPDATE", chatId: "worker",
+        notification: expect.objectContaining({ update: expect.objectContaining({
+          sessionUpdate: "turn_state", turnId, state: status, agentStarted: true, reportsToAgent: true,
+        }) }),
+      }));
+    };
+
+    await run("work", "failed");
+    const resumed = resumedMessageId("work");
+    expect(service.reportsToAgent("worker", "done", resumed)).toBe(false);
+    await state.handleMessage({ type: "WORKSPACE_REQUEST", id: "wait", source: "browser", timestamp: 1,
+      op: "local.limitWait", params: { folder: repo, chatId: "worker", turnId: "work", reset } } as EngineMessage, client);
+    expect(steer.mock.calls[0]?.[0]).toMatchObject({ chatId: "lead", text: expect.stringContaining("automatically"),
+      presentation: { localNote: { status: "failed", reason: "Usage limit", failureKind: "usage_limit" } } });
+    expect(service.reportsToAgent("worker", "done", "work")).toBe(false);
+    await run(resumed, "completed");
+    expect(steer).toHaveBeenCalledTimes(2);
+    expect(steer.mock.calls[1]?.[0]).toMatchObject({ chatId: "lead", presentation: { localNote: { status: "completed" } } });
+    expect(service.localAlertHints("worker", "done", resumed)).toEqual({ agentStarted: true });
   });
 
   it("keeps the worker note and the lead's own error when both hit the same limit", async () => {

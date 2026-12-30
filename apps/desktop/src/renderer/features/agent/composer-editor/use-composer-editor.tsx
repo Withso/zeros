@@ -14,6 +14,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { useRepositoryOrigin } from "../../repositories/use-repository-remote";
 import { createPortal } from "react-dom";
 import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
 import { leavesBoldKeyToTheApp, refusesBoldText } from "@/renderer/shared/lib/plain-text-editor-keys";
@@ -184,6 +185,7 @@ export interface UseComposerEditorOpts {
   suggestionPlacement?: "composer" | "caret";
   /** Repo origin for the #-PR picker (null disables it). */
   originUrl: string | null;
+  originRepoRoot?: string | null;
   /** Session-discovered slash commands (merged under the curated floor). */
   availableCommands: AvailableCommand[];
   /** The session's subagents; Claude's appear under @. */
@@ -560,8 +562,11 @@ export function useComposerEditor(
       editor.view.dispatch(editor.state.tr.setMeta(slashCommandDecorationKey, true));
   }, [slashCommands, attachmentImagesActive]);
 
-  const originUrlRef = useRef(originUrl);
-  originUrlRef.current = originUrl;
+  const { remoteUrl, pending } = useRepositoryOrigin(opts.originRepoRoot, originUrl, attachmentImagesActive);
+  // Keep # open through a cold catalog read, without querying the unresolved alias.
+  const prUrl = pending ? null : remoteUrl;
+  const originUrlRef = useRef(prUrl);
+  originUrlRef.current = prUrl;
 
   // Pointer/focus intent warms the shared filesystem index once; it never
   // subscribes or forces a new tree walk. An open @ menu revalidates. Typing
@@ -595,7 +600,7 @@ export function useComposerEditor(
     prsSearch.clear();
     refreshRef.current();
     return () => prsSearch.clear();
-  }, [cwd, originUrl, opts.attachmentImagesActive, prsSearch]);
+  }, [cwd, prUrl, opts.attachmentImagesActive, prsSearch]);
 
   useEffect(() => store.subscribe(() => {
     const state = store.getSnapshot();
@@ -645,12 +650,13 @@ export function useComposerEditor(
   );
 
   const getPrStatus = useCallback((): SuggestionStatus => {
+    if (!originUrlRef.current && optsRef.current.originUrl) return "loading";
     const snapshot = prsSearch.snapshot(optsRef.current.cwd, originUrlRef.current);
     if (!snapshot || snapshot.data !== undefined) return "ready";
     return snapshot.error ? "error" : "loading";
   }, [prsSearch]);
 
-  const prEnabled = useCallback(() => !!originUrlRef.current, []);
+  const prEnabled = useCallback(() => !!optsRef.current.originUrl, []);
 
   const getFilesStatus = useCallback((): SuggestionStatus => {
     const dir = optsRef.current.cwd;

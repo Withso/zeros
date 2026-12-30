@@ -188,14 +188,14 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
             return new Promise(resolve => { window.__finishItemProbe = () => resolve(args.path); });
           }
           if (command === "detect_open_apps")
-            return [{ id: "cursor", name: "Cursor", kind: "ide", iconDataUrl: null },
+            return [{ id: "cursor", name: "Grok Build", kind: "ide", iconDataUrl: null },
               ...Array.from({ length: 10 }, (_, i) => ({ id: "added:" + i, name: "Editor " + i, kind: "ide", added: true, iconDataUrl: null }))];
           window.__itemLaunches.push([command, args]);
         },
       };
     });
     try {
-      for (const [key, label, command] of [["1", "Finder", "reveal_in_finder"], ["2", "Cursor", "open_in_app"]]) {
+      for (const [key, label, command] of [["1", "Finder", "reveal_in_finder"], ["2", "Grok Build", "open_in_app"]]) {
         await page.locator('[data-item-path="file-01.ts"]').click({ button: "right" });
         await page.keyboard.press(key);
         const trigger = page.getByRole("menuitem", { name: "Open in", exact: true });

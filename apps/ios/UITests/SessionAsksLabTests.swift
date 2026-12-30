@@ -105,7 +105,7 @@ final class SessionAsksLabTests: SessionAsksCase {
 
         app = open("62", "ask-approval", picture: "two-approvals")
         press(app.buttons["ask-more"])
-        press(app.buttons["Allow for this chat"])
+        press(app.buttons["Allow all commands in this chat"])
         XCTAssertTrue(words(app, "pnpm test:ios").waitForExistence(timeout: 5), "The second one comes to the front")
         press(app.buttons["ask-deny"])
         goes(app, "ask-approval")

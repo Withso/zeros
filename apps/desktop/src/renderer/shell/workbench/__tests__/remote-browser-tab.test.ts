@@ -609,6 +609,29 @@ it("sends where a part stands now, also when the page moved it behind the pictur
   expect([words.includes("selector: main > h1:nth-of-type(2)"), words.includes("#title"), words.includes("#a"), words.includes("Region 200 × 100")]).toEqual([true, false, false, true]);
 });
 
+it("takes the picture of a part where it stands in the page that loaded again, however long that page took to say so", async () => {
+  const { frame } = await annotates(), parts = () => did("part").map(({ rect }) => (rect as { y: number }).y), stills = () => did("still").length;
+  await picks(frame, "#title");
+  await writes("Make it larger");
+  await says(frame, { loaded: 7 });
+  await rests(stills);
+  await later(1_050);
+  native.asked.length = 0;
+  const stands = (y: number, selector: string) => hears(frame, "picks-changed", { reason: "resolved", active: 0, picks: [pick(selector, { rect: { x: 40, y, width: 200, height: 30 } })] });
+  await stands(260, "main > h1:nth-of-type(2)");
+  await rests(stills);
+  // The picture in the page's place shows it there as well.
+  expect([parts(), stills() > 0]).toEqual([[260], true]);
+  // That was the answer. What the page says after it changes the place only.
+  const taken = stills();
+  await later(1_050);
+  await stands(300, "main > h1:nth-of-type(3)");
+  await rests(stills);
+  expect([parts(), stills()]).toEqual([[260], taken]);
+  await press("Add to chat");
+  expect((await staged()).find(([name]) => /\.(md|txt)$/.test(name))![1]).toContain("selector: main > h1:nth-of-type(3)");
+});
+
 it("knows a part of a saved note that went behind the picture as gone", async () => {
   const { frame } = await changes("");
   await rests(() => did("still").length);

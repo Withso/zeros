@@ -120,7 +120,7 @@ import { handoverId } from "../agents/handed-over";
 import { LocalHandOns } from "./hand-ons";
 import { ElsewhereResults } from "./results";
 import { FOLDER_WORKSPACE_PREFIX, isWithinPath, LocalOwnerIndex, requireLocalOwner } from "./owners";
-import { chatModeOf, modelChoicesFor, resolveChildSettings } from "./spawn-settings";
+import { chatModeOf, modelChoicesFor, resolveChildSettings, unknownMode } from "./spawn-settings";
 import { parseCursor, readTranscript } from "./transcript";
 import {
   LOCAL_NOTE_PREFIX,
@@ -192,6 +192,10 @@ interface CallContext {
   owner: LocalWorkspaceOwner;
   visibility: LocalVisibility;
   callerLevel: LocalModeLevel | null;
+}
+
+function canMutate({ callerLevel }: CallContext): boolean {
+  return callerLevel !== null && callerLevel !== "plan";
 }
 
 export interface LocalOrchestrationServiceOptions {
@@ -281,7 +285,7 @@ export class LocalOrchestrationService {
     const owner = requireLocalOwner(index, caller.folder);
     const visibility = computeVisibility(scope.chatId, index, (id) => this.ports.getChat(id));
     const live = this.ports.liveChat(scope.chatId);
-    const callerLevel = chatModeOf(caller, live.modeId).level;
+    const callerLevel = chatModeOf(caller, live.modeId, live.permissionPosture).level;
     return { scope, caller, index, owner, visibility, callerLevel };
   }
 
@@ -295,7 +299,7 @@ export class LocalOrchestrationService {
     const ctx = this.context(scope);
     if (command.startsWith("drive.") && !driveFolders()) throw new LocalOrchestrationError("USAGE", "Unknown command drive.");
     if (command !== "tools" && LOCAL_MUTATING_COMMANDS.has(command)) {
-      if (command === "card.answer") this.assertActiveTurn(ctx);
+      if (command === "card.answer" && ctx.callerLevel !== null) this.assertActiveTurn(ctx);
       else this.assertCanMutate(ctx);
     }
     switch (command) {
@@ -400,14 +404,15 @@ export class LocalOrchestrationService {
   }
 
   private senderElsewhere(ctx: CallContext) {
+    if (!ctx.callerLevel) throw unknownMode(ctx.caller.agentId);
     const { id: chatId, title } = ctx.caller, workspaceId = ctx.owner.id, leadId = this.handOns.startedBy(chatId)?.chainId ?? chatId, lead = this.ports.getChat(leadId);
     const owner = lead && ctx.index.ownerOfFolder(lead.folder);
-    return { chatId, title, workspaceId, mode: ctx.callerLevel ?? "ask" as const, lead: { chatId: leadId, workspaceId: owner && owner !== "foreign" ? owner.id : workspaceId } };
+    return { chatId, title, workspaceId, mode: ctx.callerLevel, lead: { chatId: leadId, workspaceId: owner && owner !== "foreign" ? owner.id : workspaceId } };
   }
 
   private async workspaceTool(ctx: CallContext, raw: unknown, signal?: AbortSignal) {
     const scope = ctx.scope, port = this.ports.elsewhere, elsewhere = port?.available() ? new LocalElsewhere(port, this.handOns, this.ports.linkScheme(), port.resultsCome() ? this.results : undefined) : undefined;
-    const result = await localTools({ chatId: scope.chatId, workspaceId: ctx.owner.id, writable: ctx.callerLevel !== "plan" && this.hasActiveTurn(ctx) },
+    const result = await localTools({ chatId: scope.chatId, workspaceId: ctx.owner.id, writable: canMutate(ctx) && this.hasActiveTurn(ctx) },
       raw, async action => {
         const current = this.context({ ...scope, explicitSharesOnly: true });
         const { operation, input, requestId } = action;
@@ -549,7 +554,7 @@ export class LocalOrchestrationService {
       signal: signal ? AbortSignal.any([signal, ended.signal]) : ended.signal,
       active: () => {
         const current = this.context(scope);
-        return current.callerLevel !== "plan" && this.hasActiveTurn(current);
+        return canMutate(current) && this.hasActiveTurn(current);
       },
       destination: (destination, source) => destination.placement === "local" && source.placement === "local" ? target() : null,
       approve: async () => false,
@@ -590,6 +595,7 @@ export class LocalOrchestrationService {
   }
 
   private assertCanMutate(ctx: CallContext): void {
+    if (!ctx.callerLevel) throw unknownMode(ctx.caller.agentId);
     if (ctx.callerLevel === "plan") {
       throw new LocalOrchestrationError(
         "MODE_FORBIDS",
@@ -789,7 +795,7 @@ export class LocalOrchestrationService {
   private summarizeChat(ctx: CallContext, chat: ChatRow, visibleAs: LocalChatSummary["visibleAs"]): LocalChatSummary {
     const owner = ctx.index.ownerOfFolder(chat.folder);
     const live = this.ports.liveChat(chat.id);
-    const mode = chatModeOf(chat, live.modeId);
+    const mode = chatModeOf(chat, live.modeId, live.permissionPosture);
     const link = getLocalLink(chat.id);
     const workspaceId = owner && owner !== "foreign" ? owner.id : null;
     return {
@@ -904,7 +910,7 @@ export class LocalOrchestrationService {
       depth: this.handOns.depth(ctx.scope.chatId),
       protocol: LOCAL_ORCHESTRATION_PROTOCOL,
       skill: this.options.skillFile?.() ?? null,
-      canMutate: ctx.callerLevel !== "plan",
+      canMutate: canMutate(ctx),
     };
   }
 
@@ -1322,6 +1328,7 @@ export class LocalOrchestrationService {
     return resolveChildSettings({
       parent,
       parentLiveModeId: live.modeId,
+      parentPermissionPosture: live.permissionPosture,
       requested: {
         ...(requested.agent ? { agent: requested.agent } : {}),
         ...(requested.model ? { model: requested.model } : {}),
@@ -1476,6 +1483,7 @@ export class LocalOrchestrationService {
         folder: input.folder,
         ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
         env: resolved.env,
+        permissionPosture: resolved.permissionPosture,
         text: this.fromAgent(ctx.scope.chatId, input.message!),
         turnId,
         presentation: {
@@ -1752,6 +1760,7 @@ export class LocalOrchestrationService {
         folder: chat.folder,
         ...(workspaceId ? { workspaceId } : {}),
         env: settings.env,
+        permissionPosture: settings.permissionPosture,
         text: this.fromAgent(ctx.scope.chatId, args.message),
         turnId: messageId,
         presentation: this.fromAgentPresentation(ctx.scope.chatId, args.message),
@@ -1859,7 +1868,9 @@ export class LocalOrchestrationService {
     if (chat.id === ctx.scope.chatId) throw new LocalOrchestrationError("USAGE", "Agents cannot answer their own cards.");
     const kind = cardKind(record);
     const card = projectCard(record, this.chatLink(chat.id));
-    const targetLevel = chatModeOf(chat, this.ports.liveChat(chat.id).modeId).level;
+    const live = this.ports.liveChat(chat.id);
+    const targetLevel = chatModeOf(chat, live.modeId, live.permissionPosture).level;
+    if (!targetLevel) throw unknownMode(chat.agentId);
 
     if (record.type === "permission" && record.permission) {
       const optionId = args.deny
@@ -1870,12 +1881,14 @@ export class LocalOrchestrationService {
       if (optionId && !option) throw new LocalOrchestrationError("USAGE", `Option "${optionId}" is not on that card.`, { details: { options: card.options } });
       const approving = option ? option.kind.startsWith("allow") : false;
       const restoredModeId = kind === "plan_approval" ? (chat.prePlanModeId ?? null) : null;
+      const restoredLevel = restoredModeId ? localModeLevel(chat.agentId, restoredModeId) : kind === "plan_approval" ? "auto" : null;
+      if (approving && restoredModeId && !restoredLevel) throw unknownMode(chat.agentId);
       assertAnswerAllowed({
         kind,
         approving,
         callerLevel: ctx.callerLevel,
         targetLevel,
-        restoredLevel: restoredModeId ? localModeLevel(chat.agentId, restoredModeId) : kind === "plan_approval" ? "auto" : null,
+        restoredLevel,
         requiresExplicitApproval: record.permission.requiresExplicitApproval === true,
         ownAnswers: record.permission.ownAnswers === true,
       });
@@ -2118,6 +2131,31 @@ export class LocalOrchestrationService {
     this.changed(chatId);
   }
 
+  private followsDone(chatId: string, turnId: string): LocalFollowRow[] {
+    const followers = localFollowersOf(chatId);
+    if (!followers.length) return [];
+    const own = !this.noteTurns.has(`${chatId}:${turnId}`) && localMessageOrigin(chatId, turnId)?.kind !== "zeros";
+    return followers.filter(follow => follow.events.includes("done") &&
+      (follow.turnId === LOCAL_FOLLOW_HELD || (own && (!follow.turnId || follow.turnId === turnId))));
+  }
+
+  reportsToAgent(chatId: string, event: "done" | "question", turnId?: string): boolean {
+    return this.localAlertHints(chatId, event, turnId).reportsToAgent === true;
+  }
+
+  /** Read before onTurnTerminal consumes a one-turn follow. A side chat can have a parent without an agent creation request. */
+  localAlertHints(chatId: string, event: "done" | "question", turnId?: string): { agentStarted?: true; reportsToAgent?: true } {
+    try {
+      if (!getLocalLink(chatId)?.createdRequestId) return {};
+      const follows = event === "question" ? localFollowersOf(chatId).filter(follow => follow.events.includes("question"))
+        : turnId ? this.followsDone(chatId, turnId) : [];
+      const reports = follows.some(follow => !isHumanStopped(follow.followerChatId) && this.noteAllowed(follow.followerChatId, chatId));
+      return reports ? { agentStarted: true, reportsToAgent: true } : { agentStarted: true };
+    } catch {
+      return {};
+    }
+  }
+
   /** A turn reached a terminal state. Followers get one note per event, and a
    * turn that only delivered a Zeros note never notifies anyone. */
   onTurnTerminal(input: WorkerEnd): void {
@@ -2127,14 +2165,15 @@ export class LocalOrchestrationService {
     // What the person has written meanwhile goes first, and its turn begins in this moment.
     setTimeout(() => void this.results.idle(input.chatId).catch(() => {}), PERSON_FIRST_MS).unref?.();
     if (this.resultTurns.get(input.chatId) === input.turnId) this.resultTurns.delete(input.chatId);
-    const noted = this.noteTurns.delete(`${input.chatId}:${input.turnId}`);
     try {
-      const due = this.dueFollowers(input, noted);
+      const due = this.followsDone(input.chatId, input.turnId);
       // Its work isn't over while a result can still start a turn there. Whoever gave it hears it once, at the real end.
       if (this.goesOn(input.chatId)) for (const follow of due) { if (follow.turnId !== LOCAL_FOLLOW_HELD) holdLocalFollow(follow); }
       else this.notifyDone(input, due);
     } catch {
       /* notifications are best-effort */
+    } finally {
+      this.noteTurns.delete(`${input.chatId}:${input.turnId}`);
     }
   }
 
@@ -2151,17 +2190,11 @@ export class LocalOrchestrationService {
     }
   }
 
-  private dueFollowers({ chatId, turnId }: WorkerEnd, noted = false): LocalFollowRow[] {
-    const own = !noted && localMessageOrigin(chatId, turnId)?.kind !== "zeros";
-    return localFollowersOf(chatId).filter(follow => follow.events.includes("done") &&
-      (follow.turnId === LOCAL_FOLLOW_HELD || (own && (!follow.turnId || follow.turnId === turnId))));
-  }
-
   private startFailed(chatId: string, turnId: string, error: { message: string; failureKind?: string }, answered?: string, removed = false): void {
     const failure = { message: error.message, kind: error.failureKind };
     const end = { chatId, turnId, status: "start_failed", failure, removed };
     try {
-      this.notifyDone(end, this.dueFollowers(end), answered);
+      this.notifyDone(end, this.followsDone(chatId, turnId), answered);
     } catch {
       /* a missed note must not prevent cleanup of a refused tab */
     }
@@ -2236,7 +2269,7 @@ export class LocalOrchestrationService {
 
   private deferEnd(end: WorkerEnd): void {
     try {
-      this.recordDone(end, this.dueFollowers(end));
+      this.recordDone(end, this.followsDone(end.chatId, end.turnId));
     } catch {
       /* a missed note must not block startup or shutdown */
     }
@@ -2482,6 +2515,7 @@ export class LocalOrchestrationService {
     const settings = resolveChildSettings({
       parent: chat,
       parentLiveModeId: live.modeId,
+      parentPermissionPosture: live.permissionPosture,
       requested: {},
       sameFolder: true,
       initialize: (agentId) => this.ports.initializeSnapshot(agentId),
@@ -2496,6 +2530,7 @@ export class LocalOrchestrationService {
       folder: chat.folder,
       ...(owner.kind === "worktree" ? { workspaceId: owner.id } : {}),
       env: settings.env,
+      permissionPosture: settings.permissionPosture,
       text,
       turnId: messageId,
       ...(presentation ? { presentation } : {}),

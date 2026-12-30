@@ -2054,8 +2054,7 @@ function AgentChatBody({
 
   // Resolve the chat's repo origin so the #-PR picker can list PRs.
   const { projects } = useProjects();
-  const composerOriginUrl =
-    findProjectForFolder(chatFolder ?? null, projects)?.originUrl ?? null;
+  const composerProject = findProjectForFolder(chatFolder ?? null, projects);
 
   // Composer @-mention, slash and #-PR pickers, shared with the edit composer.
   // /add-dir and "Link workspaces" grant Claude another directory on the next
@@ -2314,7 +2313,8 @@ function AgentChatBody({
     stageIntoContextGraph: !readOnly,
     attachmentImagesActive: interactive,
     previewsActive: surfaceActive && opensFiles,
-    originUrl: composerOriginUrl,
+    originUrl: composerProject?.originUrl ?? null,
+    originRepoRoot: composerProject?.repoRoot,
     availableCommands: session.availableCommands,
     availableSubagents: session.availableSubagents,
     placeholder: resolveComposerPlaceholder(conversationStarted),
@@ -5419,7 +5419,8 @@ function AgentChatBody({
                           availableCommands: session.availableCommands,
                           availableSubagents: session.availableSubagents,
                           cwd: session.cwd ?? chatThread.folder ?? null,
-                          originUrl: composerOriginUrl,
+                          originUrl: composerProject?.originUrl ?? null,
+                          originRepoRoot: composerProject?.repoRoot,
                           ...(remoteEditBox && { box: remoteEditBox }),
                         }
                       : undefined

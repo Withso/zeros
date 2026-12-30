@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { RequestPermissionRequest } from "../../../platform/bridge/agent-events";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
-import { permissionPolicyOption, type PolicyRule } from "../policies";
+import { loadPolicies, permissionPolicyOption, savePolicies, type PolicyRule } from "../policies";
 
 const rule: PolicyRule = {
   id: "saved",
@@ -21,6 +21,26 @@ const request: RequestPermissionRequest = {
 };
 
 describe("permission policy eligibility", () => {
+  it("reuses a saved Bash choice across commands and subagents only in its chat", () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("window", { localStorage: {
+      getItem: (key: string) => storage.get(key),
+      setItem: (key: string, value: string) => storage.set(key, value),
+    } });
+    try {
+      savePolicies({ byChat: { chat: [{ ...rule, toolKind: "other" }] } });
+      const next = { ...request, toolCall: { ...request.toolCall, kind: "other" as const,
+        toolCallId: "subagent-2", rawInput: { command: "git status" } } };
+      const saved = loadPolicies().byChat;
+      expect(permissionPolicyOption(saved.chat, next)?.optionId).toBe("chat");
+      expect(permissionPolicyOption(saved.another ?? [], next)).toBeNull();
+      expect(permissionPolicyOption(saved.chat, { ...next, requiresExplicitApproval: true })).toBeNull();
+      expect(permissionPolicyOption(saved.chat, { ...next, toolCall: { ...next.toolCall, title: "WebFetch" } })).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps ordinary saved approvals and once-only fallback working", () => {
     expect(permissionPolicyOption([rule], request)?.optionId).toBe("chat");
     expect(

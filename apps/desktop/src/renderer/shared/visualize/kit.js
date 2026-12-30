@@ -309,6 +309,7 @@ function chart(parent, block, index) {
 }
 
 async function diagram(parent, block, id) {
+  parent.setAttribute("aria-busy", "true");
   const { section, tools } = card(parent, block.title ?? "Diagram");
   const scroll = element(section, "div", undefined, "scroll diagram");
   const info = element(section, "div", undefined, "detail");
@@ -364,6 +365,8 @@ async function diagram(parent, block, id) {
     source.hidden = false;
   }
   button(tools, "Source", () => { source.hidden = !source.hidden; });
+  parent.removeAttribute("aria-busy");
+  if (parent.isConnected) notify();
 }
 
 // Layered placement: rank by longest path, order by neighbour position, then centre each rank.
@@ -746,7 +749,8 @@ function draw(parent, block, index) {
 }
 
 function notify() {
-  if (theme && root.hasAttribute("data-embedded")) window.parent.postMessage({ type: "zeros-visualization", state, height: document.querySelector("main").offsetHeight }, "*");
+  if (!theme || !root.hasAttribute("data-embedded") || document.querySelector('.keep[aria-busy="true"]')) return;
+  window.parent.postMessage({ type: "zeros-visualization", state, height: document.querySelector("main").offsetHeight }, "*");
 }
 
 function update() {

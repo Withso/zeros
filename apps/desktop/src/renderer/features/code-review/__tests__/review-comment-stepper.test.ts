@@ -78,6 +78,20 @@ const target = (key: string, fileIndex: number, line: number, side: "old" | "new
 const viewport = { top: 100, bottom: 500 };
 
 describe("splitting discussions around the viewport", () => {
+  it("starts Next at the first hidden comment on screen and keeps Previous above", () => {
+    const targets = [target("before", 0, 1), target("first", 0, 4), target("second", 0, 6)];
+    const observed = {
+      viewport,
+      threads: new Map(),
+      files: new Map([[0, { headerTop: 100, lines: { new: { min: 3, max: 10 } } }]]),
+    };
+    expect(splitReviewStepTargets(targets, observed).below).toEqual([]);
+    expect(splitReviewStepTargets(targets, observed, true)).toEqual({
+      above: targets.slice(0, 1),
+      below: targets.slice(1),
+    });
+  });
+
   it("places measured discussions by their own box", () => {
     const observed: ReviewStepObservation = {
       viewport,

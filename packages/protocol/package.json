@@ -85,6 +85,7 @@
     "./codex-providers": "./src/codex-providers.ts",
     "./codex-steering": "./src/codex-steering.ts",
     "./codex-chat": "./src/codex-chat.ts",
+    "./agent-approvals": "./src/agent-approvals.ts",
     "./agent-events": "./src/agent-events.ts",
     "./agent-questions": "./src/agent-questions.ts",
     "./builtin-commands": "./src/builtin-commands.ts",

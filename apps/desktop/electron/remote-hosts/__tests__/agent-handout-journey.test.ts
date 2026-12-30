@@ -141,12 +141,17 @@ it("starts an agent's work on another computer from its own tool, once its perso
   expect([name, sessionId.startsWith(`remote:${tower.hostId}:`), (tower.started()[0] as unknown as { prompt: string }).prompt.includes("Run the benchmarks")]).toEqual(["Numbers", true, true]);
   expect(await agent.call("session.create", input, "one")).toMatchObject({ ok: true, data: { sessionId } });
   expect([cards.length, tower.started().length]).toEqual([1, 1]);
-  // It sends in the mode that its turn is really in. A mode from a newer version is saved, but the turn runs asking. In Plan it sends nothing.
-  const running = { mode: "bypass" }; Object.assign(laptop.h.port, { chatChoice: () => ({ modeId: "bypass", modelId: null }), runningMode: () => running.mode });
+  // The live mode decides whether the agent can send, even with Full access saved.
+  const running = { mode: "bypass" }; Object.assign(laptop.h.port, { chatProvider: () => "claude", chatChoice: () => ({ modeId: "bypass", modelId: null }), runningMode: () => running.mode });
   const again = agent.call("message.send", { sessionId, text: "Once more" }, "again"); await expect.poll(() => cards.length).toBe(2);
-  expect(cards[1]!.draft.from).toMatchObject({ mode: "ask" }); await carrier.press(cards[1]!.askId, false); expect(await again).toMatchObject({ ok: false });
+  expect(cards[1]!.draft.from).toMatchObject({ mode: "full" }); await carrier.press(cards[1]!.askId, false); expect(await again).toMatchObject({ ok: false });
   running.mode = "plan"; expect(await agent.call("message.send", { sessionId, text: "And in Plan" }, "plan")).toMatchObject({ ok: false }); expect(cards).toHaveLength(2);
-  running.mode = "ask";
+  running.mode = "future";
+  expect(await agent.call("message.send", { sessionId, text: "In a newer mode" }, "future")).toMatchObject({
+    ok: false, error: { code: "MODE_FORBIDS", message: expect.stringContaining("default") },
+  });
+  expect(cards).toHaveLength(2);
+  running.mode = "default";
   // The turn ends while a card is still open, and with it what its agent may do.
   const late = agent.call("session.create", { ...input, text: "And once more" }, "two"); await expect.poll(() => cards.length).toBe(3);
   laptop.h.port.finish(agent.turnId, "end_turn");

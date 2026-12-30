@@ -116,7 +116,9 @@ final class SessionAsksTests: SessionAsksCase {
 
         app = open("53", "ask-more")
         press(app.buttons["ask-more"])
-        XCTAssertTrue(app.buttons["Allow for this chat"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Allow all commands in this chat"].waitForExistence(timeout: 5))
+        let workspace = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow for this workspace'")).firstMatch
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         shoot(app, "session-53-more-ways")
 
         _ = open("54", "ask-lines", picture: "session-54-apply-changes")

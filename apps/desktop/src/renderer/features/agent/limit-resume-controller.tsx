@@ -16,6 +16,7 @@ import { LIMIT_RESUME_TICK_MS, LimitResumes, setLimitResumes } from "./limit-res
 import { envForChat } from "./model-catalog";
 import { isRemoteSession } from "./remote-session";
 import { retryAgentTurn } from "./retry-agent-turn";
+import { waitingForLocalRetry } from "./session-close-lifecycle";
 import { useAgentSessions } from "./sessions-hooks";
 import { useSessionsStore } from "./sessions-store";
 
@@ -45,7 +46,8 @@ export function LimitResumeController() {
       sessions: () => useSessionsStore.getState().sessions,
       idle: (id) => {
         const activity = current.current.sessions.getCloseActivity(id);
-        return !activity.running && activity.queuedCount === 0;
+        return !activity.running && (activity.queuedCount === 0 ||
+          waitingForLocalRetry(id, useSessionsStore.getState().sessions[id]));
       },
       closed,
       account: () => getTeamStoreState().me?.user.id,

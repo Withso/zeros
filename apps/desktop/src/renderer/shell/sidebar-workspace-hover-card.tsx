@@ -10,8 +10,15 @@ import { workspacePrTone } from "./workspace-glyph";
 import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositories/repository-icon";
 import { useRepositoryRemote } from "../features/repositories/use-repository-remote";
 import { formatCompactAge } from "../features/agent/format-age";
+import { readParkedCloudPlan } from "../features/agent/cloud-plan-review";
 import { useOptionalAgentSessions } from "../features/agent/sessions-hooks";
-import { useSessionsStore, useAnyChatWorking, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
+import {
+  awaitingKindOfChat,
+  firstAwaitingChat,
+  useSessionsStore,
+  useAnyChatWorking,
+  useAnyChatWorkingActivity,
+} from "../features/agent/sessions-store";
 import { useRemoteActivity } from "../features/remote-hosts/remote-activity";
 import { useRemotePreview } from "../features/remote-hosts/remote-preview";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
@@ -29,10 +36,10 @@ import { useWorkspaceHasChanges } from "./pr/use-workspace-has-changes";
 import { useSendToChat } from "./pr/use-send-to-active-chat";
 import { AGENT_WORKING_REASON } from "./pr/use-agent-working";
 import { buildActionPrompt, promptActionBubble } from "./pr/pr-action-prompts";
-import { sidebarPreviewChat, sidebarPreviewText, sidebarWorkspaceDisplayId } from "./sidebar-workspace-preview";
+import { sidebarPreviewChat, sidebarPreviewText, sidebarSessionPreview, sidebarWorkspaceDisplayId } from "./sidebar-workspace-preview";
 import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
 import { machineAway } from "./sidebar-workspace-row-meta";
-import { useCloudLiveTurn } from "./sidebar-cloud-live";
+import { useCloudLiveTurn, useCloudWaitingChat } from "./sidebar-cloud-live";
 import { workspaceUpdatedAt } from "./sidebar-view-model";
 import { useCheckedOutBranch } from "./conversation/workspace-branch-label";
 import { workspaceLabel } from "./workspace-tabs";
@@ -75,12 +82,27 @@ export function SidebarWorkspaceHoverCard({
   const activity = useAnyChatWorkingActivity(chatIds);
   const liveTurn = useCloudLiveTurn(workspace.path);
   const settledCloud = cloud && activity === null && liveTurn !== "working";
-  const chat = useWorkspaceStore(state => sidebarPreviewChat(workspace, chatIds, state.chats, { skipUntitled: settledCloud }));
+  const cloudWaitingId = useCloudWaitingChat(liveTurn === "waiting" ? chatIds : null);
+  const waitingId = useSessionsStore(state => {
+    if (paired) return null;
+    const waiting = firstAwaitingChat(state, chatIds)?.id ?? cloudWaitingId;
+    if (waiting || !cloud) return waiting;
+    return chatIds.find(id => {
+      const slot = state.sessions[id];
+      return slot && readParkedCloudPlan(workspace.path, slot.messages);
+    }) ?? null;
+  });
+  const chat = useWorkspaceStore(state => sidebarPreviewChat(workspace, chatIds, state.chats, { skipUntitled: settledCloud, waitingId }));
   const chatId = chat?.id;
   const sessions = useOptionalAgentSessions();
   const said = useSessionsStore(state => {
-    const slot = chat ? state.sessions[chat.id] : undefined;
-    return slot ? sidebarPreviewText(slot.messages, { settled: settledCloud }) : "";
+    if (!chatId) return "";
+    const slot = state.sessions[chatId];
+    return slot ? sidebarSessionPreview(slot, workspace.path, {
+      kind: awaitingKindOfChat(state, chatId),
+      settled: settledCloud,
+      cloudWaiting: chatId === cloudWaitingId,
+    }) : "";
   });
   // A computer's chats usually aren't loaded here.
   const remote = useRemotePreview(paired ? workspace.path : null), remoteTurn = useRemoteActivity(workspace.path);
@@ -115,7 +137,7 @@ export function SidebarWorkspaceHoverCard({
   const chatTitle = latest?.title?.trim();
   const title = chatTitle && chatTitle !== "Untitled" ? chatTitle : workspaceLabel(workspace);
   const repoName = repositoryName ?? project?.name ?? workspace.repoSlug;
-  const at = settledCloud
+  const at = chat && chat.id === waitingId ? chat.updatedAt : settledCloud
     ? workspaceUpdatedAt(workspace, activeAt)
     : Math.max(workspace.createdAt, workspace.lastActiveAt ?? 0, activeAt ?? 0, latest?.updatedAt ?? 0);
   const age = formatCompactAge(at);
@@ -129,7 +151,10 @@ export function SidebarWorkspaceHoverCard({
     () => (action === "commit-push" && !paired ? gitStatus(workspace.id).catch(() => null) : null),
     [action, paired, workspace.id],
   );
-  const target = (paired ? remote.chat?.key : chat?.id) ?? null;
+  // Previewing a question in an older chat must not redirect a workspace action.
+  const actionChat = useWorkspaceStore(state => waitingId
+    ? sidebarPreviewChat(workspace, chatIds, state.chats, { skipUntitled: settledCloud }) : chat);
+  const target = (paired ? remote.chat?.key : actionChat?.id) ?? null;
   const commitRefusal = working ? AGENT_WORKING_REASON : computer?.refusals.commit;
   const commitAndPush = async () => {
     const bubble = promptActionBubble("commit-and-push")!;

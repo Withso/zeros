@@ -2,11 +2,12 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { joinBasePath } from "../shared/base-url";
 import { previewAppBase } from "./dev-workos-auth-policy";
-import { askWhileBusy } from "./workos-desktop-account";
+import { askWhileBusy, WorkOSDesktopAccountError } from "./workos-desktop-account";
 
-import type {
-  WorkOSDesktopClient,
-  WorkOSDesktopSession,
+import {
+  certificateErrorCode,
+  type WorkOSDesktopClient,
+  type WorkOSDesktopSession,
 } from "./workos-desktop-client";
 
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
@@ -25,6 +26,7 @@ export type WorkOSDesktopFlowErrorReason =
   | "callback_invalid"
   | "exchange_failed"
   | "exchange_unavailable"
+  | "certificate_untrusted"
   | "verification_required"
   | "email_unverified"
   | "account_recovery_required"
@@ -92,9 +94,10 @@ function exchangeReason(
   error: unknown,
 ): Extract<
   WorkOSDesktopFlowErrorReason,
-  "exchange_failed" | "exchange_unavailable" | "verification_required" | "email_unverified"
+  "exchange_failed" | "exchange_unavailable" | "certificate_untrusted" | "verification_required" | "email_unverified"
 > {
   const detail = error as { code?: unknown; providerCode?: unknown };
+  if (certificateErrorCode(error)) return "certificate_untrusted";
   if (detail?.code === "exchange_unavailable") return "exchange_unavailable";
   if (detail?.providerCode === "email_verification_required") {
     return "verification_required";
@@ -115,6 +118,7 @@ function accountFailure(error: unknown): {
   reason: Extract<
     WorkOSDesktopFlowErrorReason,
     | "account_failed"
+    | "certificate_untrusted"
     | "email_unverified"
     | "account_recovery_required"
     | "reauthentication_required"
@@ -123,6 +127,9 @@ function accountFailure(error: unknown): {
   >;
   recoveryCode: string | null;
 } {
+  if (!(error instanceof WorkOSDesktopAccountError) && certificateErrorCode(error)) {
+    return { reason: "certificate_untrusted", recoveryCode: null };
+  }
   const detail = error as { code?: unknown; recoveryCode?: unknown };
   const code = typeof detail?.code === "string" ? detail.code : "";
   if (code === "email_unverified") {
