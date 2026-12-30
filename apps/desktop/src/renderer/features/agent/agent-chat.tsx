@@ -1196,7 +1196,8 @@ function AgentChatBody({
   );
   const retryTurn = useCallback(
     (prompt: AgentTextMessage, events: AgentMessage[], newChat: boolean) => {
-      if (!chatId || !interactive) return Promise.resolve();
+      // A retry already requested can outlast the visible chat while its workspace starts.
+      if (!chatId || readOnly) return Promise.resolve();
       return retryAgentTurn({ chatId, prompt, events, newChat }, {
         sessions: agentSessions,
         getChat: (id) => useWorkspaceStore.getState().chats.find((chat) => chat.id === id),
@@ -1208,7 +1209,7 @@ function AgentChatBody({
         throw error;
       });
     },
-    [agentSessions, chatId, dispatch, interactive],
+    [agentSessions, chatId, dispatch, readOnly],
   );
   const compactAndRetryTurn = useCallback(
     (prompt: AgentTextMessage, events: AgentMessage[]) => {

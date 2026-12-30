@@ -36,6 +36,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("keeps the reason without a second wake instruction above Start and send again", () => {
+  doc = { ...doc, wakesOnUseUntil: null, error: { code: "worker_boot_timeout", message: "The work is kept. Wake it to try again." } };
+  render();
+  expect(container.textContent).toContain("The work is kept.");
+  expect(container.textContent).not.toContain("Wake it to try again.");
+  expect(button().textContent?.trim()).toBe("Start and send again");
+});
+
 it.each(["recover", "wake"] as const)("starts once via %s before retrying as soon as waking", async operation => {
   if (operation === "wake") delete doc.capabilities.recoverable;
   let resolve!: (value: CloudWorkspaceDocument) => void;

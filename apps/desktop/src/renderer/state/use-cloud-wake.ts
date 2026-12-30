@@ -7,7 +7,7 @@ import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-cli
 import {
   canReadCloudWorkspace, cloudWorkspaceDocument, cloudWorkspaceLifecycleTask, subscribeCloudWorkspaceLifecycleRequests, subscribeCloudWorkspaces,
 } from "./cloud-workspace-catalog";
-import { cloudWakesOnUse, startError } from "./cloud-wake-rules";
+import { cloudStartFailureReason, cloudWakesOnUse, startError } from "./cloud-wake-rules";
 import { canOpenCloudWorkspace } from "./cloud-workspace-wake";
 
 /** `asleep`: only its button or a message wakes it. `dozing`: its message box and tabs still do. `waiting`: it wakes.
@@ -73,7 +73,7 @@ export function useCloudStartFailure(folder: string | null | undefined): { reaso
     return target ? cloudWorkspaceDocument(target) : undefined;
   }, [folder]);
   const doc = useSyncExternalStore(subscribeCloudWorkspaces, read, read);
-  return doc && { failed: doc.status === "failed", reason: startError(doc)?.message.replace(/ Wake it to try again\.$/, ""), canStart: doc.capabilities.canStart };
+  return doc && { failed: doc.status === "failed", reason: cloudStartFailureReason(doc), canStart: doc.capabilities.canStart };
 }
 
 /** Its server runs the sleep rules, so a message waits for the workspace in the words of the wake. */

@@ -11,6 +11,7 @@ import { customBinaryNote, customBinarySettingsLabel, turnFailureDisplay, WORKSP
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { cloudStartOperation, toastCloudLifecycleFailure } from "../../shell/cloud-workspace-stop";
 import { cloudWorkspaceDocument, manageCloudWorkspace, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
+import { cloudStartFailureReason } from "../../state/cloud-wake-rules";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
 import { openClaudeTermsReview } from "./claude-terms-review";
@@ -158,7 +159,7 @@ export function TurnFailureCard({
   // separates it from the prompt.
   return (
     <AgentNotice
-      message={failed ? failed.error?.message || (failed.capabilities.canStart
+      message={failed ? cloudStartFailureReason(failed) || (failed.capabilities.canStart
         ? "This workspace couldn't start. Start it to try again." : "This cloud workspace is unavailable.") : display.message}
       heading={failed ? "This message wasn't sent." : display.message === failure.message ? failure.title : undefined}
       data-turn-failure-card
