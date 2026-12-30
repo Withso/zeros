@@ -13,6 +13,7 @@ import {
 //   • md     → Preview (rendered) / Code (highlighted source) toggle
 //   • svg    → Preview (the image viewer) / Code (its XML source) toggle
 //   • html   → Code / Preview (a sandboxed, scriptless render) toggle
+//   • csv    → Preview (a table) / Code (its text) toggle
 //   • image/video → bounded media with zoom, pan, copy and download
 //   • binary / too-large / error → a quiet placeholder
 //
@@ -136,6 +137,9 @@ import { FileMediaPreview } from "./file-media-preview";
 import { MarkdownPreview } from "./markdown-preview";
 import { HtmlPreview } from "./html-preview";
 import { useHtmlPreviewSlots } from "./html-preview-slots";
+import { CsvPreview } from "./csv-preview";
+import { csvHasRows, isCsvPath } from "./csv-table";
+import { useCsvFile } from "./use-csv-file";
 import { usePreviewHotkey } from "./use-preview-hotkey";
 import { fileMediaType } from "@zeros/protocol/file-media";
 const FilePdfPreview = React.lazy(() => import("./file-pdf-preview").then(module => ({ default: module.FilePdfPreview })));
@@ -538,6 +542,7 @@ export function FileViewer({
   const isDocument = fileMediaType(path)?.kind === "document";
   const DocumentPreview = /\.docx$/i.test(path) ? FileWordPreview : FilePdfPreview;
   const isText = result?.kind === "text" && !isDocument;
+  const isCsv = isCsvPath(path) && (!isText || (result.encoding !== "unknown" && csvHasRows(result.content ?? "")));
   const readLoading = !result && readSnapshot.loading;
   const readFailed = !result && !readSnapshot.loading && !!readSnapshot.error;
   const rawDiff = workspaceId ? (diffSnapshot.data ?? null) : "";
@@ -644,29 +649,37 @@ export function FileViewer({
   // marker and restores the entry point's normal default.
   const autoMode: ViewerMode = diff && !fileEditor
     ? "diff"
-    : contentRevision
+    : contentRevision || diffViewIntent
       ? "edit"
-      : isMarkdown
+      : isMarkdown || isCsv
         ? "preview"
         : "edit";
-  const hasPreview = isMarkdown || isHtml || isSvg;
+  const hasPreview = isMarkdown || isHtml || isSvg || isCsv;
   // If the source disappeared but Git has a deletion patch, Diff is the only
   // meaningful surface — switch there even if Edit had been explicitly chosen.
   let mode: ViewerMode =
     missingDisposition === "review-diff" ? "diff" : (fileEditor && viewerMode === "diff" ? "edit" : viewerMode ?? autoMode);
-  if (mode === "diff" && !diffAvailable) mode = isMarkdown ? "preview" : "edit";
+  if (mode === "diff" && !diffAvailable) mode = isMarkdown || isCsv ? "preview" : "edit";
   // An SVG is an image unless its code was asked for (it has no Diff here).
   if (isSvg) mode = svgCode ? "edit" : "preview";
+  const csv = useCsvFile(cwd, path, isCsv && isText && mode === "preview" ? result.content ?? "" : null,
+    () => !!currentEditorControls?.dirty || !!bodyElement?.contains(document.activeElement));
+  if (csv.asText) mode = "edit";
+  const chooseMode = (next: ViewerMode) => {
+    csv.askAgain();
+    onViewerModeChange?.(next);
+  };
 
   const diffShown =
     missingDisposition !== "show-missing" &&
     canRenderDiff &&
     mode === "diff" &&
     diffAvailable;
-  const previewShown = isText && mode === "preview" && (isMarkdown || isHtml);
+  const previewShown = isText && mode === "preview" && (isMarkdown || isHtml || isCsv);
   // No same-key content yet, including the render before the read starts: the body would otherwise stay blank.
   const coldRead = !result && !readFailed && !!cwd && !diffShown && missingDisposition !== "show-missing";
   const sourceShown = isText && !diffShown && !previewShown;
+  const csvNotice = csv.notice && <MessageRow bar role="status">{csv.notice}</MessageRow>;
   const editorSource = isSvg ? svgSource : isText ? result : null;
   const olderEncoding = encodingName(editorSource?.encoding);
   const unknownEncoding = editorSource?.encoding === "unknown";
@@ -821,10 +834,7 @@ export function FileViewer({
     modeOptions.length > 1;
   // Preview and source alone are one button that shows the other view.
   const previewToggle = showToggle && !modeOptions.includes("diff");
-  const togglePreview = useCallback(
-    () => onViewerModeChange?.(mode === "preview" ? "edit" : "preview"),
-    [onViewerModeChange, mode],
-  );
+  const togglePreview = () => chooseMode(mode === "preview" ? "edit" : "preview");
   usePreviewHotkey(active && showToggle && modeOptions.includes("preview"), togglePreview);
   const previewKeys = useShortcutText("toggle-file-preview");
   const headerIconSize = denseHeader ? "dense" : "standard";
@@ -945,7 +955,7 @@ export function FileViewer({
         {showToggle && !previewToggle && (
           <Tabs
             value={mode}
-            onValueChange={(value) => onViewerModeChange?.(value as ViewerMode)}
+            onValueChange={(value) => chooseMode(value as ViewerMode)}
           >
             <TabsList aria-label="View">
               {modeOptions.map((v) => (
@@ -1059,7 +1069,10 @@ export function FileViewer({
                 onReload={() => void loadWorkspaceFileRead(readQuery, { force: true }).catch(() => {})}
               />
             )}
-            {previewShown && !isHtml && (
+            {previewShown && csv.table && (
+              <CsvPreview key={scrollKeyBase} table={csv.table} path={path} scrollKey={JSON.stringify([scrollKeyBase, "table"])} active={active} />
+            )}
+            {previewShown && isMarkdown && (
               <div
                 ref={previewScrollRef}
                 className="h-full overflow-x-hidden overflow-y-auto px-5 py-4"
@@ -1098,6 +1111,7 @@ export function FileViewer({
                   </div>
                 )}
                 <div className="flex min-h-0 flex-1 flex-col">
+                  {csvNotice}
                   {readOnlyConflicts?.notice && !designReadOnly && (
                     <MessageRow
                       bar
@@ -1126,10 +1140,11 @@ export function FileViewer({
             intentionally unmounts it. */}
             {editorSource && !sourceReadOnly && (
               <div
-                className={cn("h-full", !sourceShown && "hidden")}
+                className={cn("flex h-full flex-col", !sourceShown && "hidden")}
                 aria-hidden={!sourceShown || !active || undefined}
                 {...(!sourceShown || !active ? { inert: "" } : {})}
               >
+                {csvNotice}
                 <SourceEditor
                   key={`${cwd}::${path}::${contentRevision ?? 0}`}
                   editorId={tabId}
