@@ -12,18 +12,26 @@ import {
   diagramPicture,
   isDrawable,
   knownDiagram,
+  prepareDiagram,
   subscribeDiagrams,
   wantDiagram,
   type Diagram,
   type DiagramLook,
 } from "../../../shared/visualize/diagrams";
 import { DiagramWindow } from "./diagram-window";
+import { mayGrow, scrollerOf, watchReader } from "./reader-place";
 import { BLOCK_RESIZED_EVENT } from "./use-text-reveal";
 
-/** A diagram is drawn this long before it scrolls into view, in px. */
-const AHEAD = "1000px";
+/** Within this many px of the view a block holds its picture in both looks. */
+const NEAR = 1_000;
+/** Within this many it is drawn, so that it has its height before it is seen:
+ * some 25 diagrams, and almost two seconds of the fastest scrolling. */
+export const REACH = 20_000;
 /** Its tallest drawing in a message; Expand shows all of it. */
-const HEIGHT_LIMIT = 368;
+const HEIGHT_LIMIT = 520;
+/** Its margins and the row of buttons: what the block is higher than its drawing. */
+const AROUND = 32;
+const BUTTONS = 41;
 const RETRY_MS = 200;
 
 const SHIPPED: Record<"dark" | "light", DiagramLook> = {
@@ -31,9 +39,11 @@ const SHIPPED: Record<"dark" | "light", DiagramLook> = {
   light: { key: "light", variant: "light" },
 };
 
+export const isDiagram = (lang: string) => /^mermaid(\s|$)/i.test(lang);
+
 /** The look on screen, and the one a theme switch would show. A colour theme
  * of the reader's own is only known for the look on screen. */
-function useLooks(): { look: DiagramLook; other?: DiagramLook } {
+export function useLooks(): { look: DiagramLook; other?: DiagramLook } {
   const variant = useThemeVariant();
   const revision = useAppThemeRevision();
   return useMemo(() => {
@@ -47,28 +57,33 @@ function useLooks(): { look: DiagramLook; other?: DiagramLook } {
   }, [variant, revision]);
 }
 
-function useNearView(target: RefObject<HTMLElement>, needed: boolean): boolean {
-  const [near, setNear] = useState(false);
+/** How far it is from the view, or null beyond `reach` px. */
+export function useDistance(target: RefObject<HTMLElement>, reach: number, needed = true): number | null {
+  const [distance, setDistance] = useState<number | null>(null);
   useEffect(() => {
     if (!needed || !target.current) return;
     if (typeof IntersectionObserver === "undefined") {
-      setNear(true);
+      setDistance(0);
       return;
     }
     // rootMargin only widens the window; the chat is a scroller inside it.
-    const margins: IntersectionObserverInit & { scrollMargin: string } = { rootMargin: AHEAD, scrollMargin: AHEAD };
-    const observer = new IntersectionObserver((entries) => setNear(entries.at(-1)!.isIntersecting), margins);
-    observer.observe(target.current);
+    const margins: IntersectionObserverInit & { scrollMargin: string } = { rootMargin: `${reach}px`, scrollMargin: `${reach}px` };
+    const observer = new IntersectionObserver((entries) => {
+      const { isIntersecting, boundingClientRect: { top, bottom } } = entries.at(-1)!;
+      setDistance(isIntersecting ? Math.max(0, top - window.innerHeight, -bottom) : null);
+    }, margins);
+    // Far away a turn is not laid out inside, so only the turn itself has a place.
+    observer.observe(reach > NEAR && target.current.closest("[data-turn-key]") || target.current);
     return () => {
       observer.disconnect();
-      setNear(false);
+      setDistance(null);
     };
-  }, [target, needed]);
-  return near;
+  }, [target, reach, needed]);
+  return distance;
 }
 
-/** The drawing has another height than the code, so it waits for a press, for
- * a selection in the block, and for a live reply that shows only part of it. */
+/** The drawing has another height than the code, so it waits for a press, for a
+ * selection in the block, and for a live reply that shows only part of it. */
 function mayChange(block: Element): boolean {
   if (document.documentElement.matches(":active")) return false;
   const selection = document.getSelection();
@@ -80,37 +95,60 @@ function mayChange(block: Element): boolean {
   return top >= end || bottom <= end + 1;
 }
 
+/** How high a block with this drawing is, `room` px wide. */
+export function drawnHeight({ width, height }: Diagram, room: number): number {
+  return Math.min(HEIGHT_LIMIT, height, (room - AROUND) * height / width) + AROUND + BUTTONS;
+}
+
 export function DiagramBlock({ code, writing, children }: { code: string; writing: boolean; children: ReactNode }) {
   const block = useRef<HTMLDivElement>(null);
   const finished = !writing && isDrawable(code);
-  const near = useNearView(block, finished);
+  const near = useDistance(block, NEAR, finished);
+  const ahead = useDistance(block, REACH, finished);
   const { look, other } = useLooks();
   // Null when it cannot be drawn, undefined until that is known.
-  const known = useSyncExternalStore(subscribeDiagrams, () => finished ? knownDiagram(code) : null);
+  const drawable = useSyncExternalStore(subscribeDiagrams, () => finished ? knownDiagram(code) : null);
+  const failed = useSyncExternalStore(subscribeDiagrams, () => diagramPicture(code, look) === null);
+  const known = failed ? null : drawable;
   const [shown, setShown] = useState<{ code: string; diagram: Diagram } | null>(() => known ? { code, diagram: known } : null);
-  const ready = useSyncExternalStore(subscribeDiagrams, () => shown ? diagramPicture(shown.code, look) : undefined);
+  const ready = useSyncExternalStore(subscribeDiagrams, () => shown ? diagramPicture(shown.code, look) ?? undefined : undefined);
   const [last, setLast] = useState<{ code: string; url: string } | null>(null);
   const [source, setSource] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const appeared = useRef(0);
 
   if (known === null && shown) setShown(null);
   // Held only near the view: far away, the picture's memory is given back.
-  const latest = near && shown && ready ? ready : null;
+  const latest = near !== null && shown && ready ? ready : null;
   if (latest && last?.url !== latest) setLast({ code: shown!.code, url: latest });
-  else if (!near && last) setLast(null);
+  else if (near === null && last) setLast(null);
   const picture = ready ?? (last && last.code === shown?.code ? last.url : undefined);
 
   useEffect(() => {
-    if (!near || !finished) return;
-    const releases = [wantDiagram(code, look)];
-    if (other) releases.push(wantDiagram(code, other, true));
+    appeared.current = performance.now();
+    const scroller = block.current && scrollerOf(block.current);
+    if (scroller) watchReader(scroller);
+  }, [code]);
+
+  useEffect(() => {
+    if (near === null || !finished) return;
+    const releases = [wantDiagram(code, look, near)];
+    if (other) releases.push(wantDiagram(code, other, Infinity));
     return () => releases.forEach((release) => release());
   }, [near, finished, code, look, other]);
 
   useEffect(() => {
+    if (ahead !== null && finished) return prepareDiagram(code, look, ahead);
+  }, [ahead, finished, code, look]);
+
+  useEffect(() => {
     if (!known || shown?.code === code) return;
     const show = () => {
-      if (block.current && mayChange(block.current)) setShown({ code, diagram: known });
+      const { current } = block;
+      if (!current || !mayChange(current)) return;
+      const change = drawnHeight(known, current.clientWidth) - current.getBoundingClientRect().height;
+      // An edited diagram moves the text as every edit does.
+      if (shown || mayGrow(current, change, appeared.current)) setShown({ code, diagram: known });
     };
     const timer = setInterval(show, RETRY_MS);
     show();

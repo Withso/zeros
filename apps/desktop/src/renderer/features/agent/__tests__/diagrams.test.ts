@@ -74,12 +74,41 @@ it("loads nothing until a diagram is wanted, then draws all of them one at a tim
 
 it("draws what is on screen before the other appearance, and the same code only once", async () => {
   diagrams.wantDiagram("a", dark);
-  diagrams.wantDiagram("a", light, true);
+  diagrams.wantDiagram("a", light, Infinity);
   diagrams.wantDiagram("a", dark);
   diagrams.wantDiagram("b", dark);
   await boot();
   for (let i = 0; i < 3; i++) { answer(); await settle(); }
   expect(sent.map(({ code, variant }) => code + " " + variant)).toEqual(["a dark", "b dark", "a light"]);
+});
+
+it("draws the nearest to the view first, also when it is asked for last", async () => {
+  diagrams.prepareDiagram("far above", dark, 4_000);
+  diagrams.wantDiagram("above", dark, 600);
+  diagrams.wantDiagram("above", light, Infinity);
+  diagrams.prepareDiagram("next turn", dark, 1_200);
+  diagrams.wantDiagram("in view", dark);
+  await boot();
+  for (let i = 0; i < 5; i++) { answer(); await settle(); }
+  expect(sent.map(({ code, variant }) => code + " " + variant)).toEqual(["in view dark", "above dark", "next turn dark", "far above dark", "above light"]);
+});
+
+it("knows a diagram that was drawn ahead, and keeps its picture like any other", async () => {
+  const cancel = diagrams.prepareDiagram("ahead", dark, 2_000);
+  const given = diagrams.prepareDiagram("given up", dark, 3_000);
+  await boot();
+  given();
+  answer();
+  await settle();
+  expect(sent.map(({ code }) => code)).toEqual(["ahead"]);
+  expect(diagrams.knownDiagram("ahead")).toBeTruthy();
+  expect(diagrams.diagramPicture("ahead", dark)).toBeDefined();
+  // Not held, although its turn still waits: 60 newer ones take its place.
+  for (let i = 0; i < 60; i++) (await draw("d" + i))();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(diagrams.diagramPicture("ahead", dark)).toBeUndefined();
+  expect(diagrams.knownDiagram("ahead")).toBeTruthy();
+  cancel();
 });
 
 it("removes the frame after a while without work and opens a new one for the next diagram", async () => {
@@ -113,6 +142,38 @@ it("gives up on a diagram that takes too long, and draws the next one in a new f
   answer();
   await settle();
   expect(sent.filter(({ code }) => code === "slow")).toHaveLength(1);
+});
+
+it("keeps a drawn diagram when the other appearance takes too long, and tries that again once it is on screen", async () => {
+  const releases = [diagrams.wantDiagram("a", dark), diagrams.wantDiagram("a", light, Infinity)];
+  await boot();
+  answer();
+  await settle();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(sent).toHaveLength(2);
+  expect(diagrams.knownDiagram("a")).toBeTruthy();
+  expect(diagrams.diagramPicture("a", dark)).toBeDefined();
+  // Not again and again: only when it is needed.
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(sent).toHaveLength(2);
+
+  releases.forEach((release) => release());
+  diagrams.wantDiagram("a", light);
+  await boot();
+  answer();
+  await settle();
+  expect(diagrams.diagramPicture("a", light)).toBeDefined();
+});
+
+it("says so when a diagram cannot be drawn in the look on screen, and still has it in the other one", async () => {
+  await draw("a");
+  diagrams.wantDiagram("a", light);
+  await settle();
+  answer({ svg: undefined });
+  await settle();
+  expect(diagrams.diagramPicture("a", light)).toBeNull();
+  expect(diagrams.diagramPicture("a", dark)).toBeDefined();
+  expect(diagrams.knownDiagram("a")).toBeTruthy();
 });
 
 it("keeps the code when the library does not load, and tries again for the next diagram", async () => {
@@ -157,7 +218,7 @@ it.each([
   answer(data);
   await settle();
   expect(diagrams.knownDiagram("a")).toBeNull();
-  expect(diagrams.diagramPicture("a", dark)).toBeUndefined();
+  expect(diagrams.diagramPicture("a", dark)).toBeNull();
 });
 
 it("keeps the code when the browser cannot show the picture", async () => {
@@ -224,7 +285,7 @@ it("lets go of the oldest pictures nobody shows, by size", async () => {
 });
 
 it("drops the other appearance once nobody near the view needs it", async () => {
-  const releases = [diagrams.wantDiagram("a", dark), diagrams.wantDiagram("a", light, true)];
+  const releases = [diagrams.wantDiagram("a", dark), diagrams.wantDiagram("a", light, Infinity)];
   await boot();
   answer();
   await settle();
@@ -233,7 +294,7 @@ it("drops the other appearance once nobody near the view needs it", async () => 
   expect(diagrams.diagramPicture("a", light)).toBeDefined();
   // A theme switch lets go and asks again in one go: nothing is drawn twice.
   releases.forEach((release) => release());
-  const switched = [diagrams.wantDiagram("a", light), diagrams.wantDiagram("a", dark, true)];
+  const switched = [diagrams.wantDiagram("a", light), diagrams.wantDiagram("a", dark, Infinity)];
   await vi.advanceTimersByTimeAsync(10);
   expect(diagrams.diagramPicture("a", light)).toBeDefined();
   expect(diagrams.diagramPicture("a", dark)).toBeDefined();

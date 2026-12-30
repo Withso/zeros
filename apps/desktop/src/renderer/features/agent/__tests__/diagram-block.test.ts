@@ -6,7 +6,7 @@ import type { Diagram, DiagramLook } from "../../../shared/visualize/diagrams";
 import { BLOCK_RESIZED_EVENT } from "../renderers/use-text-reveal";
 
 const drawing = vi.hoisted(() => ({
-  known: new Map<string, unknown>(), pictures: new Map<string, string>(), wanted: [] as string[], released: [] as string[],
+  known: new Map<string, unknown>(), pictures: new Map<string, string | null>(), wanted: [] as string[], released: [] as string[], ahead: [] as [string, string, number][],
   listeners: new Set<() => void>(),
 }));
 vi.mock("../../../shared/visualize/diagrams", async (original) => ({
@@ -14,8 +14,12 @@ vi.mock("../../../shared/visualize/diagrams", async (original) => ({
   subscribeDiagrams: (listener: () => void) => { drawing.listeners.add(listener); return () => drawing.listeners.delete(listener); },
   knownDiagram: (code: string) => drawing.known.get(code),
   diagramPicture: (code: string, look: DiagramLook) => drawing.pictures.get(look.key + " " + code),
-  wantDiagram: (code: string, look: DiagramLook, spare = false) => {
-    const wish = look.key + " " + code + (spare ? " (spare)" : "");
+  prepareDiagram: (code: string, look: DiagramLook, distance: number) => {
+    drawing.ahead.push([look.key, code, distance]);
+    return () => {};
+  },
+  wantDiagram: (code: string, look: DiagramLook, distance = 0) => {
+    const wish = look.key + " " + code + (distance === Infinity ? " (spare)" : "");
     drawing.wanted.push(wish);
     return () => drawing.released.push(wish);
   },
@@ -24,6 +28,7 @@ const theme = vi.hoisted(() => ({ variant: "dark" }));
 vi.mock("../../../shared/theme/use-theme-variant", () => ({ useThemeVariant: () => theme.variant, useAppThemeRevision: () => 0 }));
 
 const { MarkdownCodeBlock } = await import("../renderers/markdown-code-block");
+const { watchReader } = await import("../renderers/reader-place");
 
 const CODE = "flowchart TD\n  A[Login page] --> B[Callback]";
 const DIAGRAM: Diagram = { width: 300, height: 200, name: "Sign-in" };
@@ -39,8 +44,12 @@ const drawn = (code = CODE, diagram: Diagram | null = DIAGRAM) => act(async () =
   if (diagram) for (const look of ["dark", "light"]) drawing.pictures.set(look + " " + code, "data:" + look + ":" + code.length);
   drawing.listeners.forEach((listener) => listener());
 });
-const near = (isIntersecting = true) => act(async () => views.forEach(({ target, callback }) =>
-  callback([{ target, isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver)));
+/** Puts the block this many px below the view. */
+const at = (distance: number) => act(async () => views.forEach(({ target, callback, options }) => {
+  const top = window.innerHeight + distance;
+  callback([{ target, isIntersecting: distance < parseInt(options.rootMargin!), boundingClientRect: { top, bottom: top + 100 } } as IntersectionObserverEntry], {} as IntersectionObserver);
+}));
+const near = (is = true) => at(is ? 0 : 50_000);
 const picture = () => host.querySelector("img");
 const button = (name: string) => [...host.querySelectorAll("button")].find((item) => item.textContent === name);
 /** The picture covers the code, which shows once this is false. */
@@ -60,7 +69,9 @@ beforeEach(() => {
   drawing.listeners.clear();
   drawing.wanted = [];
   drawing.released = [];
+  drawing.ahead = [];
   host = document.body.appendChild(document.createElement("div"));
+  host.style.overflowY = "auto";
   root = createRoot(host);
 });
 afterEach(async () => {
@@ -86,6 +97,21 @@ it("draws a finished diagram once it is near the view, and shows its code until 
   expect(picture()!.alt).toBe("Sign-in");
   expect(button("Source")).toBeDefined();
   expect(button("Expand")).toBeDefined();
+});
+
+it("is drawn long before it is near the view, in the look on screen", async () => {
+  await render();
+  await at(9_000);
+  expect(drawing.ahead).toEqual([["dark", CODE, 9_000]]);
+  expect(drawing.wanted).toEqual([]);
+  await drawn();
+  expect(host.querySelector("[style*=aspect-ratio]")).not.toBeNull();
+});
+
+it("is found by its turn while the browser does not lay out what is inside", async () => {
+  host.dataset.turnKey = "turn-1";
+  await render();
+  expect(views.map(({ target }) => target)).toEqual([host.querySelector("[data-diagram]"), host]);
 });
 
 it("keeps the code in the page under the picture, for find, copy and screen readers", async () => {
@@ -247,6 +273,115 @@ it("waits until a live reply shows all of it, then has the reply measured again"
   await act(async () => vi.advanceTimersByTime(1_000));
   expect(picture()).not.toBeNull();
   expect(resized).toHaveBeenCalledTimes(1);
+});
+
+it("shows the code while it cannot be drawn in the look on screen, and the drawing again in the other one", async () => {
+  await render();
+  await near();
+  await drawn();
+  drawing.pictures.set("light " + CODE, null);
+  theme.variant = "light";
+  await render({ lang: "mermaid " });
+  expect(picture()).toBeNull();
+  expect(button("Expand")).toBeUndefined();
+  theme.variant = "dark";
+  await render();
+  expect(picture()!.getAttribute("src")).toBe("data:dark:" + CODE.length);
+});
+
+it("may be 520 px high", async () => {
+  await render();
+  await near();
+  await drawn(CODE, { width: 300, height: 1040, name: "Ten steps" });
+  expect(picture()!.parentElement!.style.width).toBe("150px");
+});
+
+/** A chat or a file, 600 px high, scrolled to `from` of 5,000 px, with the
+ * block's code at `top` in its view, 100 px high. Its drawing needs 273 px. */
+function inScroller(top: number, from = 2_000) {
+  Object.defineProperties(host, { scrollTop: { value: from, configurable: true }, clientHeight: { value: 600, configurable: true }, scrollHeight: { value: 5_000, configurable: true } });
+  const place = { top };
+  vi.spyOn(host, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 600, height: 600 } as DOMRect);
+  const block = host.querySelector<HTMLElement>("[data-diagram]")!;
+  Object.defineProperty(block, "clientWidth", { value: 600, configurable: true });
+  vi.spyOn(block, "getBoundingClientRect").mockImplementation(() => ({ top: place.top, bottom: place.top + 100, height: 100 }) as DOMRect);
+  return place;
+}
+const later = (ms = 300) => act(async () => { vi.advanceTimersByTime(ms); });
+
+it.each([["a chat", "false"], ["a file", undefined]])("leaves %s still when its drawing comes after somebody scrolled there", async (_where, follows) => {
+  vi.useFakeTimers();
+  if (follows) host.dataset.followsTail = follows;
+  await render();
+  const place = inScroller(200);
+  await near();
+  host.dispatchEvent(new Event("wheel"));
+  await drawn();
+  await later(5_000);
+  expect(picture()).toBeNull();
+  // Its end goes out of view: only what nobody sees moves.
+  place.top = 510;
+  await later();
+  expect(picture()).not.toBeNull();
+});
+
+it.each([
+  ["above the view", -120, 2_000, true], ["below the view", 620, 2_000, true], ["over its upper edge", -40, 2_000, true],
+  ["over its lower edge", 550, 2_000, true], ["over its lower edge, where the page ends", 550, 4_400, true],
+  ["in the middle", 1, 2_000, false], ["at the end, all in view", 499, 2_000, false],
+])("%s, a late drawing takes its place or waits", async (_where, top, from, changes) => {
+  vi.useFakeTimers();
+  host.dataset.followsTail = "false";
+  await render();
+  inScroller(top, from);
+  await near();
+  host.dispatchEvent(new Event("wheel"));
+  await drawn();
+  expect(!!picture()).toBe(changes);
+});
+
+it("does not get shorter where the page would run out and move", async () => {
+  vi.useFakeTimers();
+  host.dataset.followsTail = "false";
+  await render();
+  inScroller(550, 4_390);
+  await near();
+  host.dispatchEvent(new Event("wheel"));
+  await drawn(CODE, { width: 300, height: 10, name: "Small" });
+  expect(picture()).toBeNull();
+});
+
+it("takes its place while a page opens, and at the end that a chat follows", async () => {
+  vi.useFakeTimers();
+  for (const follows of [undefined, "false", "true"]) {
+    await act(async () => root.unmount());
+    host.remove();
+    host = document.body.appendChild(document.createElement("div"));
+    host.style.overflowY = "auto";
+    root = createRoot(host);
+    if (follows) host.dataset.followsTail = follows;
+    drawing.known.clear();
+    await render();
+    inScroller(200);
+    await near();
+    if (follows === "true") host.dispatchEvent(new Event("wheel"));
+    await later(3_000);
+    await drawn();
+    expect(picture(), String(follows)).not.toBeNull();
+  }
+});
+
+it("waits in a part of a chat that came into the page later, also without a wheel", async () => {
+  vi.useFakeTimers();
+  host.dataset.followsTail = "false";
+  watchReader(host);
+  await later(4_000);
+  await render();
+  inScroller(200);
+  await near();
+  await drawn();
+  await later(2_000);
+  expect(picture()).toBeNull();
 });
 
 it("opens large with zoom and closes with Escape", async () => {

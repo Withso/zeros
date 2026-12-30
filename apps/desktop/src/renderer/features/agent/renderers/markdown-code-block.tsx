@@ -19,7 +19,7 @@ import { memo } from "react";
 import { cn } from "@/renderer/shared/ui/cn";
 import { CodeBlockCopyButton } from "@/renderer/shared/ui/primitives/elements/code-block";
 import { Toolbar } from "@/renderer/shared/ui/primitives/toolbar";
-import { DiagramBlock } from "./diagram-block";
+import { DiagramBlock, isDiagram } from "./diagram-block";
 import { HighlightedCode } from "./highlighted-code";
 
 export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
@@ -57,7 +57,7 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
       >
         <CodeBlockCopyButton text={body} className="size-5 rounded-sm" />
       </Toolbar>
-      {/^mermaid(\s|$)/i.test(lang) ? <DiagramBlock code={body} writing={writing}>{content}</DiagramBlock> : content}
+      {isDiagram(lang) ? <DiagramBlock code={body} writing={writing}>{content}</DiagramBlock> : content}
     </div>
   );
 });

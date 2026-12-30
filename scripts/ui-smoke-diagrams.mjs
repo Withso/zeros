@@ -161,6 +161,51 @@ export async function runDiagramsSmoke({ page, check, harnessBase }) {
   });
   check("scrolling up meets only drawn diagrams, and no text moves by itself", jumps.undrawn === 0 && jumps.moves === 0, JSON.stringify(jumps));
 
+  // Older turns are not in the page until they are close: their diagrams must
+  // be drawn before that, and one that is late may not move what is read.
+  const flick = async (step, pause) => {
+    await page.mouse.move(500, 400);
+    await chat.evaluate((element) => {
+      let last = new Map();
+      window.seen = { code: 0, apart: 0, far: 0, frames: 0 };
+      const watch = () => {
+        const view = element.getBoundingClientRect();
+        const inView = (node) => { const { top, bottom } = node.getBoundingClientRect(); return bottom > view.top && top < view.bottom; };
+        const now = new Map([...document.querySelectorAll(".zeros-md-prose p")].filter(inView).map((text) => [text, text.getBoundingClientRect().top]));
+        const moves = [...now].filter(([text]) => last.has(text)).map(([text, top]) => top - last.get(text));
+        window.seen.frames += 1;
+        window.seen.code += [...document.querySelectorAll("[data-diagram]")].filter((block) => inView(block) && !block.querySelector("img")).length;
+        if (Math.max(...moves) - Math.min(...moves) > 2) window.seen.apart += 1;
+        window.seen.far = Math.max(window.seen.far, ...moves);
+        last = now;
+        window.watching = requestAnimationFrame(watch);
+      };
+      watch();
+    });
+    for (let turns = 0; turns < 200 && await chat.evaluate((element) => element.scrollTop) > step; turns++) {
+      await page.mouse.wheel(0, -step);
+      await page.waitForTimeout(pause);
+    }
+    await page.waitForTimeout(300);
+    return page.evaluate(() => { cancelAnimationFrame(window.watching); return window.seen; });
+  };
+  const still = ({ apart, far, frames }, step) => frames > 20 && apart === 0 && far <= step + 2;
+  await open("?many=24");
+  // An unopened turn has room for its drawing once that is ready.
+  await expect.poll(() => page.locator("[data-transcript-deferred]").evaluateAll((turns) => turns.length > 10 &&
+    turns.slice(-15).every((turn) => turn.style.containIntrinsicSize)), patient).toBe(true);
+  const fast = await flick(700, 60);
+  check("a fast flick through 24 older diagrams meets only drawn ones, and no text moves by itself", fast.code === 0 && still(fast, 700), JSON.stringify(fast));
+  let come;
+  const waits = new Promise((resolve) => { come = resolve; });
+  const wait = async (route) => { await waits; await route.continue(); };
+  await page.route("**/diagram-frame.ts*", wait);
+  await open("?many=24");
+  setTimeout(come, 1_500);
+  const late = await flick(240, 70);
+  check("drawings that come in the middle of a flick move no text in view", late.code > 0 && still(late, 240) && await page.locator("[data-diagram] img").count() > 0, JSON.stringify(late));
+  await page.unroute("**/diagram-frame.ts*", wait);
+
   // A slow first drawing, for a block that crosses the top of the view.
   let arrive;
   const held = new Promise((resolve) => { arrive = resolve; });

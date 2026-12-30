@@ -22,10 +22,14 @@ interface Picture {
   code: string;
   look: DiagramLook;
   url?: string;
+  /** Not drawn in this look. Asking again tries again. */
+  failed: boolean;
   /** Blocks near the view that need it. */
   holders: number;
-  /** For the other appearance: drawn after everything on screen. */
-  spare: boolean;
+  /** Turns further away that need its size before they enter the page. */
+  ahead: number;
+  /** How far from the view, in px. The nearest is drawn first. */
+  distance: number;
 }
 
 const CODE_LIMIT = 50_000;
@@ -68,26 +72,40 @@ export function knownDiagram(code: string): Diagram | null | undefined {
   return known.get(code);
 }
 
-export function diagramPicture(code: string, look: DiagramLook): string | undefined {
-  return pictures.get(keyOf(code, look))?.url;
+/** Null when it could not be drawn in this look. */
+export function diagramPicture(code: string, look: DiagramLook): string | null | undefined {
+  const picture = pictures.get(keyOf(code, look));
+  return picture?.failed ? null : picture?.url;
 }
 
-/** Draws the diagram, and keeps its picture until released. */
-export function wantDiagram(code: string, look: DiagramLook, spare = false): () => void {
+/** Draws the diagram, and keeps its picture until released. The appearance
+ * that is not on screen is infinitely far away: drawn last. */
+export function wantDiagram(code: string, look: DiagramLook, distance = 0): () => void {
+  return ask(code, look, distance, "holders");
+}
+
+/** Draws the diagram for a turn that is not in the page yet, so that it enters
+ * with its final height. The picture is kept like one that nobody shows. */
+export function prepareDiagram(code: string, look: DiagramLook, distance: number): () => void {
+  return ask(code, look, distance, "ahead");
+}
+
+function ask(code: string, look: DiagramLook, distance: number, as: "holders" | "ahead"): () => void {
   const key = keyOf(code, look);
-  const picture = pictures.get(key) ?? { code, look, holders: 0, spare };
+  const picture = pictures.get(key) ?? { code, look, failed: false, holders: 0, ahead: 0, distance };
   pictures.delete(key);
   pictures.set(key, picture);
-  picture.holders += 1;
-  picture.spare = spare;
-  if (!spare) shownLook = look.key;
+  picture.distance = picture.holders || picture.ahead ? Math.min(picture.distance, distance) : distance;
+  picture[as] += 1;
+  picture.failed = false;
+  if (distance !== Infinity) shownLook = look.key;
   stopped = false;
   void drawNext();
   let held = true;
   return () => {
     if (!held) return;
     held = false;
-    picture.holders -= 1;
+    picture[as] -= 1;
     // A block that asks again right away, as on a theme switch, finds it here.
     sweep ??= setTimeout(() => {
       sweep = undefined;
@@ -105,8 +123,8 @@ function letGo(): void {
   const held = [...pictures.values()].filter(({ holders }) => holders);
   let count = held.length;
   let bytes = held.reduce((total, { url }) => total + (url?.length ?? 0), 0);
-  for (const [key, { url, look, holders }] of [...pictures].reverse()) {
-    if (holders) continue;
+  for (const [key, { url, failed, look, holders, ahead }] of [...pictures].reverse()) {
+    if (holders || (ahead && !url && !failed)) continue;
     if (url && look.key === shownLook && count < PICTURE_LIMIT && bytes + url.length <= PICTURE_BYTES) {
       count += 1;
       bytes += url.length;
@@ -121,22 +139,33 @@ function remember(code: string, diagram: Diagram | null): void {
   if (known.size > KNOWN_LIMIT) known.delete(known.keys().next().value!);
 }
 
+function nearest(): Picture | undefined {
+  return [...pictures.values()]
+    .filter(({ code, url, failed, holders, ahead }) => (holders || ahead) && !url && !failed && known.get(code) !== null)
+    .reduce<Picture | undefined>((best, picture) => best && best.distance <= picture.distance ? best : picture, undefined);
+}
+
 async function drawNext(): Promise<void> {
   if (drawing || stopped) return;
-  const waiting = [...pictures.values()].filter(({ code, url, holders }) => holders && !url && known.get(code) !== null);
-  const next = waiting.find(({ spare }) => !spare) ?? waiting[0];
   clearTimeout(idle);
-  if (!next) {
+  if (!nearest()) {
     idle = setTimeout(removeFrame, IDLE_MS);
     return;
   }
   drawing = true;
   try {
     frame ??= await openFrame();
-    const drawn = await draw(frame, next);
-    if (drawn) next.url = drawn.url;
-    if (!drawn || !known.has(next.code)) remember(next.code, drawn && drawn.diagram);
-    publish();
+    // Asked again: something nearer may have come while the frame opened.
+    const next = nearest();
+    const drawn = next && await draw(frame, next);
+    if (next) {
+      next.url = drawn?.url;
+      next.failed = !drawn;
+      // Only the look on screen says that a diagram cannot be drawn, and only
+      // while it was never drawn.
+      if (!known.has(next.code) && (drawn || next.look.key === shownLook)) remember(next.code, drawn?.diagram ?? null);
+      publish();
+    }
   } catch {
     stopped = true;
   }

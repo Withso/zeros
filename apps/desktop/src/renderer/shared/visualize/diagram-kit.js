@@ -71,7 +71,7 @@ function configure(variant, colors) {
     primaryColor: color.bg2, primaryTextColor: color.fg1, primaryBorderColor: color.border3,
     secondaryColor: color.bg2, secondaryTextColor: color.fg1, secondaryBorderColor: color.border3,
     tertiaryColor: color["bg1-raised"], tertiaryTextColor: color.fg1, tertiaryBorderColor: color.border3,
-    lineColor: color.fg3, textColor: color.fg1, titleColor: color.fg2,
+    lineColor: color.fg3, signalColor: color.fg3, textColor: color.fg1, titleColor: color.fg2,
     clusterBkg: color["bg1-raised"], clusterBorder: color.border3, edgeLabelBackground: color.bg1,
     noteBkgColor: color.bg2, noteTextColor: color.fg1, noteBorderColor: color.border3,
     rowOdd: color["bg1-raised"], rowEven: color.bg2,
@@ -80,7 +80,7 @@ function configure(variant, colors) {
     gridColor: color.border1, taskTextClickableColor: color["accent-text"], todayLineColor: color["red-text"], vertLineColor: color["accent-text"],
     activeTaskBkgColor: tint("accent-text", 0.3), activeTaskBorderColor: color["accent-text"],
     doneTaskBkgColor: color["bg2-hover"], doneTaskBorderColor: color.border3,
-    critBkgColor: tint("red-text", 0.3), critBorderColor: color["red-text"],
+    critBkgColor: tint("red-text", 0.3), critBorderColor: color["red-text"], excludeBkgColor: color.bg2,
     pieOpacity: "1", pieStrokeColor: color.bg1, pieOuterStrokeColor: color.border3,
     pieTitleTextSize: "15px", pieSectionTextSize: "13px", pieLegendTextSize: "13px",
     archEdgeColor: color.fg3, archEdgeArrowColor: color.fg3, archGroupBorderColor: color.border3,
@@ -102,6 +102,7 @@ function configure(variant, colors) {
     themeVariables["cScaleInv" + index] = color[name];
     themeVariables["cScaleLabel" + index] = color.fg1;
     themeVariables["fillType" + index] = tint(name, 0.22);
+    themeVariables["actor" + index] = color[name];
     themeVariables["git" + index] = color[name];
     themeVariables["gitInv" + index] = color.bg1;
     themeVariables["gitBranchLabel" + index] = color.bg1;
@@ -145,34 +146,51 @@ function mend(svg) {
 function readable(svg, colors) {
   const inks = Object.values(colors);
   const shapes = [];
+  const groundAt = ({ x, y }) => shapes.reduce((ground, { node, box, paint, alpha, inverse }) =>
+    x >= box.left && x <= box.right && y >= box.top && y <= box.bottom &&
+      node.isPointInFill(new DOMPoint(x, y).matrixTransform(inverse)) ? over(paint, ground, alpha) : ground, colors.bg1);
+  // The circle behind the number of a message is a marker of its line.
+  const disc = svg.querySelector("[id$='-sequencenumber'] circle");
   for (const node of svg.querySelectorAll("rect,circle,ellipse,polygon,path,text")) {
     if (node.closest("defs,marker,clipPath,mask,pattern,symbol")) continue;
     const style = getComputedStyle(node);
     const box = node.getBoundingClientRect();
+    if (!box.width || !box.height) continue;
     if (node.localName !== "text") {
-      if (!box.width || !box.height || style.fill === "none" || style.fill.startsWith("url") || style.visibility === "hidden") continue;
-      const paint = channels(style.fill);
+      if (style.fill === "none" || style.fill.startsWith("url") || style.visibility === "hidden") continue;
+      let paint = channels(style.fill);
       let alpha = paint[3] / 255 * style.fillOpacity;
       for (let at = node; at !== svg; at = at.parentNode) alpha *= getComputedStyle(at).opacity;
+      if (node.closest(".edgeLabel")) {
+        // It interrupts the line under a label, so it looks like what is behind.
+        paint = groundAt({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+        node.style.fill = hex(paint);
+      }
       if (alpha > 0.02) shapes.push({ node, box, paint, alpha, inverse: node.getScreenCTM().inverse() });
       continue;
     }
-    const x = box.x + box.width / 2;
-    const y = box.y + box.height / 2;
-    let ground = colors.bg1;
-    for (const shape of shapes) {
-      const { left, right, top, bottom } = shape.box;
-      if (x < left || x > right || y < top || y > bottom) continue;
-      const point = new DOMPoint(x, y).matrixTransform(shape.inverse);
-      if (shape.node.isPointInFill(point)) ground = over(shape.paint, ground, shape.alpha);
+    // A text can reach over several grounds: ask along all of it.
+    const numbers = disc && node.matches(".sequenceNumber");
+    const grounds = numbers ? [channels(getComputedStyle(disc).fill)] : [];
+    const count = numbers ? 0 : node.getNumberOfChars();
+    const matrix = node.getScreenCTM();
+    for (let at = 0; at < count; at += Math.ceil(count / 24)) {
+      const { x, y, width, height } = node.getExtentOfChar(at);
+      grounds.push(groundAt(new DOMPoint(x + width / 2, y + height / 2).matrixTransform(matrix)));
     }
+    const least = color => Math.min(...grounds.map(ground => contrast(color, ground)));
     const letters = [node, ...node.querySelectorAll("tspan")];
     const ink = channels(getComputedStyle(letters.at(-1)).fill);
     // Small text needs 4.5; a pair the author chose stays while it can be read.
     const floor = inks.some(color => hex(color) === hex(ink)) ? 4.5 : 3;
-    if (contrast(ink, ground) >= floor) continue;
-    const best = [colors.fg1, colors.bg1].find(color => contrast(color, ground) >= 4.5)
-      ?? [[255, 255, 255], [0, 0, 0]].sort((a, b) => contrast(b, ground) - contrast(a, ground))[0];
+    if (least(ink) >= floor) continue;
+    let best = [colors.fg1, colors.bg1].find(color => least(color) >= 4.5)
+      ?? [[255, 255, 255], [0, 0, 0]].sort((a, b) => least(b) - least(a))[0];
+    if (least(best) < 3) {
+      // No colour reads on all of them, so it brings a ground of its own.
+      best = colors.fg1;
+      node.style.cssText += `;paint-order:stroke;stroke:${hex(colors.bg1)};stroke-width:4px;stroke-linejoin:round`;
+    }
     for (const letter of letters) letter.style.setProperty("fill", hex(best), "important");
   }
 }
@@ -199,6 +217,12 @@ async function picture(code, variant, overrides) {
     group.append(...link.childNodes);
     link.replaceWith(group);
   }
+  const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
+  // A half see-through label would let its line run through the words, and the
+  // lines of a plan would take the colour of text.
+  style.textContent = face + "*{animation:none!important}.edgeLabel rect{opacity:1!important}" +
+    ".grid .tick{opacity:1!important}.grid .tick line{stroke:" + hex(colors.border1) + "}";
+  drawing.prepend(style);
   mend(drawing);
   readable(drawing, colors);
   const { width, height } = drawing.viewBox.baseVal;
@@ -208,10 +232,6 @@ async function picture(code, variant, overrides) {
   const own = [...drawing.children].find(node => node.localName === "title" && node.textContent.trim())
     ?? [...drawing.children].find(node => node.localName === "desc" && node.textContent.trim());
   const name = own?.textContent.trim() ?? kinds[drawing.getAttribute("aria-roledescription")];
-  const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
-  // A half see-through label would let its line run through the words.
-  style.textContent = face + "*{animation:none!important}.edgeLabel rect{opacity:1!important}";
-  drawing.prepend(style);
   return { svg: new XMLSerializer().serializeToString(drawing), width, height, name };
 }
 
