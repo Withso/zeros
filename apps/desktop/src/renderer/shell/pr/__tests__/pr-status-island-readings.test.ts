@@ -65,6 +65,45 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("keeps the requested changes warning when the PR bar takes over", async () => {
+  const id = `ws_readings_${n}`;
+  calls.pr.mockResolvedValue({ ...pr, reviewDecision: "changes_requested" });
+  calls.checks.mockResolvedValue(list("success"));
+  await show(id, `/fixture/readings-${n}`);
+  expect(getPrIslandKind(id, 1)).toBe("unable-to-merge");
+  const next = seen(id, Date.now() + 1, list("success"));
+  await act(async () => {
+    notePullRequestReadings([{ ...next, pr: { ...next.pr, mergeableState: "unknown", isMergeable: null, reviewDecision: null } }]);
+  });
+  expect(getPrIslandKind(id, 1)).toBe("unable-to-merge");
+});
+
+it("requests one refresh on return and every five foreground minutes only", async () => {
+  vi.useFakeTimers();
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const list = vi.fn(async (_ids?: readonly string[], _refresh?: boolean) => []);
+  const stop = startPullRequestReadings({ executionIdentity: { kind: "local" }, status: "connected",
+    on: () => () => {}, onStatusChange: () => () => {} } as never,
+    { list, status: vi.fn(), counts: vi.fn(), waitForAllChecks: () => false });
+  const refreshes = () => list.mock.calls.filter(([, refresh]) => refresh).length;
+  try {
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(refreshes()).toBe(0);
+    focus.mockReturnValue(true);
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(refreshes()).toBe(2);
+    focus.mockReturnValue(false);
+    window.dispatchEvent(new Event("blur"));
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(refreshes()).toBe(2);
+  } finally {
+    stop();
+    focus.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
 it("shows what the engine saw since its own look, also while Zeros is in the background, without asking GitHub again", async () => {
   const id = `ws_readings_${n}`;
   await show(id, `/fixture/readings-${n}`);

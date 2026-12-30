@@ -1824,6 +1824,7 @@ export interface RepoRemote {
   name: string;
   url: string;
   isGitHub: boolean;
+  githubUrl?: string;
 }
 
 export interface CatalogBranch {

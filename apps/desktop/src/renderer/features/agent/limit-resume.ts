@@ -196,7 +196,7 @@ export interface LimitResumeHost {
   chat(chatId: string): ChatThread | undefined;
   session(chatId: string): AgentSessionState | undefined;
   sessions(): Record<string, AgentSessionState>;
-  /** Nothing runs in the chat and no message waits in it. */
+  /** Local follow-ups paused by this failure may wait behind its resume. */
   idle(chatId: string): boolean;
   /** Archived, missing, a teammate's, or on another computer. */
   closed(chat: ChatThread): boolean;

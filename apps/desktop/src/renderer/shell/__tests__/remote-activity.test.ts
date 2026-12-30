@@ -96,6 +96,17 @@ it("shows work on another computer in its row and tab as Local work, and that it
   expect([mark(t.row()), mark(t.tab())]).toEqual([null, "Another computer"]);
 });
 
+it("shows a failure on both remote marks until the agent resumes, then stays clear on Stop", async () => {
+  const t = await open();
+  await t.event({ kind: "done", stopReason: "failed" });
+  expect([mark(t.row()), mark(t.tab())]).toEqual(["Failed", "Failed"]);
+  expect(t.row().textContent).toContain("Failed");
+  await t.event({ kind: "text", turnId: id(2), text: "Retry" });
+  expect([mark(t.row()), mark(t.tab())]).toEqual(["Agent working", "Agent working"]);
+  await t.event({ kind: "done", turnId: id(2), stopReason: "cancelled" });
+  expect([mark(t.row()), mark(t.tab())]).toEqual([null, "Another computer"]);
+});
+
 it("says what waits for this person, then goes on", async () => {
   const t = await open();
   await t.event({ kind: "text", text: "On it" });

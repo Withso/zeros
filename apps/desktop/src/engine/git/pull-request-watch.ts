@@ -143,6 +143,7 @@ export class PullRequestWatch {
   private session = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private working = false;
+  private refreshRequestedAt = -Infinity;
   private wakeAt = Infinity;
   private armed = { at: 0, wallAt: 0, delay: Infinity };
 
@@ -183,6 +184,7 @@ export class PullRequestWatch {
     this.timer = null;
     this.wakeAt = Infinity;
     this.working = false;
+    this.refreshRequestedAt = -Infinity;
     this.connection = null;
     this.forgetRefusals();
     for (const state of [this.observed, this.due, this.told, this.pushed, this.endedTurns, this.movedBranches]) state.clear();
@@ -220,6 +222,13 @@ export class PullRequestWatch {
     }).finally(() => this.tellChanged(changed))
       // Settled at the next look: the reader asks again.
       .catch(() => { this.due.add(target.key); });
+  }
+
+  /** A look must start at or after the latest foreground request to satisfy it. */
+  refreshRows(): void {
+    if (this.startedAt === null) return;
+    this.refreshRequestedAt = now();
+    this.wake(0);
   }
 
   /** Looks at this pull request in the next round. */
@@ -523,7 +532,12 @@ export class PullRequestWatch {
     if (this.isWaiting(target.key)) return false;
     const seen = this.observed.get(target.key);
     if (!seen || this.due.has(target.key)) return true;
-    return now() - seen.began >= FRESH_MS && this.expectsMore(target, seen);
+    const refresh = seen.began < this.refreshRequestedAt;
+    const remaining = seen.began + FRESH_MS - now();
+    if (remaining <= 0) return refresh || this.expectsMore(target, seen);
+    // A newer window read can satisfy the request before the freshness interval ends.
+    if (refresh) this.wake(remaining);
+    return false;
   }
 
   private expectsMore(target: Target, seen: Observation): boolean {

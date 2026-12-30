@@ -142,6 +142,18 @@ describe("Zeros Local CLI in the engine", () => {
     else expect(note).toContain("about to start");
   });
 
+  it.each(["opencode", "antigravity"])("recognizes %s before the first registry refresh", async agent => {
+    const { state, repo } = setup(31_101);
+    const { ports, service } = state.localOrchestration!;
+    upsertChat(chatRow("caller", repo));
+    vi.spyOn(ports, "currentInitialize").mockResolvedValue({ protocolVersion: 1,
+      _meta: { models: [{ value: "live-model", label: "Live model" }] } });
+    vi.spyOn(ports, "agentConnection").mockReturnValue({ connected: true });
+    const result = await service.call({ chatId: "caller", executionId: "exec", agentId: "claude", surface: "cli" },
+      { protocol: 1, command: "models", args: { agent } });
+    expect(result).toMatchObject({ ok: true, result: { models: [{ agent, model: "live-model" }] } });
+  });
+
   it("binds and prompts an agent-started chat through the desktop's own handlers", async () => {
     const { state, repo } = setup(31_101);
     upsertChat(chatRow("child", repo));

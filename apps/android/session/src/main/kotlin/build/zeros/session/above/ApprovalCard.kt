@@ -485,6 +485,7 @@ private fun Choice.inMenu(
 ): AboveChoice =
     AboveChoice(
         text = word(action),
+        wrap = reach(action) == Reach.Project || reach(action) == Reach.Rule,
         icon =
             when (reach(action)) {
                 Reach.Chat -> R.drawable.ic_above_chat
@@ -531,7 +532,7 @@ private fun Choice.word(action: Action): String {
         }
 
         Reach.Project -> {
-            stringResource(R.string.above_approval_project)
+            name ?: stringResource(R.string.above_approval_project)
         }
 
         Reach.AllEdits -> {
@@ -539,7 +540,7 @@ private fun Choice.word(action: Action): String {
         }
 
         Reach.Rule -> {
-            stringResource(R.string.above_approval_rule)
+            name ?: stringResource(R.string.above_approval_rule)
         }
 
         Reach.AsNamed -> {

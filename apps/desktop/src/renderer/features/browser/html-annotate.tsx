@@ -43,7 +43,7 @@ export function useHtmlAnnotate({ frame, page, scope, chatId, active, root, onNa
     active,
     livePicks: true,
     onPinEvent: event => latest.current?.onPinEvent(event),
-    onPinsStatus: pins => latest.current?.onPinsStatus(pins),
+    onPinsStatus: (pins, page) => latest.current?.onPinsStatus(pins, page),
     onRegionDrag: drag => latest.current?.onRegionDrag(drag),
     onPageScroll: scroll => latest.current?.onPageScroll(scroll),
     onRegionsEscape: () => latest.current?.onRegionsEscape(),

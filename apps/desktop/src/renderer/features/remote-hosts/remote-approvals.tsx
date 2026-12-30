@@ -161,7 +161,7 @@ export function RemoteApprovals({ chatId, surfaceActive, plan, onNote, stop, ask
   const card = !surfaceActive ? null : permission && plan !== null ? (
     <PlanReviewCard key={permission.requestId} planText={plan} withNote={!!onNote} onApprove={onNote ?? (() => void answer(permission, { decision: "allow" }))} onReject={() => void answer(permission, { decision: "deny" })} />
   ) : permission && permissionRequest ? (
-    <PermissionCard key={permission.requestId} request={permissionRequest} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) => void
+    <PermissionCard key={permission.requestId} compactCommand request={permissionRequest} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) => void
       answer(permission, permission.options && outcome.outcome === "selected" ? { optionId: outcome.optionId } : { decision: outcome.outcome === "selected" && outcome.optionId === ALLOW ? "allow" : "deny" })} />
   ) : question && questionCard ? (
     <div className="contents" {...(pendingNote === question.requestId ? { inert: "" } : {})}>

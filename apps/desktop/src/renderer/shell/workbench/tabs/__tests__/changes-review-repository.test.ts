@@ -3,7 +3,10 @@ import { createElement as h } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import type { Workspace } from "../../../../platform/git";
+import type { RepoBranchCatalog, Workspace } from "../../../../platform/git";
+import { createBranchCatalogCache } from "../../../../state/read-caches";
+import { useGithubReview } from "../../../../features/code-review/use-github-review";
+vi.mock("../../../../features/code-review/use-github-review", () => ({ useGithubReview: vi.fn(() => ({})) }));
 import { createChangesTab } from "../../tab-model";
 
 const project = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -30,4 +33,17 @@ it("reviews the repository whose changes are shown, and the workspace itself whe
   flushSync(() => root!.unmount());
   const one = row("/repo/ws");
   expect(review(one, one)).toBe("/repo/ws");
+});
+
+it("enables inline review on an origin alias even when another remote is configured", async () => {
+  const repoRoot = "/repo", originUrl = "git@work:team/project.git";
+  const workspace = { ...row("/repo/ws"), repoRoot, prNumber: 42 };
+  await createBranchCatalogCache.load(JSON.stringify([repoRoot, originUrl]), async () => ({
+    remotes: [{ name: "origin", url: originUrl, isGitHub: true, githubUrl: "https://github.com/team/project" }],
+    effectiveRemote: "upstream",
+  } as RepoBranchCatalog));
+  shown.active = { workspace, repositoryWorkspace: workspace, project: { repoRoot, originUrl } };
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  flushSync(() => root!.render(h(ChangesWorkbenchSurface, { tab: createChangesTab(), active: false, scope: workspace.path })));
+  expect(useGithubReview).toHaveBeenLastCalledWith(expect.objectContaining({ workspaceId: workspace.id, prNumber: 42 }));
 });

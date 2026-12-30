@@ -47,7 +47,7 @@ import {
   shouldPollPrStatus,
 } from "../../pr/pr-status-refresh";
 import { registerPrWorkspaceCacheForget } from "../../pr/pr-cache-forget";
-import { workspacePrRefVersion } from "../../pr/pr-ref-version";
+import { invalidateWorkspacePrRefs, workspacePrRefVersion } from "../../pr/pr-ref-version";
 import { isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { cloudGithubPrScope, useCloudGithubPrScope } from "../../../platform/cloud-github-pr-scope";
 import { cloudPrRefVersion } from "../../../platform/cloud-github-pr";
@@ -544,6 +544,7 @@ export interface ReviewLiveData {
    *  posting account when this snapshot hasn't (cloud skips the account check). */
   postComment: (body: string, as?: { login: string; avatarUrl: string | null } | null) => Promise<void>;
   merge: (method: ReviewMergeMethod) => Promise<void>;
+  cancelAutoMerge: (() => Promise<void>) | null;
   markReady: () => Promise<void>;
   /** Absent when the provider can't write the description. */
   updateBody: ((body: string) => Promise<void>) | null;
@@ -802,6 +803,24 @@ export function useReviewLiveData(args: {
     [provider, key, refresh, shownPr],
   );
 
+  const cancelAutoMerge = useCallback(async () => {
+    const entry = entryFor(key);
+    if (!provider.cancelAutoMerge || !shownPr?.autoMerge || shownPr.canDisableAutoMerge === false) return;
+    if (!currentReviewEntry(provider, target, key, entry)) throw new Error("Your GitHub connection changed. Refresh before continuing.");
+    try {
+      await provider.cancelAutoMerge(shownTarget(target, shownPr));
+    } catch (error) {
+      // A push can invalidate the displayed revision. A retry must use the newly displayed head.
+      if (currentReviewEntry(provider, target, key, entry)) await refresh();
+      throw error;
+    }
+    if (!currentReviewEntry(provider, target, key, entry)) return;
+    invalidateWorkspacePrRefs([target.workspaceId]);
+    if (entry.snap.pr === shownPr) patchAuthoritative(key, { pr: { ...shownPr, autoMerge: null } });
+    await refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
+  }, [provider, key, refresh, shownPr]);
+
   const approve = useCallback(
     async () => {
       const entry = entryFor(key);
@@ -873,6 +892,7 @@ export function useReviewLiveData(args: {
     refresh,
     postComment,
     merge,
+    cancelAutoMerge: provider.cancelAutoMerge ? cancelAutoMerge : null,
     markReady,
     updateBody: provider.updateBody ? writeBody : null,
     updateTitle: provider.updateTitle ? writeTitle : null,

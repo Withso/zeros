@@ -1,5 +1,19 @@
+import type { Project } from "../../state/projects-store";
 import { cloudComputerV2BuildRequired, cloudComputerV2CheckFailed } from "../../features/settings/cloud-computer-v2-create-gate";
+import { GIT_SETUP_MESSAGE, needsInitialCommit } from "../folder-git";
 import { isNoRepositoryAccessReason } from "./cloud-project-access";
+
+export function gitSetupNotice(
+  placement: "local" | "cloud" | "remote",
+  project: Pick<Project, "isGitRepository" | "hasCommits" | "originUrl"> | null,
+): string | null {
+  if (placement !== "local" || !project || project.isGitRepository === undefined) return null;
+  return needsInitialCommit({
+    isRepo: project.isGitRepository,
+    hasCommits: project.hasCommits ?? true,
+    originUrl: project.originUrl,
+  }) ? GIT_SETUP_MESSAGE : null;
+}
 
 export const ADD_CLOUD_REPOSITORY_REASON = "Add a repository to your Cloud Computer.";
 export const READY_COPY_BUILDING = "This project is still being built. New workspaces take a little longer until it is ready.";

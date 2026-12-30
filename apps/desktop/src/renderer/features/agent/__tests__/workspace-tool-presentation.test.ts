@@ -1,3 +1,5 @@
+import type { WorkspaceOperation } from "@zeros/protocol/workspace-tools";
+import { foldMcpServerCalls } from "../renderers/mcp-server-calls";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -32,6 +34,82 @@ const runningLine = (events: AgentMessage[], chatId: string) => words(renderToSt
   events, isActive: true, isStreaming: true, showActivity: true, ctx: { isStreaming: true, activeTurnStartedAt: 1, editBaselines: new Map(), pendingPermission: null,
     pendingQuestionToolCallIds: new Set(), subagentChildren: new Map(), chatId } as never }) })));
 const words = (html: string) => html.replace(/<[^>]+>/g, "\n").split("\n").map(part => part.trim()).filter(Boolean);
+
+describe("workspace operations in the transcript", () => {
+  const call = (operation: string, input = {}, status: AgentToolMessage["status"] = "completed", text?: string) =>
+    tool({ server: "zeros_workspace", tool: "CallWorkspaceTool", arguments: { operation, input } }, "zeros_workspace:CallWorkspaceTool", status, text);
+
+  const steps: Record<WorkspaceOperation, [string, string]> = {
+    "repository.list": ["Repos listed", "Listing repos"],
+    "model.list": ["Models listed", "Listing models"],
+    "workspace.list": ["Workspaces listed", "Listing workspaces"],
+    "workspace.get": ["Workspace status", "Checking workspace"],
+    "workspace.create": ["Workspace created", "Creating workspace"],
+    "workspace.rename": ["Workspace renamed", "Renaming workspace"],
+    "workspace.archive": ["Workspace archived", "Archiving workspace"],
+    "workspace.unarchive": ["Workspace unarchived", "Unarchiving workspace"],
+    "workspace.wake": ["Workspace started", "Starting workspace"],
+    "workspace.sleep": ["Workspace stopped", "Stopping workspace"],
+    "session.list": ["Chats listed", "Listing chats"],
+    "session.create": ["Chat created", "Creating chat"],
+    "session.status": ["Chat status", "Checking chat"],
+    "session.cancel": ["Chat stopped", "Stopping chat"],
+    "session.wait": ["Waited for chat", "Waiting for chat"],
+    "permission.check": ["Access checked", "Checking access"],
+    "message.list": ["Chat read", "Reading chat"],
+    "message.get": ["Message read", "Reading message"],
+    "message.send": ["Message sent", "Sending message"],
+    "message.forward": ["Message forwarded", "Forwarding message"],
+    "events.subscribe": ["Following chat", "Following chat"],
+    "events.next": ["Updates checked", "Checking updates"],
+    "artifact.share": ["File shared", "Sharing file"],
+    "artifact.get": ["File read", "Reading file"],
+    "artifact.list": ["Files listed", "Listing files"],
+    "decision.create": ["Question asked", "Asking question"],
+    "decision.list": ["Questions listed", "Listing questions"],
+    "decision.resolve": ["Question answered", "Answering question"],
+  };
+  it.each(Object.entries(steps))("names %s when running and done", (operation, [done, running]) => {
+    expect(words(row(call(operation, {}, "in_progress")))).toEqual([running]);
+    expect(words(row(call(operation)))).toEqual([done]);
+  });
+
+  it("shows the requested name on the live line and the saved row, ahead of a returned name", () => {
+    const input = { name: " Fix Safari sign-in ", workspaceId: "w-1" };
+    const running = call("session.create", input, "in_progress");
+    expect(runningLine([running], "chat-1")).toEqual(["Creating chat", "Fix Safari sign-in"]);
+    expect(words(row(call("session.create", input, "completed", '{"ok":true,"data":{"name":"other"}}'))))
+      .toEqual(["Chat created", "Fix Safari sign-in"]);
+  });
+
+  it("uses a returned name from text or structured content, never an ID or a link", () => {
+    const data = { name: "atlanta", workspaceId: "w-1", link: "https://example.test" };
+    expect(words(row(call("workspace.create", {}, "completed", JSON.stringify({ ok: true, data })))))
+      .toEqual(["Workspace created", "atlanta"]);
+    const chat = call("session.create");
+    chat.rawOutput = { structuredContent: { ok: true, data: { name: "Check Firefox sign-in", sessionId: "c-1" } } };
+    expect(words(row(chat))).toEqual(["Chat created", "Check Firefox sign-in"]);
+    expect(words(row(call("session.create", {}, "completed", '{"ok":true,"data":{"sessionId":"c-1"}}')))).toEqual(["Chat created"]);
+  });
+
+  it("keeps Local calls separate and leaves a foreign server alone", () => {
+    const list = tool({}, "mcp__zeros_local__ListWorkspaceTools");
+    const send = tool({ providerIdentifier: "zeros_local", toolName: "CallWorkspaceTool", args: { operation: "message.send" } }, "MCP CallWorkspaceTool");
+    const items = [list, send].map((event, i) => ({ kind: "event", id: String(i), event }));
+    expect(foldMcpServerCalls(items, new Set())).toEqual(items);
+    expect(words(row(list))).toEqual(["Zeros tools listed"]);
+    expect(words(row(send))).toEqual(["Message sent"]);
+    expect(workspaceToolMeta(tool({ server: "foreign", tool: "CallWorkspaceTool", arguments: { operation: "message.send" } }, send.title))).toBeNull();
+  });
+
+  it("keeps the step beside Error and names future operations", () => {
+    const failed = row(call("session.create", { name: "Retry" }, "failed"));
+    expect(words(failed)).toEqual(["Error", "Chat created"]);
+    expect(failed.match(/<span data-tool-preview=""[^>]*>/)?.[0]).toContain("bg-bg2 text-fg2");
+    expect(words(row(call("session.future")))).toEqual(["Zeros tool", "session.future"]);
+    expect(words(row(tool({}, "mcp__zeros_workspace__ListWorkspaceTools", "pending")))).toEqual(["Listing Zeros tools"]);
+  });
+});
 
 describe("zeros_workspace tools in the transcript", () => {
   it.each(shapes)("names RunLocalCommand by its description, with the command, for %s", (_provider, rawInput, title) => {

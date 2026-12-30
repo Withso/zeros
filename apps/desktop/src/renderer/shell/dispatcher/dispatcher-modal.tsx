@@ -31,7 +31,7 @@ import { RunOnMenu } from "./run-on-menu";
 import { setCreateModelChoice } from "./create-model-choice";
 import { cloudDraftProjectOf, useCloudDraftProject } from "./use-cloud-draft-project";
 import { createPlacementFromValue, rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
-import { connectCloudAgentMessage, createTrayState } from "./create-tray";
+import { connectCloudAgentMessage, createTrayState, gitSetupNotice } from "./create-tray";
 import { recordCloudProjectAccess } from "./cloud-project-access";
 
 import {
@@ -47,7 +47,7 @@ import {
   markWorkspaceSettling,
 } from "../../state/pending-workspaces";
 import { pendingWorkspaceIdentity } from "../../shared/lib/workspace-name";
-import type { Project } from "../../state/projects-store";
+import { rememberPublishOffer, takePublishOffer, type Project } from "../../state/projects-store";
 import { findProjectForFolder } from "../../state/workspace-resolution";
 import {
   useWorkspaceDispatch,
@@ -80,7 +80,7 @@ import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../../platform/bridge
 import { spawnPreparedDefaultChat } from "../../state/spawn-default-chat";
 import { prepareProjectFolder } from "../project-folder-setup";
 import { createPreparedWorkspace } from "../create-prepared-workspace";
-import type { AddProjectOptions } from "../add-project-provider";
+import { offerGithubPublish, useOptionalAddProject, type AddProjectOptions } from "../add-project-provider";
 import {
   hasConfirmedAgents,
   loadAgents,
@@ -294,12 +294,13 @@ function ActiveDispatcherPage({
     sourceAfterRepository.current = false;
     requestCreateFromSource(projectId);
   };
-  const selectProject = (projectId: string) => {
+  const selectProject = (projectId: string, repoRoot?: string) => {
+    if (repoRoot) carryEditedDraft(repoRoot);
     setSelectedProjectId(projectId);
     followRepositoryWithSource(projectId);
     dispatch({ type: "OPEN_CREATE_PAGE", projectId });
   };
-  const selectAddedProject = (project: Project) => selectProject(project.id);
+  const selectAddedProject = (project: Project) => selectProject(project.id, project.repoRoot);
   const [sourceSelection, setSourceSelection] =
     useState<DispatcherSourceSelection | null>(null);
   const [computerSource, setComputerSource] = useState<{ owner: string; base: DispatcherBase } | null>(null);
@@ -320,6 +321,7 @@ function ActiveDispatcherPage({
   // The page mounts each time Create opens; its prompt takes focus once.
   const openFocus = useCreateOpenFocus();
   const createInFlight = useRef(false);
+  const openingRevision = useRef(createComposerDrafts.latestRevision);
   const wasActiveRef = useRef(false);
   const lastInitialProjectIdRef = useRef<string | null | undefined>(undefined);
 
@@ -345,6 +347,10 @@ function ActiveDispatcherPage({
       active &&
       (!wasActiveRef.current ||
         lastInitialProjectIdRef.current !== initialProjectId);
+    // A Local menu pick also publishes a route, with its project already selected.
+    if (honorRouteTarget && (!wasActiveRef.current || (initialProjectId && initialProjectId !== selectedProjectId))) {
+      openingRevision.current = createComposerDrafts.latestRevision;
+    }
     wasActiveRef.current = active;
     lastInitialProjectIdRef.current = initialProjectId;
     if (!active) return;
@@ -357,13 +363,14 @@ function ActiveDispatcherPage({
           ? prev
           : resolveInitialProjectId(projects, chats, activeChatId),
     );
-  }, [active, activeChatId, chats, initialProjectId, projects]);
+  }, [active, activeChatId, chats, initialProjectId, projects, selectedProjectId]);
 
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
   );
 
+  const addProject = useOptionalAddProject();
   const needsGitSetup = selectedProject?.isGitRepository === false;
   const base = needsGitSetup
     ? null
@@ -450,7 +457,7 @@ function ActiveDispatcherPage({
     owner: cloudOwner, opens: cloudDraftProject, offered: listedCloudProjects, unread: cloudUnread, listRead: cloud.listRead, busy, route: initialProjectId ?? null,
     remembered: cloudOwner && !contextDocument && !initialProjectId?.startsWith("cloud-") ? cloudHint ?? createComposerDrafts.selectedProject(cloudOwner, "cloud") : null,
   });
-  const draftKeyFor = (target: CreatePlacement) => {
+  const draftKeyFor = (target: CreatePlacement, picked?: string) => {
     const owner = draftOwnerFor(target);
     const expected = expectedCloudProject(owner);
     // The repositories can be read before the projects that hold them. Until then a text whose project isn't among
@@ -458,8 +465,8 @@ function ActiveDispatcherPage({
     const stays = !!expected && (expected.startsWith("project:") || (!listedCloudProjects?.has(expected) &&
       !!createComposerDrafts.get(createComposerDraftKey({ owner: owner!, placement: "cloud", project: expected }))));
     const project = target === "cloud"
-      ? removed.holds ?? (stays ? expected : cloudDraftProject ?? expected) ?? cloud.rememberedRepositoryId
-      : selectedProject?.repoRoot;
+      ? removed.holds ?? (stays ? expected : picked ?? cloudDraftProject ?? expected) ?? cloud.rememberedRepositoryId
+      : picked ?? selectedProject?.repoRoot;
     return owner ? createComposerDraftKey({ owner, project: project ?? null, placement: target }) : null;
   };
   const draftOwner = draftOwnerFor(placement);
@@ -508,6 +515,13 @@ function ActiveDispatcherPage({
       setRecovered(count => count + 1);
     }
   }, [active, busy, draftKey, draftOwner, occupied, removed.holds, placement, selectedProject, localProjects, cloud.listRead, cloudUnread, cloudDraftProject, listedCloudProjects]);
+  const carryEditedDraft = (project: string) => {
+    if (!draftKey || submitting || !stillShowingCreate()) return;
+    const source = createComposerDrafts.get(draftKey);
+    if (!source || source.revision <= openingRevision.current) return;
+    const destination = draftKeyFor(placement, project);
+    if (destination && !cloudCreatePending(destination)) createComposerDrafts.carry(draftKey, destination);
+  };
   const choosePlacement = (next: CreatePlacement) => {
     if (next === placement || busy) return;
     const destination = draftKeyFor(next);
@@ -518,13 +532,17 @@ function ActiveDispatcherPage({
     // The route's project hint named the side the user just left.
     if (initialProjectId) dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
   };
-  const chooseCloudProject = (id: string) => {
-    const project = cloud.projects?.projects.find(project => project.id === id);
-    if (project) removed.choose(cloudDraftProjectOf(project));
+  const chooseCloudProject = (id: string, via: "menu" | "link", project = cloud.projects?.projects.find(project => project.id === id)) => {
+    if (project) {
+      const key = cloudDraftProjectOf(project);
+      removed.choose(key);
+      if (via === "menu") carryEditedDraft(key);
+    }
     cloud.selectProject(id);
   };
-  const chooseCloudRepository = (id: string) => {
+  const chooseCloudRepository = (id: string, via: "menu" | "link") => {
     removed.choose(id);
+    if (via === "menu") carryEditedDraft(id);
     cloud.selectComputerRepository(id);
   };
   const currentSurface = useRef({ active, draftKey });
@@ -776,8 +794,8 @@ function ActiveDispatcherPage({
       return;
     }
     if (target !== cloudLinkTarget) linkedCloudTarget.current = target;
-    if (decision.kind === "cloud-project") chooseCloudProject(decision.projectId);
-    else chooseCloudRepository(decision.repositoryId);
+    if (decision.kind === "cloud-project") chooseCloudProject(decision.projectId, "link");
+    else chooseCloudRepository(decision.repositoryId, "link");
     setComputerSource(null);
   });
   useEffect(() => {
@@ -822,7 +840,8 @@ function ActiveDispatcherPage({
     let prepared: Awaited<ReturnType<typeof workspacePrepareCreate>>;
     try {
       if (nativeRuntime.ready || nativeRuntime.expectedElectron) {
-        await prepareProjectFolder(project.repoRoot);
+        const folder = await prepareProjectFolder(project.repoRoot);
+        if (folder.initializedHere && !folder.originUrl) rememberPublishOffer(project);
       }
       prepared = await workspacePrepareCreate({
         repoRoot: project.repoRoot,
@@ -872,8 +891,10 @@ function ActiveDispatcherPage({
       if (creationConfirmed) return;
       creationConfirmed = true;
       createdHere();
-      if (chatId) consumeDraft(payload);
-      else {
+      if (chatId) {
+        consumeDraft(payload);
+        if (addProject && takePublishOffer(project)) offerGithubPublish(project, addProject.publishToGithub);
+      } else {
         clearWorkspaceSettling(prepared.path);
         toast.success("Local workspace created", { description: "Open it from Local to continue. Your prompt is still in Create." });
       }
@@ -1019,6 +1040,7 @@ function ActiveDispatcherPage({
   const auth = useContext(AuthContext);
   // Projects belong to the cloud owner: the organization, or Personal's own cloud.
   const projectOwner = cloud.cloudOrganization ?? activeOrganization;
+  const setupNotice = gitSetupNotice(placement, selectedProject);
   const tray = unified ? createTrayState({
     notice: computerCreateNotice?.owner === cloud.computerOwner && cloud.computerOwner ? computerCreateNotice.message : null,
     reason: placementReason,
@@ -1054,8 +1076,7 @@ function ActiveDispatcherPage({
                 setProjectDialog(null);
                 patchCloudProject(cloud.githubLevels.key, created);
                 cloud.githubLevels.refresh();
-                removed.choose(cloudDraftProjectOf(created));
-                cloud.selectProject(created.id);
+                chooseCloudProject(created.id, "menu", created);
               }} />
           )}
           {projectDialog === "add" && cloud.project && cloud.projects && activeOrganization && (
@@ -1086,7 +1107,7 @@ function ActiveDispatcherPage({
               onOpenChange={setProjectMenuOpen}
               disabled={busy}
               onSelect={id => {
-                chooseCloudProject(id);
+                chooseCloudProject(id, "menu");
                 followRepositoryWithSource();
                 dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
               }}
@@ -1105,7 +1126,7 @@ function ActiveDispatcherPage({
               onOpenChange={setProjectMenuOpen}
               disabled={busy}
               onSelect={id => {
-                chooseCloudRepository(id);
+                chooseCloudRepository(id, "menu");
                 followRepositoryWithSource();
                 dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
               }}
@@ -1119,7 +1140,7 @@ function ActiveDispatcherPage({
               open={active && projectMenuOpen}
               onOpenChange={setProjectMenuOpen}
               disabled={busy}
-              onSelect={selectProject}
+              onSelect={id => selectProject(id, projects.find(project => project.id === id)?.repoRoot)}
               warm={warmCreateSourceProject}
               onOpenProject={path => onOpenProject({ onSelect: selectAddedProject, path })}
               onOpenGithubProject={() =>
@@ -1249,8 +1270,11 @@ function ActiveDispatcherPage({
           {!unified && !placementReason && missingAgent && (
             <p className="text-fg3 mb-2 px-2 text-xs" role="status">{connectCloudAgentMessage(missingAgent.name, null)}</p>
           )}
+          {!unified && setupNotice && (
+            <p className="text-fg3 mb-2 px-2 text-xs" role="status">{setupNotice}</p>
+          )}
           <section aria-label="Workspace prompt" onPointerEnter={cloud.warm} onFocus={cloud.warm} onKeyDown={cloud.warmAccess}>
-            <ComposerTray message={tray?.message ?? null} action={trayAction}>
+            <ComposerTray message={tray?.message ?? (unified ? setupNotice : null)} action={trayAction}>
             <DispatcherComposer
               key={JSON.stringify([draftKey, draftOwner, placement, recovered])}
               draftKey={draftKey}

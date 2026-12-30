@@ -1,4 +1,5 @@
 import type { Branch, CreateWorkspaceArgs, RepoBranchCatalog, RepoRemote } from "../../platform/git";
+import { matchesPrSearch, parsePrSearch } from "../pr/pr-url-match";
 import type { Project } from "../../state/projects-store";
 
 /** Ephemeral Create intent. Full refs distinguish local and remote namesakes. */
@@ -120,10 +121,12 @@ export function searchBranches<T extends { name: string }>(rows: readonly T[], q
 }
 
 /** Number matches (exact, then prefix) first, then title or head branch. */
-export function searchPullRequests<T extends { number: number; title: string; headBranch: string }>(
+export function searchPullRequests<T extends { number: number; url: string; title: string; headBranch: string }>(
   rows: readonly T[],
   query: string,
 ): readonly T[] {
+  const pr = parsePrSearch(query);
+  if (pr) return rows.filter(row => matchesPrSearch(pr, row.number, row.url));
   return searchRanked(rows, query, (row, q) => {
     const number = String(row.number);
     const digits = q.replace(/^#/, "");

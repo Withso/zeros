@@ -81,6 +81,11 @@ export function stabilizePrIslandState(
     return derived;
   }
   const held = lastDefinitive.get(key);
+  // Auto-merge is reported independently of mergeability. An armed PR never derives "checking".
+  if (held?.kind === "auto-merge") {
+    lastDefinitive.delete(key);
+    return derived;
+  }
   return held && !(options.verdictHoldsMerge && held.kind === "ready-to-merge") ? held : derived;
 }
 
@@ -99,6 +104,10 @@ export function stabilizeReviewPrStatusView(
   key: string,
   derived: PrStatusView,
 ): PrStatusView | null {
+  if (derived.autoMerge) {
+    lastReviewDefinitive.delete(key);
+    return derived;
+  }
   if (!isPrStatusViewChecking(derived)) {
     remember(lastReviewDefinitive, key, derived);
     return derived;

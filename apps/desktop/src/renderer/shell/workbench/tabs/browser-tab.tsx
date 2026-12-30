@@ -188,6 +188,7 @@ import {
   clearPreviewRuntimeForTab,
   consumePreviewNavigation,
   isPreviewRuntimeUrlForTab,
+  previewLogicalUrlForTab,
   previewNavigationForTab,
   previewNavigationDescriptor,
   previewRuntimeStateForTab,
@@ -355,10 +356,10 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   const activeChatId = useWorkspaceStore((state) => state.activeChatId);
   const annotates = useAddsToChat(activeChatId, "file", active);
   const annotatable = isPickerPageUrl(url) && stands && instead === null, pickable = annotates && isPickerPageUrl(url) && !floating;
-  const pins = useRef({ event: (_event: AnnotatePinEvent) => {}, status: (_pins: PickerPinStatus[]) => {} });
+  const pins = useRef({ event: (_event: AnnotatePinEvent) => {}, status: (_pins: PickerPinStatus[], _page?: string) => {} });
   const regions = useRef<AnnotateRegionHandlers | null>(null), standsStill = useRef<StandingPicture | null>(null), lastBare = useRef(0), scrolled = useRef<AnnotatePoint | null>(null);
   const picker = useRemotePicker(frameName, pageRef, state, standsStill, {
-    active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found) => pins.current.status(found),
+    active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found, page) => pins.current.status(found, page),
     onRegionDrag: (drag) => regions.current?.onRegionDrag(drag), onPageScroll: (scroll) => { scrolled.current = scroll; if (!standsStill.current) regions.current?.onPageScroll(scroll); },
     onRegionsEscape: () => regions.current?.onRegionsEscape(), onRegionKey: (key) => regions.current?.onRegionKey(key),
   });
@@ -1475,7 +1476,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   // Canvas mode is known; these refs hand it the page's pin messages.
   const annotateLiveRef = useRef(false);
   const annotatePinRef = useRef<(event: AnnotatePinEvent) => void>(() => {});
-  const annotatePinsStatusRef = useRef<(pins: PickerPinStatus[]) => void>(() => {});
+  const annotatePinsStatusRef = useRef<(pins: PickerPinStatus[], page?: string) => void>(() => {});
   const annotateRegionRef = useRef<AnnotateRegionHandlers | null>(null);
   const webview = useIframeWebview({
     initialUrl: initialFrameUrl,
@@ -1484,7 +1485,8 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     trustedPreviewOrigin: previewRuntime?.origin,
     livePicks: annotateLiveRef.current,
     onPinEvent: (event) => annotatePinRef.current(event),
-    onPinsStatus: (pins) => annotatePinsStatusRef.current(pins),
+    // A preview says its runtime's address. The notes know the tab's.
+    onPinsStatus: (pins, page) => annotatePinsStatusRef.current(pins, page && (previewLogicalUrlForTab(tab.id, page) ?? page)),
     onRegionDrag: (drag) => annotateRegionRef.current?.onRegionDrag(drag),
     onPageScroll: (scroll) => annotateRegionRef.current?.onPageScroll(scroll),
     onRegionsEscape: () => annotateRegionRef.current?.onRegionsEscape(),
