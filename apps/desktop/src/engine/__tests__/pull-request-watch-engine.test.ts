@@ -91,9 +91,12 @@ describe("the engine's reader of pull requests", () => {
     const engine = make();
     const seen = [{ workspaceId: "a", prNumber: 1, readAt: 5, source: "engine", pr: {}, checks: null }];
     vi.spyOn(engine.pullRequests.watch, "observations").mockReturnValue(seen as never);
-    const observations = { pullRequestReadings: () => engine.pullRequests.watch.observations() };
+    const observations = { pullRequestReadings: vi.fn((_refresh: boolean) => engine.pullRequests.watch.observations()) };
     await expect(engine.workspace.handle("gh.prObserved", {}, { hostLocalResources: true, remote: false, ...observations } as never)).resolves.toEqual(seen);
     await expect(engine.workspace.handle("gh.prObserved", { workspaceIds: ["b"] }, { hostLocalResources: true, remote: false, ...observations } as never)).resolves.toEqual([]);
+    expect(observations.pullRequestReadings).toHaveBeenLastCalledWith(false);
+    await expect(engine.workspace.handle("gh.prObserved", { refresh: true }, { hostLocalResources: true, remote: false, ...observations } as never)).resolves.toEqual(seen);
+    expect(observations.pullRequestReadings).toHaveBeenLastCalledWith(true);
     expect(engine.workspace.isRemoteAllowed("gh.prObserved")).toBe(false);
     await expect(engine.workspace.handle("gh.prObserved", {}, { hostLocalResources: false, remote: true })).rejects.toThrow();
   });

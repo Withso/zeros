@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { workspacePrTone } from "../../workspace-glyph";
 import type { PrChecksResult, PullRequestReading } from "../../../platform/git";
 import { getPrIslandKind, publishPrIslandKind, resetPrIslandKindsForTesting } from "../pr-island-state-store";
 import { getPullRequestReading, resetPullRequestReadingsForTesting, startPullRequestOrganizations, startPullRequestReadings, withNewerReading } from "../pull-request-readings";
@@ -28,7 +29,7 @@ function fakeBridge(kind = "local") {
 const git = { ahead: 0, behind: 0, conflicted: [], conflictState: null } as Record<string, unknown>;
 let seen: PullRequestReading[];
 const deps = () => ({
-  list: vi.fn(async (ids?: readonly string[]) => seen.filter((row) => !ids || ids.includes(row.workspaceId))),
+  list: vi.fn(async (ids?: readonly string[], _refresh?: boolean) => seen.filter((row) => !ids || ids.includes(row.workspaceId))),
   status: vi.fn(async (_id: string) => git as never), counts: vi.fn(async (_id: string) => ({ uncommitted: 0 }) as never),
   waitForAllChecks: () => false,
 });
@@ -39,7 +40,7 @@ beforeEach(() => { seen = []; resetPrIslandKindsForTesting(); resetPullRequestRe
 afterEach(() => { stop?.(); stop = undefined; });
 
 describe("a sidebar row nobody looked at", () => {
-  it("turns red when a check fails and green when all pass, as if just looked at", async () => {
+  it("turns yellow when a check fails and green when all pass, as if just looked at", async () => {
     const bridge = fakeBridge(), to = deps();
     seen = [reading("ws_a", 1, checks(null))];
     stop = startPullRequestReadings(bridge as never, to);
@@ -53,16 +54,16 @@ describe("a sidebar row nobody looked at", () => {
     bridge.changed(["ws_a"]);
     await flush();
     expect(getPrIslandKind("ws_a", 1)).toBe("ready-to-merge");
-    expect(to.list.mock.calls).toEqual([[undefined], [["ws_a"]], [["ws_a"]]]);
+    expect(to.list.mock.calls).toEqual([[undefined, true], [["ws_a"], false], [["ws_a"], false]]);
   });
 
-  it("keeps the local state first: uncommitted work still outranks the checks", async () => {
+  it("warns about failed required checks even with uncommitted work", async () => {
     const to = deps();
     to.counts.mockResolvedValue({ uncommitted: 2 } as never);
     seen = [reading("ws_a", 1, checks("failure"))];
     stop = startPullRequestReadings(fakeBridge() as never, to);
     await flush();
-    expect(getPrIslandKind("ws_a", 1)).toBe("uncommitted");
+    expect(getPrIslandKind("ws_a", 1)).toBe("unable-to-merge");
   });
 
   it("never lets an older look replace a newer one", async () => {
@@ -78,14 +79,66 @@ describe("a sidebar row nobody looked at", () => {
     expect(getPrIslandKind("ws_a", 1)).toBe("ready-to-merge");
   });
 
-  it("stays as it was when this checkout's own state can't be read", async () => {
+  it.each([
+    ["changes_requested", "blocked", "success", "conflicts"],
+    ["review_required", "blocked", "success", "open"],
+    [null, "dirty", null, "conflicts"],
+    [null, "clean", "success", "ready"],
+  ] as const)("shows the GitHub decision %s / %s even before opening the workspace", async (reviewDecision, mergeableState, outcome, tone) => {
+    const row = reading("ws_a", 1, checks(outcome));
+    seen = [{ ...row, pr: { ...row.pr, reviewDecision, mergeableState } }];
+    stop = startPullRequestReadings(fakeBridge() as never, deps());
+    await flush();
+    expect(workspacePrTone({ prNumber: 1, prState: "ready" }, getPrIslandKind("ws_a", 1))).toBe(tone);
+  });
+
+  it.each([
+    ["checks-pending", "failure", "blocked", "conflicts"],
+    [null, "success", "dirty", "conflicts"],
+    ["ready-to-merge", "success", "unknown", "ready"],
+    ["ready-to-merge", "success", "blocked", "open"],
+    ["checks-pending", "success", "clean", "ready"],
+    ["uncommitted", "success", "clean", "open"],
+    [null, "success", "clean", "open"],
+  ] as const)("uses %s conservatively without checkout state for %s / %s", async (last, outcome, mergeableState, tone) => {
     const to = deps();
     to.status.mockRejectedValue(new Error("gone"));
-    publishPrIslandKind("ws_a", 1, "checks-pending");
-    seen = [reading("ws_a", 5, checks("failure"))];
+    publishPrIslandKind("ws_a", 1, last);
+    const row = reading("ws_a", 5, checks(outcome));
+    seen = [{ ...row, pr: { ...row.pr, mergeableState } }];
     stop = startPullRequestReadings(fakeBridge() as never, to);
     await flush();
-    expect(getPrIslandKind("ws_a", 1)).toBe("checks-pending");
+    expect(workspacePrTone({ prNumber: 1, prState: "ready" }, getPrIslandKind("ws_a", 1))).toBe(tone);
+  });
+
+  it("does not show ready while optional checks are still running", async () => {
+    const row = reading("optional", 1, checks(null));
+    row.checks!.checks[0]!.required = false;
+    seen = [{ ...row, pr: { ...row.pr, mergeableState: "unstable" } }];
+    stop = startPullRequestReadings(fakeBridge() as never, deps());
+    await flush();
+    expect(workspacePrTone({ prNumber: 1, prState: "ready" }, getPrIslandKind("optional", 1))).toBe("open");
+  });
+
+  it("retains the last warning while mergeability is recomputed on the same head", async () => {
+    const bridge = fakeBridge(), row = reading("review", 4, checks("success"));
+    seen = [{ ...row, pr: { ...row.pr, mergeableState: "blocked", reviewDecision: "changes_requested" } }];
+    stop = startPullRequestReadings(bridge as never, deps());
+    await flush();
+    expect(getPrIslandKind("review", 1)).toBe("unable-to-merge");
+    seen = [{ ...row, readAt: 5, pr: { ...row.pr, mergeableState: "unknown", isMergeable: null } }];
+    bridge.changed(["review"]);
+    await flush();
+    expect(getPrIslandKind("review", 1)).toBe("unable-to-merge");
+  });
+
+  it("keeps a saved mark while GitHub computes mergeability after restart", async () => {
+    publishPrIslandKind("cold", 1, "merge-conflicts");
+    const row = reading("cold", 5, checks("success"));
+    seen = [{ ...row, pr: { ...row.pr, mergeableState: "unknown", isMergeable: null } }];
+    stop = startPullRequestReadings(fakeBridge() as never, deps());
+    await flush();
+    expect(getPrIslandKind("cold", 1)).toBe("merge-conflicts");
   });
 
   it("asks the engine once for a burst of changes, and for everything after reconnecting", async () => {
@@ -95,11 +148,11 @@ describe("a sidebar row nobody looked at", () => {
     bridge.changed(["ws_b"]);
     bridge.changed(["ws_c"], ["workspaces"]);
     await flush();
-    expect(to.list.mock.calls).toEqual([[undefined], [["ws_a", "ws_b"]]]);
+    expect(to.list.mock.calls).toEqual([[undefined, true], [["ws_a", "ws_b"], false]]);
     bridge.reconnect();
     await flush();
     expect(to.list.mock.calls).toHaveLength(3);
-    expect(to.list.mock.calls[2]).toEqual([undefined]);
+    expect(to.list.mock.calls[2]).toEqual([undefined, true]);
   });
 
   it.each(["cloud", "remote"])("does nothing on a %s connection", async (kind) => {

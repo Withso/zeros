@@ -8815,7 +8815,10 @@ export class ZerosEngine {
         if (pinned) assertPageScope();
         return this.workspace.handle(op,params,{hostLocalResources:client.kind==="local",remote:hostRelay,
           ...(op === "gh.prObserved" && client.kind === "local" && !hostRelay
-            ? { pullRequestReadings: () => this.pullRequests.watch.observations() }
+            ? { pullRequestReadings: (refresh: boolean) => {
+                if (refresh) this.pullRequests.watch.refreshRows();
+                return this.pullRequests.watch.observations();
+              } }
             : {}),
           ...((op === "gh.autoFix" || op === "gh.setAutoFix" || op === "gh.autoFixAgain") && client.kind === "local" && !hostRelay ? { autoFix: this.pullRequests.autoFix } : {}),
           ...(op === "gh.prOrganizations" && client.kind === "local" && !hostRelay

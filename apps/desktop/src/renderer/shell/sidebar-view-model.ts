@@ -117,7 +117,7 @@ export interface SidebarPullRequest {
 export function workspacePullRequests(workspace: Workspace, islandKind: string | null = null): SidebarPullRequest[] {
   const repositories = workspace.repositories?.length ? workspace.repositories : null;
   const primary = repositories
-    ? Math.max(0, repositories.findIndex((repository) => repository.prNumber != null && repository.prNumber === workspace.prNumber))
+    ? repositories.findIndex((repository) => repository.prNumber === workspace.prNumber && repository.prState === workspace.prState)
     : 0;
   const rows = repositories
     ? repositories.map((repository, index) => ({
@@ -150,9 +150,13 @@ export function prMarkTooltip(pulls: readonly SidebarPullRequest[]): string | nu
 
 export interface PrMarkGroup { tone: PrMarkDisplayTone; pulls: SidebarPullRequest[] }
 
+export function prMarkDisplayTone(pull: SidebarPullRequest): PrMarkDisplayTone {
+  return pull.ready ? "ready" : pull.tone;
+}
+
 export function prMarkGroups(pulls: readonly SidebarPullRequest[]): PrMarkGroup[] {
   return PR_MARK_TONES.flatMap((tone) => {
-    const group = pulls.filter((pull) => (pull.ready ? "ready" : pull.tone) === tone);
+    const group = pulls.filter((pull) => prMarkDisplayTone(pull) === tone);
     return group.length ? [{ tone, pulls: group }] : [];
   });
 }

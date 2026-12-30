@@ -143,6 +143,7 @@ export class PullRequestWatch {
   private session = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private working = false;
+  private refreshRequested = false;
   private wakeAt = Infinity;
   private armed = { at: 0, wallAt: 0, delay: Infinity };
 
@@ -183,6 +184,7 @@ export class PullRequestWatch {
     this.timer = null;
     this.wakeAt = Infinity;
     this.working = false;
+    this.refreshRequested = false;
     this.connection = null;
     this.forgetRefusals();
     for (const state of [this.observed, this.due, this.told, this.pushed, this.endedTurns, this.movedBranches]) state.clear();
@@ -220,6 +222,13 @@ export class PullRequestWatch {
     }).finally(() => this.tellChanged(changed))
       // Settled at the next look: the reader asks again.
       .catch(() => { this.due.add(target.key); });
+  }
+
+  /** Foreground windows share the next budgeted round, including any look already underway. */
+  refreshRows(): void {
+    if (this.startedAt === null || this.refreshRequested) return;
+    this.refreshRequested = true;
+    this.wake(0);
   }
 
   /** Looks at this pull request in the next round. */
@@ -368,7 +377,9 @@ export class PullRequestWatch {
     for (const key of [...this.due]) if (!targets.has(key)) this.due.delete(key);
 
     // Longest unseen first, so a round that must stop early doesn't stop at the same ones every time.
-    const wanted = [...targets.values()].filter((target) => this.needsLook(target))
+    const refresh = this.refreshRequested;
+    this.refreshRequested = false;
+    const wanted = [...targets.values()].filter((target) => this.needsLook(target, refresh))
       .sort((a, b) => (this.observed.get(a.key)?.began ?? 0) - (this.observed.get(b.key)?.began ?? 0));
     if (wanted.length === 0) return 0;
     const repositories = new Map<string, Map<number, Target>>();
@@ -519,11 +530,11 @@ export class PullRequestWatch {
     return true;
   }
 
-  private needsLook(target: Target): boolean {
+  private needsLook(target: Target, refresh: boolean): boolean {
     if (this.isWaiting(target.key)) return false;
     const seen = this.observed.get(target.key);
     if (!seen || this.due.has(target.key)) return true;
-    return now() - seen.began >= FRESH_MS && this.expectsMore(target, seen);
+    return now() - seen.began >= FRESH_MS && (refresh || this.expectsMore(target, seen));
   }
 
   private expectsMore(target: Target, seen: Observation): boolean {

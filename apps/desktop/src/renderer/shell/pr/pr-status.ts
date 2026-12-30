@@ -176,6 +176,21 @@ export function prLocalStatus(
   };
 }
 
+/** The bar prioritizes the next local action. The shared mark still warns about GitHub blockers. */
+export function prMarkKind(kind: string, { pr, checks }: PrStatusInputs, waitForAllChecks: boolean): string | undefined {
+  if (!pr || pr.state !== "ready") return kind;
+  if (pr.mergeableState === "dirty") return "merge-conflicts";
+  if (pr.reviewDecision === "changes_requested" ||
+      checks?.checks?.some(check => check.required && checkOutcome(check) === "failed")) return "unable-to-merge";
+  // While GitHub computes mergeability keep the last mark, which may differ from the bar's last action.
+  if (kind === "checking" && !(waitForAllChecks && checks?.partial)) return undefined;
+  if (kind === "ready-to-merge") {
+    if (pr.reviewDecision === "review_required") return "review-required";
+    if (checks?.pending || checks?.checks?.some(check => checkOutcome(check) === "waiting")) return "checks-pending";
+  }
+  return kind;
+}
+
 const commits = (n: number) => (n === 1 ? "commit" : "commits");
 
 // Button factories — keep labels/variants in one place.
