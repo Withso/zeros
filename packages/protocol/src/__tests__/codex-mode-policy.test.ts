@@ -42,6 +42,13 @@ describe("Codex managed mode resolution", () => {
     expect(codexModePolicy("full-access", { allowedApprovalPolicies: [different, "never"] }).approvalPolicy).toBe("never");
   });
 
+  it.each([["auto_review"], ["guardian_subagent"], ["unknown"]])("requires the user route for granular approvals even with reviewer %s", reviewer => {
+    const requirements = { allowedApprovalsReviewers: [reviewer] };
+    expect(codexModePolicy("full-access", requirements).approvalPolicy).toBe("never");
+    const granular = codexModePolicy("full-access").approvalPolicy;
+    expect(codexModeAllowed("full-access", { ...requirements, allowedApprovalPolicies: [granular] })).toBe(false);
+  });
+
   it("rejects malformed granular approval entries", () => {
     const requirements = { allowedApprovalPolicies: [{ granular: {} }], allowedSandboxModes: null };
     expect(codexModeAllowed("auto-edit", requirements)).toBe(false);

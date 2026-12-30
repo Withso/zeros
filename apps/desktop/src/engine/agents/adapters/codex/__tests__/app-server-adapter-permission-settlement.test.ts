@@ -343,6 +343,22 @@ describe("codex permission settlement receipts", () => {
     await adapter.prompt({ sessionId: session.sessionId, prompt: TEXT });
   });
 
+  it("settles a late Full access child's tool and command after the parent ends without cards", async () => {
+    const { adapter, emit } = makeAdapter();
+    const { session } = await adapter.newSession({ cwd: "/tmp/proj", env: { ZEROS_PERMISSION_MODE: "full-access" } });
+    await adapter.prompt({ sessionId: session.sessionId, prompt: TEXT });
+    await adapter.setMode({ sessionId: session.sessionId, modeId: "ask" });
+    const child = { threadId: "child", turnId: "late" };
+    raiseApproval("cmd", "item/commandExecution/requestApproval", { ...child, itemId: "cmd", command: "fixture" });
+    rt.bootOptions!.onUserInputRequest!({ method: "mcpServer/elicitation/request", questionId: "tool", rpcRequestId: "tool",
+      params: { ...child, mode: "form", message: "Use tool?", requestedSchema: { type: "object", properties: {} },
+        _meta: { codex_approval_kind: "mcp_tool_call" } } });
+    expect(emit.onPermissionRequest).not.toHaveBeenCalled();
+    expect(emit.onQuestionRequest).not.toHaveBeenCalled();
+    expect(rt.respondCalls).toEqual([{ permissionId: "cmd", response: { decision: "decline" } }]);
+    expect(rt.userInputCalls).toMatchObject([{ questionId: "tool", response: { action: "accept" } }]);
+  });
+
   it("boots in the permission mode selected before session bind", async () => {
     const { adapter } = makeAdapter();
     const { session } = await adapter.newSession({

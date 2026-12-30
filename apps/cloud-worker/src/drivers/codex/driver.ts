@@ -17,7 +17,7 @@ import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
 import { WorkspaceError } from "../../workspace/scope";
 import { unsupportedInputNotice } from "../shared/unsupported-input";
-import { CLOUD_INPUT_TIMEOUT_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
+import { CLOUD_INPUT_TIMEOUT_MS, MCP_INPUT_BUDGET_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
 import { answerMcpElicitation, codexFullAccessElicitation, buildMcpElicitationQuestion, mcpElicitationAuditInput, type McpElicitationRequestLike } from "@zeros/protocol/mcp-elicitation";
 import { driverTiming } from "../../agent-timings";
 import { JsonRpcProcess, RpcError } from "../shared/json-rpc-process";
@@ -25,10 +25,8 @@ import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environme
 import { CodexEventMapper } from "./event-mapper";
 import { WORKSPACE_TOOLS_MCP_KEY, WORKSPACE_TOOL_TIMEOUT_MS } from "../../mcp/workspace-tools";
 import { CodexBackgroundWork } from "./background-work";
-/** D52: the worker gateway asks the chat before a user server's tool set to
- * Ask runs, so Codex does not ask again; and it waits as long as that card
- * may (CLOUD_INPUT_TIMEOUT_MS) plus a tool's own two minutes, not its 300 s. */
-const GATEWAY_TOOL_APPROVAL = { default_tools_approval_mode: "approve", tool_timeout_sec: CLOUD_INPUT_TIMEOUT_MS / 1000 + 120 } as const;
+// The gateway owns tool approval and counts only active work toward the two minutes.
+const GATEWAY_TOOL_APPROVAL = { default_tools_approval_mode: "approve", tool_timeout_sec: MCP_INPUT_BUDGET_MS / 1000 + 120 } as const;
 
 export const CODEX_VERSION = "0.180.0";
 
@@ -44,7 +42,6 @@ interface CodexOptions {
 }
 
 interface Turn {
-  policy: ReturnType<typeof codexModePolicy>;
   input: ReturnType<typeof nativeInput>;
   review?: boolean;
   retryTimer?: ReturnType<typeof setTimeout>;
@@ -96,6 +93,8 @@ export class CodexDriver implements Driver {
   private fastCatalogAvailable = false;
   private loggedFastCatalogUnavailable = false;
   private active?: Turn;
+  // A child can still issue requests after the parent has completed.
+  private lastApprovalPolicy?: ReturnType<typeof codexModePolicy>["approvalPolicy"];
   private prompting = false;
   private lastTurnId?: string;
   /** A user's thread/compact/start: Codex runs it as its own native turn. */
@@ -168,13 +167,14 @@ export class CodexDriver implements Driver {
         throw new WorkspaceError("invalid-params", codexPolicyBlockedMessage(this.policyRequirements,
           codexAnyModeAllowed(this.policyRequirements, ["read-only", "full-access"]) && (requestedMode === "read-only" || requestedMode === "full-access") ? requestedMode : undefined));
       this.modeId = startMode;
-      const { approvalPolicy, sandboxMode } = codexModePolicy(startMode, this.policyRequirements);
+      const reviewer = codexApprovalsReviewer(this.policyRequirements, input.model, startMode);
+      const { approvalPolicy, sandboxMode } = codexModePolicy(startMode, this.policyRequirements, reviewer);
       const response = await this.rpc.request<{ thread: { id: string }; model?: string }>(input.nativeSessionId ? "thread/resume" : "thread/start", {
         ...(input.nativeSessionId ? { threadId: input.nativeSessionId, excludeTurns: true } : {}),
         cwd: input.cwd, ...(input.model ? { model: input.model } : {}),
         developerInstructions: cloudAgentInstructions(input),
         modelProvider: "zeros_proxy", approvalPolicy, sandbox: sandboxMode,
-        ...codexApprovalsReviewer(this.policyRequirements, input.model),
+        ...reviewer,
         ...(input.mcpServers ? { config: { mcp_servers: Object.fromEntries(Object.entries(input.mcpServers).map(([name, server]) => [name, { url: server.url, http_headers: server.headers,
           ...(name === WORKSPACE_TOOLS_MCP_KEY ? { tool_timeout_sec: WORKSPACE_TOOL_TIMEOUT_MS / 1000 } : GATEWAY_TOOL_APPROVAL) }])) } } : {}),
       });
@@ -227,7 +227,7 @@ export class CodexDriver implements Driver {
       throw new WorkspaceError("agent-unavailable", "Fast is unavailable for this request. Try again later or turn Fast off.");
     if (review && frozenSpeed === "off" && this.input?.reviewFast)
       throw new WorkspaceError("agent-unavailable", "This review requires Fast. Change the review settings and try again.");
-    const turn: Turn = { policy: codexModePolicy(this.modeId, this.policyRequirements), review, input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort,
+    const turn: Turn = { review, input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort,
       fastTier, speedPinned: frozenSpeed !== undefined, stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
     this.active = turn; this.prompting = true;
     const reviewSettings = review ? this.reviewSettings() : undefined;
@@ -290,6 +290,9 @@ export class CodexDriver implements Driver {
     this.fileEditPathsByItemId.clear();
     this.mapper!.startTurn({ allowRetryBeforeOutput: allowRetry, retrying: !allowRetry });
     if (allowRetry) driverTiming(this.input, "turn_sent");
+    const reviewer = codexApprovalsReviewer(this.policyRequirements, turn.model ?? this.model, this.modeId);
+    const { approvalPolicy, sandboxPolicy } = codexModePolicy(this.modeId, this.policyRequirements, reviewer);
+    if (!turn.review) this.lastApprovalPolicy = approvalPolicy;
     void this.rpc!.request<{ turn: { id: string; status?: string } }>(turn.review ? "review/start" : "turn/start", turn.review ? {
       threadId: this.nativeSessionId, target: { type: "uncommittedChanges" }, delivery: "inline",
     } : {
@@ -301,8 +304,7 @@ export class CodexDriver implements Driver {
       ...(turn.model ? { collaborationMode: { mode: "default", settings: {
         model: turn.model, reasoning_effort: turn.effort ?? null, developer_instructions: null,
       } } } : {}),
-      approvalPolicy: turn.policy.approvalPolicy, sandboxPolicy: turn.policy.sandboxPolicy,
-      ...codexApprovalsReviewer(this.policyRequirements, turn.model ?? this.model),
+      approvalPolicy, sandboxPolicy, ...reviewer,
     }).then((response) => {
       if (this.active !== turn) return;
       if (typeof response?.turn?.id !== "string" || !response.turn.id) throw new Error("Codex returned an invalid turn.");
@@ -593,10 +595,11 @@ export class CodexDriver implements Driver {
     // Codex can correlate an MCP question to a thread but report a null turn id.
     const current = running && sameThread && (p.turnId === undefined || (elicitation && p.turnId === null) || p.turnId === turn.id);
     if (current && (question || approval || (elicitation && input.onQuestion))) this.mapper!.disallowTurnRetry();
-    if (running && typeof turn.policy.approvalPolicy === "object") {
+    const child = this.state === "ready" && !sameThread && typeof p.threadId === "string" && !turn?.stopping;
+    if ((current || child) && typeof this.lastApprovalPolicy === "object") {
       if (approval) return defaultCodexApprovalResponse(method, "decline");
       // Child threads can use tools, but only the owning thread can show a question.
-      if (elicitation && (current || !sameThread)) {
+      if (elicitation) {
         const response = codexFullAccessElicitation(p);
         if (response) return response;
       }

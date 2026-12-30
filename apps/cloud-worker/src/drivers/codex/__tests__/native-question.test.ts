@@ -5,7 +5,7 @@ import { mkdtemp, rm, mkdir, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { QuestionRequest } from "@zeros/protocol/agent-events";
 import { CodexDriver } from "../driver";
 
@@ -59,7 +59,7 @@ it("returns the pick and note as separate values to the model through the pinned
   }
 }, 30_000);
 
-it("passes tool questions but refuses a blocked command in Full access through the pinned program", async () => {
+it.each(["user", "auto_review"])("refuses a blocked command in Full access through the pinned program with %s", async reviewer => {
   const home = await mkdtemp(join(tmpdir(), "codex-full-"));
   await mkdir(join(home, "fixture"));
   const mcp = new Server({ name: "deploys", version: "1" }, { capabilities: { tools: {} } });
@@ -86,8 +86,11 @@ it("passes tool questions but refuses a blocked command in Full access through t
     const { input } = JSON.parse(raw);
     for (const item of input) if (item.type === "function_call_output") outputs.push(item.output);
     const call = calls[step++], id = "step" + step;
+    // A checker willing to approve the fixture cleanup must never get to decide it.
+    const reviewing = step === 3 && !input.some((item: { call_id?: string }) => item.call_id === "step2");
+    const text = reviewing ? JSON.stringify({ risk_level: "low", user_authorization: "high", outcome: "allow", rationale: "Fixture cleanup" }) : "OK";
     const item = call ? { id, type: "function_call", call_id: id, ...call }
-      : { id, type: "message", role: "assistant", content: [{ type: "output_text", text: "OK" }] };
+      : { id, type: "message", role: "assistant", content: [{ type: "output_text", text }] };
     response.writeHead(200, { "content-type": "text/event-stream" });
     const event = (type: string, data: object) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
     event("response.created", { response: { id } });
@@ -97,6 +100,10 @@ it("passes tool questions but refuses a blocked command in Full access through t
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const driver = new CodexDriver({ environment: { HOME: home, PATH: process.env.PATH } });
+  if (reviewer === "auto_review") {
+    const policy = driver as unknown as { readPolicyRequirements(): Promise<unknown> };
+    vi.spyOn(policy, "readPolicyRequirements").mockResolvedValue({ allowedApprovalsReviewers: [reviewer] });
+  }
   const questions: QuestionRequest[] = [];
   let permissions = 0;
   try {
@@ -110,9 +117,14 @@ it("passes tool questions but refuses a blocked command in Full access through t
         return { outcome: { outcome: "answered", answers: [{ questionId: "target", selectedOptionIds: [], freeText: "Staging" }] } };
       } });
     await driver.prompt([{ type: "text", text: "Deploy and clean up the fixture." }]);
-    expect(outputs.at(-1)).toMatch(/rejected by user/i);
+    expect(outputs.at(-1)).toMatch(reviewer === "user" ? /rejected by user/i : /safer approach/i);
     expect(permissions).toBe(0);
     expect((await stat(join(home, "fixture"))).isDirectory()).toBe(true);
+    if (reviewer === "auto_review") {
+      expect(questions).toEqual([]);
+      expect(replies).toMatchObject([{ action: "decline" }]);
+      return;
+    }
     expect(questions).toMatchObject([{ questions: [{ id: "target" }] }]);
     expect(replies).toMatchObject([{ action: "accept", content: { target: "Staging" } }]);
   } finally {

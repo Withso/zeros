@@ -68,7 +68,11 @@ interface CodexPermissionPolicy {
 
 export type CodexPermissionModeId = "ask" | "auto-edit" | "full-access" | "read-only";
 
-export function codexModePolicy(modeId: CodexPermissionModeId, requirements?: CodexPolicyRequirements | null): CodexPermissionPolicy {
+export function codexModePolicy(
+  modeId: CodexPermissionModeId,
+  requirements?: CodexPolicyRequirements | null,
+  reviewer: { approvalsReviewer?: CodexApprovalsReviewer } = codexApprovalsReviewer(requirements, null, modeId),
+): CodexPermissionPolicy {
   switch (modeId) {
     case "ask":
       return {
@@ -98,7 +102,10 @@ export function codexModePolicy(modeId: CodexPermissionModeId, requirements?: Co
       };
     case "full-access":
       return {
-        approvalPolicy: allowsMcpQuestions(requirements?.allowedApprovalPolicies) ? { granular: { ...MCP_QUESTIONS } } : "never",
+        // A native checker can approve commands blocked under "never".
+        // Only the user route lets the adapter decline them first.
+        approvalPolicy: reviewer.approvalsReviewer === "user" && allowsMcpQuestions(requirements?.allowedApprovalPolicies)
+          ? { granular: { ...MCP_QUESTIONS } } : "never",
         sandboxMode: "danger-full-access",
         sandboxPolicy: { type: "dangerFullAccess" },
       };

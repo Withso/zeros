@@ -169,6 +169,10 @@ input.on("line", async (line) => {
       }
       if (mode.startsWith("retry-exhausted")) {
         if (nextTurn === 2 && !["retry-exhausted-twice", "retry-exhausted-after-output"].includes(mode)) {
+          if (mode === "retry-exhausted-policy") {
+            text(JSON.stringify({ approvalPolicy: params.approvalPolicy, sandboxPolicy: params.sandboxPolicy }));
+            complete(); return;
+          }
           text("connected");
           if (mode === "retry-exhausted-check-history") text(` (${userInputs.size} native input)`);
           complete(); return;

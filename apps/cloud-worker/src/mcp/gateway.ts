@@ -14,7 +14,7 @@ import { reportMcpProgress, type McpProgressToken } from "@zeros/protocol/mcp-pr
 import { McpHttpLauncher, resolveMcpCwd } from "./launcher";
 import { limitMcpResponse, MAX_MCP_RESPONSE_BYTES } from "./response-limit";
 import { mcpFailure, mcpFailureError } from "./failure";
-import { CLOUD_INPUT_TIMEOUT_MS } from "../drivers/shared/native-input";
+import { CLOUD_INPUT_TIMEOUT_MS, MCP_INPUT_BUDGET_MS } from "../drivers/shared/native-input";
 import { McpRuntimeActivity } from "./runtime-activity";
 import { mcpToolMode, type McpToolApprovalRequest, type McpToolDecision, type McpToolMode } from "./tool-permissions";
 
@@ -290,7 +290,7 @@ export class McpGateway {
           if (clock) calls.add(clock);
           try {
             const signal = clock ? AbortSignal.any([extra.signal, clock.signal]) : extra.signal;
-            const result = await session.client.request(request, ResultSchema, { signal, timeout: clock ? timeout + CLOUD_INPUT_TIMEOUT_MS : timeout,
+            const result = await session.client.request(request, ResultSchema, { signal, timeout: clock ? timeout + MCP_INPUT_BUDGET_MS : timeout,
               // The SDK sends the server a token of its own, so each update goes back under the agent's.
               ...(token === undefined ? {} : { onprogress: (progress: Progress) => {
                 quiet();

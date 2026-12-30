@@ -77,24 +77,31 @@ describe("worker MCP gateway", () => {
     finally { release(); await call; }
   });
 
-  it("excludes human time from a tool call and resumes its deadline after the answer", async () => {
+  it.each([
+    { questions: 2, workAfter: 35_000, succeeds: true },
+    { questions: 2, workAfter: 45_000, succeeds: false },
+    { questions: 7, workAfter: 0, succeeds: false },
+  ])("bounds work and cumulative human time across repeated questions (%j)", async ({ questions, workAfter, succeeds }) => {
     const f = await runtimeFixture();
-    const options = { timeout: 20 * 60_000 };
+    const options = { timeout: 90 * 60_000 };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     f.client.setRequestHandler(ElicitRequestSchema, async () => {
-      vi.advanceTimersByTime(180_000);
+      vi.advanceTimersByTime(10 * 60_000);
       return { action: "accept", content: { target: "Staging" } };
     });
-    f.remote.servers[0].setRequestHandler(CallToolRequestSchema, async request => {
+    f.remote.servers[0].setRequestHandler(CallToolRequestSchema, async () => {
       vi.advanceTimersByTime(80_000);
-      const answer = await f.remote.servers[0].elicitInput({ message: "Where?", requestedSchema: {
+      const ask = () => f.remote.servers[0].elicitInput({ message: "Where?", requestedSchema: {
         type: "object", properties: { target: { type: "string" } },
       } }, options);
-      vi.advanceTimersByTime(request.params.arguments?.stall ? 45_000 : 35_000);
+      for (let i = 1; i < questions; i++) await ask();
+      const answer = await ask();
+      vi.advanceTimersByTime(workAfter);
       return { content: [{ type: "text", text: String(answer.content?.target) }] };
     });
-    await expect(f.client.callTool({ name: "allowed" }, undefined, options)).resolves.toMatchObject({ content: [{ text: "Staging" }] });
-    await expect(f.client.callTool({ name: "allowed", arguments: { stall: true } }, undefined, options)).rejects.toThrow("could not complete");
+    const result = f.client.callTool({ name: "allowed" }, undefined, options);
+    if (succeeds) await expect(result).resolves.toMatchObject({ content: [{ text: "Staging" }] });
+    else await expect(result).rejects.toThrow("could not complete");
   });
 
   it("counts a server request over the idle stream until the native reply settles", async () => {

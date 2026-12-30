@@ -95,6 +95,16 @@ describe("Codex driver with an offline app-server process", () => {
     expect(severities).toEqual(["warning", "error"]);
   });
 
+  it("dispatches the retry in Plan when the mode changes during the retry delay", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    const pending = driver.prompt(content("retry-exhausted-policy"));
+    await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "error_notice")).toBe(true);
+    await driver.setMode("read-only");
+    await pending;
+    expect(JSON.parse(prose(events))).toEqual({ approvalPolicy: "on-request", sandboxPolicy: { type: "readOnly", networkAccess: false } });
+  });
+
   it("cancels a pending extra attempt during the retry delay", async () => {
     const { driver, events } = setup();
     await driver.open(openInput);
@@ -204,7 +214,7 @@ describe("Codex driver with an offline app-server process", () => {
     await driver.open({ ...openInput, mcpServers });
     await driver.prompt(content("mcp-configuration"));
     expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: { tools: { url: mcpServers.tools.url, http_headers: { Authorization: "[redacted]" },
-      default_tools_approval_mode: "approve", tool_timeout_sec: 1020 } } }, secretInArgs: false });
+      default_tools_approval_mode: "approve", tool_timeout_sec: 3720 } } }, secretInArgs: false });
   });
 
   // D52: the worker gateway asks for tools set to Ask, so Codex does not ask
@@ -219,7 +229,7 @@ describe("Codex driver with an offline app-server process", () => {
     await driver.prompt(content("mcp-configuration"));
     expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: {
       fixture_33333333333343338333333333333333: { url: mcpServers.fixture_33333333333343338333333333333333.url, http_headers: { Authorization: "[redacted]" },
-        default_tools_approval_mode: "approve", tool_timeout_sec: 1020 },
+        default_tools_approval_mode: "approve", tool_timeout_sec: 3720 },
       zeros_workspace: { url: mcpServers.zeros_workspace.url, http_headers: { Authorization: "[redacted]" }, tool_timeout_sec: expect.any(Number) },
     } }, secretInArgs: false });
   });
