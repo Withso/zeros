@@ -196,8 +196,10 @@ export class Tab {
   private missed: { port: number | null; why: PageRefused } | null = null;
   /** What its tab said of the page that is still there while another is asked for. */
   private before: Pick<RemotePageState, "url" | "title" | "favicon"> | null = null;
-  /** Its address gave a file to save or nothing, and no page. */
+  /** Its address gave a file to save or nothing, or the person stopped it before there was a page. */
   private gave = false;
+  /** The person stopped it, and has asked for nothing since. */
+  private stopped = false;
   private place: PagePlace | null = null;
   private window: PageWindow | null = null;
   private full = false;
@@ -369,7 +371,7 @@ export class Tab {
       const asked = this.doing !== null || !this.stands;
       this.doing = this.held = null;
       this.leaving = false;
-      if (!isSameDocument) { this.missed = null; this.gave = false; }
+      if (!isSameDocument) { this.missed = null; this.gave = this.stopped = false; }
       this.set({ holds: false, ...(!isSameDocument && { loading: true, arriving: true, signIn: null }) });
       if (!isSameDocument) this.waitFor(asked);
     });
@@ -491,7 +493,7 @@ export class Tab {
     else this.reopens();
   }
 
-  /** By itself. A file that came isn't fetched once more for that: only the person asks for it again. */
+  /** By itself. A file that came isn't fetched once more for that, nor what was stopped: only the person asks for it again. */
   private reopens(): void {
     if (this.gave) return this.set({ failed: null, refused: null });
     this.tabs.deps.downloads()?.renew(this.name);
@@ -550,20 +552,22 @@ export class Tab {
   sent(): void { this.tabs.deps.downloads()?.send(this.name); }
   back(): void { this.sent(); this.does(() => this.contents?.navigationHistory.goBack()); }
   forward(): void { this.sent(); this.does(() => this.contents?.navigationHistory.goForward()); }
-  reload(hard: boolean): void { this.sent(); this.gave = false; this.renew(hard); }
+  reload(hard: boolean): void { this.sent(); this.gave = this.stopped = false; this.renew(hard); }
   /** Its computer is back, or the person asked. */
   renew(hard = false): void {
     const { state: { failed, refused } } = this;
     if (!this.contents || !this.stands || failed !== null || refused) this.reopens();
-    else {
+    else if (!this.stopped) {
       this.tabs.deps.downloads()?.renew(this.name);
       this.does(() => hard ? this.contents?.reloadIgnoringCache() : this.contents?.reload());
     }
   }
   stop(): void {
-    const { arriving, refused } = this.state;
+    const { arriving, loading, refused } = this.state;
     this.turn += 1;
     this.doing = null;
+    if (loading) this.stopped = true;
+    if (arriving && !this.stands) this.gave = true;
     // That computer was away the last time. Said any longer, it would be asked for again.
     this.set({ loading: false, ...(arriving && this.stays()), arriving: false, ...(arriving && refused?.why === "offline" && { refused: null }) });
     // It says at once that it stopped, which would read like a file that came.

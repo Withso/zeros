@@ -533,8 +533,56 @@ it("asks no more by itself for a page that the person stopped", async () => {
     return [refused?.why, loading, arriving, loads() - before];
   };
   expect(await stops("offline")).toEqual([undefined, false, false, 0]);
-  // Anything else it says goes on being true.
-  expect(await stops("paused")).toEqual(["paused", false, false, 1]);
+  // Anything else it says goes on being true, and once it isn't, only the person asks again.
+  expect(await stops("paused")).toEqual(["paused", false, false, 0]);
+  expect((await w.state()).refused).toBeNull();
+});
+
+it("leaves a page that the person stopped alone when its computer is back or its workspace changes", async () => {
+  const url = "http://localhost:5173/", asked = (w: ReturnType<typeof world>) => w.views.flatMap(({ calls }) => calls).filter(call => /^load|^reload/.test(call)).length;
+  for (const early of [true, false]) {
+    const w = world(), quiet = { url, stands: false, loading: false, arriving: false, failed: null, refused: null };
+    // Before there is anything of it, or while its server thinks.
+    if (early) w.tabs.open(owner, { ...at, url }); else (await w.open(url)).page.starts(url);
+    w.tab().stop();
+    await w.state();
+    const before = asked(w);
+    w.tab().renew();
+    w.tabs.moved("studio", ["shop"], []);
+    await w.state();
+    w.allow(() => true);
+    w.tabs.moved("studio", ["shop"], []);
+    await w.state();
+    expect([asked(w) - before, await w.state()]).toEqual([0, expect.objectContaining(quiet)]);
+    // The person asks for it, and it's in the right session.
+    w.tab().reload(false);
+    await vi.waitFor(() => expect(asked(w) - before).toBe(1));
+    expect(w.opened.at(-1)!.home.closedOff).toBe("shop");
+  }
+});
+
+it("doesn't load a page anew that stands and was stopped, until the person goes on in it", async () => {
+  const url = "http://localhost:5173/", { w, page } = await idle(url), reloads = () => page.calls.filter(call => call === "reload").length;
+  page.starts(url);
+  w.tab().stop();
+  w.tab().renew();
+  expect([reloads(), await w.state()]).toEqual([0, expect.objectContaining({ url, stands: true, loading: false })]);
+  // By Reload, and by a link in it.
+  w.tab().reload(false);
+  expect(reloads()).toBe(1);
+  page.starts(url);
+  w.tab().stop();
+  page.starts(`${url}cart`);
+  page.comes(`${url}cart`);
+  page.settles();
+  w.tab().renew();
+  expect(reloads()).toBe(2);
+  // Where the workspace becomes closed off it can't stay as it is, and what the person sees doesn't just go.
+  page.starts(url);
+  w.tab().stop();
+  w.allow(() => true);
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(() => expect(w.views[1]?.calls).toContain(`load ${url}cart`));
 });
 
 it("tells the end of a pause to a page that isn't on its way only", async () => {
