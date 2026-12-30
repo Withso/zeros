@@ -106,10 +106,26 @@ it("reports suppression for every kind when a chat is on screen in the focused w
   notify.dispose();
 });
 
-it("groups simultaneous Local finishes after focus checks, leaving the first eligible chat clickable", async () => {
+it.each(["finished", "failed"])("keeps each person's %s alert independent of nearby helper alerts", async kind => {
   vi.useFakeTimers();
   const notify = installNotifyUser();
-  const send = (chatId: string) => invoke("notify_user_agent", { chatId, workspaceName: "Worktree", kind: "finished" });
+  const send = (chatId: string, agentStarted?: boolean) =>
+    invoke("notify_user_agent", { chatId, workspaceName: "Worktree", kind, agentStarted });
+  try {
+    await send("first");
+    await send("helper", true);
+    vi.advanceTimersByTime(2_000);
+    await send("second", false);
+    await send("another-helper", true);
+    await send("third");
+    expect(h.open.map(n => n.id)).toEqual(["local:first", "local:helper", "local:second", "local:third"]);
+  } finally { notify.dispose(); vi.useRealTimers(); }
+});
+
+it("groups simultaneous Local helper finishes after focus checks, leaving the first eligible chat clickable", async () => {
+  vi.useFakeTimers();
+  const notify = installNotifyUser();
+  const send = (chatId: string) => invoke("notify_user_agent", { chatId, workspaceName: "Worktree", kind: "finished", agentStarted: true });
   try {
     h.focused = true;
     invoke("notify_user_view", { chats: ["local:visible"] });
@@ -128,13 +144,14 @@ it("groups simultaneous Local finishes after focus checks, leaving the first eli
 
 it("groups followed questions separately from finishes and ordinary approvals, resetting on account switch", async () => {
   const notify = installNotifyUser();
-  const ask = (chatId: string) => invoke("notify_user_agent", { chatId, workspaceName: "Worktree", kind: "answer", followedQuestion: true });
+  const ask = (chatId: string) => invoke("notify_user_agent", { chatId, workspaceName: "Worktree", kind: "answer", agentStarted: true, followedQuestion: true });
   try {
     await ask("one");
     await ask("two");
+    await invoke("notify_user_agent", { chatId: "personal", workspaceName: "Worktree", kind: "answer", followedQuestion: true });
     await invoke("notify_user_agent", { chatId: "three", workspaceName: "Worktree", kind: "approval" });
     await invoke("notify_user_agent", { chatId: "four", workspaceName: "Worktree", kind: "finished" });
-    expect(h.open.map(n => n.id)).toEqual(["local:one", "local:three", "local:four"]);
+    expect(h.open.map(n => n.id)).toEqual(["local:one", "local:personal", "local:three", "local:four"]);
     sessionChanged("next");
     await ask("five");
     expect(h.open.at(-1)?.id).toBe("local:five");

@@ -1,4 +1,4 @@
-import { localAlertBursts } from "../../shared/local-agent-alerts";
+import { localAlertBurstKind, localAlertBursts } from "../../shared/local-agent-alerts";
 import { cloudWorkspaceDocumentTitle } from "../../shared/workspace-title";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -227,9 +227,9 @@ export function installNotifyUser(): {
           typeof args.organizationId !== "string" || !UUID.test(args.organizationId)) throw new Error("Invalid notification.");
       target = { chatId, workspaceId: args.workspaceId, organizationId: args.organizationId };
     }
-    const burst = !target.workspaceId && (kind === "finished" || kind === "failed" || (kind === "answer" && args.followedQuestion === true));
+    const burst = target.workspaceId ? undefined : localAlertBurstKind(kind, args.agentStarted === true, args.followedQuestion === true);
     return show(target, text(args.workspaceName, 120, true), notifyUserBody(agentMessages[kind], chatTitle(args.chatTitle)),
-      turnKey(args.turnId), undefined, burst ? kind : undefined);
+      turnKey(args.turnId), undefined, burst);
   });
   /** The bridge path: an attached app saw the worker's `attention` update. */
   setCommand("notify_user_attention", (args, event) => {

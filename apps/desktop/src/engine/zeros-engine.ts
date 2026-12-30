@@ -9471,8 +9471,8 @@ export class ZerosEngine {
         sessionId: prompt.sessionId,
         update: {
           sessionUpdate: "turn_state",
-          ...((state === "completed" || state === "failed") && prompt.chatId &&
-            this.localOrchestration?.service.reportsToAgent(prompt.chatId, "done", prompt.turnId) ? { reportsToAgent: true } : {}),
+          ...((state === "completed" || state === "failed") && prompt.chatId
+            ? this.localOrchestration?.service.localAlertHints(prompt.chatId, "done", prompt.turnId) : {}),
           turnId: prompt.turnId,
           state,
           startedAt: prompt.startedAt,

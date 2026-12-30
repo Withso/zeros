@@ -2083,14 +2083,20 @@ export class LocalOrchestrationService {
       (follow.turnId === LOCAL_FOLLOW_HELD || (own && (!follow.turnId || follow.turnId === turnId))));
   }
 
-  /** Read before onTurnTerminal consumes a one-turn follow. */
   reportsToAgent(chatId: string, event: "done" | "question", turnId?: string): boolean {
+    return this.localAlertHints(chatId, event, turnId).reportsToAgent === true;
+  }
+
+  /** Read before onTurnTerminal consumes a one-turn follow. A side chat can have a parent without an agent creation request. */
+  localAlertHints(chatId: string, event: "done" | "question", turnId?: string): { agentStarted?: true; reportsToAgent?: true } {
     try {
+      if (!getLocalLink(chatId)?.createdRequestId) return {};
       const follows = event === "question" ? localFollowersOf(chatId).filter(follow => follow.events.includes("question"))
         : turnId ? this.followsDone(chatId, turnId) : [];
-      return follows.some(follow => !isHumanStopped(follow.followerChatId) && this.noteAllowed(follow.followerChatId, chatId));
+      const reports = follows.some(follow => !isHumanStopped(follow.followerChatId) && this.noteAllowed(follow.followerChatId, chatId));
+      return reports ? { agentStarted: true, reportsToAgent: true } : { agentStarted: true };
     } catch {
-      return false;
+      return {};
     }
   }
 

@@ -17,6 +17,11 @@ export function localAgentAlertDelay(kind: AgentNotificationKind, hints: {
   return kind === "answer" && hints.localAlertAt !== undefined ? Math.max(0, hints.localAlertAt - Date.now()) : 0;
 }
 
+export function localAlertBurstKind(kind: AgentNotificationKind, agentStarted: boolean, followedQuestion: boolean): AgentNotificationKind | undefined {
+  if (!agentStarted) return;
+  if (kind === "finished" || kind === "failed" || (kind === "answer" && followedQuestion)) return kind;
+}
+
 /** Only eligible banners join a burst. The first chat keeps its click target. */
 export function localAlertBursts() {
   const first = new Map<AgentNotificationKind, { chatId: string; at: number }>();

@@ -600,6 +600,8 @@ export interface SafetyReviewRetryAvailabilityUpdate {
  * standardizes the enclosing execution route without a protocol bump. */
 export interface TurnStateUpdateNotification {
   sessionUpdate: "turn_state";
+  /** A Local agent created the chat. Absent on older engines and person-created chats. */
+  agentStarted?: boolean;
   /** A Local follower receives this result. */
   reportsToAgent?: boolean;
   /** Opening user-message id; identical to the durable turn-row key. */

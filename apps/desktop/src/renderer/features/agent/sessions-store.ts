@@ -1116,6 +1116,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
       activity?: AgentSessionState["backgroundActivity"];
       state?: "running" | "completed" | "failed" | "cancelled";
       turnId?: string;
+      agentStarted?: boolean;
       reportsToAgent?: boolean;
       stopReason?: AgentSessionState["lastStopReason"];
       /** Team sharing: on a running turn_state, the person it acts as. */
@@ -1258,6 +1259,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
           failure: null,
           lastStopReason: null,
           turnFailed: false,
+          agentStarted: false,
           reportsToAgent: false,
           foregroundTurnId: upd.turnId ?? slot.foregroundTurnId,
           ...(slot.cloudPromptPending ? { cloudPromptPending: false } : {}),
@@ -1285,6 +1287,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
               lastStopReason:
                 upd.state === "cancelled" ? "cancelled" : (upd.stopReason ?? null),
               turnFailed: upd.state === "failed",
+              agentStarted: upd.agentStarted === true,
               reportsToAgent: upd.reportsToAgent === true,
               foregroundTurnId: upd.turnId ?? slot.foregroundTurnId,
               ...(slot.cloudPromptPending ? { cloudPromptPending: false } : {}),

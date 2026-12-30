@@ -169,6 +169,7 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
   const { sessions, pendingLocalTurns } = useSessionsStore.getState();
   const followedQuestion = !target.workspaceId && kind === "answer" &&
     sessions[chatId]?.pendingQuestions.find(q => q.request.blocking)?.request.localAlertAt !== undefined;
+  const agentStarted = followedQuestion || (!target.workspaceId && sessions[chatId]?.agentStarted);
   const turnId = target.workspaceId || followedQuestion ? pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId : undefined;
   const settle = (shown: boolean) => {
     if (alertedTurns.get(chatId) !== claim) return;
@@ -185,6 +186,7 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
     notifyAgent(chatId, slot.cwd, next);
   };
   void nativeInvoke<boolean>("notify_user_agent", {
+    ...(agentStarted ? { agentStarted: true } : {}),
     ...(followedQuestion ? { followedQuestion: true } : {}),
     ...target, workspaceName: workspaceName?.slice(0, 120) ?? "", ...optionalChatTitle(chatId), kind,
     ...(turnId ? { turnId } : {}),

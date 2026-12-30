@@ -276,6 +276,23 @@ describe("NotifyUser in the renderer", () => {
     expect(open.mock.calls).toEqual([[{ scheme: "zeros", kind: "workspace", id: "ws_a", source: "notification" }]]);
   });
 
+  it("passes helper origin only for marked Local completions and treats missing hints as personal", () => {
+    const store = useSessionsStore.getState(), stop = startNotifyUser();
+    const id = "origin", sessionId = "origin-execution";
+    try {
+      store.patchSession(id, { cwd: "/repo", sessionId, status: "streaming", agentId: "claude" });
+      const turn = (turnId: string, state: "running" | "completed", agentStarted?: boolean) =>
+        store.applyBridgeUpdate({ sessionId, update: { sessionUpdate: "turn_state", turnId, startedAt: 1, state, agentStarted } });
+      turn("one", "completed", true);
+      turn("two", "running");
+      turn("two", "completed");
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args)).toEqual([
+        { chatId: id, workspaceName: "", kind: "finished", agentStarted: true },
+        { chatId: id, workspaceName: "", kind: "finished" },
+      ]);
+    } finally { stop(); }
+  });
+
   it("keeps a reporting helper quiet at completion without silencing the next turn", () => {
     const store = useSessionsStore.getState(), stop = startNotifyUser();
     const id = "helper-finish", sessionId = "helper-execution";
@@ -340,7 +357,7 @@ describe("NotifyUser in the renderer", () => {
       store.patchSession("replaced", { foregroundTurnId: "next" });
       vi.advanceTimersByTime(1_000);
       expect(state.invokes.filter(call => call.cmd === "notify_user_agent")).toMatchObject([
-        { args: { chatId: "replayed", kind: "answer", turnId: "replayed", followedQuestion: true } },
+        { args: { chatId: "replayed", kind: "answer", turnId: "replayed", agentStarted: true, followedQuestion: true } },
       ]);
     } finally { stop(); vi.useRealTimers(); }
   });
