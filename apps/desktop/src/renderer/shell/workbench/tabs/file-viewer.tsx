@@ -135,6 +135,7 @@ import type { SkillSource } from "../../../platform/skill-source";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { FileMediaPreview } from "./file-media-preview";
 import { MarkdownPreview } from "./markdown-preview";
+import { fileText, useGoneFile } from "@/renderer/features/command-runs/file-runs";
 import { HtmlPreview } from "./html-preview";
 import { CsvPreview } from "./csv-preview";
 import { csvHasRows, isCsvPath } from "./csv-table";
@@ -529,6 +530,8 @@ export function FileViewer({
     diskResult?.kind === "error" &&
     diskResult.error === "file no longer exists on disk";
   const result = pendingPreview ?? diskResult;
+  const runs = useMemo(() => fileEditor && cwd && isMarkdown ? fileText(cwd, path, active) : undefined, [fileEditor, cwd, isMarkdown, path, active]);
+  useGoneFile(runs, fileMissing);
   // A confirmed deletion has its own placeholder or Git diff in this tab.
   const fileReadError = result?.kind === "error" && !fileMissing;
   // The editable source stays mounted while an SVG shows its preview, so a
@@ -1077,6 +1080,7 @@ export function FileViewer({
                   path={path}
                   onOpenFile={openPreviewLink}
                   onWarmFile={warmPreviewLink}
+                  runs={runs}
                 />
               </div>
             )}

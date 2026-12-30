@@ -100,5 +100,24 @@ export async function runCommandRunsSmoke({ page, check, harnessBase }) {
   check("Run locally runs in this Mac's folder of the repository", (await runsSent())[0]?.[0] === "/Users/arun/code/web", JSON.stringify(await runsSent()));
   const unsafe = page.locator(".zeros-md-codeblock", { hasText: "v24.1.0" });
   check("a block with output between its commands has no Run", (await unsafe.getByRole("button", { name: /^Run/ }).count()) === 0);
+
+  await open("?file");
+  const files = page.getByRole("region", { name: "Workbench" });
+  const dev = files.locator(".zeros-md-codeblock", { hasText: "pnpm dev" });
+  await dev.hover();
+  await dev.getByRole("button", { name: "Run" }).click();
+  const inFile = files.locator("[data-command-run]");
+  await expect(inFile).toContainText("http://localhost:5173/");
+  check("Run in a file's preview shows its box there and not at the same command in the chat", (await box.count()) === 1);
+  await files.getByRole("button", { name: "Show code" }).click();
+  await expect(inFile).toHaveCount(0);
+  await files.getByRole("button", { name: "Show preview" }).click();
+  await expect(inFile).toContainText("http://localhost:5173/");
+  const going = () => page.evaluate(() => window.commandRunsFixture.shells().length);
+  check("the command goes on while the preview is left", (await going()) === 1 && (await runsSent()).length === 1, JSON.stringify(await runsSent()));
+  await page.evaluate(() => window.commandRunsFixture.file("# Web\n"));
+  await expect(inFile).toHaveCount(0);
+  await expect.poll(going).toBe(0);
+  check("a command that is taken out of the file ends", (await box.count()) === 0);
   check("no page error", errors.length === 0, errors.join("\n"));
 }

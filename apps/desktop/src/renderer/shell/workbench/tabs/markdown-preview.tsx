@@ -5,6 +5,8 @@ import { Braces, Calendar, Hash, SquareCheck, Tag, Text } from "lucide-react";
 import { LocalLinkHtml } from "@/renderer/features/agent/local-links/text";
 import { renderMarkdownSegments } from "@/renderer/features/agent/markdown";
 import { MarkdownCodeBlock } from "@/renderer/features/agent/renderers/markdown-code-block";
+import type { RunnableText } from "@/renderer/features/command-runs/block-run";
+import { useFileRuns } from "@/renderer/features/command-runs/file-runs";
 import { Badge, Checkbox } from "@/renderer/shared/ui/primitives";
 import { markdownLinkTarget } from "./markdown-links";
 import { splitFrontMatter, type FrontMatter, type FrontMatterValue } from "./markdown-front-matter";
@@ -51,11 +53,14 @@ export const MarkdownPreview = memo(function MarkdownPreview({
   path,
   onOpenFile,
   onWarmFile,
+  runs,
 }: {
   markdown: string;
   path: string;
   onOpenFile?: (path: string) => void;
   onWarmFile?: (path: string) => void;
+  /** Where its commands can run. */
+  runs?: RunnableText;
 }) {
   const linked = onOpenFile !== undefined;
   const frontMatter = useMemo(() => splitFrontMatter(markdown), [markdown]);
@@ -67,6 +72,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
     }).map(segment => segment.type === "html"
       ? { ...segment, html: addHeadingFragments(segment.html, used) } : segment);
   }, [body, path, linked]);
+  const places = useFileRuns(runs, segments);
   const open = (event: SyntheticEvent) => {
     const file = linkedFile(event.target);
     if (!file || !onOpenFile) return;
@@ -104,7 +110,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
     >
       {segments.map((segment, index) =>
         segment.type === "code" ? (
-          <MarkdownCodeBlock key={index} code={segment.code} lang={segment.lang} />
+          <MarkdownCodeBlock key={index} code={segment.code} lang={segment.lang} open={segment.open} index={places[index]} runs={runs} />
         ) : (
           <LocalLinkHtml key={index} className="zeros-md-prose" html={segment.html} />
         ),

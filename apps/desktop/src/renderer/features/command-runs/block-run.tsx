@@ -16,7 +16,7 @@ import { runSize } from "./run-size";
 import { commandRuns } from "./runs";
 import { useRunOffer, type RunOffer } from "./use-run-offer";
 
-/** The text whose code blocks can run: a reply in a chat. `active`: it is on the screen. */
+/** The text whose code blocks can run: a reply in a chat, or a file's preview. `active`: it is on the screen. */
 export interface RunnableText { source: string; part: string; folder: string; at?: number; active: boolean }
 export interface BlockRun { button: ReactNode; box: ReactNode; /** Its bar stays while the command runs. */ active: boolean }
 
