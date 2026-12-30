@@ -79,7 +79,7 @@ interface Session extends PtyTerminalInfo {
   cols: number; rows: number; owner?: AppClient;
   subscribers: Set<AppClient>; disposers: Array<{ dispose(): void }>;
   tail: Promise<void>; pendingBytes: number; paused: boolean; removed: boolean;
-  attachments: number; hasOutput: boolean; exitPublished: boolean; lastActivityAt: number;
+  attachments: number; hasOutput: boolean; exitPublished: boolean; emptied?: true; lastActivityAt: number;
   exit?: { exitCode: number; signal?: number }; retirement?: Promise<void>;
   /** Asked for restore and shared, so its screen and directory are kept. */
   restorable: boolean; restored: boolean; recordTimer?: ReturnType<typeof setTimeout>;
@@ -292,8 +292,13 @@ export class Terminals {
   /** The shell with everything in its terminal. What it printed stays. */
   private end(session: Session): void {
     if (session.exit) return;
-    (this.options.end ?? endTerminalProcesses)(session.native.pid);
+    this.endPrograms(session);
     try { session.native.kill(); } catch { /* Exit may have won the race. */ }
+  }
+
+  private endPrograms(session: Session): void {
+    if (!session.emptied) (this.options.end ?? endTerminalProcesses)(session.native.pid);
+    session.emptied = true;
   }
 
   private sweepCommands(): void {
@@ -524,6 +529,8 @@ export class Terminals {
     if (session.exit) return;
     session.exit = exit;
     session.endedAt = Date.now();
+    // Nobody could see or stop what it left running. One that was shown is its person's once the command is over.
+    if (session.started && (session.started.hidden || !session.started.command.end)) this.endPrograms(session);
     this.options.activity?.();
     // The shell is gone, so is its person's authority here.
     if (session.contextId) void this.options.people?.retire(session.contextId).catch(() => {});

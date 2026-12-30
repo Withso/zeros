@@ -1,7 +1,8 @@
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { TERMINAL_COMMANDS_CAPABILITY } from "@zeros/protocol/terminal-command";
 import { ZerosEngine } from "../zeros-engine";
 import { TerminalMirror } from "../pty/mirror";
@@ -29,7 +30,8 @@ class Shell implements PtyHandle {
   private data: (data: string) => void = () => {};
   private exit: (code: number | null, signal: number | null) => void = () => {};
   constructor(readonly request: PtySpawnRequest) {}
-  onSpawned() {}
+  spawned: (pid: number) => void = () => {};
+  onSpawned(hear: (pid: number) => void) { this.spawned = hear; }
   onData(hear: (data: string) => void) { this.data = hear; }
   onExit(hear: (code: number | null, signal: number | null) => void) { this.exit = hear; }
   write(data: string) { this.written.push(data); }
@@ -167,6 +169,31 @@ describe("a Local terminal that starts with a command", () => {
     await one.send("PTY_CREATE", { sessionId: "a", cwd: root });
     expect(shells[1]!.request.startCommand).toBeUndefined();
     expect(one.of("PTY_CREATED", "a").at(-1)).toMatchObject({ reattached: false });
+  });
+
+  it.skipIf(process.platform !== "linux")("ends what a shell leaves running that goes with its command, and leaves the person's own terminal alone", async () => {
+    const { shells, window } = setup(), one = window("one");
+    const alive = (id: number) => { try { process.kill(id, 0); return true; } catch { return false; } };
+    /** A shell that is gone, whose program goes on in its terminal. */
+    const left = async (shell: Shell) => {
+      const real = spawn("/bin/sh", ["-c", "sleep 300 >/dev/null 2>&1 & echo $!"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+      const program = await new Promise<number>(resolve => { let said = ""; real.stdout.on("data", data => { said += data; }); real.on("close", () => resolve(Number(said))); });
+      onTestFinished(() => { if (alive(program)) process.kill(program, "SIGKILL"); });
+      shell.spawned(real.pid!);
+      return program;
+    };
+    await one.run("a"); shells[0]!.start();
+    const hidden = await left(shells[0]!);
+    expect(alive(hidden)).toBe(true);
+    shells[0]!.leave(4);
+    await vi.waitFor(() => expect([alive(hidden), one.end("a")]).toEqual([false, { exitCode: 4 }]));
+    await one.run("b"); shells[1]!.start();
+    await one.send("PTY_CREATE", { sessionId: "b", command: { show: true } });
+    shells[1]!.end(0);
+    const own = await left(shells[1]!);
+    shells[1]!.leave(0);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(alive(own)).toBe(true);
   });
 
   it("stops the command and keeps the shell, and ends both when that doesn't help", async () => {

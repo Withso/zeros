@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  COMMAND_TERMINAL_LIMITS, dueCommandTerminals, stopTerminalCommand, TERMINAL_COMMAND_OUTPUT,
+  COMMAND_TERMINAL_LIMITS, dueCommandTerminals, stopTerminalCommand, TERMINAL_COMMAND_OUTPUT, TERMINAL_COMMAND_START_MS,
   TERMINAL_COMMAND_STOP_MS, TerminalCommand,
   type HiddenCommandTerminal, type TerminalCommandPart,
 } from "../terminal-command";
@@ -41,6 +41,14 @@ describe("what a command printed", () => {
     expect(command.state).toEqual({ output: "replaced\x1b", end: { exitCode: 4 } });
   });
 
+  it("has no code of its own when the shell left before it ran it", () => {
+    const left = new TerminalCommand(token), stopped = new TerminalCommand(token);
+    expect(left.closed(0)).toEqual([{ end: { exitCode: null, unstarted: true } }]);
+    expect(left.state).toEqual({ output: "", end: { exitCode: null, unstarted: true } });
+    stopped.stop();
+    expect(stopped.closed(0)).toEqual([{ end: { exitCode: null, stopped: true } }]);
+  });
+
   it("says that it was stopped, unless it was over before", () => {
     const stopped = new TerminalCommand(token), over = new TerminalCommand(token);
     stopped.read(start);
@@ -76,6 +84,26 @@ describe("what a command printed", () => {
     stopTerminalCommand(command, { signal: () => { calls.push("signal"); }, write: data => { calls.push(data); }, kill: () => { calls.push("kill"); command.closed(null); } });
     expect(calls).toEqual(["kill"]);
     expect(command.state).toEqual({ output: "", end: { exitCode: null, stopped: true } });
+  });
+
+  it("says that its shell has yet to run it, and that this one has said nothing for long", () => {
+    vi.useFakeTimers();
+    try {
+      const command = new TerminalCommand(token), waits = () => [command.state.start, command.page(0, 100)!.start];
+      expect(waits()).toEqual(["pending", "pending"]);
+      vi.advanceTimersByTime(TERMINAL_COMMAND_START_MS - 1);
+      // Files that print are still at work.
+      command.read("loading\r\n");
+      vi.advanceTimersByTime(TERMINAL_COMMAND_START_MS - 1);
+      expect(waits()).toEqual(["pending", "pending"]);
+      vi.advanceTimersByTime(1);
+      expect(waits()).toEqual(["silent", "silent"]);
+      // It starts after all, which is heard at once even when it prints nothing.
+      expect(command.read(start)).toEqual([{ data: "", command: true }]);
+      expect(waits()).toEqual([undefined, undefined]);
+      vi.advanceTimersByTime(60_000);
+      expect(command.state).toEqual({ output: "" });
+    } finally { vi.useRealTimers(); }
   });
 
   it("keeps the latest part of output without end, from the start of a line", () => {
