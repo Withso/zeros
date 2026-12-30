@@ -1,6 +1,6 @@
 // The only way out for pages of another computer. Their session on this Mac sends everything here, and nothing else can use it:
 // each request needs a password that only that session was given. Neither it nor an address is ever written down.
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { Agent, createServer, request as ask, type ClientRequest, type IncomingMessage, type RequestOptions, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
@@ -10,7 +10,7 @@ import { PageRefused, type PageConnection } from "./page-line";
 /** A server that ends idle connections usually does so after five seconds. */
 const IDLE_MS = 4_000, IDLE = 6, HEAD = 256 * 1024;
 /** Of one hop only. */
-const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "proxy-authenticate", "te", "transfer-encoding", "upgrade", "host"]);
+const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade", "host"]);
 const REPEATS = new Set(["GET", "HEAD"]);
 
 export interface PageRoutes {
@@ -34,20 +34,21 @@ type Via = PageTarget & { host: string };
 class Connections extends Agent {
   constructor(private readonly routes: PageRoutes) { super({ keepAlive: true, maxFreeSockets: IDLE }); }
   override createConnection(options: RequestOptions & { via?: Via }, done: (error: Error | null, socket: Duplex) => void): undefined {
-    leads(this.routes, options.via!).then(socket => { socket.once("close", () => clearTimeout(this.idle.get(socket))); done(null, socket); }, (error: Error) => done(error, undefined as never));
+    leads(this.routes, options.via!).then(socket => { socket.once("end", () => { if (this.idle.has(socket)) socket.destroy(); }).once("close", () => clearTimeout(this.idle.get(socket))); done(null, socket); }, (error: Error) => done(error, undefined as never));
     return undefined;
   }
   override getName(options?: RequestOptions & { via?: Via }): string { const { via } = options!; return via!.kind === "computer" ? `${via!.port}/${via!.family ?? ""}` : `${via!.name}/${via!.port}`; }
   override keepSocketAlive(socket: Duplex): boolean {
+    // The server has ended it: it would hear a request, and never answer.
+    if (socket.readableEnded) return false;
     this.idle.set(socket, setTimeout(() => socket.destroy(), IDLE_MS));
     return true;
   }
-  override reuseSocket(socket: Duplex, request: ClientRequest): void { clearTimeout(this.idle.get(socket)); super.reuseSocket(socket, request); }
+  override reuseSocket(socket: Duplex, request: ClientRequest): void { clearTimeout(this.idle.get(socket)); this.idle.delete(socket); super.reuseSocket(socket, request); }
   private readonly idle = new WeakMap<Duplex, ReturnType<typeof setTimeout>>();
 }
 
 const leads = (routes: PageRoutes, target: PageTarget): Promise<Duplex> => target.kind === "computer" ? routes.computer(target.port, target.family) : (routes.public ?? connectPublic)(target.name, target.port);
-const digest = (text: string) => createHash("sha256").update(text).digest();
 const headers = (raw: readonly string[]) => {
   // It may name more of its own.
   const own = new Set(raw.flatMap((name, at) => at % 2 === 0 && name.toLowerCase() === "connection" ? raw[at + 1]!.toLowerCase().split(",").map(one => one.trim()) : []));
@@ -56,8 +57,9 @@ const headers = (raw: readonly string[]) => {
 
 export async function openPageProxy(routes: PageRoutes): Promise<PageProxy> {
   const username = "zeros", password = randomBytes(32).toString("base64url"), probe = `http://${randomBytes(16).toString("hex")}.invalid/`;
-  const right = digest("Basic " + Buffer.from(`${username}:${password}`).toString("base64"));
-  const allowed = (request: IncomingMessage) => timingSafeEqual(digest(request.headers["proxy-authorization"] ?? ""), right);
+  const right = Buffer.from("Basic " + Buffer.from(`${username}:${password}`).toString("base64"));
+  // Its length is no secret.
+  const allowed = (request: IncomingMessage) => { const said = Buffer.from(request.headers["proxy-authorization"] ?? ""); return said.length === right.length && timingSafeEqual(said, right); };
   const connections = new Connections(routes), tunnels = new Set<Duplex>();
   const tell = (target: PageTarget | null, error: unknown) => {
     const why = error instanceof PageRefused ? error : new PageRefused("failed");
@@ -76,26 +78,31 @@ export async function openPageProxy(routes: PageRoutes): Promise<PageProxy> {
     // Without a length and unless it says so, a request has no body.
     const bare = request.headers["content-length"] === undefined && request.headers["transfer-encoding"] === undefined;
     const onward = ask({ agent: connections, via, method: request.method, path, maxHeaderSize: HEAD, headers: ["Host", via.host, ...headers(request.rawHeaders)] } as RequestOptions);
-    let answered = false;
+    let answered = false, over = false;
     const gone = () => { onward.destroy(); };
     response.once("close", gone);
     onward.on("response", answer => {
+      // Node hears a status or words that it doesn't say itself.
+      try { response.writeHead(answer.statusCode!, answer.statusMessage!.replace(/[^\t -~\x80-\xff]/g, ""), headers(answer.rawHeaders)); }
+      catch (error) { answer.on("error", () => {}); fail(error); return void onward.destroy(); }
       answered = true;
-      response.writeHead(answer.statusCode!, answer.statusMessage, headers(answer.rawHeaders));
-      // A page that streams hears each piece at once.
-      response.flushHeaders();
+      // A page that streams hears each piece at once. `flushHeaders` would write other letters.
+      response.write("", "latin1");
       answer.on("error", () => {}).once("close", () => { if (!answer.complete) response.destroy(); });
       answer.pipe(response);
     });
-    onward.on("error", error => {
-      if (response.destroyed) return;
+    const fail = (error: unknown) => {
+      if (over || response.destroyed) return;
+      over = true;
       response.off("close", gone);
       if (answered || response.headersSent) return void response.destroy();
       // The server ended it while it was idle, and hears this request for the first time.
       if (onward.reusedSocket && bare && !again && REPEATS.has(request.method!) && !isRight(error)) return pass(request, response, via, path, true);
       tell(via, error);
       response.writeHead(502, { "content-length": 0 }).end();
-    });
+    };
+    // An upgrade that nobody asked for ends it without an error.
+    onward.on("error", fail).once("close", () => { if (!answered) fail(new PageRefused("failed")); });
     if (bare) onward.end(); else request.on("error", () => onward.destroy()).pipe(onward);
   }
 

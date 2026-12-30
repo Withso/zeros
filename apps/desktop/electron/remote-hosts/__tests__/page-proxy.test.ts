@@ -41,7 +41,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
 
   it("lets nobody through without the password, and tells them nothing", async () => {
     const reached: number[] = [], w = await world({ computer: async port => { reached.push(port); throw new Error("reached"); }, public: async () => { reached.push(-1); throw new Error("reached"); } });
-    for (const password of [null, "Basic " + Buffer.from("zeros:").toString("base64"), w.word.slice(0, -2), `Bearer ${w.proxy.password}`]) {
+    for (const password of [null, "Basic " + Buffer.from("zeros:").toString("base64"), w.word.slice(0, -2), `${w.word.slice(0, 20)}${w.word[20] === "A" ? "B" : "A"}${w.word.slice(21)}`, `Bearer ${w.proxy.password}`]) {
       const answer = await w.go("http://localhost:5173/", { password });
       expect([answer.statusCode, answer.headers["proxy-authenticate"], await body(answer)]).toEqual([407, 'Basic realm="Zeros"', ""]);
       expect((await w.tunnel("localhost:5173", password)).status).toBe(407);
@@ -66,6 +66,15 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     expect(names).toEqual(expect.arrayContaining(["cookie", "x-page", "content-length"]));
     for (const own of ["proxy-authorization", "proxy-connection", "x-private"]) expect(names).not.toContain(own);
     expect([answer.statusCode, answer.headers["set-cookie"], answer.headers["x-own"], answer.headers["x-hop"]]).toEqual([207, ["a=1", "b=2"], "yes", undefined]);
+  });
+
+  it("changes no letter of a file's name or a cookie, on the way there and back", async () => {
+    // As browsers and servers write them: UTF-8, letter by letter in Latin-1.
+    const name = Buffer.from("cart=caf\u00e9 \u{1f6cd}").toString("latin1"), w = await world(), port = await web("r.writeHead(200,q.headers.cookie,['Set-Cookie',q.headers.cookie,'X-Length',String(q.headers.cookie.length)]);q.resume().on('end',()=>r.end())");
+    for (const more of [{}, { method: "POST", send: Buffer.from("x") }, { method: "HEAD" }]) {
+      const { statusMessage, headers } = await w.go(`http://localhost:${port}/`, { ...more, headers: { cookie: name } });
+      expect([statusMessage, headers["set-cookie"], headers["x-length"]]).toEqual([name, [name], String(name.length)]);
+    }
   });
 
   it("carries uploads and downloads, answers without a body, and very large headers", async () => {
@@ -173,6 +182,38 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("t
     const answer = await w.go(`http://localhost:${port}/`);
     await expect(body(answer)).rejects.toThrow();
     expect(answer.complete).toBe(false);
+  });
+
+  /** Answers with exactly these bytes, by the path's number, and ends its side `after` that many milliseconds. */
+  const bytes = (answers: string[], ends: number) => serveThere(`let n=0;const s=require('net').createServer(c=>{n++;c.on('error',()=>{});c.once('data',d=>{c.write(Buffer.from(${JSON.stringify(answers)}[Number(/^\\S+ \\/(\\d+)/.exec(d)[1])].replace('#',n),'latin1'));setTimeout(()=>c.end(),${ends})})}).listen(0,'127.0.0.1',()=>console.log(s.address().port))`, after);
+
+  it("answers for a server whose answer can't be passed on, and nothing breaks", async () => {
+    const uncaught: unknown[] = [], had = process.listeners("uncaughtException"), hear = (error: unknown) => { uncaught.push(error); };
+    process.removeAllListeners("uncaughtException").on("uncaughtException", hear);
+    after(() => { process.off("uncaughtException", hear); for (const one of had) process.on("uncaughtException", one); });
+    const heads = ["200 O\x01K", "200 O\x7fK", "000 OK", "099 OK", "200 OK\r\nTrailer: X-Sum", "101 Up\r\nUpgrade: x\r\nConnection: Upgrade", "200 OK\r\nX A: b", "200 OK\r\nX-A: a\x01b"];
+    const w = await world(), port = await bytes(heads.map(head => `HTTP/1.1 ${head}\r\nContent-Length: 2\r\n\r\nhi`), 0), got: Array<[number | undefined, string]> = [];
+    for (const at of heads.keys()) { const answer = await w.go(`http://localhost:${port}/${at}`); got.push([answer.statusCode, await body(answer)]); }
+    // What can be left out is: letters nobody can say, and what an answer's last piece would add.
+    expect(got).toEqual(heads.map((_, at) => [0, 1, 4].includes(at) ? [200, "hi"] : [502, ""]));
+    expect(w.refused).toEqual(Array(5).fill(`${port} failed`));
+    expect(uncaught).toEqual([]);
+  });
+
+  it("never asks on a connection that the server has ended", async () => {
+    for (const ends of [0, 30]) {
+      const w = await world(), port = await bytes(["HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n#"], ends), at = `http://localhost:${port}/0`;
+      expect(await body(await w.go(at))).toBe("1");
+      await sleep(80);
+      // Also not what may change something: that is asked only once.
+      expect(await body(await w.go(at, { method: "POST", send: "x" }))).toBe("2");
+      await sleep(80);
+      expect(w.there.previews.connections.size).toBe(0);
+    }
+    // In the middle of an answer its end is only that of the answer.
+    const w = await world(), port = await web("if(n>1||!q.socket.used){q.socket.used=1;return r.end('first')}q.socket.end('HTTP/1.1 200 OK\\r\\n\\r\\nto the end')");
+    const said = []; for (let asked = 0; asked < 2; asked++) { const answer = await w.go(`http://localhost:${port}/`); said.push(await body(answer), answer.complete); }
+    expect(said).toEqual(["first", true, "to the end", true]);
   });
 
   it("ends everything with itself, also what is under way", async () => {
