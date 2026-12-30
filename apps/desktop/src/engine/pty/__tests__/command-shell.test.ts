@@ -30,7 +30,8 @@ const alive = (id: string | number) => { try { process.kill(Number(id), 0); retu
 /** The numbers that programs said after `name`. */
 const numbers = (text: string, name: string) => [...text.matchAll(new RegExp(`(?:${name}) (\\d+)\\s`, "g"))].map(found => found[1]!);
 /** Nothing is read, and no timer comes, for so long. */
-const busyFor = async (ms: number) => { await new Promise(resolve => setImmediate(resolve)); for (const until = Date.now() + ms; Date.now() < until;); };
+const block = (ms: number) => { for (const until = Date.now() + ms; Date.now() < until;); };
+const busyFor = async (ms: number) => { await new Promise(resolve => setImmediate(resolve)); block(ms); };
 
 const inBytes = (text: string) => [...Buffer.from(text)].map(byte => `\\x${byte.toString(16)}`).join("");
 
@@ -428,11 +429,13 @@ for (const shell of shells) {
     });
 
     it("ends what a command left that was over just as it was stopped, and nothing that comes after it", async ({ expect }) => {
-      const it = terminal(shell, { command: `sh -c 'trap "" TERM; echo one $$; exec sleep 300' &\nsh -c 'echo two $$; sleep 0.3'` });
+      const it = terminal(shell, { command: `sh -c 'trap "" TERM; echo one $$; exec sleep 300' &\nsh -c 'echo two $$; while [ ! -e go ]; do sleep 0.05; done'` });
       try {
         await it.until("both programs", () => numbers(it.output, "one|two").length === 2);
-        await busyFor(700);
-        expect(it.command.end).toBeUndefined();
+        // The end is said, and not read yet.
+        writeFileSync(path.join(it.folder, "go"), "");
+        for (const until = Date.now() + 5_000; alive(numbers(it.output, "two")[0]!) && Date.now() < until;);
+        block(300);
         it.stop();
         await it.ended();
         expect(it.command.end).toEqual({ exitCode: 0, stopped: true });

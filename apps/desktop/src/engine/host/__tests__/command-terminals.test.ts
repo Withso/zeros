@@ -261,10 +261,14 @@ it.skipIf(process.platform !== "linux").each(shells)("leaves nothing running whe
   expect(left.view()).toMatchObject({ ended: { exitCode: 4 }, closed: true });
   await until(() => !alive(left.id));
   // Over by itself just as it is stopped.
-  const { terminalId } = await pool.open(user, folder, size, () => true, { command: `sh -c 'echo $$ >server; exec sleep 300' &\nsh -c 'while [ ! -s server ]; do sleep 0.1; done; echo up; sleep 0.3'` });
+  const { terminalId } = await pool.open(user, folder, size, () => true, { command: `sh -c 'echo $$ >server; exec sleep 300' &\nsh -c 'echo $$ >front; while [ ! -s server ] || [ ! -e go ]; do sleep 0.05; done'` });
   const view = () => pool.list(user, { terminalId, command: true }) as { output: string; ended?: object; closed?: true };
-  await until(() => view().output.includes("up"));
-  for (const waits = Date.now() + 700; Date.now() < waits;);
+  await until(() => ["server", "front"].every(name => existsSync(join(folder, name)) && !!readFileSync(join(folder, name), "utf8")));
+  const front = Number(readFileSync(join(folder, "front"), "utf8"));
+  writeFileSync(join(folder, "go"), "");
+  // The end is said, and not read yet.
+  for (const waits = Date.now() + 5_000; alive(front) && Date.now() < waits;);
+  for (const waits = Date.now() + 300; Date.now() < waits;);
   pool.control(user, { operation: "PTY_KILL", params: { terminalId, stop: true } });
   await until(() => !!view().ended);
   expect(view()).toMatchObject({ ended: { exitCode: 0, stopped: true } });
