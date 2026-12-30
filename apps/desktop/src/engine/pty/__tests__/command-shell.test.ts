@@ -212,8 +212,8 @@ for (const shell of shells) {
     it("counts the programs that it starts in the background from one", async ({ expect }) => {
       const ended = await run(shell, `sleep 377 & sleep 378 &\nsleep 0.3; kill %2 && kill %1 && echo both ended`);
       expect(ended).toMatchObject({ output: expect.stringContaining("both ended\n"), exitCode: 0 });
-      // Only zsh says the numbers here.
-      expect(ended.output).toMatch(/^(\[1\] \d+\n\[2\] \d+\n)?both ended/);
+      // Only zsh says the numbers here. It also says at once when a program ends, before or after the last words.
+      expect(ended.output).toMatch(name === "zsh" ? /^\[1\] \d+\n\[2\] \d+\n/ : /^both ended/);
       const { output } = await run(shell, `${fish ? "jobs >/dev/null" : "jobs"}; echo none`);
       expect(output).toBe("none\n");
     });
