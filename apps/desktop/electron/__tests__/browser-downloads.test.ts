@@ -284,6 +284,32 @@ describe("Never allow", () => {
   });
 });
 
+describe("another choice in Settings", () => {
+  it("starts afresh for a page the person had said no to", async () => {
+    const source = page();
+    void start(new FakeItem(), source);
+    downloads.answer((await until("ask")).id, false);
+    expect(await start(new FakeItem(), source)).toMatchObject({ state: "denied" });
+    setting.permission = "always";
+    downloads.startAfresh();
+    expect(await start(new FakeItem(), source)).toMatchObject({ state: "saved" });
+    setting.permission = "never";
+    downloads.startAfresh();
+    expect(await start(new FakeItem(), source)).toMatchObject({ state: "off" });
+    expect(last().state).toBe("off");
+  });
+
+  it("leaves an open question, whose no still counts", async () => {
+    const source = page();
+    void start(new FakeItem(), source);
+    const { id } = await until("ask");
+    setting.permission = "always";
+    downloads.startAfresh();
+    downloads.answer(id, false);
+    expect(await start(new FakeItem(), source)).toMatchObject({ state: "denied" });
+  });
+});
+
 describe("a file that can't be saved", () => {
   it("is saved nowhere else when the folder is gone", async () => {
     setting.folder = join(root, "gone");

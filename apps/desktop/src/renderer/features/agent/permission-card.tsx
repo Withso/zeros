@@ -301,6 +301,8 @@ export const PermissionCard = memo(function PermissionCard({
   const contextItems = writeAccessPath ? [`Write · ${writeAccessPath}`] : (request.contextItems ?? []).filter(
     (item) => typeof item === "string" && item.trim().length > 0,
   );
+  // A download's question ends with its site, so nothing of it is cut.
+  const question = request.nativeRequestId !== undefined && (request.toolCall.rawInput as { category?: string } | null)?.category === "download";
   const argumentLines = request.mcpTool ? mcpArgumentLines(request.toolCall.rawInput) : [];
 
   const respondWith = (opt: PermissionOption | undefined) => {
@@ -516,7 +518,12 @@ export const PermissionCard = memo(function PermissionCard({
         <Inline gap={2} align="center" className="border-border1 bg-bg1 min-h-9 min-w-0 rounded-lg border px-2.5 py-2">
           <Icon className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
           {label && (
-            <span className="text-fg1 max-w-[45%] shrink-0 select-text truncate text-xs leading-4.5">
+            <span
+              className={cn(
+                "text-fg1 select-text text-xs leading-4.5",
+                question ? "min-w-0 flex-1 wrap-anywhere" : "max-w-[45%] shrink-0 truncate",
+              )}
+            >
               {label}
             </span>
           )}

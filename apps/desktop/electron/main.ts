@@ -161,6 +161,7 @@ import {
 import {
   clearWorkOSSessionAfterServerRevocation,
   getAccessTokenReplacingForMain,
+  getProductAccountIdForMain,
   getSessionUserForMain,
   getValidSessionForMain,
   onMainAuthSessionChanged,
@@ -2148,13 +2149,14 @@ app.whenReady().then(async () => {
   attachIframePageAsks(win, isAppDocumentUrl);
   registerTabDownloadCommands({ mainWindow: win, ...pageDownloads });
   registerBrowserPreviewWindowCommands({
-    mainWindow: win, isAppUrl: isAppDocumentUrl, onOpened: (contents) => pageDownloads.tabs.watchWindow(contents),
+    mainWindow: win, isAppUrl: isAppDocumentUrl,
+    onOpened: (contents) => pageDownloads.tabs.watchWindow(contents), onSend: (contents) => pageDownloads.tabs.send(contents),
   });
   registerBrowserFrameDevToolsCommand({ mainWindow: win });
   // Element picker — install/uninstall via
   // WebFrameMain.executeJavaScript + main-window region capture
   // for the picker chip's element thumbnail.
-  registerIframePickerCommands({ mainWindow: win });
+  registerIframePickerCommands({ mainWindow: win, account: getProductAccountIdForMain, onSend: (name) => pageDownloads.tabs.send(name) });
 
   // Dock activation and a Local chat/workspace link use the same window
   // lifecycle. Other windows (e.g. detached DevTools) are not the app window.
@@ -2181,10 +2183,11 @@ app.whenReady().then(async () => {
     attachIframePageAsks(next, isAppDocumentUrl);
     registerTabDownloadCommands({ mainWindow: next, ...pageDownloads });
     registerBrowserPreviewWindowCommands({
-      mainWindow: next, isAppUrl: isAppDocumentUrl, onOpened: (contents) => pageDownloads.tabs.watchWindow(contents),
+      mainWindow: next, isAppUrl: isAppDocumentUrl,
+      onOpened: (contents) => pageDownloads.tabs.watchWindow(contents), onSend: (contents) => pageDownloads.tabs.send(contents),
     });
     registerBrowserFrameDevToolsCommand({ mainWindow: next });
-    registerIframePickerCommands({ mainWindow: next });
+    registerIframePickerCommands({ mainWindow: next, account: getProductAccountIdForMain, onSend: (name) => pageDownloads.tabs.send(name) });
     return next;
   };
   app.on("activate", () => { ensureMainWindow(); });

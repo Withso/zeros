@@ -48,6 +48,7 @@ function setup() {
   const ask = vi.fn<PreviewWindow["ask"]>();
   const clicks = new DownloadClicks();
   const frames = new Map<number, Frame>();
+  const grants = new Map<string, string | null>([[GRANT, "account-1"]]);
   const tabs = new TabDownloads({
     downloads: downloads as unknown as BrowserDownloads,
     clicks,
@@ -57,7 +58,10 @@ function setup() {
       const known = candidate as unknown as Frame;
       return known.parent === (main as unknown as Frame) && known.name.startsWith("zeros-browser-") ? known.name : null;
     },
-    isGrantAddress: (url) => url.startsWith(GRANT),
+    grantOf: (url) => {
+      const origin = URL.canParse(url) ? new URL(url).origin : "";
+      return grants.has(origin) ? { account: grants.get(origin)! } : null;
+    },
     frameById: (_process, id) => frames.get(id) as unknown as WebFrameMain | undefined,
     emit: (download) => emitted.push(download),
     previewWindow: (contents) =>
@@ -74,12 +78,17 @@ function setup() {
     return { event, item, source: started.at(-1) };
   };
   tabs.watchWindow(app as unknown as WebContents);
+  /** A load starts, which may lead to no page, or only move in the one that is there. */
+  const starts = (from: Frame, isSameDocument = false) => {
+    app.emit("did-start-navigation", { frame: from, isMainFrame: false, isSameDocument });
+  };
   /** A frame of the window shows a new page. */
   const shows = (from: Frame, url = from.url) => {
+    starts(from);
     frames.set(frames.size + 1, from);
     app.emit("did-frame-navigate", {}, url, 200, "OK", false, 1, frames.size);
   };
-  return { shows, session, app, popup, other, mainFrame, downloads, started, emitted, tabs, start, ask, clicks };
+  return { shows, starts, grants, session, app, popup, other, mainFrame, downloads, started, emitted, tabs, start, ask, clicks };
 }
 
 let page: ReturnType<typeof setup>;
@@ -194,13 +203,17 @@ describe("cards of a tab", () => {
     expect(page.downloads.leave).toHaveBeenCalledExactlyOnceWith(source, { stopLoading: false });
   });
 
-  it("ends a Cloud preview's downloads when the person signs out, also of a closed tab, and no others", () => {
+  it("ends a Cloud preview's downloads when its account signs out, also of a closed tab, and no others", () => {
     const { source: cloud } = page.start(frame("zeros-browser-tab-1", `${GRANT}/`, page.mainFrame), { url: "data:text/csv,a" });
     const { source: closed } = page.start(frame("zeros-browser-tab-3", `${GRANT}/`, page.mainFrame));
     const { source: local } = page.start(frame("zeros-browser-tab-2", "http://localhost:3000/", page.mainFrame));
-    page.downloads.sources.mockReturnValue([cloud!, closed!, local!]);
+    const OTHER = "https://grant-2.preview.example", NOBODY = "https://grant-3.preview.example";
+    page.grants.set(OTHER, "account-2").set(NOBODY, null);
+    const { source: other } = page.start(frame("zeros-browser-tab-4", `${OTHER}/`, page.mainFrame));
+    const { source: nobody } = page.start(frame("zeros-browser-tab-5", `${NOBODY}/`, page.mainFrame));
+    page.downloads.sources.mockReturnValue([cloud!, closed!, local!, other!, nobody!]);
     page.tabs.closeTabs(["zeros-browser-tab-3"]);
-    page.tabs.signOut();
+    page.tabs.signOut("account-1");
     expect(page.downloads.stopAll.mock.calls).toEqual([[cloud], [closed]]);
   });
 });
@@ -218,6 +231,93 @@ describe("clicks", () => {
     page.app.focusedFrame = gone();
     page.app.emit("before-mouse-event", {}, { type: "mouseUp", clickCount: 1 });
     expect(press.mock.calls).toEqual([["zeros-browser-tab-1"], [null], [null]]);
+  });
+});
+
+describe("where the person sends a tab", () => {
+  const tab = () => frame("zeros-browser-tab-1", "http://localhost:3000/", page.mainFrame);
+  const isNew = (from: Frame) => page.start(from).source!.isNewClick(false);
+
+  it("counts like a click in it, once, and not where the page goes by itself", () => {
+    const own = tab();
+    expect([isNew(own), isNew(own)]).toEqual([true, false]);
+    page.shows(own);
+    expect(isNew(own)).toBe(false);
+    page.tabs.send("zeros-browser-tab-1");
+    page.shows(frame("ad", "https://ads.example/", own));
+    page.shows(own, "https://shop.example/");
+    expect([isNew(own), isNew(own)]).toEqual([true, false]);
+    page.shows(own);
+    expect(isNew(own)).toBe(false);
+  });
+
+  it("keeps the page that arrives apart from the one before it", () => {
+    const own = tab();
+    isNew(own);
+    page.tabs.send("zeros-browser-tab-1");
+    expect([isNew(own), isNew(own)]).toEqual([true, false]);
+    page.shows(own, "https://shop.example/");
+    expect([isNew(own), isNew(own)]).toEqual([true, false]);
+  });
+
+  it.each([
+    ["was a file", false],
+    ["is in the same page", true],
+  ])("counts no later page when the address %s", (_what, inPage) => {
+    const own = tab();
+    isNew(own);
+    page.tabs.send("zeros-browser-tab-1");
+    expect(isNew(own)).toBe(true);
+    page.starts(own, inPage);
+    page.shows(own);
+    expect(isNew(own)).toBe(false);
+  });
+
+  it("counts in a separate preview window too, and nowhere on the Design canvas", () => {
+    page.tabs.watchWindow(page.popup as unknown as WebContents);
+    const popup = page.popup.mainFrame;
+    const isNewThere = () => page.start(popup, { contents: page.popup }).source!.isNewClick(false);
+    expect([isNewThere(), isNewThere()]).toEqual([true, false]);
+    page.tabs.send(page.popup as unknown as WebContents);
+    const arrives = () => {
+      page.popup.emit("did-start-navigation", { frame: popup, isMainFrame: true, isSameDocument: false });
+      page.popup.emit("did-frame-navigate", {}, popup.url, 200, "OK", true, 1, 99);
+    };
+    arrives();
+    expect([isNewThere(), isNewThere()]).toEqual([true, false]);
+    arrives();
+    expect(isNewThere()).toBe(false);
+    const send = vi.spyOn(page.clicks, "send");
+    page.tabs.send("zeros-browser-design-ab12-1");
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("while there is no window", () => {
+  const failed = { ...view("failed", { failure: "interrupted" }), frameName: "zeros-browser-tab-1" };
+  const inTab = () => page.start(frame("zeros-browser-tab-1", "http://localhost:3000/", page.mainFrame)).source!;
+
+  it("keeps what failed for the next one, and says it once", () => {
+    const source = inTab();
+    page.tabs.closeAll();
+    source.show(view("progress"));
+    source.show(view("failed", { failure: "interrupted" }));
+    source.show(view("done", { id: "download-2" }));
+    expect(page.emitted.map(({ state }) => state)).toEqual(["progress", "done"]);
+    expect(page.tabs.open()).toEqual([failed]);
+    expect(page.tabs.open()).toEqual([]);
+    source.show(view("failed", { id: "download-3" }));
+    expect(page.emitted.at(-1)).toMatchObject({ id: "download-3", state: "failed" });
+  });
+
+  it("keeps no more than fit", () => {
+    const source = inTab();
+    page.tabs.awaitWindow();
+    page.tabs.awaitWindow();
+    for (let nth = 1; nth <= 30; nth += 1) source.show(view("failed", { id: `download-${nth}` }));
+    const kept = page.tabs.open().map(({ id }) => id);
+    expect(kept).toHaveLength(20);
+    expect(kept.at(-1)).toBe("download-30");
   });
 });
 
@@ -253,13 +353,13 @@ describe("a separate preview window", () => {
     source.show(view("ask", { id: "download-2", fileName: "next.csv" }));
     await vi.advanceTimersByTimeAsync(300);
     expect(page.ask.mock.calls.map(([message]) => message)).toEqual([
-      "Download report.csv from localhost:3000?", "Download 2 files from localhost:3000?",
+      "Download “report.csv” from localhost:3000?", "Download 2 files from localhost:3000?",
     ]);
     expect(page.downloads.answer).not.toHaveBeenCalled();
     answers[1]!(false);
     await vi.advanceTimersByTimeAsync(300);
     expect(page.downloads.answer).toHaveBeenCalledExactlyOnceWith("download-1", false, 2);
-    expect(page.ask.mock.lastCall?.[0]).toBe("Download next.csv from localhost:3000?");
+    expect(page.ask.mock.lastCall?.[0]).toBe("Download “next.csv” from localhost:3000?");
   });
 
   it("closes the sheet of a question that ended, and leaves with its window", async () => {

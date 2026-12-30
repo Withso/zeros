@@ -1,6 +1,6 @@
 // The person's side of downloads from the built-in browser:
 //   browser-download TabDownload  (event: a card to show, change or remove)
-//   browser:downloads {}  → TabDownload[]  (what is open or loading)
+//   browser:downloads {}  → TabDownload[]  (what is open or loading, and what failed while no window listened)
 //   browser:download-answer { id, allow, count }  → boolean
 //   browser:download-stop { id }  → boolean
 //   browser:download-reveal { id }  → boolean
@@ -81,5 +81,8 @@ export function registerTabDownloadCommands({
     return setting.shown();
   }));
 
+  contents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) tabs.awaitWindow();
+  });
   onWindowClosed(win, () => tabs.closeAll());
 }

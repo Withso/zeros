@@ -29,7 +29,7 @@ import {
   resetBrowserNoticesForTests,
   runBrowserNoticeAction,
 } from "../browser-notice-store";
-import { leaveWorkspaceDownloads, presentTabDownload, resetTabDownloadsForTests } from "../tab-downloads";
+import { leaveWorkspaceDownloads, presentMissedDownload, presentTabDownload, resetTabDownloadsForTests } from "../tab-downloads";
 
 const FOLDER = "/work/web";
 const HOST = browserNoticeTabHost(FOLDER, "tab-1");
@@ -38,8 +38,8 @@ const download = (state: TabDownload["state"], input: Partial<TabDownload> = {})
   site: "http://localhost:3000", receivedBytes: 142, totalBytes: 142, folder: "exports", ...input,
 });
 const cards = (host = HOST) =>
-  browserNotices(host).map(({ title, description, actions, tone }) => ({
-    title, tone, ...(description ? { description } : {}), actions: actions?.map(({ label, variant }) => (variant ? `${label}*` : label)) ?? [],
+  browserNotices(host).map(({ title, description, actions, tone, whole }) => ({
+    title, tone, ...(whole ? { whole } : {}), ...(description ? { description } : {}), actions: actions?.map(({ label, variant }) => (variant ? `${label}*` : label)) ?? [],
   }));
 
 beforeEach(() => {
@@ -56,7 +56,7 @@ describe("the question", () => {
   it("shows in the tab of the page and sends the answer with what was asked", () => {
     presentTabDownload(download("ask"));
     expect(cards()).toEqual([
-      { title: "Download report.csv from localhost:3000?", tone: "neutral", actions: ["Don’t download", "Download*"] },
+      { title: "Download “report.csv” from localhost:3000?", tone: "neutral", whole: true, actions: ["Don’t download", "Download*"] },
     ]);
     runBrowserNoticeAction(HOST, "download:download-1", 1);
     expect(fixture.invoke).toHaveBeenLastCalledWith("browser:download-answer", { id: "download-1", allow: true, count: 1 });
@@ -91,12 +91,18 @@ describe("the question", () => {
 
   it("shows the address bar's address when main names none, as for a Cloud preview", () => {
     presentTabDownload(download("ask", { site: null }));
-    expect(cards()[0]!.title).toBe("Download report.csv from localhost:3000?");
+    expect(cards()[0]!.title).toBe("Download “report.csv” from localhost:3000?");
+  });
+
+  it("names no address that isn't the preview's own when its tab moved on or shows another one", () => {
+    fixture.state.workbenchByScope[FOLDER]!.tabs[0]!.url = "https://grant-7f3a.preview.example/orders";
+    presentTabDownload(download("ask", { site: null }));
+    expect(cards()[0]!.title).toBe("Download “report.csv” from this page?");
   });
 
   it("keeps the ending of a long name in sight", () => {
     presentTabDownload(download("ask", { fileName: `${"quarterly-report-".repeat(12)}2026.csv.app` }));
-    expect(cards()[0]!.title).toMatch(/^Download quarterly-report-.*….*2026\.csv\.app from localhost:3000\?$/);
+    expect(cards()[0]!.title).toMatch(/^Download “quarterly-report-.*….*2026\.csv\.app” from localhost:3000\?$/);
   });
 });
 
@@ -134,7 +140,7 @@ describe("how it goes", () => {
       { title: "Didn’t download report.csv", description: "It couldn’t be saved to exports.", tone: "error", actions: ["Open Settings"] },
       { title: "Downloads are turned off", tone: "neutral", actions: ["Open Settings"] },
       { title: "Didn’t download 2 files", description: "The download stopped.", tone: "error", actions: [] },
-      { title: "Stopped more downloads from localhost:3000", tone: "neutral", actions: [] },
+      { title: "Stopped more downloads from localhost:3000", tone: "neutral", whole: true, actions: [] },
     ]);
     runBrowserNoticeAction(HOST, "download:off:zeros-browser-tab-1", 0);
     expect(fixture.section).toHaveBeenCalledExactlyOnceWith("browser-use");
@@ -184,6 +190,17 @@ describe("when the tab is gone", () => {
     expect(cards()).toEqual([]);
     expect(fixture.toast.success.mock.calls[0]![0]).toBe("Saved 2 files");
     expect(fixture.toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("says in a toast what failed while there was no window, and shows again what still loads", () => {
+    presentMissedDownload(download("failed", { failure: "interrupted" }));
+    expect(fixture.toast.error).toHaveBeenCalledExactlyOnceWith("Didn’t download report.csv", { description: "The download stopped." });
+    expect(cards()).toEqual([]);
+    presentMissedDownload(download("progress", { id: "download-2" }));
+    presentTabDownload(download("ask", { id: "download-3" }));
+    // An older word about it than the one that came by itself.
+    presentMissedDownload(download("progress", { id: "download-3" }));
+    expect(cards().map(({ actions }) => actions)).toEqual([["Stop"], ["Don’t download", "Download*"]]);
   });
 
   it("asks nothing for a tab that is gone", () => {

@@ -156,6 +156,33 @@ describe("the setting for downloads", () => {
     expect(await setting().setting.read()).toEqual({ permission: "always", folder: exports });
   });
 
+  it("saves no folder when the keychain refuses to say what else was chosen", async () => {
+    await setting().setting.setPermission("never");
+    const refused = keychain();
+    refused.unseal.mockRejectedValue(new Error("denied"));
+    const { setting: chosen } = setting(refused);
+    expect((await chosen.read()).permission).toBe("ask");
+    await expect(chosen.setFolder(root)).rejects.toThrow();
+    expect(await setting().setting.read()).toEqual({ permission: "never", folder: downloads });
+    // Refused once, it opens again, and the folder joins what was chosen before.
+    refused.unseal.mockImplementation(keychain().unseal.getMockImplementation()!);
+    await chosen.setFolder(root);
+    expect(await setting().setting.read()).toEqual({ permission: "never", folder: root });
+  });
+
+  it("saves what the person chooses to allow, also when the old choice never opens again", async () => {
+    await setting().setting.setPermission("never");
+    const lost = keychain();
+    lost.unseal.mockRejectedValue(new Error("other key"));
+    const { setting: chosen } = setting(lost);
+    const heard: string[] = [];
+    chosen.onChange((value) => heard.push(value.permission));
+    await chosen.setPermission("ask");
+    expect((await setting().setting.read()).permission).toBe("ask");
+    // It may have been another one.
+    expect(heard).toEqual(["ask"]);
+  });
+
   it("makes two changes at once one after the other", async () => {
     const { setting: chosen } = setting();
     await Promise.all([chosen.setPermission("always"), chosen.setFolder(root), chosen.setPermission("never")]);

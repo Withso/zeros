@@ -49,7 +49,7 @@ export function installBrowserDownloads({
     isAppUrl,
     tabFrameName: browserTabFrameName,
     frameById: (processId, routingId) => webFrameMain.fromId(processId, routingId),
-    isGrantAddress: (url) => previewFrameAuthorizations.allowsOrigin(url),
+    grantOf: (url) => previewFrameAuthorizations.grantOf(url),
     emit: (download) => emitEvent("browser-download", download),
     previewWindow: (contents) => {
       const preview = previewWindowOf(contents);
@@ -74,9 +74,10 @@ export function installBrowserDownloads({
   });
   setting.onChange(({ permission }) => {
     if (permission === "never") downloads.refuseAll();
+    downloads.startAfresh();
   });
   onMainAccountsLeft((left) => {
-    if ("signedOut" in left) tabs.signOut();
+    if ("signedOut" in left) tabs.signOut(left.signedOut);
   });
   app.once("will-quit", () => downloads.dispose());
   return { setting, clicks, downloads, tabs };

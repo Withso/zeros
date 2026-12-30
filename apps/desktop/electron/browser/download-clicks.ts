@@ -11,6 +11,8 @@ interface Page {
   seen: number;
   seenElsewhere: number;
   countedAt: number;
+  /** Where the person sent it: not under way yet, or no page arrived yet. */
+  sent: "asked" | "loading" | null;
 }
 
 export class DownloadClicks {
@@ -26,6 +28,30 @@ export class DownloadClicks {
     this.lastAt = this.now();
     if (page === null) this.elsewhere += 1;
     else this.page(page).clicks += 1;
+  }
+
+  /** The person sent the page somewhere from outside it: Reload, Back, an
+   * address. That is a click too. */
+  send(page: string): void {
+    this.press(page);
+    this.page(page).sent = "asked";
+  }
+
+  /** A load starts in it. Chromium doesn't say when one leads to no page (a
+   * file, or Stop), so that shows only when the next one starts, and that one
+   * is the page's own. */
+  start(page: string, inPage: boolean): void {
+    const known = this.pages.get(page);
+    if (!known?.sent || (inPage && known.sent === "loading")) return;
+    known.sent = known.sent === "asked" && !inPage ? "loading" : null;
+  }
+
+  /** A page arrived. Where the person sent it, its files are apart from those
+   * the page before it still started. */
+  arrive(page: string): void {
+    const known = this.pages.get(page);
+    if (known?.sent === "loading") known.clicks += 1;
+    if (known) known.sent = null;
   }
 
   /** The person answered this page's card, which isn't a click in the page. */
@@ -62,7 +88,7 @@ export class DownloadClicks {
   private page(name: string): Page {
     let page = this.pages.get(name);
     if (!page) {
-      page = { clicks: 0, seen: 0, seenElsewhere: this.elsewhere, countedAt: 0 };
+      page = { clicks: 0, seen: 0, seenElsewhere: this.elsewhere, countedAt: 0, sent: null };
       this.pages.set(name, page);
     }
     return page;

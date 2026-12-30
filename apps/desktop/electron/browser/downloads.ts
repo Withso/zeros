@@ -96,6 +96,8 @@ interface ClickBudget {
   group: DownloadGroup | null;
 }
 
+const FRESH = { files: 0, refused: false, limitShown: false, offShown: false };
+
 export interface BrowserDownloadsOptions {
   /** Private folder for files that are still loading. */
   savingRoot: string;
@@ -216,6 +218,11 @@ export class BrowserDownloads {
     for (const group of [...this.groups.values()]) if (group.state === "ask") this.refuse(group, "off");
   }
 
+  /** The person chose another setting, so an earlier no counts no more. */
+  startAfresh(): void {
+    for (const budget of this.budgets.values()) Object.assign(budget, FRESH);
+  }
+
   /** Pages with a file that arrives, waits or loads. */
   sources(): DownloadSource[] {
     return [...new Set([...this.arriving.values(), ...[...this.groups.values()].map(({ source }) => source)])];
@@ -311,7 +318,7 @@ export class BrowserDownloads {
 
     let budget = this.budgets.get(source.key);
     if (!budget || isNewClick) {
-      budget = { files: 0, refused: false, limitShown: false, offShown: false, group: null };
+      budget = { ...FRESH, group: null };
       this.budgets.set(source.key, budget);
     }
     if (permission === "never") {

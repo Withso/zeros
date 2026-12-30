@@ -12,6 +12,7 @@ import {
   type DownloadFailure,
   type TabDownload,
 } from "../../../../shared/browser-downloads";
+import { isLoopbackUrl } from "../../../../shared/loopback-url";
 import { nativeInvoke, nativeListen } from "../../platform/runtime";
 import { toast } from "../../shared/ui/primitives/elements";
 import { showSaved } from "../../shell/media-saved-toast";
@@ -101,9 +102,10 @@ function presentInTab(download: TabDownload, tab: NonNullable<ReturnType<typeof 
     return;
   }
   if (state === "progress" && quiet.has(id)) return;
-  // Main doesn't name the address behind a Cloud preview; the tab shows the
-  // one the person knows.
-  const copy = describeDownload({ ...download, state, site: download.site ?? tab.url ?? null });
+  // Main doesn't name the address behind a Cloud preview. The person knows the
+  // preview by a local one, and any other in the tab isn't the preview's.
+  const own = tab.url && isLoopbackUrl(tab.url) ? tab.url : null;
+  const copy = describeDownload({ ...download, state, site: download.site ?? own });
   const answer = (allow: boolean) => () => quietly(nativeInvoke("browser:download-answer", { id, allow, count }));
   const card: BrowserNotice = {
     id: cardId(id),
@@ -156,6 +158,13 @@ export function presentTabDownload(download: TabDownload): void {
   }
 }
 
+/** What main tells a window that loads. A failure is from before it, and so is
+ * the card it would have ended. */
+export function presentMissedDownload(download: TabDownload): void {
+  if (download.state === "failed") presentWithoutTab(download);
+  else if (!running.has(download.id)) presentTabDownload(download);
+}
+
 /** Mounted once beside the browser session controller. */
 export function TabDownloadController() {
   useEffect(() => {
@@ -172,7 +181,7 @@ export function TabDownloadController() {
       if (disposed || !Array.isArray(open)) return;
       for (const payload of open) {
         const download = parseTabDownload(payload);
-        if (download && !running.has(download.id)) presentTabDownload(download);
+        if (download) presentMissedDownload(download);
       }
     });
     let known = useWorkspaceStore.getState().workbenchByScope;

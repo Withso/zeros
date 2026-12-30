@@ -43,6 +43,7 @@ export interface BrowserCardCopy {
   tone: BrowserBottomCardTone;
   title: string;
   description?: string;
+  whole?: boolean;
   /** A glyph of its own instead of the tone's (frames 4, 5 and 12). */
   icon?: LucideIcon;
 }
@@ -300,7 +301,7 @@ export function describeDownload(
   const site = download.site ? downloadSiteName(download.site) : "this page";
   switch (download.state) {
     case "ask":
-      return { tone: "neutral", title: downloadQuestion(download, download.site ?? "this page") };
+      return { tone: "neutral", title: downloadQuestion(download, download.site ?? "this page"), whole: true };
     case "progress":
       return {
         tone: "neutral",
@@ -330,7 +331,7 @@ export function describeDownload(
     case "off":
       return { tone: "neutral", title: "Downloads are turned off" };
     case "limit":
-      return { tone: "neutral", title: `Stopped more downloads from ${site}` };
+      return { tone: "neutral", title: `Stopped more downloads from ${site}`, whole: true };
   }
 }
 

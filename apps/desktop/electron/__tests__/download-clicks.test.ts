@@ -55,6 +55,36 @@ describe("which click a download belongs to", () => {
     expect(clicks.isNew("tab", true)).toBe(false);
   });
 
+  it("counts it when the person sends the page somewhere, and once more for the page that arrives", () => {
+    clicks.press("tab");
+    clicks.isNew("tab", false);
+    clicks.send("tab");
+    // The page before it still starts one, and moves about in itself.
+    expect(clicks.isNew("tab", false)).toBe(true);
+    clicks.start("tab", false);
+    clicks.start("tab", true);
+    clicks.arrive("tab");
+    expect(clicks.isNew("tab", false)).toBe(true);
+    expect(clicks.isNew("tab", false)).toBe(false);
+  });
+
+  it("doesn't count where a page goes by itself", () => {
+    clicks.press("tab");
+    clicks.isNew("tab", false);
+    const reloadsItself = (page: string) => { clicks.start(page, false); clicks.arrive(page); };
+    reloadsItself("tab");
+    reloadsItself("never seen");
+    expect(clicks.isNew("tab", false)).toBe(false);
+    // The person's address was a file, or they went back in the same page.
+    for (const inPage of [false, true]) {
+      clicks.send("tab");
+      clicks.isNew("tab", true);
+      clicks.start("tab", inPage);
+      reloadsItself("tab");
+      expect(clicks.isNew("tab", false)).toBe(false);
+    }
+  });
+
   it("takes a double click, a held key and typing for no further click", () => {
     expect(isPress({ type: "mouseUp", clickCount: 1 })).toBe(true);
     expect(isPress({ type: "mouseUp", clickCount: 2 })).toBe(false);

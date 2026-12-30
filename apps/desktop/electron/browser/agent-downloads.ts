@@ -3,7 +3,7 @@
 
 import type { BrowserSessionNotice } from "@zeros/protocol/browser-tools";
 
-import { shortDownloadName, type DownloadFailure, type DownloadView } from "../../shared/browser-downloads";
+import { quotedDownloadName, shortDownloadSite, type DownloadFailure, type DownloadView } from "../../shared/browser-downloads";
 import { downloadSite, pageTitle } from "./download-address";
 import type { BrowserDownloads, DownloadOutcome, DownloadSource } from "./downloads";
 
@@ -28,7 +28,7 @@ export interface AgentDownloadPage {
 /** The chat's question. The agent's click started all of them. */
 export function agentDownloadQuestion({ fileName, count }: Pick<DownloadView, "fileName" | "count">, origin: string): string {
   const more = count > 1 ? ` and ${count - 1} more ${count === 2 ? "file" : "files"}` : "";
-  return `Download ${shortDownloadName(fileName)}${more} from ${origin}`;
+  return `Download ${quotedDownloadName(fileName)}${more} from ${shortDownloadSite(origin)}`;
 }
 
 export function agentDownloadSource(input: AgentDownloadPage): DownloadSource {

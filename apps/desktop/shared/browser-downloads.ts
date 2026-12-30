@@ -92,15 +92,15 @@ export function parseTabDownload(value: unknown): TabDownload | null {
   };
 }
 
-/** Short enough that a card's two lines also show where the file comes from. */
-const NAME_LENGTH = 36;
+/** Short enough that a card also shows where the file comes from. */
+const MAX_LETTERS = 36;
 const NAME_END = 16;
 
 /** A long name loses its middle: its ending says what the file is. */
 export function shortDownloadName(name: string): string {
   const letters = Array.from(name);
-  if (letters.length <= NAME_LENGTH) return name;
-  return `${letters.slice(0, NAME_LENGTH - NAME_END - 1).join("").trimEnd()}…${letters.slice(-NAME_END).join("").trimStart()}`;
+  if (letters.length <= MAX_LETTERS) return name;
+  return `${letters.slice(0, MAX_LETTERS - NAME_END - 1).join("").trimEnd()}…${letters.slice(-NAME_END).join("").trimStart()}`;
 }
 
 /** "report.csv", or "3 files". */
@@ -108,15 +108,32 @@ export function downloadSubject(fileName: string, count: number): string {
   return count > 1 ? `${count} files` : shortDownloadName(fileName);
 }
 
+/** The name before the words that say where the file comes from: a page picks
+ * it, and it may not read as if they had begun. */
+export function quotedDownloadName(name: string): string {
+  return `“${shortDownloadName(name).replace(/["“”„‟«»″‶〝〞〟＂]/g, "’")}”`;
+}
+
+/** No line ends between a cut and what follows it. */
+const CUT = "…\u2060";
+
+/** A long site loses its start: its end says whose it is. */
+export function shortDownloadSite(site: string): string {
+  const letters = Array.from(site);
+  return letters.length <= MAX_LETTERS ? site : `${CUT}${letters.slice(1 - MAX_LETTERS).join("").replace(/^\.+/, "")}`;
+}
+
 /** A site as a person knows it: without its scheme. */
 export function downloadSiteName(site: string): string {
+  let host = "";
   try {
-    return new URL(site).host || site;
+    ({ host } = new URL(site));
   } catch {
-    return site;
+    // Not an address, such as "this page".
   }
+  return shortDownloadSite(host || site);
 }
 
 export function downloadQuestion(view: Pick<DownloadView, "fileName" | "count">, site: string): string {
-  return `Download ${downloadSubject(view.fileName, view.count)} from ${downloadSiteName(site)}?`;
+  return `Download ${view.count > 1 ? `${view.count} files` : quotedDownloadName(view.fileName)} from ${downloadSiteName(site)}?`;
 }

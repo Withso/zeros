@@ -18,6 +18,7 @@ const SHEET_WAIT_MS = 250;
 const MAX_SHOWN = 200;
 const MAX_TABS = 100;
 const MAX_SITES = 8;
+const MAX_MISSED = 20;
 
 export interface PreviewWindow {
   /** The tab it was opened from. */
@@ -35,8 +36,9 @@ export interface TabDownloadsOptions {
   tabFrameName(frame: WebFrameMain, mainFrame: WebFrameMain): string | null;
   previewWindow(contents: WebContents): PreviewWindow | null;
   frameById(processId: number, routingId: number): WebFrameMain | undefined;
-  /** The address behind a Cloud preview, which only grants access. */
-  isGrantAddress(url: string): boolean;
+  /** Set for the address behind a Cloud preview, which only grants access and
+   * is never shown, also when it is over. `account`: who was signed in. */
+  grantOf(url: string): { account: string | null } | null;
   emit(download: TabDownload): void;
 }
 
@@ -57,11 +59,13 @@ export class TabDownloads {
   private readonly sessions = new WeakSet<Session>();
   /** Cards of tabs. The agent's downloads are answered in its chat only. */
   private readonly shown = new Set<string>();
-  /** Pages of Cloud workspaces, also of tabs that are closed by now. */
-  private readonly cloud = new WeakSet<DownloadSource>();
+  /** The accounts of Cloud previews, also of tabs that are closed by now. */
+  private readonly accounts = new WeakMap<DownloadSource, Set<string>>();
   /** The sites each tab showed lately, by its frame's name. The tab that
    * changed last comes last. */
   private readonly sites = new Map<string, readonly string[]>();
+  /** What failed while no window could say so. Null: one listens. */
+  private missed: TabDownload[] | null = null;
 
   constructor(private readonly options: TabDownloadsOptions) {}
 
@@ -88,9 +92,15 @@ export class TabDownloads {
     };
     contents.on("before-mouse-event", press);
     contents.on("before-input-event", press);
-    contents.on("did-frame-navigate", (_event, url, _code, _status, _isMain, processId, routingId) => {
-      const site = httpOrigin(url);
+    contents.on("did-start-navigation", ({ frame, isMainFrame, isSameDocument }) => {
+      const page = this.ownPage(contents, frame, isMainFrame);
+      if (page) this.options.clicks.start(page, isSameDocument);
+    });
+    contents.on("did-frame-navigate", (_event, url, _code, _status, isMain, processId, routingId) => {
       const frame = this.options.frameById(processId, routingId);
+      const page = this.ownPage(contents, frame, isMain);
+      if (page) this.options.clicks.arrive(page);
+      const site = httpOrigin(url);
       const name = site && frame && this.tabName(frame, contents.mainFrame);
       if (!name) return;
       const sites = [...(this.sites.get(name) ?? []).filter((known) => known !== site), site];
@@ -98,6 +108,13 @@ export class TabDownloads {
       this.sites.set(name, sites.slice(-MAX_SITES));
       if (this.sites.size > MAX_TABS) this.sites.delete(this.sites.keys().next().value!);
     });
+  }
+
+  /** The person sent a tab, or a separate preview window, somewhere from
+   * outside its page. */
+  send(page: string | WebContents): void {
+    if (typeof page !== "string") this.options.clicks.send(windowKey(page));
+    else if (!page.startsWith(DESIGN_FRAME)) this.options.clicks.send(page);
   }
 
   /** Whether the app itself saves this file, so that nothing here counts. */
@@ -117,12 +134,20 @@ export class TabDownloads {
     return this.options.downloads.savedPath(id);
   }
 
-  /** What a window that loads now shows again. A preview window asks itself. */
+  /** What a window that loads now has to show: what failed meanwhile, and what
+   * is still open. A preview window asks itself. */
   open(): TabDownload[] {
-    return this.options.downloads.views().flatMap(({ source, view }) => {
+    const missed = this.missed ?? [];
+    this.missed = null;
+    return [...missed, ...this.options.downloads.views().flatMap(({ source, view }) => {
       const tab = [...this.tabs.values()].find((each) => each.source === source);
       return tab && !(tab.inWindow && view.state === "ask") ? [{ ...view, frameName: tab.frameName }] : [];
-    });
+    })];
+  }
+
+  /** Nobody listens until the next `open`. */
+  awaitWindow(): void {
+    this.missed ??= [];
   }
 
   /** Tabs the person closed: their questions count as no, what they started
@@ -134,13 +159,14 @@ export class TabDownloads {
   }
 
   closeAll(): void {
+    this.awaitWindow();
     for (const key of [...this.tabs.keys()]) this.leave(key);
   }
 
-  /** The person signed out: nothing more comes from a Cloud workspace. */
-  signOut(): void {
+  /** Nothing more comes from the Cloud previews of an account that signed out. */
+  signOut(account: string): void {
     for (const source of this.options.downloads.sources()) {
-      if (this.cloud.has(source)) this.options.downloads.stopAll(source);
+      if (this.accounts.get(source)?.has(account)) this.options.downloads.stopAll(source);
     }
   }
 
@@ -197,7 +223,10 @@ export class TabDownloads {
       this.tabs.set(key, tab);
       if (window) contents?.once("destroyed", () => this.leave(key));
     }
-    if (this.options.isGrantAddress(url) || this.options.isGrantAddress(item.getURL())) this.cloud.add(tab.source);
+    for (const address of [url, item.getURL()]) {
+      const account = this.options.grantOf(address)?.account;
+      if (account) this.accounts.set(tab.source, (this.accounts.get(tab.source) ?? new Set()).add(account));
+    }
     return tab;
   }
 
@@ -206,7 +235,8 @@ export class TabDownloads {
     const emit = (view: DownloadView) => {
       this.shown.add(view.id);
       while (this.shown.size > MAX_SHOWN) this.shown.delete(this.shown.values().next().value!);
-      this.options.emit({ ...view, frameName });
+      if (this.missed && view.state === "failed") this.missed = [...this.missed, { ...view, frameName }].slice(-MAX_MISSED);
+      else this.options.emit({ ...view, frameName });
     };
     const sheet = window && new Sheet(window, (id, allow, count) => this.options.downloads.answer(id, allow, count));
     return {
@@ -215,7 +245,7 @@ export class TabDownloads {
       answered: () => this.options.clicks.answered(key),
       site: (url) => {
         const site = downloadSite(url, page()?.url ?? "");
-        return site && this.options.isGrantAddress(site) ? null : site;
+        return site && this.options.grantOf(site) ? null : site;
       },
       title: async () => {
         const { url, title } = page() ?? {};
@@ -233,6 +263,12 @@ export class TabDownloads {
     const window = contents === this.options.appContents() ? null : this.options.previewWindow(contents);
     if (window) return windowKey(contents);
     return readable(() => this.tabName(contents.focusedFrame, contents.mainFrame));
+  }
+
+  /** The page whose own frame this is, not one inside it. */
+  private ownPage(contents: WebContents, frame: WebFrameMain | null | undefined, isMain: boolean): string | null {
+    if (contents !== this.options.appContents()) return isMain ? windowKey(contents) : null;
+    return frame && readable(() => frame.parent) === contents.mainFrame ? this.tabName(frame, contents.mainFrame) : null;
   }
 
   private tabName(frame: WebFrameMain | null, mainFrame: WebFrameMain): string | null {

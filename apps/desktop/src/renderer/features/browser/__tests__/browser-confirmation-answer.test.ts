@@ -16,9 +16,9 @@ import {
 const question: BrowserConfirmationEvent = {
   id: "confirmation-1", browserSessionId: "browser-a", workspaceId: "workspace-1", conversationId: "chat-1",
   category: "download", origin: "http://localhost:3000", url: "http://localhost:3000/orders",
-  label: "Download a.csv from http://localhost:3000", createdAt: 1,
+  label: "Download “a.csv” from http://localhost:3000", createdAt: 1,
 };
-const changed = { ...question, label: "Download a.csv and 1 more file from http://localhost:3000" };
+const changed = { ...question, label: "Download “a.csv” and 1 more file from http://localhost:3000" };
 const allow = { outcome: { outcome: "selected", optionId: "allow-once" } } as const;
 
 beforeEach(() => {

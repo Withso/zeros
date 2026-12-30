@@ -22,7 +22,7 @@ const FRAMES: Record<string, string[]> = {
   "features/design-workspace/design-system-view.tsx": ["", ""],
   "shell/workbench/tabs/browser-tab.tsx": ["DOWNLOADS"],
   "shell/workbench/tabs/file-word-preview.tsx": [""],
-  "shell/workbench/tabs/html-preview.tsx": [""],
+  "shell/workbench/tabs/html-file-frame.tsx": ["allow-scripts "],
 };
 
 const FRAME_TAG = /^(iframe|webview|embed|object|frame)$/;

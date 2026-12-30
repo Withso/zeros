@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   downloadQuestion,
+  downloadSiteName,
   parseBrowserDownloadSettings,
   parseTabDownload,
   shortDownloadName,
@@ -31,8 +32,23 @@ describe("a page's title", () => {
 
 describe("the words for a download", () => {
   it("name one file, or how many", () => {
-    expect(downloadQuestion({ fileName: "report.csv", count: 1 }, "http://localhost:3000")).toBe("Download report.csv from localhost:3000?");
+    expect(downloadQuestion({ fileName: "report.csv", count: 1 }, "http://localhost:3000")).toBe("Download “report.csv” from localhost:3000?");
     expect(downloadQuestion({ fileName: "report.csv", count: 3 }, "https://shop.example")).toBe("Download 3 files from shop.example?");
+  });
+
+  it("say where a name ends, so that it can't pass for the site", () => {
+    const ask = (fileName: string) => downloadQuestion({ fileName, count: 1 }, "https://evil.example");
+    expect(ask("report.csv from apple.com")).toBe("Download “report.csv from apple.com” from evil.example?");
+    for (const quote of ["”", "\"", "»", "″", "＂"]) {
+      expect(ask(`a.csv${quote} from apple.com`)).toBe("Download “a.csv’ from apple.com” from evil.example?");
+    }
+  });
+
+  it("keep the end of a long site, which says whose it is", () => {
+    const name = downloadSiteName("https://accounts.google.com.signin.security.check.evil.example:8443");
+    expect(name).toBe("…\u2060in.security.check.evil.example:8443");
+    expect(downloadSiteName("http://localhost:3000")).toBe("localhost:3000");
+    expect(downloadSiteName("http://[2001:db8:85a3:8d3:1319:8a2e:370:7348]:3000")).toMatch(/^…\u2060.*:7348\]:3000$/);
   });
 
   it("keep the ending of a long name", () => {

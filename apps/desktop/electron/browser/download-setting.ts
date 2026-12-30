@@ -3,7 +3,7 @@
 // folder dialog itself, no path comes from the renderer, and the file is
 // sealed by the OS, so one that an agent or a script writes is not believed.
 // Anything that can't be read counts as "Ask every time" and the Downloads
-// folder.
+// folder, and only the person's own choice ever replaces what is saved.
 
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -41,7 +41,8 @@ export interface BrowserDownloadSettingOptions {
 
 export class BrowserDownloadSetting {
   private choice: Choice | null = null;
-  private reading: Promise<Choice> | null = null;
+  /** Null: the keychain doesn't open what is saved. */
+  private reading: Promise<Choice | null> | null = null;
   private changes: Promise<unknown> = Promise.resolve();
   private readonly listeners = new Set<(value: { permission: DownloadPermission }) => void>();
 
@@ -50,25 +51,27 @@ export class BrowserDownloadSetting {
   /** What counts now. Read on the first use, never at start, so a locked
    * keychain doesn't ask for a password then. */
   async read(): Promise<{ permission: DownloadPermission; folder: string }> {
-    const { permission, folder } = await this.current();
+    const { permission, folder } = (await this.current()) ?? DEFAULT;
     return { permission, folder: folder ?? this.options.downloadsFolder() };
   }
 
   async shown(): Promise<BrowserDownloadSettings> {
-    const { permission, folder } = await this.current();
+    const { permission, folder } = (await this.current()) ?? DEFAULT;
     return { permission, folder: folder === null ? "Downloads folder" : this.short(folder) };
   }
 
   setPermission(permission: DownloadPermission): Promise<void> {
     return this.change((choice) => {
       if (!isDownloadPermission(permission)) throw new Error("Unknown choice for downloads.");
-      return { ...choice, permission };
+      return { ...(choice ?? DEFAULT), permission };
     });
   }
 
   setFolder(folder: string): Promise<void> {
     return this.change((choice) => {
       if (!isAbsolute(folder)) throw new Error("The folder for downloads must be a full path.");
+      // Saved with a guess, "Never allow" would be lost.
+      if (!choice) throw new Error("The keychain doesn't open the other choice.");
       const chosen = resolve(folder);
       return { ...choice, folder: chosen === resolve(this.options.downloadsFolder()) ? null : chosen };
     });
@@ -79,17 +82,17 @@ export class BrowserDownloadSetting {
     return () => this.listeners.delete(listener);
   }
 
-  private async current(waitMs = this.options.waitMs ?? KEYCHAIN_WAIT_MS): Promise<Choice> {
+  private async current(waitMs = this.options.waitMs ?? KEYCHAIN_WAIT_MS): Promise<Choice | null> {
     if (this.choice) return this.choice;
     // One question to the keychain at a time: a download that stopped waiting
     // for it leaves it open, and the next one waits for the same answer.
     this.reading ??= this.load()
       .then((loaded) => (this.choice ??= loaded))
-      .catch(() => DEFAULT)
+      .catch(() => null)
       .finally(() => {
         this.reading = null;
       });
-    return within(this.reading, waitMs, DEFAULT);
+    return within(this.reading, waitMs, null);
   }
 
   /** Throws when the file can't be opened now but may be later. */
@@ -108,9 +111,9 @@ export class BrowserDownloadSetting {
     return parseChoice((await sealing.unseal(sealed)).plainText);
   }
 
-  private change(next: (choice: Choice) => Choice): Promise<void> {
+  private change(next: (choice: Choice | null) => Choice): Promise<void> {
     const change = this.changes.then(async () => {
-      // A shorter wait would save the default over a choice that is only locked.
+      // A choice that is only locked is worth a longer wait.
       const before = await this.current(CHANGE_WAIT_MS);
       const choice = next(before);
       const { sealing, root } = this.options;
@@ -124,7 +127,7 @@ export class BrowserDownloadSetting {
       if (!sealed) throw new Error("The keychain isn't available.");
       writePrivateFile(root, FILE, JSON.stringify({ version: 1, sealed: sealed.toString("base64") }), { exclusive: false });
       this.choice = choice;
-      if (choice.permission !== before.permission) {
+      if (choice.permission !== before?.permission) {
         for (const listener of this.listeners) listener({ permission: choice.permission });
       }
     });

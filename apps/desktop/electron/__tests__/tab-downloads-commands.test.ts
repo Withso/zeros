@@ -11,12 +11,12 @@ vi.mock("../ipc/router", () => ({ setCommand: (name: string, handler: never) => 
 
 import { registerTabDownloadCommands } from "../ipc/tab-downloads";
 
-const contents = { session: {}, mainFrame: {} };
+const contents = Object.assign(new EventEmitter(), { session: {}, mainFrame: {} });
 const win = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false });
 const tabs = {
   watchSession: vi.fn(), watchWindow: vi.fn(), open: vi.fn(() => []), answer: vi.fn(() => true), stop: vi.fn(() => true),
   savedPath: vi.fn((id: string) => (id === "download-1" ? "/Users/person/Downloads/report.csv" : null)),
-  closeTabs: vi.fn(), closeAll: vi.fn(),
+  closeTabs: vi.fn(), closeAll: vi.fn(), awaitWindow: vi.fn(),
 };
 const setting = {
   read: vi.fn(async () => ({ permission: "ask", folder: "/Users/person/Downloads" })),
@@ -30,6 +30,7 @@ const call = (name: string, args: Record<string, unknown> = {}, event: unknown =
 beforeEach(() => {
   vi.clearAllMocks();
   table.clear();
+  contents.removeAllListeners();
   registerTabDownloadCommands({ mainWindow: win, tabs, setting } as never);
 });
 
@@ -70,6 +71,14 @@ describe("the window's commands for downloads", () => {
     await expect(call("browser:download-permission", { permission: "sometimes" })).rejects.toThrow();
     expect(tabs.answer).not.toHaveBeenCalled();
     expect(setting.setPermission).not.toHaveBeenCalled();
+  });
+
+  it("keep what fails while the window loads anew", () => {
+    contents.emit("did-start-navigation", { isMainFrame: false, isSameDocument: false });
+    contents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
+    expect(tabs.awaitWindow).not.toHaveBeenCalled();
+    contents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    expect(tabs.awaitWindow).toHaveBeenCalledTimes(1);
   });
 
   it("watch the window's session and end its questions with it", () => {

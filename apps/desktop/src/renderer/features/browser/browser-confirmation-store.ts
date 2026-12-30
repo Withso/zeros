@@ -7,6 +7,7 @@ import {
   type BrowserRiskCategory,
 } from "@zeros/protocol/browser-tools";
 
+import { shortDownloadSite } from "../../../../shared/browser-downloads";
 import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
@@ -212,7 +213,7 @@ export function browserConfirmationToPermissionRequest(
     options,
     contextItems: [
       browserConfirmationCategoryLabel(request.category),
-      request.origin,
+      request.category === "download" ? shortDownloadSite(request.origin) : request.origin,
     ],
     useOptionNames: true,
     allowLocalPolicies: false,

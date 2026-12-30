@@ -19,6 +19,8 @@ export interface BrowserNotice {
   icon?: LucideIcon;
   title: string;
   description?: string;
+  /** Nothing of the words is cut: they end with a site. */
+  whole?: boolean;
   /** Replaces the description, for a card that asks for input. */
   body?: ReactNode;
   actions?:
@@ -99,6 +101,7 @@ function signature(notice: BrowserNotice): string {
     notice.tone,
     notice.title,
     notice.description,
+    notice.whole,
     notice.closable,
     notice.autoDismissMs,
     notice.actions?.map((action) => [

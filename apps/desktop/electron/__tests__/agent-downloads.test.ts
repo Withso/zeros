@@ -38,7 +38,7 @@ describe("a download of the agent's page", () => {
     expect(source.site("data:text/csv,a")).toBe("http://localhost:3000");
     source.show(view("ask"));
     expect(ask.mock.calls[0]![0]).toEqual({
-      label: "Download report.csv from http://localhost:3000",
+      label: "Download “report.csv” from http://localhost:3000",
       origin: "http://localhost:3000",
       url: "http://localhost:3000/orders",
     });
@@ -53,8 +53,8 @@ describe("a download of the agent's page", () => {
     source.show(view("ask", { count: 3 }));
     expect(ask).toHaveBeenCalledTimes(1);
     expect(relabel.mock.calls).toEqual([
-      ["Download report.csv and 1 more file from http://localhost:3000"],
-      ["Download report.csv and 2 more files from http://localhost:3000"],
+      ["Download “report.csv” and 1 more file from http://localhost:3000"],
+      ["Download “report.csv” and 2 more files from http://localhost:3000"],
     ]);
     reply(false);
     await vi.waitFor(() => expect(answer).toHaveBeenCalledExactlyOnceWith("download-1", false, 3));
