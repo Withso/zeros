@@ -51,7 +51,8 @@
 //                                   dragSize: the page lies over the parent, so a
 //                                   drag's box is painted here, its size in this CSS
 //   rest {on}                       nobody sees the page: no more look at it every so often.
-//                                   What changes in it is still told
+//                                   What changes in it is still told, and the picks
+//                                   once more when it is seen again
 //   stand {still, bare}             a picture numbered still is about to be taken, to show in this
 //                                   page's place; bare: without the marks, which the answer tells.
 //                                   0: the page itself shows again
@@ -3395,6 +3396,8 @@ export const PICKER_SCRIPT = `
     else if (op === "rest") {
       resting = d.on === true;
       if (active && !resting) scheduleRender();
+      // Nobody heard where they stand while the page was out of sight.
+      if (active && !resting && picks.length > 0) postPicks("resolved");
     }
     else if (op === "toggle-keys") toggleKeys = d.keys;
     else if (op === "deactivate") deactivate();
