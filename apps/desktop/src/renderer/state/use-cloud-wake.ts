@@ -67,13 +67,13 @@ export function useCloudWake(folder: string | null | undefined): CloudWakeState 
 }
 
 /** Why its last start failed, and whether this person may try again: the button stands for "Wake it to try again." */
-export function useCloudStartFailure(folder: string | null | undefined): { reason?: string; canStart: boolean } | undefined {
+export function useCloudStartFailure(folder: string | null | undefined): { reason?: string; canStart: boolean; failed: boolean } | undefined {
   const read = useCallback(() => {
     const target = folder ? parseCloudWorkspaceKey(folder) : null;
     return target ? cloudWorkspaceDocument(target) : undefined;
   }, [folder]);
   const doc = useSyncExternalStore(subscribeCloudWorkspaces, read, read);
-  return doc && { reason: startError(doc)?.message.replace(/ Wake it to try again\.$/, ""), canStart: doc.capabilities.canStart };
+  return doc && { failed: doc.status === "failed", reason: startError(doc)?.message.replace(/ Wake it to try again\.$/, ""), canStart: doc.capabilities.canStart };
 }
 
 /** Its server runs the sleep rules, so a message waits for the workspace in the words of the wake. */

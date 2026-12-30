@@ -341,7 +341,7 @@ import { tailTurnInFlight } from "./tail-indicators";
 import { cloudPresentationRunning } from "./cloud-turn-presentation";
 import { pickActiveWorkflow } from "./workflow-activity";
 import { stabilizeTurns } from "./stable-turns";
-import { turnFailureForCard } from "./turn-failure";
+import { turnFailureForCard, WORKSPACE_START_FAILED } from "./turn-failure";
 import { watchChatScrollbarReveal } from "./chat-scrollbar-reveal";
 import { JumpToLatestButton } from "./jump-pills";
 import {
@@ -5632,6 +5632,7 @@ function AgentChatBody({
             },
             // A waiting message says it on its own card.
             wake: queueWaits && dockQueue.length > 0 ? null : <CloudWakeRow folder={chatThread?.folder} onWake={focusComposer}
+              startFailureCard={turns.at(-1)?.userPrompt?.recoveryFailure?.kind === WORKSPACE_START_FAILED}
               reasonShown={session.cloudSendWait?.state === "failed" && dockQueue.length > 0} />,
             asks: (
               <>

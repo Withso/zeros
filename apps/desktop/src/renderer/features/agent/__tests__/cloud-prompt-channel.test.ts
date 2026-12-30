@@ -113,6 +113,32 @@ describe("durable cloud prompt channel", () => {
     expect(f.channel.snapshot.entries[0]).toMatchObject({ phase: "refused", payload: prompt("one"), failure: expect.stringMatching(/retry/i) });
     expect(JSON.stringify(f.channel.snapshot)).not.toContain("private diagnostic"); expect(f.order).toEqual(["two"]);
   });
+  it("restores a failed workspace refusal without storing diagnostics or replaying it", async () => {
+    const f = fixture();
+    f.api.enqueue.mockRejectedValueOnce(Object.assign(new Error("private diagnostic"), { status: 409, code: "workspace_unavailable" }));
+    await f.channel.enqueue(async () => prompt("one")); await f.channel.flush();
+    const restored = f.make();
+    await restored.flush();
+    expect(restored.snapshot.entries[0]).toMatchObject({ phase: "refused", refusal: { code: "workspace_unavailable" },
+      failure: "This message wasn't accepted. Retry to send it again." });
+    expect(JSON.stringify(restored.snapshot)).not.toContain("private diagnostic");
+    expect(f.api.enqueue).toHaveBeenCalledTimes(1);
+  });
+  it.each([401, 403])("keeps the access refusal for %i", async status => {
+    const f = fixture();
+    f.api.enqueue.mockRejectedValueOnce({ status, code: "workspace_unavailable" });
+    await f.channel.enqueue(async () => prompt("one")); await f.channel.flush();
+    expect(f.channel.snapshot.entries[0]?.failure).toBe("This message wasn't sent. Check your cloud access and retry.");
+    expect(f.channel.snapshot.entries[0]?.refusal).toBeUndefined();
+  });
+  it("keeps the original message for a later send when the queue is full", async () => {
+    const f = fixture();
+    f.api.enqueue.mockRejectedValueOnce({ status: 429, code: "prompt_outbox_full" });
+    await f.channel.enqueue(async () => prompt("one")); await f.channel.flush();
+    expect(f.channel.snapshot.entries[0]?.phase).toBe("uncertain");
+    await f.channel.flush();
+    expect(f.order).toEqual(["one"]);
+  });
   it("keeps a shared workspace's 'connect your agent account' refusal with its agent, and never sends it", async () => {
     const f = fixture();
     f.api.enqueue.mockRejectedValueOnce(Object.assign(new Error("Connect your claude account"), { status: 409, code: "agent_login_required", agent: "claude" }));
