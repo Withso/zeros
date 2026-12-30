@@ -450,8 +450,8 @@ it("lets other work through while it packs", async () => {
   a.state.room = false;
   for (let id = 0; id < 60; id++) a.open(server.port);
   await pause(400);
-  // All of it waits, and is packed at one go otherwise. Its own work counts, not what else a busy computer does meanwhile.
-  const worked = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1_000; };
+  // All of it waits, and is packed at one go otherwise. This thread's own work counts, not that of others or of a busy computer.
+  const worked = () => { const { user, system } = (process as unknown as { threadCpuUsage(): NodeJS.CpuUsage }).threadCpuUsage(); return (user + system) / 1_000; };
   let longest = 0, last = worked(), looking = true;
   const look = () => { const now = worked(); longest = Math.max(longest, now - last); last = now; if (looking) setImmediate(look); };
   a.state.room = true;
