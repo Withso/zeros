@@ -44,7 +44,7 @@ export function safeBrowserSignInStartError(_error: unknown): string {
 
 const RECOVERY_CODE_RE = /^ZR-[A-Z2-9]{4}-[A-Z2-9]{4}$/;
 const GENERIC_WORKOS_SIGN_IN_ERROR =
-  "We couldn't finish signing you in from the browser. Please try again.";
+  "We couldn't finish signing you in from the browser. Please try again. If it keeps happening, contact hi@zeros.build.";
 
 /** Fixed, non-provider-authored guidance for the bounded WorkOS failure event
  * emitted by Electron main. Only the public recovery locator may be reflected. */
@@ -76,10 +76,14 @@ export function workOSSignInFailureMessage(
       "A Zeros account already uses this email. Sign in with your original sign-in method; accounts are never linked by email automatically.",
     account_inactive:
       "Your Zeros account is not active. Contact hi@zeros.build if you believe this is a mistake.",
+    certificate_untrusted:
+      "Zeros doesn't trust this network's certificate. Ask your IT team, then click Sign in again.",
+    exchange_unavailable:
+      "We couldn't reach the sign-in service. Check your connection and click Sign in again.",
     account_failed:
       "We signed you in, but couldn't reach your Zeros account. Check your connection and click Sign in again.",
     storage_failed:
       "We signed you in, but couldn't save the session to your keychain. Click Sign in to try again.",
   };
-  return messages[reason] ?? GENERIC_WORKOS_SIGN_IN_ERROR;
+  return Object.hasOwn(messages, reason) ? messages[reason] : GENERIC_WORKOS_SIGN_IN_ERROR;
 }

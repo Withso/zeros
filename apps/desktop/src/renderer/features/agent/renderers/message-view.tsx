@@ -96,6 +96,7 @@ export const MessageView = memo(
       prev.ctx.transcriptReadOnly !== next.ctx.transcriptReadOnly ||
       prev.ctx.offline !== next.ctx.offline ||
       prev.ctx.attachmentCwd !== next.ctx.attachmentCwd ||
+      prev.ctx.runsCommands !== next.ctx.runsCommands ||
       prev.ctx.chatId !== next.ctx.chatId
       || prev.ctx.liveTextSource !== next.ctx.liveTextSource
       || prev.ctx.openSideChat !== next.ctx.openSideChat

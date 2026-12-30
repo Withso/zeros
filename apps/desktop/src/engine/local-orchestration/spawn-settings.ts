@@ -311,23 +311,39 @@ export function modelChoicesFor(agentId: string, initialize: InitializeResponse 
   }));
 }
 
-/** A chat's effective native mode id and level. */
-export function chatModeOf(chat: Pick<ChatRow, "agentId" | "lastModeId" | "permissionMode">, liveModeId?: string | null): {
+function separatePermissions(agentId: string | null): boolean {
+  const family = localAgentFamily(agentId);
+  return family === "opencode" || family === "antigravity";
+}
+
+function validModes(agentId: string | null): string[] {
+  return Object.keys(LOCAL_MODE_LEVEL_BY_FAMILY[localAgentFamily(agentId) ?? ""] ?? {});
+}
+
+export function unknownMode(agentId: string | null): LocalOrchestrationError {
+  const valid = validModes(agentId);
+  return new LocalOrchestrationError("MODE_FORBIDS", valid.length
+    ? `This chat's permission mode is unknown. Valid modes: ${valid.join(", ")}.`
+    : "This agent has no known permission modes.", { details: { valid } });
+}
+
+/** An unrecognized native mode never inherits authority from a saved posture. */
+export function chatModeOf(chat: Pick<ChatRow, "agentId" | "lastModeId" | "permissionMode">, liveModeId?: string | null, permissionPosture?: string): {
   modeId: string | null;
   level: LocalModeLevel | null;
 } {
-  for (const candidate of [liveModeId, chat.lastModeId]) {
-    if (candidate) {
-      const level = localModeLevel(chat.agentId, candidate);
-      if (!level) throw new LocalOrchestrationError("MODE_FORBIDS", "The creator's permission mode is unknown. Select a valid mode before creating a chat.");
-      return { modeId: candidate, level };
-    }
+  const saved = Object.hasOwn(LEVEL_BY_POSTURE, chat.permissionMode) ? LEVEL_BY_POSTURE[chat.permissionMode] : null;
+  const native = liveModeId ?? chat.lastModeId;
+  // New ACP rows with no native mode use the generic Auto placeholder until the provider reports its mode.
+  const fallback = separatePermissions(chat.agentId) && saved === "auto" ? "ask" : saved;
+  const modeId = native ?? (fallback ? localModeForLevel(chat.agentId, fallback) : null);
+  const level = localModeLevel(chat.agentId, modeId);
+  if (!level || !separatePermissions(chat.agentId)) return { modeId, level };
+  if (permissionPosture !== undefined && permissionPosture !== "ask" && permissionPosture !== "bypass") {
+    return { modeId, level: null };
   }
-  const posture = Object.hasOwn(LEVEL_BY_POSTURE, chat.permissionMode) ? LEVEL_BY_POSTURE[chat.permissionMode] : null;
-  if (posture) {
-    return { modeId: localModeForLevel(chat.agentId, posture), level: posture };
-  }
-  return { modeId: null, level: null };
+  const full = permissionPosture === undefined ? saved === "full" : permissionPosture === "bypass";
+  return { modeId, level: full && level !== "plan" ? "full" : level };
 }
 
 export interface LocalRequestedSettings {
@@ -350,11 +366,13 @@ export interface LocalResolvedSettings {
   prePlanModeId: string | null;
   additionalDirectories: string[];
   env: Record<string, string>;
+  permissionPosture?: "ask" | "bypass";
 }
 
 export function resolveChildSettings(input: {
   parent: ChatRow;
   parentLiveModeId: string | null;
+  parentPermissionPosture?: string;
   requested: LocalRequestedSettings;
   sameFolder: boolean;
   initialize: (agentId: string) => InitializeResponse | null;
@@ -440,21 +458,20 @@ export function resolveChildSettings(input: {
   const fast = ultrafast || (input.requested.fast ?? (sameModel ? input.parent.fast : false)) && supportsFast;
 
   // Permission mode: never above the creator's level.
-  const parentMode = chatModeOf(input.parent, input.parentLiveModeId);
+  const parentMode = chatModeOf(input.parent, input.parentLiveModeId, input.parentPermissionPosture);
   const parentLevel = parentMode.level;
-  if (!parentLevel) throw new LocalOrchestrationError("MODE_FORBIDS", "The creator's permission level is unknown.");
+  if (!parentLevel) throw unknownMode(parentAgent);
   let modeId: string | null;
   let prePlanModeId: string | null = null;
   if (input.requested.mode) {
     const level = localModeLevel(agentId, input.requested.mode);
     if (!level) {
-      const family = localAgentFamily(agentId);
-      const valid = Object.keys((family && LOCAL_MODE_LEVEL_BY_FAMILY[family]) || {});
+      const valid = validModes(agentId);
       throw new LocalOrchestrationError("USAGE", `Mode "${input.requested.mode}" is not a ${agentId} mode. Valid: ${valid.join(", ")}.`, {
         details: { valid },
       });
     }
-    if (parentLevel && localModeRank(level) > localModeRank(parentLevel)) {
+    if (localModeRank(level) > localModeRank(parentLevel)) {
       throw new LocalOrchestrationError(
         "MODE_FORBIDS",
         `A new chat cannot have a higher permission level than yours (${parentLevel}). The user can raise it in that chat.`,
@@ -466,9 +483,12 @@ export function resolveChildSettings(input: {
     modeId = parentMode.modeId;
     prePlanModeId = input.parent.prePlanModeId ?? null;
   } else {
-    modeId = parentLevel ? localModeForLevel(agentId, parentLevel) : null;
+    modeId = localModeForLevel(agentId, parentLevel);
   }
-  const level = modeId ? localModeLevel(agentId, modeId) : null;
+  const nativeLevel = localModeLevel(agentId, modeId);
+  if (!nativeLevel) throw unknownMode(agentId);
+  const separate = separatePermissions(agentId);
+  const level = separate && !input.requested.mode && parentLevel === "full" ? "full" : nativeLevel;
 
   const additionalDirectories = input.sameFolder && sameFamily ? [...(input.parent.additionalDirectories ?? [])] : [];
 
@@ -502,7 +522,8 @@ export function resolveChildSettings(input: {
     ...(ultrafast ? { speed: "ultrafast" as const } : {}),
     modeId,
     level,
-    permissionMode: level ? POSTURE_BY_LEVEL[level] : input.parent.permissionMode,
+    permissionMode: POSTURE_BY_LEVEL[level],
+    ...(separate ? { permissionPosture: level === "full" ? "bypass" : "ask" } : {}),
     prePlanModeId,
     additionalDirectories,
     env,

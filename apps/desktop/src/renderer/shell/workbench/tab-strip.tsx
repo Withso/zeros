@@ -423,7 +423,7 @@ function TabPill({
           : WORKBENCH_TAB_PILL_INACTIVE_CLS,
       ].join(" ")}
     >
-      {tab.type === "terminal" && <CloudTerminalIndicator folder={folderKey} />}
+      {tab.type === "terminal" && <CloudTerminalIndicator folder={folderKey} terminalId={tab.terminalId} />}
       {/* One 14px glyph slot, so a running terminal's stream never shifts
           the label. The fixed tabs are text only. */}
       {!fixedTab && (

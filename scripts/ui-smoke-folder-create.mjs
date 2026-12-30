@@ -95,16 +95,16 @@ export async function runCreateProjectSelectionSmoke({ page, check }) {
   await projectPicker.click();
   await page.getByRole("menuitem", { name: "Open project", exact: true }).click();
   await expect(projectPicker).toHaveText("To-do app");
-  await expect(editor).toBeEmpty();
+  await expect(editor).toHaveText(prompt);
   await projectPicker.click();
   await page.getByRole("menuitem", { name: "Another project", exact: true }).click();
   await expect(editor).toHaveText(prompt);
   await projectPicker.click();
   await page.getByRole("menuitem", { name: "To-do app", exact: true }).click();
-  await editor.fill(prompt);
+  await expect(editor).toHaveText(prompt);
   expect((await snapshot(page)).page).toBe("create");
   expect((await snapshot(page)).chats).toEqual(created.chats);
-  check("Reopening a project selects it even when Create originally targeted it, without opening its existing workspace", true);
+  check("Reopening a project and switching back keeps the prompt without opening a workspace", true);
 
   await page.evaluate(() => {
     const invoke = window.__ZEROS_NATIVE__.invoke;

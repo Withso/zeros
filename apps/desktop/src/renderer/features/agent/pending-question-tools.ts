@@ -32,7 +32,7 @@ function addIfString(ids: Set<string>, value: unknown): void {
   if (typeof value === "string" && value.length > 0) ids.add(value);
 }
 
-function questionPromptsFromToolInput(input: unknown): string[] {
+export function questionPromptsFromToolInput(input: unknown): string[] {
   if (!input || typeof input !== "object") return [];
   const rawQuestions = (input as { questions?: unknown }).questions;
   if (!Array.isArray(rawQuestions)) return [];
@@ -52,7 +52,7 @@ function questionPromptsFromToolInput(input: unknown): string[] {
             : typeof rec.header === "string"
               ? rec.header
               : "";
-      return prompt.trim().replace(/\s+/g, " ").toLowerCase();
+      return prompt.trim().replace(/\s+/g, " ");
     })
     .filter(Boolean);
 }
@@ -65,7 +65,7 @@ function questionRequestSignature(request: QuestionRequest): string | null {
 }
 
 function questionToolSignature(tool: AgentToolMessage): string | null {
-  const prompts = questionPromptsFromToolInput(tool.rawInput);
+  const prompts = questionPromptsFromToolInput(tool.rawInput).map(prompt => prompt.toLowerCase());
   return prompts.length > 0 ? prompts.join("\n") : null;
 }
 

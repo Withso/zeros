@@ -1751,9 +1751,9 @@ export async function bridgeGhPrSync(
   )) as PR | null;
 }
 
-/** What this Mac's engine last read about its open pull requests; asks GitHub nothing. */
-export async function bridgeGhPrObserved(bridge: RuntimeClient, workspaceIds?: readonly string[]): Promise<PullRequestReading[]> {
-  return (await workspaceOp(bridge, "gh.prObserved", workspaceIds ? { workspaceIds } : {})) as PullRequestReading[];
+/** Returns the current snapshot immediately. Older engines ignore the foreground refresh hint. */
+export async function bridgeGhPrObserved(bridge: RuntimeClient, workspaceIds?: readonly string[], refresh = false): Promise<PullRequestReading[]> {
+  return (await workspaceOp(bridge, "gh.prObserved", { ...(workspaceIds && { workspaceIds }), ...(refresh && { refresh }) })) as PullRequestReading[];
 }
 
 /** Where Auto-fix is on, on this Mac. */

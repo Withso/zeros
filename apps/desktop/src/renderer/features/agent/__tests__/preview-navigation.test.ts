@@ -4,6 +4,7 @@ import {
   clearPreviewNavigationsForTest,
   consumePreviewNavigation,
   isPreviewRuntimeUrlForTab,
+  previewLogicalUrlForTab,
   previewNavigationForTab,
   previewRuntimeOriginForTab,
   previewRuntimeStateForTab,
@@ -40,6 +41,24 @@ describe("ephemeral preview navigation", () => {
       expect(reconcilePreviewRuntimeUrlForTab("browser-page", url, candidate)).toBeNull();
     }
     expect(previewRuntimeOriginForTab("browser-page", url)).toBe(origin);
+  });
+
+  it("writes what a page says of its own address as its tab does, and records nothing of it", () => {
+    const url = "http://localhost:5173/assets?flag&q=a%20b", origin = "https://preview.example.test";
+    stagePreviewNavigation("browser-page", { url, admissionUrl: `${origin}/assets?flag&q=a%20b`, native: true });
+    const said = (address: string, tab = "browser-page") => previewLogicalUrlForTab(tab, address);
+    expect(said(`${origin}/assets?flag&q=a%20b#part`)).toBe(url);
+    expect(said(`${origin}/assets?flag&q=a%20b&__zsr_cap=fixture`)).toBe(url);
+    expect(said(`${origin}/next?from=page&__zsr_cap=fixture`)).toBe("http://localhost:5173/next?from=page");
+    expect(said(`${origin}/assets?flag&q=c`)).toBe("http://localhost:5173/assets?flag=&q=c");
+    expect([said("https://external.example.test/assets"), said(url), said("about:blank"), said(`${origin}/assets`, "sibling")]).toEqual([null, null, null, null]);
+    expect(previewNavigationForTab("browser-page", url)).toBe(`${origin}/assets?flag&q=a%20b`);
+    // Once main has seen the page, the tab's address is written anew, and still names the same page.
+    const seen = reconcilePreviewRuntimeUrlForTab("browser-page", url, `${origin}/assets?flag&q=a%20b`);
+    expect([seen, said(`${origin}/assets?flag&q=a%20b`)]).toEqual(["http://localhost:5173/assets?flag=&q=a+b", seen]);
+    // Of its own origin there is nothing to translate.
+    stagePreviewNavigation("browser-own", { url: "http://127.0.0.1:45678/", admissionUrl: "http://127.0.0.1:45678/?__zsr_cap=fixture" });
+    expect(said("http://127.0.0.1:45678/", "browser-own")).toBeNull();
   });
 
   it("keeps native header admission outside the persisted logical URL", () => {

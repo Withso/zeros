@@ -330,6 +330,8 @@ export class HostTerminals {
     pty.onExit(code => {
       const { started } = session;
       session.gone = true;
+      // Nobody could see or stop what it left running. One that was shown is its person's once the command is over.
+      if (started && (started.hidden || !started.command.end)) try { pty.force?.(); } catch { /* it is over */ }
       if (started && session.ready && this.sessions.get(terminalId) === session) {
         started.open = false;
         started.command.closed(code ?? null).forEach(take);
@@ -444,8 +446,8 @@ export class HostTerminals {
       if (!page) throw unavailable();
       // An app that has it on screen asks again and again. A connection alone says nothing: the app may have forgotten it.
       session.started!.unattendedSince = performance.now();
-      const { output, next, gap, end } = page;
-      return { terminalId, output, next, gap, ended: end, closed: session.gone ? true as const : undefined };
+      const { output, next, gap, start, end } = page;
+      return { terminalId, output, next, gap, start, ended: end, closed: session.gone ? true as const : undefined };
     }
     const closed = this.sessions.get(terminalId);
     if (closed && "until" in closed) {

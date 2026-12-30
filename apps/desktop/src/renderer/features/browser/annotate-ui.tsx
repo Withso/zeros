@@ -39,7 +39,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/renderer/shared/ui/primitives/dropdown-menu";
-import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { IconButton, type IconButtonSize } from "@/renderer/shared/ui/primitives/icon-button";
 import { PanelHeader } from "@/renderer/shared/ui/primitives/panel-header";
 import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
 import { Switch } from "@/renderer/shared/ui/primitives/switch";
@@ -112,6 +112,7 @@ export function AnnotateToggleButton({
   disabled,
   noteCount,
   onToggle,
+  size = "standard",
 }: {
   active: boolean;
   /** An http(s) page is open. */
@@ -120,6 +121,7 @@ export function AnnotateToggleButton({
   disabled: boolean;
   noteCount: number;
   onToggle: () => void;
+  size?: IconButtonSize;
 }) {
   const unavailable = !available || disabled;
   const shortcut = useShortcutText("browser-design-mode");
@@ -131,7 +133,7 @@ export function AnnotateToggleButton({
   return (
     <Tooltip label={label} shortcut={available ? shortcut : undefined}>
       <IconButton
-        size="standard"
+        size={size}
         className="relative focus-visible:border-transparent focus-visible:ring-0"
         // Unavailable stays hoverable, so its reason shows as the tooltip.
         aria-disabled={unavailable || undefined}
@@ -327,13 +329,15 @@ export interface AnnotateToolbarProps {
 /** The whole toolbar row while Annotate is on: leave, one hint line, Send
  * with the note count once there are notes, and the menu, whose last row
  * leaves too. While Space hands the page its clicks the row goes grey. */
-export function AnnotateBar({ session, pageUrl, onLeave, menuLabel, menuDisabled = false, menu }: {
+export function AnnotateBar({ session, pageUrl, onLeave, menuLabel, menuDisabled = false, menu, dense = false }: {
   session: AnnotateSession;
   pageUrl: string;
   onLeave: () => void;
   menuLabel: string;
   menuDisabled?: boolean;
   menu: React.ReactNode;
+  /** As low as the row of a file, whose place it takes. */
+  dense?: boolean;
 }) {
   const held = session.spaceHeld;
   const tone = held ? undefined : "accent";
@@ -343,7 +347,7 @@ export function AnnotateBar({ session, pageUrl, onLeave, menuLabel, menuDisabled
     <PanelHeader
       size="window"
       tone={held ? "muted" : "accent"}
-      className="@container px-1.5"
+      className={cn("@container px-1.5", dense && "h-9")}
       data-annotate-toolbar=""
     >
       <Tooltip label={ANNOTATE_LEAVE_LABEL} shortcut={leaveKeys}>
@@ -507,14 +511,15 @@ export function annotatePopoverPosition(
 
 function NotePopover({ session, size }: { session: AnnotateSession; size: { width: number; height: number } }) {
   const note = session.note;
-  const open = note?.open === true;
+  const takesKeys = note?.open === true && !note.quiet;
   const editorRef = session.editorRef;
   const sendKey = useSendKeyNames();
   // Esc hides the note without losing it; it comes back with the caret in it.
   React.useEffect(() => {
-    if (open) editorRef.current?.focus();
-  }, [open, editorRef]);
+    if (takesKeys) editorRef.current?.focus();
+  }, [takesKeys, editorRef]);
   if (!note) return null;
+  const { open } = note;
   const position = annotatePopoverPosition(session.noteAnchor, size, {
     width: NOTE_WIDTH,
     height: NOTE_HEIGHT,
@@ -552,7 +557,7 @@ function NotePopover({ session, size }: { session: AnnotateSession; size: { widt
           placeholder="Describe the change"
           label={editing ? `Note ${note.number}` : "Note"}
           litItemId={null}
-          autoFocus
+          autoFocus={!note.quiet}
           onChange={session.onNoteChange}
           onSubmit={session.submitNote}
           onEscape={session.escape}
