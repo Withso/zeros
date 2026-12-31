@@ -193,7 +193,8 @@ class ToolFormFlowTest : AboveFlow() {
         app.closeKeyboard()
         request("two.example")
         request("two.example")
-        compose.onAllNodes(hasText("Enter a value…")).assertCountEquals(2)
+        compose.onNodeWithText("Required").assertIsDisplayed()
+        compose.onNodeWithText("Key or password").assertIsDisplayed()
         press("Decline")
         waitUntilGone(hasText("File the issue"))
         field.assertTextContains("Crash on start")
@@ -225,7 +226,7 @@ class ToolFormFlowTest : AboveFlow() {
         open()
         waitFor(hasText("Fill in the issue"))
         compose.onNodeWithText("Crash on start").assertIsDisplayed()
-        compose.onNodeWithText("Enter a value…").assertIsDisplayed()
+        compose.onNodeWithText("Key or password").assertIsDisplayed()
         compose.onAllNodes(exposesValue, useUnmergedTree = true).assertCountEquals(0)
         assertEquals(0, answers.size)
         compose.mainClock.advanceTimeBy(700)
@@ -291,7 +292,7 @@ class ToolFormFlowTest : AboveFlow() {
             "mcpField":{"label":"Due date","type":"string","format":"date"}}
         """,
         )
-        compose.onNodeWithText("Choose a date").assertIsDisplayed()
+        compose.onNodeWithText("Optional").assertIsDisplayed()
         val title = compose.onAllNodes(hasSetTextAction())[0]
         title.performTextReplacement("Hi")
         compose.onAllNodes(hasText("Send"))[0].performClick()
