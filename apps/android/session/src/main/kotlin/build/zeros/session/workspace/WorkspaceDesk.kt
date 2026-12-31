@@ -199,7 +199,7 @@ public class WorkspaceDesk internal constructor(
     @Composable
     public fun Cards(
         modifier: Modifier = Modifier,
-        waiting: (@Composable () -> Unit)? = null,
+        content: (@Composable () -> Unit)? = null,
     ) {
         val all = around ?: return
         // This weighted slot gets the room left after the title and field have been measured.
@@ -218,7 +218,7 @@ public class WorkspaceDesk internal constructor(
                 ::showSetup,
                 { name -> setups.find { it.repository == name }?.let(::trySetup) },
                 place,
-                waiting,
+                content,
             )
             return
         }
@@ -230,7 +230,7 @@ public class WorkspaceDesk internal constructor(
             // Each card in this place leaves that much below itself.
             modifier = Modifier.padding(bottom = 6.dp),
             place = place,
-            waiting = waiting,
+            content = content,
         )
     }
 
