@@ -5,12 +5,11 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.onAllNodesWithText
-import kotlinx.coroutines.CompletableDeferred
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -21,6 +20,7 @@ import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SamplePull
 import build.zeros.android.pressBack
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
@@ -99,9 +99,13 @@ class WorkspaceStatusTest {
         open()
         text("Create PR").assertIsDisplayed()
         save("unpublished")
-        val end = compose.onAllNodes(isRoot())[0].fetchSemanticsNode().boundsInRoot.bottom
+        val end =
+            compose
+                .onAllNodes(isRoot())[0]
+                .fetchSemanticsNode()
+                .boundsInRoot.bottom
         val button = text("Create PR").fetchSemanticsNode().boundsInRoot.bottom
-        assertTrue("Space below Create PR: ${end-button}",end-button <= with(compose.density) { 72.dp.toPx() })
+        assertTrue("Space below Create PR: ${end - button}", end - button <= with(compose.density) { 72.dp.toPx() })
         text("Create PR").performClick()
         app.waitUntil {
             app.cloud.prompts.sent
@@ -131,7 +135,7 @@ class WorkspaceStatusTest {
         pull.draft = true
         pull.hasConflicts = true
         pull.failOnSimulator()
-        app.cloud.github.open(running,pull)
+        app.cloud.github.open(running, pull)
         open()
         text("Ready for review").assertIsDisplayed()
         text("Resolve").assertDoesNotExist()
@@ -329,7 +333,10 @@ class WorkspaceStatusTest {
         try {
             text("Create PR").assertIsNotEnabled()
             text("Create PR").performClick()
-            assertTrue(app.cloud.prompts.sent.isEmpty())
+            assertTrue(
+                app.cloud.prompts.sent
+                    .isEmpty(),
+            )
         } finally {
             release.complete(Unit)
         }
