@@ -1,3 +1,4 @@
+/* global window, document, getComputedStyle, getSelection, navigator, requestAnimationFrame, cancelAnimationFrame, DOMParser */
 import { expect } from "@playwright/test";
 
 /** Mermaid blocks in the real chat and file preview (harness-diagrams.tsx):
@@ -233,6 +234,47 @@ export async function runDiagramsSmoke({ page, check, harnessBase }) {
   await page.waitForTimeout(200);
   check("a drawing that arrives at the top of the view leaves the text below it still", await height(crossing) > room + 100 &&
     Math.abs(await below() - was) < 1, `${await below() - was}px`);
+
+  await page.goto(`${harnessBase}/harness-diagrams.html?cards&cloud`);
+  const card = page.frameLocator('iframe[title="Diagrams"]');
+  const drawings = card.locator(".diagram svg");
+  await expect(drawings).toHaveCount(14, patient);
+  const pie = card.locator(".pieCircle").first();
+  const fill = () => pie.evaluate(node => getComputedStyle(node).fill);
+  const centered = await card.locator(".mindmap-node:has(circle)").evaluate(node => {
+    const center = selector => {
+      const box = node.querySelector(selector).getBoundingClientRect();
+      return box.left + box.width / 2;
+    };
+    return Math.abs(center("circle") - center("text")) < 1;
+  });
+  const spaced = await card.locator(".grid .tick text").evaluateAll(labels => {
+    const boxes = labels.map(node => node.getBoundingClientRect());
+    return boxes.length > 1 && boxes.every((box, i) => !i || box.left >= boxes[i - 1].right);
+  });
+  check("a card centres the mind map title and separates the dates of a plan", centered && spaced);
+  const dark = await fill();
+  await driver("theme", "light");
+  await expect.poll(fill, patient).not.toBe(dark);
+  await expect(drawings).toHaveCount(14, patient);
+  const light = await fill();
+  await driver("ownColors", { base: { hue: 250, intensity: 60 }, accent: "auto", contrast: 0.7 });
+  await expect.poll(fill, patient).not.toBe(light);
+  await expect(drawings).toHaveCount(14, patient);
+  const flow = card.locator('.card:has(h2:text-is("Flowchart"))');
+  const width = () => flow.locator("svg").first().evaluate(svg => svg.getBoundingClientRect().width);
+  const fitted = await width();
+  await flow.getByRole("button", { name: "Zoom in" }).click();
+  const larger = await width();
+  await flow.getByRole("button", { name: "Fit" }).click();
+  check("a card redraws all diagrams on theme change and fits a zoomed drawing", larger > fitted && await width() === fitted);
+  await flow.getByRole("button", { name: "Callback" }).click();
+  await expect(flow.locator(".detail strong")).toHaveText("Callback");
+  await flow.getByRole("button", { name: "Source" }).click();
+  await expect(flow.locator("pre")).toBeVisible();
+  await flow.getByRole("button", { name: "Source" }).click();
+  check("a diagram in a card keeps its selection across Source", await flow.locator("pre").isHidden() &&
+    await flow.locator('[aria-pressed="true"]').textContent() === "Callback");
 
   check("nothing in a diagram reaches the network", outside.length === 0, outside.join("\n"));
   check("diagrams raise no page error", errors.length === 0, errors.join("\n"));

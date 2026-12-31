@@ -1,9 +1,10 @@
 // Draws real diagrams in the real closed-off frame, in Chromium, and looks at
 // the pixels of the finished pictures.
 import { chromium, type Browser, type Page } from "@playwright/test";
+import { visualizationSchema } from "@zeros/protocol/visualize";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { diagramFrameHtml } from "../../../shared/visualize/diagram-frame";
-import { defaults } from "../../../shared/visualize/html";
+import { defaults, visualizationHtml } from "../../../shared/visualize/html";
 
 const looks = ["dark", "light"] as const;
 type Look = typeof looks[number];
@@ -205,4 +206,113 @@ describe.each(looks)("a diagram in %s", (variant) => {
   }))("has only words that can be read: %s", async (_name, code) => {
     expect(unreadable(await look(code, variant))).toEqual([]);
   });
+});
+
+async function savedDiagram(source: string, colorScheme: Look = "dark") {
+  const saved = await browser.newPage({ colorScheme });
+  const doc = visualizationSchema.parse({
+    version: 1, title: "Report", columns: [], rows: [], blocks: [{ kind: "mermaid", source }],
+  });
+  await saved.setContent(await visualizationHtml(doc));
+  await saved.locator(".diagram svg").waitFor();
+  return saved;
+}
+
+it("matches a multiline box to its source when picked", async () => {
+  const saved = await savedDiagram("flowchart LR\nA[Start<br/>here] --> B[Next]");
+  const node = saved.locator(".node").first();
+  await node.click();
+  const detail = saved.locator(".detail");
+  expect.soft(await detail.locator("strong").textContent()).toBe("Start here");
+  expect(await detail.locator("span").allTextContents()).toEqual(["A[Start here] --> B[Next]"]);
+  await saved.close();
+});
+
+it("finds the source by box id when escapes or formatting change the label", async () => {
+  const lines = [
+    'A["Say #quot;hi#quot;"] --> AB[Other]',
+    'B["Tea &amp; coffee"] --> AB',
+    'step-one["`**Check** this`"] --> AB',
+  ];
+  const saved = await savedDiagram(["flowchart LR", ...lines].join("\n"));
+  for (const [index, id] of ["A", "B", "step-one"].entries()) {
+    await saved.locator(`.node[id*="-flowchart-${id}-"]`).click();
+    expect.soft(await saved.locator(".detail span").allTextContents()).toEqual([lines[index]]);
+  }
+  await saved.close();
+});
+
+it("zooms from the displayed width of a fitted wide diagram", async () => {
+  const source = Array.from({ length: 36 }, (_, i) => `N${i}[Checkpoint ${i}]`).join(" --> ");
+  const saved = await savedDiagram("flowchart LR\n" + source);
+  const width = () => saved.locator(".diagram svg").evaluate(svg => svg.getBoundingClientRect().width);
+  const click = (name: string) => saved.getByRole("button", { name }).click();
+  const fitted = await width();
+  await click("Zoom out");
+  expect(await width()).toBeCloseTo(fitted / 1.25, 1);
+  await click("Zoom out");
+  expect(await width()).toBeCloseTo(fitted / 1.25 ** 2, 1);
+  await click("Fit");
+  expect(await width()).toBe(fitted);
+  await click("Zoom in");
+  expect(await width()).toBeCloseTo(fitted * 1.25, 1);
+  await saved.close();
+});
+
+describe.each(looks)("a visualization in %s", (variant) => {
+  it("corrects author text below 4.5 against each box", async () => {
+    const saved = await savedDiagram("flowchart LR\nA[Start] --> B[End]\nstyle A fill:white,color:grey\nstyle B fill:steelblue,color:white", variant);
+    const colors = await saved.locator(".node").evaluateAll(nodes => nodes.map(node => {
+      const fill = (selector: string) => getComputedStyle(node.querySelector(selector)!).fill.slice(4, -1);
+      return [fill("rect"), fill(".text-inner-tspan")];
+    }));
+    await saved.close();
+    expect(colors).toHaveLength(2);
+    for (const pair of colors) expect.soft(contrast(...pair)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("shows nine distinct slices with readable labels and a matching legend", async () => {
+    const saved = await savedDiagram('pie title Pets\n"Dogs" : 38\n"Cats" : 30\n"Birds" : 12\n"Fish" : 9\n"Mice" : 8\n"Rabbits" : 7\n"Snakes" : 6\n"Turtles" : 5\n"Other" : 4', variant);
+    const { ground, slices, separators, legend, labels, words, fits } = await saved.locator(".diagram svg").evaluate(svg => {
+      const context = new OffscreenCanvas(1, 1).getContext("2d")!;
+      const color = (value: string) => {
+        context.fillStyle = value;
+        context.fillRect(0, 0, 1, 1);
+        return String(context.getImageData(0, 0, 1, 1).data);
+      };
+      const fills = (selector: string) => [...svg.querySelectorAll(selector)].map(node => color(getComputedStyle(node).fill));
+      const rim = svg.querySelector(".pieOuterCircle")!.getBoundingClientRect();
+      return {
+        ground: color(getComputedStyle(svg).getPropertyValue("--bg1-raised")),
+        separators: [...svg.querySelectorAll(".pieCircle")].map(node => color(getComputedStyle(node).stroke)),
+        slices: fills(".pieCircle"), legend: fills(".legend rect"), labels: fills(".slice"), words: fills(".legend text, .pieTitleText"),
+        fits: rim.bottom <= svg.getBoundingClientRect().bottom && rim.bottom <= svg.parentElement!.getBoundingClientRect().bottom,
+      };
+    });
+    await saved.close();
+    expect(fits).toBe(true);
+    expect(new Set(slices).size).toBe(9);
+    expect(legend).toEqual(slices);
+    expect(separators).toEqual(slices.map(() => ground));
+    expect(labels).toHaveLength(9);
+    expect(words).toHaveLength(10);
+    for (const [index, slice] of slices.entries()) {
+      expect(contrast(slice, ground)).toBeGreaterThanOrEqual(3);
+      expect(contrast(labels[index], slice)).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const word of words) expect(contrast(word, ground)).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+it("keeps the second box in place when removing a fragment link", async () => {
+  const saved = await savedDiagram('flowchart LR; A[Start] --> B[End]; click B "#end"');
+  const drawing = saved.locator(".diagram svg");
+  expect(await drawing.locator("a").count()).toBe(0);
+  const boxes = await drawing.locator(".node").evaluateAll(nodes => nodes.map(node => {
+    const { left, right } = node.getBoundingClientRect();
+    return { left, right };
+  }));
+  await saved.close();
+  expect(boxes).toHaveLength(2);
+  expect(boxes[1].left).toBeGreaterThan(boxes[0].right);
 });

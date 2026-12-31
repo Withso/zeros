@@ -44,6 +44,7 @@ const fingerprint = (info: fs.Stats) =>
 export function assertGuardedWorkspaceFilePath(
   cwd: string,
   relative: string,
+  allowNestedRepository = false,
 ): string {
   if (!isCanonicalWorkspaceFilePath(relative)) throw refused();
   let current = fs.realpathSync(cwd);
@@ -55,7 +56,7 @@ export function assertGuardedWorkspaceFilePath(
       if (info.isSymbolicLink() || (info.isFile() && info.nlink !== 1))
         throw refused();
       if (i < segments.length - 1) {
-        if (!info.isDirectory() || fs.existsSync(path.join(current, ".git")))
+        if (!info.isDirectory() || (!allowNestedRepository && fs.existsSync(path.join(current, ".git"))))
           throw refused();
       } else if (!info.isFile()) throw refused();
     } catch (error) {
@@ -128,10 +129,11 @@ export function inspectExpectedWorkspaceContent(
   cwd: string,
   relative: string,
   expected: string | null,
+  allowNestedRepository = false,
 ): string {
   try {
     return inspectExpectedFileContent(
-      assertGuardedWorkspaceFilePath(cwd, relative),
+      assertGuardedWorkspaceFilePath(cwd, relative, allowNestedRepository),
       expected,
     );
   } catch (error) {

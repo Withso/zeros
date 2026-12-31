@@ -117,22 +117,32 @@ export async function signOut(scope: "local" | "global"): Promise<void> {
   } finally { pendingSignOuts--; }
 }
 
+// Older main processes ignore the option and keep returning a user or null.
+const readStoredUser = () => nativeInvoke<AuthUser | null | "unreadable">(
+  "auth_get_session_user", { distinguishUnreadable: true },
+);
+
 /** Re-probe main's stored session — used when "auth-store-changed" fires
  *  because a sibling dev worktree wrote to the shared secrets store. */
 export async function resync(): Promise<AuthSessionInfo | null> {
   if (isLocalDevelopment() || pendingSignOuts > 0) return null;
   const version = ++generation;
   try {
-    const user = await nativeInvoke<AuthUser | null>("auth_get_session_user");
+    const user = await readStoredUser();
     if (version !== generation) return null;
+    if (user === "unreadable") {
+      // Finish a cold start at sign-in without retiring saved account data.
+      if (storedUser === undefined) notify(null);
+      return null;
+    }
     publishIdentity(user);
     const session = await getSession();
     if (version !== generation) return null;
     // Refresh may replace or explicitly revoke the stored record. Re-read after
     // a token miss so offline and sign-out remain different states.
-    const confirmed = session?.user ?? await nativeInvoke<AuthUser | null>("auth_get_session_user");
+    const confirmed = session?.user ?? await readStoredUser();
     if (version !== generation) return null;
-    publishIdentity(confirmed);
+    if (confirmed !== "unreadable") publishIdentity(confirmed);
     notify(session);
     return session;
   } catch (error) {

@@ -63,7 +63,6 @@ import { CodeEditor } from "./code-editor";
 import { SourceEditor } from "./code-editor/source-editor";
 import { EDITOR_CONTENT_PAD_TOP_PX, EDITOR_FONT_SIZE_PX, EDITOR_LINE_HEIGHT } from "./code-editor/theme";
 import { AddToChatPopup } from "./add-to-chat-popup";
-import { forgetEditorDraft } from "./code-editor/draft-journal";
 import { FileEditorOptions, type FileEditorControls } from "./code-editor/file-editor-options";
 import { setFileEditorPreferences, useFileEditorPreferences } from "./code-editor/editor-preferences";
 import { parseContextAttachmentPath } from "@zeros/protocol/attachment-policy";
@@ -754,11 +753,11 @@ export function FileViewer({
     // The explicit scope prevents an async completion from touching another
     // worktree after the user switches away.
     void discardPath(workspaceId, targetPath, {
+      cwd: targetScope,
       expectedNew: isNewFile === true,
     })
       .then((outcome) => {
-        forgetEditorDraft(targetScope, targetPath);
-        dispatch({
+        if (outcome) dispatch({
           type: "RECONCILE_WORKBENCH_FILE_DISCARD",
           scope: targetScope,
           path: targetPath,
@@ -1154,6 +1153,7 @@ export function FileViewer({
                   cwd={cwd ?? ""}
                   path={path}
                   content={editorSource.content ?? ""}
+                  readVersion={editorSource}
                   encoding={editorSource.encoding}
                   offscreen={!sourceShown || !active}
                   active={active}

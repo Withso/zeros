@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
 import { CLOUD_TERMINAL_FRAME_EVENT, CLOUD_TERMINAL_RECONNECTED_EVENT } from "../../shared/cloud-terminal";
 import { mainCloudRequestCensus } from "../cloud-request-census";
-import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
+import { onMainAuthIdentityChanged } from "../ipc/commands/auth-session";
 import { emitEvent, getMainWindow } from "../ipc/events";
 import { setCommand } from "../ipc/router";
 import type { DeviceControl } from "../local-commands/control";
@@ -35,13 +35,7 @@ export function installDirectTerminals(local: { control: DeviceControl; device()
     log: line => console.info(`[cloud-terminal] ${line}`),
     online: () => net.isOnline(),
   });
-  // Another account or session closes every socket; a token refresh for the same session does not.
-  const identity = () => { const user = getSessionUserForMain(); return user ? `${user.accountId}\u0000${user.sessionId}` : null; };
-  let current = identity();
-  const offSession = onMainAuthSessionChanged(() => {
-    const next = identity();
-    if (next !== current) { current = next; terminals.reset(); }
-  });
+  const offSession = onMainAuthIdentityChanged(() => terminals.reset());
   // A reloaded, crashed or closed renderer has no terminals left to hear these sockets.
   const observed = new WeakSet<WebContents>();
   const requireMainFrame = (event: IpcMainInvokeEvent) => {

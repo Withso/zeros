@@ -1,12 +1,19 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parsePorcelainZ } from "../../../../../engine/git/porcelain";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const gitMocks = vi.hoisted(() => ({
+  forgetEditorDraft: vi.fn(() => true),
   gitStatus: vi.fn(),
   gitClean: vi.fn(),
   gitUnstage: vi.fn(),
   gitDiscard: vi.fn(),
 }));
 
+vi.mock("../code-editor/draft-journal", () => ({ forgetEditorDraft: gitMocks.forgetEditorDraft, editorDraftStamp: () => 42 }));
 vi.mock("@/renderer/platform/git", () => gitMocks);
 
 import type { StatusResult } from "@/renderer/platform/git";
@@ -69,6 +76,13 @@ describe("planDiscard", () => {
     });
   });
 
+  it("restores a staged deletion even when the recreated path also appears untracked", () => {
+    const recreated = status({ staged: [{ path: "file.ts", status: "deleted" }], untracked: ["file.ts"] });
+    expect(planDiscard(recreated, "file.ts")).toEqual({
+      operation: "discard", outcome: "reverted", isNewFile: false,
+    });
+  });
+
   it("closes a rename destination because revert restores the old path", () => {
     expect(
       planDiscard(
@@ -100,9 +114,8 @@ describe("planDiscard", () => {
       status({ staged: [{ path: "new.ts", status: "added" }] }),
     );
 
-    await expect(discardPath("workspace", "new.ts")).resolves.toBe("removed");
+    await expect(discardPath("workspace", "new.ts", { cwd: "/repo" })).resolves.toBe("removed");
     expect(gitMocks.gitStatus).toHaveBeenCalledWith("workspace", {
-      paths: ["new.ts"],
       includeTracking: false,
     });
     expect(gitMocks.gitUnstage).toHaveBeenCalledWith({
@@ -119,18 +132,52 @@ describe("planDiscard", () => {
     );
   });
 
-  it("restores both sides of a rename", async () => {
-    gitMocks.gitStatus.mockResolvedValue(
-      status({
-        unstaged: [{ path: "new.ts", oldPath: "old.ts", status: "renamed" }],
-      }),
-    );
+  it("keeps the draft when an older cloud worker leaves the change staged", async () => {
+    const staged = status({ staged: [{ path: "file.ts", status: "modified" }] });
+    const options = { cwd: "cloud://organization/a" };
+    gitMocks.gitStatus.mockResolvedValue(staged);
+    await expect(discardPath("workspace", "file.ts", options)).rejects.toThrow(/staged/i);
+    expect(gitMocks.forgetEditorDraft).not.toHaveBeenCalled();
 
-    await expect(discardPath("workspace", "new.ts")).resolves.toBe("removed");
-    expect(gitMocks.gitDiscard).toHaveBeenCalledWith({
-      workspaceId: "workspace",
-      paths: ["old.ts", "new.ts"],
-    });
+    gitMocks.gitStatus.mockResolvedValueOnce(staged).mockResolvedValueOnce(status());
+    await expect(discardPath("workspace", "file.ts", options)).resolves.toBe("reverted");
+    expect(gitMocks.forgetEditorDraft).toHaveBeenCalledExactlyOnceWith(options.cwd, "file.ts", 42);
+  });
+
+  it("passes a refused cloud rename back to the editor without retiring either draft", async () => {
+    gitMocks.gitStatus.mockResolvedValueOnce(status({
+      staged: [{ path: "new.ts", oldPath: "old.ts", status: "renamed" }],
+      untracked: ["old.ts"],
+    }));
+    const refusal = new Error("Discarding could delete other files.");
+    gitMocks.gitDiscard.mockRejectedValueOnce(refusal);
+    await expect(discardPath("workspace", "new.ts", { cwd: "cloud://organization/a" })).rejects.toBe(refusal);
+    expect(gitMocks.forgetEditorDraft).not.toHaveBeenCalled();
+  });
+
+  it("restores both sides of a real staged rename", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "discard-rename-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+    try {
+      git("init", "-q");
+      writeFileSync(join(cwd, "old.ts"), "original");
+      git("add", "old.ts");
+      git("-c", "user.name=Test", "-c", "user.email=fixture", "commit", "-qm", "initial");
+      git("mv", "old.ts", "new.ts");
+      gitMocks.gitStatus.mockImplementationOnce(async (_, { paths }) => status({
+        staged: parsePorcelainZ(git("status", "--porcelain", "-z", "--", ...paths ?? [])).map(row => ({
+          path: row.path, oldPath: row.oldPath, status: row.x === "R" ? "renamed" : "added",
+        })),
+      }));
+      gitMocks.gitDiscard.mockImplementationOnce(async ({ paths }) => git("restore", "--source=HEAD", "--staged", "--worktree", "--", ...paths));
+      await expect(discardPath("workspace", "new.ts", { cwd, expectedNew: false })).resolves.toBe("removed");
+      expect(readFileSync(join(cwd, "old.ts"), "utf8")).toBe("original");
+      expect(existsSync(join(cwd, "new.ts"))).toBe(false);
+      expect(git("status", "--porcelain")).toBe("");
+      expect(gitMocks.forgetEditorDraft.mock.calls).toEqual([[cwd, "old.ts", 42], [cwd, "new.ts", 42]]);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it("coalesces simultaneous discard confirmations for the same path", async () => {
@@ -141,8 +188,8 @@ describe("planDiscard", () => {
       }),
     );
 
-    const first = discardPath("workspace", "scratch.txt");
-    const second = discardPath("workspace", "scratch.txt");
+    const first = discardPath("workspace", "scratch.txt", { cwd: "/repo" });
+    const second = discardPath("workspace", "scratch.txt", { cwd: "/repo" });
     resolveStatus(status({ untracked: ["scratch.txt"] }));
 
     await expect(Promise.all([first, second])).resolves.toEqual([
@@ -160,6 +207,7 @@ describe("planDiscard", () => {
 
     await expect(
       discardPath("workspace", "changed-while-dialog-was-open.txt", {
+        cwd: "/repo",
         expectedNew: false,
       }),
     ).rejects.toThrow(/changed since the confirmation opened/i);

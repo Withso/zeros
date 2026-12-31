@@ -26,6 +26,10 @@ it("forwards Escape from a focused visualization control to the enclosing dialog
 
 it("waits for the diagram before reporting the card height", async () => {
   const drawing = Promise.withResolvers<{ svg: string }>();
+  vi.stubGlobal("diagramTheme", {
+    configure: () => vi.fn(),
+    parse: (svg: string) => new DOMParser().parseFromString(svg, "image/svg+xml").documentElement,
+  });
   vi.stubGlobal("mermaid", { initialize: vi.fn(), render: () => drawing.promise });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   const post = vi.spyOn(window.parent, "postMessage").mockImplementation(() => {}).mockClear();
