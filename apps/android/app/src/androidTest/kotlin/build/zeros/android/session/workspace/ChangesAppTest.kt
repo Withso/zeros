@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties.Selected
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -20,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performFirstLinkClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleApp
@@ -281,11 +283,15 @@ class ChangesAppTest {
         compose.pressBack()
         waitForSession()
         line("#412 Working rows").performClick()
-        waitFor("run-stream into main")
-        tap("5 files changed")
+        waitFor("Workspace status")
+        button("Show more").performSemanticsAction(SemanticsActions.Expand)
+        tap("Files changed")
         waitFor(LEAD)
-        text("Whole branch").assertIsSelected()
-        text("This turn").assertIsDisplayed()
+        text("This turn").assertDoesNotExist()
+        button("More").performClick()
+        waitFor("Whole branch")
+        tap("Not saved yet")
+        waitFor("Not saved yet")
     }
 
     @Test
@@ -440,11 +446,12 @@ class ChangesAppTest {
         open()
         waitForLine("#412")
         line("#412").performClick()
+        button("Show more").performSemanticsAction(SemanticsActions.Expand)
         waitForLine("first.ts and second.ts were changed on both sides.")
-        tap("5 files changed")
-        waitFor("Whole branch")
+        tap("Files changed")
+        waitFor("Changes")
         compose.pressBack()
-        waitWithout("Whole branch")
+        waitWithout("Changes")
         waitForLine("first.ts and second.ts were changed on both sides.")
 
         // The agent repairs one of them.
@@ -787,7 +794,7 @@ class ChangesAppTest {
         open()
         waitForLine("#412")
         line("#412").performClick()
-        waitFor("run-stream into main")
+        waitFor("Workspace status")
         text("zeros · Working rows").assertDoesNotExist()
         compose.pressBack()
         waitForSession()
