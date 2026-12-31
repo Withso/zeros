@@ -37,7 +37,7 @@ import kotlin.time.Duration.Companion.minutes
 /** Schedule before committing. Even a worker that starts immediately must see the result of the save. */
 internal class DeliveryWork(
     private val saved: SavedSends,
-    private val starts: SavedCreates? = saved as? SavedCreates,
+    private val starts: SavedCreates? = if (BuildConfig.NEW_SESSION) saved as? SavedCreates else null,
     private val schedule: suspend () -> Unit,
 ) : SavedSends by saved {
     constructor(context: Context, saved: SavedSends) : this(saved, schedule = {
@@ -54,7 +54,7 @@ internal class DeliveryWork(
     private val writes = Mutex()
     private val revision = MutableStateFlow(0L)
 
-    private val creations get() = starts?.takeIf { BuildConfig.NEW_SESSION && BuildConfig.SENDS }
+    private val creations get() = starts?.takeIf { BuildConfig.SENDS }
 
     /** The first queue can be committed by the creation transaction without calling save. */
     suspend fun <T> admit(create: suspend () -> T): T? =

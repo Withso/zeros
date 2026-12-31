@@ -101,7 +101,7 @@ class CreateSendFlowTest {
         runBlocking { disk.eraseAll() }
         app.disk = disk
         delivery =
-            DeliveryWork(disk) {
+            DeliveryWork(disk, disk) {
                 scheduled++
                 if (this.blocked) throw IOException()
             }
@@ -430,7 +430,7 @@ class CreateSendFlowTest {
         val reopened = AccountStore(compose.activity)
         app.resetPhone {
             app.disk = reopened
-            app.queue = DeliveryWork(reopened) { scheduled++ }
+            app.queue = DeliveryWork(reopened, reopened) { scheduled++ }
         }
         await("New library")
         text("New library").performClick()
@@ -880,7 +880,7 @@ class CreateSendFlowTest {
         val disk = AccountStore(compose.activity)
         runBlocking { disk.eraseAll() }
         app.disk = disk
-        app.queue = DeliveryWork(disk) {}
+        app.queue = DeliveryWork(disk, disk) {}
         app.start()
         app.waitUntil { app.home.place.value is AccountPlace.Inside }
         val org = SampleAccount.ORGANIZATION
@@ -892,7 +892,7 @@ class CreateSendFlowTest {
         app.resetPhone {
             setup.install(app.cloud)
             app.disk = reopened
-            app.queue = DeliveryWork(reopened) {}
+            app.queue = DeliveryWork(reopened, reopened) {}
         }
         await("Plan, ask, build…")
         text("Plan, ask, build…").performClick()
@@ -1033,7 +1033,7 @@ class CreateSendFlowTest {
             // A background launch has no open creation screen or foreground coordinator.
             app.cloud.creation = null
             app.disk = reopened
-            delivery = DeliveryWork(reopened) { scheduled++ }
+            delivery = DeliveryWork(reopened, reopened) { scheduled++ }
             app.queue = delivery
         }
         app.waitUntil { app.home.place.value is AccountPlace.Inside }

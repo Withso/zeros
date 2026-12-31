@@ -18,6 +18,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,12 +26,34 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class CreationDeliveryTest {
     @Test
+    fun theAccountStoreAloneFollowsTheRollout() =
+        runBlocking {
+            val store = AccountStore(InstrumentationRegistry.getInstrumentation().targetContext)
+            var scheduled = 0
+            val work = DeliveryWork(store) { scheduled++ }
+            val enabled = BuildConfig.NEW_SESSION && BuildConfig.SENDS
+            assertEquals(enabled, work.admit { true } == true)
+            assertEquals(if (enabled) 1 else 0, scheduled)
+        }
+
+    @Test
+    fun withoutACreationStoreOnlyTheOrdinarySenderIsAvailable() =
+        runBlocking {
+            val store = AccountStore(InstrumentationRegistry.getInstrumentation().targetContext)
+            var scheduled = 0
+            val work = DeliveryWork(store, starts = null) { scheduled++ }
+            val admitted = work.admit { true }
+            assertNull(admitted)
+            assertEquals(0, scheduled)
+        }
+
+    @Test
     fun cancellingAdmissionBeforeSchedulingDoesNotStartCreation() =
         runBlocking {
             val store = AccountStore(InstrumentationRegistry.getInstrumentation().targetContext)
             val scheduling = CompletableDeferred<Unit>()
             val work =
-                DeliveryWork(store) {
+                DeliveryWork(store, store) {
                     scheduling.complete(Unit)
                     awaitCancellation()
                 }
@@ -67,7 +90,7 @@ class CreationDeliveryTest {
             val row = SavedCreation("one", WireJson.encodeToString(state))
             assertTrue(store.saveCreation(account, "org", null, row, null))
             var scheduled = 0
-            val worker = DeliveryWork(store) { scheduled++ }
+            val worker = DeliveryWork(store, store) { scheduled++ }
             worker.leaving(account, "other")
             assertEquals(0, scheduled)
             worker.leaving(account, "org")
