@@ -601,16 +601,16 @@ final class SessionComposerTests: SessionUploadCase {
         XCTAssertTrue(send(app).isEnabled)
     }
 
-    /// The simulator can consume the first hardware keystrokes. Once the list closes, Return would send.
+    /// Once the list closes, another Return would send.
     @MainActor private func chooseWithReturn(_ app: XCUIApplication, draft: String) {
         let row = rows(app).firstMatch
         waitFor("the command is selected") { rows(app).count == 1 && row.isSelected && row.isShown }
         waitUntilStill(row)
-        for _ in 0..<5 {
-            guard words(app) == draft, rows(app).count == 1, row.isSelected, row.isShown else { return }
-            app.typeKey(.return, modifierFlags: [])
-            if eventually(1, { rows(app).count == 0 || words(app) != draft }) { return }
+        XCTAssertEqual(words(app), draft)
+        guard rows(app).count == 1, row.isSelected, row.isShown else {
+            return XCTFail("The selected command disappeared before Return")
         }
+        app.typeKey(.return, modifierFlags: [])
     }
 
     @MainActor func testAdvertisedCommandsAndExplicitSend() {
@@ -619,6 +619,18 @@ final class SessionComposerTests: SessionUploadCase {
         waitFor("advertised command") { rows(app).count == 4 }
         let cost = rows(app).element(boundBy: 1)
         XCTAssertTrue(cost.label.hasPrefix("/cost"))
+        // The simulator can consume the first hardware keys. Prove that the highlight moves before using Return.
+        let context = rows(app).element(boundBy: 2), compact = rows(app).element(boundBy: 3)
+        XCTAssertTrue(context.label.hasPrefix("/context") && compact.label.hasPrefix("/compact"))
+        waitFor("compact is highlighted") { compact.isSelected && !context.isSelected }
+        waitUntilStill(compact)
+        for _ in 0..<5 where compact.isSelected {
+            app.typeKey(.upArrow, modifierFlags: [])
+            _ = eventually(1) { context.isSelected }
+        }
+        XCTAssertTrue(context.isSelected && !compact.isSelected)
+        app.typeKey(.downArrow, modifierFlags: [])
+        waitFor("Down returns to compact") { compact.isSelected && !context.isSelected }
         press(cost)
         waitFor("cost pill") { words(app) == "/cost " && rows(app).count == 0 }
         type("/compact", into: text(app))
