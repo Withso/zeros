@@ -84,6 +84,7 @@ import build.zeros.core.link.LinkFrame
 import build.zeros.core.link.LinkState
 import build.zeros.design.ZerosTheme
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.After
@@ -312,10 +313,16 @@ class ComposerFlowTest {
         )
     }
 
+    private fun awaitEdit(ready: () -> Boolean) {
+        rule.waitUntil(WAIT) {
+            rule.waitForIdle()
+            ready()
+        }
+    }
+
     @Test
     fun anEditWaitsForUnknownSizesAndAcceptsAnEmptyFile() {
         val saved = mutableListOf<Draft>()
-        val bytes = "Nobody said how long it is".encodeToByteArray()
         onMain { composer.edit(MessageToChange("m1", Draft(Words("First")), onSave = { _, _, _ -> true })) }
         onMain {
             // A second edit takes over before the first collector finishes.
@@ -327,17 +334,164 @@ class ComposerFlowTest {
             )
             composer.add(
                 listOf(
-                    desk.other.offer(bytes, "notes.txt", "text/plain", null),
+                    desk.other.offer(notes, "notes.txt", "text/plain", null),
                     desk.other.offer(byteArrayOf(), "empty.txt", "text/plain", null),
                 ),
             )
         }
-        waitFor { tiles.size == 2 && tiles.all { it.state is TileState.Ready } }
-        assertArrayEquals(bytes, desk.workspace.files["notes.txt"])
+        awaitEdit { tiles.size == 2 && tiles.all { it.state is TileState.Ready } }
+        assertArrayEquals(notes, desk.workspace.files["notes.txt"])
         assertArrayEquals(byteArrayOf(), desk.workspace.files["empty.txt"])
         onMain { composer.send() }
-        waitFor { saved.isNotEmpty() }
+        awaitEdit { saved.isNotEmpty() }
         assertEquals(listOf(26L, 0L), saved.single().tiles.map { (it.content as TileContent.File).size })
+    }
+
+    private val notes = "Nobody said how long it is".encodeToByteArray()
+
+    private fun heldEdit(
+        inSession: Boolean,
+        restore: (Draft, (Draft) -> Unit) -> Unit,
+    ): List<Draft> {
+        val saved = mutableListOf<Draft>()
+
+        fun edit(message: Draft) {
+            composer.edit(
+                MessageToChange(
+                    "m1",
+                    message,
+                    isInSession = inSession,
+                    restorable = true,
+                    onSave = { draft, _, _ ->
+                        saved += draft
+                        true
+                    },
+                ),
+            )
+        }
+
+        desk.other.gate = CountDownLatch(1)
+        try {
+            onMain {
+                edit(Draft(Words("Read")))
+                composer.add(listOf(desk.other.offer(notes, "notes.txt", "text/plain", null)))
+            }
+            awaitEdit { desk.other.opened.isNotEmpty() && names == listOf("notes.txt") }
+            assertTrue(desk.workspace.files.isEmpty())
+            onMain { chat = null }
+            onMain { chat = desk.chat }
+            awaitEdit { composer.look.value.agent.choice != null }
+            val revision = runBlocking { checkNotNull(composer.savedRevision()) }
+            restore(revision.message, ::edit)
+        } finally {
+            desk.other.gate.countDown()
+        }
+        return saved
+    }
+
+    private fun checkEdit(saved: List<Draft>) {
+        awaitEdit { tiles.singleOrNull()?.state is TileState.Ready }
+        val file = tiles.single().content as TileContent.File
+        assertArrayEquals(notes, File(file.place).readBytes())
+        assertArrayEquals(notes, desk.workspace.files[file.name])
+        assertEquals(26L, file.size)
+        onMain { composer.send() }
+        awaitEdit { saved.isNotEmpty() }
+        assertEquals(
+            26L,
+            (
+                saved
+                    .single()
+                    .tiles
+                    .single()
+                    .content as TileContent.File
+            ).size,
+        )
+        assertEquals("Read again", saved.single().words.text)
+    }
+
+    @Test
+    fun aRestoredEditReceivesTheFinishedCopy() {
+        val saved =
+            heldEdit(inSession = true) { message, edit ->
+                onMain { edit(message) }
+                type(" again")
+            }
+        checkEdit(saved)
+    }
+
+    @Test
+    fun aCopyCanFinishWhileWaitingToRestoreAQueuedEdit() {
+        val saved =
+            heldEdit(inSession = false) { message, edit ->
+                desk.other.gate.countDown()
+                awaitEdit {
+                    desk.composers.intake.coming.value
+                        .isEmpty()
+                }
+                onMain { edit(message) }
+                type(" again")
+            }
+        checkEdit(saved)
+    }
+
+    @Test
+    fun aRestoredEditCanWaitForTheCopyAfterLeaving() {
+        val saved =
+            heldEdit(inSession = true) { message, edit ->
+                onMain { edit(message) }
+                onMain { composer.send() }
+                awaitEdit { composer.look.value.send == SendLook.Waits }
+                onMain { chat = null }
+            }
+        awaitEdit { saved.isNotEmpty() }
+        assertArrayEquals(notes, desk.workspace.files["notes.txt"])
+        assertEquals(
+            26L,
+            (
+                saved
+                    .single()
+                    .tiles
+                    .single()
+                    .content as TileContent.File
+            ).size,
+        )
+    }
+
+    @Test
+    fun aRestoredEditCanRemoveTheCopyAndUndo() {
+        val saved =
+            heldEdit(inSession = true) { message, edit ->
+                onMain { edit(message) }
+                onMain { composer.remove(message.tiles.single().id) }
+                type(" again")
+            }
+        awaitEdit {
+            desk.composers.intake.coming.value
+                .isEmpty()
+        }
+        assertTrue(tiles.isEmpty())
+        assertTrue(desk.workspace.files.isEmpty())
+        onMain { composer.undoRemove() }
+        checkEdit(saved)
+    }
+
+    @Test
+    fun anOldCopyCannotReplaceALaterEditOfTheSameMessage() {
+        val saved =
+            heldEdit(inSession = true) { message, edit ->
+                onMain { edit(message) }
+                onMain { edit(Draft(Words("Later"))) }
+            }
+        awaitEdit {
+            desk.composers.intake.coming.value
+                .isEmpty()
+        }
+        onMain { composer.send() }
+        awaitEdit { saved.isNotEmpty() }
+        assertEquals("Later", saved.single().words.text)
+        assertTrue(saved.single().tiles.isEmpty())
+        assertTrue(desk.workspace.files.isEmpty())
     }
 
     @Test

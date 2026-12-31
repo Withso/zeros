@@ -35,8 +35,11 @@ import build.zeros.core.composer.Pill
 import build.zeros.core.composer.PlanHints
 import build.zeros.core.composer.SavedDrafts
 import build.zeros.core.composer.SuggestionPlace
+import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.TileState
+import build.zeros.core.composer.find
+import build.zeros.core.composer.replace
 import build.zeros.core.composer.updated
 import build.zeros.core.link.LinkState
 import build.zeros.core.link.WorkspaceLink
@@ -288,7 +291,53 @@ public class Composers(
         }
     }
 
-    private fun attaching(draft: OpenDraft) = Attaching(draft, intake, scope, leftOut, imports)
+    private fun attaching(draft: OpenDraft) =
+        Attaching(draft, intake, scope, leftOut, imports).also { files ->
+            files.onReserve = {
+                val edit = draft.changing.value?.asked
+                if (edit?.restorable == true) editing(draft.chat, edit.id, edit.isInSession, files) else files::arrive
+            }
+        }
+
+    /** The copy can outlive the field, even for the time between reading a revision and opening it. */
+    private fun editing(
+        address: ChatAddress,
+        id: String,
+        inSession: Boolean,
+        original: Attaching,
+    ): (Tile) -> Unit =
+        { tile ->
+            fun OpenDraft.matches(): Boolean {
+                val edit = changing.value?.asked
+                return chat == address && edit?.id == id && edit.isInSession == inSession && edit.restorable
+            }
+
+            val field = shown.lastOrNull { it.draft.matches() }
+            val saving = rebuilt[address]?.takeIf { it.matches() }
+            when {
+                field != null -> {
+                    field.attaching.arrive(tile)
+                }
+
+                saving != null -> {
+                    saving.replace(tile.id, listOf(tile))
+                }
+
+                else -> {
+                    // A move or a return to the ordinary draft can also own the tile.
+                    original.arrive(tile)
+                    val revision = drafts[address].revision
+                    if (revision?.id == id && revision.isInSession == inSession &&
+                        revision.message.find(tile.id) != null
+                    ) {
+                        drafts.change(address) {
+                            val message = revision.message.replace(tile.id, listOf(tile))
+                            it.copy(revision = revision.copy(message = message))
+                        }
+                    }
+                }
+            }
+        }
 
     /** Queue and field share the same uploader, even if no screen is open. */
     public suspend fun upload(
