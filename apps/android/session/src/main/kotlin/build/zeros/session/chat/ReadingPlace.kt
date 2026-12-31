@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import build.zeros.core.turns.Asked
+import build.zeros.core.turns.Working
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -99,7 +100,13 @@ internal class ReadingPlace private constructor(
         if (last == null) return
         if (last !== next) {
             fresh = if (isFollowing) next.newSince(last) else emptySet()
-            if (!isFollowing && next.lines.lastOrNull()?.item != last.lines.lastOrNull()?.item) hasNews = true
+            if (!isFollowing) {
+                val end = next.lines.lastOrNull()?.item
+                // The same working line can stay below a growing answer.
+                if (end != last.lines.lastOrNull()?.item ||
+                    (end is Working && next.beforeWork() != last.beforeWork())
+                ) hasNews = true
+            }
         }
         if (isFollowing) {
             // A finger that still scrolls holds nothing any more if all of it is gone.
@@ -111,6 +118,8 @@ internal class ReadingPlace private constructor(
             if (!holds) list.requestScrollToItem(index, anchor.offset)
         }
     }
+
+    private fun ShownChat.beforeWork() = lines.getOrNull(lines.lastIndex - 1)?.item
 
     /** Puts more of the lines that are here already into the list. */
     fun showEarlier() {

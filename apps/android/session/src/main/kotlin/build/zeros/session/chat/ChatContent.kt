@@ -14,15 +14,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -48,7 +45,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
@@ -71,6 +67,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -91,6 +88,7 @@ import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosLoader
 import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosType
+import build.zeros.session.LocalUnderControls
 import build.zeros.session.R
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -230,7 +228,13 @@ private fun BoxScope.Messages(
     if (actions is OpenedChat) {
         val work = chat.lines.lastOrNull()?.takeIf { it.item is Working }
         val above = with(LocalDensity.current) { gap(work?.gap ?: Gap.None).roundToPx() }
-        DisposableEffect(actions) { onDispose { actions.showsWork = false } }
+        DisposableEffect(actions, place) {
+            actions.reading = place
+            onDispose {
+                actions.showsWork = false
+                actions.reading = null
+            }
+        }
         LaunchedEffect(actions, place, work?.key, above) {
             snapshotFlow {
                 val layout = place.list.layoutInfo
@@ -279,7 +283,10 @@ private fun BoxScope.Messages(
             val row = loader.measure(constraints.copy(minHeight = 0))
             val above = (row.height * news.value).roundToInt()
             val size = IntSize(constraints.maxWidth, maxOf(0, constraints.maxHeight - above))
-            place.resize(size, above + padding.calculateTopPadding().roundToPx())
+            place.resize(
+                IntSize(size.width, (size.height - padding.calculateBottomPadding().roundToPx()).coerceAtLeast(0)),
+                above + padding.calculateTopPadding().roundToPx(),
+            )
             val messages = list.measure(Constraints.fixed(size.width, size.height))
             layout(constraints.maxWidth, constraints.maxHeight) {
                 messages.place(0, above)
@@ -287,7 +294,9 @@ private fun BoxScope.Messages(
             }
         },
     )
-    ToEnd(place)
+    if (!LocalUnderControls.current && place.isAway) {
+        Box(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 4.dp)) { ToEnd(place) }
+    }
 }
 
 private fun LazyListScope.lines(
@@ -328,8 +337,17 @@ private fun LazyListScope.lines(
         val appear = remember { Animatable(if (place.isFresh(line.key)) 0f else 1f) }
         LaunchedEffect(appear) { appear.animateTo(1f, tween(APPEAR)) }
         val strength by animateFloatAsState(if (pale in 0..start + index) PALE else 1f, tween(MOVE))
+        val top = with(LocalDensity.current) { gap(line.gap).roundToPx() }
+        val hidden by remember(place, line.key, top) {
+            derivedStateOf {
+                val layout = place.list.layoutInfo
+                val item = layout.visibleItemsInfo.firstOrNull { it.key == line.key }
+                item != null && item.offset + top >= layout.viewportEndOffset - layout.afterContentPadding
+            }
+        }
         Box(
             Modifier
+                .then(if (hidden) Modifier.clearAndSetSemantics {} else Modifier)
                 .padding(top = gap(line.gap))
                 .graphicsLayer { alpha = appear.value * strength },
         ) { Line(line, place, actions, held, parts) }
@@ -622,57 +640,39 @@ private fun LoaderRow(
 
 /** Leads to the newest message, for somebody who reads further up. It says when something new came. */
 @Composable
-private fun BoxScope.ToEnd(place: ReadingPlace) {
+internal fun ToEnd(place: ReadingPlace) {
     val scope = rememberCoroutineScope()
-    val go: () -> Unit = { scope.launch { place.goToEnd() } }
-    val isAway = place.isAway
-    AnimatedVisibility(
-        visible = isAway && !place.hasNews,
-        modifier = Modifier.align(Alignment.BottomEnd),
-        enter = fadeIn(FADES),
-        exit = fadeOut(FADES),
+    val label = stringResource(if (place.hasNews) R.string.chat_new_activity else R.string.chat_to_end)
+    Box(
+        Modifier
+            .size(48.dp)
+            .clickable(
+                null,
+                ripple(bounded = false, radius = 20.dp),
+                role = Role.Button,
+            ) { scope.launch { place.goToEnd() } }
+            .semantics {
+                contentDescription = label
+                liveRegion = LiveRegionMode.Polite
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        val label = stringResource(R.string.chat_to_end)
-        // The button is 40 wide, and the space around it can be pressed too.
-        Box(
-            Modifier
-                .padding(end = 12.dp, bottom = 8.dp)
-                .size(48.dp)
-                .clickable(null, ripple(bounded = false, radius = 20.dp), role = Role.Button, onClick = go)
-                .semantics { contentDescription = label },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(Modifier.floats().size(40.dp), Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_chat_to_end), null, Modifier.size(20.dp), ZerosColors.fg1)
+        Box(Modifier.floats().size(40.dp), Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_chat_to_end), null, Modifier.size(20.dp), ZerosColors.fg1)
+            if (place.hasNews) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(3.dp)
+                        .size(6.dp)
+                        .background(ZerosColors.fg1, CircleShape),
+                )
             }
-        }
-    }
-    AnimatedVisibility(
-        visible = isAway && place.hasNews,
-        modifier = Modifier.align(Alignment.BottomCenter),
-        enter = fadeIn(FADES),
-        exit = fadeOut(FADES),
-    ) {
-        Row(
-            Modifier
-                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
-                .floats()
-                .clip(CircleShape)
-                .semantics { liveRegion = LiveRegionMode.Polite }
-                .clickable(role = Role.Button, onClick = go)
-                .heightIn(min = 40.dp)
-                .padding(start = 16.dp, end = 14.dp),
-            Arrangement.spacedBy(8.dp),
-            Alignment.CenterVertically,
-        ) {
-            Text(stringResource(R.string.chat_new_activity), color = ZerosColors.fg1, style = ZerosType.smallLabel)
-            Icon(painterResource(R.drawable.ic_chat_to_end), null, Modifier.size(16.dp), ZerosColors.fg2)
         }
     }
 }
 
-/** The ground of a button over the messages. */
-private fun Modifier.floats(): Modifier =
+internal fun Modifier.floats(): Modifier =
     dropShadow(CircleShape, Shadow(18.dp, Color.Black, offset = DpOffset(0.dp, 6.dp), alpha = .4f))
         .background(ZerosColors.bg2, CircleShape)
         .border(1.dp, ZerosColors.composerBorder, CircleShape)

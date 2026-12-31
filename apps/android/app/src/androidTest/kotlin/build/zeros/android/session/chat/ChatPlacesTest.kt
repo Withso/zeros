@@ -67,6 +67,7 @@ class ChatPlacesTest {
     private var isOffline = false
 
     /** What the messages leave free below the title. A notice needs more. */
+    private var controls by mutableStateOf(0.dp)
     private var room by mutableStateOf(4.dp)
     private var next = { page: Int -> page(from = OLDEST - PAGE * (page + 1)) }
 
@@ -95,7 +96,7 @@ class ChatPlacesTest {
                 // Android redraws a stretched end for as long as a finger holds it, so the screen would never be still.
                 CompositionLocalProvider(LocalOverscrollFactory provides null) {
                     ChatScreens(opened, "A chat", asleep = {}, changes = { changes(it) }) {
-                        ChatMessages(opened, PaddingValues(top = room), changes = { changes(it) })
+                        ChatMessages(opened, PaddingValues(top = room, bottom = controls), changes = { changes(it) })
                     }
                 }
             }
@@ -192,6 +193,33 @@ class ChatPlacesTest {
     }
 
     @Test
+    fun controlsMoveTheEndButKeepTheLineBeingRead() {
+        show(messages(*turns(PAGE).toTypedArray()))
+        val last = "question ${PAGE - 1}"
+        val end = top(last)
+        controls = 100.dp
+        assertEquals(end - 100, top(last), 1f)
+        controls = 40.dp
+        assertEquals(end - 40, top(last), 1f)
+        goTo("question 10")
+        val anchor = top("question 10")
+        val height = list.getUnclippedBoundsInRoot().bottom.value
+        val hidden =
+            (11 until PAGE).map { "question $it" }.first {
+                val node = compose.onAllNodes(hasText(it)).fetchSemanticsNodes().singleOrNull()
+                node != null && node.layoutInfo.isPlaced && top(it) in (height - 200)..(height - 32)
+            }
+        controls = 220.dp
+        assertEquals(anchor, top("question 10"), 1f)
+        compose.onNodeWithText(hidden).assertDoesNotExist()
+        controls = 0.dp
+        assertEquals(anchor, top("question 10"), 1f)
+        compose.onNodeWithText(hidden).assertIsDisplayed()
+        compose.onNodeWithContentDescription(TO_THE_END).performClick()
+        assertEquals(end, top(last), 1f)
+    }
+
+    @Test
     fun aNoticeMovesOnlyTheBeginning() {
         show(messages(*turns(PAGE).toTypedArray()))
         val end = top("question ${PAGE - 1}")
@@ -276,7 +304,7 @@ class ChatPlacesTest {
             compose.mainClock.advanceTimeBy(3_000)
             compose.mainClock.autoAdvance = true
             compose.onNodeWithContentDescription(TO_THE_END).assertDoesNotExist()
-            compose.onNodeWithText("New activity").assertDoesNotExist()
+            compose.onNodeWithContentDescription("New activity").assertDoesNotExist()
         }
     }
 
@@ -307,7 +335,7 @@ class ChatPlacesTest {
         assertTrue("$place", place.value < 40)
         compose.onNodeWithText("question ${OLDEST + 30}").assertIsDisplayed()
         compose.onNodeWithContentDescription(TO_THE_END).assertDoesNotExist()
-        compose.onNodeWithText("New activity").assertIsDisplayed()
+        compose.onNodeWithContentDescription("New activity").assertIsDisplayed()
     }
 
     @Test
@@ -324,7 +352,7 @@ class ChatPlacesTest {
         read(first = OLDEST + 20, next = next)
         compose.onNodeWithText("question ${PAGE - 1}").assertIsDisplayed()
         compose.onNodeWithContentDescription(TO_THE_END).assertDoesNotExist()
-        compose.onNodeWithText("New activity").assertDoesNotExist()
+        compose.onNodeWithContentDescription("New activity").assertDoesNotExist()
         state = messages(*next.toTypedArray(), said(LINE.repeat(LINES), id = "long"), said("The newest."))
         compose.onNodeWithText("The newest.").assertIsDisplayed()
     }
