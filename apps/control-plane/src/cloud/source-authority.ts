@@ -30,6 +30,16 @@ const refreshPending = (error: unknown): boolean => error instanceof HttpError &
 export class SourceLifetimeUnavailable extends HttpError {
   constructor() { super(503, "github_verification_expired", "Repository verification took too long. Try again."); }
 }
+// A revocation rejects concurrent checks with the same error. Only the original repository was denied.
+// Keep its identity off the error object and out of every caller's response.
+const revocationSources = new WeakMap<HttpError, string | null>();
+export function isRepositoryAccessDenied(error: unknown, repositoryId?: string): boolean {
+  if (!(error instanceof HttpError)) return false;
+  if (revocationSources.has(error) && revocationSources.get(error) !== repositoryId) return false;
+  return (error.status === 404 && error.code === "github_repository_unavailable") ||
+    (error.status === 403 && error.code === "github_cloud_access_denied");
+}
+
 type SourceRevision = { id: number; invalidated?: HttpError };
 type SourceObservation = { scope: RepositoryRequest; fingerprint: string; revision: SourceRevision; until: number; recheckAt: number; refresh?: Promise<void> };
 export type CloudSourceProof = { accessEpoch: string; loginRevision: string };
@@ -317,7 +327,10 @@ export class CloudV2SourceAuthority {
           claimId: null, claimUntil: 0, claimStartedAt: started,
         };
         this.assertRevision(scope, revision);
-        if (value && isGithubAccessRevoked(failure)) this.invalidate({ ...(scope.organizationId ? { organizationId: scope.organizationId } : {}), userId: scope.userId }, failure);
+        if (value && isGithubAccessRevoked(failure)) {
+          revocationSources.set(failure, scope.repositoryIds?.[0] ?? null);
+          this.invalidate({ ...(scope.organizationId ? { organizationId: scope.organizationId } : {}), userId: scope.userId }, failure);
+        }
         if (value) this.remember(key, value);
         if (value && ["github_unavailable", "github_rate_limited"].includes(failure.code)) {
           this.rememberBackoff(actor, { until: value.retryAt, error: failure });
