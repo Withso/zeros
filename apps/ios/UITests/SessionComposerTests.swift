@@ -616,18 +616,37 @@ final class SessionComposerTests: SessionUploadCase {
               input.value(forKey: "hasKeyboardFocus") as? Bool == true else {
             return XCTFail("The selected command or keyboard focus disappeared before Return")
         }
-        let before = input.label
-        app.typeKey(.return, modifierFlags: [])
+        let before = input.label, selected = row.label
+        let sent = message(app, "/cost /compact")
+        guard before.hasPrefix("keys up") else { return XCTFail("Missing keyboard probe or initial Up event") }
+
+        // XCTest can cycle the software keyboard without delivering the key. Stop on any observed change,
+        // even if the editor heard Return but failed to insert the command.
+        func unchanged() -> Bool {
+            input.exists && input.label == before && input.value as? String == draft &&
+                input.value(forKey: "hasKeyboardFocus") as? Bool == true &&
+                rows(app).count == 1 && row.isSelected && row.label == selected && row.isShown &&
+                !sent.exists
+        }
+        var attempts = 0
+        for _ in 0..<5 {
+            guard unchanged(), input.label == before else { break }
+            attempts += 1
+            input.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+            if eventually(2, { !unchanged() }) { break }
+        }
         let inserted = eventually(10) { rows(app).count == 0 && input.exists && self.words(app) == draft + " " }
         let after = input.exists ? input.label : "no editor"
-        let trace = "Before: \(before). After: \(after). Rows: \(rows(app).count). Keyboard: \(app.showsKeyboard)."
+        let trace = "Injections: \(attempts). Before: \(before). After: \(after). " +
+            "Rows: \(rows(app).count). Keyboard: \(app.showsKeyboard)."
         let evidence = XCTAttachment(string: trace)
         evidence.name = "composer-return-delivery"
         evidence.lifetime = .keepAlways
         add(evidence)
         XCTAssertTrue(inserted, trace)
         XCTAssertTrue(after == before + " command-choose" || after == before + " press-choose", trace)
-        XCTAssertFalse(message(app, "/cost /compact").exists, "Choosing a command must not send the draft")
+        XCTAssertFalse(sent.exists, "Choosing a command must not send the draft")
+        XCTAssertEqual(input.label, after, "A second key reached the editor")
     }
 
     @MainActor func testAdvertisedCommandsAndExplicitSend() {
@@ -664,6 +683,9 @@ final class SessionComposerTests: SessionUploadCase {
         waitFor("Return on compact keeps the draft") { words(app) == "/cost /compact /fast /compact " && rows(app).count == 0 }
         XCTAssertTrue(send(app).isEnabled)
         shoot(app, "composer-provider-commands", settled: composer(app))
+        let deliveries = text(app).label.split(separator: " ").dropFirst().filter { $0 != "up" }
+        XCTAssertEqual(deliveries.count, 2, "Exactly one Return per command, including any late delivery")
+        XCTAssertTrue(deliveries.allSatisfy { $0 == "press-choose" || $0 == "command-choose" })
     }
 
     @MainActor func testSendAdvertisedProviderCommand() {
