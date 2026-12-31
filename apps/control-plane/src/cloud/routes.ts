@@ -498,7 +498,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     });
   });
 
-  /** Older desktops send empty focus pings. Only explicit editor input resets the machine clocks. */
+  /** Older desktops send empty focus pings. Only explicit editor input and typing in a direct terminal reset the machine clocks. */
   app.post("/v1/cloud-v2/workspaces/:id/activity", json, rateLimit("cloud-workspace-activity", 12, 60_000), async c => {
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
