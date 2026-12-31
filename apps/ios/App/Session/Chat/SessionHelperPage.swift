@@ -46,7 +46,7 @@ struct SessionHelperPage: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        if let live = helper.live, helper.state == .running { SessionLiveLine(live: live, model: model) }
+        if let live = helper.live, helper.state == .running { SessionLiveLine(live: live, isMain: false, model: model) }
         // The same red words as in its card: without them the page would just stop.
         if helper.state == .failed, let line = helper.line {
             Text(verbatim: line).boardFont(16, relativeTo: .callout).foregroundStyle(ZerosColor.deletionText)

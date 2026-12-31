@@ -309,7 +309,8 @@ class PullsTest {
 
     @Test
     fun mergeAsksOnceMoreAndSendsWhatWasShown() {
-        show(PullRequestPageState(PullsSamples.ready))
+        val ready = PullsSamples.ready.copy(revision = PullsSamples.REVISION)
+        show(PullRequestPageState(ready))
         text("Merge").performClick()
         text("Merge #412 into main?").assertIsDisplayed()
         text("Working rows use the run stream. This can’t be\u00A0undone.").assertIsDisplayed()
@@ -318,12 +319,23 @@ class PullsTest {
         assertEquals(emptyList<String>(), takeCalls())
 
         text("Merge").performClick()
-        // What comes in while the question is open is not what the person looked at.
-        val ways = PullsSamples.ready.merge as MergeOffer.Ways
-        pulls.show(PullsSamples.ready.copy(merge = ways.copy(revision = PullsSamples.REVISION.copy(head = "newer"))))
-        compose.waitForIdle()
-        inDialog("Merge").performClick()
+        inDialog("Merge").assertIsDisplayed().assertIsEnabled().performClick()
         assertEquals(listOf("merge Squash head"), takeCalls())
+        compose.onAllNodes(isDialog()).assertCountEquals(0)
+
+        text("Merge").performClick()
+        inDialog("Merge").assertIsDisplayed().assertIsEnabled()
+        val ways = ready.merge as MergeOffer.Ways
+        val newer = ways.revision.copy(head = "newer")
+        pulls.show(ready.copy(revision = newer, merge = ways.copy(revision = newer)))
+        compose.onAllNodes(isDialog()).assertCountEquals(0)
+        assertEquals(emptyList<String>(), takeCalls())
+
+        text("Merge").performClick()
+        text("Merge #412 into main?").assertIsDisplayed()
+        assertEquals(emptyList<String>(), takeCalls())
+        inDialog("Merge").assertIsDisplayed().assertIsEnabled().performClick()
+        assertEquals(listOf("merge Squash newer"), takeCalls())
         compose.onAllNodes(isDialog()).assertCountEquals(0)
     }
 

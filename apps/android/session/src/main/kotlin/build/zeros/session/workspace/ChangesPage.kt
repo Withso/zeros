@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -246,25 +247,30 @@ private fun ChangesPage(
         Box(Modifier.weight(1f)) {
             if (state.files == null) {
                 NothingYet(state, reading, actions::start)
-            } else if (state.canRefresh) {
-                ZerosRefresh(
-                    isRefreshing = reading.place == ChangesReading.Place.List,
-                    onRefresh = { reading.start(ChangesReading.Place.List) },
-                    label = stringResource(R.string.workspace_refreshing),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    val isOld = state.failure != null && reading.place == null
-                    if (isOld) {
-                        Box(Modifier.fillMaxWidth(), Alignment.Center) {
-                            ZerosPill(stringResource(R.string.workspace_not_up_to_date)) {
-                                reading.start(ChangesReading.Place.List)
+            } else {
+                // Sleep removes pull-to-refresh while the same list stays under the reader's finger.
+                val rows = remember { movableContentOf<@Composable () -> Unit> { it() } }
+                val isOld = state.canRefresh && state.failure != null && reading.place == null
+                val content = @Composable { Files(files, place, list, actions, state.opensFiles, hasPill = isOld) }
+                if (state.canRefresh) {
+                    ZerosRefresh(
+                        isRefreshing = reading.place == ChangesReading.Place.List,
+                        onRefresh = { reading.start(ChangesReading.Place.List) },
+                        label = stringResource(R.string.workspace_refreshing),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        if (isOld) {
+                            Box(Modifier.fillMaxWidth(), Alignment.Center) {
+                                ZerosPill(stringResource(R.string.workspace_not_up_to_date)) {
+                                    reading.start(ChangesReading.Place.List)
+                                }
                             }
                         }
+                        rows(content)
                     }
-                    Files(files, place, list, actions, state.opensFiles, hasPill = isOld)
+                } else {
+                    rows(content)
                 }
-            } else {
-                Files(files, place, list, actions, state.opensFiles, hasPill = false)
             }
         }
         if (!fromReview && (state.offersPullRequest || state.isAskingForPullRequest || state.refusal != null)) {
