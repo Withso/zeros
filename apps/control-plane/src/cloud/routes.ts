@@ -390,13 +390,22 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
   app.post("/v1/cloud-v2/workspaces", json, async c => {
     const parsed = CloudWorkspaceCreateSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud workspace request");
-    const result = await createWorkspace(c.get("user").id, parsed.data, {
-      publicCreate: true,
+    const user = c.get("user");
+    const kind = user.authentication?.clientKind;
+    // Released desktops treat any 404 with details.repository as a project access denial.
+    const phoneCreate = kind === "ios" || kind === "android";
+    const result = await createWorkspace(user.id, parsed.data, {
+      phoneCreate,
       key: c.req.header("Idempotency-Key"), canary: c.req.header(RUNTIME_CANARY_HEADER), authorization: c.req.header("Authorization"),
       // Nobody can have pinned it yet, and an app reads no `pinned` as a server without pins.
       receiptDocument: workspace => ({ workspace: toWorkspaceDocument(c, { ...workspace, pinned: false }) }),
       document: async workspace => ({ workspace: await document(c, workspace) }),
     });
+    // Receipts are shared across the creator's clients. Keep the stored phone response intact.
+    if (!phoneCreate && "unreadableSubmoduleCount" in result.response) {
+      const { unreadableSubmoduleCount: _count, ...legacy } = result.response;
+      return c.json(legacy, result.status);
+    }
     return c.json(result.response, result.status);
   });
 

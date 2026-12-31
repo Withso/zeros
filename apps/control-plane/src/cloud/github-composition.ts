@@ -362,7 +362,7 @@ export function createCloudGithubServices(
    * read is made twice in one create. A repository the creator can't read, or
    * a branch it lacks, refuses the create and names it. */
   const projectAccess = (organizationId: string, userId: string,
-    repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null | undefined }[], includeBranchDetails = true) =>
+    repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null | undefined }[], includeBranchDetails = false) =>
     withGithubReadScope(async () => {
       await source.targets(organizationId, userId, repositories.map((entry) => ({ repository: entry.repository, repositoryId: entry.repositoryId })),
         true, { nameDenied: true, parallel: true });

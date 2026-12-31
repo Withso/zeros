@@ -151,7 +151,7 @@ d("a project create's GitHub checks", () => {
 
   it("names a missing base branch and its repository", async () => {
     const repositories = project(2).map((entry, index) => index === 1 ? { ...entry, baseBranch: "gone" } : entry);
-    await expect((await services()).projectAccess(org, user, repositories)).rejects.toMatchObject({ code: "repository_branch_not_found",
+    await expect((await services()).projectAccess(org, user, repositories, true)).rejects.toMatchObject({ code: "repository_branch_not_found",
       status: 404, message: "Branch gone does not exist in example/r501.", details: { repository: "example/r501", branch: "gone" } });
   });
 });
@@ -167,6 +167,7 @@ d("public project creation replies", () => {
   async function prepare(libResponse?: () => Response) {
     f = await executionFixture(pool, { readyCopies: true });
     const { creator, organizationId } = f;
+    creator.authentication.clientKind = "ios";
     const fetch = f.fetcher.getMockImplementation()!;
     f.fetcher.mockImplementation(async (value, init) => {
       const path = new URL(String(value)).pathname;
@@ -186,15 +187,19 @@ d("public project creation replies", () => {
     return { projects, organizationId, projectId: project.id };
   }
 
-  it("identifies a missing second branch only after project access succeeds", async () => {
+  it.each(["ios", "android", "desktop", "web"] as const)("returns the compatible missing second branch error for %s", async kind => {
     const { organizationId, projectId } = await prepare();
     const body = { organizationId, projectId, repositories: [{ repository: "Example/Snapshot", baseBranch: "release/gone" }] };
-    const missing = await f.call("/v1/cloud-v2/workspaces", "POST", body);
+    f.creator.authentication.clientKind = kind;
+    const phone = kind === "ios" || kind === "android";
+    const missing = await f.call("/v1/cloud-v2/workspaces", "POST", body, f.creator,
+      { "X-Zeros-Client": phone ? "desktop/stable/1" : "ios/stable/1" });
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual({ error: { code: "repository_branch_not_found",
       message: "Branch release/gone does not exist in example/snapshot.",
-      details: { repository: "example/snapshot", branch: "release/gone" } } });
+      ...(phone && { details: { repository: "example/snapshot", branch: "release/gone" } }) } });
 
+    f.viewer.authentication.clientKind = kind;
     f.denied.add(`${f.viewer.id}:43`);
     const denied = await f.call("/v1/cloud-v2/workspaces", "POST", body, f.viewer);
     expect(denied.status).toBe(404);
@@ -228,9 +233,14 @@ d("public project creation replies", () => {
     expect(original).toMatchObject({ unreadableSubmoduleCount: 1,
       submoduleNotice: "Some submodules weren't fetched: lib (no access), other (no url in .gitmodules)." });
     await projects.update(organizationId, f.creator.id, projectId, { repositories: repositories.map(entry => ({ ...entry, fetchSubmodules: false })) });
+    f.creator.authentication.clientKind = "android";
     const replay = await post();
     expect(replay.status).toBe(201);
     expect(await replay.json()).toEqual(original);
+    f.creator.authentication.clientKind = "desktop";
+    expect(await (await post()).json()).toEqual({ workspace: original.workspace, submoduleNotice: original.submoduleNotice });
+    f.creator.authentication.clientKind = "ios";
+    expect(await (await post()).json()).toEqual(original);
     expect((await post({ name: "Different" })).status).toBe(409);
 
     await pool.query("UPDATE cloud_v2_create_requests SET response=response-'unreadableSubmoduleCount' WHERE workspace_id=$1", [original.workspace.id]);

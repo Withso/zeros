@@ -50,7 +50,7 @@ export const CloudWorkspaceCreateSchema = z.object({
 
 export type CloudWorkspaceCreateInput = z.infer<typeof CloudWorkspaceCreateSchema>;
 type CreateOptions = {
-  publicCreate?: true;
+  phoneCreate?: boolean;
   key?: string | undefined;
   canary?: string | undefined;
   requestHash?: string;
@@ -144,7 +144,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       if (options.parent) return { status: 201 as const, response: await options.parent(create) };
       const repositories = create.repositories && create.repositories.length > 1 ? create.repositories.map(entry => entry.repository) : undefined;
       const rows = create.submodules ?? [];
-      const count = options.publicCreate ? unreadableSubmoduleCount(rows) : 0;
+      const count = options.phoneCreate ? unreadableSubmoduleCount(rows) : 0;
       const notice = workspaceSubmoduleNotice(rows);
       const noticed = (document: Record<string, unknown>) => notice
         ? { ...document, submoduleNotice: notice, ...(count > 0 && { unreadableSubmoduleCount: count }) } : document;
@@ -235,7 +235,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
         const branchFor = (entry: (typeof project.repositories)[number], index: number) => (index === 0 ? input.sourceBranch ?? input.baseBranch : undefined)
           ?? input.repositories?.find(requested => requested.repository.toLowerCase() === entry.repository)?.baseBranch ?? entry.defaultBranch ?? null;
         const checked = await deps.projectAccess(input.organizationId, userId, project.repositories.map((entry, index) => ({
-          repository: entry.repository, repositoryId: entry.repositoryId, baseBranch: branchFor(entry, index) })), options.publicCreate === true);
+          repository: entry.repository, repositoryId: entry.repositoryId, baseBranch: branchFor(entry, index) })), options.phoneCreate === true);
         if (runtimeCanary && runtimeCanary.repositoryId !== first.repositoryId) throw refuseRuntimeCanary();
         // Bounded in time, never failing the create: the plan for each base commit, as this creator can read it.
         const submodules = !options.parent && deps.projectSubmodules && project.repositories.some(entry => entry.fetchSubmodules)

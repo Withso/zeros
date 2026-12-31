@@ -41,6 +41,8 @@ describe("Cloud Create GitHub branch resolution", () => {
   it("keeps the missing-branch failure when the repository has another branch", async () => {
     const { services } = fixture([{ name: "trunk" }]);
     await expect(services.projectAccess("org", "user", [entry])).rejects.toMatchObject({
+      status: 404, code: "repository_branch_not_found", details: undefined });
+    await expect(services.projectAccess("org", "user", [entry], true)).rejects.toMatchObject({
       status: 404, code: "repository_branch_not_found", details: { repository: entry.repository, branch: entry.baseBranch },
     } satisfies Pick<HttpError, "status" | "code" | "details">);
     await expect(services.remoteHead("org", "user", entry.repository, entry.baseBranch, entry.repositoryId, true)).resolves.toBeNull();
