@@ -34,8 +34,14 @@ import build.zeros.android.cloud.SampleProject
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.session.composer.ComposerSamples
 import build.zeros.android.session.composer.OtherApp
+import build.zeros.core.composer.AttachmentPolicy
+import build.zeros.core.composer.Tile
+import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.Words
 import build.zeros.core.create.CreateDraft
+import build.zeros.core.home.AccountPlace
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -49,6 +55,7 @@ import org.junit.rules.RuleChain
 import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 
 @RunWith(AndroidJUnit4::class)
@@ -181,6 +188,52 @@ class OutsideFlowTest {
         compose
             .onNodeWithContentDescription("zeros, 2 workspaces")
             .assert(!SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
+    }
+
+    @Test
+    fun aFullDraftKeepsSharedWordsAndReportsEveryFileThatDidNotFit() {
+        val other = OtherApp(compose.activity.cacheDir)
+        app.resolver = other.resolver
+        val file = other.offer("Notes".toByteArray(), "Notes.txt", "text/plain")
+        start()
+        val inside = app.home.place.value as AccountPlace.Inside
+        val owner = inside.home.creates(app.store.creations, app.drafts)
+        app.waitUntil { owner.state.value != null }
+        val tiles = List(AttachmentPolicy.MAX_COUNT) { Tile("note-$it", TileContent.PastedText("Note $it")) }
+        runBlocking {
+            assertTrue(owner.edit { it.copy(field = it.field.copy(tiles = tiles, words = Words("Keep"))) })
+        }
+        app.waitUntil { text("Keep").isDisplayed() }
+        val words = "Read ".repeat(650)
+        receive(
+            Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, words)
+                .putExtra(Intent.EXTRA_STREAM, file.uri),
+        )
+        text("New session").performClick()
+        app.waitUntil { app.share.pending().isEmpty() }
+        val saved = requireNotNull(owner.state.value).draft.field
+        assertTrue(saved.words.text == "Keep\n$words")
+        assertEquals(tiles.map { it.id }, saved.tiles.map { it.id })
+        text("1 file was left out").assertIsDisplayed()
+        assertTrue(other.opened.isEmpty())
+    }
+
+    @Test
+    fun aFailedSaveKeepsTheDeliveryUntilRetry() {
+        start()
+        app.store.creations.beforeWrite = { throw IOException() }
+        share("First")
+        app.waitUntil { text("Couldn’t save the draft.").isDisplayed() }
+        share("Second")
+        assertEquals(2, compose.runOnIdle { app.share.pending().size })
+        send.assertIsNotEnabled()
+        app.store.creations.beforeWrite = {}
+        text("Try again").performClick()
+        app.waitUntil { app.share.pending().isEmpty() }
+        field.assertTextContains("First\nSecond")
+        ready()
     }
 
     @Test
@@ -422,7 +475,7 @@ class OutsideFlowTest {
                 .putExtra(Intent.EXTRA_SHORTCUT_ID, id),
         )
         app.waitUntil { text("Add to a chat").isDisplayed() }
-        assertEquals(team, (app.home.place.value as build.zeros.core.home.AccountPlace.Inside).organization.id)
+        assertEquals(team, (app.home.place.value as AccountPlace.Inside).organization.id)
         assertTrue(!app.cloud.isConnected(workspace))
     }
 

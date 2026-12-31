@@ -273,6 +273,10 @@ internal class Attaching(
         )
     }
 
+    fun reportLeftOut(count: Int) {
+        allLeftOut.update { it + (draft.chat to count) }
+    }
+
     fun closeProblem() {
         allLeftOut.update { it - draft.chat }
     }

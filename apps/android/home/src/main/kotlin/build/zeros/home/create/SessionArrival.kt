@@ -7,7 +7,6 @@ import build.zeros.composer.ComposerHint
 import build.zeros.composer.ComposerLook
 import build.zeros.composer.copyShare
 import build.zeros.composer.intake.Received
-import build.zeros.composer.withShare
 import build.zeros.core.composer.Words
 import build.zeros.core.create.CreateDraft
 import build.zeros.core.create.CreateLink
@@ -49,19 +48,19 @@ public fun NewSessions.receiveSession(
                 if (link != null) {
                     editor.select(home, link.repository, delivery, link = link)
                 } else {
-                    val copy = composers.copyShare(requireNotNull(received))
-                    field.flush()
-                    val draft = editor.draft
-                    val next = draft.field.withShare(copy)
-                    field.restore(next)
-                    val shared = draft.sharedTiles + copy.tiles.map { it.id }
-                    editor.edit(
-                        draft.copy(
-                            field = next,
-                            deliveries = draft.record(delivery),
-                            sharedTiles = next.tiles.map { it.id }.filter { it in shared },
-                        ),
-                    )
+                    composers.copyShare(requireNotNull(received), field) { next, ids ->
+                        val draft = editor.draft
+                        field.restore(next)
+                        val shared = draft.sharedTiles + ids
+                        editor.edit(
+                            draft.copy(
+                                field = next,
+                                deliveries = draft.record(delivery),
+                                sharedTiles = next.tiles.map { it.id }.filter { it in shared },
+                            ),
+                        )
+                        delivery in editor.draft.deliveries
+                    }
                 }
                 snapshotFlow { editor !== current || delivery in editor.storedDeliveries }.first { it }
             } finally {
