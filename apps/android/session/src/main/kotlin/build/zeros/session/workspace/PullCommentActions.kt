@@ -18,7 +18,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.share.ShareChats
@@ -39,7 +38,6 @@ import build.zeros.design.withShortWords
 import build.zeros.session.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import build.zeros.composer.R as ComposerR
 
 internal class CommentLink(
     val repository: String,
@@ -53,9 +51,10 @@ internal class CommentLink(
 /** The destination belongs to the visit, even if the chat behind it changes. */
 internal class PullVisit {
     class Notice(
-        /** Null for the field's own plural about what didn't fit. */
+        /** A batch may have filled the draft partway through. */
         @StringRes val label: Int?,
-        val left: Int = 1,
+        val left: Int = 0,
+        val total: Int = 0,
     )
 
     val reading = CommentReading()
@@ -76,6 +75,10 @@ internal class PullVisit {
         fromOverview = false
         filesFromOverview = false
         repository = null
+        clearComments()
+    }
+
+    fun clearComments() {
         reading.close()
         notice = null
         target = null
@@ -129,6 +132,7 @@ public class PullCommentActions internal constructor(
     private val desk: WorkspaceDesk,
 ) {
     private var choosing by mutableStateOf<List<PullComment>?>(null)
+    internal val isChoosing: Boolean get() = choosing != null
 
     internal val opensComment get() = desk.visit.target != null
     internal val reading get() = desk.visit.reading
@@ -169,17 +173,30 @@ public class PullCommentActions internal constructor(
                         SessionRights.of(it.workspace, desk.home.viewerId).mayWrite
                 }
         val sessions = rooms?.state?.value
-        if (!writable || chat == null || rooms == null || sessions?.room(chat.chatId)?.isClosed != false) {
+        if (!writable || chat == null || rooms?.address != chat.workspace ||
+            sessions?.room(chat.chatId)?.isClosed != false ||
+            (chat.workspace != workspace && desk.requests.visitDraft == null)
+        ) {
             choosing = items
             return
         }
         val attach = desk.requests.attach ?: return
-        val left = items.count { !attach(chat, it.tile()) }
+        var left = 0
+        for ((index, item) in items.withIndex()) {
+            if (!attach(chat, item.tile())) {
+                left = items.size - index
+                break
+            }
+        }
         visit.chatId = chat.chatId
         visit.chosenWorkspace = chat.workspace.workspaceId
-        if (sessions.current?.id != chat.chatId) rooms.show(chat.chatId)
         choosing = null
-        visit.notice = PullVisit.Notice(R.string.workspace_pull_added.takeIf { left == 0 }, left)
+        if (chat.workspace != workspace && left < items.size) {
+            desk.requests.visitDraft?.invoke(chat)
+        } else if (chat.workspace == workspace && sessions.current?.id != chat.chatId) {
+            rooms.show(chat.chatId)
+        }
+        visit.notice = PullVisit.Notice(R.string.workspace_pull_added.takeIf { left == 0 }, left, items.size)
     }
 
     private suspend fun reopen(
@@ -229,7 +246,7 @@ public class PullCommentActions internal constructor(
         val loaded = desk.requests.attach != null
         LaunchedEffect(link, state, loaded) {
             if (state.isViewOnly) {
-                desk.visit.clear()
+                desk.visit.clearComments()
                 choosing = null
             } else if (state.failure == PullRequestFailure.NoConnection ||
                 state.failure == PullRequestFailure.NoAccess
@@ -252,7 +269,7 @@ public class PullCommentActions internal constructor(
                     if (shown.label != null) {
                         stringResource(shown.label)
                     } else {
-                        pluralStringResource(ComposerR.plurals.composer_left_out, shown.left, shown.left)
+                        stringResource(R.string.status_comments_added, shown.total - shown.left, shown.total)
                     },
                 )
             }
