@@ -97,23 +97,46 @@ struct ComposerInlineDictation<Tiles: View>: View {
     let speech: ComposerSpeech
     let tiles: Tiles?
     let controls: ComposerDictationBar
-    @ScaledMetric(relativeTo: .body) private var line: CGFloat = 23
+    @ScaledMetric(relativeTo: .body) private var scaledLine: CGFloat = 23
+    private var line: CGFloat { scaledLine.rounded(.up) }
     @State private var height: CGFloat = 0
+    @State private var cursorHeight: CGFloat = 0
+    @State private var position = ScrollPosition(y: 0)
+
+    private var visibleHeight: CGFloat {
+        let lines = min(CGFloat(ComposerSize.lines), max(1, (260 / line).rounded(.down)))
+        return min(max(height, line), lines * line)
+    }
+
+    private var offset: CGFloat {
+        let end = speech.after.string.isEmpty ? height : min(cursorHeight, height)
+        return max(0, end - visibleHeight)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             tiles
             if !speech.edit.text.isBlank {
                 ScrollView {
-                    words.font(.body).lineHeight(.multiple(factor: 23 / 17))
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    words.frame(maxWidth: .infinity, alignment: .leading)
+                        .background(alignment: .topLeading) {
+                            // Measure to the insertion point at the same width. Neither measurement depends on scrolling.
+                            if !speech.after.string.isEmpty {
+                                throughSpeech.fixedSize(horizontal: false, vertical: true)
+                                    .hidden().accessibilityHidden(true)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cursorHeight = $0 }
+                            }
+                        }
+                        .font(.body).lineHeight(.exact(points: line))
                         .padding(.horizontal, 16)
                         .accessibilityAddTraits(.updatesFrequently)
                         .accessibilityIdentifier("dictation-words")
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                 }
-                .frame(height: min(max(height, line), line * CGFloat(ComposerSize.lines), 260))
-                .defaultScrollAnchor(.bottom)
+                .frame(height: visibleHeight)
+                .scrollPosition($position)
+                .onChange(of: offset, initial: true) { position.scrollTo(y: offset) }
+                .onChange(of: speech) { if position.isPositionedByUser { position.scrollTo(y: offset) } }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollIndicators(.hidden)
             }
@@ -126,12 +149,16 @@ struct ComposerInlineDictation<Tiles: View>: View {
         .accessibilityIdentifier("composer")
     }
 
-    private var words: Text {
+    private var throughSpeech: Text {
         let before = Text(verbatim: speech.before.spoken).foregroundStyle(ZerosColor.secondary)
         let settled = Text(verbatim: speech.settled).foregroundStyle(ZerosColor.ink)
         let volatile = Text(verbatim: speech.volatile).foregroundStyle(ZerosColor.quiet)
+        return Text("\(before)\(settled)\(volatile)")
+    }
+
+    private var words: Text {
         let after = Text(verbatim: speech.after.spoken).foregroundStyle(ZerosColor.secondary)
-        return Text("\(before)\(settled)\(volatile)\(after)")
+        return Text("\(throughSpeech)\(after)")
     }
 }
 

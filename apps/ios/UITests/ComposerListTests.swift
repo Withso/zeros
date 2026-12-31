@@ -133,7 +133,6 @@ final class ComposerListTests: XCTestCase {
         XCTAssertEqual(line.label, "No matches")
         shoot("composer-54-no-commands")
 
-        // Compact waits in the field for Send, unless you typed its whole name.
         type(XCUIKeyboardKey.delete.rawValue, app)
         expect(["/pr-comments", "/cost", "/context", "/compact"], app)
         choose(rows(app).element(boundBy: 3))
@@ -143,8 +142,9 @@ final class ComposerListTests: XCTestCase {
         type("then /compact", app)
         expect(["/compact"], app)
         choose(rows(app).firstMatch)
-        XCTAssertTrue(app.staticTexts["lab-action"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["lab-action"].label, "compact")
+        XCTAssertTrue(rows(app).firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(sent(app).trimmingCharacters(in: .whitespaces), "/compact then /compact")
+        XCTAssertFalse(app.staticTexts["lab-action"].exists)
     }
 
     @MainActor func testASkillBecomesAPill() {

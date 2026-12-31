@@ -37,7 +37,7 @@ private actor Desk {
     {"id":"zeros-workspaces","name":"zeros-workspaces","description":"Local and Cloud workspaces"}]}
     """#
 
-    private func picking(agent: String = "claude", live: [SlashCommand] = [],
+    private func picking(agent: String = "claude", live: [SlashCommand] = [], updates: (() -> [SlashCommand])? = nil,
                          now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }, asleep: @escaping () -> Bool = { false }) throws -> ComposerPicking {
         let document = #"""
         {"id":"44444444-4444-4444-8444-444444444444",
@@ -52,7 +52,7 @@ private actor Desk {
             workspace: try JSONDecoder().decode(CloudWorkspaceDocument.self, from: Data(document.utf8)),
             live: { [desk] op, _, _ in try JSONDecoder().decode(CloudJSONValue.self, from: await desk.ask(op)) },
             fetch: { [desk] request in try await desk.ask(request.httpMethod ?? "GET") }, now: now)
-        return ComposerPicking(loader: loader, agent: { agent }, live: { live }, repository: nil, asleep: asleep)
+        return ComposerPicking(loader: loader, agent: { agent }, live: updates ?? { live }, repository: nil, asleep: asleep)
     }
 
     /// Types the words into an empty field, with the cursor at their end.
@@ -223,6 +223,62 @@ private actor Desk {
         #expect(picking.choose(row, in: ComposerText("/vi"))?.edit.text.sent == "/review ")
     }
 
+    @Test func liveCommandsRefreshAnOpenListWithoutLosingTheSelection() async throws {
+        final class Run { var commands: [SlashCommand] = [] }
+        let run = Run()
+        await desk.answer("skills.list", Self.skills)
+        let picking = try picking(updates: { run.commands })
+        type("/co", picking)
+        try await until("built-ins") { picking.rows.count == 3 }
+        picking.move(-1)
+        run.commands = [SlashCommand(name: "cost", description: "What this chat has used")]
+        picking.refreshCommands()
+        #expect(names(picking) == ["pr-comments", "cost", "context", "compact"])
+        #expect(picking.selected?.id == "command:context")
+        picking.move(-1)
+        #expect(picking.selected?.id == "command:cost")
+        run.commands = []
+        picking.refreshCommands()
+        #expect(names(picking) == ["pr-comments", "context", "compact"])
+        #expect(picking.selected?.id == "command:compact")
+        #expect(await desk.requests == ["skills.list"])
+    }
+
+    @Test func skillsCannotCrowdOutCommands() async throws {
+        let skills = (1...50).map { ["id": String(format: "co-a%02d", $0)] }
+        await desk.answer("skills.list", String(decoding: try JSONEncoder().encode(["skills": skills]), as: UTF8.self))
+        let picking = try picking()
+        type("/co", picking)
+        try await until("all matches") { !picking.rows.isEmpty }
+        #expect(picking.rows.count == 53)
+        #expect(names(picking).contains("compact") && names(picking).contains("context"))
+        #expect(picking.selected?.id == "skill:co-a01")
+    }
+
+    @Test func providerAndDestructiveCommandsWaitForSend() async throws {
+        await desk.answer("skills.list", Self.skills)
+        let picking = try picking(live: [SlashCommand(name: "fast", description: "")])
+        for command in ["compact", "fast", "clear"] {
+            let text = type("please /" + command, picking)
+            try await until("selected") { picking.selected?.id == "command:" + command }
+            let row = try #require(picking.selected)
+            let choice = try #require(picking.choose(row, in: text))
+            #expect(choice.action == nil)
+            #expect(choice.edit.text.sent == "please /" + command + " ")
+        }
+    }
+
+    @Test func failedSkillsCanRetryWithMatchingCommands() async throws {
+        let picking = try picking()
+        type("/rev", picking)
+        try await until("retry with commands") { picking.skillsFailed }
+        #expect(names(picking) == ["security-review", "review"])
+        await desk.answer("skills.list", #"{"skills":[{"id":"review-timing"}]}"#)
+        picking.retry()
+        try await until("all results") { names(picking) == ["security-review", "review-timing", "review"] }
+        #expect(!picking.skillsFailed)
+    }
+
     @Test func commandsAreThereWhenTheSkillsCannotLoad() async throws {
         let picking = try picking()
         type("/co", picking)
@@ -307,13 +363,10 @@ private actor Desk {
             return picking.choose(row, in: text)
         }
 
-        // Compact and Clear wait for Send, so that a wrong tap does nothing.
         let compact = try #require(try await choice("/co", "command:compact"))
         #expect(compact.edit.text.sent == "/compact " && compact.action == nil)
         #expect(SlashCommands.action(sending: compact.edit.text, agent: "claude") == .compact)
-        // With the whole name typed there is no wrong tap.
-        #expect(try await choice("/compact", "command:compact")
-                == .init(edit: .init(text: ComposerText(), cursor: 0), action: .compact))
+        #expect(try await choice("/compact", "command:compact") == compact)
         // The rest of what the app does itself is done at once, and the typed letters go.
         #expect(try await choice("fix it /pl", "command:plan")
                 == .init(edit: .init(text: ComposerText("fix it "), cursor: 7), action: .plan))

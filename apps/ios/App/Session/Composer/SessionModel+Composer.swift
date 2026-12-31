@@ -14,9 +14,15 @@ extension SessionModel {
         isAsleep || work.starting || row?.state == .known(.starting) || row?.state == .known(.stopping)
     }
 
+    var liveCommands: [SlashCommand] {
+        guard canWrite, !listsAsleep, let saved = store.savedAgent, saved == agent else { return [] }
+        return store.context.commands(for: saved)
+    }
+
     func makePicking() -> ComposerPicking? {
         makeLoader().map { loader in
-            ComposerPicking(loader: loader, agent: { [weak self] in self?.agent ?? "" }, live: { [] }, repository: nil,
+            ComposerPicking(loader: loader, agent: { [weak self] in self?.agent ?? "" },
+                            live: { [weak self] in self?.liveCommands ?? [] }, repository: nil,
                             asleep: { [weak self] in self?.listsAsleep == true })
         }
     }
@@ -146,8 +152,12 @@ extension SessionModel {
         guard let agent = store.savedAgent else { return nil }
         let call = WorkspaceCall("AGENT_LOAD_SESSION", ["agentId": .string(agent), "chatId": .string(key.chatID), "adoptOnly": true],
                                  reads: true)
-        guard let answer = try? await bridge.send(call, timeout: .seconds(15)) else { return nil }
-        return SessionRun(answer).executionID
+        do {
+            return SessionRun(try await bridge.send(call, timeout: .seconds(15))).executionID
+        } catch WorkspaceRequestFailure.refused(code: "session-expired", _) {
+            store.context.clearCommands()
+            return nil
+        } catch { return nil }
     }
 }
 

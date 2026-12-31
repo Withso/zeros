@@ -9,13 +9,18 @@ struct ComposerListCard: View {
     let choose: (ComposerPicking.Row) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @ScaledMetric(relativeTo: .callout) private var line: CGFloat = 22
+    private var rowHeight: CGFloat { max(ComposerSize.touch, line.rounded(.up)) }
+
     var body: some View {
         VStack(spacing: 0) {
             if picking.asleep, let model {
                 ComposerAsleepLine(model: model)
+            } else if picking.skillsFailed && !picking.rows.isEmpty {
+                retryLine
             }
             if !picking.asleep || !picking.rows.isEmpty {
-                UpToHeight(limit: ComposerSize.touch * (picking.list == .commands ? 3 : 4)) { scroller }
+                UpToHeight(limit: rowHeight * (picking.list == .commands ? 3 : 4)) { scroller }
             }
         }
         .padding(.vertical, 6)
@@ -48,18 +53,22 @@ struct ComposerListCard: View {
         case .loading:
             ComposerListResting().accessibilityLabel(loading)
         case .rows(let rows):
+            let selected = picking.selected?.id
             ForEach(rows) { row in
-                ComposerListRow(row: row, isSelected: row.id == picking.selected?.id, inline: true) { choose(row) }
+                ComposerListRow(row: row, isSelected: row.id == selected, inlineHeight: rowHeight) { choose(row) }
             }
         case .empty:
             listLine(nothing).padding(.horizontal, 16).frame(minHeight: 44)
-        case .failed:
-            HStack(spacing: 12) {
-                listLine(failure)
-                listButton("Try again") { picking.retry() }.accessibilityIdentifier("composer-list-retry")
-            }
-            .padding(.leading, 16).padding(.trailing, 7).frame(minHeight: 48)
+        case .failed: retryLine
         }
+    }
+
+    private var retryLine: some View {
+        HStack(spacing: 12) {
+            listLine(failure)
+            listButton("Try again") { picking.retry() }.accessibilityIdentifier("composer-list-retry")
+        }
+        .padding(.leading, 16).padding(.trailing, 7).frame(minHeight: 48)
     }
 
     // MARK: Words
@@ -87,7 +96,7 @@ struct ComposerListCard: View {
     private var failure: String {
         switch picking.list {
         case .files: String(localized: "Couldn’t load files")
-        case .commands: String(localized: "Couldn’t load commands")
+        case .commands: String(localized: "Couldn’t load skills")
         case .pullRequests: String(localized: "Couldn’t load pull requests")
         }
     }
@@ -96,7 +105,7 @@ struct ComposerListCard: View {
 struct ComposerListRow: View {
     let row: ComposerPicking.Row
     let isSelected: Bool
-    var inline = false
+    var inlineHeight: CGFloat? = nil
     let choose: () -> Void
     @ScaledMetric(relativeTo: .callout) private var column = 20.0
 
@@ -104,7 +113,7 @@ struct ComposerListRow: View {
         Button(action: choose) {
             HStack(spacing: 12) {
                 icon.frame(width: column).accessibilityHidden(true)
-                if inline {
+                if inlineHeight != nil {
                     inlineLabel
                 } else {
                     VStack(alignment: .leading, spacing: 0) {
@@ -117,8 +126,8 @@ struct ComposerListRow: View {
                 }
             }
             .lineLimit(1)
-            .padding(.horizontal, inline ? 16 : 14)
-            .frame(minHeight: inline || detail == nil ? ComposerSize.touch : 50)
+            .padding(.horizontal, inlineHeight == nil ? 14 : 16)
+            .frame(minHeight: inlineHeight ?? (detail == nil ? ComposerSize.touch : 50))
             .background(ZerosColor.ink.opacity(isSelected ? 0.08 : 0))
             .contentShape(.rect)
         }
@@ -136,6 +145,10 @@ struct ComposerListRow: View {
         return detail.map { Text(verbatim: $0) }
     }
 
+    private var isPullRequest: Bool {
+        if case .pullRequest = row { true } else { false }
+    }
+
     private var inlineLabel: some View {
         let suffix = trailing
         return HStack(spacing: 12) {
@@ -144,10 +157,15 @@ struct ComposerListRow: View {
                 ScrollView(.horizontal) { title.fixedSize() }
                     .scrollIndicators(.hidden)
             }
+            .frame(maxWidth: isPullRequest ? .infinity : nil, alignment: .leading)
             .layoutPriority(1)
             if let suffix {
-                suffix.boardFont(14).foregroundStyle(ZerosColor.quiet)
-                    .frame(minWidth: 48, maxWidth: .infinity, alignment: .trailing)
+                let label = suffix.boardFont(14).foregroundStyle(ZerosColor.quiet)
+                if isPullRequest {
+                    label.fixedSize().layoutPriority(2)
+                } else {
+                    label.frame(minWidth: 48, maxWidth: .infinity, alignment: .trailing)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

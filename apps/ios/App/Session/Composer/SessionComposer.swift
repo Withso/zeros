@@ -42,6 +42,7 @@ struct SessionComposer: View {
         .task(id: model.key) { _ = await model.store.sender.readStopCount() }
         .task(id: model.shared?.title) { if let chat = model.shared { await model.scope.shared?.use(chat) } }
         .onChange(of: model.listsAsleep) { field.picking?.retry(workspaceChanged: true) }
+        .onChange(of: model.liveCommands) { field.picking?.refreshCommands() }
         .onChange(of: composer.text) { changed() }
         .onChange(of: composer.selection) { follow() }
         .onChange(of: model.fieldFocused) { _, focused in
@@ -326,8 +327,11 @@ struct SessionComposer: View {
 
     private func choose(_ row: ComposerPicking.Row) {
         guard let choice = field.picking?.choose(row, in: composer.text) else { return }
+        if let action = choice.action, !model.perform(action) {
+            field.picking?.close()
+            return
+        }
         composer.apply(choice.edit)
-        if let action = choice.action { model.perform(action) }
     }
 
     /// Only a real keyboard's keys.

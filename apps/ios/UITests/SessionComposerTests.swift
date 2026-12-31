@@ -315,33 +315,133 @@ final class SessionComposerTests: SessionUploadCase {
 
     @MainActor private func writableChat(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-fixture-account", "-fixture-pill-open", "-fixture-voice"] + arguments
+        let advertised = arguments.contains("-fixture-commands")
+        app.launchArguments = ["-fixture-account", "-fixture-voice"] + arguments
+        if advertised { app.launchArguments.append("-fixture-context-kept") }
+        else if !arguments.contains("-fixture-skills-retry") { app.launchArguments.append("-fixture-pill-open") }
         app.launchForTest()
         let home = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         press(home)
         XCTAssertTrue(composer(app).waitForExistence(timeout: 15))
+        if advertised {
+            press(app.buttons["More"].firstMatch)
+            openDetailsMenu(app)
+            press(app.buttons["Context and limits"].firstMatch)
+            let usage = element(app, "context-chat")
+            waitFor("the run has sent its updates") { usage.exists && usage.label.contains("62%") }
+            press(app.buttons["Close"].firstMatch)
+            XCTAssertTrue(usage.waitForNonExistence(timeout: 5))
+        }
         if closed(app).exists { press(closed(app)) }
         XCTAssertTrue(text(app).waitForExistence(timeout: 5))
         return app
     }
 
     @MainActor func testInlineCommandSuggestions() {
-        let app = writableChat()
+        let app = writableChat("-fixture-commands")
         type("/co", into: text(app))
-        waitFor("command matches") { rows(app).count == 3 }
-        let compact = rows(app).element(boundBy: 2)
+        waitFor("advertised and built-in commands") { rows(app).count == 4 }
+        let compact = rows(app).element(boundBy: 3)
         shoot(app, "composer-inline-commands", settled: compact)
         XCTAssertTrue(compact.isSelected)
         XCTAssertTrue(compact.label.hasPrefix("/compact") && compact.label.contains("Make room in a long chat"))
         XCTAssertFalse(app.buttons["composer-list-tab-All"].exists)
-        for row in rows(app).allElementsBoundByIndex {
+        let all = rows(app).allElementsBoundByIndex
+        XCTAssertTrue(all[0].label.hasPrefix("/pr-comments"))
+        let visible = all.filter(\.isHittable)
+        XCTAssertEqual(visible.count, 3)
+        for (row, name) in zip(visible, ["/cost", "/context", "/compact"]) {
+            XCTAssertTrue(row.label.hasPrefix(name))
             XCTAssertEqual(row.frame.height, 44, accuracy: 0.5)
-            XCTAssertTrue(row.isHittable)
         }
         press(compact)
         waitFor("compact waits for Send") { rows(app).count == 0 && words(app).contains("compact") }
         XCTAssertTrue(send(app).isEnabled)
+    }
+
+    @MainActor func testAdvertisedCommandsAndExplicitSend() {
+        let app = writableChat("-fixture-commands")
+        type("/co", into: text(app))
+        waitFor("advertised command") { rows(app).count == 4 }
+        let cost = rows(app).element(boundBy: 1)
+        XCTAssertTrue(cost.label.hasPrefix("/cost"))
+        press(cost)
+        waitFor("cost pill") { words(app) == "/cost " && rows(app).count == 0 }
+        type("/compact", into: text(app))
+        waitFor("full command") { rows(app).count == 1 && rows(app).firstMatch.label.hasPrefix("/compact") }
+        press(rows(app).firstMatch)
+        waitFor("tap keeps the provider command") { words(app) == "/cost /compact " && rows(app).count == 0 }
+        type("/fast", into: text(app))
+        waitFor("fast command") { rows(app).count == 1 && rows(app).firstMatch.label.hasPrefix("/fast") }
+        app.typeKey(.upArrow, modifierFlags: [])
+        app.typeKey(.return, modifierFlags: [])
+        waitFor("Return keeps the provider command") { words(app) == "/cost /compact /fast " && rows(app).count == 0 }
+        type("/compact", into: text(app))
+        waitFor("compact is selected") { rows(app).count == 1 && rows(app).firstMatch.isSelected }
+        app.typeKey(.return, modifierFlags: [])
+        waitFor("Return on compact keeps the draft") { words(app) == "/cost /compact /fast /compact " && rows(app).count == 0 }
+        XCTAssertTrue(send(app).isEnabled)
+        shoot(app, "composer-provider-commands", settled: composer(app))
+    }
+
+    @MainActor func testSkillsRetryBesideCommands() {
+        let app = writableChat("-fixture-skills-retry")
+        type("/rev", into: text(app))
+        let retry = app.buttons["composer-list-retry"]
+        waitFor("skills failed but commands remain") { retry.exists && rows(app).count == 2 }
+        XCTAssertTrue(rows(app).element(boundBy: 1).isSelected)
+        XCTAssertTrue(element(app, "composer-list-line").label.contains("Couldn’t load skills"))
+        shoot(app, "composer-skills-retry", settled: retry)
+        press(retry)
+        waitFor("skill joins commands") { !retry.exists && rows(app).count == 3 }
+        XCTAssertTrue(rows(app).element(boundBy: 1).label.hasPrefix("review-timing"))
+        XCTAssertTrue(rows(app).element(boundBy: 2).isSelected)
+    }
+
+    @MainActor func testLongPullTitleKeepsStateAtLargestSize() {
+        let app = writableChat("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        type("#43", into: text(app))
+        let row = rows(app).firstMatch
+        waitFor("merged pull request") { row.exists && row.label.hasSuffix("Merged") }
+        XCTAssertTrue(row.label.contains("at the end of the title"))
+        shoot(app, "composer-large-merged", settled: row)
+        press(row)
+        waitFor("selected by number") { words(app) == "#43 " }
+    }
+
+    @MainActor func testDictationNearStartOfLongDraft() {
+        let app = writableChat()
+        let suffix = String(repeating: "keep these words ", count: 22) + "at the end"
+        type(suffix, into: text(app))
+        app.typeKey(.upArrow, modifierFlags: .command)
+        app.typeKey(.upArrow, modifierFlags: .command)
+        press(app.buttons["composer-dictate"])
+        let said = app.staticTexts["dictation-words"]
+        waitFor("speech comes before the draft") { said.exists && said.label.hasPrefix("Yes, switch them, and make the timing match the desktop") }
+        XCTAssertTrue(said.label.hasSuffix(suffix))
+        shoot(app, "composer-speaking-at-start", settled: composer(app))
+        XCTAssertGreaterThanOrEqual(said.frame.minY, composer(app).frame.minY)
+        press(app.buttons["dictation-cancel"])
+        waitFor("original draft unchanged") { closed(app).exists && closed(app).value as? String == suffix }
+    }
+
+    @MainActor func testDictationBeforeLongTextAtLargestSize() {
+        let app = writableChat("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        let suffix = String(repeating: "keep this line ", count: 10) + "at the end"
+        type(suffix, into: text(app))
+        app.typeKey(.upArrow, modifierFlags: .command)
+        app.typeKey(.upArrow, modifierFlags: .command)
+        press(app.buttons["composer-dictate"])
+        let said = app.staticTexts["dictation-words"]
+        let speech = "Yes, switch them, and make the timing match the desktop "
+        waitFor("all words and the original ending") { said.exists && said.label == speech + suffix }
+        shoot(app, "composer-large-speaking-at-start", settled: composer(app))
+        XCTAssertGreaterThan(said.frame.maxY, composer(app).frame.maxY)
+        press(app.buttons["dictation-done"])
+        waitFor("finish inserts before the old words") {
+            (closed(app).exists ? closed(app).value as? String : words(app)) == speech + suffix
+        }
     }
 
     @MainActor func testInlineDictationKeepsTheDraft() {
@@ -430,6 +530,12 @@ final class SessionComposerTests: SessionUploadCase {
         waitFor("command matches") { rows(app).count == 3 }
         let compact = rows(app).element(boundBy: 2)
         shoot(app, "composer-inline-large-list", settled: compact)
+        let list = element(app, "composer-list")
+        for row in rows(app).allElementsBoundByIndex {
+            XCTAssertGreaterThanOrEqual(row.frame.minY, list.frame.minY)
+            XCTAssertLessThanOrEqual(row.frame.maxY, list.frame.maxY)
+            XCTAssertTrue(row.isHittable)
+        }
         XCTAssertGreaterThan(compact.frame.height, 44)
         XCTAssertTrue(compact.label.contains("Make room in a long chat"))
         press(compact)
@@ -439,6 +545,7 @@ final class SessionComposerTests: SessionUploadCase {
         waitFor("full transcript") { said.exists && said.label.hasSuffix("match the desktop") }
         shoot(app, "composer-inline-large-speech", settled: composer(app))
         XCTAssertTrue(said.label.hasPrefix("/compact"))
+        XCTAssertLessThanOrEqual(said.frame.maxY, app.buttons["dictation-cancel"].frame.minY)
         XCTAssertTrue(app.buttons["dictation-done"].isHittable)
         press(app.buttons["dictation-cancel"])
         XCTAssertTrue(closed(app).waitForExistence(timeout: 5))

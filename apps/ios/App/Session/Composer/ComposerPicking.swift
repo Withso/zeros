@@ -44,7 +44,7 @@ final class ComposerPicking {
     private let repository: String?
     @ObservationIgnored private var mention: ComposerText.Mention?
     @ObservationIgnored private var known: Known?
-    @ObservationIgnored private var hasFailed = false
+    private var hasFailed = false
     @ObservationIgnored private var resetting: Task<Void, Never>?
     @ObservationIgnored private var reading: Task<Void, Never>?
     /// The words as they were last, and where in them the sign of a list stands that you closed.
@@ -65,6 +65,12 @@ final class ComposerPicking {
     deinit { reading?.cancel() }
 
     var rows: [Row] { if case .rows(let rows) = state { rows } else { [] } }
+
+    var skillsFailed: Bool { isOpen && list == .commands && hasFailed && !asleep }
+
+    func refreshCommands() {
+        if isOpen && list == .commands { update() }
+    }
 
     /// The row that Return takes: the best one, until the arrow keys choose another.
     var selected: Row? { rows.last { $0.id == moved } ?? rows.last }
@@ -91,7 +97,7 @@ final class ComposerPicking {
     /// Up is -1, down is 1, and behind the last row comes the first.
     func move(_ step: Int) {
         let rows = rows
-        guard let index = rows.firstIndex(where: { $0.id == selected?.id }) else { return }
+        guard let id = selected?.id, let index = rows.firstIndex(where: { $0.id == id }) else { return }
         moved = rows[(index + step + rows.count) % rows.count].id
     }
 
@@ -115,7 +121,8 @@ final class ComposerPicking {
         }
         if workspaceChanged && list == .pullRequests { return }
         guard let mention else { return }
-        (known, hasFailed) = (nil, false)
+        if workspaceChanged || !skillsFailed || rows.isEmpty { known = nil }
+        hasFailed = false
         update()
         read(mention)
     }
@@ -130,8 +137,8 @@ final class ComposerPicking {
         case .command(let command):
             switch SlashCommands.choice(command, agent: agent()) {
             case .pill(let named): pill = named
-            // As on the Mac, compact and clear wait for Send, unless you typed the whole name: that is no wrong tap.
-            case .action(let action) where action.waitsForSend && mention.query != command.name:
+            // Only Send may clear a chat or pass compact and fast through to the provider.
+            case .action(let action) where action.waitsForSend || action == .fast:
                 pill = ComposerPill(kind: .command, value: command.name)
             case .action(let action):
                 return Choice(edit: text.replacing(mention.range, with: ComposerText()), action: action)
@@ -224,7 +231,7 @@ final class ComposerPicking {
             return paths.reversed().map(Row.path)
         case .skills(let skills):
             let all = SlashCommands.list(agent: agent(), skills: skills, live: live())
-            return SlashCommands.search(all, query).reversed().map(Row.command)
+            return SlashCommands.search(all, query, limit: all.count).reversed().map(Row.command)
         case .pullRequests(let pullRequests):
             // The newest come last already. The ones still open go below those that are done.
             let found = RepositoryPullRequests.search(pullRequests, query)

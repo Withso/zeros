@@ -102,7 +102,9 @@ extension SessionChat {
     func followTasks(_ model: SessionModel) async {
         switch model.taskWatch {
         case .rest: return
-        case .asleep: loseTasks(.asleep)
+        case .asleep:
+            model.store.context.clearCommands()
+            loseTasks(.asleep)
         case .listen(let agent):
             let bridge = model.bridge, chatID = model.key.chatID
             await follow(await bridge.news(), chatID: chatID, agent: agent, calls: bridge, store: model.store) { [weak model] in
@@ -122,6 +124,7 @@ extension SessionChat {
                 fading?.cancel()
                 await load(chatID: chatID, agent: agent, calls: calls, stored: stored)
                 if let executionID { store?.context.opened(executionID) }
+                else if background.run == .over { store?.context.clearCommands() }
             case .session(let chat, let update, _, _):
                 guard chat == chatID else { continue }
                 if let store { takeContext(item, store: store) }
@@ -138,6 +141,7 @@ extension SessionChat {
                 }
             case .disconnected(asleep: true):
                 fading?.cancel()
+                store?.context.clearCommands()
                 loseTasks(.asleep)
             case .disconnected(asleep: false):
                 fading?.cancel()

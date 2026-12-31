@@ -770,7 +770,10 @@ actor FixtureTransport: ShellTransport {
         guard account == Self.account, ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") else {
             throw ShellError.missingFixture
         }
-        let response: CloudJSONValue = request.httpMethod == "POST" ? ["result": []] : [
+        let response: CloudJSONValue = request.httpMethod == "POST" ? [
+            "result": [["number": 43, "title": "Keep the entire description visible all the way to the words at the end of the title",
+                        "state": "merged"]]
+        ] : [
             "pullRequests": [["number": 42, "title": "Review timing", "isDraft": true, "headBranch": "timing",
                               "baseBranch": "main", "headRepository": "example/project", "url": "https://example.invalid/pull/42"]]
         ]
@@ -1016,6 +1019,18 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let expired = ProcessInfo.processInfo.arguments.contains("-fixture-question-expired")
         let elsewhere = ProcessInfo.processInfo.arguments.contains("-fixture-permission-elsewhere")
         let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
+        let arguments = ProcessInfo.processInfo.arguments
+        if type == "WORKSPACE_REQUEST", frame["op"] as? String == "skills.list", let id = frame["id"] as? String,
+           arguments.contains("-fixture-commands") || arguments.contains("-fixture-skills-retry") {
+            let retry = arguments.contains("-fixture-skills-retry")
+            if retry && !answered.contains("skills") {
+                answered.insert("skills")
+                return push(["type": "WORKSPACE_ERROR", "requestId": id, "op": "skills.list",
+                             "code": "CLOUD_V2_INTERNAL", "message": "Unavailable"])
+            }
+            let skills = retry ? [["id": "review-timing", "name": "Review timing", "description": "Check timing"]] : []
+            return push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": "skills.list", "result": ["skills": skills]])
+        }
         if type == "WORKSPACE_REQUEST", let reply = Self.listAnswer(frame, answered, features) { return push(reply) }
         switch type {
         case "WORKSPACE_REQUEST" where FixtureTransport.stopScenario == .newer && frame["op"] as? String == "messages.window":
@@ -1086,6 +1101,13 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
                 answered.insert("context")
                 Task {
                     try? await Task.sleep(for: .milliseconds(500))
+                    if arguments.contains("-fixture-commands") {
+                        let commands = [["name": "cost", "kind": "command", "description": "What this chat has used"],
+                                        ["name": "fast", "kind": "command", "description": "Toggle fast mode"]]
+                        push(["type": "AGENT_SESSION_UPDATE", "chatId": chat, "agentId": "claude", "executionId": "run",
+                              "notification": ["sessionId": "run", "update": ["sessionUpdate": "available_commands_update",
+                                                                              "availableCommands": commands]]])
+                    }
                     push(["type": "AGENT_SESSION_UPDATE", "chatId": chat, "agentId": "claude", "executionId": "run",
                           "notification": ["sessionId": "run", "update": ["sessionUpdate": "usage_update", "used": 124000, "size": 200000]]])
                 }
