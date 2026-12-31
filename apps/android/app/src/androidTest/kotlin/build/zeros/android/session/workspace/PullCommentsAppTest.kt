@@ -330,13 +330,17 @@ class PullCommentsAppTest {
         compose.onNodeWithText("Added 100 of 101 comments to chat").assertIsDisplayed()
         compose.pressBack()
         compose.pressBack()
-        assertTrue(app.cloud.prompts.sent.isEmpty())
+        assertTrue(
+            app.cloud.prompts.sent
+                .isEmpty(),
+        )
     }
 
     @Test
     fun anotherWorkspaceOpensTheAddressedDraftAndBackReturnsHere() {
         comments()
-        open()
+        val restore = StateRestorationTester(compose)
+        open(restoration = restore)
         workspace.chats.first().isArchived = true
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
@@ -346,9 +350,14 @@ class PullCommentsAppTest {
         val destination = app.cloud.asleep
         val rows = compose.onAllNodes(hasText(destination.chats.first().title))
         rows[rows.fetchSemanticsNodes().lastIndex].performClick()
-        compose.onNode(hasContentDescription(PLACE, substring = true)).assertIsDisplayed()
+        val tile = compose.onNode(hasContentDescription(PLACE, substring = true))
+        app.waitUntil { tile.isDisplayed() }
+        restore.emulateSavedInstanceStateRestore()
+        app.waitUntil { tile.isDisplayed() }
         compose.pressBack()
-        compose.onNodeWithText("Workspace status").assertIsDisplayed()
+        save("activity-return-to-source")
+        compose.onNodeWithText("Activity").assertIsDisplayed()
+        compose.onNodeWithText(PLACE).assertIsDisplayed()
     }
 
     @Test
