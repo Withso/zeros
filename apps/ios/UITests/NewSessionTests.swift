@@ -451,9 +451,11 @@ extension NewSessionTests {
         -> (line: Double, height: Double, offset: Double, scrolls: Bool) {
         XCTAssertEqual(entry.value as? String, words)
         let measure = app.buttons["new-session-measure"]
+        let previous = measure.label
         measure.tap()
+        XCTAssertNotEqual(measure.label, previous)
         let values = measure.label.split(separator: " ").compactMap { Double($0) }
-        guard values.count == 6 else { throw Failure.invalidMeasurement }
+        guard values.count == 7 else { throw Failure.invalidMeasurement }
         XCTAssertEqual(values[0], Double(words.utf16.count))
         XCTAssertEqual(values[1], 0)
         XCTAssertTrue(entry.value(forKey: "hasKeyboardFocus") as? Bool == true)

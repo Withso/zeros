@@ -29,13 +29,15 @@ import ZerosCore
     private var write: CheckedContinuation<Void, Never>?
     private var photo: CheckedContinuation<Void, Never>?
     private(set) var phase = "idle"
+    private var reads = 0
     private(set) var measurement = "measure"
 
     func measure() {
         guard let input else { measurement = "missing"; return }
+        reads += 1
         let selection = input.selectedRange
         measurement = "\(selection.location) \(selection.length) \(input.style.line) \(input.bounds.height) "
-            + "\(input.contentOffset.y) \(input.isScrollEnabled ? 1 : 0)"
+            + "\(input.contentOffset.y) \(input.isScrollEnabled ? 1 : 0) \(reads)"
     }
 
     func beforeWrite(_ key: OrganizationKey) async {
