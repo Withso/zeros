@@ -126,7 +126,8 @@ internal fun QueuePill(
 ) {
     Pill(onOpen) {
         Icon(painterResource(R.drawable.ic_above_clock), null, Modifier.size(16.dp), ZerosColors.fg2)
-        Text(stringResource(R.string.session_queued, count), color = ZerosColors.fg1, style = ZerosType.text)
+        val label = pluralStringResource(R.plurals.session_queued, count, count)
+        Text(label, color = ZerosColors.fg1, style = ZerosType.text)
     }
 }
 
