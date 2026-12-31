@@ -219,6 +219,24 @@ class ChatPickerTest {
     }
 
     @Test
+    fun `a visit recorded before the first room opens still publishes its chat`() {
+        chats("a", "Recent")
+        home(mine("a")) { phone ->
+            var targets: List<NamedChat>? = null
+            backgroundScope.launch { phone.home.lastChats(byWorkspace = true).collect { targets = it } }
+            phone.home.read(id("a"))
+            runCurrent()
+            assertEquals(emptyList(), targets)
+            phone.home.rooms
+                .open(id("a"))
+                .appear()
+            phone.home.show(id("a"))
+            runCurrent()
+            assertEquals(listOf("a0"), targets?.map { it.address.chatId })
+        }
+    }
+
+    @Test
     fun `ranking saved chats leaves the first room read to the workspace`() {
         home(mine("a"), mine("b"), mine("c"), mine("d"), mine("e")) { phone ->
             runCurrent()

@@ -15,9 +15,7 @@ import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomCopy
-import build.zeros.core.rooms.RoomsState
 import build.zeros.core.rooms.SessionRights
-import build.zeros.core.rooms.WorkspaceRooms
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -30,8 +28,6 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -221,16 +217,12 @@ public suspend fun AccountHome.homeOf(chat: ChatAddress): OrganizationHome? {
                 .find { it.id.equals(workspaceId, ignoreCase = true) }
         if (row?.workspace?.isWritable(home) != true) return@withTimeoutOrNull null
         val rooms = home.rooms.open(workspaceId)
-        val room = { state: RoomsState -> state.room(chat.chatId) }
-        // What an earlier read says is enough.
-        val now =
-            flow {
-                rooms.refresh()
-                emit(room(rooms.state.value))
-            }
-        val found = merge(rooms.state.mapNotNull(room), now).first()
+        // A saved open chat can already have been closed on another device.
+        if (!rooms.refresh()) return@withTimeoutOrNull null
+        val list = rooms.state.value
+        val found = list.open?.any { it.id == chat.chatId && !it.isClosed } == true
         home.takeIf {
-            found?.isClosed == false && !rooms.state.value.isGone && place.value == inside &&
+            found && !list.isMissed && place.value == inside &&
                 home.state.value.rows
                     .any { it.id.equals(workspaceId, true) && it.workspace.isWritable(home) }
         }
@@ -257,7 +249,7 @@ public fun OrganizationHome.lastChats(byWorkspace: Boolean = false): Flow<List<N
                 .mapNotNull { id -> writable.find { it.id.equals(id, ignoreCase = true) } }
                 .distinctBy { it.id }
                 .take(LAST)
-                .map { Recent(it.id, it.displayName, if (byWorkspace) rooms.existing(it.id) else null) }
+                .map { Recent(it.id, it.displayName) }
         }.distinctUntilChanged()
         .flatMapLatest { ids ->
             if (ids.isNullOrEmpty()) return@flatMapLatest flowOf(ids?.let { emptyList() })
@@ -292,26 +284,24 @@ public fun OrganizationHome.lastChats(byWorkspace: Boolean = false): Flow<List<N
 private data class Recent(
     val id: String,
     val name: String,
-    val opened: WorkspaceRooms?,
 )
 
-private fun OrganizationHome.latestChat(workspace: Recent): Flow<String?> {
-    val active = workspace.opened
-    if (active != null) {
-        return active.state.map { list ->
-            if (list.isGone) return@map null
-            list.open
-                .orEmpty()
-                .filterNot { it.isNew || it.isClosed }
-                .maxByOrNull { it.at ?: Instant.MIN }
-                ?.id
+@OptIn(ExperimentalCoroutinesApi::class)
+private fun OrganizationHome.latestChat(workspace: Recent): Flow<String?> =
+    rooms.existing(workspace.id).flatMapLatest { active ->
+        if (active == null) {
+            flow { emit(rooms.savedList(workspace.id)?.let(::latestSavedChat)) }
+        } else {
+            active.state.map { list ->
+                if (list.isGone) return@map null
+                list.open
+                    .orEmpty()
+                    .filterNot { it.isNew || it.isClosed }
+                    .maxByOrNull { it.at ?: Instant.MIN }
+                    ?.id
+            }
         }
     }
-    return flow {
-        val saved = rooms.savedList(workspace.id)
-        emit(saved?.let(::latestSavedChat))
-    }
-}
 
 private fun latestSavedChat(value: String): String? {
     val copy =
