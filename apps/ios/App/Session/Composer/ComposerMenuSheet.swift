@@ -24,23 +24,3 @@ struct ComposerMenuSheet<Content: View>: View {
         .presentationDragIndicator(.visible)
     }
 }
-
-/// Rows on one card, with a hairline between them.
-struct ComposerSheetCard<Rows: View>: View {
-    @ViewBuilder let rows: () -> Rows
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Group(subviews: rows()) { rows in
-                ForEach(rows) { row in
-                    if row.id != rows.first?.id {
-                        Rectangle().fill(ZerosColor.ink.opacity(0.08)).frame(height: 0.5).padding(.leading, 16)
-                    }
-                    row
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ZerosColor.ink.opacity(0.06), in: .rect(cornerRadius: 26, style: .continuous))
-    }
-}

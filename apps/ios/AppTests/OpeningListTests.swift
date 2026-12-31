@@ -194,10 +194,13 @@ import ZerosCore
         let sheet = SessionOwnMessages(model: model)
         let prompts = try await scope.workspaces.sentMessages(key).map(SessionOwnMessage.init)
         #expect(prompts.count == 205)
+        #expect(prompts.first { $0.id == "note-203" }?.text.count == 200)
         let indexed = try await sheet.visible(sheet.mine(prompts))
         #expect(indexed.map(\.id) == ["note-0", "note-203"])
         let held = await sheet.mine(SessionOwnMessage.held(in: model.page))
         #expect(held.map(\.id) == indexed.map(\.id))
+        #expect(indexed.last?.label.hasSuffix("before the next release") == true)
+        #expect(held.map(\.label) == indexed.map(\.label))
     }
 
     @Test func theListRedrawsWhenOnlyOneOfTwoDraftsChanges() {

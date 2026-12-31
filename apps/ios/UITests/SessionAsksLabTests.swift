@@ -36,9 +36,18 @@ final class SessionAsksLabTests: SessionAsksCase {
         goes(app, "ask-question")
 
         app = open("49", "ask-secret", picture: "secret")
-        type("test-key", into: element(app, "ask-secret"))
-        press(app.buttons["ask-secret-eye"])
-        XCTAssertTrue(eventually { app.textFields["ask-secret"].value as? String == "test-key" }, "The eye shows what you wrote")
+        let secret = app.secureTextFields["ask-secret"].firstMatch
+        XCTAssertEqual(secret.placeholderValue, "Key or password")
+        let input = String(UUID().uuidString.prefix(6))
+        type(input, into: secret)
+        let eye = app.buttons["ask-secret-eye"]
+        press(eye)
+        XCTAssertTrue(eventually { eye.label == "Hide what you wrote" && secret.exists })
+        XCTAssertFalse(app.textFields["ask-secret"].exists)
+        XCTAssertFalse((secret.value as? String ?? "").contains(input))
+        press(eye)
+        XCTAssertTrue(eventually { eye.label == "Show what you wrote" && secret.isHittable })
+        XCTAssertTrue(app.buttons["ask-send"].isEnabled)
         press(app.buttons["ask-send"])
         goes(app, "ask-question")
 
