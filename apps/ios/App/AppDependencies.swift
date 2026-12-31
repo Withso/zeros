@@ -106,12 +106,20 @@ struct AppDependencies {
 
     #if DEBUG
     static func fixture() -> Self {
+        prepareSessionPaste()
         var counter: UInt32 = 0
         let cache = FixtureTransport.openingCache == nil ? GRDBChatCache.inMemory() : GRDBChatCache(), fixture = FixtureTransport()
         let sample = SessionSample.chosen
-        let transport: any ShellTransport = OfflineLaunchTransport.enabled
-            ? OfflineLaunchTransport(saving: fixture, into: cache)
-            : sample.map { SessionSampleTransport($0, base: fixture) } ?? fixture
+        let transport: any ShellTransport
+        if let probe = TransferProbe() {
+            transport = CreationReplies(fixture, probe: probe)
+        } else if ProcessInfo.processInfo.arguments.contains("-fixture-new-provider-gone") {
+            transport = CreationReplies(fixture, removeOnCreate: true)
+        } else {
+            transport = OfflineLaunchTransport.enabled
+                ? OfflineLaunchTransport(saving: fixture, into: cache)
+                : sample.map { SessionSampleTransport($0, base: fixture) } ?? fixture
+        }
         return Self(transport: transport, credentials: { FixtureTransport.account },
                     cache: FixtureTransport.changeCount ? GRDBChatCache() : cache, now: { Date(timeIntervalSince1970: 0) }, uuid: {
                         counter += 1
@@ -185,6 +193,7 @@ final class SessionStore {
     @ObservationIgnored private var checkAfter: (key: OrganizationKey, name: String?)?
     /// Who the account is, kept for a launch without a connection, in the order it was read.
     @ObservationIgnored private let identitySaves = SerialSaves()
+    @ObservationIgnored private var sessionDraftWrites = NewSessionWrites()
 
     init(transport: any ShellTransport, credentials: @escaping () -> ChatCacheKey.Account, cache: any AppCache,
          now: @escaping () -> Date, uuid: @escaping () -> UUID) {
@@ -307,12 +316,14 @@ final class SessionStore {
             let writable = Set(organizations.filter { $0.workspaceCapabilities.cloud && !$0.viewOnly }.map(\.id))
             choices = choices.filter { writable.contains($0.key.organizationID) }
             if let scope, scope.organization()?.viewOnly != false || scope.isCloudOff { scope.chats.allowances.forgetAll() }
+            if let scope, writable.contains(scope.key.organizationID) { scope.chats.writeAccessReturned() }
             let cache = cache, at = now()
             identitySaves.enqueue { await SavedIdentity.save(me, cache, current, at: at) }
         }
         // The server's complete membership list: chats, queued messages and creates of an organization it no longer
         // names go before any of this account's queues can resume, and stay refused until a later list names it.
         if answered, reading || scope == nil {
+            sessionDraftWrites.keep(Set(organizations.map(\.id)))
             try? await cache.purgeOrganizations(of: current, keeping: Set(organizations.map(\.id)))
         }
         // After an organization's access ended, the next one waits for you to pick it.
@@ -339,6 +350,7 @@ final class SessionStore {
     private func resetScope() {
         if let account { SessionCardHints.clear(account) }
         choices.removeAll()
+        sessionDraftWrites = NewSessionWrites()
         scope?.invalidate()
         scope = nil
         removed = nil
@@ -368,8 +380,17 @@ final class SessionStore {
         removed = nil
         let key = OrganizationKey(account: account, organizationID: id)
         let next = OrganizationStores(key: key, generation: uuid(), transport: transport, cache: cache,
-                                      isPersonal: organization.isPersonal, now: now, views: views, settings: settings)
-        next.organization = { [weak self] in self?.organizations.first { $0.id == id } }
+                                      isPersonal: organization.isPersonal, now: now, views: views, settings: settings,
+                                      draftWrites: sessionDraftWrites)
+        next.organization = { [identity] in identity.value?.organizations.first { $0.id == id } }
+        // Home resumes queues before any session screen exists. An unverified saved identity
+        // can show Home but cannot authorize a post. A workspace outside the current page is unknown.
+        next.chats.mayDispatch = { [weak next, identity, native] workspace in
+            guard let next, !identity.missed, native?.unverified != true, next.canStartWorkspace,
+                  next.authorizes(.workspace(workspace)) else { return false }
+            if let native, native.phase != .signedIn { return false }
+            return next.workspaces.document(workspace) == nil || next.mayWrite(in: workspace)
+        }
         if let saved = choices.removeValue(forKey: key) { next.chats.allowances.choices = saved }
         next.workspaces.accessRefused = { [weak self] in
             Task { await self?.accessMayHaveEnded(key) }
@@ -405,12 +426,14 @@ final class OrganizationStores {
     private var valid = true
 
     init(key: OrganizationKey, generation: UUID, transport: any ShellTransport, cache: any AppCache,
-         isPersonal: Bool, now: @escaping () -> Date, views: ViewPreferences? = nil, settings: UserDefaults? = nil) {
+         isPersonal: Bool, now: @escaping () -> Date, views: ViewPreferences? = nil, settings: UserDefaults? = nil,
+         draftWrites: NewSessionWrites = NewSessionWrites()) {
         self.key = key
         self.generation = generation
         self.cache = cache
         recovery = transport
-        newWorkspace = WorkspaceDraft(journal: cache, owner: key)
+        newWorkspace = WorkspaceDraft(journal: cache, owner: key, writes: draftWrites)
+        newWorkspace.loadDraft()
         let copy = SavedCopy(journal: cache, owner: key)
         icons = RepositoryIcons(owner: key, transport: transport, copy: copy, now: now)
         let drafts = UnsentDrafts(copy: copy, now: now)
