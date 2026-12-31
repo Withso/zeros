@@ -52,6 +52,8 @@ public data class PullRequestRevision(
     val base: String,
     val connection: String?,
     val contextRevision: String? = null,
+    val headBranch: String? = null,
+    val repositoryId: String? = null,
 )
 
 /** Why a pull request wasn't merged, or may not have been. */
@@ -101,6 +103,8 @@ internal val GithubReply<GithubPull>.revision: PullRequestRevision
             result.baseSha,
             connection,
             (authority["contextRevision"] as? JsonPrimitive)?.content,
+            result.headBranch,
+            (authority["repositoryId"] as? JsonPrimitive)?.content,
         )
 
 /** The way to merge that the person took last. The next pull request offers it first where its repository allows it. */

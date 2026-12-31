@@ -100,6 +100,7 @@ public class PullRequestPage internal constructor(
         val reviews: Answer<GithubReply<List<GithubReview>>>,
         val commits: Answer<GithubReply<List<PullCommit>>>? = null,
         val inline: Answer<GithubReply<GithubInlineReview>>? = null,
+        val sameHead: Boolean = true,
     )
 
     private val mutableState =
@@ -226,7 +227,14 @@ public class PullRequestPage internal constructor(
                 receipt.value
                     ?.takeIf { it.authorityCurrent && it.authority == seen.authority && pull?.revision == saw }
                     ?.let {
-                        accept(it)
+                        // Ready changes the draft flag on the pre-write review. Its mergeability can still say draft.
+                        certain = null
+                        val ready = it.result
+                        if (ready.mergeableState.equals("draft", true)) {
+                            accept(GithubReply(it.authority, ready.copy(mergeableState = "unknown")))
+                        } else {
+                            accept(it)
+                        }
                         publish(null, false)
                     }
                 refresh()
@@ -302,9 +310,7 @@ public class PullRequestPage internal constructor(
             }
             sinceAll += pause
             if (hasRunning && failures == 0 && sinceAll < EVERYTHING) {
-                readChecks()
-                // When the last one ended, GitHub can say whether it may be merged.
-                if (hasRunning || failures > 0) continue
+                if (!lastCheckEnded()) continue
             }
             refresh()
             sinceAll = Duration.ZERO
@@ -380,11 +386,17 @@ public class PullRequestPage internal constructor(
                 accept(pull.value)
                 publish(failure = null, isMissed = false)
             }
+            val tested = checks.await()
+            val history = commits.await()
+            // Neither endpoint echoes a head. One final read covers both responses, even when inline reviews are slow.
+            val last = if (pull.value == null || writes != before) pull else ask { github.pull(number) }
+            val same = pull.value?.revision == last.value?.revision && pull.value?.authority == last.value?.authority
             local.await()
-            val round = Round(pull, checks.await(), reviews.await())
-            // GitHub can take several pages to answer about lines. Everything else is ready to use.
-            if ((!inline.isCompleted || !commits.isCompleted) && pull.value != null && writes == before) take(round)
-            Round(pull, round.checks, round.reviews, commits.await(), inline.await())
+            val timeline = reviews.await()
+            if (!inline.isCompleted && last.value != null && writes == before) {
+                take(Round(last, tested, timeline, history, sameHead = same))
+            }
+            Round(last, tested, timeline, history, inline.await(), same)
         }
     }
 
@@ -418,6 +430,10 @@ public class PullRequestPage internal constructor(
         if (failures.any { lostAccess(it) }) return
         val isPullMissed = round.pull.failure != null && pull != null
         round.pull.value?.let(::accept)
+        if (!round.sameHead) {
+            publish(round.pull.failure?.shown, isMissed = true)
+            return
+        }
         val areChecksMissed =
             (round.checks.failure != null && checks != null) ||
                 (round.checks.value != null && round.checks.value.authority != pull?.authority)
@@ -467,17 +483,34 @@ public class PullRequestPage internal constructor(
 
     private val Round.failure: CloudFailure? get() = pull.failure ?: checks.failure ?: reviews.failure
 
-    private suspend fun readChecks() {
-        val number = number ?: return
+    /** When the last check ends the full refresh verifies the head, so no separate poll is needed. */
+    private suspend fun lastCheckEnded(): Boolean {
+        val number = number ?: return false
+        val seen = pull ?: return false
         val before = writes to rounds.value
-        val seen = pull ?: return
+
+        fun stale() = before != writes to rounds.value || seen !== pull || state.value.isLoading
+        if (stale()) return false
         val answer = ask { github.checks(number) }
-        if (before != writes to rounds.value || seen !== pull) return
-        count(answer.failure)
-        if (answer.failure?.let(::lostAccess) == true) return
-        val accepted = answer.value?.takeIf { it.authority == seen.authority }
-        accepted?.let { checks = it.result }
-        publish(state.value.failure, isMissed = accepted == null)
+        if (stale()) return false
+        if (answer.failure?.let(::lostAccess) == true) return false
+        val tested = answer.value?.takeIf { it.authority == seen.authority }
+        if (tested == null) {
+            count(answer.failure)
+            publish(state.value.failure, isMissed = true)
+            return false
+        }
+        if (!CheckTally(tested.result).hasRunning) return true
+        val last = ask { github.pull(number) }
+        if (stale()) return false
+        count(last.failure)
+        if (last.failure?.let(::lostAccess) == true) return false
+        val current = last.value
+        val same = current?.revision == seen.revision && current.authority == seen.authority
+        current?.let(::accept)
+        if (same) checks = tested.result
+        publish(last.failure?.shown ?: state.value.failure, isMissed = !same)
+        return false
     }
 
     private fun count(failure: CloudFailure?) {

@@ -250,7 +250,8 @@ internal class MergeQuestion private constructor(
                     } else {
                         with(asks.revision) {
                             val choice = listOf(asks.title, asks.method.name, asks.isNamed)
-                            choice + listOf(number, head, baseBranch, base, connection, contextRevision)
+                            val commits = listOf(number, head, baseBranch, base)
+                            choice + commits + listOf(connection, contextRevision, headBranch, repositoryId)
                         }
                     }
                 },
@@ -268,6 +269,8 @@ internal class MergeQuestion private constructor(
                                 base = base as String,
                                 connection = connection as String?,
                                 contextRevision = saved.getOrNull(8) as String?,
+                                headBranch = saved.getOrNull(9) as String?,
+                                repositoryId = saved.getOrNull(10) as String?,
                             ),
                         isNamed = isNamed as Boolean,
                     )
