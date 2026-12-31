@@ -2,10 +2,13 @@ package build.zeros.android.session.above
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -15,6 +18,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
@@ -25,9 +29,14 @@ import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SamplePull
 import build.zeros.android.cloud.SampleScenes
+import build.zeros.android.cloud.SampleSetup
 import build.zeros.android.cloud.SampleTask
 import build.zeros.android.pressBack
+import build.zeros.android.session.composer.FakePhotoWindow
+import build.zeros.android.session.composer.OnScreen
+import build.zeros.composer.intake.hasPhotoPanel
 import build.zeros.core.live.LiveState
+import build.zeros.session.LocalSessionPhotoWindow
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -39,6 +48,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -493,6 +503,63 @@ class SessionPillTest {
         expect("10 files", "unknown")
         text("+0").assertDoesNotExist()
         text("−0").assertDoesNotExist()
+    }
+
+    @Test
+    fun photosLeaveTheQueuedListInReach() = openQueueWithPhotos(false)
+
+    @Test
+    fun photosLeaveTheSetupFailureCountInReach() = openQueueWithPhotos(true)
+
+    private fun openQueueWithPhotos(failed: Boolean) {
+        assumeTrue(hasPhotoPanel)
+        val photos = FakePhotoWindow(compose.activity)
+        val label = if (failed) "1 message waits" else "1 queued"
+        if (failed) {
+            app.cloud.setup.begin(running)
+            app.cloud.setup.end(running, SampleSetup.State.Failed, exitCode = 1)
+        }
+        app.cloud.status(chat, LiveState.Working)
+        app.start(
+            locals =
+                arrayOf(
+                    LocalContext provides OnScreen(compose.activity),
+                    LocalSessionPhotoWindow provides photos,
+                ),
+        )
+        app.waitUntil { text(running.name).isDisplayed() }
+        text(running.name).performClick()
+        val field = compose.onNode(hasSetTextAction())
+        app.waitUntil { field.isDisplayed() }
+
+        field.performClick().performTextInput("Review these files")
+        compose.onNodeWithContentDescription("Send").performClick()
+        app.waitUntil { text(label).isDisplayed() }
+        field.performClick().performTextInput("Draft to keep")
+        compose.onNodeWithContentDescription("Add photos or files").performClick()
+        text("Photos").performClick()
+        app.waitUntil { photos.isOpen }
+        if (!failed) {
+            val tap = text("1 queued").fetchSemanticsNode().boundsInRoot.center
+            compose.onNodeWithContentDescription("Search").performClick()
+            app.waitUntil { photos.isWhole }
+            shot("photos-expanded")
+            compose.onAllNodes(isRoot())[0].performTouchInput { click(tap) }
+            text("Review these files").assertDoesNotExist()
+            compose.pressBack()
+            app.waitUntil { photos.isOpen && !photos.isWhole }
+            field.assertTextContains("Draft to keep")
+        }
+        if (failed) text(label).performScrollTo()
+        text(label).assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(600)
+        text("Review these files").assertIsDisplayed()
+        assertTrue(photos.isOpen && !photos.isWhole)
+        field.assertIsDisplayed().assertTextContains("Draft to keep")
+        shot(if (failed) "waiting-with-photos" else "queued-with-photos")
+        text("1 queued message").performClick()
+        app.waitUntil { text(label).isDisplayed() }
+        field.assertTextContains("Draft to keep")
     }
 
     @Test

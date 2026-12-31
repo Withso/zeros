@@ -26,19 +26,14 @@ class WakeRowTest {
         return SendState(isReady = true, rows = listOf(QueueRow(message, reason, isOnServer = false)))
     }
 
-    /** The cards that say it or have a button for it, and the row as null. */
-    private fun DeskState.places(button: Wakefulness?): List<AboveCard?> {
-        val hasRow = hasWakeRow(button)
-        val card = layoutAbove(wake = button.takeIf { hasRow }).card
-        return listOf(card.takeUnless { it == AboveCard.Wake })
-    }
+    private fun DeskState.places(button: Wakefulness?) = layoutAbove(wake = button.takeIf { hasWakeRow(it) })
 
     @Test
     fun withoutAMessageItStandsInTheRow() {
         for (button in listOf(Wakefulness.Failed, Wakefulness.Closed)) {
-            assertEquals(listOf<AboveCard?>(null), DeskState(trouble = failed).places(button))
+            assertEquals(AboveLayout(AboveCard.Wake), DeskState(trouble = failed).places(button))
         }
-        assertEquals(listOf<AboveCard?>(null), DeskState().places(Wakefulness.Asleep))
+        assertEquals(AboveLayout(pills = listOf(SessionPill.Wake)), DeskState().places(Wakefulness.Asleep))
     }
 
     @Test
@@ -51,7 +46,7 @@ class WakeRowTest {
             }
         }
         val desk = DeskState(send = waiting(problem), trouble = failed)
-        assertEquals(listOf<AboveCard?>(AboveCard.Queue), desk.places(Wakefulness.Failed))
+        assertEquals(AboveLayout(AboveCard.Queue), desk.places(Wakefulness.Failed))
         // This one waits for something else, so it says nothing of the workspace.
         assertTrue(DeskState(send = waiting(WaitReason.Paused)).hasWakeRow(Wakefulness.Asleep))
     }
@@ -59,13 +54,13 @@ class WakeRowTest {
     @Test
     fun aMessageThatEndedWithTheStartKeepsItsCard() {
         val desk = DeskState(trouble = failed.copy(unsentId = "1"))
-        for (button in buttons) assertEquals(listOf<AboveCard?>(AboveCard.Trouble), desk.places(button), "$button")
+        for (button in buttons) assertEquals(AboveLayout(AboveCard.Trouble), desk.places(button), "$button")
     }
 
     @Test
     fun theCardStaysWhereTheRowDoesNotSayIt() {
         for (button in listOf(null, Wakefulness.Asleep)) {
-            assertEquals(listOf<AboveCard?>(AboveCard.Trouble), DeskState(trouble = failed).places(button))
+            assertEquals(AboveLayout(AboveCard.Trouble), DeskState(trouble = failed).places(button))
         }
     }
 
@@ -86,6 +81,10 @@ class WakeRowTest {
         assertEquals(listOf(SessionPill.Background, SessionPill.Queue), row(false))
         assertEquals(listOf(SessionPill.Queue), row(true))
         assertEquals(AboveLayout(AboveCard.Queue), desk.layoutAbove(queueOpen = true, background = true))
+        assertEquals(
+            AboveLayout(AboveCard.Queue),
+            desk.layoutAbove(queueOpen = true, typing = true, failedSetup = true),
+        )
         assertEquals(AboveLayout(AboveCard.Background), desk.layoutAbove(expanded = true, background = true))
         assertEquals(
             listOf(SessionPill.Setup, SessionPill.Limit),

@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ProvidedValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -150,12 +151,13 @@ internal class SampleApp(
         restoration: StateRestorationTester? = null,
         browser: UriHandler? = null,
         fontScale: Float? = null,
+        vararg locals: ProvidedValue<*>,
     ) {
         compose.useAppWindow()
         phone.start()
         val screen: @Composable () -> Unit = {
             focus = LocalFocusManager.current
-            CompositionLocalProvider(LocalUriHandler provides (browser ?: LocalUriHandler.current)) {
+            CompositionLocalProvider(LocalUriHandler provides (browser ?: LocalUriHandler.current), *locals) {
                 ZerosTheme {
                     val content: @Composable () -> Unit = {
                         val other = secondWindow
