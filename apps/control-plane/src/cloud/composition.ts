@@ -879,8 +879,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(readyCopies ? { firstCommitPublished: async (workspace: CloudV2Workspace, repository: string) => {
       await readyCopies.markStale(workspace.organizationId, { repository });
     } } : {}),
-    workerActivity: async (binding, idle, waiting) => {
-      const current = await store.relayActivity(binding, idle, waiting);
+    workerActivity: async (binding, idle, waiting, quietReports) => {
+      const current = await store.relayActivity(binding, idle, waiting, quietReports);
       if (!current) return null;
       const loginRevision = current.executionMode === "active" ? await refreshActivityLogins(current) : null;
       return { state: current.state, loginRevision: loginRevision ?? current.loginRevision, prompts: current.promptsPending };
