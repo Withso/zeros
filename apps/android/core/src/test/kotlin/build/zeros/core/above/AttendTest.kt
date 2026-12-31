@@ -357,6 +357,28 @@ class AttendTest {
         }
 
     @Test
+    fun anEarlierTapCannotAnswerAnotherExecutionWithTheSameId() =
+        desk { phone ->
+            phone.works("codex")
+            val screen = phone.opens()
+            phone.connects()
+            val frame = Frames.aside()
+            phone.says(frame)
+            val tapped = screen.asks.single()
+            phone.says(Frames.question(frame.getValue("request").toString().replace("exec-1", "exec-2"), "codex"))
+            assertEquals(
+                "exec-2",
+                screen.asks
+                    .single()
+                    .ask.executionId,
+            )
+            screen.desk.answer(tapped.ask.id, Answer.Picks(mapOf("q0" to Pick(words = "Keep it"))), tapped)
+            phone.pass()
+            assertEquals(Delivery.Waiting, screen.asks.single().delivery)
+            assertEquals(listOf<DeskEvent>(DeskEvent.Returned("Keep it", hadFiles = false)), screen.events)
+        }
+
+    @Test
     fun `an answer to something that is over gives its words back`() =
         desk { phone ->
             phone.works("codex")

@@ -196,16 +196,24 @@ public class AskSession(
     public fun answer(
         askId: String,
         answer: Answer,
+        expected: WaitingAsk? = state.value.waiting.find { it.ask.id == askId },
     ) {
         scope.launch {
+            val current = entries[askId]
+            // A request id can be reused before this coroutine runs. Only the old ask knows which words are private.
+            if (current != null && (expected == null || !current.matches(expected.ask))) {
+                if (expected != null) giveBack(expected.ask, answer)
+                return@launch
+            }
             val entry =
-                entries[askId]?.takeUnless {
+                current?.takeUnless {
                     !it.mayAnswer || it.isBusy || it.isSettled || !it.shownAsk.takes(answer)
                 }
             if (entry == null) {
-                val known = entries[askId] ?: justOver?.takeIf { it.ask.id == askId }
+                val known = current ?: justOver?.takeIf { it.ask.id == askId }
                 // The same answer twice is one that is on its way or was given back.
-                if (known != null && known.answer != answer) giveBack(known.ask, answer)
+                val ask = expected?.ask ?: known?.ask
+                if (ask != null && known?.answer != answer) giveBack(ask, answer)
                 return@launch
             }
             val ask = entry.ask
@@ -235,11 +243,15 @@ public class AskSession(
     }
 
     /** Sends the answer that didn't arrive once more, just as it was. */
-    public fun retry(askId: String) {
+    public fun retry(
+        askId: String,
+        expected: WaitingAsk? = state.value.waiting.find { it.ask.id == askId },
+    ) {
         scope.launch {
             val entry =
                 entries[askId]?.takeIf {
-                    it.mayAnswer && (!it.answer.usesRule || it.isMine) &&
+                    expected != null && it.matches(expected.ask) && it.delivery == expected.delivery &&
+                        it.mayAnswer && (!it.answer.usesRule || it.isMine) &&
                         it.delivery is Delivery.NotDelivered && !it.isSettled
                 }
                     ?: return@launch
@@ -396,6 +408,8 @@ public class AskSession(
             answerRemembered(known)
             return
         }
+        // An unconfirmed answer belongs to the old execution. A queued follow-up already owns its words.
+        if (known != null && known.followUp == null) known.answer?.let { giveBack(known.ask, it) }
         // The same question of the agent under another name replaces the one before.
         val native = asked.nativeRequestId
         val isSameKind = { entry: Entry -> entry.route?.type == asked.route?.type }
