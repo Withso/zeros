@@ -31,6 +31,23 @@ describe("a failed cloud workspace's status line", () => {
     expect(html).toContain("Start workspace");
   });
 
+  it.each([
+    ["cloud_source_review_required", "Zeros can't confirm that this is still the same GitHub repository. The work is kept. Start it to try again."],
+    ["mcp_repository_identity_required", "Zeros can't confirm that this is still the same GitHub repository. The work is kept. Start it to try again."],
+    ["cloud_repository_setup_review_required", "Zeros can't tell which setup script belongs to this workspace. The work is kept. Start it to try again."],
+    ["cloud_environment_not_found", "This workspace's saved environment is missing. The work is kept. Start it to try again."],
+    ["mcp_limit", "More than 128 MCP servers are set up. The work is kept. Remove some in Customize → MCP, then start it again."],
+    ["worker_configuration_failed", "This workspace couldn't start right now. The work is kept. Start it to try again."],
+  ])("shows the recovery guidance for %s only after a failed wake", (code, sentence) => {
+    const wake = failed(code, { recoverable: true });
+    expect(card(wake)).toContain(sentence.replaceAll("'", "&#x27;"));
+    expect(card(wake)).toContain("Start workspace");
+    expect(cloudStartOperation(wake)).toBe("recover");
+    const creation = card(failed(code));
+    expect(creation).not.toContain("The work is kept.");
+    expect(creation).not.toContain("Start workspace");
+  });
+
   it("keeps the create wording and offers no Start when it is not recoverable", () => {
     const html = card(failed("cloud_source_checkout_failed"));
     expect(html).toContain("Check repository access and the base branch before creating a new workspace.");
