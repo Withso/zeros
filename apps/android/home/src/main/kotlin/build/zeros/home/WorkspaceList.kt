@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -140,6 +141,7 @@ private fun GroupHeading(
     val name = key.title()
     val count = pluralStringResource(R.plurals.home_workspaces, group.rows.size, group.rows.size)
     val style = if (isPart) ZerosType.part else ZerosType.smallLabel
+    val action = group.projectAction(name)
     Row(
         modifier
             .fillMaxWidth()
@@ -148,6 +150,12 @@ private fun GroupHeading(
                 role = Role.Button,
                 onClick = onFold,
             ).clearAndSetSemantics {
+                if (action != null) {
+                    onLongClick(action.title) {
+                        action.open()
+                        true
+                    }
+                }
                 heading()
                 contentDescription = "$name, $count"
                 val turn = {
@@ -166,7 +174,7 @@ private fun GroupHeading(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = name,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.weight(1f, fill = false).then(action?.button(onFold) ?: Modifier),
                 color = ZerosColors.fg2,
                 overflow = TextOverflow.Ellipsis,
                 maxLines = 1,

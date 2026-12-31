@@ -55,6 +55,14 @@ class MenuPlacingTest {
     }
 
     @Test
+    fun `a project menu opens below its name unless that would cut it off`() {
+        val button = IntRect(48, 500, 128, 540)
+        val placing = MenuPlacing(screen, button, button.top, gap = 8, preferBelow = true)
+        assertEquals(IntOffset(48, 548), placing.at(200, 54))
+        assertEquals(IntOffset(48, 92), placing.at(200, 400))
+    }
+
+    @Test
     fun `it opens downwards when only that has room`() {
         val placing = placing(IntRect(48, 100, 128, 140))
         assertEquals(MenuSpot(IntOffset(48, 148), isAbove = false, isAtEnd = false), placing.spot(IntSize(240, 300)))
