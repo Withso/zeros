@@ -34,9 +34,10 @@ final class LaunchTests: XCTestCase {
             XCTAssertTrue(option.waitForExistence(timeout: 5), title)
             option.tap()
         }
-        XCTAssertTrue(app.buttons["Reset"].firstMatch.exists, "The choice closed the menu")
+        let visible = app.buttons[path.last == "Reset" ? "Compact view" : "Reset"].firstMatch
+        XCTAssertTrue(visible.waitForExistence(timeout: 5), "The choice closed the menu")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6)).tap()
-        XCTAssertTrue(app.buttons["Reset"].firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(visible.waitForNonExistence(timeout: 5))
     }
 
     /// Home as on the board: every workspace under its repository, what needs you first, its state below its name. A
@@ -78,6 +79,12 @@ final class LaunchTests: XCTestCase {
         project.tap()
         XCTAssertTrue(row(3).waitForExistence(timeout: 5))
         choose(app, "Group", "Status")
+        app.buttons["View options"].tap()
+        let archive = app.buttons["Show archived"].firstMatch
+        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        XCTAssertFalse(archive.isEnabled)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6)).tap()
+        XCTAssertTrue(archive.waitForNonExistence(timeout: 5))
         let needsYou = heading(app, "status:needsYou")
         XCTAssertTrue(needsYou.waitForExistence(timeout: 5))
         XCTAssertEqual(needsYou.label, "Needs you")
@@ -189,19 +196,32 @@ final class LaunchTests: XCTestCase {
         waitForHome(app)
         app.buttons["View options"].tap()
         let compact = app.buttons["Compact view"].firstMatch, name = app.buttons["Name"].firstMatch
+        let project = app.buttons["Project name"].firstMatch, reset = app.buttons["Reset"].firstMatch
         XCTAssertTrue(compact.waitForExistence(timeout: 5))
+        XCTAssertTrue(project.isShown)
+        XCTAssertFalse(app.buttons["Show"].exists || reset.exists)
+        project.tap()
+        XCTAssertTrue(eventually { project.isSelected && reset.isShown })
         compact.tap()
-        XCTAssertTrue(eventually { compact.isShown && compact.isSelected })
+        XCTAssertTrue(eventually { compact.isShown && compact.isSelected && !project.isEnabled && project.isSelected })
         compact.tap()
-        XCTAssertTrue(eventually { compact.isShown && !compact.isSelected })
+        XCTAssertTrue(eventually { compact.isShown && !compact.isSelected && project.isEnabled && project.isSelected })
         app.buttons["Sort"].firstMatch.tap()
         XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(reset.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Last updated"].firstMatch.isSelected && !name.isSelected)
         name.tap()
         XCTAssertTrue(eventually { name.isShown && name.isSelected && !app.buttons["Last updated"].firstMatch.isSelected })
         XCTAssertTrue(app.buttons["A to Z"].firstMatch.isSelected)
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        reset.tap()
+        XCTAssertTrue(eventually { name.isShown && !name.isSelected && !reset.exists })
+        app.buttons["Sort"].firstMatch.tap()
+        XCTAssertTrue(eventually { project.isSelected && reset.isShown })
+        reset.tap()
+        XCTAssertTrue(eventually { project.isShown && !project.isSelected && !reset.exists })
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.8)).tap()
-        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(project.waitForNonExistence(timeout: 5))
         XCTAssertTrue(heading(app).waitForExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any)["workspace-draft"].exists)
     }
