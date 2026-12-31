@@ -162,7 +162,7 @@ internal fun StatusTitle(
     onBack: () -> Unit,
     close: Boolean = false,
     note: AnnotatedString? = null,
-    buttons: @Composable RowScope.() -> Unit = {},
+    content: @Composable RowScope.() -> Unit = {},
 ) {
     Box(
         Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 8.dp, end = 8.dp, bottom = 4.dp).semantics {
@@ -193,6 +193,6 @@ internal fun StatusTitle(
             OneLine(title.withShortWords(), style = ZerosType.sheetTitle)
             if (note != null) OneLine(note, color = ZerosColors.fg3, style = ZerosType.note)
         }
-        Row(Modifier.align(Alignment.CenterEnd), content = buttons)
+        Row(Modifier.align(Alignment.CenterEnd), content = content)
     }
 }

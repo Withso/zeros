@@ -15,7 +15,6 @@
     <string name="status_fix">Fix checks</string>
     <string name="status_mark_ready">Ready for review</string>
     <string name="status_ready_failed">Couldn’t mark ready for review</string>
-    <string name="status_open">Open</string>
     <string name="status_queue">In merge queue</string>
     <string name="status_position">In merge queue, #%1$d</string>
     <string name="status_auto">Auto-merge on</string>
@@ -24,7 +23,6 @@
     <string name="status_blocked">Blocked</string>
     <string name="status_approval">Checks need approval</string>
     <string name="status_unstable">Can’t be merged yet</string>
-    <string name="status_skipped">Skipped</string>
     <string name="status_add_all">Add all comments to chat</string>
     <string name="status_empty_activity">No activity yet</string>
     <string name="status_empty_description">No description</string>

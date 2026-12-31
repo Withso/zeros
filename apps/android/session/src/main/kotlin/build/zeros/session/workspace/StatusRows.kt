@@ -40,10 +40,10 @@ internal fun StatusRow(
     color: Color = ZerosColors.fg2,
     onClick: (() -> Unit)? = null,
     external: Boolean = false,
-    before: @Composable () -> Unit = {},
+    content: @Composable () -> Unit = {},
 ) {
     val end = @Composable {
-        before()
+        content()
         if (value != null) Text(value.withShortWords(), color = color, style = ZerosType.body)
     }
     val action = if (external) stringResource(R.string.workspace_open_on_github) else null
@@ -175,7 +175,7 @@ internal fun StateRow(
             }
 
             PullStatus.Open -> {
-                stringResource(R.string.status_open)
+                stringResource(R.string.chat_text_open_picture)
             }
 
             PullStatus.Merged -> {
