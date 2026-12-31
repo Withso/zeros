@@ -37,7 +37,7 @@ struct SessionDockPlan: Equatable {
     let card: Slot?
 
     init(shown: Set<Slot>, writing: Bool, waiting: Bool = false, errorIsHint: Bool = false,
-         failure: Slot? = nil, opened: Slot? = nil) {
+         failure: Slot? = nil, opened: Slot? = nil, focused: Bool? = nil) {
         if shown.contains(.ask) {
             card = .ask
         } else if shown.contains(.error), !errorIsHint {
@@ -48,13 +48,15 @@ struct SessionDockPlan: Equatable {
             card = .queue
         } else if shown.contains(.error) {
             card = .error
-        } else if let opened, shown.contains(opened), !writing {
+        } else if let opened, shown.contains(opened), opened == .queue || !writing {
             card = opened
         } else {
             card = nil
         }
         if let card {
-            items = [Item(slot: card, form: writing && card == .ask ? .small : .full)]
+            // A draft may outlast the keyboard. Refocusing must fold a blocked list even then.
+            let small = card == .ask && writing || card == .queue && waiting && (focused ?? writing)
+            items = [Item(slot: card, form: small ? .small : .full)]
         } else {
             let order: [Slot] = writing ? [.queue] : [.background, .queue, .setup, .limit, .wake, .pullRequest]
             items = order.filter(shown.contains).prefix(2).map { Item(slot: $0, form: .full) }
@@ -63,10 +65,10 @@ struct SessionDockPlan: Equatable {
 }
 
 extension SessionDockPlan {
-    @MainActor init(shown: Set<Slot>, writing: Bool, desk: SessionDesk, failure: Slot? = nil, opened: Slot? = nil) {
+    @MainActor init(shown: Set<Slot>, writing: Bool, desk: SessionDesk, failure: Slot? = nil, opened: Slot? = nil, focused: Bool? = nil) {
         let hint = shown.contains(.error) && !desk.asksAboutStop && desk.trouble?.isHint == true
         self.init(shown: shown, writing: writing, waiting: desk.queueBlocks, errorIsHint: hint,
-                  failure: failure, opened: opened)
+                  failure: failure, opened: opened, focused: focused)
     }
 }
 
@@ -84,7 +86,8 @@ struct SessionDock: View {
         if !model.isWriting, SessionPullRequestPill.isShown(model) { shown.insert(.pullRequest) }
         let failure: SessionDockPlan.Slot? = model.setupStage == .failed ? .setup :
             model.wakeStage == .failed || model.wakeStage == .closed ? .wake : nil
-        return SessionDockPlan(shown: shown, writing: model.isWriting, desk: model.desk, failure: failure, opened: opened)
+        return SessionDockPlan(shown: shown, writing: model.isWriting, desk: model.desk,
+                               failure: failure, opened: opened, focused: model.fieldFocused)
     }
 
     private func failureID(_ plan: SessionDockPlan) -> String? {
@@ -143,6 +146,12 @@ struct SessionDock: View {
             if card != opened { opened = nil }
         }
         .onChange(of: model.isWriting) { if model.isWriting { opened = nil } }
+        .onChange(of: model.fieldFocused) { _, focused in
+            if focused {
+                opened = nil
+                managing = nil
+            }
+        }
         .modifier(SessionCardsSpoken(desk: model.desk))
         .task(id: model.row?.wakesOnUseUntil) { await model.waitForUseToEnd() }
         .task(id: model.setupStage) {
@@ -196,6 +205,11 @@ struct SessionDock: View {
                 .buttonStyle(SessionPillStyle())
                 .accessibilityLabel(Text(verbatim: sessionCounted("^[\(face.count) queued message](inflect: true)")))
                 .accessibilityValue("Collapsed")
+                .contextMenu {
+                    if face.count == 1, let message = model.desk.messages.first {
+                        SessionQueueMenu(message: message) { model.desk.act($0) }
+                    }
+                }
                 .accessibilityIdentifier("queue-card")
             }
         case .setup: SessionSetupLine(model: model)

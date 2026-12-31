@@ -383,6 +383,24 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(work.page(file)?.value == .noLines)
     }
 
+    @Test func anAutoMergeConflictOutranksAnEarlierRepositoryWithFailedChecks() async throws {
+        let row = try await document(["repositories": [
+            ["repository": "example/app", "checkoutPath": "/workspace/app", "branch": "topic", "baseBranch": "main"],
+            ["repository": "example/api", "checkoutPath": "/workspace/api", "branch": "topic", "baseBranch": "main"],
+        ]])
+        let failed: CloudJSONValue = ["number": 7, "state": "ready", "headSha": "aaa", "baseSha": "bbb", "mergeableState": "blocked"]
+        let conflict: CloudJSONValue = ["number": 8, "state": "ready", "headSha": "ccc", "baseSha": "ddd", "mergeableState": "dirty",
+                                         "autoMerge": ["method": "squash", "enabledAt": 1], "isMergeable": false]
+        let checks: CloudJSONValue = ["checks": [["name": "Tests", "status": "completed", "conclusion": "failure", "required": true]],
+                                      "total": 1, "failed": 1]
+        let server = GithubScript(["gh.prSync": [failed, conflict], "gh.prGet": [failed, failed, conflict, conflict], "gh.prChecks": [checks]])
+        let work = WorkspaceWork(workspace: place, transport: server, now: { Date() }, saved: nil, saves: SerialSaves(),
+                                 document: { row }, ask: { _, _ in throw ShellError.missingFixture })
+        for pull in work.pulls { await pull.read() }
+        #expect(work.pulls.map(\.stage) == [.failed(1), .conflicts])
+        #expect(work.pull?.repository == "example/api" && work.pull?.number == 8)
+    }
+
     @Test func severalRepositories() async throws {
         func repository(_ name: String, _ base: String) -> CloudJSONValue {
             ["repository": .string("example/" + name), "checkoutPath": .string("/workspace/" + name), "branch": "zeros/new", "baseBranch": .string(base)]

@@ -35,6 +35,7 @@ struct SessionBackgroundCard: View {
     let fold: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ScaledMetric(relativeTo: .callout) private var row: CGFloat = 57
+    @State private var scrolling = false
     private var rows: SessionBackgroundRows { model.backgroundRows }
 
     static func isShown(_ model: SessionModel) -> Bool { !model.backgroundRows.isEmpty }
@@ -71,6 +72,7 @@ struct SessionBackgroundCard: View {
             .padding(.bottom, 6)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .onScrollPhaseChange { _, phase in scrolling = phase != .idle }
         .frame(maxHeight: min(row * 4.5 + (rows.agents.isEmpty || rows.tasks.isEmpty ? 0 : 36), 340)).fixedSize(horizontal: false, vertical: true)
         .padding(.top, -2)
     }
@@ -125,7 +127,7 @@ struct SessionBackgroundCard: View {
     private func line(_ row: SessionBackgroundRows.Row) -> some View {
         SessionHelperRow(name: row.name, line: row.line, since: row.since, onGlass: true, opens: row.opens != .nothing) {
             let first = rows.agents.first ?? rows.tasks.first
-            if row.id == first?.id && model.animatesDock { SessionQueueLoader(side: 14) }
+            if !scrolling && row.id == first?.id && model.animatesDock { SessionQueueLoader(side: 14) }
             else { RunStream(phase: 0, since: nil, side: 14) }
         }
         .padding(.vertical, 8).padding(.leading, 16).padding(.trailing, 14)

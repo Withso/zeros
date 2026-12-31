@@ -22,13 +22,7 @@ struct SessionQueueCard: SessionDockCard {
                              isFull: desk.sender.queue.isFull, small: form == .small, oneLine: form == .line,
                              agents: agents(face), onFold: onFold) {
                 desk.act($0)
-            } row: { row in
-                if case .copy(let id) = row {
-                    if let message = desk.messages.first(where: { $0.id == id }) { SessionClipboard.copy(message.text) }
-                } else {
-                    desk.act(row)
-                }
-            }
+            } row: { desk.act($0) }
         }
     }
 

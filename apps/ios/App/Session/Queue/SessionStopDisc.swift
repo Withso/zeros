@@ -25,7 +25,8 @@ struct SessionStopDisc: View {
 
     @ViewBuilder private func mark(_ stopping: Bool) -> some View {
         if stopping {
-            SessionQueueLoader(side: 15)
+            // The live line carries the motion until the worker confirms Stop.
+            RunStream(phase: 0, since: nil, side: 15)
         } else {
             RoundedRectangle(cornerRadius: 2.5).fill(ZerosColor.ink).frame(width: 11, height: 11)
         }

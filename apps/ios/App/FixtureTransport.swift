@@ -1018,10 +1018,13 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
                   "result": ["messages": Self.checks(finished: true), "messageFeed": ["epoch": "run", "sequence": 4]]])
             feed.finish()
         case "AGENT_LOAD_SESSION" where chat == "chat-1" && ProcessInfo.processInfo.arguments.contains("-fixture-dock-tasks"):
-            let task = ["taskId": "run", "taskType": "local_bash", "name": "Run tests"]
+            var tasks = [["taskId": "run", "taskType": "local_bash", "name": "Run tests"]]
+            if ProcessInfo.processInfo.arguments.contains("-fixture-long-task-list") {
+                for n in 2...8 { tasks.append(["taskId": "run-\(n)", "taskType": "local_bash", "name": "Run suite \(n)"]) }
+            }
             push(["type": "AGENT_SESSION_LOADED", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
                   "executionId": "run", "sessionId": "run", "promptActive": true,
-                  "response": ["backgroundTasks": ["tasks": [task], "waiting": false] as [String: Any]]])
+                  "response": ["backgroundTasks": ["tasks": tasks, "waiting": false] as [String: Any]]])
         case "AGENT_LOAD_SESSION" where FixtureTransport.toolsExample != nil:
             push(["type": "AGENT_ERROR", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
                   "code": "session-expired", "message": "No live execution for this conversation."])

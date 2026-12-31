@@ -417,6 +417,22 @@ final class SessionFlowTests: SessionUploadCase {
         shoot(app, "dock-typing-queued", settled: queue)
     }
 
+    @MainActor func testBackgroundListScrollsAndFolds() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-dock-tasks", "-fixture-long-task-list")
+        let head = app.buttons["background-head"], last = app.buttons["background-run-8"]
+        press(head)
+        let first = app.buttons["background-run"]
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(first.isHittable)
+        XCTAssertFalse(last.isHittable)
+        first.swipeUp()
+        XCTAssertTrue(eventually { last.isHittable && !first.isHittable })
+        shoot(app, "dock-task-list-scrolled", settled: last)
+        press(head)
+        XCTAssertTrue(last.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(head.value as? String, "Collapsed")
+    }
+
     @MainActor func testStatusFloatsAtTheEndAndBesideTheArrow() throws {
         let app = try open("Long session", in: Self.own, "-fixture-pull", "draft", "-fixture-opening-long")
         let pill = app.buttons["session-pull-request"], jump = app.buttons["jump-latest"]
@@ -489,6 +505,108 @@ final class SessionFlowTests: SessionUploadCase {
         press(wake)
         XCTAssertTrue(wake.waitForNonExistence(timeout: 10))
         XCTAssertTrue(eventually { !(self.title(app).value as? String ?? "Asleep").contains("Asleep") })
+    }
+
+    @MainActor private func oneWaitingMessage() throws -> XCUIApplication {
+        let app = try open("Planning session", in: Self.own, "-fixture-stop-cancelled", "-fixture-voice")
+        say("Run tests", app)
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
+        say("Read results", app)
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 5))
+        return app
+    }
+
+    @MainActor func testOneQueuedMessageHasItsMenuOnThePill() throws {
+        let app = try oneWaitingMessage()
+        hold(app.buttons["queue-card"])
+        for title in ["Send now", "Edit", "Copy", "Delete"] {
+            XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 5), title)
+        }
+        press(app.buttons["Edit"])
+        XCTAssertTrue(eventually { app.textViews["composer-text"].value as? String == "Read results" })
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+    }
+
+    @MainActor func testQueueOpensWithoutEndingDictation() throws {
+        let app = try oneWaitingMessage()
+        press(app.buttons["composer-dictate"])
+        let speech = app.staticTexts["dictation-words"], queue = app.buttons["queue-card"]
+        XCTAssertTrue(eventually { speech.exists && speech.label.hasPrefix("Yes, switch") })
+        press(queue)
+        XCTAssertTrue(row(app, "Read results").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["dictation-done"].isHittable)
+        shoot(app, "dock-queue-voice", settled: queue)
+        press(queue)
+        XCTAssertTrue(row(app, "Read results").waitForNonExistence(timeout: 5))
+        XCTAssertTrue(speech.label.hasPrefix("Yes, switch"))
+        press(app.buttons["dictation-done"])
+        XCTAssertTrue(eventually {
+            let field = app.buttons["composer-field"]
+            return ((field.exists ? field : app.textViews["composer-text"]).value as? String ?? "").hasPrefix("Yes, switch")
+        })
+    }
+
+    @MainActor func testBlockedQueueGivesTheKeyboardRoomWhenTypingResumes() throws {
+        let app = try oneWaitingMessage()
+        press(app.buttons["stop"])
+        XCTAssertTrue(app.buttons["resume-queue"].waitForExistence(timeout: 10))
+        let queue = app.buttons["queue-card"], keyboard = app.keyboards.firstMatch
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        type("Still writing", into: app.textViews["composer-text"])
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        press(queue)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(eventually { queue.value as? String == "Expanded" })
+        XCTAssertTrue(row(app, "Read results").exists)
+        shoot(app, "dock-blocked-open", settled: queue)
+        press(app.buttons["composer-field"])
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertTrue(eventually { queue.value as? String == "Collapsed" })
+        XCTAssertEqual(app.textViews["composer-text"].value as? String, "Still writing")
+        XCTAssertTrue(app.buttons["resume-queue"].isHittable)
+    }
+
+    @MainActor func testTwoPillsAndTheArrowAtStandardAndLargestText() throws {
+        for (size, name) in [("UICTContentSizeCategoryL", "standard"), ("UICTContentSizeCategoryAccessibilityXXXL", "largest")] {
+            let app = try open("Long session", in: Self.own, "-fixture-opening-long", "-fixture-asleep", "-fixture-wake-button",
+                               "-fixture-pull", "review", "-UIPreferredContentSizeCategoryName", size)
+            let wake = app.buttons["session-wake"], status = app.buttons["session-pull-request"], jump = app.buttons["jump-latest"]
+            XCTAssertTrue(words(app, "You said: Notebook entry 503").waitForExistence(timeout: 15))
+            XCTAssertTrue(eventually(10) { status.exists && status.label.hasPrefix("Waiting for review") })
+            XCTAssertTrue(wake.waitForExistence(timeout: 5))
+            app.swipeDown()
+            XCTAssertTrue(jump.waitForExistence(timeout: 5))
+            waitUntilStill(jump)
+            for target in [wake, status, jump] {
+                XCTAssertTrue(target.isHittable)
+                XCTAssertGreaterThanOrEqual(target.frame.width, 44)
+                XCTAssertGreaterThanOrEqual(target.frame.height, 44)
+                XCTAssertEqual(target.frame.midY, jump.frame.midY, accuracy: 1)
+            }
+            XCTAssertGreaterThanOrEqual(wake.frame.minX, 0)
+            XCTAssertGreaterThanOrEqual(status.frame.minX - wake.frame.maxX, 7)
+            XCTAssertGreaterThanOrEqual(jump.frame.minX - status.frame.maxX, 7)
+            XCTAssertLessThanOrEqual(jump.frame.maxX, app.frame.width)
+            XCTAssertTrue(status.label.contains("12"))
+            XCTAssertEqual(status.value as? String, "180 lines added, 3 lines removed")
+            let squeezed = status.frame.width
+            shoot(app, "dock-squeezed-" + name, settled: status)
+            press(status)
+            XCTAssertTrue(element(app, "pull-request-state").waitForExistence(timeout: 10))
+            press(app.buttons["Close"].firstMatch)
+            XCTAssertTrue((title(app).value as? String)?.contains("Asleep") == true)
+            press(jump)
+            XCTAssertTrue(jump.waitForNonExistence(timeout: 5))
+            press(wake)
+            XCTAssertTrue(wake.waitForNonExistence(timeout: 10))
+            if name == "standard" {
+                // With the row to itself the same review can show the counts again.
+                XCTAssertTrue(eventually { status.exists && status.frame.width > squeezed + 30 })
+                XCTAssertEqual(status.value as? String, "180 lines added, 3 lines removed")
+                shoot(app, "dock-review-counts", settled: status)
+            }
+            app.terminate()
+        }
     }
 
     @MainActor func testSendNowJoinsTheRunningTurn() throws {
@@ -597,6 +715,8 @@ final class SessionFlowTests: SessionUploadCase {
         let line = app.descendants(matching: .any)["session-live"].firstMatch
         XCTAssertTrue(line.waitForExistence(timeout: 5))
         XCTAssertTrue(line.label.contains("Stopping…"), line.label)
+        XCTAssertEqual(app.buttons["stop"].label, "Stopping")
+        shoot(app, "dock-stop-progress", settled: line)
         let picture = XCTAttachment(screenshot: app.screenshot())
         picture.name = "Stopping in the activity line"
         picture.lifetime = .keepAlways

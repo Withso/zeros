@@ -110,7 +110,9 @@ final class SessionModel {
 
     /// The agent works on this chat, or your message is on its way to it.
     var isWorking: Bool { store.sender.atWork }
-    var animatesDock: Bool { !isWorking && chat.page?.live == nil && !store.transcript.loading }
+    var animatesDock: Bool {
+        !store.sender.canStop && chat.page?.live == nil && !store.transcript.loading
+    }
 
     /// The cards above the field fold while this is true.
     var isWriting: Bool {

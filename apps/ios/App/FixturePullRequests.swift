@@ -27,6 +27,12 @@ extension FixtureTransport {
         guard let scenario = Self.pullCase, key.workspaceID == Self.writableID else { return nil }
         switch call.op {
         case .get, .sync:
+            if scenario == "review" {
+                return ["number": 12, "state": "ready", "baseBranch": "main", "headSha": Self.head,
+                        "baseSha": "2222222222222222222222222222222222222222", "title": "Update the list",
+                        "url": "https://example.invalid/project/pull/12", "additions": 180, "deletions": 3,
+                        "mergeableState": "blocked", "reviewDecision": "REVIEW_REQUIRED", "isMergeable": true]
+            }
             let merged = scenario == "later"
             return ["number": 12, "state": merged ? "merged" : scenario == "draft" ? "draft" : "ready", "baseBranch": "main", "headSha": Self.head,
                       "additions": 180, "deletions": 3,
@@ -35,6 +41,7 @@ extension FixtureTransport {
                       "mergeableState": merged ? "unknown" : scenario == "conflicts" ? "dirty" : "unstable",
                       "isMergeable": .bool(scenario != "conflicts")]
         case .checks:
+            if scenario == "review" { return ["checks": [], "total": 0, "failed": 0, "pending": 0] }
             var check: [String: CloudJSONValue] = ["name": "Tests", "conclusion": "failure", "status": "completed"]
             if scenario != "unknown" { check["required"] = .bool(scenario == "required") }
             var result: [String: CloudJSONValue] = ["checks": [.object(check)], "total": 1, "failed": 1, "pending": 0, "passed": 0]

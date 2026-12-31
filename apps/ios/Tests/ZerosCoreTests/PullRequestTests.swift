@@ -97,6 +97,13 @@ struct PullRequestStageTests {
         #expect(PullRequestStage.of(try pull("blocked", ["autoMerge": [:]]), checks: failing) == .failed(1))
     }
 
+    @Test func conflictsTakePrecedenceOverAutoMergeAndItsFailures() throws {
+        let conflict = try pull("dirty", ["isMergeable": false, "autoMerge": ["method": "squash", "enabledAt": 1]])
+        let failing = try checks(run("test", "completed", "failure", required: true), failed: 1)
+        #expect(PullRequestStage.of(conflict, checks: failing) == .conflicts)
+        #expect(PullRequestStage.of(conflict, checks: nil) == .conflicts)
+    }
+
     @Test func whatStandsInTheWayOtherwise() throws {
         #expect(PullRequestStage.of(try pull("behind"), checks: nil) == .behind)
         #expect(PullRequestStage.of(try pull("blocked"), checks: nil) == .blocked)

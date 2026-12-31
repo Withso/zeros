@@ -496,6 +496,40 @@ final class SessionComposerTests: SessionUploadCase {
 
     // MARK: Adding something
 
+    @MainActor func testQueueKeepsSelectedPhotosAndThePickerOpen() throws {
+        let app = planningChat(home())
+        for message in ["Run tests", "Read results"] {
+            if closed(app).exists { press(closed(app)) }
+            type(message, into: text(app))
+            press(send(app))
+            XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
+        }
+        let queue = app.buttons["queue-card"], panel = app.buttons["photos-close"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        choose(app, from: app.buttons["composer-add"], "Photos")
+        XCTAssertTrue(panel.waitForExistence(timeout: 10))
+        if app.buttons["OK"].waitForExistence(timeout: 4) { app.buttons["OK"].tap() }
+        var pictures: [CGRect] = []
+        waitFor("the pictures are there", seconds: 20) {
+            let top = composer(app).frame.maxY
+            pictures = images(app).filter { $0.minY > top && (60...200).contains($0.width) }
+            return pictures.count > 2
+        }
+        let picture = try XCTUnwrap(pictures.dropFirst().first)
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: picture.midX, dy: picture.midY)).tap()
+        waitFor("the selected photo is attached") { tiles(app).count == 1 }
+        press(queue)
+        XCTAssertTrue(row(app, "Read results").waitForExistence(timeout: 5))
+        XCTAssertTrue(panel.isHittable)
+        XCTAssertEqual(tiles(app).count, 1)
+        shoot(app, "dock-queue-photos", settled: queue)
+        press(queue)
+        XCTAssertTrue(row(app, "Read results").waitForNonExistence(timeout: 5))
+        press(panel)
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(tiles(app).count, 1)
+    }
+
     @MainActor func testTheAddMenuAndThePhotos() {
         let app = open(1)
         app.buttons["composer-add"].tap()

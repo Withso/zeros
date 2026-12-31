@@ -989,8 +989,8 @@ final class SessionDesk {
         case .sendNow(let id): Task { await sender.sendNow(id) }
         case .edit(let id): if let request = sender.edit(id) { hooks.edit(request) }
         case .top(let id): Task { await sender.moveToTop(id) }
-        // The view's: it needs no more than the words.
-        case .copy: break
+        case .copy(let id):
+            if let message = messages.first(where: { $0.id == id }) { SessionClipboard.copy(message.text) }
         case .delete(let id): Task { await sender.remove(id) }
         case let .move(id, to: place): Task.immediate { await sender.move(id, to: place) }
         }

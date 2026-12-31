@@ -202,6 +202,8 @@ public enum PullRequestStage: Equatable, Sendable {
         if pull.isClosed { return .closed }
         guard let merge = pull.mergeableState?.lowercased() else { return pull.state == .known(.draft) ? .draft : .open }
         if pull.state == .known(.draft) || merge == "draft" { return .draft }
+        // A conflict needs resolving even with auto-merge enabled and failing checks.
+        if merge == "dirty" { return .conflicts }
         if let queue = pull.mergeQueue { return .queued(position: queue.position) }
 
         let rows = checks?.checks ?? []
@@ -225,8 +227,6 @@ public enum PullRequestStage: Equatable, Sendable {
         if !requiredFailure, requiredPending == 0, requiredWaiting == 0, passing || mergeable {
             return .ready(allowed: pull.canMerge != false && pull.mergeMethod != nil)
         }
-        // A pull request that can't be merged for its conflicts says so first: no check can pass on it.
-        if merge == "dirty" { return .conflicts }
         if failed > 0 { return .failed(failed) }
         if merge == "unstable", requiredPending == 0, requiredWaiting == 0 { return .notMergeable }
         if waiting > 0 { return .waitingForApproval(waiting) }

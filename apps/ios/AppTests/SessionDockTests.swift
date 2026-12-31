@@ -43,6 +43,17 @@ import Testing
         }
     }
 
+    @Test func openingAnOrdinaryQueueWhileInputContinuesShowsTheList() {
+        let plan = SessionDockPlan(shown: [.queue, .background], writing: true, opened: .queue)
+        #expect(plan.card == .queue && plan.items.map(\.form) == [.full])
+        let blocked = SessionDockPlan(shown: [.queue], writing: true, waiting: true)
+        #expect(blocked.card == .queue && blocked.items.map(\.form) == [.small])
+        let draft = SessionDockPlan(shown: [.queue], writing: true, waiting: true, focused: false)
+        #expect(draft.items.map(\.form) == [.full])
+        let interrupted = SessionDockPlan(shown: [.queue, .ask], writing: true, opened: .queue)
+        #expect(interrupted.card == .ask && interrupted.items.map(\.form) == [.small])
+    }
+
     @Test func arrowOnlyMovesPillsWhenTheyWouldTouch() {
         #expect(SessionPillRow.leading(width: 358, pills: 180, arrow: true) == 89)
         #expect(SessionPillRow.leading(width: 358, pills: 300, arrow: true) == 6)
