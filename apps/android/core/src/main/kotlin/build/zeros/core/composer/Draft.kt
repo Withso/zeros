@@ -20,6 +20,8 @@ public data class Draft(
     val expectedHistory: CutHistory? = null,
     /** On this phone only, until send. Clearing the text keeps the same draft. */
     val wokeAtMillis: Long? = null,
+    /** Only an explicitly opened new chat returns to another chat in the same workspace. */
+    val newChatFrom: String? = null,
 ) {
     /** Spaces and empty lines alone are no message, as on the Mac. */
     public val isEmpty: Boolean

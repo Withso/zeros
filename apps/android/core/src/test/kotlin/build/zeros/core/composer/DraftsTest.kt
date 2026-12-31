@@ -64,6 +64,24 @@ class DraftsTest {
         }
 
     @Test
+    fun `only an unsent new chat remembers where to return`() =
+        runTest {
+            val phone = Phone(this)
+            val history = Handoff("earlier words")
+            phone.drafts.change(rows) { it.copy(newChatFrom = "first", handoff = history) }
+            phone.drafts.settled()
+            assertEquals(Draft(), phone.restarted()[rows])
+            phone.drafts.change(rows) { it.copy(tiles = listOf(page)) }
+            phone.drafts.settled()
+            val restored = phone.restarted()[rows]
+            assertEquals("first", restored.newChatFrom)
+            assertEquals(history, restored.handoff)
+            assertEquals(null, restored.send().message.newChatFrom)
+            phone.drafts.submit(rows, restored.copy(words = Words("More"))) { true }
+            assertEquals(null, phone.drafts[rows].newChatFrom)
+        }
+
+    @Test
     fun `a later launch has the words, pills and tiles`() =
         runTest {
             val phone = Phone(this)

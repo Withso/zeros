@@ -231,8 +231,9 @@ public class Drafts(
         enqueue: suspend (String?) -> Boolean,
     ) {
         val address = chat.lowercase()
-        show(all.value + (address to rest))
-        store(address, rest, enqueue)
+        val remaining = rest.copy(newChatFrom = null)
+        show(all.value + (address to remaining))
+        store(address, remaining, enqueue)
     }
 
     /** Delete and Undo must commit the field and the queue before either change is confirmed. */
@@ -376,7 +377,9 @@ public class Drafts(
 /** What a later launch can go on with, or null. */
 internal val Draft.lasting: Draft?
     get() {
-        if (isEmpty && handoff == null && revision == null) return wokeAtMillis?.let { Draft(wokeAtMillis = it) }
+        if (isEmpty && revision == null && (handoff == null || newChatFrom != null)) {
+            return wokeAtMillis?.let { Draft(wokeAtMillis = it) }
+        }
         return copy(
             tiles = tiles.map { if (it.state is TileState.Uploading) it.copy(state = TileState.Waiting) else it },
         )
