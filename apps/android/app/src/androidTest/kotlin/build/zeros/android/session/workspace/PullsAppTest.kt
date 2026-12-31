@@ -48,6 +48,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -934,15 +935,125 @@ class PullsAppTest {
         app.cloud.git.endTurn(chat, SampleChanges.redesign)
     }
 
+    private val pillReads = listOf("gh.prGet", "gh.prChecks", "gh.prGet")
+
+    private fun reviewReads() =
+        app.cloud.requests.mapNotNull {
+            when {
+                it.route == GITHUB -> checkNotNull(it.body.text("op"))
+                it.path.endsWith("/github/merged-pulls") -> "merged-pulls"
+                else -> null
+            }
+        }
+
     @Test
-    fun githubMergeAppearsWhenTheAppReturnsWithoutPolling() {
+    fun partialChecksWaitAMinuteButRefreshOnReturn() {
+        github.hidden += SamplePull.ANDROID
+        open()
+        waitFor("#412 Checks running")
+        val first = reviewReads()
+        letTimePass(59)
+        assertEquals(first, reviewReads())
+        letTimePass(2)
+        val minute = reviewReads()
+        assertEquals(pillReads, minute.drop(first.size))
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        pull.failOnSimulator()
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor("#412 Checks failed")
+        assertEquals((pillReads + "merged-pulls").sorted(), reviewReads().drop(minute.size).sorted())
+    }
+
+    @Test
+    fun thePopupAloneReadsWhileOpenAndThePillResumesOnReturn() {
+        open()
+        val label = "#412 Checks running"
+        waitFor(label)
+        val initial = reviewReads()
+        tap(label)
+        waitFor(HEADING)
+        waitFor("Checks")
+        val popup = reviewReads()
+        val full = pillReads + listOf("gh.prCommits", "gh.prReviews", "gh.prInlineReview")
+        assertEquals(full.sorted(), popup.drop(initial.size).sorted())
+        letTimePass(61)
+        val minute = reviewReads()
+        val checks = List(4) { listOf("gh.prChecks", "gh.prGet") }.flatten()
+        assertEquals((checks + full).sorted(), minute.drop(popup.size).sorted())
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        letTimePass(61)
+        assertEquals(minute, reviewReads())
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor(HEADING)
+        val resumed = reviewReads()
+        assertEquals(full.sorted(), resumed.drop(minute.size).sorted())
+        compose.pressBack()
+        waitWithout(HEADING)
+        waitFor(label)
+        val returned = reviewReads()
+        assertEquals((pillReads + "merged-pulls").sorted(), returned.drop(resumed.size).sorted())
+        letTimePass(31)
+        assertEquals(pillReads, reviewReads().drop(returned.size))
+    }
+
+    @Test
+    fun thePillRefreshesAtTurnEndAndOnWorkspaceReports() {
+        open()
+        val chat = running.chats.first()
+        val label = "#412 Checks running"
+        waitFor(label)
+        val first = reviewReads()
+        app.cloud.status(chat, LiveState.Working)
+        waitWithout(label)
+        letTimePass(61)
+        assertEquals(first, reviewReads())
+        pull.failOnSimulator()
+        app.cloud.status(chat, LiveState.Idle)
+        waitFor("#412 Checks failed")
+        assertEquals(pillReads, reviewReads().drop(first.size))
+
+        val failed = reviewReads()
+
+        fun report() {
+            github.open(running, pull)
+            running.fields["repositories"] =
+                buildJsonArray {
+                    addJsonObject {
+                        put("repository", running.repository)
+                        put("github", JsonObject(pull.known() + ("headSha" to JsonPrimitive(pull.head))))
+                    }
+                }
+            app.cloud.change(running)
+        }
+        pull.push()
+        report()
+        waitFor(label)
+        assertEquals(pillReads, reviewReads().drop(failed.size))
+
+        val pushed = reviewReads()
+        pull.draft = true
+        report()
+        waitFor("#412 Draft")
+        assertEquals((pillReads + "merged-pulls").sorted(), reviewReads().drop(pushed.size).sorted())
+    }
+
+    @Test
+    fun githubMergeAppearsWhenTheAppReturnsWithinThePillBudget() {
         open()
         waitFor(TURN)
-        val first = count("gh.prGet")
+        waitFor("#412 Checks running")
+        val first = reviewReads()
+        assertEquals((pillReads + "merged-pulls").sorted(), first.sorted())
         letTimePass(180)
-        assertEquals(first, count("gh.prGet"))
+        val reads = reviewReads().drop(first.size)
+        // The last round can straddle the end of the observation.
+        assertTrue("$reads", reads.size in 15..18)
+        assertEquals(List(6) { pillReads }.flatten().take(reads.size), reads)
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        val stopped = reviewReads()
         pull.merge()
+        letTimePass(180)
+        assertEquals(stopped, reviewReads())
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         waitFor(LINE)
         text(TURN).assertIsDisplayed()

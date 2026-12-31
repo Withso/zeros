@@ -1,6 +1,7 @@
 package build.zeros.core.pulls
 
 import build.zeros.core.FakeSavedReads
+import build.zeros.core.Placement
 import build.zeros.core.changes.Checkout
 import build.zeros.core.pulls.FakeGithub.Companion.NEW_HEAD
 import build.zeros.core.pulls.FakeGithub.Companion.check
@@ -32,6 +33,46 @@ class PullRequestPageTest {
 
     private val place = PullRequestPlace(FakeGithub.WORKSPACE, "withso/zeros", known = FakeGithub.known)
     private val checkout = Checkout(place.repository, "src", "run-stream", "main")
+
+    @Test
+    fun aVisibleSummaryChecksEveryHalfMinuteUntilChecksArePartialOrFinished() =
+        runTest {
+            val page = github.page(backgroundScope)
+            github.checks = checks(check("tests", null))
+            val summary = mapOf("gh.prGet" to 2, "gh.prChecks" to 1)
+            val visible = backgroundScope.launch { page.followSummary(place, checkout) }
+            runCurrent()
+            assertEquals(summary, github.news())
+            repeat(6) {
+                assertEquals(nothing, wait(29.seconds))
+                assertEquals(summary, wait(1.seconds))
+            }
+            github.checks = checks(check("tests", null), fields = partial())
+            assertEquals(summary, wait(30.seconds))
+            assertEquals(nothing, wait(59.seconds))
+            github.checks = checks(check("tests"))
+            assertEquals(summary, wait(1.seconds))
+            assertEquals(PullStatus.Ready, checkNotNull(page.summary.value).details.status)
+            assertEquals(nothing, wait(59.seconds))
+            assertEquals(summary, wait(1.seconds))
+            visible.cancel()
+            assertEquals(nothing, wait(3.minutes))
+        }
+
+    @Test
+    fun aBackgroundedPopupDoesNotStartMoreQueriesAfterTheHeadArrives() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val head = CompletableDeferred<Unit>()
+            github.holds["gh.prGet"] = head
+            val screen = open(page)
+            assertEquals(firstReads - "gh.prChecks" - "gh.prCommits", github.news())
+            screen.cancel()
+            head.complete(Unit)
+            assertEquals(nothing, wait(3.minutes))
+            open(page)
+            assertEquals(everything, github.news())
+        }
 
     @Test
     fun aHiddenSummaryCannotPublishChecksOrChangeTheReview() =
@@ -123,6 +164,8 @@ class PullRequestPageTest {
         runTest {
             github.page(backgroundScope, isViewOnly = true).followSummary(place, checkout)
             val page = github.page(backgroundScope)
+            page.followSummary(place.copy(workspace = place.workspace.copy(placement = Placement.Local)), checkout)
+            page.followSummary(place.copy(workspace = place.workspace.copy(organizationId = "other")), checkout)
             page.followSummary(place.copy(repository = "someone/else"), checkout)
             page.followSummary(place.copy(known = null), checkout)
             assertTrue(github.asked.isEmpty())
