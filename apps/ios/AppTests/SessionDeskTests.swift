@@ -1310,14 +1310,17 @@ import ZerosCore
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { screen.desk.queue?.wait == .refused("rate_limited") }
         #expect(screen.cards == [.queue] && screen.desk.why == "Too many messages at once")
+        let entry = try #require(screen.sender.queue.entries.first)
         let message = try #require(screen.desk.messages.first)
+        #expect(entry.text == "Continue" && message.text == entry.text && message.id == entry.id)
         let retry = try #require(screen.desk.queue?.action)
-        #expect(retry == .retry(message.id))
+        #expect(retry == .retry(entry.id))
         #expect(await server.accepted.isEmpty)
         screen.desk.act(retry)
         try await sessionWait { await server.accepted.count == 1 && screen.desk.queue == nil }
-        #expect(await server.accepted.first?.userMessageId == message.id)
-        #expect(await server.accepted.first?.said == message.text)
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.userMessageId == entry.id && sent.said == "Fix the login page")
+        #expect(sent.bubble?.displayText == "Continue" && sent.bubble?.retryText == "Fix the login page")
     }
 
     @Test(.timeLimit(.minutes(1))) func aRetryThatCanNotBeSavedSaysSoAndKeepsTheCard() async throws {
