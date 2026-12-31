@@ -30,7 +30,7 @@ final class ComposerVoiceTests: XCTestCase {
         return condition()
     }
 
-    @MainActor func testTheBarAndTheCard() {
+    @MainActor func testTheInlineDictationField() {
         var app = launch("voice-76")
         let cancel = app.buttons["dictation-cancel"], done = app.buttons["dictation-done"]
         XCTAssertTrue(words(app).waitForExistence(timeout: 20))
@@ -38,9 +38,11 @@ final class ComposerVoiceTests: XCTestCase {
         XCTAssertTrue(cancel.isHittable && done.isHittable)
         XCTAssertGreaterThanOrEqual(cancel.frame.height, 44)
         XCTAssertGreaterThanOrEqual(done.frame.height, 44)
-        // Both are 40 wide in the drawing, 24 from the screen's sides.
-        XCTAssertEqual(cancel.frame.midX, 44, accuracy: 1)
-        XCTAssertEqual(done.frame.midX, app.frame.width - 44, accuracy: 1)
+        XCTAssertEqual(cancel.frame.midX, 40, accuracy: 1)
+        XCTAssertEqual(done.frame.midX, app.frame.width - 40, accuracy: 1)
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.staticTexts["dictation-words"].exists)
+        XCTAssertTrue(composer.buttons["dictation-done"].exists)
         XCTAssertLessThan(words(app).frame.maxY, cancel.frame.minY)
         shoot("76-dictation")
 

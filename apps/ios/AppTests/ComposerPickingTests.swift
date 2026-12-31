@@ -204,29 +204,33 @@ private actor Desk {
         #expect(names(picking) == ["#1620", "#1611"])
     }
 
-    @Test func commandsNarrowByLettersAndTabs() async throws {
+    @Test func commandsAndSkillsNarrowTogether() async throws {
         await desk.answer("skills.list", Self.skills)
         let picking = try picking(live: [SlashCommand(name: "cost", description: "What this chat has used")])
         type("/co", picking)
         try await until("rows") { names(picking) == ["pr-comments", "cost", "context", "compact"] }
         type("/zer", picking)
-        picking.tab = .skills
         #expect(names(picking) == ["zeros-workspaces", "zeros-ui"])
-        picking.tab = .commands
+        type("/zeros-none", picking)
         #expect(picking.isOpen && picking.state == .empty([]))
-        // A new list starts with all of them.
         type("", picking)
-        type("/", picking)
-        #expect(picking.tab == .all)
+        type("/vi", picking)
+        try await until("commands and skills") { names(picking) == ["security-review", "review", "visualize"] }
+        #expect(picking.selected?.id == "skill:visualize")
+        picking.move(-1)
+        let row = try #require(picking.selected)
+        #expect(row.id == "command:review")
+        #expect(picking.choose(row, in: ComposerText("/vi"))?.edit.text.sent == "/review ")
     }
 
     @Test func commandsAreThereWhenTheSkillsCannotLoad() async throws {
         let picking = try picking()
         type("/co", picking)
         try await until("rows") { names(picking) == ["pr-comments", "context", "compact"] }
-        picking.tab = .skills
+        type("/absent", picking)
         #expect(picking.state == .failed)
-        picking.tab = .all
+        type("/co", picking)
+        #expect(names(picking) == ["pr-comments", "context", "compact"])
         type("/zer", picking)
         #expect(picking.state == .failed)
         await desk.answer("skills.list", Self.skills)

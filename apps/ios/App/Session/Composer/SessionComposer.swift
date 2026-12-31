@@ -85,12 +85,7 @@ struct SessionComposer: View {
 
     @ViewBuilder private var above: some View {
         if voice.active {
-            let speech = speech
-            if !(speech.settled + speech.volatile).isEmpty || !composer.isEmpty {
-                ComposerDictationCard(speech: speech, tiles: composer.items.isEmpty ? nil : model.composerTiles) {
-                    Text(verbatim: $0.label)
-                }
-            }
+            EmptyView()
         } else if let picking = field.picking, picking.isOpen {
             ComposerListCard(picking: picking, model: model) { choose($0) }
         } else if let problem = voice.problem {
@@ -110,8 +105,10 @@ struct SessionComposer: View {
 
     @ViewBuilder private var main: some View {
         if voice.active {
-            ComposerDictationBar(phase: voice.phase, levels: voice.levels, startedAt: voice.startedAt,
-                                 cancel: { voice.cancel() }, finish: finishSpeaking)
+            ComposerInlineDictation(voice: voice, text: composer.text, selection: composer.selection,
+                                    tiles: composer.items.isEmpty ? nil : model.composerTiles,
+                                    cancel: voice.cancel, finish: finishSpeaking)
+                .padding(.horizontal, 16 - SessionMetrics.dockMargin)
         } else {
             // One glass that grows and shrinks with the keyboard; only what stands in it changes. With one for each, the old
             // one faded where it was while the new one moved through it.
@@ -366,10 +363,6 @@ struct SessionComposer: View {
     }
 
     // MARK: Speaking
-
-    private var speech: ComposerSpeech {
-        ComposerSpeech(voice.settled, volatile: voice.volatile, in: composer.text, at: composer.selection)
-    }
 
     private func speak() {
         model.useField()

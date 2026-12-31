@@ -755,12 +755,26 @@ actor FixtureTransport: ShellTransport {
         if ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") {
             return SessionSampleBridge(SessionSample(answers: [
                 "file.tree": ["files": ["App/Design/ReviewTiming.swift", "App/DesignOld/Outside.swift"]],
+                "skills.list": ["skills": [["id": "review-timing", "name": "Review timing", "description": "Check timing",
+                                            "icon": "", "body": "Check timing", "path": "skills/review-timing.md",
+                                            "content": "Check timing"]]],
                 "file.read": ["kind": "text", "content": "let timing = 95"],
             ]))
         }
         guard let url = URL(string: "wss://relay.example.invalid") else { throw ShellError.missingFixture }
         let upgrade = WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake])
         return FixtureBridge(answered: answeredAsks, uploads: uploads, upgrade: upgrade)
+    }
+
+    func pullRequests(_ request: URLRequest, _ account: ChatCacheKey.Account) async throws -> Data {
+        guard account == Self.account, ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") else {
+            throw ShellError.missingFixture
+        }
+        let response: CloudJSONValue = request.httpMethod == "POST" ? ["result": []] : [
+            "pullRequests": [["number": 42, "title": "Review timing", "isDraft": true, "headBranch": "timing",
+                              "baseBranch": "main", "headRepository": "example/project", "url": "https://example.invalid/pull/42"]]
+        ]
+        return try JSONEncoder().encode(response)
     }
 
     /// Asks answered in this run, so a reconnect doesn't ask them again.

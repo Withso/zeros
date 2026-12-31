@@ -378,6 +378,72 @@ final class SessionComposerTests: SessionUploadCase {
         shoot(app, "composer-inline-kept", settled: field)
     }
 
+    @MainActor func testKeyboardChoosesInlineCommand() {
+        let app = writableChat()
+        type("/co", into: text(app))
+        waitFor("command matches") { rows(app).count == 3 }
+        let context = rows(app).element(boundBy: 1)
+        XCTAssertTrue(context.label.hasPrefix("/context"))
+        for _ in 0..<5 where !context.isSelected {
+            app.typeKey(.upArrow, modifierFlags: [])
+            _ = eventually(1) { context.isSelected }
+        }
+        XCTAssertTrue(context.isSelected)
+        shoot(app, "composer-inline-keyboard", settled: context)
+        app.typeKey(.tab, modifierFlags: [])
+        waitFor("Tab inserts the highlighted command") { rows(app).count == 0 && words(app) == "/context " }
+    }
+
+    @MainActor func testInlineFilesPullsAndSkills() {
+        let app = writableChat()
+        let row = rows(app).firstMatch
+        type("change @ReviewTiming", into: text(app))
+        waitFor("file and folder") { row.exists && row.label.hasPrefix("ReviewTiming.swift") && row.label.contains("App/Design") }
+        shoot(app, "composer-inline-file", settled: row)
+        XCTAssertEqual(row.frame.height, 44, accuracy: 0.5)
+        press(row)
+        waitFor("file pill") { words(app) == "change ReviewTiming.swift " }
+        type("for #42", into: text(app))
+        waitFor("title and state") { row.exists && row.label.hasPrefix("#42 Review timing") && row.label.hasSuffix("Draft") }
+        shoot(app, "composer-inline-pull", settled: row)
+        XCTAssertEqual(row.frame.height, 44, accuracy: 0.5)
+        press(row)
+        waitFor("pull request pill") { words(app) == "change ReviewTiming.swift for #42 " }
+        type("with /rev", into: text(app))
+        waitFor("commands and skills together") { rows(app).count == 3 }
+        let skill = rows(app).element(boundBy: 1)
+        XCTAssertTrue(skill.label.hasPrefix("review-timing"))
+        XCTAssertTrue(rows(app).element(boundBy: 2).label.hasPrefix("/review"))
+        shoot(app, "composer-inline-skill", settled: skill)
+        press(skill)
+        waitFor("all three pills") { words(app) == "change ReviewTiming.swift for #42 with review-timing " }
+        press(app.buttons["composer-dictate"])
+        let said = app.staticTexts["dictation-words"]
+        waitFor("pills in spoken text") { said.exists && said.label.contains("ReviewTiming.swift for #42 with review-timing yes") }
+        press(app.buttons["dictation-cancel"])
+        waitFor("pills survive cancelling") { closed(app).exists && closed(app).value as? String == "change ReviewTiming.swift for #42 with review-timing " }
+    }
+
+    @MainActor func testInlineAtLargestTextSize() {
+        let app = writableChat("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        type("/co", into: text(app))
+        waitFor("command matches") { rows(app).count == 3 }
+        let compact = rows(app).element(boundBy: 2)
+        shoot(app, "composer-inline-large-list", settled: compact)
+        XCTAssertGreaterThan(compact.frame.height, 44)
+        XCTAssertTrue(compact.label.contains("Make room in a long chat"))
+        press(compact)
+        waitFor("compact pill") { words(app).contains("/compact") }
+        press(app.buttons["composer-dictate"])
+        let said = app.staticTexts["dictation-words"]
+        waitFor("full transcript") { said.exists && said.label.hasSuffix("match the desktop") }
+        shoot(app, "composer-inline-large-speech", settled: composer(app))
+        XCTAssertTrue(said.label.hasPrefix("/compact"))
+        XCTAssertTrue(app.buttons["dictation-done"].isHittable)
+        press(app.buttons["dictation-cancel"])
+        XCTAssertTrue(closed(app).waitForExistence(timeout: 5))
+    }
+
     @MainActor func testFilesCommandsAndPullRequestsByTyping() {
         let app = open(1)
         closed(app).tap()

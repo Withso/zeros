@@ -24,7 +24,6 @@ final class ComposerPicking {
         var action: SlashChoice.Action?
     }
 
-    /// What the loader told, before the words typed and the tab narrow it.
     private nonisolated enum Known {
         case paths([PathMention]), skills([WorkspaceSkill]), pullRequests([RepositoryPullRequest])
     }
@@ -33,13 +32,6 @@ final class ComposerPicking {
     private(set) var list = ComposerText.Mention.List.files
     /// The rows from top to bottom, so the best is the last. They stay when the list closes, for it to fade out with.
     private(set) var state = ComposerListState<[Row]>.loading
-    /// Only "/" has tabs.
-    var tab = SlashCommands.Tab.all {
-        didSet {
-            moved = nil
-            if isOpen { update() }
-        }
-    }
     /// The row that a real keyboard moved to.
     private var moved: Row.ID?
 
@@ -89,7 +81,6 @@ final class ComposerPicking {
         if isOther {
             end()
             list = now.list
-            tab = .all
         }
         mention = now
         moved = nil
@@ -233,7 +224,7 @@ final class ComposerPicking {
             return paths.reversed().map(Row.path)
         case .skills(let skills):
             let all = SlashCommands.list(agent: agent(), skills: skills, live: live())
-            return SlashCommands.search(all.filter(tab.shows), query).reversed().map(Row.command)
+            return SlashCommands.search(all, query).reversed().map(Row.command)
         case .pullRequests(let pullRequests):
             // The newest come last already. The ones still open go below those that are done.
             let found = RepositoryPullRequests.search(pullRequests, query)
