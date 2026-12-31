@@ -25,7 +25,7 @@ function harness(cwd = folder, selection: unknown = null, cloudSelection?: () =>
   const messages = [{ id: "old", kind: "text" as const, role: "user" as const, text: "old", createdAt: 1 }];
   useSessionsStore.getState().setSession(chatId, { ...BLANK, cwd, messages });
   const undo = vi.fn(async () => ({ transcriptRestored: true })), hydrateChat = vi.fn(async () => {});
-  const offerEditUndo = vi.fn();
+  const offerEditUndo = vi.fn(), triggerGitRefresh = vi.fn();
   const dispatch = vi.fn();
   const send = vi.fn(async (...args: unknown[]) => {
     const id = await (args[10] as () => Promise<string>)();
@@ -39,16 +39,16 @@ function harness(cwd = folder, selection: unknown = null, cloudSelection?: () =>
   const context = { chatId, chatThread: { folder: cwd }, transcriptReadOnly: elsewhere, rewindable: elsewhere ? new Set(["old"]) : null, resendRemoteMessage: resend, useSessionsStore, isCloudWorkspace,
     crypto: { randomUUID: () => "replacement" }, warnResetFiles: vi.fn(), turnUndoReset: undo, session: { hydrateChat, cwd, agentId: "codex", status: "ready", sendPrompt: send }, encodeAttachments, toast,
     trackCloudChatMutation: () => ({ isCurrent: () => current, dispose }),
-    recordWorkspaceActivity: vi.fn(), reportSkippedAttachments: vi.fn(), toMessageSegments: () => [],
+    triggerGitRefresh, recordWorkspaceActivity: vi.fn(), reportSkippedAttachments: vi.fn(), toMessageSegments: () => [],
     turnReset: async (args: unknown) => {
       await truncate(args);
-      return { truncated: 1, resetId: "reset", replacementId: "replacement", skipped: [], conflicts: [], applied: [] };
+      return { truncated: 1, resetId: "reset", replacementId: "replacement", skipped: [], conflicts: [], applied: [{ path: "file.ts", result: "restored" }] };
     }, setEditingMessageId: vi.fn(), editScope, offerEditUndo, invalidateTurnRows: vi.fn(), pendingSendScrollCountRef: { current: 0 },
     cloudFrameCaptureRef: { current: () => cloudSelection },
     designFrameCaptureRef: { current: () => selection }, capabilitiesBridgeRef: { current: {} },
     prepareDesignFrameAttachments: vi.fn(async () => [{ id: "att-design-context-now", name: "design-now.md", mimeType: "text/markdown", kind: "text" }]) };
   const edit = vm.runInNewContext(ts.transpileModule(`(${source})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context) as (id: string, text: string, attachments: unknown[], segments?: unknown[], reset?: boolean) => Promise<unknown>;
-  return { chatId, dispatch, undo, hydrateChat, offerEditUndo, edit: (text = "edited", attachments: unknown[] = [], reset?: boolean) => edit("old", text, attachments, undefined, reset), resend, send, truncate, toast, encodeAttachments, dispose, prepare: context.prepareDesignFrameAttachments,
+  return { chatId, dispatch, undo, hydrateChat, offerEditUndo, triggerGitRefresh, edit: (text = "edited", attachments: unknown[] = [], reset?: boolean) => edit("old", text, attachments, undefined, reset), resend, send, truncate, toast, encodeAttachments, dispose, prepare: context.prepareDesignFrameAttachments,
     retire: () => { current = false; }, rows: () => useSessionsStore.getState().sessions[chatId]?.messages, messages };
 }
 beforeEach(() => useSessionsStore.getState().clearAll());
@@ -139,6 +139,8 @@ it.each([false, true])("offers Undo only after acceptance and respects the file 
   await h.edit("new", [], reset);
   expect(h.truncate).toHaveBeenCalledWith(expect.objectContaining({ mode: "prepareEdit", files: reset, lastMsgId: "later" }));
   expect(h.dispatch).toHaveBeenCalledWith("replacement");
+  if (reset) expect(h.triggerGitRefresh).toHaveBeenCalledExactlyOnceWith(folder);
+  else expect(h.triggerGitRefresh).not.toHaveBeenCalled();
   expect(h.offerEditUndo).toHaveBeenCalledWith(h.chatId, folder, "reset", "replacement", 1, expect.any(Function), "42");
 });
 

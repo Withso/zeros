@@ -198,21 +198,21 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("sou
       key: "s", ctrlKey: true, bubbles: true, cancelable: true,
     })));
     await settle();
-    expect(writes.save).toHaveBeenCalledExactlyOnceWith(cwd, "file.ts", "one\r\ntwo\r\nthree\r\nfour\r\n");
+    expect(writes.save).toHaveBeenCalledExactlyOnceWith(cwd, "file.ts", "one\r\ntwo\r\nthree\r\nfour\r\n", { expectedContent: "one\r\ntwo\r\n" });
   });
 
   it("preserves original separators in a mixed file when only text changes", async () => {
     const view = await renderSource("one\r\ntwo\nthree\r\n");
     act(() => view.dispatch({ changes: { from: 4, to: 7, insert: "second" } }));
     await act(async () => controls!.save());
-    expect(writes.save).toHaveBeenCalledExactlyOnceWith(cwd, "file.ts", "one\r\nsecond\nthree\r\n");
+    expect(writes.save).toHaveBeenCalledExactlyOnceWith(cwd, "file.ts", "one\r\nsecond\nthree\r\n", { expectedContent: "one\r\ntwo\nthree\r\n" });
   });
 
   it("keeps both line breaks when deleting text between a bare CR and LF", async () => {
     const view = await renderSource("one\rX\ntwo\n");
     act(() => view.dispatch({ changes: { from: 4, to: 5 } }));
     await act(async () => controls!.save());
-    expect(writes.save).toHaveBeenCalledExactlyOnceWith(cwd, "file.ts", "one\r\n\ntwo\n");
+    expect(writes.save).toHaveBeenCalledExactlyOnceWith(cwd, "file.ts", "one\r\n\ntwo\n", { expectedContent: "one\rX\ntwo\n" });
   });
 
   it("preserves CRLF when replacing matches across a file", async () => {
@@ -227,7 +227,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("sou
     }));
     await act(async () => controls!.save());
     expect(writes.save).toHaveBeenCalledExactlyOnceWith(
-      cwd, "file.ts", ("replace" + original.slice(1)).repeat(lines),
+      cwd, "file.ts", ("replace" + original.slice(1)).repeat(lines), { expectedContent: original.repeat(lines) },
     );
   });
 
@@ -240,20 +240,45 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("sou
     act(() => { expect(undo(view)).toBe(false); expect(redo(view)).toBe(false); });
   });
 
-  it("resets history after an external file update", async () => {
+  it("keeps history for a dirty hidden editor and retires it on discard", async () => {
     const view = await renderSource("base");
     insert(view, " edit");
-    await renderSource("from disk", { refreshKey: 1 });
+    await renderSource("from disk", { refreshKey: 1, offscreen: true, active: false });
+    expect(view.state.doc.toString()).toBe("base edit");
+    await renderSource("from disk");
+    act(() => { expect(undo(view)).toBe(true); });
+    expect(view.state.doc.toString()).toBe("base");
+    act(() => controls!.discard());
     await settle();
     expect(view.state.doc.toString()).toBe("from disk");
     act(() => { expect(undo(view)).toBe(false); expect(redo(view)).toBe(false); });
+  });
+
+  it("retires history on a clean formatter update following save", async () => {
+    const view = await renderSource("base");
+    insert(view, " edit");
+    await act(async () => controls!.save());
+    await renderSource("formatted");
+    expect(view.state.doc.toString()).toBe("formatted");
+    expect(controls!.dirty).toBe(false);
+    act(() => { expect(undo(view)).toBe(false); });
+  });
+
+  it("keeps a conflict resolution when the file changes again", async () => {
+    const view = await renderSource("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n", { isGitConflict: true });
+    const accept = Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Accept incoming change")!;
+    act(() => accept.click());
+    await renderSource("updated\n");
+    expect(view.state.doc.toString()).toBe("theirs\n");
+    expect(controls!.dirty).toBe(true);
+    act(() => { expect(undo(view)).toBe(true); });
   });
 
   it("keeps history across save, its disk echo, and hiding for Preview", async () => {
     const view = await renderSource("base");
     insert(view, " edit");
     await act(async () => controls!.save());
-    expect(writes.save).toHaveBeenCalledWith(cwd, "file.ts", "base edit");
+    expect(writes.save).toHaveBeenCalledWith(cwd, "file.ts", "base edit", { expectedContent: "base" });
     await renderSource("base edit", { offscreen: true, refreshKey: 1 });
     await renderSource("base edit", { offscreen: false, refreshKey: 2 });
     await settle();
@@ -267,7 +292,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("sou
     const view = await renderSource("base", { autoSave: true });
     insert(view, " edit");
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-    expect(writes.save).toHaveBeenCalledWith(cwd, "file.ts", "base edit");
+    expect(writes.save).toHaveBeenCalledWith(cwd, "file.ts", "base edit", { expectedContent: "base" });
     await renderSource("base edit", { autoSave: true, refreshKey: 1 });
     act(() => { expect(undo(view)).toBe(true); });
     expect(view.state.doc.toString()).toBe("base");
@@ -307,7 +332,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("sou
     expect(controls!.conflicts).toMatchObject({ count: 1 });
     act(() => { expect(redo(view)).toBe(true); });
     await act(async () => { await vi.advanceTimersByTimeAsync(600); });
-    expect(writes.save).toHaveBeenCalledWith(cwd, "file.ts", "keep\ntheirs\n");
+    expect(writes.save).toHaveBeenCalledWith(cwd, "file.ts", "keep\ntheirs\n", { expectedContent: content });
   });
 
   it("shows one notice and no accept rows when markers cannot be paired", async () => {

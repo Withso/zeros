@@ -1,18 +1,30 @@
 // @vitest-environment jsdom
 
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeWorkspaceFile } from "../../../../../../engine/files/write-file";
+import { discardPath } from "../../discard-file";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { SourceEditor } from "../source-editor";
-import { createMemoryDraftJournal, editorDraftKey, forgetEditorDraft, setEditorDraftJournalForTests, type EditorDraftJournal } from "../draft-journal";
-import { markWorkbenchEditorClosing, resetWorkbenchEditorDirtyForTests } from "../editor-state";
+import { createMemoryDraftJournal, editorDraftKey, editorDraftStamp, forgetEditorDraft, setEditorDraftJournalForTests, type EditorDraftJournal } from "../draft-journal";
+import { isWorkbenchEditorDirty, markWorkbenchEditorClosing, resetWorkbenchEditorDirtyForTests } from "../editor-state";
 import type { FileEditorControls } from "../file-editor-options";
 
 const mocks = vi.hoisted(() => ({
-  save: vi.fn(async (_cwd: string, path: string, text: string) => ({ kind: "success", path, bytes: text.length })),
+  save: vi.fn(),
+  diff: vi.fn(),
+  discard: vi.fn(),
   toast: Object.assign(vi.fn(), { error: vi.fn(), info: vi.fn() }),
   account: "account-a" as string | undefined,
+}));
+vi.mock("@/renderer/platform/git", async importOriginal => ({
+  ...await importOriginal<typeof import("@/renderer/platform/git")>(),
+  gitStatus: async () => ({ staged: [], unstaged: [], untracked: [] }),
+  gitDiscard: mocks.discard,
 }));
 vi.mock("@/renderer/platform/files", () => ({ writeWorkspaceFile: mocks.save }));
 vi.mock("@/renderer/shell/use-git-refresh-key", () => ({ triggerGitRefresh: vi.fn() }));
@@ -22,6 +34,7 @@ vi.mock("@/renderer/shared/ui/primitives/elements", () => ({ toast: mocks.toast 
 vi.mock("@/renderer/shared/theme/use-code-theme", () => ({ useCodeTheme: () => "github-dark" }));
 vi.mock("@/renderer/features/team/team-store", () => ({ getTeamStoreState: () => ({ me: mocks.account ? { user: { id: mocks.account } } : null }) }));
 vi.mock("@/renderer/features/team/control-plane", () => ({ CONTROL_PLANE_URL: "https://control.example.test" }));
+vi.mock("../editable-diff-editor", () => ({ EditableDiffEditor: (props: unknown) => { mocks.diff(props); return null; } }));
 vi.mock("../use-code-theme-fg", () => ({ useCodeThemeFg: () => undefined }));
 vi.mock("../shiki-highlight", () => ({ shikiColors: () => [] }));
 vi.mock("../language", () => ({ resolveLanguage: async () => null }));
@@ -61,6 +74,59 @@ function insert(view: EditorView, text: string) {
   act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: text } }));
 }
 
+it.each([
+  "/personal/a", "/organization/a", "cloud://organization/a",
+  "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",
+])("keeps the Diff draft and history revision through a delayed refresh in %s", async cwd => {
+  const render = async (content: string, active: boolean) => {
+    await act(async () => root.render(createElement(SourceEditor, {
+      editorId: "diff", cwd, path: "file.ts", content, review: {} as never,
+      editableDiffQuery: { workspaceId: cwd, path: "file.ts" }, onDiffViewChange: vi.fn(),
+      autoSave: true, offscreen: !active, onControlsChange: value => { controls = value; },
+    })));
+    return mocks.diff.mock.calls.at(-1)![0];
+  };
+  const first = await render("base", true);
+  act(() => first.onChange("draft"));
+  await render("base", false);
+  expect(isWorkbenchEditorDirty("diff")).toBe(true);
+  const refreshed = await render("outside", true);
+  expect(refreshed).toMatchObject({ value: "draft", savedContent: "outside", revision: first.revision });
+  await settle(600);
+  expect(mocks.save).not.toHaveBeenCalled();
+  act(() => controls!.discard());
+  expect(mocks.diff.mock.calls.at(-1)![0]).toMatchObject({ value: "outside", revision: first.revision + 1 });
+});
+
+it("saves again after a formatter returns to the last read text before the save echo", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "editor-format-"));
+  const file = join(cwd, "file.ts");
+  const read = async () => {
+    const snapshot = { content: readFileSync(file, "utf8") };
+    await act(async () => root.render(createElement(SourceEditor, {
+      editorId: "editor", cwd, path: "file.ts", content: snapshot.content, readVersion: snapshot,
+      review: {} as never, onControlsChange: value => { controls = value; },
+    })));
+  };
+  try {
+    mocks.save.mockImplementation(async (cwd, path, text, options) => writeWorkspaceFile(cwd, path, text, options));
+    writeFileSync(file, "base");
+    await read();
+    const view = EditorView.findFromDOM(host.querySelector(".cm-content")!)!;
+    insert(view, " ");
+    await act(async () => controls!.save());
+    expect(readFileSync(file, "utf8")).toBe("base ");
+    writeFileSync(file, "base");
+    await read();
+    insert(view, " edit");
+    await act(async () => controls!.save());
+    expect(readFileSync(file, "utf8")).toBe("base edit");
+    expect(controls!.dirty).toBe(false);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("unsaved edits in %s", cwd => {
   async function open(content: string, options: { autoSave?: boolean; editorId?: string } = {}) {
     await act(async () => root.render(createElement(SourceEditor, {
@@ -75,6 +141,177 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     await settle(0);
   }
   const key = () => editorDraftKey(cwd, "file.ts")!;
+
+  it("keeps typing after confirmation when the discard reply trails the restored file", async () => {
+    let finish!: () => void;
+    mocks.discard.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const view = await open("changed");
+    insert(view, " old");
+    const pending = discardPath("workspace", "file.ts", { cwd });
+    await open("restored");
+    insert(view, " new");
+    await settle();
+    await act(async () => { finish(); expect(await pending).toBeNull(); });
+    expect(view.state.doc.toString()).toBe("changed old new");
+    await close();
+    expect(await journal.read(key())).toMatchObject({ draft: "changed old new", base: "changed" });
+  });
+
+  it.each([false, true])("keeps the sibling tab's newer recovery entry on discard (outside changes %s)", async outside => {
+    const tabs: FileEditorControls[] = [];
+    const render = (content: string) => act(async () => root.render(["first", "second"].map((editorId, i) => createElement(SourceEditor, {
+      key: editorId, editorId, cwd, path: "file.ts", content, review: {} as never,
+      onControlsChange: value => { if (value) tabs[i] = value; },
+    }))));
+    await render("base");
+    const views = Array.from(host.querySelectorAll<HTMLElement>(".cm-content"), el => EditorView.findFromDOM(el)!);
+    insert(views[1]!, " second");
+    await settle();
+    insert(views[0]!, " first");
+    await settle();
+    if (outside) {
+      // Both flush again in mount order, with the older edit last.
+      await render("outside");
+      await settle();
+      await render("outside again");
+      await settle();
+    }
+    act(() => tabs[1]!.discard());
+    await settle();
+    await close();
+    expect(await journal.read(key())).toMatchObject({ base: "base", draft: "base first" });
+  });
+
+  it.each([false, true])("keeps ordinary edits across an outside change with autosave %s", async autoSave => {
+    const view = await open("base", { autoSave });
+    insert(view, " edit");
+    await open("outside", { autoSave });
+    await settle(1_000);
+    expect(view.state.doc.toString()).toBe("base edit");
+    expect(controls!.dirty).toBe(true);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("The file changed on disk");
+    expect(await journal.read(key())).toMatchObject({ base: "base", draft: "base edit" });
+    expect(mocks.save).not.toHaveBeenCalled();
+    await act(async () => controls!.save());
+    expect(mocks.save).toHaveBeenCalledWith(cwd, "file.ts", "base edit", { expectedContent: "outside" });
+    expect(controls!.dirty).toBe(false);
+  });
+
+  it("keeps the first base until disk returns to it, then resumes autosave", async () => {
+    const options = { autoSave: true };
+    const view = await open("base", options);
+    insert(view, " edit");
+    await open("first", options);
+    await open("second", options);
+    insert(view, " more");
+    await settle(1_000);
+    expect(await journal.read(key())).toMatchObject({ base: "base", draft: "base edit more" });
+    expect(mocks.save).not.toHaveBeenCalled();
+    await open("base", options);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(controls!.dirty).toBe(true);
+    await settle(600);
+    expect(mocks.save).toHaveBeenCalledExactlyOnceWith(cwd, "file.ts", "base edit more", { expectedContent: "base" });
+  });
+
+  it("releases the dirty tab when disk catches up exactly", async () => {
+    insert(await open("base"), " edit");
+    await open("other");
+    await settle();
+    expect(isWorkbenchEditorDirty("tab-a")).toBe(true);
+    await open("base edit");
+    await settle();
+    expect(isWorkbenchEditorDirty("tab-a")).toBe(false);
+    expect(controls!.dirty).toBe(false);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(await journal.read(key())).toBeUndefined();
+  });
+
+  it.each(["restored", "merged", "deleted"])("offers the draft on reopening a file %s by a turn reset", async outcome => {
+    const before = await open("base");
+    insert(before, " edit");
+    if (outcome !== "deleted") {
+      await open(outcome);
+      expect(before.state.doc.toString()).toBe("base edit");
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain("The file changed on disk");
+    }
+    await close();
+    expect(await journal.read(key())).toMatchObject({ base: "base", draft: "base edit" });
+    const disk = outcome === "deleted" ? "recreated" : outcome;
+    const view = await open(disk, { autoSave: true });
+    expect(view.state.doc.toString()).toBe(disk);
+    act(() => mocks.toast.info.mock.calls.at(-1)![1].action.onClick());
+    await settle(1_000);
+    expect(view.state.doc.toString()).toBe("base edit");
+    expect(mocks.save).not.toHaveBeenCalled();
+    act(() => controls!.discard());
+    expect(view.state.doc.toString()).toBe(disk);
+  });
+
+  it("resumes autosave for newer typing after explicitly replacing a changed file", async () => {
+    let finish!: () => void;
+    mocks.save.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ kind: "success", path: "file.ts", bytes: 9 });
+    }));
+    const view = await open("base", { autoSave: true });
+    insert(view, " edit");
+    await open("outside", { autoSave: true });
+    act(() => controls!.save());
+    insert(view, " more");
+    await act(async () => finish());
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    await settle(600);
+    expect(mocks.save).toHaveBeenLastCalledWith(cwd, "file.ts", "base edit more", { expectedContent: "base edit" });
+  });
+
+  it("adopts formatting published before a successful save reply", async () => {
+    let finish!: () => void;
+    mocks.save.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ kind: "success", path: "file.ts", bytes: 9 });
+    }));
+    const view = await open("base");
+    insert(view, " edit");
+    act(() => controls!.save());
+    await open("formatted");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => finish());
+    expect(view.state.doc.toString()).toBe("formatted");
+    expect(controls!.dirty).toBe(false);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("keeps a refused autosave until an explicit save over the refreshed file", async () => {
+    mocks.save.mockResolvedValueOnce({ kind: "error", path: "file.ts", bytes: 0, error: "The file changed. Refresh it before saving; your draft is still available." } as never);
+    const view = await open("base", { autoSave: true });
+    insert(view, " edit");
+    await settle(600);
+    expect(mocks.save).toHaveBeenCalledWith(cwd, "file.ts", "base edit", { expectedContent: "base" });
+    await open("outside", { autoSave: true });
+    await settle(2_000);
+    expect(view.state.doc.toString()).toBe("base edit");
+    expect(mocks.save).toHaveBeenCalledTimes(1);
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+    await act(async () => controls!.save());
+    expect(mocks.save).toHaveBeenLastCalledWith(cwd, "file.ts", "base edit", { expectedContent: "outside" });
+  });
+
+  it("retires both tabs on a confirmed disk discard even if the refresh won the race", async () => {
+    const render = async (content: string) => {
+      await act(async () => root.render(["first", "second"].map(editorId => createElement(SourceEditor, {
+        key: editorId, editorId, cwd, path: "file.ts", content, review: {} as never, offscreen: editorId === "second",
+      }))));
+      return Array.from(host.querySelectorAll<HTMLElement>(".cm-content"), element => EditorView.findFromDOM(element)!);
+    };
+    const views = await render("base");
+    views.forEach((view, i) => insert(view, String(i)));
+    await render("restored");
+    expect(views.map(view => view.state.doc.toString())).toEqual(["base0", "base1"]);
+    act(() => forgetEditorDraft(cwd, "file.ts", editorDraftStamp()));
+    expect(views.map(view => view.state.doc.toString())).toEqual(["restored", "restored"]);
+    expect(isWorkbenchEditorDirty()).toBe(false);
+    await close();
+    expect(await journal.read(key())).toBeUndefined();
+  });
 
   it("keeps unsaved edits through a close and restores them when the file reopens", async () => {
     const view = await open("base");
@@ -92,7 +329,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     const view = await open("base", { autoSave: true });
     expect(view.state.doc.toString()).toBe("base restored");
     await settle(600);
-    expect(mocks.save).toHaveBeenCalledWith(cwd, "file.ts", "base restored");
+    expect(mocks.save).toHaveBeenCalledWith(cwd, "file.ts", "base restored", { expectedContent: "base" });
     await settle();
     expect(await journal.read(key())).toBeUndefined();
   });
@@ -137,6 +374,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     try {
       const view = await open("base");
       insert(view, " typed just before quit");
+      await open("changed just before quit");
       expect(preparers.size).toBe(1);
       await act(async () => { await Promise.all([...preparers].map(prepare => prepare())); });
       expect(await journal.read(key())).toMatchObject({ base: "base", draft: "base typed just before quit" });
@@ -149,7 +387,9 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     const view = await open("local change");
     insert(view, " edit");
     await settle();
-    forgetEditorDraft(cwd, "file.ts");
+    act(() => forgetEditorDraft(cwd, "file.ts", editorDraftStamp()));
+    await open("committed");
+    expect(view.state.doc.toString()).toBe("committed");
     await close();
     const reopened = await open("committed");
     await settle();
@@ -169,7 +409,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     expect(mocks.save).toHaveBeenCalledTimes(2);
     await settle(2_100);
     expect(mocks.save).toHaveBeenCalledTimes(3);
-    expect(mocks.save).toHaveBeenLastCalledWith(cwd, "file.ts", "base edit");
+    expect(mocks.save).toHaveBeenLastCalledWith(cwd, "file.ts", "base edit", { expectedContent: "base" });
     expect(mocks.toast.error).not.toHaveBeenCalled();
     expect(controls!.dirty).toBe(false);
   });
@@ -200,11 +440,11 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     insert(view, " later");
     await settle(1_100);
     expect(mocks.save).toHaveBeenCalledTimes(2);
-    expect(mocks.save).toHaveBeenLastCalledWith(cwd, "file.ts", "base saved");
+    expect(mocks.save).toHaveBeenLastCalledWith(cwd, "file.ts", "base saved", { expectedContent: "base" });
     expect(mocks.toast.error).not.toHaveBeenCalled();
   });
 
-  it("never retries a held explicit save over an outside change adopted meanwhile", async () => {
+  it("never retries a held explicit save over a concurrent outside change", async () => {
     let reject!: (error: Error) => void;
     mocks.save.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
     const view = await open("base");
@@ -215,11 +455,11 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
       autoSave: false, onControlsChange: value => { controls = value; },
     })));
     await settle(0);
-    expect(view.state.doc.toString()).toBe("outside");
+    expect(view.state.doc.toString()).toBe("base saved");
     await act(async () => { reject(new Error("Cloud connection lost")); });
     await settle(35_000);
     expect(mocks.save).toHaveBeenCalledTimes(1);
-    expect(view.state.doc.toString()).toBe("outside");
+    expect(view.state.doc.toString()).toBe("base saved");
   });
 
   it("tells the user their changes are kept when they close an unsaved file", async () => {

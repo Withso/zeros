@@ -5,7 +5,7 @@ vi.mock("@/renderer/features/team/team-store", () => ({ getTeamStoreState: () =>
 vi.mock("@/renderer/features/team/control-plane", () => ({ CONTROL_PLANE_URL: "https://control.example.test" }));
 
 import {
-  consumeForgottenEditorDraft,
+  onEditorDraftDiscard,
   createIndexedDbDraftJournal,
   editorDraftKey,
   forgetEditorDraft,
@@ -66,8 +66,11 @@ describe("editor draft journal", () => {
     const journal = createIndexedDbDraftJournal(factory);
     await journal.write({ key: "k", base: "a", draft: "a1", updatedAt: 1 });
     await journal.write({ key: "k", base: "a", draft: "a12", updatedAt: 2 });
+    await journal.write({ key: "k", base: "a", draft: "a1", updatedAt: 1 });
     expect(await journal.read("k")).toEqual({ key: "k", base: "a", draft: "a12", updatedAt: 2 });
-    await journal.remove("k");
+    await journal.remove("k", row => row.updatedAt === 1);
+    expect(await journal.read("k")).toMatchObject({ draft: "a12" });
+    await journal.remove("k", row => row.updatedAt === 2);
     expect(await journal.read("k")).toBeUndefined();
   });
 
@@ -94,16 +97,18 @@ describe("editor draft journal", () => {
     team.account = "account-a";
   });
 
-  it("forgets a discarded file's draft and tells the next editor to remove a late flush", async () => {
+  it("forgets a discarded file's draft and notifies mounted editors before a late flush", async () => {
     const journal = createMemoryDraftJournal();
     setEditorDraftJournalForTests(journal);
     const key = editorDraftKey("/personal/a", "f.ts")!;
     await journal.write({ key, base: "a", draft: "a1", updatedAt: 1 });
-    forgetEditorDraft("/personal/a", "f.ts");
+    const discard = vi.fn(() => true);
+    const stop = onEditorDraftDiscard(discard);
+    forgetEditorDraft("/personal/a", "f.ts", 2);
+    expect(discard).toHaveBeenCalledExactlyOnceWith("/personal/a", "f.ts", 2);
+    stop();
     await Promise.resolve();
     expect(await journal.read(key)).toBeUndefined();
-    expect(consumeForgottenEditorDraft(key)).toBe(true);
-    expect(consumeForgottenEditorDraft(key)).toBe(false);
     setEditorDraftJournalForTests(null);
   });
 });

@@ -24,6 +24,8 @@ import {
   gitUnstage,
   type StatusResult,
 } from "@/renderer/platform/git";
+import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { editorDraftStamp, forgetEditorDraft } from "./code-editor/draft-journal";
 
 function baseName(p: string): string {
   const i = p.lastIndexOf("/");
@@ -33,7 +35,7 @@ function baseName(p: string): string {
 export type DiscardOutcome = "removed" | "reverted";
 export type DiscardOperation = "clean" | "unstage-clean" | "discard";
 
-const discardRequests = new Map<string, Promise<DiscardOutcome>>();
+const discardRequests = new Map<string, Promise<DiscardOutcome | null>>();
 
 /** Resolve the safe git operation and the workbench path lifecycle from a live
  *  status snapshot. Kept pure so untracked, staged-new, rename, and tracked
@@ -49,13 +51,12 @@ export function planDiscard(
    * the original path deleted in the index/worktree. */
   restorePaths?: string[];
 } {
-  if (status.untracked.includes(path)) {
+  const staged = status.staged.find(file => file.path === path);
+  if (!staged && status.untracked.includes(path)) {
     return { operation: "clean", outcome: "removed", isNewFile: true };
   }
 
-  const change = [...status.staged, ...status.unstaged].find(
-    (file) => file.path === path,
-  );
+  const change = staged ?? status.unstaged.find(file => file.path === path);
   // A staged add (or intent-to-add reported on the unstaged side) has no HEAD
   // version. Remove its index entry before cleaning the resulting untracked
   // path. `status:"added"` here is HEAD-relative, unlike the Changes list's
@@ -95,12 +96,12 @@ export function planDiscard(
 async function performDiscard(
   workspaceId: string,
   path: string,
+  cwd: string,
   expectedNew?: boolean,
-): Promise<DiscardOutcome> {
-  const status = await gitStatus(workspaceId, {
-    paths: [path],
-    includeTracking: false,
-  });
+): Promise<DiscardOutcome | null> {
+  const confirmed = editorDraftStamp();
+  // A destination-only pathspec makes Git report a staged rename as an add.
+  const status = await gitStatus(workspaceId, { includeTracking: false });
   const plan = planDiscard(status, path);
   if (expectedNew !== undefined && plan.isNewFile !== expectedNew) {
     throw new Error(
@@ -115,28 +116,39 @@ async function performDiscard(
       await gitUnstage({ workspaceId, paths: [path] });
       await gitClean({ workspaceId, paths: [path] });
       break;
-    case "discard":
-      await gitDiscard({
-        workspaceId,
-        paths: plan.restorePaths ?? [path],
-      });
+    case "discard": {
+      const paths = plan.restorePaths ?? [path];
+      await gitDiscard({ workspaceId, paths });
+      // Older workers restore from the index and report success even when
+      // the staged change remains. Keep the draft until Git confirms removal.
+      if (isCloudWorkspace(cwd) && status.staged.some(file => file.path === path)) {
+        const after = await gitStatus(workspaceId, { paths, includeTracking: false });
+        if (after.staged.some(file => paths.includes(file.path))) {
+          throw new Error("The file still has staged changes.");
+        }
+      }
       break;
+    }
   }
-  return plan.outcome;
+  for (const file of plan.restorePaths ?? []) {
+    if (file !== path) forgetEditorDraft(cwd, file, confirmed);
+  }
+  return forgetEditorDraft(cwd, path, confirmed) ? plan.outcome : null;
 }
 
 export function discardPath(
   workspaceId: string,
   path: string,
-  options: { expectedNew?: boolean } = {},
-): Promise<DiscardOutcome> {
-  const key = JSON.stringify([workspaceId, path, options.expectedNew]);
+  options: { cwd: string; expectedNew?: boolean },
+): Promise<DiscardOutcome | null> {
+  const key = JSON.stringify([workspaceId, options.cwd, path, options.expectedNew]);
   const pending = discardRequests.get(key);
   if (pending) return pending;
 
   const request = performDiscard(
     workspaceId,
     path,
+    options.cwd,
     options.expectedNew,
   ).finally(() => {
     if (discardRequests.get(key) === request) discardRequests.delete(key);
