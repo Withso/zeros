@@ -529,9 +529,11 @@ d("cloud v2 retention", () => {
     try {
       await client.query("BEGIN");
       await client.query("UPDATE cloud_v2_workspaces SET lost_work_machine='bx_legacy' WHERE id=$1", [id]);
-      await client.query("DROP TABLE cloud_v2_kept_machines, cloud_v2_deletion_receipts");
-      await client.query("ALTER TABLE cloud_v2_workspaces DROP COLUMN worker_refusal_code, DROP COLUMN worker_refused_at");
-      await client.query(readFileSync(new URL("../../migrations/0383_cloud_v2_kept_machines_and_receipts.sql", import.meta.url), "utf8"));
+      await client.query("DROP TRIGGER zz_cloud_v2_start_notice ON cloud_v2_workspaces");
+      await client.query("DROP FUNCTION cloud_v2_start_notice()");
+      await client.query("DROP TABLE cloud_v2_kept_machines, cloud_v2_deletion_receipts, cloud_v2_start_records");
+      await client.query("ALTER TABLE cloud_v2_workspaces DROP COLUMN worker_refusal_code, DROP COLUMN worker_refused_at, DROP COLUMN start_requested_at");
+      await client.query(readFileSync(new URL("../../migrations/0383_cloud_v2_nothing_gets_lost.sql", import.meta.url), "utf8"));
       expect((await client.query("SELECT sandbox_id, reason FROM cloud_v2_kept_machines WHERE workspace_id=$1", [id])).rows)
         .toEqual([{ sandbox_id: "bx_legacy", reason: "legacy" }]);
     } finally {
