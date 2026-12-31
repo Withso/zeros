@@ -56,6 +56,8 @@ import build.zeros.session.above.DeletedMessage
 import build.zeros.session.above.QueueActions
 import build.zeros.session.above.QueueCard
 import build.zeros.session.above.QueueNames
+import build.zeros.session.above.WaitingButton
+import build.zeros.session.above.WaitingCard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -190,6 +192,24 @@ class QueueCardTest {
     private fun closeMenu() {
         screen().performTouchInput { click(Offset(centerX, 200f)) }
         compose.waitForIdle()
+    }
+
+    @Test
+    fun aWaitingCardCanShowTilesWithoutAQueue() {
+        stage.show {
+            WaitingCard(
+                words = "Check the layout",
+                line = "Preparing files",
+                running = false,
+                tiles = { Text("notes.txt") },
+                button = WaitingButton("Cancel") { did("cancel") },
+                onHold = { did("hold") },
+            )
+        }
+        seen("Check the layout", "Preparing files", "notes.txt")
+        compose.onNodeWithText("Check the layout").performTouchInput { longClick() }
+        stage.press("Cancel")
+        assertEquals(listOf("hold", "cancel"), done)
     }
 
     // The drawings
