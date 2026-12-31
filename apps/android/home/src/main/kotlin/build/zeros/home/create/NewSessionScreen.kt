@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -128,7 +129,8 @@ internal fun NewSessionScreen(
     }
 
     fun choose(next: CreateProject) {
-        if (next !in editor.projects?.projects.orEmpty() || !editor.access[next].isNullOrEmpty()) return
+        if (next !in editor.projects?.projects.orEmpty()) return
+        if (editor.access[next]?.containsValue(CreateProblem.NoAccess) == true) return
         editor.edit(editor.draft.choose(next))
         editor.check(home, next)
         sheet = null
@@ -243,7 +245,7 @@ internal fun NewSessionScreen(
                                 if (repos.size == 1) {
                                     draft.startName(repos.first())
                                 } else {
-                                    stringResource(R.string.create_repositories, repos.size)
+                                    pluralStringResource(R.plurals.create_repositories, repos.size, repos.size)
                                 }
                             ZerosMenuItem(
                                 stringResource(R.string.create_start),
@@ -380,7 +382,7 @@ internal fun ProjectIcon(project: CreateProject) {
 
 @Composable
 internal fun SessionEditor.denial(project: CreateProject): String? {
-    val key = access[project]?.keys?.firstOrNull() ?: return null
+    val key = access[project]?.entries?.firstOrNull { it.value == CreateProblem.NoAccess }?.key ?: return null
     return if (key == project.key && project.id != null) {
         stringResource(R.string.create_access)
     } else {

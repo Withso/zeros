@@ -7,14 +7,19 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
@@ -31,7 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -49,7 +56,6 @@ import build.zeros.core.create.searchBranches
 import build.zeros.core.create.searchPulls
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
-import build.zeros.design.ZerosChip
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosFieldBox
 import build.zeros.design.ZerosIconButton
@@ -116,8 +122,8 @@ internal fun Pickers(
     }
 
     fun back() {
+        if (focused) focus.clearFocus()
         when {
-            focused -> focus.clearFocus()
             source != null && merge -> show(source.copy(merge = false))
             source != null && repos.size > 1 -> show(Picker.Repositories)
             else -> show(null)
@@ -131,6 +137,11 @@ internal fun Pickers(
             else -> null
         }
     val foot = source != null && !merge && !pulls && !focused && repos.size == 1 && branches != null
+    val density = LocalDensity.current
+    val window =
+        LocalWindowInfo.current.containerSize.height
+            .coerceAtLeast(1)
+    val searchRoom = with(density) { 280.dp.toPx() } + WindowInsets.ime.getBottom(density)
     ZerosSheet(
         shown = sheet?.takeUnless { it == Picker.Repositories },
         title = {
@@ -146,12 +157,14 @@ internal fun Pickers(
         list = list,
         opensAt =
             when {
+                focused || query.isNotBlank() -> (searchRoom / window).coerceIn(if (all) .675f else .72f, .95f)
                 failure != null -> .51f
                 all -> .585f
                 merge -> .49f
                 else -> .63f
             },
-        raises = if (focused) 1 else 0,
+        searching = focused,
+        backLabel = if (merge) stringResource(R.string.home_back) else null,
         foot =
             if (foot) {
                 { _: Picker ->
@@ -191,13 +204,13 @@ internal fun Pickers(
         }
         if (source != null && !merge && repos.size == 1) {
             item {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp)) {
-                    ZerosChip(stringResource(R.string.create_branches), !pulls, { pulls = false })
-                    ZerosChip(
+                Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup()) {
+                    SourceTab(stringResource(R.string.create_branches), !pulls, { pulls = false })
+                    SourceTab(
                         stringResource(R.string.home_view_pull_requests),
                         pulls,
                         { pulls = true },
-                        Modifier.padding(start = 6.dp),
+                        Modifier.padding(start = 4.dp),
                     )
                 }
             }
@@ -303,7 +316,36 @@ internal fun Pickers(
             }
         }
     }
-    BackHandler(sheet != null) { back() }
+    if (sheet != null) {
+        BackHandler { back() }
+        // The keyboard can clear focus in the same dispatch as the sheet receives Back.
+        if (focused) BackHandler { focus.clearFocus() }
+    }
+}
+
+@Composable
+private fun SourceTab(
+    title: String,
+    chosen: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier
+            .heightIn(min = 48.dp)
+            .selectable(chosen, role = Role.RadioButton, onClick = onSelect),
+        Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .heightIn(min = 34.dp)
+                .then(if (chosen) Modifier.background(ZerosColors.selectedBg, CircleShape) else Modifier)
+                .padding(horizontal = 13.dp),
+            Alignment.Center,
+        ) {
+            Text(title, color = if (chosen) ZerosColors.fg1 else ZerosColors.fg2, style = ZerosType.smallLabel)
+        }
+    }
 }
 
 @Composable
@@ -325,7 +367,7 @@ private fun Choice(
     note: String?,
     onClick: () -> Unit,
     enabled: Boolean = true,
-    icon: (@Composable RowScope.() -> Unit)? = null,
+    content: (@Composable RowScope.() -> Unit)? = null,
 ) {
     Row(
         Modifier
@@ -338,21 +380,19 @@ private fun Choice(
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        icon?.invoke(this)
+        content?.invoke(this)
         Text(
             name.withShortWords(),
-            Modifier.weight(1f).padding(start = if (icon == null) 0.dp else 12.dp),
+            Modifier.weight(1f).padding(start = if (content == null) 0.dp else 12.dp),
             if (enabled) ZerosColors.fg1 else ZerosColors.fg3,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             style = ZerosType.body,
         )
-        if (note !=
-            null
-        ) {
+        if (note != null) {
             Text(
                 note,
-                Modifier.widthIn(max = 160.dp),
+                Modifier.widthIn(max = 160.dp).padding(start = 8.dp),
                 ZerosColors.fg3,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasContentDescription
@@ -17,6 +18,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleApp
@@ -144,6 +147,7 @@ class NewSessionFlowTest {
         tap("Model")
         text("Full access").assertDoesNotExist()
         text("Plan").assertDoesNotExist()
+        text("Effort").assertIsDisplayed()
         tap("Sonnet 5.6")
         field().performTextInput(" today")
         button("Send").performSemanticsAction(SemanticsActions.OnClick) { tap ->
@@ -164,6 +168,63 @@ class NewSessionFlowTest {
         assertEquals("claude-sonnet-5-6", draft.field.choice?.model)
         assertEquals(AgentChoice.FULL, draft.field.choice?.permissionMode)
         field().assertTextContains("$words today")
+    }
+
+    @Test
+    fun largeTextOnASmallPhoneKeepsSearchResultsWithinReach() {
+        app.screenSize = DpSize(320.dp, 640.dp)
+        app.fontScale = 2f
+        open()
+        ready()
+        app.keyboard = 260.dp
+        field().performTextInput(" " + "word".repeat(1024))
+        button("Send").assertIsDisplayed()
+        tap("Library")
+        app.keyboard = 0.dp
+        tap("Start from")
+        field().performTextInput("nex")
+        app.keyboard = 260.dp
+        text("next").assertIsDisplayed()
+        tap("next")
+        text("Library · next").assertIsDisplayed()
+        field().assertTextContains(words, substring = true)
+        button("Send").assertIsDisplayed()
+    }
+
+    @Test
+    fun focusedSearchHasAnAccessibleDismissAction() {
+        open()
+        ready()
+        tap("Library")
+        tap("Start from")
+        field().performTextInput("next")
+        button("Close").assertDoesNotExist()
+        text("Start from").performSemanticsAction(SemanticsActions.Dismiss)
+        field().assertTextContains(words)
+    }
+
+    @Test
+    fun nestedBranchSearchReturnsToTheSourceBeforeLeaving() {
+        open()
+        ready()
+        tap("Library")
+        tap("Start from")
+        tap("Merge into")
+        button("Back").assertIsDisplayed()
+        text("Merge into").assertIsDisplayed()
+        field().performClick()
+        app.keyboard = 260.dp
+        field().performTextInput("missing")
+        field().assertIsFocused()
+        text("No branch found.").assertIsDisplayed()
+        compose.pressBack()
+        app.keyboard = 0.dp
+        button("Back").assertIsDisplayed()
+        text("Merge into").assertIsDisplayed()
+        button("Back").performClick()
+        text("Branches").assertIsDisplayed()
+        compose.pressBack()
+        field().assertTextContains(words)
     }
 
     @Test
@@ -336,6 +397,67 @@ class NewSessionFlowTest {
     }
 
     @Test
+    fun anOpenSourcePickerCannotApplyToAnotherRepository() {
+        open()
+        ready()
+        button("Close").performClick()
+        val gate = CompletableDeferred<Unit>()
+        val original = app.cloud.routes.getValue(SampleCreation.PROJECTS)
+        app.cloud.routes[SampleCreation.PROJECTS] = {
+            gate.await()
+            original(it)
+        }
+        tap(words)
+        tap("Library")
+        tap("Start from")
+        text("next").assertIsDisplayed()
+        setup.projects.single().repos = listOf("sample/another")
+        gate.complete(Unit)
+        app.waitUntil { text("Choose project").isDisplayed() }
+        text("next").assertDoesNotExist()
+        button("Send").assertIsNotEnabled()
+        field().assertTextContains(words)
+    }
+
+    @Test
+    fun openingSettingsRefreshesAccessToTheSelection() {
+        open()
+        ready()
+        setup.denied = "sample/library"
+        tap("Library")
+        app.waitUntil { text("Library, No access to library").isDisplayed() }
+        text("Library, No access to library").assertIsNotEnabled()
+        compose.pressBack()
+        compose.pressBack()
+        text("Choose project").assertIsDisplayed()
+        field().assertTextContains(words)
+    }
+
+    @Test
+    fun aLateHeldSubmissionCannotCloseTheReopenedPage() {
+        val gate = CompletableDeferred<Unit>()
+        setup.submit = { owner, draft, hold ->
+            gate.await()
+            owner.submit(draft, hold, visible = true)
+        }
+        app.cloud.routes["POST /v1/cloud-v2/workspaces"] = { throw SampleRefusal(404, "repository_branch_not_found") }
+        open()
+        ready()
+        button("Send").performSemanticsAction(SemanticsActions.OnLongClick)
+        tap("Create without sending")
+        compose.pressBack()
+        if (!button("New session").isDisplayed()) compose.pressBack()
+        tap(words)
+        gate.complete(Unit)
+        app.waitUntil { field().isDisplayed() }
+        field().performTextInput("Keep these words")
+        field().assertTextContains("Keep these words")
+        button("Close").performClick()
+        tap("Keep these words")
+        field().assertTextContains("Keep these words")
+    }
+
+    @Test
     fun failedRefreshKeepsTheConfirmedSelection() {
         open()
         ready()
@@ -379,6 +501,7 @@ class NewSessionFlowTest {
                 ).fetchSemanticsNodes()
                 .isNotEmpty()
         }
+        compose.onNodeWithContentDescription("waits for its upload", substring = true).assertDoesNotExist()
         button("Close").performClick()
         app.resetPhone {
             folder.walk().first { it.name == "notes.txt" }.delete()

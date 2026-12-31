@@ -26,6 +26,9 @@
     <string name="create_search">Search by name</string>
     <string name="create_save_failed">Couldn’t save the draft.</string>
     <string name="create_access">No access</string>
-    <string name="create_repositories">%1$d repositories</string>
+    <plurals name="create_repositories">
+        <item quantity="one">%1$d repository</item>
+        <item quantity="other">%1$d repositories</item>
+    </plurals>
     <string name="create_loading">Loading projects</string>
 </resources>

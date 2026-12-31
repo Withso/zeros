@@ -48,7 +48,7 @@ internal class SampleCreates : SavedCreates {
 
 internal class SampleProject(
     val name: String,
-    val repos: List<String> = listOf("sample/${name.lowercase()}"),
+    var repos: List<String> = listOf("sample/${name.lowercase()}"),
     val personal: Boolean = false,
 ) {
     val id = UUID.randomUUID().toString()

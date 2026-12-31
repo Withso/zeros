@@ -26,7 +26,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
@@ -48,9 +49,13 @@ public class NewSessions(
 
     init {
         scope.launch {
-            account.place.collectLatest { place ->
+            combine(account.place, account.organizations) { place, organizations ->
+                val admitted = organizations.map { it.id }.toSet()
+                for (id in editors.keys - admitted) editors.remove(id)?.leave()
+                (place as? AccountPlace.Inside)?.takeIf { it.organization.id in admitted }
+            }.distinctUntilChanged().collectLatest { place ->
                 current = null
-                if (place !is AccountPlace.Inside) return@collectLatest
+                if (place == null) return@collectLatest
                 val id = place.organization.id
                 val editor =
                     editors.getOrPut(id) {
@@ -68,12 +73,6 @@ public class NewSessions(
                 editor.follow(place.home)
             }
         }
-        scope.launch {
-            account.organizations.collect { organizations ->
-                val removed = editors.keys - organizations.map { it.id }.toSet()
-                for (id in removed) editors.remove(id)?.leave()
-            }
-        }
     }
 }
 
@@ -87,9 +86,13 @@ internal class SessionEditor(
     private val submit: suspend (WorkspaceCreates, CreateDraft, Boolean) -> String?,
 ) {
     private val lane = Mutex()
+    private val membership = scope.coroutineContext.job
     private var dirty = false
     private var saving = false
-    private val place get() = (account.place.value as? AccountPlace.Inside)?.takeIf { it.organization.id == id }
+    private val place get() =
+        (account.place.value as? AccountPlace.Inside)?.takeIf {
+            membership.isActive && it.organization.id == id && account.organizations.value.any { org -> org.id == id }
+        }
     var field by mutableStateOf<LocalField?>(null)
         private set
     var draft by mutableStateOf(CreateDraft(id))
@@ -126,7 +129,7 @@ internal class SessionEditor(
             }
             owner.state.collect { next ->
                 if (next == null || owner.state.value !== next) return@collect
-                if (place?.home !== home || !scope.isActive) return@collect
+                if (place?.home !== home || !membership.isActive) return@collect
                 state = next
                 if (dirty || submitting) return@collect
                 val local = field
@@ -146,14 +149,15 @@ internal class SessionEditor(
         }
 
     fun edit(next: CreateDraft) {
-        if (!scope.isActive || next == draft) return
+        if (!membership.isActive || next == draft) return
         draft = next
         dirty = true
         save()
     }
 
     fun save() {
-        if (saving || submitting || !dirty) return
+        if (saving || submitting || (!dirty && !storageFailed)) return
+        dirty = true
         saving = true
         scope.launch {
             try {
@@ -255,7 +259,7 @@ internal class SessionEditor(
             val options = offered.options
             val choice = draft.field.choice?.takeIf { options?.agent(it) != null }
             val shown = if (options?.workspaceId == "") choice?.copy(effort = null, speed = null) else choice
-            return AgentLook(offered, shown, showsMode = false)
+            return AgentLook(offered, shown, showsMode = false, showsEffortValue = false)
         }
 
     private fun deselect() {
@@ -323,7 +327,8 @@ internal class SessionEditor(
         visible.launch {
             try {
                 val result = home.createCatalog.access(project, refresh = true)
-                if (place?.home !== home || project !in projects?.projects.orEmpty()) return@launch
+                if (place?.home !== home) return@launch
+                if (project != draft.project && project !in projects?.projects.orEmpty()) return@launch
                 access[project] = result
                 if (project == draft.project && CreateProblem.NoAccess in result.values) deselect()
             } catch (_: CloudFailure) {
