@@ -98,6 +98,18 @@ it.each(["revision", "fingerprint"])("fences a shared result after %s changes wh
   expect(await pending).toMatchObject({ code: "github_authorization_changed" });
 });
 
+it("keeps an unrelated invalidation authoritative while a denial is committing", async () => {
+  const f = fixture(false);
+  f.github.check.mockRejectedValueOnce(new HttpError(404, "github_repository_unavailable", "Not found"));
+  const finish = f.store.finish;
+  f.store.finish = async (...args) => {
+    f.source.invalidate({ organizationId: "org", userId: "user", claimId: "peer-claim" });
+    return finish(...args);
+  };
+  await expect(f.request()).rejects.toMatchObject({ status: 409, code: "github_authorization_changed", details: undefined });
+  expect(finish).toHaveBeenCalledOnce();
+});
+
 it("bounds peer-claim waiting without stealing a live claim or extending its deadline", async () => {
   const f = fixture();
   let settled = false;

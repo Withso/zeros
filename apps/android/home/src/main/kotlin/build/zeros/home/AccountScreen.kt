@@ -22,6 +22,7 @@ import build.zeros.core.home.AccountPlace
 import build.zeros.core.home.Connection
 import build.zeros.core.home.HomeView
 import build.zeros.core.home.OrganizationHome
+import build.zeros.home.create.NewSessions
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -36,6 +37,7 @@ public fun AccountScreen(
     onSignOut: () -> Unit,
     /** Workspaces that something outside of these screens opens. */
     visits: Flow<WorkspaceAddress> = emptyFlow(),
+    sessions: NewSessions? = null,
     /** An open workspace of an organization, by its ID, with the way back. Null as long as the app can't open one. */
     workspace: (@Composable (OrganizationHome, id: String, Connection, onBack: () -> Unit) -> Unit)? = null,
 ) {
@@ -76,6 +78,8 @@ public fun AccountScreen(
 
     HomeScreens(
         place = shown(place),
+        sessions = sessions,
+        organizationHome = (place as? AccountPlace.Inside)?.home,
         person = person,
         organizations = organizations,
         connection = connection,
@@ -83,7 +87,16 @@ public fun AccountScreen(
         actions = actions,
         workspace =
             workspace?.let { open ->
-                { id, onBack -> (place as? AccountPlace.Inside)?.let { open(it.home, id, connection, onBack) } }
+                { id, onBack ->
+                    (place as? AccountPlace.Inside)?.home?.let { organization ->
+                        val starts = sessions?.starts
+                        if (starts == null) {
+                            open(organization, id, connection, onBack)
+                        } else {
+                            starts.Workspace(organization, id) { open(organization, id, connection, onBack) }
+                        }
+                    }
+                }
             },
         visits = visits,
     )

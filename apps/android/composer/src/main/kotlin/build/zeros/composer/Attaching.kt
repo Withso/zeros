@@ -1,6 +1,9 @@
 package build.zeros.composer
 
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import build.zeros.composer.intake.Found
 import build.zeros.composer.intake.Intake
 import build.zeros.composer.intake.Received
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -38,12 +42,12 @@ import kotlin.time.Duration.Companion.seconds
 
 /** Brings things into the tiles of a draft and takes them out. A copy goes on in [work] when the chat is left. */
 internal class Attaching(
-    private var draft: OpenDraft,
+    private var draft: TileDraft,
     private val intake: Intake,
     private val work: CoroutineScope,
     /** For each chat, because something can be shared with it before its field opens. */
-    private val allLeftOut: MutableStateFlow<Map<ChatAddress, Int>>,
-    private val imports: MutableMap<Job, ChatAddress>,
+    private val allLeftOut: MutableStateFlow<Map<ChatAddress?, Int>> = MutableStateFlow(emptyMap()),
+    private val imports: MutableMap<Job, ChatAddress> = mutableMapOf(),
 ) {
     var onInsert: () -> Unit = {}
 
@@ -52,6 +56,9 @@ internal class Attaching(
 
     /** How many didn't fit into the message the last time. */
     val leftOut: Int get() = allLeftOut.value[draft.chat] ?: 0
+    val missed: Flow<Int> = allLeftOut.map { leftOut }
+    private var inProgress by mutableIntStateOf(0)
+    val importing get() = inProgress > 0
     val notice: StateFlow<ComposerNotice?> = mutableNotice.asStateFlow()
 
     /** The photo of the panel behind a tile. The tile may be gone by now. */
@@ -74,11 +81,16 @@ internal class Attaching(
 
     /** The other app may still be looking up a source before its tile has an id. */
     fun moved(next: ChatAddress) {
-        draft = draft.at(next)
+        draft = (draft as OpenDraft).at(next)
     }
 
     private fun Job.importing(): Job {
-        imports[this] = draft.chat
+        if (draft.chat == null) {
+            inProgress++
+            invokeOnCompletion { inProgress-- }
+            return this
+        }
+        draft.chat?.let { imports[this] = it }
         invokeOnCompletion { imports.remove(this) }
         return this
     }
@@ -222,7 +234,9 @@ internal class Attaching(
     }
 
     private fun letGo(id: String) {
-        if (draft.changing.value == null) work.launch { intake.forget(id) } else takenOut += id
+        // A local draft can still be on disk until its replacement is committed.
+        val open = draft as? OpenDraft ?: return
+        if (open.changing.value == null) work.launch { intake.forget(id) } else takenOut += id
     }
 
     /** Another message comes into the field, so nothing that was taken out can come back. */

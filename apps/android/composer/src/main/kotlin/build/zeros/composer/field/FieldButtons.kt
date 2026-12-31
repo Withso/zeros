@@ -10,11 +10,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -49,20 +50,38 @@ import build.zeros.design.ZerosType
 import build.zeros.design.zerosMenuButton
 import build.zeros.design.R as DesignR
 
-/** The model with its effort. It opens the menu of both. */
 @Composable
-internal fun AgentButton(
+internal fun AgentControls(
     agent: AgentLook,
     state: ComposerState,
 ) {
+    val plan = agent.choice?.isPlan == true
+    BoxWithConstraints {
+        val compact = plan && maxWidth < with(LocalDensity.current) { ZerosType.small.fontSize.toDp() * 9 }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AgentButton(agent, state, compact, Modifier.weight(1f, fill = false))
+            if (plan) PlanButton(state, compact)
+        }
+    }
+}
+
+@Composable
+private fun AgentButton(
+    agent: AgentLook,
+    state: ComposerState,
+    compact: Boolean,
+    modifier: Modifier,
+) {
     val name =
         agent.unavailable?.let { AgentNames.agent(it) }
-            ?: AgentNames.button(agent.choice, agent.offered.options) ?: stringResource(R.string.composer_no_agent)
+            ?: agent.choice?.let { AgentNames.model(it, agent.offered.options) }
+            ?: stringResource(R.string.composer_no_agent)
     ChoiceButton(
         text = name,
+        compact = compact,
         label = stringResource(R.string.composer_agent_label),
         onClick = { state.over = if (agent.unavailable != null) Over.Agent(AgentPage.Agents) else Over.Agent() },
-        modifier = Modifier.zerosMenuButton(state.agentMenu),
+        modifier = modifier.zerosMenuButton(state.agentMenu),
         end = {
             if (agent.choice?.speed?.isOn == true || agent.isFast == true) {
                 Icon(
@@ -76,23 +95,20 @@ internal fun AgentButton(
     )
 }
 
-/** Plan is white with its sign, so a person sees before sending that nothing will be changed. */
 @Composable
-internal fun ModeButton(
-    agent: AgentLook,
+private fun PlanButton(
     state: ComposerState,
+    compact: Boolean,
 ) {
-    val isPlan = agent.choice?.isPlan == true
     ChoiceButton(
-        text = stringResource(if (isPlan) R.string.composer_plan else R.string.composer_full_access),
+        text = stringResource(R.string.composer_plan),
+        compact = compact,
         label = stringResource(R.string.composer_mode_label),
         onClick = { state.over = Over.Mode },
         modifier = Modifier.zerosMenuButton(state.modeMenu),
-        color = if (isPlan) ZerosColors.fg1 else ZerosColors.fg2,
+        color = ZerosColors.fg1,
         start = {
-            if (isPlan) {
-                Icon(painterResource(R.drawable.ic_composer_plan), null, Modifier.size(15.dp), ZerosColors.fg1)
-            }
+            Icon(painterResource(R.drawable.ic_composer_plan), null, Modifier.size(15.dp), ZerosColors.fg1)
         },
     )
 }
@@ -100,6 +116,7 @@ internal fun ModeButton(
 @Composable
 private fun ChoiceButton(
     text: String,
+    compact: Boolean,
     /** What a tap does, for a screen reader. */
     label: String,
     onClick: () -> Unit,
@@ -113,11 +130,11 @@ private fun ChoiceButton(
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClickLabel = label, role = Role.DropdownList, onClick = onClick)
             .heightIn(min = 40.dp)
-            .padding(horizontal = 6.dp),
-        Arrangement.spacedBy(5.dp),
+            .padding(horizontal = if (compact) 2.dp else 6.dp),
+        Arrangement.spacedBy(if (compact) 2.dp else 5.dp),
         Alignment.CenterVertically,
     ) {
-        start()
+        if (!compact) start()
         Text(
             text,
             Modifier.weight(1f, fill = false),
@@ -127,7 +144,9 @@ private fun ChoiceButton(
             style = ZerosType.small,
         )
         end()
-        Icon(painterResource(DesignR.drawable.ic_chevron_down), null, Modifier.size(13.dp), ZerosColors.fg3)
+        if (!compact) {
+            Icon(painterResource(DesignR.drawable.ic_chevron_down), null, Modifier.size(13.dp), ZerosColors.fg3)
+        }
     }
 }
 
@@ -135,6 +154,7 @@ private fun ChoiceButton(
 internal fun StopButton(
     look: StopLook,
     onStop: () -> Unit,
+    modifier: Modifier,
 ) {
     val isStopping = look == StopLook.Stopping
     val label = stringResource(if (isStopping) R.string.composer_stopping else R.string.composer_stop)
@@ -150,7 +170,7 @@ internal fun StopButton(
     if (isStopping) {
         Box(Modifier.size(48.dp).semantics { contentDescription = label }, Alignment.Center) { content() }
     } else {
-        ZerosIconButton(label, onStop, content = content)
+        ZerosIconButton(label, onStop, modifier, content = content)
     }
 }
 
@@ -185,7 +205,7 @@ internal fun SendButton(
                 else -> R.string.composer_send
             },
         )
-    ZerosIconButton(label, onSend, Modifier.width(44.dp), isEnabled = !isOff) {
+    SendAction(label, onSend, isOff) {
         when {
             look == SendLook.Waits -> {
                 Circle(ZerosColors.bg4) { ZerosLoader(size = 17.dp, color = ZerosColors.fg1) }

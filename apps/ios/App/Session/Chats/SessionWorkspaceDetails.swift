@@ -19,7 +19,8 @@ struct SessionWorkspaceDetails: View {
                     SessionWorkspaceRows(row: row, model: model)
                 }
             }
-            .listStyle(.insetGrouped)
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .listSectionSpacing(14)
             .contentMargins(.top, 8, for: .scrollContent)
             .navigationSubtitle(Text(verbatim: SessionTitleMenu.title(model)))
@@ -77,8 +78,9 @@ private struct SessionSourceRows: View {
                 SessionFactRow(title: "Started from", value: source.base)
                 if let request = source.request { SessionLinkRow(title: "Pull request", value: request, url: source.pull?.url) }
             }
-            .factRow()
+            .sessionSheetRow()
         }
+        .listSectionSeparator(.hidden)
     }
 }
 
@@ -99,8 +101,9 @@ private struct SessionWorkspaceRows: View {
                 if let who = isYours ? String(localized: "You") : maker { SessionFactRow(title: "Made by", value: who) }
                 if let made { SessionFactRow(title: "Made on", value: SessionDay.moment(made)) }
             }
-            .factRow()
+            .sessionSheetRow()
         }
+        .listSectionSeparator(.hidden)
         .task(id: row.creatorUserId) {
             guard !isYours, let creator = row.creatorUserId else { return }
             maker = await model.workspaces.memberName(creator) ?? String(localized: "A teammate")
@@ -128,11 +131,13 @@ private struct SessionFactRow: View {
     let title: LocalizedStringKey
     let value: String
     var image: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         LabeledContent {
             HStack(spacing: 6) {
-                Text(verbatim: value).foregroundStyle(ZerosColor.secondary).lineLimit(2).truncationMode(.middle)
+                Text(verbatim: value).foregroundStyle(ZerosColor.secondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2).truncationMode(.middle)
                 if let image {
                     Image(image).font(.footnote).foregroundStyle(ZerosColor.secondary).contentTransition(.opacity)
                         .accessibilityHidden(true)
@@ -144,11 +149,6 @@ private struct SessionFactRow: View {
         .font(.body)
         .frame(minHeight: 50).contentShape(.rect)
     }
-}
-
-private extension View {
-    /// On the row itself: a list doesn't look for it inside a button or a link.
-    func factRow() -> some View { listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)) }
 }
 
 private struct SessionLinkRow: View {

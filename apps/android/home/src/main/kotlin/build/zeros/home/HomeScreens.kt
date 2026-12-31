@@ -67,6 +67,7 @@ import build.zeros.design.ZerosMenuRole
 import build.zeros.design.ZerosPill
 import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosTopBar
+import build.zeros.home.create.NewSessions
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
@@ -137,6 +138,8 @@ public fun HomeScreens(
     clock: () -> ZonedDateTime = ZonedDateTime::now,
     /** Workspaces that something outside of these screens opens. */
     visits: Flow<WorkspaceAddress> = emptyFlow(),
+    sessions: NewSessions? = null,
+    organizationHome: build.zeros.core.home.OrganizationHome? = null,
     /** An open workspace, by its ID, with the way back. Null as long as the app can't open one. */
     workspace: (@Composable (id: String, onBack: () -> Unit) -> Unit)? = null,
 ) {
@@ -219,7 +222,20 @@ public fun HomeScreens(
 
                     shown is Opened -> {
                         kept.SaveableStateProvider(shown.id) {
-                            key(arrival) { workspace?.invoke(shown.id, back) }
+                            val starts = sessions?.starts
+                            if (!shown.pending) {
+                                key(arrival) { workspace?.invoke(shown.id, back) }
+                            } else if (starts != null && organizationHome != null &&
+                                organization != null && workspace != null
+                            ) {
+                                val draft = {
+                                    if (opened == shown) {
+                                        opened = null
+                                        page = Page.Create
+                                    }
+                                }
+                                starts.Screen(organizationHome, organization, shown.id, back, draft, workspace)
+                            }
                         }
                     }
 
@@ -228,6 +244,13 @@ public fun HomeScreens(
                             InsideScreens(
                                 place = place,
                                 page = page,
+                                editor = sessions?.current?.takeIf { it.id == place.organization.id },
+                                home = organizationHome,
+                                onPending = { id ->
+                                    if (sessions?.starts != null) {
+                                        opened = Opened(place.organization.id, id, pending = true)
+                                    }
+                                },
                                 onPage = { page = it },
                                 takesBack = !isMenuOpen && front == Front.Lists,
                                 connection = connection,
@@ -292,7 +315,7 @@ public fun HomeScreens(
     }
 }
 
-internal enum class Page { Home, Search, Reorder }
+internal enum class Page { Home, Search, Reorder, Create }
 
 /** What covers the whole screen. */
 private sealed interface Front {
@@ -305,6 +328,7 @@ private sealed interface Front {
 private data class Opened(
     val organizationId: String,
     val id: String,
+    val pending: Boolean = false,
 ) : Front {
     /** Null while the person is on the way in. */
     fun isIn(organization: Organization?): Boolean = organization == null || organization.id == organizationId
@@ -312,8 +336,8 @@ private data class Opened(
     companion object {
         val Saver =
             listSaver<Opened?, String>(
-                save = { it?.run { listOf(organizationId, id) }.orEmpty() },
-                restore = { if (it.isEmpty()) null else Opened(it[0], it[1]) },
+                save = { it?.run { listOf(organizationId, id, pending.toString()) }.orEmpty() },
+                restore = { if (it.isEmpty()) null else Opened(it[0], it[1], it.getOrNull(2).toBoolean()) },
             )
     }
 }

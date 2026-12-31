@@ -164,7 +164,8 @@ final class ComposerModel {
     var room: Int { max(0, AttachmentPolicy.maxCount - items.count { !$0.staysBehind }) }
     /// One didn't go up, and the message waits for you to try again or to take it away.
     var hasFailed: Bool { items.contains { $0.state == .failed } }
-    var canSend: Bool { !hasFailed && (!text.isBlank || items.contains { !$0.staysBehind }) }
+    var hasMessageContent: Bool { !text.isBlank || items.contains { !$0.staysBehind } }
+    var canSend: Bool { !hasFailed && hasMessageContent }
     /// The message as it stands, saved or sent.
     private var words: ComposerText { aside?.text ?? text }
 

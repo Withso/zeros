@@ -256,7 +256,7 @@ final class ComposerTextInput: UITextView {
     /// Six lines. With the largest letters fewer: the whole field, with its edges and its row of buttons, takes at most
     /// half of the screen.
     var tallest: CGFloat {
-        let rest = 14 + 12 + ComposerSize.button + 10
+        let rest = ComposerSize.wordsTop + ComposerSize.belowWords
         return min(CGFloat(ComposerSize.lines) * style.line, (window?.bounds.height ?? .infinity) / 2 - rest)
     }
 

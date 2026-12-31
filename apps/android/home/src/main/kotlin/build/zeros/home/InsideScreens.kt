@@ -51,6 +51,8 @@ import build.zeros.design.ZerosTab
 import build.zeros.design.ZerosTabBar
 import build.zeros.design.ZerosTopBar
 import build.zeros.design.ZerosType
+import build.zeros.home.create.NewSessionScreen
+import build.zeros.home.create.SessionEditor
 import kotlinx.coroutines.delay
 import java.time.ZonedDateTime
 
@@ -59,6 +61,9 @@ import java.time.ZonedDateTime
 internal fun InsideScreens(
     place: HomePlace.Inside,
     page: Page,
+    editor: SessionEditor?,
+    home: build.zeros.core.home.OrganizationHome?,
+    onPending: (String) -> Unit,
     onPage: (Page) -> Unit,
     /** Off while a menu or Settings takes Back. */
     takesBack: Boolean,
@@ -70,6 +75,7 @@ internal fun InsideScreens(
     /** Null as long as the app can't open a workspace. */
     onOpen: ((String) -> Unit)?,
 ) {
+    var dictate by rememberSaveable { mutableStateOf(false) }
     val now = rememberNow(clock)
     val icons = rememberUpdatedState(place.icons)
     val scope = rememberCoroutineScope()
@@ -108,6 +114,22 @@ internal fun InsideScreens(
                         ReorderScreen(place, now, actions) { onPage(Page.Home) }
                     }
 
+                    Page.Create -> {
+                        if (editor != null && home != null) {
+                            NewSessionScreen(
+                                editor,
+                                home,
+                                place.organization,
+                                takesBack && page == Page.Create,
+                                dictate,
+                                { dictate = false },
+                                onPending,
+                            ) {
+                                onPage(Page.Home)
+                            }
+                        }
+                    }
+
                     Page.Home -> {
                         HomeScreen(
                             place = place,
@@ -120,7 +142,23 @@ internal fun InsideScreens(
                             profile = profile,
                             onViewMenu = onViewMenu,
                             onOpen = open,
-                            onCompose = { notYetTaps++ },
+                            creating = editor?.state,
+                            onPending = onPending,
+                            draft =
+                                editor
+                                    ?.field
+                                    ?.current
+                                    ?.words
+                                    ?.text
+                                    .orEmpty(),
+                            onCompose = { voice ->
+                                if (editor == null) {
+                                    notYetTaps++
+                                } else {
+                                    dictate = voice
+                                    onPage(Page.Create)
+                                }
+                            },
                             onSearch = { onPage(Page.Search) },
                         )
                     }

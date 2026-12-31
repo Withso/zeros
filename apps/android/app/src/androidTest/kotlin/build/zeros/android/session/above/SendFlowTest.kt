@@ -23,6 +23,7 @@ import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleMessages.agent
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
+import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceState
 import build.zeros.core.composer.Draft
@@ -145,6 +146,11 @@ class SendFlowTest : AboveFlow() {
         press("Stop the agent")
         app.waitUntil { chat.state == LiveState.Idle }
         waitFor(hasText("Paused after Stop"))
+        app.closeKeyboard()
+        compose.mainClock.advanceTimeBy(600)
+        Screenshots.save(compose.pictureWithDialogs(), "waiting-paused")
+        compose.runOnIdle { app.fontScale = 2f }
+        Screenshots.save(compose.pictureWithDialogs(), "waiting-paused-large")
         assertEquals(1, prompts.size)
         press("Resume")
         app.waitUntil { prompts.size == 2 }

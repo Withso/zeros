@@ -189,6 +189,7 @@ nonisolated struct TurnChange: Equatable, Sendable {
     var kind: ChangedFile.Kind
     var added: Int
     var removed: Int
+    var hasLineCounts = true
 
     /// The file's name, as the row shows it.
     var file: String { SessionStepWords.name(path) }
@@ -200,7 +201,7 @@ nonisolated struct TurnChange: Equatable, Sendable {
             let files = SessionDiff(step)?.files ?? []
             // A deleted or moved file has no lines to show, but it is a change.
             guard !files.isEmpty else {
-                for path in SessionStepFiles.paths(step) { change(&changes, path, step.toolKind == "delete" ? .deleted : .modified) }
+                for path in SessionStepFiles.paths(step) { change(&changes, path, step.toolKind == "delete" ? .deleted : .modified, counted: false) }
                 continue
             }
             for file in files {
@@ -220,12 +221,13 @@ nonisolated struct TurnChange: Equatable, Sendable {
         return changes
     }
 
-    private static func change(_ changes: inout [TurnChange], _ path: String, _ kind: ChangedFile.Kind, added: Int = 0, removed: Int = 0) {
+    private static func change(_ changes: inout [TurnChange], _ path: String, _ kind: ChangedFile.Kind, added: Int = 0, removed: Int = 0, counted: Bool = true) {
         guard let index = changes.firstIndex(where: { $0.path == path }) else {
-            return changes.append(TurnChange(path: path, kind: kind, added: added, removed: removed))
+            return changes.append(TurnChange(path: path, kind: kind, added: added, removed: removed, hasLineCounts: counted))
         }
         // A file that came and went in one turn left nothing.
         if changes[index].kind == .added, kind == .deleted { changes.remove(at: index); return }
+        changes[index].hasLineCounts = changes[index].hasLineCounts && counted
         changes[index].added += added
         changes[index].removed += removed
         // A new file stays new while the agent works on it, and an edit doesn't undo a new name.

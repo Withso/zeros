@@ -134,7 +134,7 @@ class WaitingUploadTest : AboveFlow() {
     private val post = "POST /v1/cloud-v2/workspaces/{id}/prompts"
     private val history = "POST /v1/cloud-v2/workspaces/{id}/history"
 
-    private fun shareOffline() {
+    private fun shareOffline(withText: Boolean = true) {
         val file = otherApp.offer(ByteArray(4000), "notes.md", "text/markdown")
         val share =
             Intent(Intent.ACTION_SEND)
@@ -146,7 +146,23 @@ class WaitingUploadTest : AboveFlow() {
             app.share.take(share)
         }
         waitFor(hasText("notes.md"))
-        write("Read this")
+        if (withText) write("Read this")
+    }
+
+    @Test
+    fun anOfflineAttachmentAloneCanBeEditedByHoldingItsName() {
+        open()
+        shareOffline(withText = false)
+        press("Send")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        waitFor(hasText("notes.md") and waitingMessage)
+        holdWaitingMessage()
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        waitFor(hasText("notes.md"))
+        field.assertTextContains("")
+        assertTrue(prompts.isEmpty())
     }
 
     @Test
@@ -306,7 +322,7 @@ class WaitingUploadTest : AboveFlow() {
         press("Send")
         app.closeKeyboard()
         waitFor(hasText("Waiting for connection"))
-        press("More for this message")
+        holdWaitingMessage()
         press("Edit")
         waitFor(hasText("Editing queued message"))
         waitFor(hasText("notes.md"))
@@ -315,7 +331,7 @@ class WaitingUploadTest : AboveFlow() {
         press("Save")
         app.closeKeyboard()
         waitFor(hasText("Waiting for connection"))
-        press("More for this message")
+        holdWaitingMessage()
         press("Delete")
         waitFor(hasText("Message deleted"))
         send("Only this")
@@ -355,7 +371,7 @@ class WaitingUploadTest : AboveFlow() {
         waitFor(hasText("Waiting for connection"))
         send("Then this")
         app.closeKeyboard()
-        waitFor(hasText("2 queued messages"))
+        waitFor(hasText("Then this") and !hasSetTextAction())
         AboveStage(compose).screenshot("session-089")
         assertTrue(texts.isEmpty())
         assertEquals(1, scheduled)
@@ -622,6 +638,13 @@ class WaitingUploadTest : AboveFlow() {
         compose.mainClock.advanceTimeBy(1200)
         compose.onNodeWithText("Undo", useUnmergedTree = true).performClick()
         finish()
+        val address = home.chats.open(workspace.id, id).address
+        app.waitUntil {
+            app.drafts[address]
+                .tiles
+                .singleOrNull()
+                ?.state is TileState.Ready
+        }
         val rows =
             home
                 .desk(workspace.id, id)

@@ -46,9 +46,9 @@ class ToolsFlowTest : AboveFlow() {
 
     private fun newChat() {
         open()
-        press("More")
-        press("New chat")
+        send("/clear")
         waitFor(hasText("zeros · New chat"))
+        assertEquals(0, prompts.size)
         tools()
     }
 

@@ -315,7 +315,20 @@ private fun LazyListScope.lines(
             Modifier
                 .padding(top = gap(line.gap))
                 .graphicsLayer { alpha = appear.value * strength },
-        ) { Line(line, place, actions, held, parts) }
+        ) {
+            val note = LocalOpeningNote.current
+            if (note != null && actions is OpenedChat && actions.id == note.chatId &&
+                !state.hasOlder && !state.isMissingOlder && line.item is Asked &&
+                line.item === chat.page.items.firstOrNull { it is Asked }
+            ) {
+                Column {
+                    Line(line, place, actions, held, parts)
+                    note.content()
+                }
+            } else {
+                Line(line, place, actions, held, parts)
+            }
+        }
     }
 }
 
