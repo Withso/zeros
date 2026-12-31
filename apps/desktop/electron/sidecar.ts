@@ -37,7 +37,7 @@ import { secretsFilePath, getSecret, hasSecret, setSecret } from "./secret-store
 import { agentGitCredentials, githubCredentialStore, hostedDevGithubReferencesEnabled } from "./github-auth-runtime";
 import type { AgentGitCredentials } from "./github-agent-credentials";
 import { requestCloudGithub } from "./cloud-github-client";
-import { getValidSessionForMain, onMainAuthSessionChanged, tryGetSessionUserForMain } from "./ipc/commands/auth-session";
+import { getValidSessionForMain, onMainAuthAccountChanged, tryGetSessionUserForMain } from "./ipc/commands/auth-session";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { controlPlaneFetch } from "./control-plane-fetch";
 import { McpControlClient, MCP_CONTROL_MAX_BYTES, mcpResolveFeatures, persistMcpVaultControl } from "./mcp-control-client";
@@ -1410,7 +1410,7 @@ async function doSpawnEngine(
   };
   const mcpControl = new McpControlClient({
     session: getValidSessionForMain, baseUrl: controlPlaneBaseUrl, fetch: controlPlaneFetch,
-    onSessionChanged: onMainAuthSessionChanged,
+    onSessionChanged: onMainAuthAccountChanged,
     admitRepository: async ({ organizationId, repository }) => {
       const { refreshGithubAppCredential, restoreDevGithubBinding } = await import("./github-app-flow");
       const [owner, name] = repository.split("/");

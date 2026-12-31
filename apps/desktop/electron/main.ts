@@ -164,6 +164,8 @@ import {
   getAccessTokenReplacingForMain,
   getProductAccountIdForMain,
   getSessionUserForMain,
+  initialMainAuthIdentity,
+  onMainAuthIdentityChanged,
   tryGetSessionUserForMain,
   getValidSessionForMain,
   onMainAuthSessionChanged,
@@ -1240,11 +1242,13 @@ app.whenReady().then(async () => {
   // Install the native app menu (File > Open Folder, Edit, View, etc).
   // Safe to call before the window exists — macOS associates the
   // menu with the app, not a specific window.
-  function syncAppMenuSession(): void {
-    if (IS_LOCAL_DEVELOPMENT) return;
-    setAppMenuSignedIn(!!tryGetSessionUserForMain());
+  if (!IS_LOCAL_DEVELOPMENT) {
+    setAppMenuSignedIn(!!initialMainAuthIdentity());
+    app.once("will-quit", onMainAuthIdentityChanged(user => {
+      setAppMenuSignedIn(!!user);
+      emitEvent("auth-store-changed", {});
+    }));
   }
-  syncAppMenuSession();
   installAppMenu();
 
   // macOS "About Zeros" panel — drop the legacy copyright line, which carried
@@ -2038,10 +2042,8 @@ app.whenReady().then(async () => {
     powerMonitor.on("unlock-screen", onUnlock);
 
     const disposeGithubSessionSync = onMainAuthSessionChanged(async () => {
-      syncAppMenuSession();
       signInNotices.sessionChanged();
       accountStreamSessionChanged();
-      emitEvent("auth-store-changed", {});
       void authSecurityMonitor.revalidate("session_changed", true);
       // Withdraw the previous account's App token at once; the swap below can
       // wait behind a GitHub refresh before this account's connection is ready.
@@ -2147,10 +2149,15 @@ app.whenReady().then(async () => {
         void pushProviderCredentialsToEngine().catch(() => {});
       }
       if (changedAccounts.includes("auth-session:tokens")) {
-        syncAppMenuSession();
-        emitEvent("auth-store-changed", {});
-        void pushGithubCredentialToEngine();
-        void scheduleGithubAppRefresh();
+        const previous = initialMainAuthIdentity();
+        const user = tryGetSessionUserForMain();
+        if (user !== undefined) {
+          // A sibling refresh can replace the token without changing identity.
+          if (previous !== undefined && previous?.accountId === user?.accountId && previous?.sessionId === user?.sessionId)
+            emitEvent("auth-store-changed", {});
+          void pushGithubCredentialToEngine();
+          void scheduleGithubAppRefresh();
+        }
       }
       if (changedAccounts.some(isGithubCredentialAccount)) {
         void handleSharedGithubCredentialChange();

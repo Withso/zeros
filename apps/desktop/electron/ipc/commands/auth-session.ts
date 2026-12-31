@@ -93,7 +93,7 @@ function savedSignInLost(signedIn: boolean): boolean {
 function announceLostSignIn(): void {
   if (lossAnnounced || !savedSignInLost(false)) return;
   lossAnnounced = true;
-  notifySessionChanged();
+  confirmIdentity(null);
 }
 
 /** Serializes refresh rotation with every write that moves a session. */
@@ -164,12 +164,73 @@ async function drainSessionRetirementsForQuit(): Promise<void> {
   } finally { clearTimeout(timer); }
 }
 
-let awaitingSessionRead = false;
-let notifyingSession = false;
+export type SessionIdentity = Pick<MainAuthSession, "accountId" | "sessionId"> | null;
+type IdentityListener = (identity: SessionIdentity, previous: SessionIdentity | undefined) => void;
+const identityListeners = new Set<IdentityListener>();
+let confirmed: SessionIdentity | undefined;
+let unreadable = false;
+let retry: ReturnType<typeof setTimeout> | undefined;
+const FIRST_RETRY_MS = 1_000;
+const MAX_RETRY_MS = 60_000;
+let retryDelay = FIRST_RETRY_MS;
 
-function notifySessionChanged(): void {
-  awaitingSessionRead = false;
-  notifyingSession = true;
+// Permission repairs need not produce a file event. Only a cold start needs
+// its own retry. Once bound, normal reads (including focus) resume observation.
+function retryStartupRead(): void {
+  if (retry || confirmed !== undefined || !identityListeners.size || !unreadable) return;
+  retry = setTimeout(() => {
+    retry = undefined;
+    retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS);
+    tryGetSessionUserForMain();
+  }, retryDelay);
+  retry.unref?.();
+}
+
+/** For launch wiring only. Authorization always reads the store. */
+export function initialMainAuthIdentity(): SessionIdentity | undefined {
+  if (confirmed === undefined && !unreadable) tryGetSessionUserForMain();
+  return confirmed;
+}
+
+export function mainAuthUnreadable(): boolean { return unreadable; }
+
+export function onMainAuthIdentityChanged(listener: IdentityListener): () => void {
+  identityListeners.add(listener);
+  retryStartupRead();
+  return () => {
+    identityListeners.delete(listener);
+    if (!identityListeners.size) {
+      clearTimeout(retry);
+      retry = undefined;
+    }
+  };
+}
+
+/** Only a change of account retires the engine's organization agents. */
+export function onMainAuthAccountChanged(listener: () => void): () => void {
+  return onMainAuthIdentityChanged((next, previous) => {
+    if (previous !== undefined && previous?.accountId !== next?.accountId) listener();
+  });
+}
+
+function confirmIdentity(user: SessionIdentity): void {
+  const previous = confirmed;
+  const recovering = unreadable;
+  unreadable = false;
+  clearTimeout(retry);
+  retry = undefined;
+  retryDelay = FIRST_RETRY_MS;
+  // Never retain or dispatch the tokens that can accompany a store read.
+  const next = user && { accountId: user.accountId, sessionId: user.sessionId };
+  confirmed = next;
+  const sameAccount = previous !== undefined && previous?.accountId === next?.accountId;
+  if (previous === undefined && !recovering) return;
+  if (sameAccount && previous?.sessionId === next?.sessionId) return;
+  for (const listener of identityListeners) {
+    try { listener(next, previous); }
+    catch { console.warn("[auth] identity listener failed"); }
+  }
+  if (previous === undefined || (recovering && sameAccount)) return;
   for (const listener of sessionChangeListeners) {
     try {
       void Promise.resolve(listener()).catch((error) => {
@@ -187,7 +248,6 @@ function notifySessionChanged(): void {
       );
     }
   }
-  notifyingSession = false;
 }
 
 /** Main-only lifecycle hook. Renderer code cannot register listeners here. */
@@ -205,10 +265,17 @@ function readTokenSnapshot(): StoredTokenSnapshot | null {
 }
 
 function readTokens(): StoredTokens | null {
-  const tokens = readTokenSnapshot()?.tokens ?? null;
-  // A permission repair need not change the file. The next normal read
-  // (including the security monitor's focus check) wakes the same listeners.
-  if (awaitingSessionRead && !notifyingSession) notifySessionChanged();
+  let tokens: StoredTokens | null;
+  try {
+    tokens = readTokenSnapshot()?.tokens ?? null;
+  } catch (error) {
+    if (error instanceof SecretStoreReadError) {
+      unreadable = true;
+      retryStartupRead();
+    }
+    throw error;
+  }
+  if (unreadable || confirmed === undefined) confirmIdentity(tokens);
   return tokens;
 }
 
@@ -274,7 +341,7 @@ export async function persistWorkOSSession(
   for (const tokens of retired) {
     if (tokens.accountId !== next.accountId || tokens.sessionId !== next.sessionId) notifySessionRetired(tokens);
   }
-  notifySessionChanged();
+  confirmIdentity(next);
   notifyAccountsLeft();
   for (const tokens of retired) void revokeRetiredSession(tokens);
 }
@@ -451,7 +518,7 @@ async function getValidSessionFromTokens(
     if (removed) {
       const retired = parseStoredTokenSnapshot(outcome.expectedRaw!)?.tokens;
       if (retired) notifySessionRetired(retired);
-      notifySessionChanged();
+      confirmIdentity(null);
     }
     const latest = readTokens();
     return latest ? toMainSession(latest) : null;
@@ -492,24 +559,14 @@ export function getSessionUserForMain(): Omit<
  * leaves startup consumers unbound until the next successful read. */
 export function tryGetSessionUserForMain(): ReturnType<typeof getSessionUserForMain> | undefined {
   try {
-    return getSessionUserForMain();
+    const user = getSessionUserForMain();
+    if (confirmed === undefined || confirmed?.accountId !== user?.accountId || confirmed?.sessionId !== user?.sessionId)
+      confirmIdentity(user);
+    return user;
   } catch (error) {
     if (!(error instanceof SecretStoreReadError)) throw error;
-    awaitingSessionRead = true;
     return undefined;
   }
-}
-
-/** Another account or session closes direct sockets. A token refresh does not. */
-export function onMainAuthIdentityChanged(reset: () => void): () => void {
-  let current = tryGetSessionUserForMain();
-  return onMainAuthSessionChanged(() => {
-    const next = tryGetSessionUserForMain();
-    if (next === undefined) return;
-    const changed = current?.accountId !== next?.accountId || current?.sessionId !== next?.sessionId;
-    current = next;
-    if (changed) reset();
-  });
 }
 
 /** Durable product/integration owner: the `/v1/me` account UUID. */
@@ -536,7 +593,7 @@ export function clearWorkOSSessionAfterServerRevocation(expected: {
     return false;
   }
   const removed = replaceSecretIfUnchanged(TOKENS_KEY, snapshot.raw, null);
-  if (removed) { notifySessionRetired(snapshot.tokens); notifySessionChanged(); }
+  if (removed) { notifySessionRetired(snapshot.tokens); confirmIdentity(null); }
   return removed;
 }
 
@@ -593,7 +650,7 @@ function clearCapturedSession(
       if (removed) retired = latest.tokens;
     }
   }
-  if (removed) { if (retired) notifySessionRetired(retired); notifySessionChanged(); }
+  if (removed) { if (retired) notifySessionRetired(retired); confirmIdentity(null); }
   return removed;
 }
 
@@ -663,7 +720,7 @@ export const authClearSession: CommandHandler = async (args) => {
   }
   // Nothing readable is signed in; clear whatever the entry holds.
   deleteSecret(TOKENS_KEY);
-  notifySessionChanged();
+  confirmIdentity(null);
   return true;
 };
 
@@ -687,8 +744,8 @@ export interface SignedInAccount {
 export function listSignedInAccountsForMain(): SignedInAccount[] {
   if (IS_LOCAL_DEVELOPMENT) return [];
   const values = readSessionEntries();
-  if (awaitingSessionRead && !notifyingSession) notifySessionChanged();
   const active = parseStoredTokenSnapshot(values[TOKENS_KEY])?.tokens;
+  if (unreadable) confirmIdentity(active ?? null);
   const activeId = active ? active.accountId ?? active.sub : null;
   const accounts: SignedInAccount[] = active
     ? [{ accountId: activeId!, email: active.email, name: active.name, active: true }]
@@ -751,6 +808,7 @@ export async function switchWorkOSAccount(
   options: { onlyIfSignedOut?: boolean } = {},
 ): Promise<SwitchAccountOutcome> {
   if (IS_LOCAL_DEVELOPMENT) return "unavailable";
+  let selected: SessionIdentity = null;
   const outcome = await withCrossProcessFileLock(sessionLockPath(), async (): Promise<SwitchAccountOutcome> => {
     const values = readSessionEntries();
     const active = parseStoredTokenSnapshot(values[TOKENS_KEY])?.tokens;
@@ -783,9 +841,10 @@ export async function switchWorkOSAccount(
         [PARKED_KEY]: serializeParkedSessions(parked),
       };
     });
+    selected = target;
     return "switched";
   }, SESSION_LOCK_OPTIONS);
-  if (outcome === "switched" || outcome === "signed_out") notifySessionChanged();
+  if (outcome === "switched") confirmIdentity(selected);
   return outcome;
 }
 

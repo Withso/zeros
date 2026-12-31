@@ -6,7 +6,7 @@ import { app, BrowserWindow, Notification, powerMonitor, shell, type IpcMainInvo
 import type { NotifyUserEvent } from "@zeros/protocol/notify-user";
 import { emitEvent, getMainWindow, showMainWindow } from "../ipc/events";
 import { setCommand } from "../ipc/router";
-import { getSessionUserForMain, onMainAuthSessionChanged, tryGetSessionUserForMain } from "../ipc/commands/auth-session";
+import { getSessionUserForMain, initialMainAuthIdentity, mainAuthUnreadable, onMainAuthIdentityChanged } from "../ipc/commands/auth-session";
 import { NotifyUserCenter } from "./center";
 import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, NOTIFY_USER_TOAST_EVENT, notifyUserBody, notifyUserViewKey, type AgentNotificationKind, type LocalAgentNotice, type NotifyUserChat, type NotifyUserTarget } from "../../shared/notify-user";
 import { AUTO_FIX_WORDS } from "../../shared/auto-fix";
@@ -40,11 +40,9 @@ export function installNotifyUser(): {
 } {
   const mac = process.platform === "darwin";
   const profile = mac ? app.getPath("userData") : null;
-  const readAccount = () => {
-    const user = tryGetSessionUserForMain();
-    return user && user.accountId;
-  };
-  let account = readAccount();
+  const initial = initialMainAuthIdentity();
+  let account = initial && initial.accountId;
+  const accountUnavailable = () => account === undefined || mainAuthUnreadable();
   let accountRevision = 0;
   const hash = (value: string) => createHash("sha256").update(value).digest("base64url");
   // Only scoped IDs are safe to remove after a restart. Older alerts have no account or app profile.
@@ -81,7 +79,7 @@ export function installNotifyUser(): {
   };
   const show = async (target: NotifyUserTarget, workspaceName: string, body: string, turnKey?: string,
     needless = () => center.isInFocusedView(target), burst?: AgentNotificationKind): Promise<boolean> => {
-    if (account === undefined || !agentNotificationsEnabled() || needless()) return false;
+    if (accountUnavailable() || !agentNotificationsEnabled() || needless()) return false;
     const key = notifyUserViewKey(target);
     const turn = turnKey ? JSON.stringify([key, turnKey]) : null;
     if (turn && shownTurns.has(turn)) return false;
@@ -90,7 +88,7 @@ export function installNotifyUser(): {
     const permission = await macNotificationPermission().catch(() => "unknown");
     if (pending.get(key) !== attempt) return false;
     pending.delete(key);
-    if (permission === "denied" || permission === "not-determined" || needless() || !Notification.isSupported()) return false;
+    if (mainAuthUnreadable() || permission === "denied" || permission === "not-determined" || needless() || !Notification.isSupported()) return false;
     if (burst && "chatId" in target && bursts.joins(burst, target.chatId)) {
       if (turn) rememberTurn(turn);
       return true;
@@ -116,11 +114,11 @@ export function installNotifyUser(): {
   const offerToasts = () => { if (toasts.length > 0 && inFront()) emitEvent(NOTIFY_USER_TOAST_EVENT, null); };
   /** Either a notification or, when Zeros is in front or may not show one, a toast. Never both, and never again. */
   const sayOnce = async (target: NotifyUserTarget, workspaceName: string, text: string, about: string): Promise<void> => {
-    if (account === undefined || shownTurns.has(about)) return;
+    if (accountUnavailable() || shownTurns.has(about)) return;
     const revision = accountRevision;
     rememberTurn(about);
     if (await show(target, workspaceName, text, undefined, inFront).catch(() => false)) return;
-    if (revision !== accountRevision) return;
+    if (mainAuthUnreadable() || revision !== accountRevision) return;
     toasts.push(text);
     offerToasts();
   };
@@ -157,7 +155,7 @@ export function installNotifyUser(): {
 
   // A notification names one account's chat; it must not stay clickable, or
   // open that chat in the window, after another account signs in.
-  const syncAccount = (next: string | null | undefined) => {
+  const syncAccount = (next: string | null) => {
     if (next === account) return;
     if (mac) center.setChatsInView([]);
     account = next;
@@ -169,7 +167,7 @@ export function installNotifyUser(): {
     badgeCount = 0;
     applyBadge();
   };
-  const stopSessionWatch = onMainAuthSessionChanged(() => syncAccount(readAccount()));
+  const stopSessionWatch = onMainAuthIdentityChanged(user => syncAccount(user && user.accountId));
 
   const remote: RemoteNoticeSink = {
     show: ({ chatId, workspaceName, kind, about }) => {
@@ -244,7 +242,7 @@ export function installNotifyUser(): {
   /** The bridge path: an attached app saw the worker's `attention` update. */
   setCommand("notify_user_attention", (args, event) => {
     requireMainFrame(event);
-    if (account === undefined) return false;
+    if (accountUnavailable()) return false;
     if (typeof args.notificationId !== "string" || !UUID.test(args.notificationId) || typeof args.workspaceId !== "string" || !UUID.test(args.workspaceId))
       throw new Error("Invalid notification.");
     const organizationId = args.organizationId;
@@ -302,7 +300,7 @@ export function installNotifyUser(): {
   };
   setCommand("notify_user_view", (args, event) => {
     const win = requireMainFrame(event);
-    if (account === undefined || mac && app.isPackaged && args.accountId !== account) return false;
+    if (accountUnavailable() || (mac && app.isPackaged && args.accountId !== account)) return false;
     if (!Array.isArray(args.chats) || args.chats.length > 64) throw new Error("Invalid chats in view.");
     const keys = args.chats.map(chat => text(chat, 600));
     const ready = args.ready ?? keys;
@@ -347,7 +345,7 @@ export function installNotifyUser(): {
   });
   return {
     receiveDevice: event => {
-      if (account === undefined) return;
+      if (accountUnavailable()) return;
       // Ids and the kind only: never the title or the message.
       console.info(`[notify-user] received id=${event.notificationId.slice(0, 8)} workspace=${event.workspace.id.slice(0, 8)} kind=${event.kind}`);
       const createdAt = Date.parse(event.createdAt);

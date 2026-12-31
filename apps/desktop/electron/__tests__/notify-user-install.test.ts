@@ -57,10 +57,15 @@ vi.mock("../ipc/events", () => ({ emitEvent: vi.fn(), getMainWindow: () => h.win
 vi.mock("../ipc/router", () => ({ setCommand: (name: string, run: (args: Record<string, unknown>, event: unknown) => unknown) => { h.commands.set(name, run); } }));
 vi.mock("../ipc/commands/auth-session", () => ({
   getSessionUserForMain: vi.fn(() => h.account ? { accountId: h.account, sub: "subject-" + h.account, sessionId: `${h.account}-session` } : null),
-  tryGetSessionUserForMain: () => getSessionUserForMain(),
+  initialMainAuthIdentity: () => getSessionUserForMain(),
+  mainAuthUnreadable: () => false,
+  onMainAuthIdentityChanged: (listener: (user: unknown) => void) => {
+    const sync = () => listener(getSessionUserForMain());
+    h.listeners.add(sync);
+    return () => h.listeners.delete(sync);
+  },
   getValidAccessTokenForMain: vi.fn(),
   onBeforeMainSignOut: () => () => {},
-  onMainAuthSessionChanged: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); },
 }));
 
 import { getSessionUserForMain } from "../ipc/commands/auth-session";
