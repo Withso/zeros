@@ -16,6 +16,8 @@ import build.zeros.core.asks.FollowUp
 import build.zeros.core.asks.Form
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.PlanResult
+import build.zeros.core.asks.WaitingAsk
+import build.zeros.core.asks.wordsIn
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Writers
@@ -321,12 +323,7 @@ public class ChatDesk internal constructor(
                 scope.launch { send(it) }
             }
         }
-        scope.launch {
-            asks.returned.collect {
-                val text = AttachmentPolicy.withNames(it)
-                mutableEvents.trySend(DeskEvent.Returned(text, hadFiles = text != it))
-            }
-        }
+        scope.launch { asks.returned.collect(::giveBack) }
         return visit
     }
 
@@ -425,28 +422,47 @@ public class ChatDesk internal constructor(
 
     // What the person does
 
+    private fun giveBack(words: String) {
+        val text = AttachmentPolicy.withNames(words)
+        mutableEvents.trySend(DeskEvent.Returned(text, hadFiles = text != words))
+    }
+
     /** Does nothing while the ask has an answer on its way. */
     public fun answer(
         askId: String,
         answer: Answer,
+        expected: WaitingAsk? =
+            state.value.asks.waiting
+                .find { it.ask.id == askId },
     ) {
         scope.launch {
-            val asks = visit?.asks ?: return@launch
-            // Also one from an earlier start of the app. Without one, the words of the answer come back.
             val waiting = shownAsks().waiting.find { it.ask.id == askId }
+            if (expected != null && waiting != expected) {
+                if (waiting?.ask != expected.ask || waiting.delivery != Delivery.Answering(answer)) {
+                    expected.ask.wordsIn(answer)?.let(::giveBack)
+                }
+                return@launch
+            }
+            val asks = visit?.asks ?: return@launch
             if (waiting?.delivery is Delivery.Answering) return@launch
             waiting
                 ?.ask
                 ?.agent
                 ?.known
                 ?.let { askers[askId] = it }
-            asks.answer(askId, answer)
+            asks.answer(askId, answer, waiting)
         }
     }
 
     /** Sends the answer that didn't arrive once more. */
-    public fun retry(askId: String) {
+    public fun retry(
+        askId: String,
+        expected: WaitingAsk? =
+            state.value.asks.waiting
+                .find { it.ask.id == askId },
+    ) {
         scope.launch {
+            if (expected == null || expected.ask.id != askId || expected !in shownAsks().waiting) return@launch
             val asks = visit?.asks ?: return@launch
             val isKnown =
                 asks.state.value.waiting
@@ -455,7 +471,7 @@ public class ChatDesk internal constructor(
                 sender.state.value.decisions
                     .find { it.decision.askId == askId && it.isStuck }
             if (isKnown || stuck == null) {
-                asks.retry(askId)
+                asks.retry(askId, expected)
             } else if (asks.state.value.waiting
                     .any { it.ask.id == askId }
             ) {
