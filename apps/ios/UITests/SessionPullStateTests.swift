@@ -165,9 +165,11 @@ final class SessionPullStateTests: SessionCase {
         shoot(app, "status-checks-folded", settled: app.buttons["group-failed"])
         app.navigationBars["Checks"].buttons.element(boundBy: 0).tap()
         app.buttons["Close"].firstMatch.tap()
+        let composer = app.buttons["composer-field"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
         let field = app.textViews["composer-text"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
         field.press(forDuration: 1)
         let paste = app.descendants(matching: .any)["Paste"].firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 5))
