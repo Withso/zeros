@@ -313,6 +313,34 @@ class ComposerFlowTest {
     }
 
     @Test
+    fun anEditWaitsForUnknownSizesAndAcceptsAnEmptyFile() {
+        val saved = mutableListOf<Draft>()
+        val bytes = "Nobody said how long it is".encodeToByteArray()
+        onMain { composer.edit(MessageToChange("m1", Draft(Words("First")), onSave = { _, _, _ -> true })) }
+        onMain {
+            // A second edit takes over before the first collector finishes.
+            composer.edit(
+                MessageToChange("m1", Draft(Words("Read")), onSave = { draft, _, _ ->
+                    saved += draft
+                    true
+                }),
+            )
+            composer.add(
+                listOf(
+                    desk.other.offer(bytes, "notes.txt", "text/plain", null),
+                    desk.other.offer(byteArrayOf(), "empty.txt", "text/plain", null),
+                ),
+            )
+        }
+        waitFor { tiles.size == 2 && tiles.all { it.state is TileState.Ready } }
+        assertArrayEquals(bytes, desk.workspace.files["notes.txt"])
+        assertArrayEquals(byteArrayOf(), desk.workspace.files["empty.txt"])
+        onMain { composer.send() }
+        waitFor { saved.isNotEmpty() }
+        assertEquals(listOf(26L, 0L), saved.single().tiles.map { (it.content as TileContent.File).size })
+    }
+
+    @Test
     fun whatArrivesIsTheCopy() {
         val photo = photo()
         onMain {
