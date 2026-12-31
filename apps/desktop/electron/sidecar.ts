@@ -37,7 +37,7 @@ import { secretsFilePath, getSecret, hasSecret, setSecret } from "./secret-store
 import { agentGitCredentials, githubCredentialStore, hostedDevGithubReferencesEnabled } from "./github-auth-runtime";
 import type { AgentGitCredentials } from "./github-agent-credentials";
 import { requestCloudGithub } from "./cloud-github-client";
-import { getProductAccountIdForMain, getValidSessionForMain, onMainAuthSessionChanged } from "./ipc/commands/auth-session";
+import { getValidSessionForMain, onMainAuthSessionChanged, tryGetSessionUserForMain } from "./ipc/commands/auth-session";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { controlPlaneFetch } from "./control-plane-fetch";
 import { McpControlClient, MCP_CONTROL_MAX_BYTES, mcpResolveFeatures, persistMcpVaultControl } from "./mcp-control-client";
@@ -1834,10 +1834,9 @@ export async function pushGithubCredentialToEngine(): Promise<void> {
   } catch {
     credential = null;
   }
-  const engineCredential = githubCredentialForEngine(
-    credential,
-    IS_LOCAL_DEVELOPMENT ? null : getProductAccountIdForMain(),
-  );
+  const user = tryGetSessionUserForMain();
+  // A null owner admits unscoped credentials, so an unknown owner must withhold them too.
+  const engineCredential = user === undefined ? null : githubCredentialForEngine(credential, user?.accountId ?? null);
   let agentCredentials: AgentGitCredentials = "zeros";
   try {
     agentCredentials = agentGitCredentials.current();

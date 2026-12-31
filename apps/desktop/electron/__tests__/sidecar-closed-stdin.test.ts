@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { errorMonitor } from "node:events";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -42,7 +42,11 @@ exec sleep 15
     // Observe the real pipe failure without handling the error on main's behalf.
     const broken = vi.fn();
     child.stdin!.once(errorMonitor, broken);
-    await pushGithubCredentialToEngine();
+    const unreadable = join(home.dir, "secrets.json");
+    vi.stubEnv("ZEROS_SHARED_SECRETS_DIR", home.dir);
+    mkdirSync(unreadable);
+    await expect(pushGithubCredentialToEngine()).resolves.toBeUndefined();
+
     await vi.waitFor(() => expect(broken).toHaveBeenCalledWith(expect.objectContaining({ code: "EPIPE" })));
     expect(child.exitCode).toBeNull();
   } finally {

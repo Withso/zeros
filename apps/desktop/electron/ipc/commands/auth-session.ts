@@ -164,7 +164,12 @@ async function drainSessionRetirementsForQuit(): Promise<void> {
   } finally { clearTimeout(timer); }
 }
 
+let awaitingSessionRead = false;
+let notifyingSession = false;
+
 function notifySessionChanged(): void {
+  awaitingSessionRead = false;
+  notifyingSession = true;
   for (const listener of sessionChangeListeners) {
     try {
       void Promise.resolve(listener()).catch((error) => {
@@ -182,6 +187,7 @@ function notifySessionChanged(): void {
       );
     }
   }
+  notifyingSession = false;
 }
 
 /** Main-only lifecycle hook. Renderer code cannot register listeners here. */
@@ -199,7 +205,11 @@ function readTokenSnapshot(): StoredTokenSnapshot | null {
 }
 
 function readTokens(): StoredTokens | null {
-  return readTokenSnapshot()?.tokens ?? null;
+  const tokens = readTokenSnapshot()?.tokens ?? null;
+  // A permission repair need not change the file. The next normal read
+  // (including the security monitor's focus check) wakes the same listeners.
+  if (awaitingSessionRead && !notifyingSession) notifySessionChanged();
+  return tokens;
 }
 
 /** WorkOS install accepts only a session already verified in Electron main and
@@ -478,6 +488,30 @@ export function getSessionUserForMain(): Omit<
   return user;
 }
 
+/** Only a confirmed empty store means signed out. An unavailable store
+ * leaves startup consumers unbound until the next successful read. */
+export function tryGetSessionUserForMain(): ReturnType<typeof getSessionUserForMain> | undefined {
+  try {
+    return getSessionUserForMain();
+  } catch (error) {
+    if (!(error instanceof SecretStoreReadError)) throw error;
+    awaitingSessionRead = true;
+    return undefined;
+  }
+}
+
+/** Another account or session closes direct sockets. A token refresh does not. */
+export function onMainAuthIdentityChanged(reset: () => void): () => void {
+  let current = tryGetSessionUserForMain();
+  return onMainAuthSessionChanged(() => {
+    const next = tryGetSessionUserForMain();
+    if (next === undefined) return;
+    const changed = current?.accountId !== next?.accountId || current?.sessionId !== next?.sessionId;
+    current = next;
+    if (changed) reset();
+  });
+}
+
 /** Durable product/integration owner: the `/v1/me` account UUID. */
 export function getProductAccountIdForMain(): string | null {
   return getSessionUserForMain()?.accountId ?? null;
@@ -531,13 +565,10 @@ export const authGetAccessToken: CommandHandler = async (args) => {
   };
 };
 
-export const authGetSessionUser: CommandHandler = () => {
-  try {
-    return getSessionUserForMain();
-  } catch (error) {
-    if (error instanceof SecretStoreReadError) return null;
-    throw error;
-  }
+export const authGetSessionUser: CommandHandler = (args) => {
+  const user = tryGetSessionUserForMain();
+  // Older windows only understand an identity or null.
+  return user === undefined && args?.distinguishUnreadable === true ? "unreadable" : user ?? null;
 };
 
 function clearCapturedSession(
@@ -656,6 +687,7 @@ export interface SignedInAccount {
 export function listSignedInAccountsForMain(): SignedInAccount[] {
   if (IS_LOCAL_DEVELOPMENT) return [];
   const values = readSessionEntries();
+  if (awaitingSessionRead && !notifyingSession) notifySessionChanged();
   const active = parseStoredTokenSnapshot(values[TOKENS_KEY])?.tokens;
   const activeId = active ? active.accountId ?? active.sub : null;
   const accounts: SignedInAccount[] = active

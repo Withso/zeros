@@ -144,7 +144,7 @@ import {
   pushAgentControlAvailabilityToEngine,
   pushProviderCredentialsToEngine,
 } from "./sidecar";
-import { SecretStoreReadError, watchSecrets } from "./secret-store";
+import { watchSecrets } from "./secret-store";
 import { migrateLocalProviderSecrets } from "./local-provider-secrets";
 import { setTokenStore as setGithubTokenStore } from "../src/engine/git/github";
 import {
@@ -164,6 +164,7 @@ import {
   getAccessTokenReplacingForMain,
   getProductAccountIdForMain,
   getSessionUserForMain,
+  tryGetSessionUserForMain,
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
@@ -1241,12 +1242,7 @@ app.whenReady().then(async () => {
   // menu with the app, not a specific window.
   function syncAppMenuSession(): void {
     if (IS_LOCAL_DEVELOPMENT) return;
-    try {
-      setAppMenuSignedIn(getSessionUserForMain() !== null);
-    } catch (error) {
-      if (!(error instanceof SecretStoreReadError)) throw error;
-      setAppMenuSignedIn(false);
-    }
+    setAppMenuSignedIn(!!tryGetSessionUserForMain());
   }
   syncAppMenuSession();
   installAppMenu();
