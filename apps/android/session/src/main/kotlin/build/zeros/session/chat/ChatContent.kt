@@ -46,6 +46,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +67,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -83,6 +85,7 @@ import build.zeros.core.turns.Group
 import build.zeros.core.turns.Helpers
 import build.zeros.core.turns.Said
 import build.zeros.core.turns.TurnEnd
+import build.zeros.core.turns.Working
 import build.zeros.core.turns.plain
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosLoader
@@ -225,6 +228,21 @@ private fun BoxScope.Messages(
     val chat = state.chat
     val place = rememberReadingPlace(chat)
     val start = place.start(chat)
+    if (actions is OpenedChat) {
+        val work = chat.lines.lastOrNull()?.takeIf { it.item is Working }
+        val above = with(LocalDensity.current) { gap(work?.gap ?: Gap.None).roundToPx() }
+        DisposableEffect(actions) { onDispose { actions.showsWork = false } }
+        LaunchedEffect(actions, place, work?.key, above) {
+            snapshotFlow {
+                val layout = place.list.layoutInfo
+                work != null &&
+                    layout.visibleItemsInfo.any {
+                        it.key == work.key && it.offset + it.size > layout.viewportStartOffset &&
+                            it.offset + above < layout.viewportEndOffset - layout.afterContentPadding
+                    }
+            }.collect { actions.showsWork = it }
+        }
+    }
     // Before the new lines are measured, so nothing is ever drawn at the wrong place.
     DisposableEffect(place, chat, start) {
         place.show(chat, start)

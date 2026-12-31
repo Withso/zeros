@@ -396,6 +396,8 @@ private fun WorkspaceSession(
                             // At that moment no agent works.
                             known.reconnecting != null && sessions.isOnlyOneAtWork(room) -> title.copy(mark = null)
 
+                            title.mark == SessionMark.Working && live.showsWork -> title.copy(mark = null)
+
                             else -> title
                         },
                     onBack = onBack,
