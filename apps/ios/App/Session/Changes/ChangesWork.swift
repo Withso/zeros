@@ -216,12 +216,9 @@ final class ChangesWork {
                 let refs = diff.merging(["mode": "refs", "base": target, "head": .string(tip)]) { _, value in value }
                 guard let published = try? await ask("git.diff", refs) else { return nil }
                 if published.objectValue?["files"]?.arrayValue?.isEmpty == false {
-                    // A true ancestor strictly before HEAD avoids the worker's creation-reflog fallback.
-                    // If the merged head is already on the target, its merge base may be newer. A squash
-                    // leaves the head outside the target, so use that exact commit to exclude the old work.
-                    let squashed = outgoing.contains { $0.objectValue?["sha"] == .string(head) }
+                    guard let floor = await submissionBase(head: head, tip: tip, target: target, outgoing: outgoing, common: common) else { return nil }
                     diff["mode"] = "worktree-vs-base"
-                    diff["base"] = squashed ? .string(head) : target
+                    diff["base"] = floor
                 }
             }
         }
@@ -237,6 +234,24 @@ final class ChangesWork {
         guard let files = try? WorkspaceChangeAnswers.files(diff: answer, status: status, repository: repository, prefix: folder),
               !files.isEmpty else { return nil }
         return Submission(checkout: checkout, changes: WorkspaceChanges(files), comparison: diff)
+    }
+
+    private func submissionBase(head: String, tip: String, target: CloudJSONValue, outgoing: [CloudJSONValue],
+                                common: [String: CloudJSONValue]) async -> CloudJSONValue? {
+        let pending = Set(outgoing.compactMap { $0.objectValue?["sha"]?.text })
+        guard pending.count == outgoing.count else { return nil }
+        guard pending.contains(head) else { return target }
+        // A squash leaves the old head outside the target. Only a merge can bring in newer target
+        // history. A commit in head..tip but outside target..tip proves that the checkout did so.
+        guard outgoing.contains(where: { ($0.objectValue?["parents"]?.arrayValue?.count ?? 0) > 1 }) else { return .string(head) }
+        let range = common.merging(["base": .string(head), "ref": .string(tip), "limit": 1000]) { $1 }
+        guard let history = try? await ask("git.log", range),
+              case .array(let recent) = history.objectValue?["commits"], !recent.isEmpty else { return nil }
+        for commit in recent {
+            guard let sha = commit.objectValue?["sha"]?.text else { return nil }
+            if !pending.contains(sha) { return target }
+        }
+        return .string(head)
     }
 
     /// What git says of the open checkout now, for the agent's task. While the workspace sleeps nothing is known.

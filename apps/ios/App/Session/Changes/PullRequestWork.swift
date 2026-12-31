@@ -237,10 +237,7 @@ final class PullRequestWork {
     private func change(ready: Bool, allowed: () -> Bool) async -> Bool {
         guard !merging, !missed, changing == nil, let before = pull, let authority, allowed(),
               let confirmed = reviewRevision, let target = confirmed.target, !target.isEmpty, before.canMerge == true else { return false }
-        guard authority.fields["baseBranch"] == .string(target) else {
-            refusal = Self.words(for: CloudRefusal(status: 409, code: "github_pr_changed"))
-            return false
-        }
+        // GitHub can retarget a pull request without changing the checkout’s configured base.
         if let checkout = confirmed.checkout {
             guard authority.fields["repository"] == .string(checkout.repository),
                   checkout.id == nil || authority.fields["repositoryId"] == checkout.id.map(CloudJSONValue.string),
@@ -255,7 +252,7 @@ final class PullRequestWork {
             guard allowed(), reviewRevision == confirmed, !missed, fresh.authorityCurrent,
                   self.authority == authority, authority == fresh.authority, pull == before, fresh.result.canMerge == true,
                   before.number == fresh.result.number, before.headSha == fresh.result.headSha, before.baseSha == fresh.result.baseSha,
-                  before.baseBranch == fresh.result.baseBranch, !Task.isCancelled else {
+                  target == fresh.result.baseBranch, !Task.isCancelled else {
                 throw CloudRefusal(status: 409, code: "github_pr_changed")
             }
             pull = fresh.result

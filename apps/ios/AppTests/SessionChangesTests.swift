@@ -317,6 +317,45 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(await server.count("gh.prMerge") == 0)
     }
 
+    @Test(arguments: [false, true])
+    func retargetNeedsNewConsentButDoesNotChangeTheCheckoutBase(_ draft: Bool) async throws {
+        let state: CloudJSONValue = draft ? "draft" : "ready"
+        let initial = pull(["state": state])
+        let retargeted = pull(["state": state, "baseBranch": "release"])
+        let server = GithubScript(["gh.prSync": [initial], "gh.prGet": [initial, initial, retargeted], "gh.prChecks": [["checks": []]],
+                                   "gh.prMarkReady": [pull(["baseBranch": "release"])], "gh.prMerge": [[:]]])
+        let sample = SessionSample(workspace: ["repository": "example/api", "branch": "topic", "baseBranch": "main",
+                                               "github": ["repositoryId": "1", "branch": "topic", "baseBranch": "main"]])
+        let row = try await SessionSampleTransport(sample, base: FixtureTransport()).detail(place).workspace
+        let work = PullRequestWork(workspace: place, repository: "example/api", transport: server, now: Date.init) { nil }
+        work.changes = ChangesWork(workspaceID: place.workspaceID, document: { row }) { _, _ in throw ShellError.missingFixture }
+        await work.read()
+        let first = try #require(work.reviewRevision)
+        let op = draft ? "gh.prMarkReady" : "gh.prMerge"
+        func confirm(_ revision: ReviewRevision) async -> Bool {
+            if draft { return await work.markReady { work.reviewRevision == revision } }
+            return await work.merge { work.reviewRevision == revision }
+        }
+        #expect(await !confirm(first))
+        let refreshed = try #require(work.reviewRevision)
+        #expect(refreshed.target == "release" && refreshed.base == first.base && refreshed.head == first.head)
+        #expect(refreshed.checkout?.baseBranch == "main" && refreshed.authority == first.authority)
+        #expect(await !confirm(first))
+        let original = try #require(first.authority)
+        await server.changeAuthority(.object(original.fields.merging(["baseBranch": "release"]) { $1 }))
+        await work.read()
+        let wrongCheckout = try #require(work.reviewRevision)
+        #expect(await !confirm(wrongCheckout))
+        #expect(await server.count(op) == 0)
+        await server.changeAuthority(.object(original.fields))
+        await work.read()
+        let confirmed = try #require(work.reviewRevision)
+        #expect(confirmed == refreshed)
+        #expect(await confirm(confirmed))
+        let writes = await server.calls.filter { $0.op.rawValue == op }
+        #expect(writes.count == 1 && writes.first?.repository == "example/api" && writes.first?.expected == first.authority)
+    }
+
     @Test func aFailedCheckRefreshCannotOpenACachedLog() async throws {
         let jobs: CloudJSONValue = ["checks": [["name": "Tests", "checkRunId": 9, "rerunnable": true, "conclusion": "failure"]]]
         let server = GithubScript(["gh.prSync": [pull()], "gh.prGet": [pull()], "gh.prChecks": [jobs]])
@@ -536,6 +575,55 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         let both = try #require(result.changes.files.first { $0.path == "Both" })
         await work.load(both, comparison: result.comparison)
         #expect(page)
+    }
+
+    @Test(arguments: [true, false])
+    func squashedWorkExcludesIntegratedTargetChangesButKeepsTopicEdits(_ integrated: Bool) async throws {
+        let row = try await document(["state": "running"])
+        let tip: CloudJSONValue = ["sha": "tip", "parents": ["integration"]]
+        let other: CloudJSONValue = integrated ? "upstream" : "side"
+        let integration: CloudJSONValue = ["sha": "integration", "parents": ["merged", other]]
+        let side: CloudJSONValue = ["sha": "side", "parents": ["merged"]]
+        let floor: CloudJSONValue = integrated ? "origin/main" : "merged"
+        let upstream: CloudJSONValue = ["sha": "upstream", "parents": ["squash"]]
+        let squash: CloudJSONValue = ["sha": "squash", "parents": ["old"]]
+        let merged: CloudJSONValue = ["sha": "merged", "parents": ["old"]]
+        let committed: CloudJSONValue = ["path": "Committed", "status": "added", "additions": 3, "deletions": 0]
+        let dirty: CloudJSONValue = ["path": "Dirty", "status": "modified", "additions": 1, "deletions": 1]
+        let both: CloudJSONValue = ["path": "Both", "status": "added", "additions": 2, "deletions": 0]
+        let unrelated: CloudJSONValue = ["path": integrated ? "Upstream" : "AlreadyMerged", "status": "added", "additions": 10, "deletions": 0]
+        var opened = false
+        let work = ChangesWork(workspaceID: "w", document: { row }) { op, params in
+            switch op {
+            case "git.changeCounts": return ["uncommitted": 2]
+            case "git.log":
+                if params["base"] != nil { #expect(params["ref"] == "tip") }
+                if params["base"] == "origin/main" {
+                    return ["commits": integrated ? [tip, integration, merged] : [tip, integration, merged, side]]
+                }
+                if !integrated { return ["commits": [tip, integration, side]] }
+                if params["base"] == "merged" { return ["commits": [tip, integration, upstream, squash]] }
+                return ["commits": [tip, integration, merged, upstream, squash]]
+            case "git.status": return ["untracked": []]
+            case "git.diff":
+                if params["mode"] == "refs" { return ["files": [committed, both]] }
+                if params["filePath"] == "Both" {
+                    opened = true
+                    #expect(params["base"] == floor)
+                    return Self.hunks
+                }
+                #expect(params["mode"] == "worktree-vs-base")
+                if params["base"] != floor { return ["files": [committed, both, dirty, unrelated]] }
+                return ["files": [committed, both, dirty]]
+            default: throw ShellError.missingFixture
+            }
+        }
+        let submission = try #require(await work.submission(after: "merged", in: nil, base: "main"))
+        #expect(submission.changes.files.map(\.path) == ["Both", "Committed", "Dirty"])
+        #expect(submission.changes.additions == 6 && submission.changes.deletions == 1)
+        let file = try #require(submission.changes.file(at: "Both"))
+        await work.load(file, comparison: submission.comparison)
+        #expect(opened)
     }
 
     @Test func aChangedTipCannotPublishMixedTotals() async throws {
