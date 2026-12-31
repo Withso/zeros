@@ -313,6 +313,17 @@ class FormCardTest {
     }
 
     @Test
+    fun aChangedToolCannotInheritTheFormDraft() {
+        val drafts = AskDrafts()
+        val form = ISSUE.copy(fields = ISSUE.fields.map { it.copy(isSecret = it.id == "title") })
+        val first = drafts.of(form)
+        assertSame(first, drafts.of(form.copy(stopsAt = NOW)))
+        assertNotSame(first, drafts.of(form.copy(host = "elsewhere.example")))
+        assertNotSame(drafts.of(form), drafts.of(form.copy(message = "Describe another issue")))
+        assertNotSame(drafts.of(form), drafts.of(form.copy(server = "Reports")))
+    }
+
+    @Test
     fun theDraftStaysAsLongAsTheForm() {
         val drafts = AskDrafts()
         val draft = drafts.of(ISSUE)

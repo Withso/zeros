@@ -1,6 +1,11 @@
 package build.zeros.android.session.above
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
@@ -13,6 +18,11 @@ import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.text
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
+import build.zeros.core.composer.Draft
+import build.zeros.core.composer.Tile
+import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.TileState
+import build.zeros.core.composer.Words
 import build.zeros.core.home.AccountPlace
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.jsonObject
@@ -223,8 +233,50 @@ class InteractionFlowTest : AboveFlow() {
     }
 
     @Test
-    fun anAnswerCannotMoveToThePreviousPageWhileASaveFinishes() {
+    fun theFirstAnswerStaysWithItsOrganization() {
+        val other = "44444444-4444-4444-8444-444444444444"
+        app.cloud.routes["GET /v1/me"] = { SampleAccount.me(other) }
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
         secondPage()
+        compose.mainClock.advanceTimeBy(1000)
+        val original = (app.home.place.value as AccountPlace.Inside).organization.id
+        app.home.enter(other)
+        app.waitUntil { (app.home.place.value as? AccountPlace.Inside)?.organization?.id == other }
+        compose.onNodeWithText("Keep these words").assertDoesNotExist()
+        app.home.enter(original)
+        app.waitUntil { (app.home.place.value as? AccountPlace.Inside)?.organization?.id == original }
+        waitFor(hasText(workspace.name))
+        open()
+        owner(SampleAccount.ID)
+        waitFor(hasText("First part"))
+        compose.onNodeWithText("Keep these words").assertIsDisplayed()
+        compose.runOnIdle { app.cloud.declineElsewhere(chat) }
+        waitFor(hasText("Answered on another device"))
+        field.assertTextContains("Keep these words")
+        assertTrue(prompts.isEmpty())
+    }
+
+    @Test
+    fun theFirstAnswerSurvivesAProcessRestart() {
+        secondPage()
+        compose.mainClock.advanceTimeBy(1000)
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        owner(SampleAccount.ID)
+        waitFor(hasText("First part"))
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Keep these words").assertIsDisplayed()
+        press("Next")
+        send("Second answer")
+        app.waitUntil { app.cloud.frames.any { it.text("type") == "AGENT_QUESTION_RESPONSE" } }
+        val reply = app.cloud.frames.single { it.text("type") == "AGENT_QUESTION_RESPONSE" }
+        assertTrue("Keep these words" in reply.toString() && "Second answer" in reply.toString())
+        field.assertTextContains("")
+    }
+
+    private fun holdSave(): CompletableDeferred<Unit> {
         val home = (app.home.place.value as AccountPlace.Inside).home
         val address = home.chats.open(workspace.id, chat.id).address
         val release = CompletableDeferred<Unit>()
@@ -234,10 +286,88 @@ class InteractionFlowTest : AboveFlow() {
                 false
             }
         }
+        return release
+    }
+
+    @Test
+    fun anAnswerCannotIncludeChoicesAddedWhileASaveFinishes() {
+        openShared()
+        owner(SampleAccount.ID)
+        frame(
+            """
+            {"type":"AGENT_QUESTION_REQUEST","questionId":"views","request":{
+            "sessionId":"session","questionId":"views","toolCallId":"views","source":"native_dialog","blocking":true,
+            "questions":[{"id":"view","prompt":"Which views?","multiSelect":true,"allowOther":true,
+            "options":[{"id":"board","label":"Board"},{"id":"list","label":"List"}]}]}}
+            """,
+        )
+        press("Board")
+        val release = holdSave()
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val address = home.chats.open(workspace.id, chat.id).address
+        val file = TileContent.File("views.png", "image/png", 1000, place = "")
+        val tile = Tile("one", file, TileState.Ready(".context/local/attachments/one/views.png"))
+        compose.runOnIdle { app.drafts.change(address) { Draft(Words("Also dates"), listOf(tile)) } }
+        press("Send")
+        field.assertTextContains("")
+        press("List")
+        compose.runOnIdle { release.complete(Unit) }
+        compose.mainClock.advanceTimeBy(600)
+        assertTrue(app.cloud.frames.none { it.text("type") == "AGENT_QUESTION_RESPONSE" })
+        assertTrue(prompts.isEmpty())
+        field.assertTextContains("Also dates")
+        assertTrue(app.drafts[address].tiles.single() == tile)
+        compose.onNodeWithText("Board").assertIsOn()
+        compose.onNodeWithText("List").assertIsOn()
+    }
+
+    @Test
+    fun anAnswerCannotIncludeAnEarlierSecretEditedAfterSend() {
+        openShared()
+        owner(SampleAccount.ID)
+        frame(
+            """
+            {"type":"AGENT_QUESTION_REQUEST","questionId":"parts","request":{
+            "sessionId":"session","questionId":"parts","toolCallId":"parts","source":"native_dialog","blocking":true,
+            "questions":[{"id":"first","prompt":"First part","secret":true,"options":[],
+            "allowOther":true,"multiSelect":false},
+            {"id":"second","prompt":"Second part","options":[],"allowOther":true,"multiSelect":false}]}}
+            """,
+        )
+        waitFor(hasText("First part"))
+        val secret = compose.onNode(
+            hasSetTextAction() and SemanticsMatcher.expectValue(SemanticsProperties.HintText, "First part"),
+        )
+        secret.performTextReplacement("First value")
+        press("Next")
+        waitFor(hasText("Second part"))
+        val release = holdSave()
+        send("Later part")
+        field.assertTextContains("")
+        app.closeKeyboard()
+        compose.onNodeWithText("Back").performClick()
+        secret.performTextReplacement("Changed value")
+        press("Next")
+        waitFor(hasText("Second part"))
+        compose.runOnIdle { release.complete(Unit) }
+        compose.mainClock.advanceTimeBy(600)
+        assertTrue(app.cloud.frames.none { it.text("type") == "AGENT_QUESTION_RESPONSE" })
+        assertTrue(prompts.isEmpty())
+        field.assertTextContains("Later part")
+        press("Send")
+        app.waitUntil { app.cloud.frames.any { it.text("type") == "AGENT_QUESTION_RESPONSE" } }
+        val response = app.cloud.frames.single { it.text("type") == "AGENT_QUESTION_RESPONSE" }
+        assertTrue("Changed value" in response.toString() && "First value" !in response.toString())
+    }
+
+    @Test
+    fun anAnswerCannotMoveToThePreviousPageWhileASaveFinishes() {
+        secondPage()
+        val release = holdSave()
         send("For the second part")
         field.assertTextContains("")
         app.closeKeyboard()
-        press("Back")
+        compose.onNodeWithText("Back").performClick()
         waitFor(hasText("First part"))
         compose.runOnIdle { release.complete(Unit) }
         compose.mainClock.advanceTimeBy(600)

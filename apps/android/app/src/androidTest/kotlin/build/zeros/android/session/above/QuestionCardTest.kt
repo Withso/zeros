@@ -439,20 +439,6 @@ class QuestionCardTest {
     }
 
     @Test
-    fun aReplacementReturnsUnsentWordsOnceAndAReplayKeepsThem() {
-        val returned = mutableListOf<String>()
-        val drafts = AskDrafts(giveBack = { returned += it })
-        val draft = drafts.of(LOADER)
-        draft.write(OWN)
-        assertSame(draft, drafts.of(LOADER.copy(stopsAt = NOW)))
-        assertTrue(returned.isEmpty())
-        val next = LOADER.copy(executionId = "another")
-        assertNull(drafts.of(next).words)
-        drafts.keep(emptyList())
-        assertEquals(listOf(OWN), returned)
-    }
-
-    @Test
     fun aReplacementExecutionDoesNotInheritAnAnswer() {
         val drafts = AskDrafts()
         val first = drafts.of(KEY)

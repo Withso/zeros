@@ -9,6 +9,7 @@ import build.zeros.core.above.DeskState
 import build.zeros.core.asks.Answer
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Form
+import build.zeros.core.asks.Pick
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.Question
 import build.zeros.core.asks.WaitingAsk
@@ -26,10 +27,11 @@ import kotlinx.coroutines.flow.flowOf
 @Stable
 public class AboveState(
     saved: (Form) -> Map<String, String> = { emptyMap() },
-    giveBack: (String) -> Unit = {},
+    restored: (Question) -> Map<String, Pick> = { emptyMap() },
+    remember: (Question, Map<String, Pick>) -> Unit = { _, _ -> },
 ) {
     public val menu: AboveMenu = AboveMenu()
-    public val drafts: AskDrafts = AskDrafts(saved, giveBack)
+    public val drafts: AskDrafts = AskDrafts(saved, restored, remember)
 
     /** The list of the messages that wait. */
     public var isQueueOpen: Boolean by mutableStateOf(false)
@@ -93,16 +95,17 @@ internal class FieldAnswer(
     private val waiting: WaitingAsk,
     private val draft: QuestionDraft?,
 ) {
-    private val page = draft?.page
+    private val revision = draft?.revision
 
     fun take(
         words: String,
         front: WaitingAsk?,
         onAnswer: (Answer) -> Unit,
     ): Boolean {
-        if (front != waiting || draft?.page != page) return false
+        if (front != waiting || draft?.revision != revision) return false
         // A no with words: the agent goes on planning with them.
         if (draft == null) return words.isNotBlank().also { if (it) onAnswer(Answer.Reject(words.trim())) }
+        val page = draft.page
         val answer = draft.write(words)
         if (answer != null) {
             draft.submitted()

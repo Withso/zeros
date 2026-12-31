@@ -5,6 +5,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -162,6 +163,41 @@ class ToolFormFlowTest : AboveFlow() {
         time("09:15:00Z", 14)
         compose.onNodeWithText("This can’t be sent").assertIsDisplayed()
         assertEquals(0, answers.size)
+    }
+
+    @Test
+    fun changingTheToolReturnsOnlyTheOrdinaryWordsOnce() {
+        open()
+        app.waitUntil { app.cloud.isConnected(workspace) }
+
+        fun request(host: String) {
+            val frame = """
+                {"type":"AGENT_QUESTION_REQUEST","questionId":"issue","request":{
+                "sessionId":"s","questionId":"issue","nativeRequestId":"f","toolCallId":"mcp-elicitation:f",
+                "source":"native_rpc","blocking":true,"allowDecline":true,"questions":[
+                {"id":"title","prompt":"Title","options":[],"multiSelect":false,"allowOther":true,
+                "preserveFreeText":true,"mcpField":{"label":"Title","type":"string"}},
+                {"id":"code","prompt":"Code","options":[],"multiSelect":false,"allowOther":true,
+                "secret":true,"preserveFreeText":true,"mcpField":{"label":"Code","type":"string"}}],
+                "mcpForm":{"server":"Tracker","host":"$host","message":"File the issue"}}}
+            """
+            compose.runOnIdle { app.cloud.ask(chat, WireJson.parseToJsonElement(frame).jsonObject) }
+            waitFor(hasText("File the issue"))
+            compose.mainClock.advanceTimeBy(700)
+        }
+
+        request("one.example")
+        val fields = compose.onAllNodes(hasSetTextAction())
+        fields[0].performTextReplacement("Crash on start")
+        fields[1].performTextReplacement("Private value")
+        app.closeKeyboard()
+        request("two.example")
+        request("two.example")
+        compose.onAllNodes(hasText("Enter a value…")).assertCountEquals(2)
+        press("Decline")
+        waitUntilGone(hasText("File the issue"))
+        field.assertTextContains("Crash on start")
+        assertEquals(1, answers.size)
     }
 
     @Test

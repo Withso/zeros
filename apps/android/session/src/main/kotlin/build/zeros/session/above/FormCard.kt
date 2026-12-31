@@ -68,7 +68,7 @@ public class FormDraft(
     private val ask: Form,
     saved: Map<String, String> = emptyMap(),
 ) {
-    internal fun matches(form: Form): Boolean = form.executionId == ask.executionId && form.fields == fields
+    internal fun matches(form: Form): Boolean = form.copy(stopsAt = ask.stopsAt) == ask
 
     internal val fields: List<Form.Field> = ask.fields
     private val picked = mutableStateMapOf<String, Boolean>()
