@@ -1237,7 +1237,7 @@ function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentC
   if (configured === undefined && !hosted && !relaySecrets) return undefined;
   const secrets = numberedSecrets(configured ?? "");
   if (!secrets) throw new Error("Invalid environment: REMOTE_DIRECTORY_SECRETS must be <number>:<64 hex characters>, separated by commas");
-  return { secrets, ...(relaySecrets && { relaySecrets, countUsage: true }), ...said };
+  return { secrets, ...(relaySecrets && { relaySecrets, countUsage: true, slowUsage: true }), ...said };
 }
 
 function loadPreviewGithub(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], development: DevelopmentIdentity | undefined,

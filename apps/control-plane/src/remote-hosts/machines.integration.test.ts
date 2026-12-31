@@ -7,8 +7,12 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthedUser } from "../auth.js";
 import { ed25519Verified } from "../cloud/local-commands/machines.js";
+import { loadConfig } from "../config.js";
+import { ORGANIZATION_PLANS, type PlanId } from "../plans.js";
 import { requestTiming } from "../request-timing.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
+import { hostedTestEnv } from "../test-hosted-env.js";
+import { workosTestEnv } from "../test-workos-env.js";
 import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryReplySchema, RemoteDirectorySchema, type RemoteDirectory } from "./directory-contract.js";
 import { directorySigner } from "./directory-signer.js";
 import { REMOTE_MACHINE_CONTEXTS, REMOTE_PERSONAL_MACHINE_LIMIT, remoteMachineDeviceProof, remoteMachineHostProof, RemoteMachineListSchema, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
@@ -296,11 +300,11 @@ suite("computers people control from another device", () => {
     expect(read).toHaveBeenCalledTimes(10);
   });
 
-  async function reachLimit(orgId: string, observed: number) {
+  async function reachLimit(orgId: string, observed: number, amount = 100_000_000) {
     const { withSystemTx } = await import("../db.js");
     const { recordUsage } = await import("../organization-usage.js");
     await withSystemTx(pool, tx => recordUsage(tx, {
-      orgId, kind: "connection_messages", scope: randomUUID(), amount: 100_000_000, observedAt: new Date(observed),
+      orgId, kind: "connection_messages", scope: randomUUID(), amount, observedAt: new Date(observed),
     }));
   }
 
@@ -324,6 +328,28 @@ suite("computers people control from another device", () => {
       expect((await view(rows[0]!.id, true, now + 30_200))?.count).toBe(rows.length);
       expect(await view(rows[0]!.id, true, now + 45_000)).toEqual({ count: 1, position: 0 });
     }
+  });
+
+  const month = (plan: PlanId) => ORGANIZATION_PLANS[plan].connectionMessagesPerMonth!;
+  it.each<[string, PlanId | null, number, string]>([
+    ...(["lite", "pro", "max", "ultra"] as const).flatMap((plan): [string, PlanId, number, string][] => [
+      [`slows a given ${plan} plan at its month`, plan, month(plan), "0/1"],
+      [`leaves a given ${plan} plan alone one message below it`, plan, month(plan) - 1, "normal"],
+    ]),
+    ["never slows internal", "internal", 10 * month("ultra"), "normal"],
+    ["never slows an organization without a given plan", null, 10 * month("ultra"), "normal"],
+  ])("%s", async (_, plan, messages, pace) => {
+    const { slowUsage, countUsage } = loadConfig({ ...hostedTestEnv(), ...workosTestEnv(), RAILWAY_ENVIRONMENT_NAME: "alpha",
+      AUTH_AUDIENCE: "https://api.example.test", DATABASE_URL: "postgres://fixture@localhost/fixture", DATABASE_MIGRATIONS_ON_BOOT: "false" }).remoteMachines!;
+    const w = await setup({ slowUsage, countUsage });
+    await w.enrolled(w.admin, w.org);
+    if (plan) {
+      const { withPlanOperator } = await import("../test-organization-plan.js");
+      await withPlanOperator(pool, w.owner, client => client.query("INSERT INTO organization_plans(org_id,plan) VALUES ($1,$2)", [w.org, plan]));
+    }
+    await reachLimit(w.org, w.now(), messages);
+    const answer = await w.app.request(DIRECTORY_PATH, { method: "POST", body: JSON.stringify(w.question(null)), headers: { "X-Zeros-Chat-View": "1" } });
+    expect(answer.headers.get("X-Zeros-Chat-Pace")?.split("@")[0]).toBe(pace);
   });
 
   it("gives only a newer computer a pace and lifts it at a new month or plan", async () => {
