@@ -111,7 +111,7 @@ internal fun NewSessionScreen(
     var menu by remember { mutableStateOf<Menu?>(null) }
     var sheet by remember { mutableStateOf<Picker?>(null) }
     val hold = remember { ZerosMenuAnchor(32.dp) }
-    val draft = editor.draft
+    val draft = editor.displayDraft
     val project = draft.project
     val gone = editor.problem(organization) == CreateProblem.BranchGone
     val focus = LocalFocusManager.current
@@ -130,8 +130,8 @@ internal fun NewSessionScreen(
 
     fun choose(next: CreateProject) {
         if (next !in editor.projects?.projects.orEmpty()) return
-        if (editor.access[next]?.containsValue(CreateProblem.NoAccess) == true) return
-        editor.edit(editor.draft.choose(next))
+        if (CreateProblem.NoAccess in editor.access(next).values) return
+        if (next != editor.displayDraft.project) editor.edit(editor.draft.choose(next))
         editor.check(home, next)
         sheet = null
         menu = null
@@ -140,6 +140,9 @@ internal fun NewSessionScreen(
     LaunchedEffect(project) {
         if (project == null && menu == Menu.Settings) menu = Menu.Project
         if (project == null && sheet != Picker.Projects) sheet = null
+    }
+    LaunchedEffect(menu, editor.projectsFailed) {
+        if (menu == Menu.Project && editor.projects == null && editor.projectsFailed) pick(Picker.Projects)
     }
     LaunchedEffect(home) {
         editor.refresh(home)
@@ -381,7 +384,7 @@ internal fun ProjectIcon(project: CreateProject) {
 
 @Composable
 internal fun SessionEditor.denial(project: CreateProject): String? {
-    val key = access[project]?.entries?.firstOrNull { it.value == CreateProblem.NoAccess }?.key ?: return null
+    val key = access(project).entries.firstOrNull { it.value == CreateProblem.NoAccess }?.key ?: return null
     return if (key == project.key && project.id != null) {
         stringResource(R.string.create_access)
     } else {
@@ -406,10 +409,14 @@ private fun ProjectChoices(
     }
     val byKey = projects.orEmpty().associateBy { it.key }
     val keys = listOfNotNull(editor.draft.project?.key) + editor.state?.recent.orEmpty()
-    val recent = keys.distinct().mapNotNull(byKey::get)
-    val rows = if (recent.size < 2) projects.orEmpty().take(8) else recent.take(8)
+    val rows =
+        (keys.asSequence() + byKey.keys)
+            .distinct()
+            .mapNotNull(byKey::get)
+            .take(8)
+            .toList()
     for (project in rows) {
-        LaunchedEffect(home, project) { if (project != editor.draft.project) editor.check(home, project) }
+        LaunchedEffect(home, project) { if (project.key != editor.draft.project?.key) editor.check(home, project) }
         val note = editor.denial(project)
         ZerosMenuItem(
             project.name.withShortWords(),

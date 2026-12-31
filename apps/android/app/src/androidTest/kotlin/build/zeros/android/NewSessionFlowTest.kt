@@ -339,10 +339,36 @@ class NewSessionFlowTest {
         tap("All projects")
         field().performTextInput("Folder9")
         setup.denied = "sample/folder9"
+        val route = "POST /v1/cloud-v2/organizations/{id}/cloud-projects/{id}/warm"
+        val warm = app.cloud.routes.getValue(route)
+        val checked = mutableSetOf<String>()
+        var refusal: String? = null
+        app.cloud.routes[route] = {
+            checked += it.ids.last()
+            try {
+                warm(it)
+            } catch (failure: SampleRefusal) {
+                refusal = failure.code
+                throw failure
+            }
+        }
         compose.onNode(hasText("Folder9") and !hasSetTextAction()).performClick()
         app.waitUntil { text("Choose project").isDisplayed() }
         button("Send").assertIsNotEnabled()
         field().assertTextContains(words)
+        setup.denied = null
+        button("Close").performClick()
+        tap(words)
+        tap("Choose project")
+        tap("All projects")
+        field().performTextInput("Folder9")
+        val row = hasText("Folder9") and !hasSetTextAction()
+        compose.waitForIdle()
+        compose.onNode(row).assertIsEnabled().performClick()
+        text("Folder9").assertIsDisplayed()
+        button("Send").assertIsEnabled()
+        assertFalse(setup.projects[9].id in checked)
+        assertEquals("github_cloud_access_denied", refusal)
     }
 
     @Test
@@ -399,6 +425,163 @@ class NewSessionFlowTest {
         tap("Create without sending")
         app.waitUntil { accepted.isNotEmpty() }
         assertEquals(listOf(true), accepted)
+    }
+
+    private fun sendWhileRefreshing(
+        hold: Boolean,
+        change: (SampleProject) -> Unit,
+    ): List<Pair<CreateDraft, Boolean>> {
+        val accepted = mutableListOf<Pair<CreateDraft, Boolean>>()
+        setup.submit = { _, draft, held ->
+            accepted += draft to held
+            null
+        }
+        open()
+        ready()
+        button("Close").performClick()
+        val catalog = CompletableDeferred<Unit>()
+        val read = app.cloud.routes.getValue(SampleCreation.PROJECTS)
+        app.cloud.routes[SampleCreation.PROJECTS] = {
+            catalog.await()
+            read(it)
+        }
+        tap(words)
+        ready()
+        val saving = CompletableDeferred<Unit>()
+        val write = CompletableDeferred<Unit>()
+        app.store.creations.beforeWrite = {
+            saving.complete(Unit)
+            write.await()
+        }
+        try {
+            if (hold) {
+                button("Send").performSemanticsAction(SemanticsActions.OnLongClick)
+                tap("Create without sending")
+            } else {
+                button("Send").performClick()
+            }
+            app.waitUntil { saving.isCompleted }
+            change(setup.projects.single())
+            catalog.complete(Unit)
+            compose.waitForIdle()
+        } finally {
+            write.complete(Unit)
+        }
+        app.waitUntil { field().isDisplayed() }
+        field().assertTextContains(words)
+        return accepted
+    }
+
+    @Test
+    fun copyProgressKeepsTheSendInFlight() {
+        val (draft, held) = sendWhileRefreshing(false) { it.readyCopy = "building" }.single()
+        assertFalse(held)
+        assertEquals(words, draft.field.words.text)
+        assertEquals("Library", draft.project?.name)
+    }
+
+    @Test
+    fun copyProgressKeepsTheHeldActionInFlight() {
+        val (draft, held) = sendWhileRefreshing(true) { it.readyCopy = "building" }.single()
+        assertTrue(held)
+        assertEquals(words, draft.field.words.text)
+    }
+
+    @Test
+    fun changedDefaultStopsTheSendInFlight() {
+        assertTrue(sendWhileRefreshing(false) { it.defaultBranch = "next" }.isEmpty())
+        text("Choose project").assertIsDisplayed()
+        button("Send").assertIsNotEnabled()
+    }
+
+    @Test
+    fun revokedAccessStopsTheHeldActionInFlight() {
+        assertTrue(
+            sendWhileRefreshing(true) {
+                it.readyCopy = "building"
+                setup.denied = "sample/library"
+            }.isEmpty(),
+        )
+        text("Choose project").assertIsDisplayed()
+        button("Send").assertIsNotEnabled()
+    }
+
+    @Test
+    fun copyProgressKeepsARefusedBranchUntilTheUserPicksAnother() {
+        setup.submit = { owner, draft, hold -> owner.submit(draft, hold) }
+        app.cloud.routes["POST /v1/cloud-v2/workspaces"] = { throw SampleRefusal(404, "repository_branch_not_found") }
+        open()
+        ready()
+        tap("Library")
+        tap("Start from")
+        tap("next")
+        button("Send").performClick()
+        app.waitUntil { !field().isDisplayed() && text(words).isDisplayed() }
+        tap(words)
+        app.waitUntil { text("Pick another").isDisplayed() }
+        button("Close").performClick()
+        setup.projects.single().readyCopy = "building"
+        tap(words)
+        text("Library · next").assertIsDisplayed()
+        button("Send").assertIsNotEnabled()
+        field().performTextInput(" again")
+        button("Close").performClick()
+        app.resetPhone()
+        app.waitUntil { text("$words again").isDisplayed() }
+        tap("$words again")
+        app.waitUntil { text("Pick another").isDisplayed() }
+        button("Send").assertIsNotEnabled()
+        tap("Pick another")
+        tap("release")
+        text("Library · release").assertIsDisplayed()
+        button("Send").assertIsEnabled()
+    }
+
+    @Test
+    fun theFirstRecentProjectLeadsTheShortList() {
+        setup.projects += List(10) { SampleProject("Folder$it") }
+        setup.submit = { owner, draft, hold -> owner.submit(draft, hold) }
+        app.cloud.routes["POST /v1/cloud-v2/workspaces"] = { throw SampleRefusal(404, "repository_branch_not_found") }
+        open()
+        tap("Choose project")
+        tap("All projects")
+        field().performTextInput("Folder9")
+        compose.onNode(hasText("Folder9") and !hasSetTextAction()).performClick()
+        button("Send").performClick()
+        app.waitUntil { !field().isDisplayed() && text(words).isDisplayed() }
+        tap(words)
+        tap("Folder9")
+        tap("Project")
+        text("Folder9").assertIsDisplayed()
+        text("Library").assertIsDisplayed()
+        text("Folder6").assertDoesNotExist()
+    }
+
+    @Test
+    fun projectLoadFailureOffersRetryInTheOpenPicker() {
+        setup.install(app.cloud)
+        val load = app.cloud.routes.getValue(SampleCreation.PROJECTS)
+        val gate = CompletableDeferred<Unit>()
+        app.cloud.routes[SampleCreation.PROJECTS] = {
+            gate.await()
+            throw SampleRefusal(503, "unavailable")
+        }
+        app.start()
+        app.waitUntil { text(placeholder).isDisplayed() }
+        tap(placeholder)
+        app.waitUntil { field().isDisplayed() }
+        field().performTextInput(words)
+        tap("Choose project")
+        button("Loading projects").assertExists()
+        app.cloud.routes[SampleCreation.PROJECTS] = load
+        gate.complete(Unit)
+        compose.waitForIdle()
+        text("Couldn’t load projects.").assertIsDisplayed()
+        tap("Try again")
+        app.waitUntil { text("Library").isDisplayed() }
+        tap("Library")
+        ready()
+        field().assertTextContains(words)
     }
 
     private fun memberships(readOnly: Boolean = false) {

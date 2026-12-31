@@ -50,6 +50,8 @@ internal class SampleProject(
     val name: String,
     var repos: List<String> = listOf("sample/${name.lowercase()}"),
     val personal: Boolean = false,
+    var readyCopy: String = "ready",
+    var defaultBranch: String = "main",
 ) {
     val id = UUID.randomUUID().toString()
 }
@@ -76,12 +78,12 @@ internal class SampleCreation {
                             put("name", project.name)
                             put("organizationId", request.ids.first())
                             put("level", if (project.personal) "personal" else "organization")
-                            put("readyCopy", "ready")
+                            put("readyCopy", project.readyCopy)
                             putJsonArray("repositories") {
                                 project.repos.forEach { repo ->
                                     addJsonObject {
                                         put("repository", repo)
-                                        put("defaultBranch", "main")
+                                        put("defaultBranch", project.defaultBranch)
                                     }
                                 }
                             }
@@ -99,7 +101,7 @@ internal class SampleCreation {
             ) {
                 throw SampleRefusal(
                     403,
-                    "cloud_source_access_denied",
+                    "github_cloud_access_denied",
                     fields =
                         buildJsonObject {
                             putJsonObject("details") { put("repository", missing) }

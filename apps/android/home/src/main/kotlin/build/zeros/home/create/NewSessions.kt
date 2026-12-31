@@ -14,6 +14,7 @@ import build.zeros.core.create.CreateDraft
 import build.zeros.core.create.CreateProblem
 import build.zeros.core.create.CreateProject
 import build.zeros.core.create.CreateProjects
+import build.zeros.core.create.CreateRepository
 import build.zeros.core.create.CreateState
 import build.zeros.core.create.SavedCreates
 import build.zeros.core.create.WorkspaceCreates
@@ -76,6 +77,13 @@ public class NewSessions(
     }
 }
 
+private data class ProjectTarget(
+    val key: String,
+    val repositories: List<CreateRepository>,
+)
+
+private val CreateProject.target get() = ProjectTarget(key, repositories)
+
 internal class SessionEditor(
     private val account: AccountHome,
     private val composers: Composers,
@@ -111,8 +119,18 @@ internal class SessionEditor(
     private var visible = scope
     private var loading: Job? = null
     private var firstVisit = false
-    val access = mutableStateMapOf<CreateProject, Map<String, CreateProblem>>()
-    private val checking = mutableSetOf<CreateProject>()
+    private val checks = mutableStateMapOf<ProjectTarget, Map<String, CreateProblem>>()
+    private val checking = mutableSetOf<ProjectTarget>()
+
+    fun access(project: CreateProject): Map<String, CreateProblem> = checks[project.target].orEmpty()
+
+    // A name or copy status change updates the screen without editing the saved selection.
+    val displayDraft: CreateDraft
+        get() {
+            val selected = draft.project ?: return draft
+            val fresh = projects?.projects?.find { it.key == selected.key } ?: return draft
+            return if (fresh == selected) draft else draft.copy(project = fresh)
+        }
 
     private fun owner(home: OrganizationHome) = home.creates(saved, composers.drafts)
 
@@ -190,7 +208,7 @@ internal class SessionEditor(
             return CreateProblem.BranchGone
         }
         val list = projects ?: CreateProjects(listOfNotNull(draft.project))
-        return list.problem(organization, draft, offered.options, draft.project?.let(access::get).orEmpty())
+        return list.problem(organization, draft, offered.options, draft.project?.let(::access).orEmpty())
     }
 
     fun canCreate(organization: Organization): Boolean =
@@ -279,11 +297,7 @@ internal class SessionEditor(
                     val selected = draft.project
                     if (selected != null) {
                         val fresh = list.projects.find { it.key == selected.key }
-                        if (fresh == null || fresh.repositories != selected.repositories) {
-                            deselect()
-                        } else {
-                            edit(draft.choose(fresh))
-                        }
+                        if (fresh?.target != selected.target) deselect()
                     } else if (firstVisit) {
                         list.projects.singleOrNull()?.let { edit(draft.choose(it)) }
                     }
@@ -323,18 +337,20 @@ internal class SessionEditor(
         home: OrganizationHome,
         project: CreateProject,
     ) {
-        if (!checking.add(project)) return
+        val target = project.target
+        if (!checking.add(target)) return
         visible.launch {
             try {
                 val result = home.createCatalog.access(project, refresh = true)
                 if (place?.home !== home) return@launch
-                if (project != draft.project && project !in projects?.projects.orEmpty()) return@launch
-                access[project] = result
-                if (project == draft.project && CreateProblem.NoAccess in result.values) deselect()
+                val selected = target == draft.project?.target
+                if (!selected && projects?.projects.orEmpty().none { it.target == target }) return@launch
+                checks[target] = result
+                if (selected && CreateProblem.NoAccess in result.values) deselect()
             } catch (_: CloudFailure) {
                 // An outage says nothing about access.
             } finally {
-                checking.remove(project)
+                checking.remove(target)
             }
         }
     }

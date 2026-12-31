@@ -229,7 +229,7 @@ internal fun Pickers(
             all && projects != null -> {
                 val (personal, shared) = projects.search(query).partition { it.level?.known == ProjectLevel.Personal }
                 if (shared.isEmpty() && personal.isEmpty()) item { Line(stringResource(R.string.create_no_projects)) }
-                items(shared) { ProjectRow(it, editor, choose) }
+                items(shared) { ProjectRow(it, editor, home, choose) }
                 if (personal.isNotEmpty()) {
                     item {
                         Text(
@@ -239,7 +239,7 @@ internal fun Pickers(
                             style = ZerosType.smallLabel,
                         )
                     }
-                    items(personal) { ProjectRow(it, editor, choose) }
+                    items(personal) { ProjectRow(it, editor, home, choose) }
                 }
             }
 
@@ -352,9 +352,11 @@ private fun SourceTab(
 private fun ProjectRow(
     project: CreateProject,
     editor: SessionEditor,
+    home: OrganizationHome,
     choose: (CreateProject) -> Unit,
 ) {
     val note = editor.denial(project)
+    if (note != null) LaunchedEffect(home, project) { editor.check(home, project) }
     Choice(project.name, editor.draft.project?.key == project.key, note, { choose(project) }, note == null) {
         ProjectIcon(project)
     }
