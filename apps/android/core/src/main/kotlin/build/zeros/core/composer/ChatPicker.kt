@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -195,22 +194,22 @@ public class ChatPicker(
 }
 
 /**
- * The home of the organization that [chat] is in, once the person is in it. Null if there is no such chat, or if the
- * person can't write in it: another app can name any.
+ * A shortcut can name any chat, including one from a previous organization. Only open a writable chat in the
+ * current organization. Otherwise a share stays in the picker and an icon tap leaves the current screen alone.
  */
 public suspend fun AccountHome.homeOf(chat: ChatAddress): OrganizationHome? {
     val (placement, organizationId, workspaceId) = chat.workspace
     if (placement != Placement.Cloud) return null
     return withTimeoutOrNull(PATIENCE) {
-        // By then the organizations are known, too.
-        place.first { it != AccountPlace.Opening }
-        if (organizations.value.none { it.id == organizationId }) return@withTimeoutOrNull null
-        enter(organizationId)
-        val home =
-            place
-                .filterIsInstance<AccountPlace.Inside>()
-                .first { it.organization.id == organizationId }
-                .home
+        val inside =
+            place.first { it != AccountPlace.Opening } as? AccountPlace.Inside
+                ?: return@withTimeoutOrNull null
+        if (inside.organization.id != organizationId || inside.organization.isViewOnly ||
+            !inside.organization.workspaceCapabilities.cloud
+        ) {
+            return@withTimeoutOrNull null
+        }
+        val home = inside.home
         val row =
             home.state
                 .first { it.content != HomeContent.Loading }
@@ -226,7 +225,11 @@ public suspend fun AccountHome.homeOf(chat: ChatAddress): OrganizationHome? {
                 emit(room(rooms.state.value))
             }
         val found = merge(rooms.state.mapNotNull(room), now).first()
-        home.takeIf { found?.isClosed == false }
+        home.takeIf {
+            found?.isClosed == false && !rooms.state.value.isGone && place.value == inside &&
+                home.state.value.rows
+                    .any { it.id.equals(workspaceId, true) && it.workspace.isWritable(home) }
+        }
     }
 }
 
@@ -241,20 +244,35 @@ public data class NamedChat(
  * known, which isn't the same as none.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-public fun OrganizationHome.lastChats(): Flow<List<NamedChat>?> =
+public fun OrganizationHome.lastChats(byWorkspace: Boolean = false): Flow<List<NamedChat>?> =
     state
         .map { state ->
             if (state.content == HomeContent.Loading || state.content == HomeContent.Unavailable) return@map null
             val writable = state.rows.map { it.workspace }.filter { it.isWritable(this) }
             state.view.opened
-                .mapNotNull { id -> writable.find { it.id.equals(id, ignoreCase = true) }?.id }
-                .take(LAST)
+                .mapNotNull { id -> writable.find { it.id.equals(id, ignoreCase = true) } }
+                .distinctBy { it.id }
+                .let { if (byWorkspace) it else it.take(LAST) }
         }.distinctUntilChanged()
         .flatMapLatest { ids ->
             if (ids.isNullOrEmpty()) return@flatMapLatest flowOf(ids?.let { emptyList() })
-            combine(ids.map { rooms.open(it).state }) { lists ->
+            combine(ids.map { rooms.open(it.id).state }) { lists ->
+                if (byWorkspace) {
+                    return@combine ids
+                        .zip(lists)
+                        .mapNotNull { (workspace, list) ->
+                            if (list.isGone) return@mapNotNull null
+                            val latest =
+                                list.open
+                                    .orEmpty()
+                                    .filterNot { it.isNew || it.isClosed }
+                                    .maxByOrNull { it.at ?: Instant.MIN } ?: return@mapNotNull null
+                            NamedChat(ChatAddress(requireNotNull(workspace.address), latest.id), workspace.displayName)
+                        }.take(3)
+                }
                 if (lists.all { it.open == null }) return@combine null
                 ids
+                    .map { it.id }
                     .zip(lists)
                     .flatMap { (id, list) ->
                         list.open

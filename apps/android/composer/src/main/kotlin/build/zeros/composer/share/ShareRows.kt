@@ -121,7 +121,7 @@ private fun Dot(
 }
 
 @Composable
-internal fun NewWorkspaceRow(onClick: () -> Unit) {
+internal fun NewSessionRow(onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -132,7 +132,7 @@ internal fun NewWorkspaceRow(onClick: () -> Unit) {
         Alignment.CenterVertically,
     ) {
         Icon(painterResource(R.drawable.ic_composer_plus), null, Modifier.size(20.dp), ZerosColors.fg1)
-        Text(stringResource(R.string.composer_share_new_workspace), color = ZerosColors.fg1, style = ZerosType.body)
+        Text(stringResource(R.string.composer_share_new_session), color = ZerosColors.fg1, style = ZerosType.body)
     }
 }
 

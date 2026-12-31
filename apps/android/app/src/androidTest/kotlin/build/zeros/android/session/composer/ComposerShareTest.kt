@@ -70,7 +70,7 @@ class ComposerShareTest {
                         onPick = { picked += it },
                         onSearch = { done += "search $it" },
                         onTryAgain = { done += "again" },
-                        onNewWorkspace = if (hasNew) ({ done += "new" }) else null,
+                        onNewSession = if (hasNew) ({ done += "new" }) else null,
                     )
                 }
             }
@@ -114,15 +114,15 @@ class ComposerShareTest {
     fun aTapPicksAChat() {
         rule.onNodeWithText("Which port?").performClick()
         assertEquals(listOf(ChatAddress(workspace("machine"), "port")), picked)
-        rule.onNodeWithText("New workspace").performClick()
+        rule.onNodeWithText("New session").performClick()
         rule.onNodeWithContentDescription("Close").performClick()
         assertEquals(listOf("new", "close"), done)
     }
 
     @Test
-    fun withoutNewWorkspacesNothingOffersOne() {
+    fun withoutNewSessionsNothingOffersOne() {
         hasNew = false
-        rule.onNodeWithText("New workspace").assertDoesNotExist()
+        rule.onNodeWithText("New session").assertDoesNotExist()
     }
 
     @Test
@@ -130,7 +130,7 @@ class ComposerShareTest {
         search("REMOTE")
         rule.onNodeWithText("Which port?").assertIsDisplayed()
         rule.onNodeWithText("Working rows").assertDoesNotExist()
-        rule.onNodeWithText("New workspace").assertDoesNotExist()
+        rule.onNodeWithText("New session").assertDoesNotExist()
         rule.onNodeWithContentDescription("Clear").performClick()
         search("easing ios")
         rule.onNodeWithText("Easing on the desktop").assertIsDisplayed()

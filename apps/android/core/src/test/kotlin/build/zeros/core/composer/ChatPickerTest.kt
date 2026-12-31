@@ -2,6 +2,8 @@ package build.zeros.core.composer
 
 import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
+import build.zeros.core.Placement
+import build.zeros.core.ServerValue
 import build.zeros.core.Workspace
 import build.zeros.core.home.HomePhone
 import build.zeros.core.home.HomePhone.Companion.id
@@ -208,6 +210,35 @@ class ChatPickerTest {
                 "without a name it stays out",
             )
             assertEquals(setOf(id("a"), id("b")), seen.last()?.map { it.address.workspace.workspaceId }?.toSet())
+        }
+    }
+
+    @Test
+    fun `workspace shortcuts use the latest open chat of each recent writable workspace`() {
+        for (name in listOf("a", "b", "c", "d")) chats(name, "Recent", "Earlier", "Oldest")
+        home(
+            mine("a"),
+            mine("b"),
+            mine("c"),
+            mine("d"),
+            mine("e").copy(readOnly = true),
+            mine("f").copy(archivedAt = "2026-01-01T00:00:00Z"),
+            mine("1").copy(placement = ServerValue.Known(Placement.Local)),
+        ) { phone ->
+            var last: List<NamedChat>? = null
+            backgroundScope.launch { phone.home.lastChats(byWorkspace = true).collect { last = it } }
+            runCurrent()
+            for (name in listOf("d", "c", "b", "a", "e", "f", "1")) {
+                phone.home.show(id(name))
+                if (name in servers) {
+                    phone.home.rooms
+                        .open(id(name))
+                        .appear()
+                }
+                runCurrent()
+            }
+            assertEquals(listOf("a", "b", "c"), last?.map { it.name })
+            assertEquals(listOf("a0", "b0", "c0"), last?.map { it.address.chatId })
         }
     }
 }

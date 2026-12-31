@@ -26,9 +26,17 @@ public class ShareTargets(
     private val context = context.applicationContext
     private val shortcuts = context.getSystemService(ShortcutManager::class.java)
 
-    /** The newest first. An empty list takes all of them away with their names, for signing out. */
-    public fun show(chats: List<ShareTarget>) {
-        val shown = chats.take(minOf(MOST, shortcuts.maxShortcutCountPerActivity))
+    public fun show(
+        chats: List<ShareTarget>,
+        canCreate: Boolean = false,
+    ) {
+        val targets =
+            if (canCreate) {
+                listOf(ShareTarget(NEW_SESSION, context.getString(R.string.composer_share_new_session))) + chats.take(3)
+            } else {
+                chats
+            }
+        val shown = targets.take(minOf(MOST, shortcuts.maxShortcutCountPerActivity))
         val gone = shortcuts.getShortcuts(ShortcutManager.FLAG_MATCH_DYNAMIC or ShortcutManager.FLAG_MATCH_CACHED)
         shortcuts.removeLongLivedShortcuts(gone.map { it.id } - shown.map { it.chat }.toSet())
         // One that was pinned before a sign-out is off since then.
@@ -57,22 +65,25 @@ public class ShareTargets(
                 ?.putExtra(Intent.EXTRA_SHORTCUT_ID, target.chat)
                 // Without these, an app that runs already only comes forward and never hears of the chat.
                 ?.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val create = target.chat == NEW_SESSION
         return ShortcutInfo
             .Builder(context, target.chat)
             .setShortLabel(target.name.ifBlank { context.applicationInfo.loadLabel(context.packageManager) })
-            .setIcon(Icon.createWithResource(context, icon))
-            .setCategories(setOf(CATEGORY))
+            .setIcon(Icon.createWithResource(context, if (create) R.drawable.ic_composer_plus else icon))
+            .apply { if (!create) setCategories(setOf(CATEGORY)) }
             .setIntent(open ?: Intent(Intent.ACTION_MAIN))
-            .setLongLived(true)
+            .setLongLived(!create)
             .setRank(rank)
             .build()
     }
 
-    private companion object {
+    public companion object {
+        public const val NEW_SESSION: String = "new-session"
+
         /** As many as Android shows. */
-        const val MOST = 8
+        private const val MOST = 8
 
         /** Also in `composer_share_targets`. */
-        const val CATEGORY = "build.zeros.composer.CHAT"
+        private const val CATEGORY = "build.zeros.composer.CHAT"
     }
 }
