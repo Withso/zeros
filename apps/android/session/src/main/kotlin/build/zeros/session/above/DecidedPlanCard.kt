@@ -16,7 +16,7 @@ public fun DecidedPlanCard(
     PressedLine(onOpen, stringResource(R.string.above_plan_open)) {
         LineWords(
             stringResource(if (isApproved) R.string.chat_plan_approved else R.string.above_plan_rejected),
-            ZerosColors.fg2,
+            ZerosColors.fg3,
         )
         LineArrow()
     }

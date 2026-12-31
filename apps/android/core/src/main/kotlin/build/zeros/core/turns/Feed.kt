@@ -113,7 +113,7 @@ internal class FeedReader(
         // The viewer card only names the pending review. Both tool and text plans belong in the chat.
         val plan = page.state.viewerPlan
         if (depth == 0 && plan != null && row.id == plan.id) {
-            put(Said(row.id, plan.text, blocksOf(plan.text), row.entry.at, isAnswer = true))
+            put(Said(row.id, plan.text, blocksOf(plan.text), row.entry.at, isAnswer = false))
             return
         }
         when (val entry = row.entry) {
