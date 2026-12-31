@@ -49,6 +49,7 @@ class DraftsTest {
             val phone = Phone(this)
             val handoff = Handoff("earlier words", AgentChoice("cursor", "model", "high", "plan"))
             phone.drafts.change(rows) { it.copy(handoff = handoff) }
+            assertEquals(false, rows in phone.drafts.unsent.value)
             phone.drafts.settled()
             val restored = phone.restarted()[rows]
             assertEquals(true, restored.isEmpty)

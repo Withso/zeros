@@ -331,7 +331,7 @@ public class Drafts(
         mutableUnsent.value =
             drafts
                 .filterValues {
-                    !it.isEmpty || it.handoff != null || it.revision != null
+                    !it.isEmpty || it.revision != null
                 }.mapValues { it.value.unsent }
     }
 

@@ -308,6 +308,12 @@ public class OrganizationHome internal constructor(
             lists.find(workspaceId)?.let(agents::at).orEmpty()
         }.distinctUntilChanged()
 
+    /** Only what this live subscription confirms, without the last known state of a disconnected workspace. */
+    public fun currentAgents(workspaceId: String): Flow<Map<String, LiveState>> {
+        val id = workspaceId.lowercase()
+        return agents.map { if (id in it.current) it.chats[id].orEmpty() else emptyMap() }.distinctUntilChanged()
+    }
+
     /** One workspace as it was read last, also once it is archived. Null while no list has it. */
     public fun currentWorkspace(id: String): Workspace? = lists.state.value.find(id)
 
