@@ -126,7 +126,7 @@ export function UpdateNotifications(): ReactElement | null {
 
   const ready = status.kind === "ready";
   // From the Restart click until the app quits or main reports a failure.
-  const restarting = startingRestart || (status.kind === "ready" && status.installing === true);
+  const restarting = startingRestart || ("installing" in status && status.installing === true);
   const version = "version" in status ? status.version : "";
   const setupWaitExpired = setupWaitExpiredVersion === version;
   const showReadyToast = ready && !required && Date.now() >= suppressedUntil &&

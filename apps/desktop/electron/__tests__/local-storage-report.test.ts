@@ -86,7 +86,7 @@ function runtimeFor(identity: Identity) {
     sessionData: zerosLocalSessionDataDir() ?? path.join(CACHES(), appIdentity()),
     logDir: zerosLocalLogDir() ?? path.join(home, "Library", "Logs", appIdentity()),
     secretsDir: dev ? zerosChannelDataDir() : zerosDataDir(),
-    updates: updaterLocations({ packaged, platform: "darwin", cacheRoot: CACHES(), updaterCacheDirName: "zeros-updater", bundleId: appIdentity() }),
+    updates: updaterLocations({ packaged, platform: "darwin", cacheRoot: CACHES(), updaterCacheDirName: identity === "alpha" ? "zeros-alpha-updater" : "zeros-updater", bundleId: appIdentity() }),
   };
 }
 
@@ -180,8 +180,8 @@ describe("planLocalStorage per identity", () => {
     for (const key of ENV) if (key !== "HOME") delete process.env[key];
     expect(resolveLocalStorageLocations(runtimeFor("alpha"))).toMatchObject({
       dataDir: path.join(AS(), "com.zeros.alpha"),
-      // Stable and Alpha share electron-updater's download folder.
-      updates: [path.join(CACHES(), "zeros-updater"), path.join(CACHES(), "com.zeros.alpha.ShipIt")],
+      // Alpha keeps its downloads out of Stable's folder.
+      updates: [path.join(CACHES(), "zeros-alpha-updater"), path.join(CACHES(), "com.zeros.alpha.ShipIt")],
     });
   });
 

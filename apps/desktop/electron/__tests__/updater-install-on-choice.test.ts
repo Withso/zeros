@@ -15,12 +15,13 @@ const mocks = vi.hoisted(() => ({
   },
   guard: { kill: vi.fn(), once: vi.fn() },
   startUpdateRelaunchGuard: vi.fn(),
+  handOverAgain: vi.fn(),
   handlers: new Map<string, (...args: unknown[]) => void>(),
   nativeHandlers: new Map<string, (...args: unknown[]) => void>(),
 }));
 vi.mock("electron", () => ({
   app: mocks.app,
-  autoUpdater: { on: (name: string, handler: (...args: unknown[]) => void) => mocks.nativeHandlers.set(name, handler) },
+  autoUpdater: { on: (name: string, handler: (...args: unknown[]) => void) => mocks.nativeHandlers.set(name, handler), checkForUpdates: mocks.handOverAgain },
   net: { fetch: vi.fn() },
   powerMonitor: { on: vi.fn() },
 }));
@@ -167,9 +168,18 @@ describe("while the chosen install runs (Squirrel ingests for about 9 s on a rea
     expect(updater.getUpdaterStatus()).not.toHaveProperty("installing");
   });
 
-  it("checks again at once after the installer reports a failure", async () => {
-    const { updater } = await installingUpdater();
+  it("hands the update over once more after a failure, then says so and checks again at once", async () => {
+    vi.useFakeTimers();
+    const { updater, resumed } = await installingUpdater();
     mocks.handlers.get("error")!(new Error("Squirrel could not read the update"));
+    expect(updater.getUpdaterStatus()).toMatchObject({ kind: "ready", installing: true });
+    expect(mocks.handOverAgain).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(updater.HAND_OVER_AGAIN_MS);
+    expect(mocks.handOverAgain).toHaveBeenCalledOnce();
+    expect(mocks.updater.quitAndInstall).toHaveBeenCalledOnce();
+    expect(resumed).not.toHaveBeenCalled();
+    mocks.handlers.get("error")!(new Error("Squirrel could not read the update"));
+    expect(resumed).toHaveBeenCalledOnce();
     expect(updater.getUpdaterStatus()).toMatchObject({ kind: "error" });
     expect(mocks.updater.checkForUpdates).toHaveBeenCalledOnce();
   });
@@ -208,6 +218,7 @@ describe("while the chosen install runs (Squirrel ingests for about 9 s on a rea
       appIn(mode);
       const { updater } = await installingUpdater();
       mocks.handlers.get("error")!(error);
+      if (updater.getUpdaterStatus().kind !== "error") mocks.handlers.get("error")!(error);
       expect(updater.getUpdaterStatus()).toMatchObject({ kind: "error", message: expect.stringMatching(message) });
       mocks.handlers.get("update-downloaded")!({ version: "1.2.4" });
       expect(updater.getUpdaterStatus()).not.toHaveProperty("onlyByHand");
