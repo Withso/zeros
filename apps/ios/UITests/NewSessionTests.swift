@@ -153,6 +153,10 @@ final class NewSessionTests: SessionCase {
         _ = open(app)
         XCTAssertTrue(options.waitForExistence(timeout: 5))
         XCTAssertTrue(options.label.contains("Codex") && options.label.contains("GPT-5.5"))
+        let field = app.descendants(matching: .any)["workspace-draft"].firstMatch
+        field.typeText("check the selected agent")
+        app.buttons["create-workspace"].tap()
+        expectSent("check the selected agent", in: app)
     }
 
     @MainActor func testUnavailableAgentNeedsAnExplicitReplacement() {

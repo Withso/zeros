@@ -276,7 +276,9 @@ struct NewSessionDraftTests {
             }
             await transport.interrupt(atCreate: false) { for await _ in release.stream {} }
             Task { await workspaces.loadAgentOptions(destination) }
-            while workspaces.agentOptions(destination) == nil { await Task.yield() }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while workspaces.agentOptions(destination) == nil && ContinuousClock.now < deadline { await Task.yield() }
+            #expect(workspaces.agentOptions(destination)?.loading == true)
         }
         try #require(draft.send(in: scope))
         let first = try #require(draft.pending?.messages.first)
@@ -309,6 +311,23 @@ struct NewSessionDraftTests {
         #expect(request.agentId.rawValue == agent && request.model == model && request.effort == "high")
         #expect(PromptAttachment.recover(request).text == first.text)
         #expect(store.sender.queue.delivered?.id == first.id)
+    }
+
+    @Test func noEligibleDestinationModelKeepsTheFirstMessageUnsent() async throws {
+        let transport = CreationReplies(server)
+        await transport.offerNoModels()
+        let scope = try await launch(transport)
+        let draft = scope.newWorkspace
+        draft.choose(try projects(scope)[0])
+        draft.text = "keep this until a model is available"
+        draft.pendingShown = true
+        let chat = try #require(await draft.create(in: scope))
+        let store = try #require(scope.chats.store(for: chat))
+        #expect(store.sendOptions(scope.workspaces.agentOptions(chat.workspace)?.value) == nil)
+        #expect(store.draft == "keep this until a model is available")
+        #expect(try await cache.attachments.draft(chat)?.text.string == store.draft)
+        #expect(store.sender.queue.entries.isEmpty)
+        #expect(await transport.posts.isEmpty)
     }
 
     @Test func missingExplicitChoiceNeverPostsWithADifferentProvider() async throws {
