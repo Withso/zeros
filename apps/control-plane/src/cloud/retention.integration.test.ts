@@ -1174,6 +1174,34 @@ d("cloud v2 retention", () => {
     expect(timings).toContainEqual(expect.objectContaining({ phase: "checkpoint_restore", checkpoint: "none" }));
   });
 
+  it.each([true, false])("waits for a place at Boat and then brings everything back onto the same ready copy (with a backup: %s)", async backup => {
+    if (backup) {
+      const object = `cloud-v2/checkpoints/${id}/${randomUUID()}.zck`;
+      archives.set(object, new Map([[`${path("app")}/UNPUSHED`, "their work"]]));
+      await pool.query(`UPDATE cloud_v2_workspaces SET checkpoint_object=$2, checkpoint_key='{"sealed":true}', checkpoint_sha256=$3, checkpoint_bytes=100,
+        checkpoint_saved_at=clock_timestamp(), checkpoint_stop_generation=stop_generation WHERE id=$1`, [id, object, "e".repeat(64)]);
+      boat.write(vm, `${path("app")}/UNPUSHED`, "their work");
+    }
+    await stop();
+    boat.machine(vm)!.state = "deleted";
+    const saved = (await row()).checkpoint_object;
+    boat.places = 0;
+    await store.transition(id, ["stopped"], "starting");
+    for (let round = 0; round < 3; round++) {
+      await pool.query("UPDATE cloud_v2_workspaces SET next_attempt_at=NULL WHERE id=$1", [id]);
+      await lifecycle().tick();
+      expect(await row()).toMatchObject({ state: "starting", checkpoint_object: saved });
+    }
+    expect(boat.refusedStarts).toBe(3);
+    boat.places = Number.POSITIVE_INFINITY;
+    await pool.query("UPDATE cloud_v2_workspaces SET next_attempt_at=NULL WHERE id=$1", [id]);
+    await lifecycle().tick();
+    const replacement = boat.machine((await row()).boat_sandbox_id)!;
+    expect(replacement.source).toBe(readyCopy);
+    if (backup) expect(replacement.files.get(`${path("app")}/UNPUSHED`)).toBe("their work");
+    expect(warnings.some(line => line.includes("ready copy fork refused"))).toBe(false);
+  });
+
   it("rebuilds from a ready copy fork only with its checkouts there: one missing is cloned directly", async () => {
     // The copy's archive holds two of its three checkouts.
     readyCopy = boat.stopped("zeros-ready-copy", { [`${path("api")}/.git/HEAD`]: "c".repeat(40), [`${path("docs")}/.git/HEAD`]: "c".repeat(40) });

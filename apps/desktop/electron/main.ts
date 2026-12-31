@@ -81,6 +81,7 @@ import { openLinkElsewhere, registerIframePickerCommands } from "./ipc/iframe-pi
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
 import { cameFromHere } from "./elsewhere-frames";
+import { installExitBound } from "./exit-bound";
 import { installIframeHeaderStripping } from "./iframe-headers";
 import { installLocalClones } from "./ipc/commands/local-clones";
 import { registerAllCommands } from "./ipc/commands";
@@ -670,7 +671,7 @@ console.log(
 //   tail -f ~/Library/Logs/com.zeros/main.log       # stable
 //   tail -f ~/Library/Logs/com.zeros.alpha/main.log # alpha
 //   tail -f ~/Library/Logs/com.zeros.dev/main.log   # primary dev
-function setupLogFile(): void {
+function setupLogFile(): string {
   // Logs under the same id as userData/cache. macOS → ~/Library/Logs/<id>;
   // other platforms keep logs beside the data dir.
   const logDir =
@@ -682,7 +683,7 @@ function setupLogFile(): void {
     fs.mkdirSync(logDir, { recursive: true });
   } catch {
     /* can't make the log dir — nothing to do */
-    return;
+    return "";
   }
   // Structured sibling of main.log — every line below is ALSO appended to
   // <logDir>/app.jsonl as a structured JSON record (see log-store.ts).
@@ -852,9 +853,10 @@ function setupLogFile(): void {
   console.log(
     `[${APP_LABEL}] main log: ${logPath} | packaged=${IS_PACKAGED} cwd=${process.cwd()}`,
   );
+  return logPath;
 }
 
-setupLogFile();
+installExitBound(app, setupLogFile());
 installSystemCertificates();
 for (const line of rendererProfileDiagnostics.splice(0)) console.warn(`[Zeros] ${line}`);
 

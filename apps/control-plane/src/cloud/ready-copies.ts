@@ -1396,8 +1396,9 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
       await this.deps.copies.completeFork(workspace.id, sandboxId);
       return { sandboxId };
     } catch (error) {
-      // Boat refused before making anything: the direct path, logged once.
-      if (!lostOrRefused(error)) throw error;
+      // Boat refused before making anything: the direct path, logged once. With no place for a fork there is none for a
+      // direct create either, so this one keeps its fork and waits.
+      if (!lostOrRefused(error) || error instanceof CloudProviderError && error.startRefused) throw error;
       await this.deps.copies.completeFork(workspace.id, null);
       this.deps.logger?.warn(`[cloud-v2] ready copy fork refused; cloning directly (${code(error, "provider_request_failed")})`);
       return null;

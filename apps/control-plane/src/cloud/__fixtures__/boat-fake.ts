@@ -2,7 +2,7 @@
 // assumption is listed in BOAT_FAKE_ASSUMPTIONS and nothing here talks to Boat.
 import { createHash } from "node:crypto";
 import { boatLabels, cleanMachineEnabled, type CleanMachinePolicy, type BoatMachine, type BoatCreateInput, type BoatForkInput, type BoatNamedSnapshotList, type CloudV2CommandResult, type CloudV2Compute } from "../boat.js";
-import { BoatBootPendingError, BoatForkRefusedError, BoatSnapshotExpiredError } from "../boat-client.js";
+import { BoatBootPendingError, BoatCreateRejectedError, BoatForkRefusedError, BoatSnapshotExpiredError } from "../boat-client.js";
 import { CloudProviderError } from "../provider-error.js";
 import { READY_COPY_SECRET_PATHS } from "../ready-copies.js";
 
@@ -111,6 +111,11 @@ export class FakeBoat implements CloudV2Compute {
   failNextSave: "computer_snapshot_failed" | "computer_snapshot_timeout" | null = null;
   /** The next create is refused outright, before anything exists. */
   refuseNextCreate = false;
+  /** Machines Boat runs at once; one start more is refused with 429, before anything exists. */
+  places = Number.POSITIVE_INFINITY;
+  /** The wait Boat names with such a refusal, and how many it gave. */
+  placeWaitMs: number | undefined;
+  refusedStarts = 0;
   /** Named snapshots Boat bills beyond this many. */
   includedSnapshots = 10;
   /** Names other deployments or people saved on the same account: listed, never this deployment's. */
@@ -125,6 +130,13 @@ export class FakeBoat implements CloudV2Compute {
   private replied<T>(op: string, value: T): T {
     if (this.lose.delete(op)) throw lost();
     return value;
+  }
+  private takePlace(resume = false): void {
+    if ([...this.machines.values()].filter(machine => machine.state === "running").length < this.places) return;
+    this.refusedStarts++;
+    const options = { httpStatus: 429, startRefused: true, ...(this.placeWaitMs === undefined ? {} : { retryAfterMs: this.placeWaitMs }) };
+    throw resume ? new CloudProviderError("provider_rate_limited", "Boat API request did not succeed", true, options)
+      : new BoatCreateRejectedError("provider_rate_limited", true, "limit_reached", options);
   }
   private live(id: string): Machine {
     const machine = this.machines.get(id);
@@ -160,6 +172,7 @@ export class FakeBoat implements CloudV2Compute {
       this.refuseNextCreate = false;
       throw new CloudProviderError("provider_request_failed", "Boat API request did not succeed", false, { httpStatus: 400 });
     }
+    this.takePlace();
     const files = new Map(input.from ? this.snapshots.get(input.from) ?? [] : []);
     const noEnv = cleanMachineEnabled(this.cleanMachines, input);
     const id = this.make(input.key, { noEnv, keepFiles: noEnv && Boolean(input.from),
@@ -173,6 +186,7 @@ export class FakeBoat implements CloudV2Compute {
     if (known) return this.replied("fork", { sandboxId: known });
     const source = this.live(sourceId);
     if (source.state !== "archived") throw new BoatForkRefusedError();
+    this.takePlace();
     const keepFiles = cleanMachineEnabled(this.cleanMachines, input);
     const noEnv = keepFiles || source.noEnv;
     const id = this.make(input.key, { noEnv, keepFiles, labels: boatLabels(input, "alpha", input.key),
@@ -219,6 +233,7 @@ export class FakeBoat implements CloudV2Compute {
   async resume(sandboxId: string, ttlSeconds?: number) {
     this.record("resume", sandboxId, ...(ttlSeconds === undefined ? [] : [ttlSeconds]));
     const machine = this.live(sandboxId);
+    if (machine.state !== "running") this.takePlace(true);
     if (machine.cold) { machine.worker.active = machine.worker.enabled; machine.cold = false; }
     // A resume starts from what the stop archived, and from a stopped machine its restore runs again for a while.
     if (machine.archive) { machine.files = new Map(machine.archive); machine.archive = null; }

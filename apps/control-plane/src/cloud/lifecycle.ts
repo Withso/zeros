@@ -16,6 +16,7 @@ import { checkoutsMatch, readyCopyCheckoutsCommand } from "./ready-copies.js";
 import type { ReadyCopyRestoreSource } from "./retention-restore-source.js";
 import { BoatBootPendingError, BoatCreateRejectedError, BoatForkRefusedError, BoatNotReadyError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
+import { CLOUD_V2_START_RETRY_MS, CLOUD_V2_START_WAIT_MS, CloudV2StartQueue } from "./start-queue.js";
 import { CLOUD_V2_BREAKER_WINDOW_MS, CloudV2WakeBreaker } from "./wake-breaker.js";
 import { SERVICES_UNFINISHED, WORKER_RUNNING, installRuntimeCommand, prepareRuntimeCommand, runtimeVersionSteps, switchOnLater, type CloudV2Runtime } from "./runtime.js";
 import { timedCommand, waitedMs } from "./command-time.js";
@@ -318,6 +319,8 @@ export type CloudV2LifecycleDeps = {
   fastWake?: boolean;
   /** The version of the key `sealPortToken` seals with now. A stored address sealed with another is asked for again. */
   portKeyVersion?: number;
+  /** Starts that wait for a place at Boat (start-queue.ts); shared with what starts our own upkeep. */
+  startQueue?: CloudV2StartQueue;
   /** Holds creates and wakes that fail the same way across workspaces (wake-breaker.ts) instead of failing each one,
    * and alerts once. Needs the store's wakeSucceededSince to close on the first wake that succeeds. */
   wakeBreaker?: boolean;
@@ -363,6 +366,8 @@ const checkpointCode = (error: unknown): CloudV2CheckpointError =>
  * invalid or not permitted, or Boat certified the refusal. */
 const neverCreated = (error: unknown) => sandboxLost(error) || error instanceof BoatCreateRejectedError || error instanceof BoatForkRefusedError ||
   (error instanceof CloudProviderError && [400, 401, 402, 403, 422].includes(error.httpStatus ?? 0));
+/** With no place for a fork there is none for a create either: a person's restore keeps its ready copy and waits. */
+const forkGone = (error: unknown) => neverCreated(error) && !(error instanceof CloudProviderError && error.startRefused);
 const createRefused = (error: unknown): error is CloudProviderError =>
   error instanceof CloudProviderError && !error.retryable && (error.httpStatus === 400 || error.httpStatus === 422);
 /** One key per attempt: a replay returns that attempt's fork, never a second one. */
@@ -580,6 +585,7 @@ export class CloudV2Lifecycle {
 
   constructor(private readonly deps: CloudV2LifecycleDeps, private readonly intervalMs = 2_000) {
     this.breaker = deps.wakeBreaker ? new CloudV2WakeBreaker() : null;
+    this.queue = deps.startQueue ?? new CloudV2StartQueue();
   }
 
   start(): () => Promise<void> {
@@ -691,14 +697,16 @@ export class CloudV2Lifecycle {
     // read counts only rows this process could claim: its own steps' rows, and rows queued behind its busy slots, are
     // swept again when a step ends (settled).
     const due = !probed ? await this.deps.store.nextLifecycleDue(this.claimable()) : probed.ms === null ? null : Math.max(0, probed.ms - (Date.now() - probed.at));
-    return due === null ? IDLE_SWEEP_MS : Math.min(IDLE_SWEEP_MS, Math.max(this.intervalMs, due));
+    // While starts wait for a place, one of them asks again at a known time.
+    const asks = this.queue.nextIn(this.deps.now?.() ?? Date.now());
+    return Math.min(IDLE_SWEEP_MS, Math.max(this.intervalMs, Math.min(due ?? IDLE_SWEEP_MS, asks ?? IDLE_SWEEP_MS)));
   }
 
   /** The states and rows a claim could take now, given the slots in use. */
-  private claimable(): { states: CloudV2WorkspaceState[]; excludeIds: string[] } {
+  private claimable(): { states: CloudV2WorkspaceState[]; excludeIds: string[]; starts?: false } {
     const states: CloudV2WorkspaceState[] = this.inFlight.size >= CONCURRENCY ? []
       : ["creating", "starting", "deleting", ...this.stopping.size < STOPPING_SLOTS ? ["stopping" as const] : []];
-    return { states, excludeIds: [...this.inFlight.keys()] };
+    return { states, excludeIds: [...this.inFlight.keys()], ...(this.queue.starts(this.deps.now?.() ?? Date.now()) ? {} : { starts: false as const }) };
   }
 
   private building: Promise<void> | null = null;
@@ -731,6 +739,7 @@ export class CloudV2Lifecycle {
   private providerStopScan: Promise<void> | null = null;
   private healing: Promise<void> | null = null;
   private readonly breaker: CloudV2WakeBreaker | null;
+  private readonly queue: CloudV2StartQueue;
   private nextBreakerCheck = -Infinity;
   private nextHealScan = -Infinity;
 
@@ -839,9 +848,19 @@ export class CloudV2Lifecycle {
     await this.checkBreaker(now);
     const slots = CONCURRENCY - this.inFlight.size;
     if (slots <= 0) return;
-    if (due.lifecycle) {
+    const starts = this.queue.starts(now);
+    // While somebody waits for a place, each look also writes down who came since.
+    if (due.lifecycle || starts !== Infinity) {
       // Creates, wakes and deletions first; stops then take at most their own slots.
-      this.admitClaimed(await this.deps.store.claimPending(slots, LEASE_MS, [...this.inFlight.keys()], ["creating", "starting", "deleting"]), now);
+      const served = this.queue.lastServed;
+      const claimed = await this.deps.store.claimPending(slots, LEASE_MS, [...this.inFlight.keys()], ["creating", "starting", "deleting"],
+        ...(starts === Infinity && !served.length ? [] : [{ starts, served }]));
+      const asking = claimed.filter(row => row.needsStart);
+      for (const row of asking) this.queue.served(row.organizationId);
+      // After a refusal one start asks for all. One whose hour is over only ends.
+      const one = starts === 1 && asking.find(row => !this.waitOver(row, now));
+      if (one) this.queue.asks(one.id, now);
+      this.admitClaimed(claimed, now);
       const stopSlots = Math.min(CONCURRENCY - this.inFlight.size, STOPPING_SLOTS - this.stopping.size);
       if (stopSlots > 0) this.admitClaimed(await this.deps.store.claimPending(stopSlots, LEASE_MS, [...this.inFlight.keys()], ["stopping"]), now);
     }
@@ -898,7 +917,7 @@ export class CloudV2Lifecycle {
       const step = this.runStep(workspace, now)
         // A failed retry write must not escape an unobserved background promise.
         .catch(error => this.deps.logger?.warn(`[cloud-v2] lifecycle retry failed (${errorCode(error)})`))
-        .finally(() => { this.inFlight.delete(workspace.id); this.stopping.delete(workspace.id); this.settled(); });
+        .finally(() => { this.inFlight.delete(workspace.id); this.stopping.delete(workspace.id); this.queue.ended(workspace.id); this.settled(); });
       this.inFlight.set(workspace.id, step);
     }
   }
@@ -957,15 +976,21 @@ export class CloudV2Lifecycle {
       // When it failed, not when it was admitted: a provider call can take minutes, past the breaker's window.
       const stamped = error && typeof error === "object" ? (error as Record<symbol, unknown>)[FAILED_AT] : undefined;
       const failedAt = typeof stamped === "number" ? stamped : this.deps.now?.() ?? Date.now();
-      if (booting) this.recordBootFailure(workspace.id, code, `${code}${status}`, failedAt);
+      // No place at Boat, or too many starts: not this start's failure. It waits its turn, for up to an hour.
+      const refused = booting && error instanceof CloudProviderError && error.startRefused;
+      const waitMs = refused ? (error as CloudProviderError).retryAfterMs ?? CLOUD_V2_START_RETRY_MS : 0;
+      const left = refused ? this.queue.refused(workspace, failedAt, waitMs, this.waitsSince(workspace, failedAt) ?? failedAt) + CLOUD_V2_START_WAIT_MS - failedAt : 0;
+      if (booting && !refused) this.recordBootFailure(workspace.id, code, `${code}${status}`, failedAt);
       // Held at any attempt, not only the last: a wake deferred while open needs the fresh window after the close too.
-      const held = booting && this.held(workspace, [`${code}${status}`], failedAt);
+      const held = booting && !refused && this.held(workspace, [`${code}${status}`], failedAt);
       // A late step cannot finalize a newer stop or a newly recorded VM.
       const fence = workspace.state === "stopping" ? { stopGeneration: workspace.stopGeneration }
         : workspace.state === "deleting" ? { expectedSandboxId: workspace.boatSandboxId } : {};
       if ((code === "cloud_source_checkout_failed" || code === "github_access_required") && (workspace.state === "creating" || workspace.state === "starting")) {
         await this.deps.store.transition(workspace.id, [workspace.state], "failed", { errorCode: code });
-      } else if (workspace.attempts >= MAX_ATTEMPTS && !held) {
+      } else if (left > 0) {
+        await this.deps.store.defer(workspace.id, workspace.state, Math.min(waitMs, left), { failure: true, waits: true });
+      } else if (refused || workspace.attempts >= MAX_ATTEMPTS && !held) {
         // A restore that gives up keeps its checkpoint; Start tries again.
         const restore = workspace.state === "starting" && workspace.restorePending && code !== "provider_loss_unconfirmed" && !(CLOUD_V2_CHECKPOINT_ERRORS as readonly string[]).includes(code);
         await this.deps.store.transition(workspace.id, [workspace.state], "failed", { errorCode: restore ? "checkpoint_restore_failed" : code, ...fence });
@@ -1031,7 +1056,8 @@ export class CloudV2Lifecycle {
         if (workspace.preparing) await store.baseWaitOver?.(workspace.id);
         // From the create, or from the tick that saw its base live (this one, or the one kept in the row): never from
         // the base's own finish, which a lifecycle that was down or behind may see long after.
-        if (this.bootExpired(workspace, this.bootStart(workspace, now), now)) {
+        if (await this.waitsForPlace(workspace, now)) return;
+        if (this.waitsSince(workspace, now) === undefined && this.bootExpired(workspace, this.bootFrom(workspace, now), now)) {
           await store.transition(workspace.id, ["creating"], "failed", { errorCode: "worker_boot_timeout" });
           return;
         }
@@ -1066,6 +1092,7 @@ export class CloudV2Lifecycle {
           : onFork ? copies.prepare(workspace, onFork) : copies.prepare(workspace), undefined, true) : null;
         if (forked && "waitMs" in forked) { await store.defer(workspace.id, "creating", forked.waitMs); return; }
         if (forked) {
+          this.placed(workspace);
           this.deps.starts?.kind(workspace, "ready_copy");
           image = { from: image.from, prune: [], checkout: true };
           if (!sandboxId) {
@@ -1098,6 +1125,7 @@ export class CloudV2Lifecycle {
             await store.transition(workspace.id, ["creating"], "failed", { errorCode: "cloud_create_refused" });
             return;
           }
+          this.placed(workspace);
           const recorded = await store.recordInitialSandbox(workspace.id, workspace.stopGeneration, sandboxId, renewedAt);
           if (!recorded || recorded.state !== "creating") {
             if (recorded?.state === "deleting") await this.runStep(recorded, now);
@@ -1178,7 +1206,9 @@ export class CloudV2Lifecycle {
         const plain = !!sandboxId && !restoring && workspace.attempts === 1 && !workspace.archiveScrub && !workspace.submodulesUnrestored?.length &&
           !workspace.executionTransitionId && !workspace.recoveryAttemptId && !workspace.smallRestoreDue;
         const deadline = restoring || (!sandboxId && workspace.checkpoint) ? RESTORE_DEADLINE_MS : BOOT_DEADLINE_MS;
-        if (deadline === RESTORE_DEADLINE_MS ? now - Date.parse(workspace.updatedAt) > deadline : this.bootExpired(workspace, Date.parse(workspace.updatedAt), now)) {
+        if (await this.waitsForPlace(workspace, now)) return;
+        const from = this.bootFrom(workspace, now);
+        if (this.waitsSince(workspace, now) === undefined && (deadline === RESTORE_DEADLINE_MS ? now - from > deadline : this.bootExpired(workspace, from, now))) {
           await store.transition(workspace.id, ["starting"], "failed",
             { errorCode: deadline === RESTORE_DEADLINE_MS ? "checkpoint_restore_failed" : "worker_boot_timeout" });
           return;
@@ -1208,6 +1238,7 @@ export class CloudV2Lifecycle {
           try {
             const size = await this.deps.machineSizes?.resumeType(workspace.id, workspace.organizationId, sandboxId);
             await this.measure(workspace, "boat_resume", () => size ? compute.resume(sandboxId!, undefined, size) : compute.resume(sandboxId!));
+            this.placed(workspace);
             // Backfill labels on older machines without delaying or failing a wake.
             void compute.label?.(sandboxId, workspaceMachine(workspace, "workspace")).catch(() => {});
             await store.markLeaseRenewed(workspace.id, sandboxId, renewedAt);
@@ -1417,7 +1448,7 @@ export class CloudV2Lifecycle {
           try { return await compute.fork(body.fork, { ...workspaceMachine(workspace, "workspace"), key: `restore-fork:${workspace.id}:${attempt}`, ttlSeconds: CLOUD_V2_LEASE_SECONDS }); }
           catch (error) {
             // Refused before making anything: this attempt creates from the Cloud Computer instead, for good.
-            if (!neverCreated(error)) throw error;
+            if (!forkGone(error)) throw error;
             await store.restoreForkRefused(workspace.id, attempt!);
             this.deps.logger?.warn(`[cloud-v2] ready copy fork refused for a restore; creating from the Cloud Computer (${errorCode(error)})`);
           }
@@ -1426,6 +1457,7 @@ export class CloudV2Lifecycle {
           name: body.name, env: body.env, ...(body.from ? { from: body.from } : {}) });
       };
       ({ sandboxId } = workspace.state === "starting" ? await this.measure(workspace, "boat_create", create) : await create());
+      this.placed(workspace);
     } else if (body.fork) {
       // Many machines share a ready copy's fork name, so only the key can find this one, and it
       // has expired. A fork it made is stopped by its lease but stays (a lease is not a delete).
@@ -1702,6 +1734,41 @@ export class CloudV2Lifecycle {
     if (workspace.state !== "creating") return Date.parse(workspace.updatedAt);
     return workspace.preparing ? now
       : Math.max(Date.parse(workspace.createdAt), workspace.baseReadyAt ? Date.parse(workspace.baseReadyAt) : 0);
+  }
+
+  /** When this start began to wait for a place at Boat: its first refusal, or its request when only the row still says that
+   * it waits (after a restart, or behind others). Undefined when it does not wait, and once it has its machine. */
+  private waitsSince(workspace: CloudV2LifecycleWorkspace, now: number): number | undefined {
+    if (!workspace.needsStart) return undefined;
+    return this.queue.firstRefusal(workspace) ?? (workspace.waitsForPlace ? this.bootStart(workspace, now) : undefined);
+  }
+  private waitOver(workspace: CloudV2LifecycleWorkspace, now: number): boolean {
+    return now - (this.waitsSince(workspace, now) ?? now) >= CLOUD_V2_START_WAIT_MS;
+  }
+
+  /** Before a step asks Boat for a machine. True when it does not ask now: its hour is over and it fails as a refused
+   * start does, or another start asks for all. */
+  private async waitsForPlace(workspace: CloudV2LifecycleWorkspace, now: number): Promise<boolean> {
+    if (workspace.state === "creating" ? workspace.boatSandboxId : !workspace.needsStart) return false;
+    if (this.waitOver(workspace, now)) {
+      await this.deps.store.transition(workspace.id, [workspace.state], "failed",
+        { errorCode: workspace.restorePending ? "checkpoint_restore_failed" : "provider_rate_limited" });
+      return true;
+    }
+    if (this.queue.passes(workspace.id)) return false;
+    await this.deps.store.defer(workspace.id, workspace.state, workspace.needsStart ? CLOUD_V2_START_RETRY_MS : 0, { failure: true, waits: true });
+    return true;
+  }
+
+  /** Boat gave this start its machine. When it asked for all, the others go on at once. */
+  private placed(workspace: CloudV2LifecycleWorkspace): void {
+    if (this.queue.placed(workspace.id)) this.notice();
+    this.deps.compute.freeStarts?.look?.();
+  }
+
+  /** For a start that waited for a place, the time to boot counts from the machine, not from the wait for it. */
+  private bootFrom(workspace: CloudV2LifecycleWorkspace, now: number): number {
+    return Math.max(this.bootStart(workspace, now), workspace.waitsForPlace && workspace.boatSandboxId ? this.queue.machineSince(workspace) ?? 0 : 0);
   }
 
   private recordBootFailure(workspaceId: string, code: string, key: string, now: number): void {
@@ -2149,7 +2216,7 @@ export class CloudV2Lifecycle {
     if (source) {
       try { ({ sandboxId } = await compute.fork(source.machineId, { ...workspaceMachine(workspace, "workspace"), key, ttlSeconds: CLOUD_V2_LEASE_SECONDS })); }
       catch (error) {
-        if (!neverCreated(error)) throw error;
+        if (!forkGone(error)) throw error;
         this.deps.logger?.warn(`[cloud-v2] ready copy fork refused for a restore; creating from the Cloud Computer (${errorCode(error)})`);
       }
       if (sandboxId && await this.forkCheckoutsOrClone(workspace, sandboxId, source.machineId))
@@ -2163,6 +2230,7 @@ export class CloudV2Lifecycle {
       ({ sandboxId } = await compute.create({ ...workspaceMachine(workspace, "workspace"), key: `${key}:create`, requestedAt: workspace.updatedAt,
         name: `${this.deps.sandboxName(workspace)}-c${workspace.stopGeneration}`, env: bootEnv,
         ...(image.from ? { from: image.from } : {}) }));
+      this.placed(workspace);
       if (image.prune.length || !image.from) await this.prepareImage(sandboxId, image);
       if (!image.checkout) {
         if (!this.deps.prepareRepository) throw Object.assign(new Error("no clone path"), { code: "cloud_source_checkout_failed" });

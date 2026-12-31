@@ -172,6 +172,16 @@ export const cloudV2ClaimableWorkspaces = (states: SqlFragment, excludeIds: SqlF
   WHERE state IN ('creating','starting','stopping','deleting') AND state = ANY(${states})
     AND NOT (id = ANY(${excludeIds}))
     AND coalesce(next_attempt_at, '-infinity') <= clock_timestamp()`;
+/** A row whose next step needs a place at Boat: a create without a machine (once its source and its base are ready), or a
+ * wake whose machine was not started since it was asked for. Not a worker that starts again on its running machine. */
+const NEEDS_START = sql`(state='creating' AND boat_sandbox_id IS NULL AND NOT source_pending AND waiting_for_base_at IS NULL
+  OR state='starting' AND maintenance_attempt IS NULL AND worker_boot_id IS NULL AND error_code IS DISTINCT FROM 'worker_runtime_mismatch'
+    AND (boat_sandbox_id IS NULL OR lease_renewed_at IS NULL OR lease_renewed_at < updated_at))`;
+/** `error_code` of a start that waits for a place at Boat, so that the wait outlives a restart of the server. Never shown,
+ * and gone with the state it was written in. */
+const WAITS_FOR_PLACE = "provider_place_wait";
+/** The hour a start may wait for a place is over (CLOUD_V2_START_WAIT_MS): it is claimed to fail, whoever's turn it is. */
+const START_WAIT_OVER = sql`greatest(updated_at, base_ready_at) <= clock_timestamp() - interval '1 hour'`;
 export type CloudV2AppGrant = { userId: string; accessEpoch: string; wake: boolean; sessionId: string | null; execution?: ExecutionConnectAuthority };
 
 export type CloudV2Workspace = {
@@ -278,6 +288,10 @@ export type CloudV2LifecycleWorkspace = CloudV2Workspace & {
   startRequestedAt?: number; priorStopAt?: number;
   /** This claim follows an earlier sign-in attempt on the same start. */
   workerTokenIssued?: true;
+  /** As claimed: this step needs a place at Boat. */
+  needsStart?: true;
+  /** Boat had no place for it, or it stood behind one that Boat had no place for. */
+  waitsForPlace?: true;
   /** C4B: the recorded unrestored submodules, with their places: a later start puts their held parts back. */
   submodulesUnrestored?: CloudV2UnrestoredSubmodule[];
   /** C4: the submodules it fetched (its 'fetch' rows); absent when none, so its checkouts need no query for them. */
@@ -461,6 +475,7 @@ export function cloudV2LifecycleWorkspaceFromRow(row: LifecycleRow): CloudV2Life
   // Boat's warm disk window includes upkeep. Only a person's stop moves the app's wake deadline.
   const priorStopAt = Math.max(row.machine_stopped_at?.getTime() ?? 0, row.stopped_at?.getTime() ?? 0);
   return { ...workspace(row),
+    ...(row.error_code === WAITS_FOR_PLACE && { waitsForPlace: true as const }),
     ...(row.start_requested_at && { startRequestedAt: row.start_requested_at.getTime(), ...(priorStopAt && { priorStopAt }) }),
     leaseRenewedAt: row.lease_renewed_at?.toISOString() ?? null, baseCommit: row.base_commit,
     ...(row.execution_transition_id ? { executionTransitionId: row.execution_transition_id } : {}),
@@ -515,7 +530,7 @@ function workspace(row: Row): CloudV2Workspace {
     state: row.state,
     boatSandboxId: row.boat_sandbox_id,
     computerBuildId: row.computer_build_id,
-    errorCode: row.error_code,
+    errorCode: row.error_code === WAITS_FOR_PLACE ? null : row.error_code,
     activeAt: row.active_at?.toISOString() ?? null,
     archivedAt: row.archived_at?.toISOString() ?? null,
     personStoppedAt: row.person_stopped_at?.toISOString() ?? null,
@@ -1482,6 +1497,7 @@ export class CloudV2Store {
            execution_intent_authority = CASE WHEN $5::uuid IS NOT NULL AND $6::boolean THEN $7::jsonb ELSE execution_intent_authority END,
            attempts = CASE WHEN state <> $2 THEN 0 ELSE attempts END,
            next_attempt_at = CASE WHEN state <> $2 THEN NULL ELSE next_attempt_at END,
+           error_code = CASE WHEN state <> $2 THEN nullif(error_code, '${WAITS_FOR_PLACE}') ELSE error_code END,
            worker_token_hash = CASE WHEN state <> $2 AND $2 = 'starting' THEN NULL ELSE worker_token_hash END,
            worker_boot_id = CASE WHEN state <> $2 AND $2 = 'starting' THEN NULL ELSE worker_boot_id END,
            worker_refusal_code = CASE WHEN state <> $2 THEN NULL ELSE worker_refusal_code END,
@@ -1542,7 +1558,7 @@ export class CloudV2Store {
          boat_sandbox_id = CASE WHEN $4::boolean THEN $5 ELSE boat_sandbox_id END,
          worker_route_url = CASE WHEN $4::boolean AND boat_sandbox_id IS DISTINCT FROM $5::text THEN NULL ELSE worker_route_url END,
          worker_port_token = CASE WHEN $4::boolean AND boat_sandbox_id IS DISTINCT FROM $5::text THEN NULL ELSE worker_port_token END,
-         error_code = CASE WHEN $6::boolean THEN $7 ELSE error_code END,
+         error_code = CASE WHEN $6::boolean THEN $7 ELSE nullif(error_code, '${WAITS_FOR_PLACE}') END,
          worker_refusal_code = $14, worker_refused_at = NULL,
          worker_token_hash = CASE WHEN $3 IN ('starting','deleted') THEN NULL ELSE worker_token_hash END,
          worker_boot_id = CASE WHEN $3 IN ('starting','deleted') THEN NULL ELSE worker_boot_id END,
@@ -2298,10 +2314,12 @@ export class CloudV2Store {
 
   /** Milliseconds until a lifecycle row next becomes claimable, by the
    * database clock that claims use; null when no row is in a lifecycle state.
-   * A caller may count only the rows it could claim: in `states`, not in `excludeIds`. Activations always count. */
-  async nextLifecycleDue(claimable?: { states: readonly CloudV2WorkspaceState[]; excludeIds: readonly string[] }): Promise<number | null> {
+   * A caller may count only the rows it could claim: in `states`, not in `excludeIds`, and with `starts` false none that
+   * needs a place at Boat. Activations always count. */
+  async nextLifecycleDue(claimable?: { states: readonly CloudV2WorkspaceState[]; excludeIds: readonly string[]; starts?: false }): Promise<number | null> {
     const { rows } = await withSystemTx(this.pool, tx => claimable
-      ? tx.query<{ due_in_ms: number | null }>(`SELECT ${cloudV2LifecycleNextDueMs(sql`state = ANY($1::text[]) AND NOT (id = ANY($2::uuid[]))`).text} AS due_in_ms`,
+      ? tx.query<{ due_in_ms: number | null }>(`SELECT ${cloudV2LifecycleNextDueMs(sql`state = ANY($1::text[]) AND NOT (id = ANY($2::uuid[]))${
+        claimable.starts === false ? sql` AND NOT ${NEEDS_START}` : sql``}`).text} AS due_in_ms`,
         [claimable.states, claimable.excludeIds])
       : tx.query<{ due_in_ms: number | null }>(`SELECT ${CLOUD_V2_LIFECYCLE_NEXT_DUE_MS.text} AS due_in_ms`));
     const due = rows[0]?.due_in_ms ?? null;
@@ -2310,20 +2328,42 @@ export class CloudV2Store {
 
   /** Leases up to `limit` workspaces in a transitional state to one lifecycle
    * worker. A crashed worker's lease simply expires. NO KEY: a row being inserted for a workspace, such as its start
-   * record, holds the workspace's key until it commits, and never makes a claim pass the workspace by. */
+   * record, holds the workspace's key until it commits, and never makes a claim pass the workspace by.
+   * In turns: the first of each organization before the second of any, and the organization whose last start is the
+   * longest ago (`served`, that one first) before the others. At most `starts` of them need a place at Boat; with a
+   * number, somebody waits for one, and everybody who has not failed on its own is written down as waiting. */
   async claimPending(limit: number, leaseMs: number, excludeIds: readonly string[] = [],
-    states: readonly CloudV2WorkspaceState[] = ["creating", "starting", "stopping", "deleting"]): Promise<(CloudV2LifecycleWorkspace & { attempts: number })[]> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<LifecycleRow & { attempts: number; issued: boolean }>(
-      `WITH claimed AS MATERIALIZED (
-         SELECT id ${cloudV2ClaimableWorkspaces(sql`$4::text[]`, sql`$3::uuid[]`).text}
-         ORDER BY coalesce(next_attempt_at, updated_at) LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED)
+    states: readonly CloudV2WorkspaceState[] = ["creating", "starting", "stopping", "deleting"],
+    queue: { starts?: number; served?: readonly string[] } = {}): Promise<(CloudV2LifecycleWorkspace & { attempts: number })[]> {
+    const claimable = cloudV2ClaimableWorkspaces(sql`$4::text[]`, sql`$3::uuid[]`).text;
+    const { rows } = await withSystemTx(this.pool, async tx => {
+      const claimed = await tx.query<LifecycleRow & { attempts: number; issued: boolean; needs_start: boolean }>(
+      `WITH due AS (
+         SELECT id, org_id, ${NEEDS_START.text} AS needs_start, ${START_WAIT_OVER.text} AS over,
+           CASE WHEN ${NEEDS_START.text} THEN updated_at ELSE coalesce(next_attempt_at, updated_at) END AS since ${claimable}
+       ), turns AS (
+         SELECT *, row_number() OVER (PARTITION BY org_id, needs_start ORDER BY since, id) AS turn, array_position($6::uuid[], org_id) AS served FROM due
+       ), places AS (
+         SELECT *, row_number() OVER line AS place, count(*) FILTER (WHERE needs_start AND NOT over) OVER line AS starts
+         FROM turns WINDOW line AS (ORDER BY turn, served NULLS FIRST, since, id)
+       ), first AS MATERIALIZED (
+         -- A few more than asked for: another transaction may hold some.
+         SELECT id, place FROM places WHERE NOT needs_start OR over OR starts <= $5 ORDER BY place LIMIT $1 + 32
+       ), claimed AS MATERIALIZED (
+         SELECT id, ${NEEDS_START.text} AS needs_start ${claimable} AND id IN (SELECT id FROM first)
+         ORDER BY (SELECT place FROM first WHERE first.id = cloud_v2_workspaces.id) LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED)
        UPDATE cloud_v2_workspaces w SET attempts = w.attempts + 1,
          next_attempt_at = clock_timestamp() + make_interval(secs => $2::double precision / 1000)
        FROM claimed WHERE w.id = claimed.id
-       RETURNING ${LIFECYCLE_COLUMNS.replace(/\b(\w+)\b/g, "w.$1")}, w.attempts, w.worker_token_hash IS NOT NULL AS issued, ${lifecycleSubmodules("w")}`,
-      [limit, leaseMs, excludeIds, states],
-    ));
-    return rows.map(row => ({ ...lifecycleWorkspace(row), attempts: row.attempts, ...(row.issued && { workerTokenIssued: true as const }) }));
+       RETURNING ${LIFECYCLE_COLUMNS.replace(/\b(\w+)\b/g, "w.$1")}, w.attempts, w.worker_token_hash IS NOT NULL AS issued, claimed.needs_start, ${lifecycleSubmodules("w")}`,
+      [limit, leaseMs, excludeIds, states, Math.min(queue.starts ?? limit, limit), queue.served ?? []]);
+      if (Number.isFinite(queue.starts)) await tx.query(`UPDATE cloud_v2_workspaces SET error_code=$1 WHERE id IN (
+        SELECT id FROM cloud_v2_workspaces WHERE state IN ('creating','starting') AND attempts=0 AND ${NEEDS_START.text}
+          AND error_code IS DISTINCT FROM $1 FOR NO KEY UPDATE SKIP LOCKED)`, [WAITS_FOR_PLACE]);
+      return claimed;
+    });
+    return rows.map(row => ({ ...lifecycleWorkspace(row), attempts: row.attempts, ...(row.issued && { workerTokenIssued: true as const }),
+      ...(row.needs_start && { needsStart: true as const }) }));
   }
 
   async leasesDue(before: Date, limit = 4): Promise<CloudV2Workspace[]> {
@@ -3131,18 +3171,20 @@ export class CloudV2Store {
   }
 
   /** Schedules the next step. Waiting for an outside event (the worker's
-   * hello) clears the failure count; a failure keeps it. `updated_at` stays
-   * the time the state was entered. */
-  async defer(id: string, state: CloudV2WorkspaceState, ms: number, patch: { boatSandboxId?: string; expectedSandboxId?: string | null; failure?: boolean; stopGeneration?: string } = {}): Promise<void> {
+   * hello) clears the failure count; a failure keeps it. `waits` for a place at Boat
+   * takes this try out of it. `updated_at` stays the time the state was entered. */
+  async defer(id: string, state: CloudV2WorkspaceState, ms: number, patch: { boatSandboxId?: string; expectedSandboxId?: string | null; failure?: boolean; waits?: true; stopGeneration?: string } = {}): Promise<void> {
     await withSystemTx(this.pool, tx => tx.query(
       `UPDATE cloud_v2_workspaces SET next_attempt_at = clock_timestamp() + make_interval(secs => $3::double precision / 1000),
          boat_sandbox_id = coalesce($4, boat_sandbox_id),
          worker_route_url = CASE WHEN $4 IS NULL OR boat_sandbox_id=$4 THEN worker_route_url END,
-         worker_port_token = CASE WHEN $4 IS NULL OR boat_sandbox_id=$4 THEN worker_port_token END, attempts = CASE WHEN $5::boolean THEN attempts ELSE 0 END
+         worker_port_token = CASE WHEN $4 IS NULL OR boat_sandbox_id=$4 THEN worker_port_token END,
+         error_code = CASE WHEN $9::boolean THEN '${WAITS_FOR_PLACE}' ELSE error_code END,
+         attempts = CASE WHEN $9::boolean THEN greatest(attempts - 1, 0) WHEN $5::boolean THEN attempts ELSE 0 END
        WHERE id = $1 AND state = $2 AND ($6::bigint IS NULL OR stop_generation = $6::bigint)
          AND (NOT $7::boolean OR boat_sandbox_id IS NOT DISTINCT FROM $8::text)`,
       [id, state, ms, patch.boatSandboxId ?? null, patch.failure === true, patch.stopGeneration ?? null,
-        patch.expectedSandboxId !== undefined, patch.expectedSandboxId ?? null],
+        patch.expectedSandboxId !== undefined, patch.expectedSandboxId ?? null, patch.waits === true],
     ));
   }
 
