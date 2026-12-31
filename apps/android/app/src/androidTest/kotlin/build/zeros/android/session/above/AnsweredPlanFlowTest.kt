@@ -38,19 +38,18 @@ class AnsweredPlanFlowTest : AboveFlow() {
     private fun codex(
         denied: Boolean = false,
         text: String = PlanCardTest.PLAN.text,
-    ) =
-        SampleMessage(
-            "p",
-            "text",
-            permission = if (denied) WireJson.parseToJsonElement("""{"state":"denied"}""").jsonObject else null,
-        ) { at ->
-            WireJson
-                .parseToJsonElement(
-                    """{"id":"p","kind":"text","role":"agent",
+    ) = SampleMessage(
+        "p",
+        "text",
+        permission = if (denied) WireJson.parseToJsonElement("""{"state":"denied"}""").jsonObject else null,
+    ) { at ->
+        WireJson
+            .parseToJsonElement(
+                """{"id":"p","kind":"text","role":"agent",
                 "phase":"commentary","messageId":"proposal","codexPlanReady":true,
                 "createdAt":$at,"text":${JsonPrimitive(text)}}""",
-                ).jsonObject
-        }
+            ).jsonObject
+    }
 
     private fun parked() =
         SampleMessage("tool-row", "tool") { at ->
@@ -166,7 +165,14 @@ class AnsweredPlanFlowTest : AboveFlow() {
         val before = earlier.assertIsDisplayed().getUnclippedBoundsInRoot().top
         press("Reject")
         waitUntilGone(hasText("Plan ready for review"))
-        assertEquals(before.value, earlier.assertIsDisplayed().getUnclippedBoundsInRoot().top.value, 1f)
+        assertEquals(
+            before.value,
+            earlier
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+                .top.value,
+            1f,
+        )
         press("New activity")
         waitFor(hasText("Plan rejected"))
         compose.onNodeWithText("Check row 100", substring = true).assertDoesNotExist()

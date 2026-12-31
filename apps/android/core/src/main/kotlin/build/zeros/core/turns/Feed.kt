@@ -113,7 +113,14 @@ internal class FeedReader(
         // A decision can reach history before the card disappears.
         val plan = page.state.viewerPlan
         if (depth == 0 && plan != null && row.id == plan.id && row.canShowPlan && plan.text.isNotBlank()) {
-            val blocks = if (row.entry is Entry.Words && row.entry.text == plan.text) row.blocks else blocksOf(plan.text)
+            val blocks =
+                if (row.entry is Entry.Words &&
+                    row.entry.text == plan.text
+                ) {
+                    row.blocks
+                } else {
+                    blocksOf(plan.text)
+                }
             put(Said(row.id, plan.text, blocks, row.entry.at))
             return
         }
