@@ -930,6 +930,31 @@ describe("cloud v2 relay", () => {
     }
   });
 
+  it("counts an upload while its pieces arrive, not a question about it or its end", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const frames: { id: string }[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const item = JSON.parse(String(raw));
+      if (item.t === "frame") frames.push(item.frame);
+    }));
+    const client = await app();
+    const path = ".context/attachments/film.mov", resume = { sha256: "a".repeat(64) };
+    for (const [id, params, count] of [
+      ["piece", { path, base64: "AQID", offset: 0 }, 1],
+      ["resumed", { path, offset: 3, resume: { ...resume, chunk: "BA==" } }, 2],
+      ["question", { path, resume: { ...resume, probe: true } }, 2],
+      ["abort", { path, base64: "", abort: true }, 2],
+    ] as const) {
+      now += 60_000;
+      client.send(JSON.stringify({ source: "browser", timestamp: 1, type: "WORKSPACE_REQUEST", id, op: "attachment.write", params }));
+      await vi.waitFor(() => expect(frames.at(-1)?.id).toBe(id));
+      expect(mark).toHaveBeenCalledTimes(count);
+    }
+  });
+
   it("counts a command that a person runs, not the apps that open, follow or stop it", async () => {
     let now = Date.now();
     deps.now = () => now;
@@ -1104,6 +1129,19 @@ describe("cloud v2 relay", () => {
       expect(deps.store.appAccessSnapshot).toHaveBeenCalledTimes(before);
       authorized = false; notification.emit("notification", { channel: "zeros_security_event" });
       await vi.waitFor(() => expect(sockets[0]!.readyState).not.toBe(WebSocket.OPEN));
+    });
+
+    it.each([["quiet-report-v1", true], ["quiet-report-v10", undefined], ["", undefined]] as const)("lets only a worker with quiet-report-v1 shorten the time (%s)", async (features, quiet) => {
+      const frames = enable(features);
+      await worker();
+      await vi.waitFor(() => expect(frames.some(frame => frame.t === "push")).toBe(true));
+      const carrier = [...workerServer.clients][0]!;
+      for (const [id, idle] of [["11111111-1111-4111-8111-111111111111", true], ["22222222-2222-4222-8222-222222222222", false]] as const) {
+        carrier.send(JSON.stringify({ t: "activity", id, idle }));
+        await vi.waitFor(() => expect(frames.some(frame => frame.t === "activity-reply" && frame.id === id)).toBe(true));
+        expect(vi.mocked(deps.workerActivity!).mock.calls.at(-1)![1]).toBe(idle);
+        expect(vi.mocked(deps.workerActivity!).mock.calls.at(-1)![3]).toBe(quiet);
+      }
     });
 
     it("binds activity to the dial proof and never forwards its reply to the app", async () => {

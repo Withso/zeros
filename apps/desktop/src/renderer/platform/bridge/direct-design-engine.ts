@@ -10,7 +10,7 @@ import { nativeInvoke } from "../runtime";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "./cloud-workspace-key";
 import { cloudDesignOwner } from "./direct-design";
 
-/** Design ops that change the checkout. Design traffic never passes the control plane, which stops a VM 15 minutes
+/** Design ops that change the checkout. Design traffic never passes the control plane, which stops a quiet VM 5 minutes
  * after its last recorded activity and counts only explicit edits (an open tab's reads and renders would hold an
  * unattended VM to its 12-hour cap), so these report as the code editor's edits do. */
 const DESIGN_EDITS = new Set([
