@@ -153,7 +153,7 @@ export class CloudPromptRuntime {
     const content = messageToEditorContent(row);
     const source = attachmentOwner(cloudWorkspaceKey(channel.owner));
     const state = useWorkspaceStore.getState();
-    const saved = editTakenBackMessage(chatId, { text: row.text, json: content.json,
+    const saved = editTakenBackMessage(chatId, id, { text: row.text, json: content.json,
       attachments: content.attachments.map(file => ({ ...file, owner: source })) }, state.chatComposerDrafts?.[chatId]);
     if (saved) state.dispatch({ type: "SET_CHAT_DRAFT", chatId, draft: saved });
   }

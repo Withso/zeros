@@ -493,6 +493,13 @@ describe("compact and retry after a full context", () => {
     expect(h.sessions.sendPrompt).toHaveBeenCalledOnce();
   });
 
+  it("does not let an automatic limit resume release a queue paused by reload", async () => {
+    const h = harness({ queuePaused: true, queuePauseReason: "reload" });
+    h.sessions.getCloseActivity.mockReturnValue({ running: false, queuedCount: 1 });
+    await retryAgentTurn({ chatId: source.id, prompt, events: [], newChat: false, resumeAs: { id: "resume-1-u1" } }, h.dependencies);
+    expect(h.sessions.sendPrompt).not.toHaveBeenCalled();
+  });
+
   it("compacts, waits for the row and an idle chat, then resends the same turn", async () => {
     vi.useFakeTimers();
     const h = compactHarness();

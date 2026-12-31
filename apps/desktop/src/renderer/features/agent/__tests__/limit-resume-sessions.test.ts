@@ -69,6 +69,12 @@ beforeEach(() => {
     if (request.type === "AGENT_LOAD_SESSION") return { type: "AGENT_SESSION_LOADED", agentId: "claude", ...live, response: { ...live, providerBinding: binding } } as never;
     if (request.type === "AGENT_NEW_SESSION") return { type: "AGENT_SESSION_CREATED", agentId: "claude", initialize: { protocolVersion: 1 }, session: { sessionId: "fresh", executionId: "fresh" } } as never;
     if (request.type === "AGENT_PROMPT") return { type: "AGENT_PROMPT_COMPLETE", agentId: "claude", sessionId: request.sessionId, executionId: request.sessionId, stopReason: "end_turn", response: { stopReason: "end_turn" } } as never;
+    if (request.op === "attachment.write") {
+      const { base64, totalBytes, filename } = request.params as { base64: string; totalBytes: number; filename: string };
+      const relativePath = `.context/attachments/assets/transcript/${filename}`;
+      return { type: "WORKSPACE_RESPONSE", op: request.op, result: base64
+        ? { bytes: totalBytes, mimeType: "text/plain", relativePath, absolutePath: `${FOLDER}/${relativePath}` } : { pending: true } } as never;
+    }
     const result = request.op === "messages.window" ? { messages: history.map((m) => ({ msgId: m.id, kind: m.kind, payload: JSON.stringify(m), createdAt: m.createdAt })) }
       : request.op === "workspace.list" ? { workspaces: [] } : request.op === "turns.get" ? null : { doc: {}, raw: "", exists: true };
     return { type: "WORKSPACE_RESPONSE", op: request.op, result } as never;
@@ -161,14 +167,38 @@ async function failWithQueue(kind: "rate-limited" | "session-expired" | "transpo
   await act(async () => actions.sendPrompt("chat", "Fix the race"));
 }
 
-async function retryFirst() {
+async function retryFirst(newChat = false) {
   const [prompt] = actions.getSession("chat")!.messages;
   if (prompt?.kind !== "text") throw new Error("Missing failed prompt");
-  await act(async () => retryAgentTurn({ chatId: "chat", prompt, events: [], newChat: false }, {
-    sessions: actions, getChat: () => useWorkspaceStore.getState().chats[0], askAutoFix: vi.fn(), publishChat: vi.fn(),
+  await act(async () => retryAgentTurn({ chatId: "chat", prompt, events: [], newChat }, {
+    sessions: actions, getChat: id => useWorkspaceStore.getState().chats.find(row => row.id === id), askAutoFix: vi.fn(),
+    publishChat: destination => useWorkspaceStore.setState(state => ({ chats: [...state.chats, destination], activeChatId: destination.id })),
   }));
   await pass(1);
 }
+
+it.each([false, true])("retries a crash with two follow-ups paused by reload (new chat: %s)", async newChat => {
+  // Reading the fork transcript attachment uses FileReader's real immediate callbacks.
+  vi.useFakeTimers({ now: START, toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  history = [stopped[0]!, { kind: "error_notice", id: "notice-local-interruption-turn", severity: "error", recoverable: false,
+    message: "Zeros closed before this turn finished.", createdAt: START + 1, turnFailure: { kind: "transport-closed", turnId: "turn" } }];
+  await localQueueJournal().write("chat", ["Second", "Third"].map((text, i) => ({ bubbleId: text, text, createdAt: START + 2 + i })));
+  await mount();
+  await act(async () => {
+    actions.setRetainedChatIds(["chat"]);
+    await actions.hydrateChat("chat");
+  });
+  expect(actions.getSession("chat")?.queuePauseReason).toBe("reload");
+  expect(agent()).toEqual([]);
+  await retryFirst(newChat);
+  const sent = asked.filter(row => row.type === "AGENT_PROMPT");
+  expect(sent[0]?.prompt).toContainEqual({ type: "text", text: "Fix the race" });
+  expect(sent.slice(1).map(row => row.prompt)).toEqual(newChat ? [] : [
+    [{ type: "text", text: "Second" }], [{ type: "text", text: "Third" }],
+  ]);
+  expect(actions.getCloseActivity("chat").queuedCount).toBe(newChat ? 2 : 0);
+  if (newChat) expect(actions.getSession("chat")?.queuePauseReason).toBe("reload");
+});
 
 it("marks a background turn that fails after reload and retries it before the restored follow-up", async () => {
   await localQueueJournal().write("chat", [{ bubbleId: "next", text: "Second", createdAt: START + 2 }]);

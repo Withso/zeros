@@ -147,3 +147,62 @@ it("offers preparation retry without resending a prompt when the cloud provider 
     })).toEqual({ sends: 0, preparations: 1 });
   } finally { await page.close(); }
 }, 90_000);
+
+it.each(["editor", "terminal", "dialog", "another chat"])("returns a waiting Cloud message with focus in the %s", async target => {
+  const page = await browser.newPage();
+  const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "GET,POST,OPTIONS" };
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await page.route("https://**", route => route.abort());
+    await page.route("https://api.example.test/v1/cloud-v2/workspaces/*/prompts**", async route => {
+      const request = route.request();
+      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      if (request.url().endsWith("/take-back")) {
+        await held;
+        return route.fulfill({ headers, json: { takenBack: true } });
+      }
+      const chatId = new URL(request.url()).searchParams.get("chatId");
+      const items = ["Running", "Waiting"].map((text, i) => ({
+        receipt: { workspaceId: "22222222-2222-4222-8222-222222222222", chatId, userMessageId: text,
+          sequence: String(i + 1), epoch: "0", acceptedAt: new Date().toISOString(), workspaceState: "running" },
+        payload: { chatId, userMessageId: text, agentId: "codex", prompt: [{ type: "text", text }], startedAt: Date.now() + i },
+        state: i ? "queued" : "accepted", cancelRequested: false, ...(i ? { takeBack: "available" } : {}),
+      }));
+      return route.fulfill({ headers, json: { epoch: "0", items, nextAfter: null } });
+    });
+    await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-composer-send-failures.html?cloud-feedback`, { timeout: 90_000 });
+    const editor = page.locator(".ProseMirror[contenteditable=true]:visible").first();
+    await browserExpect(editor).toBeVisible({ timeout: 60_000 });
+    const row = page.locator("[data-queued-id]").filter({ hasText: "Waiting" });
+    await row.hover({ timeout: 10_000 });
+    const request = page.waitForRequest("**/prompts/take-back");
+    await row.getByRole("button", { name: "Edit", exact: true }).click();
+    await request;
+    if (target === "another chat") {
+      await page.getByRole("button", { name: "Local", exact: true }).click();
+      await editor.focus();
+    }
+    if (target === "terminal" || target === "dialog") await page.evaluate(target => {
+      const owner = document.body.appendChild(document.createElement(target === "dialog" ? "dialog" : "div"));
+      if (owner instanceof HTMLDialogElement) owner.showModal();
+      owner.appendChild(document.createElement("textarea")).focus();
+    }, target);
+    release();
+    await browserExpect(page.locator(".ProseMirror").filter({ hasText: "Waiting" })).toHaveCount(1);
+    if (target === "editor") {
+      await browserExpect(editor).toBeFocused();
+      await page.keyboard.press("Space");
+      await page.keyboard.press("x");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.press("y");
+      await browserExpect(editor).toHaveText("Waiting y");
+      await page.keyboard.press("Enter");
+      await browserExpect.poll(() => page.evaluate(() =>
+        (window as unknown as { composerSendFailureFixture: RecoveryFixture }).composerSendFailureFixture.sends)).toBe(1);
+    } else if (target === "another chat") {
+      await browserExpect(editor).not.toHaveText("Waiting");
+      await browserExpect(editor).toBeFocused();
+    } else await browserExpect(page.locator("textarea:focus")).toHaveCount(1);
+  } finally { release(); await page.close(); }
+}, 180_000);

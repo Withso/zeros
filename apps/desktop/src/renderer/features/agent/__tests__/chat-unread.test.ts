@@ -79,6 +79,8 @@ describe("finishedChats", () => {
         kind: "text", role: "user", id: "queued", text: "Follow up", createdAt: 2, queued: true,
       }] });
       expect(finishedChats(snapshot({ a: working }), snapshot({ a: pending }))).toEqual([]);
+      const reloaded = slot({ ...pending, queuePaused: true, queuePauseReason: "reload" });
+      expect(finishedChats(snapshot({ a: working }), snapshot({ a: reloaded }))).toEqual([]);
       const paused = slot({ ...pending, queuePaused: true, queuePauseReason: "turn-failed" });
       expect(finishedChats(snapshot({ a: working }), snapshot({ a: paused }))).toEqual(cwd.startsWith("cloud:") ? [] : ["a"]);
       expect(finishedChats(snapshot({ a: pending }), snapshot({ a: working }))).toEqual([]);
