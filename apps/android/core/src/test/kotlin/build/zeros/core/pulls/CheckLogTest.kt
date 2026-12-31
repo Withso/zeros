@@ -9,6 +9,9 @@ class CheckLogTest {
     fun plainErrorLinesRetainTheirTextAndGainTheErrorTone() {
         val output = "Source.kt:12: error: type mismatch"
         assertEquals(listOf(CheckLogLine(output, Tone.Error)), checkLogLines(output))
+        assertEquals(Tone.Error, checkLogLines("   error: bad value").single().tone)
+        assertEquals(Tone.Error, checkLogLines("Process completed with exit code 1.").single().tone)
+        assertEquals(Tone.Plain, checkLogLines("Process completed with exit code 0.").single().tone)
     }
 
     @Test

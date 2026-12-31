@@ -40,12 +40,25 @@ public data class PullRequestPageState(
     val isMerging: Boolean = false,
     val markingReady: Boolean = false,
     val readyFailed: Boolean = false,
+    val filesVersion: Long = 0,
     /** Of the last try to merge. It stays until the page is closed. */
     val mergeFailure: MergeFailure? = null,
 )
 
+private val PullRequestPageState.accessLost: Boolean
+    get() = failure == PullRequestFailure.NoConnection || failure == PullRequestFailure.NoAccess
+
+private val PullRequestPageState.canAct: Boolean
+    get() = !isViewOnly && !isMissed && !isLoading && failure == null
+
+private fun PullRequestPageState.offers(method: MergeMethod, saw: PullRequestRevision): Boolean {
+    val ways = pull?.merge as? MergeOffer.Ways ?: return false
+    return pull.gap == null && !pull.inMergeQueue && ways.revision == saw &&
+        (method == ways.usual || method in ways.others)
+}
+
 public enum class PullRequestFailure {
-    /** The branch has none, or the workspace is gone. */
+    /** A successful branch lookup returned no pull request. */
     NotFound,
 
     /** The person has to connect GitHub again. */
@@ -80,7 +93,7 @@ public class PullRequestPage internal constructor(
     /** One look at everything. */
     private class Round(
         val pull: Answer<GithubReply<GithubPull>>,
-        val checks: Answer<GithubChecks>,
+        val checks: Answer<GithubReply<GithubChecks>>,
         val reviews: Answer<GithubReply<List<GithubReview>>>,
         val commits: Answer<GithubReply<List<PullCommit>>>? = null,
         val inline: Answer<GithubReply<GithubInlineReview>>? = null,
@@ -167,7 +180,18 @@ public class PullRequestPage internal constructor(
         method: MergeMethod,
         saw: PullRequestRevision,
     ) {
-        if (state.value.isMerging || state.value.isViewOnly) return
+        val current = state.value
+        if (current.isMerging) return
+        if (!current.canAct) {
+            // A lost merge receipt can only be investigated by reading again.
+            if (current.mergeFailure == MergeFailure.Unknown && !current.isLoading) scope.launch { refresh() }
+            return
+        }
+        if (current.pull?.revision != saw) {
+            mutableState.update { it.copy(mergeFailure = MergeFailure.Changed) }
+            return
+        }
+        if (!current.offers(method, saw)) return
         mutableState.update { it.copy(isMerging = true, mergeFailure = null) }
         scope.launch {
             try {
@@ -183,7 +207,7 @@ public class PullRequestPage internal constructor(
     public fun markReady(saw: PullRequestRevision) {
         val seen = pull ?: return
         val current = state.value
-        if (current.isViewOnly || current.markingReady || current.pull?.canMarkReady != true ||
+        if (!current.canAct || current.markingReady || current.pull?.canMarkReady != true ||
             seen.revision != saw
         ) {
             return
@@ -191,12 +215,18 @@ public class PullRequestPage internal constructor(
         mutableState.update { it.copy(markingReady = true, readyFailed = false) }
         scope.launch {
             try {
-                val failure = ask { github.markReady(seen) }.failure
+                if (!state.value.canAct || pull !== seen) return@launch
+                val receipt = ask { github.markReady(seen) }
                 writes++
-                if (failure != null) lostAccess(failure)
+                receipt.failure?.let(::lostAccess)
+                if (receipt.value?.authorityCurrent == false) forget(PullRequestFailure.Missed)
+                receipt.value?.takeIf { it.authorityCurrent && it.authority == seen.authority && pull?.revision == saw }?.let {
+                    accept(it)
+                    publish(null, false)
+                }
                 refresh()
                 mutableState.update {
-                    it.copy(readyFailed = it.pull?.standing == PullRequestStanding.Draft)
+                    it.copy(readyFailed = receipt.failure != null && it.pull?.standing == PullRequestStanding.Draft)
                 }
             } finally {
                 mutableState.update { it.copy(markingReady = false) }
@@ -206,7 +236,8 @@ public class PullRequestPage internal constructor(
 
     public suspend fun reviewFiles(saw: PullRequestRevision): ReviewFiles? {
         val seen = pull?.takeIf { it.revision == saw } ?: return null
-        if (state.value.isViewOnly) return null
+        if (state.value.isViewOnly || state.value.accessLost) return null
+        val version = state.value.filesVersion
         publishedFiles?.let { return it }
         val reply = ask { github.diff(saw.number) }
         if (pull?.authority != seen.authority || pull?.revision != saw) return null
@@ -218,7 +249,7 @@ public class PullRequestPage internal constructor(
             return null
         }
         val files = withContext(Dispatchers.Default) { parseReviewFiles(answer.result.patch) }
-        if (pull?.revision != saw || pull?.authority != answer.authority) return null
+        if (pull?.revision != saw || pull?.authority != answer.authority || state.value.filesVersion != version) return null
         publishedFiles = files
         return files
     }
@@ -233,8 +264,17 @@ public class PullRequestPage internal constructor(
     public suspend fun log(check: PullRequestCheck): CheckLog {
         val number = number ?: return CheckLog.Missed
         val id = check.logId ?: return CheckLog.Missed
-        val answer = ask { github.log(number, id) }.value ?: return CheckLog.Missed
-        return CheckLog.Lines(checkLogLines(answer.log ?: return CheckLog.TooLong))
+        val seen = pull ?: return CheckLog.Missed
+        val reply = ask { github.log(number, id) }
+        if (reply.failure?.let(::lostAccess) == true) return CheckLog.Missed
+        val answer = reply.value ?: return CheckLog.Missed
+        if (answer.authority != seen.authority || pull?.authority != seen.authority ||
+            pull?.revision != seen.revision || state.value.isViewOnly
+        ) return CheckLog.Missed
+        val raw = answer.result.log ?: return CheckLog.TooLong
+        val truncated = answer.result.truncated || raw.lineSequence().take(MOST_LINES + 1).count() > MOST_LINES ||
+            raw.lineSequence().any { it.length > LONGEST_LINE }
+        return CheckLog.Lines(checkLogLines(raw), truncated)
     }
 
     private suspend fun follow(): Nothing {
@@ -265,7 +305,8 @@ public class PullRequestPage internal constructor(
             failures > 0 && !wasAnswered -> SOON.doubled(failures, EVERYTHING)
             failures > 0 -> EVERYTHING.doubled(failures, RARELY)
             pull == null -> RARELY
-            pull.result.isOver -> Duration.INFINITE
+            pull.result.isMerged -> Duration.INFINITE
+            pull.result.isOver -> EVERYTHING
             hasRunning -> minOf(if (checks?.partial == null) CHECKS else PARTIAL_CHECKS, EVERYTHING - sinceAll)
             else -> pauseWhileUndecided(pull) ?: EVERYTHING
         }
@@ -298,7 +339,7 @@ public class PullRequestPage internal constructor(
             val refusal = answer.refusal
             when {
                 refusal != null && lostAccess(refusal) -> Unit
-                refusal?.code == GONE -> forget()
+                refusal?.code == GONE -> forget(PullRequestFailure.Missed)
                 round != null -> take(round)
                 refusal != null -> publish(refusal.shown, isMissed = pull != null)
                 else -> forget()
@@ -314,14 +355,13 @@ public class PullRequestPage internal constructor(
         val number = number ?: github.find()?.number ?: return null
         this.number = number
         return coroutineScope {
-            // On refresh the head can have changed, and the checks reply doesn't identify its commit.
-            val initialChecks = if (pull == null) async { ask { github.checks(number) } } else null
-            val commits = async { ask { github.commits(number) } }
+            // Checks and commits carry no revision, so start them only after learning the head.
             val reviews = async { ask { github.reviews(number) } }
             val inline = async { ask { github.inlineReview(number) } }
             val local = async { readLocal() }
             val pull = ask { github.pull(number) }
-            val checks = initialChecks ?: async { ask { github.checks(number) } }
+            val checks = async { ask { github.checks(number) } }
+            val commits = async { ask { github.commits(number) } }
             // The first time, the page doesn't wait for the rest.
             if (this@PullRequestPage.pull == null && pull.value != null && writes == before) {
                 accept(pull.value)
@@ -365,13 +405,15 @@ public class PullRequestPage internal constructor(
         if (failures.any { lostAccess(it) }) return
         val isPullMissed = round.pull.failure != null && pull != null
         round.pull.value?.let(::accept)
-        val areChecksMissed = round.checks.failure != null && checks != null
+        val areChecksMissed =
+            (round.checks.failure != null && checks != null) ||
+                (round.checks.value != null && round.checks.value.authority != pull?.authority)
         val areReviewsMissed = round.reviews.failure != null && reviews != null
         // The branch can have another pull request that couldn't be read. Then the page still shows the last one.
         if (pull == null || pull?.result?.number == number) {
-            round.checks.value?.let { checks = it }
             val current = pull
-            if (current != null) {
+            if (current != null && round.pull.value?.revision == current.revision) {
+                round.checks.value?.takeIf { it.authority == current.authority }?.let { checks = it.result }
                 round.commits
                     ?.value
                     ?.takeIf { it.authority == current.authority }
@@ -413,12 +455,14 @@ public class PullRequestPage internal constructor(
     private suspend fun readChecks() {
         val number = number ?: return
         val before = writes to rounds.value
+        val seen = pull ?: return
         val answer = ask { github.checks(number) }
-        if (before != writes to rounds.value) return
+        if (before != writes to rounds.value || seen !== pull) return
         count(answer.failure)
         if (answer.failure?.let(::lostAccess) == true) return
-        answer.value?.let { checks = it }
-        publish(state.value.failure, isMissed = answer.failure != null)
+        val accepted = answer.value?.takeIf { it.authority == seen.authority }
+        accepted?.let { checks = it.result }
+        publish(state.value.failure, isMissed = accepted == null)
     }
 
     private fun count(failure: CloudFailure?) {
@@ -430,7 +474,10 @@ public class PullRequestPage internal constructor(
         val last = pull?.result
         val new = next.result
         if (new.isMerged) history?.observed(place.repository, new)
-        if (last?.headSha != new.headSha) checks = null
+        if (pull?.revision != next.revision || pull?.authority != next.authority) {
+            checks = null
+            certain = null
+        }
         if (last?.number != new.number || pull?.authority != next.authority) {
             clearComments()
         } else if (last.headSha != new.headSha || last.baseSha != new.baseSha) {
@@ -469,6 +516,7 @@ public class PullRequestPage internal constructor(
     }
 
     private fun clearComments() {
+        mutableState.update { it.copy(filesVersion = it.filesVersion + 1) }
         publishedFiles = null
         commits = null
         reviews = null
@@ -476,12 +524,12 @@ public class PullRequestPage internal constructor(
         comments = null
     }
 
-    private fun forget() {
+    private fun forget(reason: PullRequestFailure = PullRequestFailure.NotFound) {
         number = null
         pull = null
         checks = null
         clearComments()
-        mutableState.update { it.copy(pull = null, failure = PullRequestFailure.NotFound, isMissed = false) }
+        mutableState.update { it.copy(pull = null, failure = reason, isMissed = false) }
     }
 
     private fun publish(
@@ -518,17 +566,25 @@ public class PullRequestPage internal constructor(
         saw: PullRequestRevision,
     ): MergeFailure? {
         val number = number ?: return MergeFailure.NotMerged
+        val seen = pull ?: return MergeFailure.Changed
         val look = ask { github.pull(number) }
         val now = look.value ?: return look.failure?.mergeFailure
+        if (!state.value.canAct || !state.value.offers(method, saw)) return MergeFailure.Blocked
         accept(now)
         publish(failure = null, isMissed = state.value.isMissed)
         when {
             now.result.isMerged -> return null
             now.connection != saw.connection -> return MergeFailure.OtherConnection
-            now.revision != saw -> return MergeFailure.Changed
+            now.revision != saw || now.authority != seen.authority -> return MergeFailure.Changed
+            !state.value.offers(method, saw) -> return MergeFailure.Blocked
         }
-        val failure = ask { github.merge(now, method) }.failure
+        val receipt = ask { github.merge(now, method) }
+        val failure = receipt.failure
         writes++
+        if (receipt.value?.authorityCurrent == false) {
+            forget(PullRequestFailure.Missed)
+            return null
+        }
         // Whatever was sure before, GitHub just looked at it again.
         certain = null
         return when {

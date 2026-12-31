@@ -28,7 +28,10 @@ internal val PullRequestPlace.askedRepository: String? get() = repository.takeIf
 public fun Workspace.pullRequestPlace(repository: String? = null): PullRequestPlace? {
     val address = address ?: return null
     val all = repositories?.takeIf { it.isNotEmpty() }
-    if (all == null) return PullRequestPlace(address, this.repository, known = github)
+    if (all == null) {
+        if (repository != null && !repository.equals(this.repository, true)) return null
+        return PullRequestPlace(address, this.repository, known = github)
+    }
     val one =
         (if (repository == null) all.first() else all.find { it.repository.equals(repository, ignoreCase = true) })
             ?: return null
@@ -84,7 +87,7 @@ public val PullRequestDetails.merged: MergedPullRequest?
     get() = mergedAt?.takeIf { standing == PullRequestStanding.Merged }?.let { MergedPullRequest(number, it) }
 
 /** What the workspace knows is enough for the title and the state. */
-internal fun PullRequestPlace.details(): PullRequestDetails? {
+public fun PullRequestPlace.details(): PullRequestDetails? {
     val known = known ?: return null
     return PullRequestDetails(
         number = known.number ?: return null,
@@ -115,7 +118,9 @@ internal fun PullRequestPlace.details(
     val shown = checks?.shown(pull)
     val hasConflicts = pull.hasConflicts && !pull.isOver
     val failed = shown?.all.orEmpty().filter { it.outcome == CheckOutcome.Failed }
-    val canBeFixed = standing == PullRequestStanding.NeedsAttention || standing == PullRequestStanding.Open
+    val canBeFixed =
+        pull.canMerge != false && pull.mergeQueue == null &&
+            (standing == PullRequestStanding.NeedsAttention || standing == PullRequestStanding.Open)
     val isReady = standing == PullRequestStanding.ReadyToMerge
     return PullRequestDetails(
         number = pull.number,

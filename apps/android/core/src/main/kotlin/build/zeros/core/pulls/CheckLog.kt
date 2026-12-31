@@ -12,6 +12,7 @@ public sealed interface CheckLog {
     /** The last lines, where a failure is. */
     public data class Lines(
         val lines: List<CheckLogLine>,
+        val truncated: Boolean = false,
     ) : CheckLog
 
     public data object TooLong : CheckLog
@@ -49,11 +50,15 @@ private fun checkLogLine(raw: String): CheckLogLine? {
     }
 }
 
-private const val MOST_LINES = 300
+internal const val MOST_LINES = 300
 
 /** An error can quote a whole file that has no line breaks. */
-private const val LONGEST_LINE = 2_000
+internal const val LONGEST_LINE = 2_000
 private val COLORS = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
 private val TIME = Regex("""^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?""")
-private val ERROR = Regex("""(?:^|: )(?:(?:fatal )?error:|FAIL(?:ED)?\b)""", RegexOption.IGNORE_CASE)
+private val ERROR =
+    Regex(
+        """(?:^\s*|: )(?:(?:fatal )?error:|FAIL(?:ED)?\b|Process completed with exit code [1-9])""",
+        RegexOption.IGNORE_CASE,
+    )
 private val MARK = Regex("""^(?:##\[(?:group|endgroup|error|warning|notice|debug|command|section)]|\[command])""")
