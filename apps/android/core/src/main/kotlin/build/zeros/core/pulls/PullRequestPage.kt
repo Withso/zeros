@@ -274,14 +274,17 @@ public class PullRequestPage internal constructor(
         val number = number ?: return CheckLog.Missed
         val id = check.logId ?: return CheckLog.Missed
         val seen = pull ?: return CheckLog.Missed
-        if (state.value.isViewOnly) return CheckLog.Missed
+        if (state.value.isViewOnly || state.value.accessLost) return CheckLog.Missed
+        val version = state.value.filesVersion
         val reply = ask { github.log(number, id) }
         if (reply.failure?.let(::lostAccess) == true) return CheckLog.Missed
         val answer = reply.value ?: return CheckLog.Missed
         if (!answer.authorityCurrent || answer.authority != seen.authority) return CheckLog.Missed
         val raw = answer.result.log ?: return CheckLog.TooLong
         val lines = withContext(Dispatchers.Default) { checkLog(raw, answer.result.truncated) }
-        if (pull?.authority != seen.authority || pull?.revision != seen.revision || state.value.isViewOnly) {
+        if (pull?.authority != seen.authority || pull?.revision != seen.revision ||
+            state.value.filesVersion != version || state.value.isViewOnly || state.value.accessLost
+        ) {
             return CheckLog.Missed
         }
         return lines
