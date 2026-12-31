@@ -133,6 +133,7 @@ internal fun QueuePill(
 @Composable
 internal fun ReviewPill(
     summary: ReviewSummary,
+    paired: Boolean,
     onOpen: () -> Unit,
 ) {
     val status = summary.status
@@ -161,10 +162,12 @@ internal fun ReviewPill(
             val plus = summary.additions?.takeIf { showLines && it > 0 }?.let { "+${shortCount(it)}" }
             val minus = summary.deletions?.takeIf { showLines && it > 0 }?.let { "−${shortCount(it)}" }
             val counts = listOfNotNull(plus, minus)
+            // A pair leaves space on both sides before spending the rest on optional counts.
+            val lineRoom = constraints.maxWidth - with(LocalDensity.current) { if (paired) 64.dp.roundToPx() else 0 }
             val fits =
                 counts.isNotEmpty() && label.length <= 1000 &&
                     (counts + label).sumOf { measurer.measure(it, style, softWrap = false).size.width } +
-                    with(LocalDensity.current) { 7.dp.roundToPx() } * counts.size <= constraints.maxWidth
+                    with(LocalDensity.current) { 7.dp.roundToPx() } * counts.size <= lineRoom
             val lines =
                 if (status == PullStatus.Behind) {
                     val short = summary.copy(base = "…").label()
