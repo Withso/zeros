@@ -6,7 +6,6 @@
     <string name="creating_wait">Waiting for connection</string>
     <string name="creating_unknown">Not sure if it was made</string>
     <string name="creating_again">Create again</string>
-    <string name="creating_retry">Try again</string>
     <string name="creating_check">Check again</string>
     <string name="creating_stopped">Stopped, nothing was made</string>
     <string name="creating_failure">The workspace couldn’t be made</string>

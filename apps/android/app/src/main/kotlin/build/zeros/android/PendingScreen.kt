@@ -234,7 +234,7 @@ private fun StartingCard(
             closed -> R.string.creating_restore.takeIf { draftFree }
             item.nothingMade -> R.string.creating_again
             checking -> R.string.creating_check
-            failed -> R.string.creating_retry
+            failed -> HomeR.string.home_try_again
             else -> null
         }
     if (item.messages.isEmpty() && item.active && item.stage == CreateStage.Creating && seconds < 90) {

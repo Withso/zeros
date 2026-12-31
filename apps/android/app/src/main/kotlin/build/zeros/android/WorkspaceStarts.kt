@@ -182,7 +182,7 @@ private class Starts(
             if (editor?.failed == true && !ready) {
                 ZerosPill(
                     stringResource(build.zeros.home.R.string.create_save_failed),
-                    action = stringResource(R.string.creating_retry),
+                    action = stringResource(build.zeros.home.R.string.home_try_again),
                     onClick = editor::save,
                 )
             } else if (ready) {
