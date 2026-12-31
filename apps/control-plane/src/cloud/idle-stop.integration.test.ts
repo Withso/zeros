@@ -141,6 +141,16 @@ database("when a cloud machine goes to sleep", () => {
     expect(await stopsAt("5:01")).toBe(false);
   });
 
+  it("stays awake for a program at work beyond the word, and sleeps five minutes after its last report", async () => {
+    await running();
+    await says("nothing");
+    expect((await f.worker("program-activity", {})).status).toBe(200);
+    for (const clock of ["5:01", "15:01"]) expect(await stopsAt(clock)).toBe(false);
+    await pool.query("UPDATE cloud_v2_machine_activity SET program_at=clock_timestamp()-interval '5 minutes 1 second' WHERE workspace_id=$1", [f.workspace.id]);
+    expect(await stopsAt("4:59")).toBe(false);
+    expect(await stopsAt("5:01")).toBe(true);
+  });
+
   it("doesn't pass the word on to another program start on the machine", async () => {
     await running();
     await says("nothing");
