@@ -5,7 +5,12 @@ import {
   selectGithubAppConnectionForActiveAccount,
   syncGithubAccountConnection,
 } from "./github-app-flow";
-import { onMainAuthSessionChanged } from "./ipc/commands/auth-session";
+import {
+  initialMainAuthIdentity,
+  mainAuthUnreadable,
+  onMainAuthSessionChanged,
+  tryGetSessionUserForMain,
+} from "./ipc/commands/auth-session";
 import { emitEvent } from "./ipc/events";
 import { pushGithubCredentialToEngine } from "./sidecar";
 import type { SignInNotices } from "./sign-in-notice";
@@ -29,4 +34,17 @@ export function installAuthSessionSync(
     emitEvent("github-credential-store-changed", {});
     void syncGithubAccountConnection();
   });
+}
+
+export function handleSharedAuthChange(): void {
+  const previous = initialMainAuthIdentity();
+  const recovering = mainAuthUnreadable();
+  const user = tryGetSessionUserForMain();
+  if (user === undefined || previous === undefined) return;
+  if (previous?.accountId !== user?.accountId || previous?.sessionId !== user?.sessionId) return;
+
+  // Recovery already notified the window. The same session can still have a new token.
+  if (!recovering) emitEvent("auth-store-changed", {});
+  void pushGithubCredentialToEngine();
+  void scheduleGithubAppRefresh();
 }

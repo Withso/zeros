@@ -128,8 +128,8 @@ it("leaves a damaged file in a read-only folder untouched", async () => {
   expect(fs.readFileSync(file, "utf8")).toBe("{");
 });
 
-function save(accountId: string, sessionId = accountId + "-session") {
-  const tokens = { provider: "workos", accessToken: "fixture", refreshToken: "fixture", expiresAt: Date.now() + 300_000,
+function save(accountId: string, sessionId = accountId + "-session", accessToken = "fixture") {
+  const tokens = { provider: "workos", accessToken, refreshToken: "fixture", expiresAt: Date.now() + 300_000,
     accountId, sessionId, clientKind: "desktop", sub: accountId, name: null, email: "fixture" };
   fs.writeFileSync(file, JSON.stringify({ "auth-session:tokens": Buffer.from(JSON.stringify(tokens)).toString("base64") }));
 }
@@ -372,4 +372,33 @@ it.each(["cold start", "replacement session"])("resumes GitHub, security and the
   expect(github.scheduleGithubAppRefresh).toHaveBeenCalledOnce();
   expect(github.syncGithubAccountConnection).toHaveBeenCalledOnce();
   expect(messages).toEqual([]);
+});
+
+it.each(["repair", "token refresh", "switch", "sign-out"])("syncs the window and GitHub once after a sibling %s", async change => {
+  save("owner");
+  const { auth, changed, messages } = await start();
+  const { handleSharedAuthChange, installAuthSessionSync } = await import("../auth-session-sync");
+  const { emitEvent } = await import("../ipc/events");
+  const { pushGithubCredentialToEngine } = await import("../sidecar");
+  const { scheduleGithubAppRefresh } = await import("../github-app-flow");
+  installed.push({ dispose: installAuthSessionSync({ sessionChanged: vi.fn() }, { revalidate: vi.fn() }) });
+  if (change === "repair") {
+    const read = failReads("EIO");
+    expect(auth.tryGetSessionUserForMain()).toBeUndefined();
+    read.mockRestore();
+  }
+  if (change === "sign-out") fs.unlinkSync(file);
+  else if (change === "switch") save("other");
+  else save("owner", "owner-session", "rotated");
+
+  handleSharedAuthChange();
+  await new Promise(resolve => setImmediate(resolve));
+
+  const switched = change === "switch" || change === "sign-out";
+  expect(vi.mocked(emitEvent).mock.calls.filter(([name]) => name === "auth-store-changed")).toHaveLength(1);
+  expect(changed).toHaveBeenCalledTimes(switched ? 1 : 0);
+  expect(messages).toEqual(switched ? ["host.mcp.accountChanged"] : []);
+  // Session changes withdraw the old credential before pushing the new one.
+  expect.soft(pushGithubCredentialToEngine).toHaveBeenCalledTimes(switched ? 2 : 1);
+  expect(scheduleGithubAppRefresh).toHaveBeenCalledOnce();
 });

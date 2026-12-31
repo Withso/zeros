@@ -122,7 +122,6 @@ import {
   spawnEngine,
   startEngineCodeWatcher,
   startWatchdog,
-  pushGithubCredentialToEngine,
   resolveClaudeCliPaths,
   resolveCodexCliPaths,
   resolveCursorSdkVersion,
@@ -155,7 +154,6 @@ import {
 import {
   handleSharedGithubCredentialChange,
   initializeGithubAppFlow,
-  scheduleGithubAppRefresh,
 } from "./github-app-flow";
 import {
   clearWorkOSSessionAfterServerRevocation,
@@ -163,9 +161,7 @@ import {
   getProductAccountIdForMain,
   getSessionUserForMain,
   initialMainAuthIdentity,
-  mainAuthUnreadable,
   onMainAuthIdentityChanged,
-  tryGetSessionUserForMain,
   getValidSessionForMain,
 } from "./ipc/commands/auth-session";
 import { askForRemoteDownloads, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices, sweepRemotePages, tidyMessageFiles } from "./ipc/commands/remote-hosts";
@@ -176,7 +172,7 @@ import { readPersistedAppZoom } from "./app-zoom";
 import { guardWindowKeys } from "./window-keys";
 import { accountStreamOffer, accountStreamResumed, accountStreamTopic, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
-import { installAuthSessionSync } from "./auth-session-sync";
+import { handleSharedAuthChange, installAuthSessionSync } from "./auth-session-sync";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
 import { controlPlaneFetch } from "./control-plane-fetch";
 import {
@@ -2131,15 +2127,7 @@ app.whenReady().then(async () => {
         void pushProviderCredentialsToEngine().catch(() => {});
       }
       if (changedAccounts.includes("auth-session:tokens")) {
-        const previous = mainAuthUnreadable() ? undefined : initialMainAuthIdentity();
-        const user = tryGetSessionUserForMain();
-        // Changes and recoveries already notify the window. A sibling refresh
-        // can also replace the token without changing identity.
-        if (user !== undefined && previous !== undefined && previous?.accountId === user?.accountId && previous?.sessionId === user?.sessionId) {
-          emitEvent("auth-store-changed", {});
-          void pushGithubCredentialToEngine();
-          void scheduleGithubAppRefresh();
-        }
+        handleSharedAuthChange();
       }
       if (changedAccounts.some(isGithubCredentialAccount)) {
         void handleSharedGithubCredentialChange();
