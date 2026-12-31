@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -50,6 +51,7 @@ import build.zeros.session.above.SessionPill
 import build.zeros.session.above.ViewerCard
 import build.zeros.session.above.hasWakeRow
 import build.zeros.session.above.layoutAbove
+import build.zeros.session.above.queueArrival
 import build.zeros.session.chat.ChatBackground
 import build.zeros.session.chat.OpenedChat
 import build.zeros.session.chat.ToEnd
@@ -131,6 +133,7 @@ internal fun SessionAbove(
         if (background == null) expanded = false
     }
     LaunchedEffect(runs.size) { if (runs.size < 2) setupOpen = false }
+    val arrival = Modifier.queueArrival(above, active, SessionPill.Queue in layout.pills, desk.send.rows)
     val card = layout.card
     val place = chat.reading
     if (card != null && place?.isAway == true) {
@@ -212,7 +215,7 @@ internal fun SessionAbove(
                             }
 
                             SessionPill.Queue -> {
-                                QueuePill(desk.send.rows.size) {
+                                QueuePill(desk.send.rows.size, arrival) {
                                     expanded = false
                                     above?.isQueueOpen = true
                                     field?.cards?.stopWriting()
@@ -233,10 +236,11 @@ internal fun SessionAbove(
 
                             SessionPill.Wake -> {
                                 if (sleep != null) {
-                                    Pill(sleep::start) {
+                                    Pill(sleep::start, inset = 17.dp) {
                                         Text(
                                             stringResource(ComposerR.string.composer_wake),
                                             color = ZerosColors.fg1,
+                                            fontWeight = FontWeight.Medium,
                                             style = ZerosType.text,
                                         )
                                     }

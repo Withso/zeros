@@ -595,6 +595,8 @@ class SessionPillTest {
         app.waitUntil { text(running.name).isDisplayed() }
         text(running.name).performClick()
         app.waitUntil { text("Wake workspace").isDisplayed() }
+        val wake = text("Wake workspace").getUnclippedBoundsInRoot()
+        assertTrue(wake.bottom - wake.top >= 47.8.dp)
         expect("#412 Draft", "asleep")
         text("#412 Draft").performClick()
         app.waitUntil { text("Workspace status").isDisplayed() }

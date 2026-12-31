@@ -364,6 +364,7 @@ internal class OpenSession(
                 reopen = reopen,
             )
         if (result is SendResult.Saved || result == SendResult.Empty) {
+            if (result is SendResult.Saved && replaces == null) above.sent = result.id
             above.isNotSaved = false
             return true
         }

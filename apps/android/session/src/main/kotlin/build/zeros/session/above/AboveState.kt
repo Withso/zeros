@@ -33,6 +33,9 @@ public class AboveState(
     /** The list of the messages that wait. */
     public var isQueueOpen: Boolean by mutableStateOf(false)
 
+    /** The last message saved by Send here. Only a new id can move into a visible queue. */
+    internal var sent: String? by mutableStateOf(null)
+
     /** The phone had no room for the message that is in the field again. */
     public var isNotSaved: Boolean by mutableStateOf(false)
 

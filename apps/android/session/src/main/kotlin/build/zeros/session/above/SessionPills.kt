@@ -1,5 +1,6 @@
 package build.zeros.session.above
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,23 +13,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.zeros.core.changes.ReviewSummary
 import build.zeros.core.pulls.PullStatus
+import build.zeros.core.send.QueueRow
 import build.zeros.core.turns.Background
 import build.zeros.core.turns.Step
 import build.zeros.design.ZerosColors
+import build.zeros.design.ZerosMotion
 import build.zeros.design.ZerosType
 import build.zeros.design.ZerosWorkingMark
 import build.zeros.design.withShortWords
@@ -36,6 +46,7 @@ import build.zeros.session.R
 import build.zeros.session.chat.ReadingPlace
 import build.zeros.session.chat.ToEnd
 import build.zeros.session.chat.floats
+import kotlinx.coroutines.currentCoroutineContext
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -81,12 +92,13 @@ internal fun PillRow(
 internal fun Pill(
     onClick: (() -> Unit)?,
     trailingButton: Boolean = false,
+    inset: Dp = 15.dp,
     content: @Composable RowScope.() -> Unit,
 ) {
     val hit = if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick)
     Box(Modifier.heightIn(min = 48.dp).then(hit), contentAlignment = Alignment.Center) {
         Row(
-            Modifier.floats().heightIn(min = 40.dp).padding(start = 15.dp, end = if (trailingButton) 0.dp else 15.dp),
+            Modifier.floats().heightIn(min = 40.dp).padding(start = inset, end = if (trailingButton) 0.dp else inset),
             Arrangement.spacedBy(7.dp),
             Alignment.CenterVertically,
             content,
@@ -119,15 +131,57 @@ internal fun BackgroundPill(
     }
 }
 
+/** Send moves a single line into the count. Its accessible label and hit area stay in place. */
+@Composable
+internal fun Modifier.queueArrival(
+    above: AboveState?,
+    active: Boolean,
+    visible: Boolean,
+    rows: List<QueueRow>,
+): Modifier {
+    val sent = above?.sent
+    val initial = remember(above, active) { sent }
+    if (!active || sent == null || sent == initial) return this
+    val lift = remember(sent) { Animatable(0f) }
+    LaunchedEffect(lift) {
+        if (visible && currentCoroutineContext()[MotionDurationScale]?.scaleFactor != 0f) {
+            lift.snapTo(1f)
+            lift.animateTo(0f, ZerosMotion.room)
+        }
+    }
+    if (!visible || !lift.isRunning) return this
+    val message = rows.firstOrNull { it.message.id == sent }?.message ?: return this
+    val words = message.content.words()
+    val measurer = rememberTextMeasurer()
+    return drawWithCache {
+        val preview = measurer.measure(
+            words,
+            ZerosType.text,
+            overflow = TextOverflow.Ellipsis,
+            maxLines = 1,
+            constraints = Constraints(maxWidth = size.width.toInt()),
+        )
+        onDrawWithContent {
+            val distance = lift.value
+            if (distance > .1f) {
+                drawText(preview, ZerosColors.fg1, Offset(0f, distance * 32.dp.toPx()), alpha = minOf(1f, distance * 4))
+            } else {
+                drawContent()
+            }
+        }
+    }
+}
+
 @Composable
 internal fun QueuePill(
     count: Int,
+    arrival: Modifier,
     onOpen: () -> Unit,
 ) {
     Pill(onOpen) {
         Icon(painterResource(R.drawable.ic_above_clock), null, Modifier.size(16.dp), ZerosColors.fg2)
         val label = pluralStringResource(R.plurals.session_queued, count, count)
-        Text(label, color = ZerosColors.fg1, style = ZerosType.text)
+        Text(label, arrival, color = ZerosColors.fg1, style = ZerosType.text)
     }
 }
 
