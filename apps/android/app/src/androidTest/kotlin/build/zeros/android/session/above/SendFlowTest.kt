@@ -33,6 +33,7 @@ import build.zeros.core.composer.TileState
 import build.zeros.core.composer.Words
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -230,6 +231,63 @@ class SendFlowTest : AboveFlow() {
         val answer = app.cloud.frames.last { it.text("type") == "AGENT_QUESTION_RESPONSE" }
         assertEquals(true, "The stream, but slower" in "$answer")
         assertEquals(0, prompts.size)
+    }
+
+    @Test
+    fun aHeldAnswerStaysAnAnswerWhenTheMenuCoversItsQuestion() = heldAnswer(false)
+
+    @Test
+    fun aHeldAnswerReturnsToTheDraftIfTheQuestionHasGone() = heldAnswer(true)
+
+    @Test
+    fun aHeldAnswerDoesNotIncludeALaterChoice() = heldAnswer(false, changeChoice = true)
+
+    private fun heldAnswer(elsewhere: Boolean, changeChoice: Boolean = false) {
+        open()
+        play("question")
+        press("Type something…")
+        waitFor(hasText("Your answer"))
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val address = home.chats.open(workspace.id, chat.id).address
+        val desk = home.desk(workspace.id, chat.id)
+        val release = CompletableDeferred<Unit>()
+        val writing = CompletableDeferred<Unit>()
+        compose.runOnIdle {
+            app.drafts.submit(address, app.drafts[address]) {
+                writing.complete(Unit)
+                release.await()
+                false
+            }
+        }
+        app.waitUntil { writing.isCompleted }
+        val words = "Use the slower motion"
+        send(words)
+        field.assertTextContains("")
+        app.closeKeyboard()
+        if (changeChoice) {
+            if (compose.onAllNodes(hasText("Agent puzzle")).fetchSemanticsNodes().isEmpty()) press(QUESTION)
+            waitFor(hasText("Agent puzzle"))
+            press("Agent puzzle")
+        } else {
+            press("More")
+            waitFor(hasText("Close chat"))
+        }
+        if (elsewhere) {
+            compose.runOnIdle { app.cloud.answerElsewhere(chat) }
+            app.waitUntil { desk.state.value.asks.waiting.isEmpty() }
+        }
+        compose.runOnIdle { release.complete(Unit) }
+        compose.mainClock.advanceTimeBy(1000)
+        val answers = app.cloud.frames.filter { it.text("type") == "AGENT_QUESTION_RESPONSE" }
+        assertTrue(prompts.isEmpty())
+        assertTrue(desk.sender.state.value.rows.isEmpty())
+        if (elsewhere || changeChoice) {
+            assertTrue(answers.isEmpty())
+            assertEquals(words, app.drafts[address].words.text)
+        } else {
+            assertTrue(words in answers.single().toString())
+            assertEquals("", app.drafts[address].words.text)
+        }
     }
 
     @Test

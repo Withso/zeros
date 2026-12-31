@@ -74,7 +74,15 @@ public class AboveState(
         front: WaitingAsk?,
         onAnswer: (Answer) -> Unit,
     ): Boolean =
-        when (val ask = front?.ask?.takeIf { it.id == seen }) {
+        front != null && front.ask.id == seen && answer(words, front, onAnswer)
+
+    /** The caller has checked that this is still the question seen when Send was tapped. */
+    internal fun answer(
+        words: String,
+        front: WaitingAsk,
+        onAnswer: (Answer) -> Unit,
+    ): Boolean =
+        when (val ask = front.ask) {
             is Question -> {
                 val draft = drafts.of(ask)
                 val page = draft.page
