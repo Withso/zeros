@@ -51,6 +51,8 @@ public data class PendingCreate(
     internal val retryStart: Boolean = false,
     internal val terminal: Boolean = false,
     internal val uncertain: Boolean = false,
+    /** A preparation reply can rule out a receipt for this attempt, even though it was dispatched. */
+    internal val mayHaveReceipt: Boolean = dispatched,
 ) {
     public val nothingMade: Boolean get() = stopped && (!dispatched || terminal)
 

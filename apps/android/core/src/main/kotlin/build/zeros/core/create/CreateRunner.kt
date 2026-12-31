@@ -86,7 +86,7 @@ internal class CreateRunner(
             }
             try {
                 if (item.workspaceId == null) {
-                    if (!change(item) { it.copy(stage = progress(it), dispatched = true) }) {
+                    if (!change(item) { it.copy(stage = progress(it), dispatched = true, mayHaveReceipt = true) }) {
                         delay(POLL)
                         continue
                     }
@@ -127,6 +127,17 @@ internal class CreateRunner(
                         failed(item, CreateProblem.Deleted)
                     }
 
+                    workspace.confirmedStop -> {
+                        change(item) {
+                            it.copy(stage = CreateStage.Stopped, terminal = true, stopped = true)
+                        }
+                    }
+
+                    workspace.state.known == WorkspaceState.Failed &&
+                        (!item.retryStart || workspace.recoverable != true) -> {
+                        failed(item, createProblem(workspace.errorCode), terminal = workspace.recoverable != true)
+                    }
+
                     (workspace.access(account.accountId) as? WorkspaceAccess.Available)?.canExecute != true -> {
                         failed(item, CreateProblem.NoAccess)
                     }
@@ -136,22 +147,12 @@ internal class CreateRunner(
                         prepare(item, workspace)
                     }
 
-                    workspace.confirmedStop -> {
-                        change(item) {
-                            it.copy(stage = CreateStage.Stopped, terminal = true, stopped = true)
-                        }
-                    }
-
                     item.retryStart && (
                         workspace.state.known == WorkspaceState.Stopped ||
                             (workspace.state.known == WorkspaceState.Failed && workspace.recoverable == true)
                     ) -> {
                         client.start(workspace)
                         change(item) { it.copy(retryStart = false, stage = progress(it)) }
-                    }
-
-                    workspace.state.known == WorkspaceState.Failed -> {
-                        failed(item, createProblem(workspace.errorCode), terminal = workspace.recoverable != true)
                     }
 
                     workspace.state.known in listOf(WorkspaceState.Stopped, WorkspaceState.Stopping) -> {
@@ -170,23 +171,34 @@ internal class CreateRunner(
                 delay(POLL)
             } catch (failure: CloudFailure) {
                 when {
-                    item.workspaceId != null && failure.status == 404 && failure.code == "not_found" -> {
-                        failed(item, CreateProblem.Deleted)
-                    }
-
-                    item.workspaceId == null && failure.code == "cloud_computer_preparing" -> {
+                    item.workspaceId == null && failure.status == 409 &&
+                        failure.code == "cloud_computer_preparing" -> {
                         change(item) {
-                            it.copy(
-                                stage = CreateStage.Preparing,
-                                uncertain = item.uncertain || item.dispatched,
-                            )
+                            it.copy(stage = CreateStage.Preparing, mayHaveReceipt = item.mayHaveReceipt)
                         }
                         delay(60_000)
                         continue
                     }
 
-                    failure.reason == CloudFailure.Reason.Refused && failure.code != "idempotency_conflict" &&
-                        !item.uncertain && (item.workspaceId != null || !item.dispatched) -> {
+                    item.workspaceId == null && !item.mayHaveReceipt && failure.beforeAllocation -> {
+                        failed(item, createProblem(failure.code), failure = failure)
+                    }
+
+                    failure.reason == CloudFailure.Reason.Refused &&
+                        (item.workspaceId == null || failure.status == 404) -> {
+                        // Access is checked again after commit, and a detail can be hidden temporarily.
+                        val problem = createProblem(failure.code).takeIf { it in ACCESS_PROBLEMS }
+                        change(item) {
+                            it.copy(
+                                stage = CreateStage.Unknown,
+                                uncertain = true,
+                                problem = problem,
+                                repository = failure.repository,
+                            )
+                        }
+                    }
+
+                    failure.reason == CloudFailure.Reason.Refused -> {
                         failed(item, createProblem(failure.code), failure = failure)
                     }
 
@@ -405,8 +417,48 @@ internal class CreateRunner(
 
     private companion object {
         const val POLL = 5000L
+        val ACCESS_PROBLEMS =
+            setOf(
+                CreateProblem.Hold,
+                CreateProblem.Pro,
+                CreateProblem.NoAccess,
+                CreateProblem.Sso,
+                CreateProblem.GitHub,
+                CreateProblem.GitHubExpired,
+            )
     }
 }
+
+/** Only a refusal known to precede the receipt transaction can give the draft back. */
+private val CloudFailure.beforeAllocation: Boolean
+    get() =
+        when (status) {
+            400, 422 -> {
+                code == "invalid_request"
+            }
+
+            404 -> {
+                code == "repository_branch_not_found"
+            }
+
+            409 -> {
+                code in
+                    setOf(
+                        "repository_not_in_project",
+                        "project_unavailable",
+                        "repository_not_installed",
+                        "repository_branch_required",
+                        "cloud_computer_rebuild_required",
+                        "cloud_computer_build_required",
+                        "cloud_unavailable",
+                        "cloud_computer_preparation_failed",
+                    )
+            }
+
+            else -> {
+                false
+            }
+        }
 
 /** The worker confirms the target before its next Git report reaches the workspace list. */
 private fun Workspace.withTarget(target: String): Workspace =

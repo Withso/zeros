@@ -607,7 +607,7 @@ class WorkspaceCreatesTest {
             assertTrue(creates.retry(id))
             runCurrent()
             assertEquals(1, phone.recoveries)
-            phone.hidden = true
+            phone.detail = phone.document("deleting")
             phone.ready()
             assertEquals(
                 CreateProblem.Deleted,
@@ -1067,6 +1067,163 @@ class WorkspaceCreatesTest {
             assertTrue(phone.handed.isEmpty())
         }
 
+    @Test fun `a first refusal at receipt authorization cannot release a second creation`() =
+        runTest {
+            val phone = Phone(this)
+            phone.refuse = "github_cloud_access_denied"
+            val creates = phone.open()
+            val id = phone.begin(creates)
+            advanceTimeBy(16_000)
+            val state = creates.state.value!!
+            assertTrue(state.draft.field.isEmpty)
+            val pending = state.pending.getValue(id)
+            assertEquals(CreateStage.Unknown, pending.stage)
+            assertEquals(CreateProblem.NoAccess, pending.problem)
+            assertEquals(
+                "first",
+                pending.messages
+                    .single()
+                    .field.words.text,
+            )
+            creates.edit { it.copy(field = field("later")) }
+            val next = phone.restart()
+            phone.refuse = null
+            phone.receipt = phone.document("creating")
+            phone.extra = ""","submoduleNotice":"private path","unreadableSubmoduleCount":3"""
+            assertTrue(next.retry(id))
+            phone.ready()
+            val original = phone.posts.first()
+            assertTrue(original.headers.containsKey("Idempotency-Key"))
+            assertTrue(
+                phone.posts.all { request ->
+                    request.headers["Idempotency-Key"] == original.headers["Idempotency-Key"] &&
+                        request.body.contentEquals(original.body)
+                },
+            )
+            assertEquals(
+                "later",
+                next.state.value!!
+                    .draft.field.words.text,
+            )
+            assertEquals(
+                3,
+                next.state.value!!
+                    .made
+                    .getValue(id)
+                    .unreadableSubmoduleCount,
+            )
+            assertTrue("private path" !in phone.rows.getValue(ORGANIZATION).text)
+            assertEquals(1, phone.handed.size)
+        }
+
+    @Test fun `preparation without allocation allows a later missing branch to restore the field`() =
+        runTest {
+            val phone = Phone(this)
+            phone.refuse = "cloud_computer_preparing"
+            val creates = phone.open()
+            creates.edit {
+                it.choose(project).start("example/project", CreateStart("topic")).copy(field = field("work"))
+            }
+            creates.submit(creates.state.value!!.draft)
+            runCurrent()
+            phone.refuse = "repository_branch_not_found"
+            advanceTimeBy(76_000)
+            val restored = phone.restart().state.value!!
+            assertEquals(CreateProblem.BranchGone, restored.problem)
+            assertEquals("topic", restored.branch)
+            assertEquals("work", restored.draft.field.words.text)
+            assertEquals(2, phone.posts.size)
+        }
+
+    @Test fun `a lost reply before preparation still needs reconciliation`() =
+        runTest {
+            val phone = Phone(this)
+            phone.lose = true
+            val creates = phone.open()
+            val id = phone.begin(creates)
+            phone.lose = false
+            phone.refuse = "cloud_computer_preparing"
+            advanceTimeBy(6000)
+            phone.refuse = "repository_branch_not_found"
+            advanceTimeBy(76_000)
+            val state = creates.state.value!!
+            assertTrue(state.draft.field.isEmpty)
+            assertEquals(CreateStage.Unknown, state.pending.getValue(id).stage)
+            assertTrue(phone.handed.isEmpty())
+        }
+
+    @Test fun `hidden workspace and hidden options can be rechecked by id after restart`() =
+        runTest {
+            for (options in listOf(false, true)) {
+                val phone = Phone(this)
+                val creates = phone.open()
+                val id = phone.begin(creates)
+                phone.hidden = !options
+                phone.hiddenOptions = options
+                phone.ready()
+                assertTrue(phone.handed.isEmpty())
+                val next = phone.restart()
+                assertEquals(
+                    CreateStage.Unknown,
+                    next.state.value!!
+                        .pending
+                        .getValue(id)
+                        .stage,
+                )
+                phone.hidden = false
+                phone.hiddenOptions = false
+                assertTrue(next.retry(id))
+                runCurrent()
+                assertEquals(1, phone.posts.size)
+                assertEquals(
+                    phone.machine.id,
+                    phone.handed
+                        .single()
+                        .chat.workspace.workspaceId,
+                )
+            }
+        }
+
+    @Test fun `a failed team workspace still reports the branch refusal to its creator`() =
+        runTest {
+            val phone = Phone(this)
+            phone.detail =
+                phone.document(
+                    "failed",
+                    ""","teamSharing":1,"teamWriting":1,"canExecute":false,
+            "readOnly":true,"canManage":true,"errorCode":"repository_branch_not_found""" + '"',
+                )
+            val creates = phone.open()
+            phone.begin(creates)
+            assertEquals(CreateProblem.BranchGone, creates.state.value!!.problem)
+            assertEquals(
+                "first",
+                creates.state.value!!
+                    .draft.field.words.text,
+            )
+            assertTrue(phone.handed.isEmpty())
+        }
+
+    @Test fun `a failed team workspace can confirm a stop on another phone`() =
+        runTest {
+            val phone = Phone(this)
+            phone.detail =
+                phone.document(
+                    "failed",
+                    ""","teamSharing":1,"teamWriting":1,"canExecute":false,
+            "readOnly":true,"canManage":true,"errorCode":"cloud_create_stopped""" + '"',
+                )
+            val creates = phone.open()
+            val id = phone.begin(creates)
+            assertTrue(
+                creates.state.value!!
+                    .pending
+                    .getValue(id)
+                    .nothingMade,
+            )
+            assertTrue(phone.handed.isEmpty())
+        }
+
     private val several = project.copy(repositories = project.repositories + CreateRepository("example/web", "release"))
     private val checkouts = ""","repositories":[
         {"repository":"example/project","branch":"work","baseBranch":"topic","checkoutPath":"/app/project",
@@ -1167,5 +1324,56 @@ class WorkspaceCreatesTest {
                     ?.baseBranch,
             )
             assertEquals(1, phone.targets.size)
+        }
+
+    @Test fun `an older replay has no count and uses the same request after a lost receipt`() =
+        runTest {
+            val phone = Phone(this)
+            phone.lose = true
+            val id = phone.begin(phone.open())
+            phone.receipt = phone.document("creating", ""","pinned":false""")
+            phone.extra = ""","submoduleNotice":"skipped entries""" + '"'
+            phone.lose = false
+            val next = phone.restart()
+            phone.ready()
+            assertEquals(2, phone.posts.size)
+            val first = phone.posts.first()
+            val replay = phone.posts.last()
+            assertTrue(first.body.contentEquals(replay.body))
+            assertTrue(first.headers["Idempotency-Key"] == replay.headers["Idempotency-Key"])
+            assertEquals(
+                "workspace-title-code-points, workspace-repositories-v1",
+                replay.headers["X-Zeros-Client-Features"],
+            )
+            assertNull(
+                next.state.value!!
+                    .made
+                    .getValue(id)
+                    .unreadableSubmoduleCount,
+            )
+            assertTrue("skipped entries" !in phone.rows.getValue(ORGANIZATION).text)
+        }
+
+    @Test fun `an access check can require Pro even after a receipt was saved`() =
+        runTest {
+            val phone = Phone(this)
+            phone.refuse = "pro_required"
+            val creates = phone.open()
+            val id = phone.begin(creates)
+            val pending =
+                phone
+                    .restart()
+                    .state.value!!
+                    .pending
+                    .getValue(id)
+            assertEquals(CreateStage.Unknown, pending.stage)
+            assertEquals(CreateProblem.Pro, pending.problem)
+            assertEquals(
+                "first",
+                pending.messages
+                    .single()
+                    .field.words.text,
+            )
+            assertTrue(phone.handed.isEmpty())
         }
 }

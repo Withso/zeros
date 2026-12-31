@@ -161,7 +161,7 @@ public fun createProblem(code: String?): CreateProblem =
 
         "cloud_computer_build_required", "cloud_computer_rebuild_required" -> CreateProblem.Rebuild
 
-        "repository_not_in_project", "repository_not_installed" -> CreateProblem.ChooseProject
+        "repository_not_in_project", "repository_not_installed", "project_unavailable" -> CreateProblem.ChooseProject
 
         "repository_branch_not_found", "repository_branch_required" -> CreateProblem.BranchGone
 

@@ -268,6 +268,7 @@ public class WorkspaceCreates internal constructor(
                             item.dispatched && !item.terminal &&
                                 (item.workspaceId != null || item.stage != CreateStage.Failed),
                         stopped = false,
+                        mayHaveReceipt = item.mayHaveReceipt && !item.terminal && item.stage != CreateStage.Failed,
                         targetSet = item.targetSet && !item.terminal,
                         terminal = false,
                         uncertain = item.uncertain && !item.terminal,
