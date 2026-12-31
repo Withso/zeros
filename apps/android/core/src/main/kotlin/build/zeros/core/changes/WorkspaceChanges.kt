@@ -81,6 +81,7 @@ public class WorkspaceChanges(
     private data class FileKey(
         val comparison: Comparison,
         val turnId: String?,
+        val chatId: String?,
         val path: String,
     )
 
@@ -620,9 +621,9 @@ public class WorkspaceChanges(
     private fun key(file: ChangedFile): FileKey {
         val pinned = fileTurn
         return if (pinned == null) {
-            FileKey(comparison, null, file.path)
+            FileKey(comparison, null, null, file.path)
         } else {
-            FileKey(Comparison.ThisTurn, pinned.turnId, file.path)
+            FileKey(Comparison.ThisTurn, pinned.turnId, pinned.chatId, file.path)
         }
     }
 
