@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Instrumentation.ActivityResult
 import android.content.Intent
 import android.os.SystemClock
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
@@ -22,6 +24,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.runner.intent.IntentStubberRegistry
+import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleChat
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.text
@@ -206,6 +209,219 @@ class NewChatFlowTest : AboveFlow() {
         assertTrue(first.cancelRequested)
         assertEquals(1, app.cloud.requests.count { it.path.endsWith("/prompts/stop") })
         assertEquals(1, prompts.size)
+    }
+
+    @Test
+    fun anotherTapWhileUploadingStillSendsTheFirstMessageOnce() {
+        pendingFile { point, up ->
+            compose.touch(point, up + 300)
+            compose.onNode(hasContentDescription("Waits for the upload")).assertIsDisplayed()
+        }
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Read the notes", prompts.single().shown)
+        assertTrue("notes.txt" in prompts.single().body.toString())
+    }
+
+    @Test
+    fun aLaterTapCancelsTheUploadWait() {
+        pendingFile { point, up -> compose.touch(point, up + 500) }
+        field.assertTextContains("Read the notes")
+        assertTrue(prompts.isEmpty())
+    }
+
+    @Test
+    fun accessibilityCanCancelTheUploadWaitImmediately() {
+        pendingFile { _, _ -> press("Waits for the upload") }
+        field.assertTextContains("Read the notes")
+        assertTrue(prompts.isEmpty())
+    }
+
+    private fun pendingFile(secondTap: (Offset, Long) -> Unit) {
+        val provider = OtherApp(compose.activity.cacheDir.resolve("files"))
+        app.resolver = provider.resolver
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        newChat()
+        val respond = app.cloud.answers.getValue("WORKSPACE_REQUEST")
+        var release: (() -> Unit)? = null
+        app.cloud.answers["WORKSPACE_REQUEST"] = { frame ->
+            if (frame.text("op") == "attachment.write") release = { respond(frame) } else respond(frame)
+        }
+        val file = provider.offer("Read this".encodeToByteArray(), "notes.txt", "text/plain")
+        IntentStubberRegistry.load { intent ->
+            if (intent.action != Intent.ACTION_OPEN_DOCUMENT) return@load null
+            ActivityResult(Activity.RESULT_OK, Intent().setData(file.uri))
+        }
+        try {
+            press("Add photos or files")
+            press("Files")
+            app.waitUntil { release != null }
+        } finally {
+            IntentStubberRegistry.reset()
+        }
+        write("Read the notes")
+        app.closeKeyboard()
+        val point =
+            compose
+                .onNode(hasContentDescription("Send"))
+                .fetchSemanticsNode()
+                .boundsInWindow.center
+        val up = compose.touch(point, SystemClock.uptimeMillis())
+        val waiting = hasContentDescription("Waits for the upload")
+        waitFor(waiting)
+        assertTrue(
+            compose
+                .onNode(waiting)
+                .fetchSemanticsNode()
+                .boundsInWindow
+                .contains(point),
+        )
+        secondTap(point, up)
+        compose.runOnIdle { checkNotNull(release).invoke() }
+        waitUntilGone(waiting)
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun coldRestartKeepsCloseAndReturnsToTheOriginalDraft() {
+        open()
+        write("Source draft")
+        app.closeKeyboard()
+        newChat()
+        write("Another question")
+        compose.mainClock.advanceTimeBy(2000)
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        press(workspace.name)
+        waitFor(hasText("Another question") and hasSetTextAction())
+        compose.onNode(hasContentDescription("Close")).assertIsDisplayed().performClick()
+        waitFor(hasText("Source draft") and hasSetTextAction())
+        compose.onNodeWithText("zeros · Working rows").assertIsDisplayed()
+    }
+
+    @Test
+    fun aRestoredNewChatWaitsForSendBeforeWakingTheWorkspace() {
+        val asleep = app.cloud.asleep
+        asleep.fields["wakesOnUseUntil"] = JsonPrimitive("2000-01-01T00:00:00Z")
+        app.resetPhone()
+        waitFor(hasText(asleep.name))
+        open(asleep)
+        newChat("More")
+        write("Review changes")
+        compose.mainClock.advanceTimeBy(3000)
+        app.resetPhone()
+        waitFor(hasText(asleep.name))
+        press(asleep.name)
+        waitFor(hasText("Review changes") and hasSetTextAction())
+        write(" again")
+        compose.mainClock.advanceTimeBy(3000)
+        compose.waitForIdle()
+        assertFalse(app.cloud.requests.any { it.path.endsWith("/start") && asleep.id in it.path })
+        compose.onNode(hasContentDescription("Close")).assertIsDisplayed()
+        press("Send")
+        app.waitUntil { asleep.state == WorkspaceState.Starting }
+        compose.runOnIdle { app.cloud.wake(asleep) }
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Review changes again", prompts.single().shown)
+    }
+
+    @Test
+    fun aShortcutAwayFromAnEmptySideChatLeavesNoHistoryOnThePhone() {
+        open()
+        write("Original words")
+        app.closeKeyboard()
+        val answer = hasText("Cycle:", substring = true) and !hasSetTextAction()
+        compose.onNode(answer).performTouchInput { longClick() }
+        press("Side chat from here")
+        waitFor(hasContentDescription("Close"))
+        val target = "cloud/${SampleAccount.ORGANIZATION}/${workspace.id}/${chat.id}"
+        compose.runOnUiThread { app.share.take(Intent(Intent.ACTION_MAIN).putExtra(Intent.EXTRA_SHORTCUT_ID, target)) }
+        waitFor(hasText("Original words") and hasSetTextAction())
+        compose.mainClock.advanceTimeBy(2000)
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        field.assertTextContains("Original words")
+        assertTrue(
+            app.drafts.all.value.values
+                .none { it.handoff != null },
+        )
+        assertEquals(1, app.drafts.unsent.value.size)
+    }
+
+    @Test
+    fun theWorkspacePickerKeepsAnAttachedChatAcrossColdRestart() {
+        open()
+        newChat()
+        press("Add photos or files")
+        for (name in listOf("File from the repository", "Pull request", "Commands and skills")) {
+            compose.onAllNodesWithText(name, useUnmergedTree = true)[0].assertIsDisplayed()
+        }
+        compose.onAllNodesWithText("Another chat", useUnmergedTree = true)[0].performClick()
+        waitFor(hasText("This workspace"))
+        press("Working rows")
+        press("Add 1 chat")
+        waitUntilGone(hasText("This workspace"))
+        waitFor(hasText("Working rows"))
+        compose.mainClock.advanceTimeBy(2000)
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        press(workspace.name)
+        waitFor(hasText("Working rows"))
+        compose.onNode(hasContentDescription("Send")).assertIsEnabled()
+        press("Close")
+        waitFor(hasText("zeros · Working rows"))
+        press(workspace.name)
+        press("All chats")
+        val draft = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unsent draft")
+        waitFor(draft)
+        compose.onNode(draft).performClick()
+        waitFor(hasContentDescription("Close"))
+        press("Send")
+        app.waitUntil { prompts.isNotEmpty() }
+        val parts =
+            prompts
+                .single()
+                .body
+                .getValue("prompt")
+                .jsonArray
+        val transcript = parts.firstNotNullOf { it.jsonObject["resource"] }.jsonObject
+        val text = Base64.getDecoder().decode(checkNotNull(transcript.text("blob"))).decodeToString()
+        assertTrue("1,520 ms" in text)
+        assertTrue(prompts.single().chat !== chat)
+    }
+
+    @Test
+    fun aCommandCannotRunFromBehindTheModelMenu() {
+        open()
+        newChat()
+        write("/cle")
+        val command = hasText("/clear") and !hasSetTextAction()
+        waitFor(command)
+        val row = compose.onNode(command).assertIsDisplayed()
+        val pick = row.fetchSemanticsNode().config[SemanticsActions.OnClick]
+        press("Opus 5.6")
+        row.assertDoesNotExist()
+        compose.runOnIdle { checkNotNull(pick.action).invoke() }
+        compose.onNodeWithText("Sonnet 5.6").assertIsDisplayed()
+        compose.pressBack()
+        field.assertTextContains("/cle")
+        row.assertIsDisplayed()
+        assertTrue(prompts.isEmpty())
+    }
+
+    @Test
+    fun theFirstMessageCanReferToAFileFromTheSuggestionList() {
+        open()
+        newChat()
+        write("Read @run-s")
+        val file = hasText("run-stream.tsx") and !hasSetTextAction()
+        waitFor(file)
+        compose.onNode(file).assertIsDisplayed().performClick()
+        press("Send")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertTrue("desktop/src/renderer/shared/ui/run-stream.tsx" in prompts.single().text)
     }
 
     @Test
