@@ -1184,6 +1184,47 @@ class WorkspaceCreatesTest {
             }
         }
 
+    @Test fun `a saved stop reaches the preparing workspace after a restart`() =
+        runTest {
+            val phone = Phone(this)
+            phone.machine = phone.machine.copy(preparing = "computer")
+            val creates = phone.open()
+            val id = phone.begin(creates)
+            assertTrue(creates.stop(id))
+            assertEquals(0, phone.stopCalls)
+            val next = phone.restart()
+            assertTrue(
+                next.state.value!!
+                    .pending
+                    .getValue(id)
+                    .nothingMade,
+            )
+            assertEquals(1, phone.stopCalls)
+            phone.restart()
+            assertEquals(1, phone.stopCalls)
+            assertTrue(phone.handed.isEmpty())
+        }
+
+    @Test fun `a saved stop can discover a running workspace without stopping or sending`() =
+        runTest {
+            val phone = Phone(this)
+            val creates = phone.open()
+            val id = phone.begin(creates)
+            assertTrue(creates.stop(id))
+            phone.detail = phone.document("running")
+            val next = phone.restart()
+            assertTrue(next.retry(id))
+            runCurrent()
+            assertTrue(
+                !next.state.value!!
+                    .pending
+                    .getValue(id)
+                    .nothingMade,
+            )
+            assertEquals(0, phone.stopCalls)
+            assertTrue(phone.handed.isEmpty())
+        }
+
     @Test fun `a failed team workspace still reports the branch refusal to its creator`() =
         runTest {
             val phone = Phone(this)
@@ -1324,6 +1365,75 @@ class WorkspaceCreatesTest {
                     ?.baseBranch,
             )
             assertEquals(1, phone.targets.size)
+        }
+
+    @Test fun `a rejected stop write leaves the previous owner and a later saved stop survives`() =
+        runTest {
+            val phone = Phone(this)
+            val creates = phone.open()
+            val id = phone.begin(creates)
+            phone.full = true
+            assertTrue(!creates.stop(id))
+            assertTrue(creates.storageFailed.value)
+            assertTrue(
+                !creates.state.value!!
+                    .pending
+                    .getValue(id)
+                    .stopped,
+            )
+            phone.full = false
+            val next = phone.restart()
+            assertTrue(next.stop(id))
+            runCurrent()
+            assertTrue(
+                next.state.value!!
+                    .pending
+                    .getValue(id)
+                    .nothingMade,
+            )
+            assertTrue(phone.handed.isEmpty())
+        }
+
+    @Test fun `retrying a stopped request after a hidden detail still stops only a creating workspace`() =
+        runTest {
+            val phone = Phone(this)
+            val creates = phone.open()
+            val id = phone.begin(creates)
+            phone.hidden = true
+            assertTrue(creates.stop(id))
+            runCurrent()
+            val next = phone.restart()
+            phone.hidden = false
+            assertTrue(next.retry(id))
+            runCurrent()
+            assertTrue(
+                next.state.value!!
+                    .pending
+                    .getValue(id)
+                    .nothingMade,
+            )
+            assertEquals(1, phone.stopCalls)
+            assertTrue(phone.handed.isEmpty())
+        }
+
+    @Test fun `a failed confirmation write cannot strand a saved stop`() =
+        runTest {
+            val phone = Phone(this)
+            val creates = phone.open()
+            val id = phone.begin(creates)
+            assertTrue(creates.stop(id))
+            phone.full = true
+            runCurrent()
+            phone.full = false
+            advanceTimeBy(15000)
+            assertTrue(
+                creates.state.value!!
+                    .pending
+                    .getValue(id)
+                    .nothingMade,
+            )
+            assertEquals(1, phone.stopCalls)
+            assertTrue(phone.handed.isEmpty())
         }
 
     @Test fun `an older replay has no count and uses the same request after a lost receipt`() =

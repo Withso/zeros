@@ -227,20 +227,22 @@ public class WorkspaceCreates internal constructor(
                     before.pending[id]?.takeIf { it.active || it.stage == CreateStage.Unknown } ?: return@write null
                 if (item.stopped) return@write null
                 val stage =
-                    if (item.dispatched &&
-                        item.workspaceId == null
-                    ) {
-                        CreateStage.Unknown
-                    } else {
-                        CreateStage.Stopped
+                    when {
+                        !item.dispatched -> CreateStage.Stopped
+                        item.workspaceId == null -> CreateStage.Unknown
+                        else -> CreateStage.Checking
                     }
-                val next = item.copy(stage = stage, attempt = item.attempt + 1, stopped = true)
+                val next =
+                    item.copy(
+                        stage = stage,
+                        attempt = item.attempt + 1,
+                        stopped = true,
+                        stopRequested = item.dispatched,
+                    )
                 stopped = next
                 before.with(next)
             }
-        stopped?.takeIf { stored && it.workspaceId != null }?.let { item ->
-            scope.launch { runner.checkStopped(item, requestStop = true) }
-        }
+        stopped?.takeIf { stored && it.active }?.let(::run)
         return stored
     }
 
@@ -268,6 +270,7 @@ public class WorkspaceCreates internal constructor(
                             item.dispatched && !item.terminal &&
                                 (item.workspaceId != null || item.stage != CreateStage.Failed),
                         stopped = false,
+                        stopRequested = false,
                         mayHaveReceipt = item.mayHaveReceipt && !item.terminal && item.stage != CreateStage.Failed,
                         targetSet = item.targetSet && !item.terminal,
                         terminal = false,
@@ -303,14 +306,20 @@ public class WorkspaceCreates internal constructor(
     private suspend fun update(
         item: PendingCreate,
         change: suspend (CreateState, PendingCreate) -> CreationChange,
-    ): Boolean =
-        lane.withLock {
-            val before = checkNotNull(state.value)
-            val latest = before.pending[item.id]?.takeIf { it.attempt == item.attempt } ?: return@withLock false
-            val result = withContext(encoding) { change(before, latest) }
-            if (result.state == before) return@withLock true
-            save(result.state, result.transfer, latest.field)
+    ): Boolean {
+        while (true) {
+            lane.withLock {
+                val before = checkNotNull(state.value)
+                val latest = before.pending[item.id]?.takeIf { it.attempt == item.attempt } ?: return false
+                val result = withContext(encoding) { change(before, latest) }
+                if (result.state == before) return true
+                if (save(result.state, result.transfer, latest.field)) return true
+                // Revalidate the workspace before trying delivery again. Other replies only need another write.
+                if (result.transfer != null) return false
+            }
+            delay(5000)
         }
+    }
 
     private suspend fun save(
         next: CreateState,

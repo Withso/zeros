@@ -69,7 +69,7 @@ internal class CreateRunner(
 
     suspend fun run(start: PendingCreate) {
         if (start.stopped) {
-            checkStopped(start, requestStop = false)
+            checkStopped(start)
             return
         }
         var errors = 0
@@ -108,7 +108,7 @@ internal class CreateRunner(
                         if (latest != null && latest.stopped && latest.key == item.key &&
                             latest.attempt == item.attempt + 1
                         ) {
-                            checkStopped(latest.copy(workspaceId = workspace.id), requestStop = true)
+                            checkStopped(latest.copy(workspaceId = workspace.id))
                             return
                         }
                         delay(POLL)
@@ -221,11 +221,9 @@ internal class CreateRunner(
         state.known == WorkspaceState.Failed && errorCode == "cloud_create_stopped"
 
     /** Reconciliation is isolated from delivery, including after process death. */
-    suspend fun checkStopped(
-        item: PendingCreate,
-        requestStop: Boolean,
-    ) {
+    private suspend fun checkStopped(item: PendingCreate) {
         try {
+            online.first { it }
             val id =
                 item.workspaceId ?: post(item).workspace.let {
                     if (!it.belongsTo(item)) throw CloudFailure(CloudFailure.Reason.Unreadable)
@@ -235,19 +233,21 @@ internal class CreateRunner(
             val workspace = client.workspace(organizationId, id)
             if (!workspace.belongsTo(item)) throw CloudFailure(CloudFailure.Reason.Unreadable)
             val result =
-                if (requestStop && workspace.archivedAt == null &&
-                    workspace.state.known == WorkspaceState.Creating &&
+                if (item.stopRequested && workspace.archivedAt == null &&
+                    workspace.state.known == WorkspaceState.Creating && workspace.hasCheckouts(item) &&
                     state.value
                         ?.pending
                         ?.get(item.id)
                         ?.attempt == item.attempt
                 ) {
-                    client.stopCreation(id)
-                    client.workspace(organizationId, id)
+                    val reply = client.stopCreation(id)
+                    if (reply.confirmedStop) reply else client.workspace(organizationId, id)
                 } else {
                     workspace
                 }
-            if (!result.belongsTo(item)) throw CloudFailure(CloudFailure.Reason.Unreadable)
+            if (!result.belongsTo(item) || !result.id.equals(id, true)) {
+                throw CloudFailure(CloudFailure.Reason.Unreadable)
+            }
             val problem =
                 when {
                     result.archivedAt != null -> CreateProblem.Archived
@@ -261,7 +261,16 @@ internal class CreateRunner(
 
                     else -> null
                 }
-            change(item) { it.copy(stage = CreateStage.Stopped, terminal = result.confirmedStop, problem = problem) }
+            val creating = result.state.known == WorkspaceState.Creating
+            val outstanding = item.stopRequested && problem == null && creating
+            change(item) {
+                it.copy(
+                    stage = if (outstanding) CreateStage.Unknown else CreateStage.Stopped,
+                    stopRequested = outstanding,
+                    terminal = result.confirmedStop,
+                    problem = problem,
+                )
+            }
         } catch (_: CloudFailure) {
             change(item) { it.copy(stage = CreateStage.Unknown) }
         }
