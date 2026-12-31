@@ -3,10 +3,12 @@ package build.zeros.android.newchat
 import android.app.Activity
 import android.app.Instrumentation.ActivityResult
 import android.content.Intent
+import android.os.SystemClock
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasContentDescription
@@ -26,6 +28,7 @@ import build.zeros.android.cloud.text
 import build.zeros.android.pressBack
 import build.zeros.android.session.above.AboveFlow
 import build.zeros.android.session.composer.OtherApp
+import build.zeros.android.touch
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
 import kotlinx.serialization.json.JsonPrimitive
@@ -172,6 +175,37 @@ class NewChatFlowTest : AboveFlow() {
         assertEquals("gpt", body.text("model"))
         assertEquals("medium", body.text("effort"))
         assertEquals("plan", body.text("permissionMode"))
+    }
+
+    @Test
+    fun aSecondTapAfterTheFirstSendDoesNotStopTheNewChat() {
+        open()
+        newChat()
+        write("Check the timing")
+        app.closeKeyboard()
+        val send = compose.onNode(hasContentDescription("Send")).assertIsEnabled()
+        val point = send.fetchSemanticsNode().boundsInWindow.center
+        val sent = compose.touch(point, SystemClock.uptimeMillis())
+        app.waitUntil { prompts.singleOrNull()?.state == "accepted" }
+        val first = prompts.single()
+        assertTrue(first.chat !== chat)
+        val stop = hasContentDescription("Stop the agent")
+        waitFor(stop)
+        compose.onNode(hasContentDescription("Close")).assertDoesNotExist()
+        val button = compose.onNode(stop).assertIsDisplayed().assertIsEnabled()
+        assertTrue(button.fetchSemanticsNode().boundsInWindow.contains(point))
+
+        // The window can deliver the second touch after the field has been replaced.
+        val released = compose.touch(point, sent + 380)
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        assertEquals(LiveState.Working, first.chat.state)
+        assertFalse(app.cloud.requests.any { it.path.endsWith("/prompts/stop") })
+        compose.touch(point, released + 600)
+        app.waitUntil { first.chat.state == LiveState.Idle }
+        assertTrue(first.cancelRequested)
+        assertEquals(1, app.cloud.requests.count { it.path.endsWith("/prompts/stop") })
+        assertEquals(1, prompts.size)
     }
 
     @Test
