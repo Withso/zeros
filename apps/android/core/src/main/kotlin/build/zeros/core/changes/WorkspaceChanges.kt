@@ -254,6 +254,10 @@ public class WorkspaceChanges(
     private var mutableOutcome = MutableStateFlow<JobOutcome?>(null)
     private val comparisonsByRepo = mutableMapOf<String, WorkspaceChanges>()
 
+    /** An offline session can still show a confirmed comparison without opening a new reader. */
+    public fun cachedComparison(repository: String): ChangesState? =
+        comparisonsByRepo[repository.lowercase()]?.state?.value
+
     /** Independent readers keep simultaneous repository comparisons from changing each other's checkout. */
     public fun forRepository(repository: String): WorkspaceChanges {
         val key = repository.lowercase()
