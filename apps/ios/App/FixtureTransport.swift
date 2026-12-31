@@ -1022,7 +1022,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             answered.insert("compact")
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
             guard !Self.liveRows else { return }
-            if Self.answerForm || Self.answerChoice {
+            if Self.answerForm || Self.answerChoice || Self.skipSecret {
                 if !answered.contains("q:runner-question") { push(Self.answerForm ? Self.form : Self.question) }
                 return
             }
@@ -1083,7 +1083,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
             let question = type == "AGENT_QUESTION_RESPONSE"
             let id = (question ? frame["questionId"] : frame["permissionId"]) as? String ?? ""
-            if question, Self.answerForm || Self.answerChoice {
+            if question, Self.answerForm || Self.answerChoice || Self.skipSecret {
                 guard chat == "chat-7", id == "runner-question", Self.expectedAnswer(frame) else { return }
             }
             answered.insert((question ? "q:" : "p:") + id)
@@ -1101,7 +1101,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             }
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": type,
                   "result": ["accepted": true]])
-            let outcome = Self.declineForm ? "declined" : "answered"
+            let outcome = Self.skipSecret ? "dismissed" : Self.declineForm ? "declined" : "answered"
             push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": outcome]
                           : ["type": "AGENT_PERMISSION_SETTLED", "chatId": chat, "permissionId": id, "outcome": "selected"])
             if repeatApproval, id == "next-run" { push(Self.question) }
@@ -1122,6 +1122,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
 
     func close() { feed.finish() }
 
+    private static let skipSecret = ProcessInfo.processInfo.arguments.contains("-fixture-skip-secret")
     private static let answerChoice = ProcessInfo.processInfo.arguments.contains("-fixture-answer-choice")
     private static let declineForm = ProcessInfo.processInfo.arguments.contains("-fixture-decline-form")
     private static let answerForm = declineForm || ProcessInfo.processInfo.arguments.contains("-fixture-answer-form")
@@ -1148,6 +1149,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
     static func expectedAnswer(_ frame: [String: Any]) -> Bool {
         guard frame["nativeRequestId"] as? String == "native-7", frame["executionId"] as? String == "exec-7",
               let response = frame["response"] as? [String: Any], let outcome = response["outcome"] as? [String: Any] else { return false }
+        if skipSecret { return outcome["outcome"] as? String == "dismissed" && outcome["answers"] == nil }
         if declineForm { return outcome["outcome"] as? String == "declined" && outcome["answers"] == nil }
         guard outcome["outcome"] as? String == "answered", let answers = outcome["answers"] as? [[String: Any]] else { return false }
         if answerChoice {
@@ -1163,7 +1165,17 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
     }
 
     private static var question: [String: Any] {
-        [
+        if skipSecret {
+            return [
+                "type": "AGENT_QUESTION_REQUEST", "agentId": "codex", "chatId": "chat-7", "questionId": "runner-question",
+                "request": [
+                    "sessionId": "exec-7", "questionId": "runner-question", "nativeRequestId": "native-7", "source": "native_rpc",
+                    "blocking": true,
+                    "questions": [["id": "access", "prompt": "Enter the key", "allowOther": true, "secret": true, "options": []]],
+                ],
+            ]
+        }
+        return [
             "type": "AGENT_QUESTION_REQUEST", "agentId": "claude", "chatId": "chat-7", "questionId": "runner-question",
             "request": [
                 "sessionId": "exec-7", "questionId": "runner-question", "nativeRequestId": "native-7", "source": "native_rpc",

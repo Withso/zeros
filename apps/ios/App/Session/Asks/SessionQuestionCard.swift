@@ -256,6 +256,7 @@ struct SessionQuestionLayout<Rows: View>: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            .accessibilityIdentifier("ask-rows")
         }
         .frame(maxHeight: maxHeight).fixedSize(horizontal: false, vertical: true)
     }
@@ -291,7 +292,7 @@ private struct SessionQuestionRows: View {
                     SessionQuestionOption(label: own, detail: nil, several: item.multiSelect, picked: true, pick: clear)
                 }
                 if item.secret, item.allowOther {
-                    SessionSecretField(label: Text(verbatim: SessionQuestionWords.title(item)), placeholder: Text("Your answer"),
+                    SessionSecretField(label: Text(verbatim: SessionQuestionWords.title(item)), placeholder: item.cardPrompt,
                                        text: $secret, submit: submit)
                 }
             }
@@ -429,11 +430,14 @@ struct SessionSecretField: View {
     }
 
     @ViewBuilder private var field: some View {
-        let prompt = placeholder.foregroundStyle(ZerosColor.quietInRows)
         if shown {
-            TextField(text: $text, prompt: prompt) { label }.focused($focus, equals: .shown)
+            TextField(text: $text, prompt: placeholder) { label }
+                .focused($focus, equals: .shown)
+                .privacySensitive()
+                // Revealing the text is visual only. Keep secure entry for assistive technologies.
+                .accessibilityRepresentation { SecureField(text: $text, prompt: placeholder) { label } }
         } else {
-            SecureField(text: $text, prompt: prompt) { label }.focused($focus, equals: .hidden)
+            SecureField(text: $text, prompt: placeholder) { label }.focused($focus, equals: .hidden)
         }
     }
 

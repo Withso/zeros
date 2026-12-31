@@ -1,6 +1,19 @@
 import SwiftUI
 import ZerosCore
 
+extension LiveQuestion.Item {
+    @MainActor var promptColor: Color {
+        guard LiveAskDraft.isOptional(self) else { return ZerosColor.quietInRows }
+        // The label also moves up a shade on the lighter glass.
+        if #available(iOS 27, *) { return ZerosColor.secondary }
+        return ZerosColor.quiet
+    }
+
+    @MainActor var cardPrompt: Text {
+        Text(verbatim: SessionQuestionWords.placeholder(self)).foregroundStyle(promptColor)
+    }
+}
+
 /// A connected tool's form: its fields as Apple's rows, a field for text and a menu for a choice.
 struct SessionQuestionForm: View {
     let question: LiveQuestion
@@ -8,12 +21,15 @@ struct SessionQuestionForm: View {
     @Binding var draft: LiveAskDraft
     @Binding var secrets: [String: String]
     let maxHeight: CGFloat
+    // Leave a whole line of input in view even when the keyboard and stacked actions take most of the card.
+    @ScaledMetric(relativeTo: .callout) private var inputLine: CGFloat = 28
     @ScaledMetric(relativeTo: .callout) private var labelWidth: CGFloat = 56
     @FocusState private var focus: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        SessionQuestionLayout(title: SessionQuestionWords.title(question.form), corner: corner, maxHeight: maxHeight) {
+        SessionQuestionLayout(title: SessionQuestionWords.title(question.form), corner: corner,
+                              maxHeight: max(maxHeight, inputLine)) {
             if let server = SessionQuestionWords.asker(question.form) {
                 SessionCardNote(text: Text("Asked by \(server)"), size: 14)
             }
@@ -21,6 +37,7 @@ struct SessionQuestionForm: View {
                 if typeSize.isAccessibilitySize { stacked } else { table }
             }
         }
+        .scrollDismissesKeyboard(.never)
     }
 
     private var table: some View {
@@ -74,7 +91,7 @@ private struct SessionFormField: View {
             if !item.allowOther {
                 SessionFormMenu(item: item, draft: $draft)
             } else if item.secret {
-                SessionSecretField(label: label, placeholder: placeholder, text: $secret, submit: go)
+                SessionSecretField(label: label, placeholder: item.cardPrompt, text: $secret, submit: go)
             } else {
                 text
             }
@@ -89,11 +106,9 @@ private struct SessionFormField: View {
 
     private var label: Text { Text(verbatim: item.field?.label ?? "") }
 
-    private var placeholder: Text { LiveAskDraft.isOptional(item) ? Text("Optional") : Text("Required") }
-
     private var text: some View {
         TextField(text: Binding { draft.words[item.id] ?? "" } set: { draft.write($0, for: item) },
-                  prompt: placeholder.foregroundStyle(ZerosColor.quietInRows)) { label }
+                  prompt: item.cardPrompt) { label }
             .font(.callout).foregroundStyle(ZerosColor.ink)
             .focused(focus, equals: item.id)
             .submitLabel(next == nil ? .done : .next)
@@ -132,7 +147,7 @@ private struct SessionFormMenu: View {
             }
         } label: {
             HStack(spacing: 8) {
-                value.font(.callout).foregroundStyle(picked == nil ? ZerosColor.quietInRows : ZerosColor.ink)
+                value.font(.callout).foregroundStyle(picked == nil ? item.promptColor : ZerosColor.ink)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

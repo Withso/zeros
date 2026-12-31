@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import ZerosCore
 @testable import Zeros
@@ -160,6 +161,26 @@ struct SessionQuestionTests {
         #expect(!SessionQuestionButtons(question, draft: draft, unconfirmed: true, changed: true).ready)
         draft.toggle("o0", of: Self.places)
         #expect(SessionQuestionButtons(question, draft: draft, unconfirmed: true, changed: true).ready)
+    }
+
+    @Test func emptyFieldsNameTheInputWithoutUsingAnAnswer() {
+        let named = LiveQuestion.Item(id: "field", prompt: "Enter access details", allowOther: true, secret: true,
+                                      field: .init(label: " Access code "))
+        let title = LiveQuestion.Item(id: "title", prompt: "Enter a title", allowOther: true, field: .init(label: "Title"))
+        let blank = LiveQuestion.Item(id: "blank", prompt: "Enter details", allowOther: true, field: .init(label: " "))
+        let note = LiveQuestion.Item(id: "note", prompt: "Note", allowOther: true,
+                                     options: [.init(id: "__zeros_omit__", label: "Skip")], field: .init(label: "Note"))
+        #expect(SessionQuestionWords.placeholder(named) == "Access code")
+        #expect(SessionQuestionWords.placeholder(Self.key) == "Key or password")
+        #expect(SessionQuestionWords.placeholder(title) == "Title")
+        #expect(SessionQuestionWords.placeholder(blank) == "Required")
+        #expect(SessionQuestionWords.placeholder(note) == "Optional")
+        #expect(title.promptColor == ZerosColor.quietInRows)
+        if #available(iOS 27, *) {
+            #expect(note.promptColor == ZerosColor.secondary)
+        } else {
+            #expect(note.promptColor == ZerosColor.quiet)
+        }
     }
 
     @Test func aFormSaysWhoAsks() {

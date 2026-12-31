@@ -40,6 +40,11 @@ final class ComposerFieldTests: SessionAsksCase {
         press(app.buttons["composer-add"])
         press(app.buttons["Another chat"])
         let chat = app.buttons["chat-chat-2"].firstMatch
+        let heading = words(app, "This workspace")
+        XCTAssertTrue(heading.waitForExistence(timeout: 10))
+        waitUntilStill(heading)
+        let search = app.searchFields.firstMatch
+        XCTAssertEqual(heading.frame.midY - search.frame.midY, 71, accuracy: 5)
         press(chat)
         XCTAssertTrue(chat.isSelected)
         shoot(app, "add-chat", settled: chat)

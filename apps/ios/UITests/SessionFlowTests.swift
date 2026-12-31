@@ -621,6 +621,19 @@ final class SessionFlowTests: SessionUploadCase {
         goes(app, "ask-question")
     }
 
+    @MainActor func testSkipAnEmptySecret() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-skip-secret")
+        let input = app.secureTextFields["ask-secret"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertEqual(input.placeholderValue, "Key or password")
+        XCTAssertFalse(app.buttons["ask-send"].isEnabled)
+        press(input)
+        XCTAssertTrue(eventually { app.showsKeyboard })
+        shoot(app, "secret-placeholder", settled: input)
+        press(app.buttons["ask-skip"])
+        goes(app, "ask-question")
+    }
+
     @MainActor func testDeclineToolFieldsAtLargestSize() throws {
         let app = try open(nil, in: Self.own, "-fixture-decline-form",
                            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
@@ -637,6 +650,23 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertTrue(decline.waitForExistence(timeout: 10))
         XCTAssertGreaterThanOrEqual(decline.frame.height, 44)
         shoot(app, "tool-fields-large", settled: decline)
+        let rows = app.scrollViews["ask-rows"].firstMatch
+        XCTAssertTrue(rows.waitForExistence(timeout: 5))
+        let note = app.textFields.matching(NSPredicate(format: "label == 'Note' OR placeholderValue == 'Optional'")).firstMatch
+        for _ in 0..<8 where !note.isShown { rows.swipeUp(velocity: .slow) }
+        XCTAssertTrue(note.isShown)
+        shoot(app, "tool-fields-large-optional", settled: note)
+        type("Follow up", into: note)
+        XCTAssertTrue(eventually { app.showsKeyboard && note.isHittable && decline.isHittable })
+        waitUntilStill(rows)
+        XCTAssertGreaterThanOrEqual(rows.frame.height, note.frame.height)
+        shoot(app, "tool-fields-large-active", settled: decline)
+        for _ in 0..<4 where note.isShown { rows.swipeDown(velocity: .slow) }
+        XCTAssertTrue(eventually { !note.isShown && app.showsKeyboard })
+        for _ in 0..<8 where !note.isShown { rows.swipeUp(velocity: .slow) }
+        XCTAssertTrue(note.isShown && app.showsKeyboard && decline.isHittable)
+        XCTAssertEqual(note.value as? String, "Follow up")
+        XCTAssertLessThanOrEqual(decline.frame.maxY, app.keyboards.firstMatch.frame.minY)
         press(decline)
         goes(app, "ask-question")
     }
@@ -646,6 +676,10 @@ final class SessionFlowTests: SessionUploadCase {
         let menu = app.buttons["ask-menu"], send = app.buttons["ask-send"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         XCTAssertEqual(menu.value as? String, "Web")
+        let fields = app.textFields.matching(identifier: "ask-field")
+        XCTAssertEqual(fields.firstMatch.placeholderValue, "Title")
+        XCTAssertEqual(fields.element(boundBy: 1).placeholderValue, "Optional")
+        shoot(app, "tool-fields-empty", settled: menu)
         XCTAssertFalse(send.isEnabled)
         press(menu)
         press(app.buttons["Mobile"].firstMatch)

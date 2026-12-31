@@ -8,6 +8,12 @@ nonisolated enum SessionQuestionWords {
         plainText(markdown: item.approvalPrompt ?? item.prompt).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    static func placeholder(_ item: LiveQuestion.Item) -> String {
+        if LiveAskDraft.isOptional(item) { return String(localized: "Optional") }
+        if let name = words(item.field?.label) { return name }
+        return item.secret ? String(localized: "Key or password") : String(localized: "Required")
+    }
+
     /// A form's title: the tool's own message, or who asks when it sent none.
     static func title(_ form: LiveQuestion.Form?) -> String {
         if let message = words(form?.message) { return message }
