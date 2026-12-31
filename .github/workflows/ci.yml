@@ -818,6 +818,9 @@ jobs:
         # macOS has zsh, and a bash from 2007 that its separated terminals run in a sandbox.
         run: pnpm exec vitest run apps/desktop/src/engine/pty/__tests__/command-shell.test.ts apps/desktop/src/engine/host/__tests__/command-terminals.test.ts
 
+      - name: Check that Mac hosts release terminal handles after exit
+        run: pnpm exec vitest run --maxWorkers=2 apps/desktop/src/engine/pty/__tests__/terminal-handles.test.ts
+
       - name: Mark a downloaded file as one from the internet
         # Only a Mac has this mark, and only its own tool shows that a file has it.
         run: pnpm exec vitest run apps/desktop/electron/__tests__/internet-mark.test.ts
