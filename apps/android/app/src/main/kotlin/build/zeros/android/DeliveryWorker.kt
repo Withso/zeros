@@ -9,13 +9,12 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.await
-import build.zeros.core.WireJson
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.AuthFailure
 import build.zeros.core.auth.SignInState
 import build.zeros.core.chat.ChatAddress
-import build.zeros.core.create.CreateState
 import build.zeros.core.create.SavedCreates
+import build.zeros.core.create.stateFor
 import build.zeros.core.home.AccountHome
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.send.SavedSends
@@ -76,21 +75,15 @@ internal class DeliveryWork(
     ): Boolean {
         val row = creations?.creations(account)?.get(organization.lowercase()) ?: return false
         return withContext(Dispatchers.Default) {
-            try {
-                WireJson
-                    .decodeFromString<CreateState>(row.text)
-                    .pending.values
-                    .any { it.active }
-            } catch (_: IllegalArgumentException) {
-                throw IOException()
-            }
+            val state = row.stateFor(account, organization) ?: return@withContext false
+            state.pending.values.any { it.active }
         }
     }
 
     private suspend fun needsWork(
         account: AccountKey,
         id: String,
-    ) = writes.withLock { pending(account, id) || saved.needsDelivery(account, id) }
+    ) = writes.withLock { saved.needsDelivery(account, id) || pending(account, id) }
 
     override suspend fun save(
         account: AccountKey,
