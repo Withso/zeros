@@ -50,6 +50,13 @@ it.each(["a refused command", "a timeout", "an answer it doesn't know", "a trans
   expect(f.log).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/result=failed ms=\d+$/));
 });
 
+it("says nothing to the person when everything was already there", async () => {
+  const f = setup();
+  f.exec.mockResolvedValueOnce({ exitCode: 0, timedOut: false, stdout: "small-backup restored 0 0 0\n" });
+  await f.run();
+  expect(f.store.finish).toHaveBeenCalledExactlyOnceWith(workspace, "bx_fresh1", savedAt, { found: false, failed: false });
+});
+
 it("doesn't use up a try on a runtime that can't do it", async () => {
   const f = setup(undefined, false);
   await f.run();

@@ -315,3 +315,67 @@ it("brings hundreds of commits back in a few seconds", async () => {
   expect(git(root, "rev-parse", "HEAD")).toBe(git(f.main, "rev-parse", "HEAD"));
   expect(status(root)).toBe("");
 });
+
+it("keeps an earlier recovered secret when another one follows it", async () => {
+  const f = fixture(), root = f.fresh(), place = { sources: [{ id: "repo", root, branch: "main" }], inPlace: true };
+  for (const value of ["one", "two", "two"]) {
+    write(f.second, ".env", value);
+    await bringBack({ latest: await captureSmallBackup([f.source]) }, place);
+  }
+  expect(readFileSync(join(root, ".context/recovered/topic/.env"), "utf8")).toBe("one");
+  expect(readFileSync(join(root, ".context/recovered/topic-2/.env"), "utf8")).toBe("two");
+  expect(existsSync(join(root, ".context/recovered/topic-3"))).toBe(false);
+});
+
+it("tells branches that were already recovered from ones GitHub has, and never moves one", async () => {
+  const f = fixture();
+  git(f.main, "worktree", "remove", "--force", f.second);
+  git(f.main, "switch", "-qc", "extra/one");
+  git(f.main, "commit", "-q", "--allow-empty", "-m", "never pushed");
+  git(f.main, "switch", "-q", "main");
+  const save = await captureSmallBackup([f.source]), root = f.fresh(), place = { sources: [{ id: "repo", root, branch: "main" }], inPlace: true };
+  const mine = git(root, "commit-tree", "-m", "mine", "HEAD^{tree}");
+  git(root, "branch", "recovered/extra-one", mine);
+  for (let i = 0; i < 2; i++) expect(await bringBack({ latest: save }, place)).toEqual({ placed: 0, beside: 1, failed: 0 });
+  expect(git(root, "rev-parse", "recovered/extra-one")).toBe(mine);
+  expect(git(root, "rev-parse", "recovered/extra-one-2")).toBe(git(f.main, "rev-parse", "extra/one"));
+  expect(git(root, "branch", "--list", "recovered/*").split("\n")).toHaveLength(2);
+});
+
+it("lays content beside when its own commits were too big to save", async () => {
+  const f = fixture();
+  git(f.main, "switch", "-qc", "work");
+  write(f.main, "big", Buffer.alloc(5_000_001));
+  write(f.main, "small", "committed beside it");
+  git(f.main, "add", ".");
+  git(f.main, "commit", "-qm", "too big");
+  const save = await captureSmallBackup([f.source]), root = f.fresh();
+  expect(save.omitted).toContainEqual({ repository: "repo", tree: "work", path: "", reason: "history" });
+  expect(await bringBack({ latest: save }, plan(root))).toEqual({ placed: 0, beside: 1, failed: 0 });
+  expect(git(root, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+  expect(git(root, "show", "stash@{0}:small")).toBe("committed beside it");
+});
+
+it("never uses the repository of a folder above a missing checkout", async () => {
+  const { save, fresh } = await lost();
+  const above = fresh(), before = refs(above);
+  mkdirSync(join(above, "missing"));
+  expect(await bringBack({ latest: save }, plan(join(above, "missing")))).toEqual({ placed: 0, beside: 0, failed: 1 });
+  expect(refs(above)).toBe(before);
+  expect(status(above)).toBe("");
+  expect(existsSync(join(above, "missing/.git"))).toBe(false);
+});
+
+it("brings a submodule's work back beside it, though its Git folder lies elsewhere", async () => {
+  const { main, save, fresh, root: base } = await lost();
+  const parent = fresh(), root = join(parent, "lib");
+  mkdirSync(join(parent, ".git/modules"));
+  git(parent, "clone", "-q", "--no-local", "--separate-git-dir=" + join(parent, ".git/modules/lib"), join(base, "remote"), root);
+  git(root, "switch", "-q", "--detach");
+  const before = refs(parent);
+  expect(await bringBack({ latest: save }, { sources: [{ id: "repo", root, branch: "" }], inPlace: true })).toEqual({ placed: 0, beside: 2, failed: 0 });
+  expect(git(root, "rev-parse", "recovered/work")).toBe(git(main, "rev-parse", "HEAD"));
+  expect(git(root, "stash", "list").split("\n")).toHaveLength(2);
+  expect(refs(parent)).toBe(before);
+  expect(status(root)).toBe("");
+});
