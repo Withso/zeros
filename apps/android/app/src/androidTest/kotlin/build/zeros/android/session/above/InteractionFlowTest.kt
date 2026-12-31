@@ -26,6 +26,7 @@ import build.zeros.core.composer.Words
 import build.zeros.core.home.AccountPlace
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -274,6 +275,40 @@ class InteractionFlowTest : AboveFlow() {
         val reply = app.cloud.frames.single { it.text("type") == "AGENT_QUESTION_RESPONSE" }
         assertTrue("Keep these words" in reply.toString() && "Second answer" in reply.toString())
         field.assertTextContains("")
+    }
+
+    @Test
+    fun aRefusedAnswerRestoresBothPagesUntilThePersonSendsAgain() {
+        secondPage()
+        val type = "AGENT_QUESTION_RESPONSE"
+        val accept = app.cloud.answers.getValue(type)
+        app.cloud.answers[type] = { frame ->
+            tell("AGENT_ERROR", to = frame) {
+                put("code", "invalid-params")
+                put("message", "Try another answer.")
+            }
+        }
+        send("Second answer")
+        app.closeKeyboard()
+        waitFor(hasText("Try again"))
+        compose.mainClock.advanceTimeBy(1000)
+        app.cloud.answers[type] = accept
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        owner(SampleAccount.ID)
+        waitFor(hasText("First part"))
+        compose.onNodeWithText("Keep these words").assertIsDisplayed()
+        press("Next")
+        waitFor(hasText("Second part"))
+        compose.onNodeWithText("Second answer").assertIsDisplayed()
+        assertTrue(app.cloud.frames.count { it.text("type") == type } == 1)
+        press("Send answers")
+        waitUntilGone(hasText("Second part"))
+        val attempts = app.cloud.frames.filter { it.text("type") == type }
+        assertTrue(attempts.size == 2 && attempts.all { "Keep these words" in "$it" && "Second answer" in "$it" })
+        field.assertTextContains("")
+        assertTrue(prompts.isEmpty())
     }
 
     private fun holdSave(): CompletableDeferred<Unit> {

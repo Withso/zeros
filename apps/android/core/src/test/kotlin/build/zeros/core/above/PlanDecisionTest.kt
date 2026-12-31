@@ -57,9 +57,58 @@ class PlanDecisionTest {
             }
             phone.pass()
             assertTrue(screen.asks.isEmpty())
-            val queued = screen.desk.sender.state.value.decisions.single()
+            val queued =
+                screen.desk.sender.state.value.decisions
+                    .single()
             assertEquals("Keep the tests", queued.decision.words)
             assertTrue(screen.events.filterIsInstance<DeskEvent.Returned>().isEmpty())
+        }
+
+    @Test
+    fun aLivePlanCannotRetryARefusedDecisionForAnEarlierPlan() =
+        desk { phone ->
+            phone.parks()
+            val screen = phone.opens()
+            phone.connects()
+            phone.chat.prompts.faults += FakePrompts.Fault.Answer(400)
+            screen.desk.answer(PLAN, Answer.Approve("Keep the tests"))
+            phone.pass()
+            val old = screen.front
+            assertIs<Delivery.NotDelivered>(old.delivery)
+            phone.says(Frames.plan())
+            phone.pass()
+            assertEquals("exec-1", screen.front.ask.executionId)
+            assertEquals(Delivery.Waiting, screen.front.delivery)
+            screen.desk.retry(PLAN, old)
+            phone.pass()
+            assertTrue(
+                screen.desk.sender.state.value.decisions
+                    .single()
+                    .isStuck,
+            )
+            assertTrue(screen.events.filterIsInstance<DeskEvent.Returned>().isEmpty())
+        }
+
+    @Test
+    fun aNoteThatCouldNotBeSavedSurvivesRestart() =
+        desk { phone ->
+            phone.parks()
+            val screen = phone.opens()
+            phone.savedSends.isFull = true
+            screen.desk.answer(PLAN, Answer.Approve("Keep the tests"))
+            phone.pass()
+            assertIs<Delivery.NotDelivered>(screen.front.delivery)
+            phone.savedSends.isFull = false
+            phone.parks()
+            val again = phone.opens()
+            phone.pass()
+            assertEquals(listOf<DeskEvent>(DeskEvent.Returned("Keep the tests", hadFiles = false)), again.events)
+            assertTrue(
+                again.desk.sender.state.value.decisions
+                    .isEmpty(),
+            )
+            phone.parks()
+            assertTrue(phone.opens().events.isEmpty())
         }
 
     @Test
@@ -78,7 +127,10 @@ class PlanDecisionTest {
             assertEquals("exec-1", screen.front.ask.executionId)
             assertTrue(screen.events.isEmpty())
             phone.pass(10.seconds)
-            assertTrue(screen.desk.sender.state.value.decisions.isEmpty())
+            assertTrue(
+                screen.desk.sender.state.value.decisions
+                    .isEmpty(),
+            )
             assertEquals(listOf<DeskEvent>(DeskEvent.Returned("Keep the tests", hadFiles = false)), screen.events)
         }
 
@@ -92,7 +144,10 @@ class PlanDecisionTest {
             screen.desk.answer(PLAN, Answer.Approve("Keep the tests"))
             phone.pass()
             assertIs<Delivery.NotDelivered>(screen.front.delivery)
-            assertTrue(screen.desk.sender.state.value.decisions.isEmpty())
+            assertTrue(
+                screen.desk.sender.state.value.decisions
+                    .isEmpty(),
+            )
             phone.says(Frames.plan())
             phone.pass()
             assertEquals("exec-1", screen.front.ask.executionId)
