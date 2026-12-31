@@ -1,8 +1,6 @@
 import SwiftUI
 import ZerosCore
 
-/// Your messages that wait, above the field: how many and why, the button when it needs you, and opened the messages
-/// themselves. A tap on its head opens and closes it, a drag down on the head closes it.
 struct SessionQueueBody: View {
     let face: SendQueueFace
     let messages: [SessionQueuedMessage]
@@ -11,49 +9,59 @@ struct SessionQueueBody: View {
     /// What the button asked for is under way.
     let busy: Bool
     let isFull: Bool
-    /// You are writing: the title and one line.
     let small: Bool
     /// Something that needs you stands above it: only one line.
     var oneLine = false
     /// What "Choose an agent" opens; `act` hears of it once you chose.
     var agents: SessionModelChoice?
+    /// When opened from an error, folding returns to that error.
+    var onFold: (() -> Void)?
     let act: (SendQueueFace.Action) -> Void
     let row: (SessionQueueRowAction) -> Void
-    /// Opened or closed by you.
-    @State private var chosen: Bool?
+    @State private var expanded = false
+    private var opened: Bool { expanded || onFold != nil }
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var form: SessionQueueHead.Form {
-        // Several messages held by a pause stand open by themselves, as the frame draws them: Resume sends the first one.
-        let paused = !small && !oneLine && messages.count > 1 && face.action == .resume
-        if chosen ?? paused { return .opened }
+        if opened { return .opened }
         return oneLine ? .line : small ? .small : .closed
     }
+
     private var words: SessionQueueWords { SessionQueueWords(face, why: why, isFull: isFull) }
-    /// The card's only message, which stands in the closed card.
     private var single: SessionQueuedMessage? { messages.count == 1 && form == .closed ? messages.first : nil }
 
     var body: some View {
+        Group {
+            if words.isReason && !opened && !oneLine {
+                SessionWaitingCard(messages: messages.map(\.words), reason: words.line, isError: words.isBad,
+                                   moving: words.loads, id: "queue-card", open: toggle) {
+                    recovery
+                } menu: {
+                    if messages.count == 1, let message = messages.first { SessionQueueMenu(message: message, act: row) }
+                }
+                .transition(.sessionCard)
+            } else {
+                queue
+                    .transition(.sessionCard)
+            }
+        }
+        .onChange(of: small) { _, now in if now { fold() } }
+        .onChange(of: oneLine) { _, now in if now { fold() } }
+    }
+
+    private var queue: some View {
         SessionCard(radius: form.radius, spacing: 0, padding: EdgeInsets()) {
-            // One piece while the card opens and folds: the messages go along with the head, and end where the card does.
             VStack(alignment: .leading, spacing: 0) {
                 head
-                if form == .opened {
+                if opened {
                     SessionQueueList(messages: messages, act: row).padding(.bottom, 6).transition(.sessionCard)
-                } else if let single, words.isReason {
-                    VStack(alignment: .leading, spacing: 0) {
-                        SessionHairline().padding(.leading, 16).padding(.trailing, face.action == nil ? 16 : 10)
-                        message(single)
-                    }
-                    .transition(.sessionCard)
                 }
             }
             .clipShape(.rect(cornerRadius: form.radius))
             .geometryGroup()
         }
         .accessibilityLabel("Queued messages")
-        .onChange(of: small) { _, now in if now { fold() } }
-        .onChange(of: oneLine) { _, now in if now { fold() } }
     }
 
     private var head: some View {
@@ -61,14 +69,15 @@ struct SessionQueueBody: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 10))
         return layout {
             Button(action: toggle) {
-                SessionQueueHead(words: words, form: form, detail: detail, chevron: chevron)
+                SessionQueueHead(words: words, form: form, detail: detail, chevron: !opened || onFold != nil || face.action == nil)
             }
             .buttonStyle(.plain)
             .contextMenu { if let single { SessionQueueMenu(message: single, act: row) } }
+            .accessibilityLabel(Text(verbatim: words.title + ", " + words.line), isEnabled: opened && words.isReason)
             .accessibilityValue(form == .opened ? Text("Expanded") : Text("Collapsed"))
             .accessibilityIdentifier("queue-card")
-            if let action = face.action, let title = words.button, form != .line {
-                button(action, title)
+            if form != .line {
+                recovery
                     .padding(.leading, typeSize.isAccessibilitySize ? 16 : 0).padding(.trailing, 10)
                     .padding(.bottom, typeSize.isAccessibilitySize ? 12 : 0)
             }
@@ -77,15 +86,17 @@ struct SessionQueueBody: View {
         .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
             let way = drag.translation
             guard form == .opened, way.height > 40, abs(way.width) < way.height else { return }
-            withAnimation(.snappy) { chosen = false }
+            fold()
         })
     }
 
-    @ViewBuilder private func button(_ action: SendQueueFace.Action, _ title: String) -> some View {
-        if case .chooseAgent = action, let agents, !busy {
-            SessionModelPick(title: Text(verbatim: title), choice: agents, id: Self.id(action))
-        } else {
-            SessionQueueButton(title: title, busy: busy, id: Self.id(action)) { act(action) }
+    @ViewBuilder private var recovery: some View {
+        if let action = face.action, let title = words.button {
+            if case .chooseAgent = action, let agents, !busy {
+                SessionModelPick(title: Text(verbatim: title), choice: agents, id: Self.id(action))
+            } else {
+                SessionQueueButton(title: title, busy: busy, id: Self.id(action)) { act(action) }
+            }
         }
     }
 
@@ -100,34 +111,21 @@ struct SessionQueueBody: View {
 
     private var next: SessionQueuedMessage? { messages.first { $0.id == face.first } ?? messages.first }
 
-    /// Not where the frames leave it out: when the only message already stands under its reason, and beside the button
-    /// of an opened card.
-    private var chevron: Bool { form == .opened ? face.action == nil : single == nil || !words.isReason }
-
-    /// The only message under the reason. It opens the card too, and a hold brings its menu.
-    private func message(_ message: SessionQueuedMessage) -> some View {
-        Button(action: toggle) {
-            Text(verbatim: message.words).boardFont(16, relativeTo: .callout).foregroundStyle(ZerosColor.secondary)
-                .lineLimit(2).multilineTextAlignment(.leading)
-                .padding(.top, 9).padding(.bottom, 12).padding(.horizontal, 16)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .contextMenu { SessionQueueMenu(message: message, act: row) }
-        .accessibilityIdentifier("queued-" + message.id)
-    }
-
     private func toggle() {
-        let opening = form != .opened
-        withAnimation(.snappy) { chosen = opening }
+        if opened { fold(); return }
+        withAnimation(reduced ? nil : .snappy) { expanded = true }
         // The list needs the keyboard's room.
-        if opening, small {
+        if small {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
     }
 
-    private func fold() { withAnimation(.snappy) { chosen = nil } }
+    private func fold() {
+        withAnimation(reduced ? nil : .snappy) {
+            expanded = false
+            onFold?()
+        }
+    }
 
     private static func id(_ action: SendQueueFace.Action) -> String {
         switch action {
@@ -195,8 +193,7 @@ private struct SessionQueueHead: View {
         switch form {
         case .line: 10
         case .small: 12
-        // Without a chevron the only message follows, under its hairline.
-        case .closed: chevron ? 12 : 9
+        case .closed: 12
         case .opened: 2
         }
     }
@@ -231,7 +228,7 @@ private struct SessionQueueHead: View {
     }
 
     private var line: some View {
-        Text(verbatim: words.line).boardFont(14)
+        Text(verbatim: words.line).boardFont(14).lineLimit(nil)
             .foregroundStyle(words.isBad ? ZerosColor.deletionText : ZerosColor.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
