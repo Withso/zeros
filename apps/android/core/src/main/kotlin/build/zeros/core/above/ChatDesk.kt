@@ -14,9 +14,12 @@ import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.FollowUp
 import build.zeros.core.asks.Form
+import build.zeros.core.asks.Question
+import build.zeros.core.asks.Pick
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.PlanResult
 import build.zeros.core.asks.WaitingAsk
+import build.zeros.core.asks.isSameRequest
 import build.zeros.core.asks.wordsIn
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
@@ -209,7 +212,24 @@ public class ChatDesk internal constructor(
                 ?.of(chat.chatId)
                 ?.forms
                 ?.get(form.id)
-        return saved?.takeIf { it.execution == form.executionId }?.words.orEmpty()
+        return saved?.forForm(form)?.words.orEmpty()
+    }
+
+    public fun picks(question: Question): Map<String, Pick> {
+        val saved = putAway.state.value?.of(chat.chatId)?.questions?.get(question.id) ?: return emptyMap()
+        if (!saved.matches(question)) return emptyMap()
+        return saved.choices.mapValues { (id, options) -> Pick(options, saved.words[id]) }
+    }
+
+    public fun remember(
+        question: Question,
+        picks: Map<String, Pick>,
+    ) {
+        scope.launch {
+            val waiting = visit?.asks?.state?.value?.waiting.orEmpty()
+            if (waiting.none { it.mayAnswer && question.isSameRequest(it.ask) }) return@launch
+            putAway.change { it.withQuestion(question, picks) }
+        }
     }
 
     public fun write(
@@ -223,7 +243,7 @@ public class ChatDesk internal constructor(
                     ?.state
                     ?.value
                     ?.waiting ?: return@launch
-            if (waiting.none { it.mayAnswer && it.ask == form }) return@launch
+            if (waiting.none { it.mayAnswer && form.isSameRequest(it.ask) }) return@launch
             putAway.change { it.withForm(form, words) }
         }
     }
@@ -301,17 +321,9 @@ public class ChatDesk internal constructor(
         visitScope.launch {
             asks.state.collect { state ->
                 putAway.change {
-                    val next = if (state.hiddenPlans.isEmpty()) it else it.withPlans(chat.chatId, state.hiddenPlans)
-                    if (state.isComplete) {
-                        next.keepForms(
-                            chat.chatId,
-                            state.waiting.mapNotNull { row ->
-                                row.ask as? Form
-                            },
-                        )
-                    } else {
-                        next
-                    }
+                    val kept = it.keepQuestions(chat.chatId, state, ::giveBack)
+                    val next = if (state.hiddenPlans.isEmpty()) kept else kept.withPlans(chat.chatId, state.hiddenPlans)
+                    next.keepForms(chat.chatId, state, ::giveBack)
                 }
                 look()
             }
@@ -451,6 +463,8 @@ public class ChatDesk internal constructor(
                 ?.agent
                 ?.known
                 ?.let { askers[askId] = it }
+            val form = waiting?.ask as? Form
+            if (form != null) putAway.change { it.submitted(form) }
             asks.answer(askId, answer, waiting)
         }
     }

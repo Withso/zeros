@@ -457,7 +457,7 @@ public class AskSession(
     // A replay may explain the same action or supply the files of a patch that weren't known yet.
     private fun Entry.matches(other: Ask): Boolean {
         val current = ask
-        if (current !is Approval || other !is Approval) return current.isSame(other)
+        if (current !is Approval || other !is Approval) return current.isSameRequest(other)
         if (current.chatId != other.chatId || current.id != other.id || current.executionId != other.executionId ||
             current.agent != other.agent || current.isExplicit != other.isExplicit
         ) return false
@@ -833,13 +833,13 @@ public class AskSession(
 
         /** How long an answer waits to be sent, as long as the link itself waits to open. */
         val PATIENCE = 10.seconds
-
-        /** Whether both show the same. The time that is left is counted anew each time one comes. */
-        fun Ask.isSame(other: Ask): Boolean =
-            when (this) {
-                is Question -> other is Question && this == other.copy(skipsAt = skipsAt, stopsAt = stopsAt)
-                is Form -> other is Form && this == other.copy(stopsAt = stopsAt)
-                else -> this == other
-            }
     }
 }
+
+/** Whether both show the same. The time that is left is counted anew each time one comes. */
+internal fun Ask.isSameRequest(other: Ask): Boolean =
+    when (this) {
+        is Question -> other is Question && this == other.copy(skipsAt = skipsAt, stopsAt = stopsAt)
+        is Form -> other is Form && this == other.copy(stopsAt = stopsAt)
+        else -> this == other
+    }
