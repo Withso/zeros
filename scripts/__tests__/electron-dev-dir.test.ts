@@ -26,7 +26,7 @@ function sign(channel: Channel, baseScheme = "zeros", signed = false, id = "com.
   runInNewContext(readFileSync("scripts/electron-after-pack.cjs", "utf8"), {
     exports: hook,
     require: (id: string) => id === "node:path" ? { join } : id === "node:fs"
-      ? { existsSync: () => feed.yaml !== null, readFileSync: () => feed.yaml, writeFileSync: (_file: string, yaml: string) => { commands.push("feed"); feed.yaml = yaml; } }
+      ? { readFileSync: () => { if (feed.yaml === null) throw Object.assign(new Error("no such file"), { code: "ENOENT" }); return feed.yaml; }, writeFileSync: (_file: string, yaml: string) => { commands.push("feed"); feed.yaml = yaml; } }
       : { execFileSync },
     process: { env: { ZEROS_CHANNEL: channel, CSC_LINK: signed ? "configured" : "" } },
     console: { log: vi.fn() },
