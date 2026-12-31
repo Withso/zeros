@@ -672,17 +672,27 @@ final class SessionComposerTests: SessionUploadCase {
         XCTAssertTrue(cost.label.hasPrefix("/cost"))
         press(cost)
         waitFor("cost inserted") { words(app) == "/cost " && rows(app).count == 0 }
-        putKeyboardAway(app)
-        XCTAssertEqual(closed(app).value as? String, "/cost ")
+        waitFor("the composer owns the keyboard") {
+            text(app).isShown && text(app).value(forKey: "hasKeyboardFocus") as? Bool == true && app.showsKeyboard
+        }
 
         press(app.buttons["More"].firstMatch)
         openDetailsMenu(app)
         press(app.buttons["Tools"].firstMatch)
-        XCTAssertTrue(self.words(app, "No tools yet. Add them in Zeros on your Mac.").waitForExistence(timeout: 10))
-        press(app.buttons["Close"].firstMatch)
-        XCTAssertTrue(app.navigationBars["Tools"].waitForNonExistence(timeout: 5))
-        if closed(app).exists { press(closed(app)) }
-        type(" /co", into: text(app))
+        let bar = app.navigationBars["Tools"], close = bar.buttons["Close"].firstMatch
+        let empty = self.words(app, "No tools yet. Add them in Zeros on your Mac.")
+        waitFor("Tools is in reach without the keyboard") {
+            !app.showsKeyboard && close.isShown && close.isEnabled && empty.isShown
+        }
+        shoot(app, "composer-tools-from-keyboard", settled: close)
+        press(close)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+        waitFor("the draft stays closed until tapped") {
+            closed(app).isShown && closed(app).value as? String == "/cost " && !app.showsKeyboard
+        }
+        press(closed(app))
+        type("/co", into: text(app))
+        waitFor("the caret stayed after the cost pill and its space") { words(app) == "/cost /co" }
         waitFor("only built-ins for the newly adopted run") { rows(app).count == 3 }
         let names = rows(app).allElementsBoundByIndex.map(\.label)
         XCTAssertTrue(names[0].hasPrefix("/pr-comments"))
