@@ -24,7 +24,7 @@ import {
   gitUnstage,
   type StatusResult,
 } from "@/renderer/platform/git";
-import { forgetEditorDraft } from "./code-editor/draft-journal";
+import { editorDraftStamp, forgetEditorDraft } from "./code-editor/draft-journal";
 
 function baseName(p: string): string {
   const i = p.lastIndexOf("/");
@@ -34,7 +34,7 @@ function baseName(p: string): string {
 export type DiscardOutcome = "removed" | "reverted";
 export type DiscardOperation = "clean" | "unstage-clean" | "discard";
 
-const discardRequests = new Map<string, Promise<DiscardOutcome>>();
+const discardRequests = new Map<string, Promise<DiscardOutcome | null>>();
 
 /** Resolve the safe git operation and the workbench path lifecycle from a live
  *  status snapshot. Kept pure so untracked, staged-new, rename, and tracked
@@ -98,11 +98,10 @@ async function performDiscard(
   path: string,
   cwd: string,
   expectedNew?: boolean,
-): Promise<DiscardOutcome> {
-  const status = await gitStatus(workspaceId, {
-    paths: [path],
-    includeTracking: false,
-  });
+): Promise<DiscardOutcome | null> {
+  const confirmed = editorDraftStamp();
+  // A destination-only pathspec makes Git report a staged rename as an add.
+  const status = await gitStatus(workspaceId, { includeTracking: false });
   const plan = planDiscard(status, path);
   if (expectedNew !== undefined && plan.isNewFile !== expectedNew) {
     throw new Error(
@@ -124,15 +123,17 @@ async function performDiscard(
       });
       break;
   }
-  for (const file of plan.restorePaths ?? [path]) forgetEditorDraft(cwd, file);
-  return plan.outcome;
+  for (const file of plan.restorePaths ?? []) {
+    if (file !== path) forgetEditorDraft(cwd, file, confirmed);
+  }
+  return forgetEditorDraft(cwd, path, confirmed) ? plan.outcome : null;
 }
 
 export function discardPath(
   workspaceId: string,
   path: string,
   options: { cwd: string; expectedNew?: boolean },
-): Promise<DiscardOutcome> {
+): Promise<DiscardOutcome | null> {
   const key = JSON.stringify([workspaceId, options.cwd, path, options.expectedNew]);
   const pending = discardRequests.get(key);
   if (pending) return pending;

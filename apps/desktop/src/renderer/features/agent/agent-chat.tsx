@@ -169,7 +169,8 @@ import { permissionModesAvailable, turnCheckpointsAvailable } from "./chat-featu
 import { turnReset, type TurnResetResult } from "@/renderer/platform/turns";
 import { invalidateTurnRows } from "@/renderer/state/read-caches";
 import { editScope } from "./turn-reset-files";
-import { offerEditUndo, reconcileResetFiles, warnResetFiles } from "./edit-undo";
+import { offerEditUndo, warnResetFiles } from "./edit-undo";
+import { triggerGitRefresh } from "@/renderer/shell/use-git-refresh-key";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import {
   Conversation,
@@ -929,7 +930,7 @@ function AgentChatBody({
               ...(index < 0 && { leadingPrompt: null }) });
           }
           pendingSendScrollCountRef.current += 1;
-          if (files) reconcileResetFiles(folder, result.applied);
+          if (files && folder && result.applied.length) triggerGitRefresh(folder);
           warnResetFiles(result);
           if (scope.later && result.resetId)
             offerEditUndo(chatId, folder, result.resetId, result.replacementId, scope.later, () => session.hydrateChat(), sequence);

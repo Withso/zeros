@@ -67,7 +67,9 @@ describe("editor draft journal", () => {
     await journal.write({ key: "k", base: "a", draft: "a1", updatedAt: 1 });
     await journal.write({ key: "k", base: "a", draft: "a12", updatedAt: 2 });
     expect(await journal.read("k")).toEqual({ key: "k", base: "a", draft: "a12", updatedAt: 2 });
-    await journal.remove("k");
+    await journal.remove("k", row => row.updatedAt === 1);
+    expect(await journal.read("k")).toMatchObject({ draft: "a12" });
+    await journal.remove("k", row => row.updatedAt === 2);
     expect(await journal.read("k")).toBeUndefined();
   });
 
@@ -99,10 +101,10 @@ describe("editor draft journal", () => {
     setEditorDraftJournalForTests(journal);
     const key = editorDraftKey("/personal/a", "f.ts")!;
     await journal.write({ key, base: "a", draft: "a1", updatedAt: 1 });
-    const discard = vi.fn();
+    const discard = vi.fn(() => true);
     const stop = onEditorDraftDiscard(discard);
     forgetEditorDraft("/personal/a", "f.ts");
-    expect(discard).toHaveBeenCalledExactlyOnceWith("/personal/a", "f.ts");
+    expect(discard).toHaveBeenCalledExactlyOnceWith("/personal/a", "f.ts", expect.any(Number));
     stop();
     await Promise.resolve();
     expect(await journal.read(key)).toBeUndefined();

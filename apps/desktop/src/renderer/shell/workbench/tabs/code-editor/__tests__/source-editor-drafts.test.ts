@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
 
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeWorkspaceFile } from "../../../../../../engine/files/write-file";
+import { discardPath } from "../../discard-file";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,10 +15,16 @@ import { isWorkbenchEditorDirty, markWorkbenchEditorClosing, resetWorkbenchEdito
 import type { FileEditorControls } from "../file-editor-options";
 
 const mocks = vi.hoisted(() => ({
-  save: vi.fn(async (_cwd: string, path: string, text: string) => ({ kind: "success", path, bytes: text.length })),
+  save: vi.fn(),
   diff: vi.fn(),
+  discard: vi.fn(),
   toast: Object.assign(vi.fn(), { error: vi.fn(), info: vi.fn() }),
   account: "account-a" as string | undefined,
+}));
+vi.mock("@/renderer/platform/git", async importOriginal => ({
+  ...await importOriginal<typeof import("@/renderer/platform/git")>(),
+  gitStatus: async () => ({ staged: [], unstaged: [], untracked: [] }),
+  gitDiscard: mocks.discard,
 }));
 vi.mock("@/renderer/platform/files", () => ({ writeWorkspaceFile: mocks.save }));
 vi.mock("@/renderer/shell/use-git-refresh-key", () => ({ triggerGitRefresh: vi.fn() }));
@@ -87,6 +98,35 @@ it.each([
   expect(mocks.diff.mock.calls.at(-1)![0]).toMatchObject({ value: "outside", revision: first.revision + 1 });
 });
 
+it("saves again after a formatter returns to the last read text before the save echo", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "editor-format-"));
+  const file = join(cwd, "file.ts");
+  const read = async () => {
+    const snapshot = { content: readFileSync(file, "utf8") };
+    await act(async () => root.render(createElement(SourceEditor, {
+      editorId: "editor", cwd, path: "file.ts", content: snapshot.content, readVersion: snapshot,
+      review: {} as never, onControlsChange: value => { controls = value; },
+    })));
+  };
+  try {
+    mocks.save.mockImplementation(async (cwd, path, text, options) => writeWorkspaceFile(cwd, path, text, options));
+    writeFileSync(file, "base");
+    await read();
+    const view = EditorView.findFromDOM(host.querySelector(".cm-content")!)!;
+    insert(view, " ");
+    await act(async () => controls!.save());
+    expect(readFileSync(file, "utf8")).toBe("base ");
+    writeFileSync(file, "base");
+    await read();
+    insert(view, " edit");
+    await act(async () => controls!.save());
+    expect(readFileSync(file, "utf8")).toBe("base edit");
+    expect(controls!.dirty).toBe(false);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("unsaved edits in %s", cwd => {
   async function open(content: string, options: { autoSave?: boolean; editorId?: string } = {}) {
     await act(async () => root.render(createElement(SourceEditor, {
@@ -101,6 +141,38 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     await settle(0);
   }
   const key = () => editorDraftKey(cwd, "file.ts")!;
+
+  it("keeps typing after confirmation when the discard reply trails the restored file", async () => {
+    let finish!: () => void;
+    mocks.discard.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const view = await open("changed");
+    insert(view, " old");
+    const pending = discardPath("workspace", "file.ts", { cwd });
+    await open("restored");
+    insert(view, " new");
+    await settle();
+    await act(async () => { finish(); expect(await pending).toBeNull(); });
+    expect(view.state.doc.toString()).toBe("changed old new");
+    await close();
+    expect(await journal.read(key())).toMatchObject({ draft: "changed old new", base: "changed" });
+  });
+
+  it("does not erase a sibling tab's newer recovery entry on draft discard", async () => {
+    const tabs: FileEditorControls[] = [];
+    await act(async () => root.render(["first", "second"].map((editorId, i) => createElement(SourceEditor, {
+      key: editorId, editorId, cwd, path: "file.ts", content: "base", review: {} as never,
+      onControlsChange: value => { if (value) tabs[i] = value; },
+    }))));
+    const views = Array.from(host.querySelectorAll<HTMLElement>(".cm-content"), el => EditorView.findFromDOM(el)!);
+    insert(views[0]!, " first");
+    await settle();
+    insert(views[1]!, " second");
+    await settle();
+    act(() => tabs[0]!.discard());
+    await settle();
+    await close();
+    expect(await journal.read(key())).toMatchObject({ draft: "base second" });
+  });
 
   it.each([false, true])("keeps ordinary edits across an outside change with autosave %s", async autoSave => {
     const view = await open("base", { autoSave });
@@ -147,18 +219,25 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     expect(await journal.read(key())).toBeUndefined();
   });
 
-  it("offers the original draft when text returns after an unavailable file unmounted the editor", async () => {
-    insert(await open("base"), " edit");
-    await open("outside");
+  it.each(["restored", "merged", "deleted"])("offers the draft on reopening a file %s by a turn reset", async outcome => {
+    const before = await open("base");
+    insert(before, " edit");
+    if (outcome !== "deleted") {
+      await open(outcome);
+      expect(before.state.doc.toString()).toBe("base edit");
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain("The file changed on disk");
+    }
     await close();
     expect(await journal.read(key())).toMatchObject({ base: "base", draft: "base edit" });
-    const view = await open("newest", { autoSave: true });
+    const disk = outcome === "deleted" ? "recreated" : outcome;
+    const view = await open(disk, { autoSave: true });
+    expect(view.state.doc.toString()).toBe(disk);
     act(() => mocks.toast.info.mock.calls.at(-1)![1].action.onClick());
     await settle(1_000);
     expect(view.state.doc.toString()).toBe("base edit");
     expect(mocks.save).not.toHaveBeenCalled();
     act(() => controls!.discard());
-    expect(view.state.doc.toString()).toBe("newest");
+    expect(view.state.doc.toString()).toBe(disk);
   });
 
   it("resumes autosave for newer typing after explicitly replacing a changed file", async () => {
@@ -186,6 +265,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     insert(view, " edit");
     act(() => controls!.save());
     await open("formatted");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
     await act(async () => finish());
     expect(view.state.doc.toString()).toBe("formatted");
     expect(controls!.dirty).toBe(false);

@@ -7,7 +7,6 @@ describe("resolveDiskContentSync", () => {
     expect(
       resolveDiskContentSync({
         incoming: "original",
-        lastSeen: "original",
         baseline: "original",
         draft: "local draft",
         pendingSave: null,
@@ -24,7 +23,6 @@ describe("resolveDiskContentSync", () => {
     expect(
       resolveDiskContentSync({
         incoming: "agent update",
-        lastSeen: "original",
         baseline: "original",
         draft: "local draft",
         pendingSave: null,
@@ -41,7 +39,6 @@ describe("resolveDiskContentSync", () => {
     expect(
       resolveDiskContentSync({
         incoming: "saved text",
-        lastSeen: "original",
         baseline: "original",
         draft: "typed after save",
         pendingSave: "saved text",
@@ -58,7 +55,6 @@ describe("resolveDiskContentSync", () => {
     expect(
       resolveDiskContentSync({
         incoming: "formatted text",
-        lastSeen: "original",
         baseline: "original",
         draft: "original",
         pendingSave: null,
@@ -68,7 +64,7 @@ describe("resolveDiskContentSync", () => {
 
   it("does not regress the draft or baseline for an older autosave echo", () => {
     expect(resolveDiskContentSync({
-      incoming: "first save", lastSeen: "original", baseline: "second save",
+      incoming: "first save", baseline: "second save",
       draft: "typed after second save", pendingSave: "second save",
       saveEchoes: ["first save", "second save"],
     })).toEqual({ kind: "acknowledge-save", baseline: "second save",
@@ -77,7 +73,7 @@ describe("resolveDiskContentSync", () => {
 
   it("keeps edits on an external revert to a previous save once the latest save was acknowledged", () => {
     expect(resolveDiskContentSync({
-      incoming: "first save", lastSeen: "second save", baseline: "second save",
+      incoming: "first save", baseline: "second save",
       draft: "new draft", pendingSave: null, saveEchoes: ["first save", "second save"],
     })).toEqual({ kind: "keep-draft", baseline: "first save", draft: "new draft", pendingSave: null });
   });

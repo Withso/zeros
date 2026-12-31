@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createElement as h, type ComponentProps } from "react";
+import { act, createElement as h, type ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -152,8 +152,7 @@ describe("a CSV file with broken quotes", () => {
   it.each(["with the keyboard in it", "with unsaved edits"])("stays text while it is repaired there, %s, until the table is asked for", async (how) => {
     read.content = BROKEN;
     mounts.dirty = how === "with unsaved edits";
-    render();
-    await new Promise((resolve) => setTimeout(resolve));
+    await act(async () => render());
     if (!mounts.dirty) document.querySelector<HTMLElement>("[data-testid='source']")!.focus();
     read.content = CSV;
     render();

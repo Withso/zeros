@@ -9,14 +9,13 @@ export type DiskContentSyncResult = {
  * adopt a different disk revision when it leaves no unsaved text behind. */
 export function resolveDiskContentSync(args: {
   incoming: string;
-  lastSeen: string;
   baseline: string;
   draft: string;
   pendingSave: string | null;
   /** Completed writes whose refresh echoes may still be in flight. */
   saveEchoes?: readonly string[];
 }): DiskContentSyncResult {
-  if (args.incoming === args.lastSeen) {
+  if (args.incoming === args.baseline && args.incoming !== args.pendingSave) {
     return {
       kind: "unchanged",
       baseline: args.baseline,
@@ -30,16 +29,12 @@ export function resolveDiskContentSync(args: {
       draft: args.draft, pendingSave: args.pendingSave };
   }
 
-  if (
-    args.incoming === args.baseline ||
-    args.incoming === args.pendingSave
-  ) {
+  if (args.incoming === args.pendingSave) {
     return {
       kind: "acknowledge-save",
       baseline: args.incoming,
       draft: args.draft,
-      pendingSave:
-        args.incoming === args.pendingSave ? null : args.pendingSave,
+      pendingSave: null,
     };
   }
 

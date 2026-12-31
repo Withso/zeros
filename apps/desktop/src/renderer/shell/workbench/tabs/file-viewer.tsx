@@ -757,7 +757,7 @@ export function FileViewer({
       expectedNew: isNewFile === true,
     })
       .then((outcome) => {
-        dispatch({
+        if (outcome) dispatch({
           type: "RECONCILE_WORKBENCH_FILE_DISCARD",
           scope: targetScope,
           path: targetPath,
@@ -1153,6 +1153,7 @@ export function FileViewer({
                   cwd={cwd ?? ""}
                   path={path}
                   content={editorSource.content ?? ""}
+                  readVersion={editorSource}
                   encoding={editorSource.encoding}
                   offscreen={!sourceShown || !active}
                   active={active}

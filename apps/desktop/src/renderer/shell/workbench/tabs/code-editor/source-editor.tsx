@@ -28,7 +28,7 @@ import {
 import { triggerGitRefresh } from "@/renderer/shell/use-git-refresh-key";
 import { setWorkbenchEditorDirty, takeWorkbenchEditorClosing } from "./editor-state";
 import { resolveDiskContentSync } from "./source-editor-sync";
-import { onEditorDraftDiscard, editorDraftJournal, editorDraftKey } from "./draft-journal";
+import { onEditorDraftDiscard, editorDraftJournal, editorDraftKey, editorDraftStamp, type EditorDraft } from "./draft-journal";
 import { onNativeBeforeQuit } from "@/renderer/platform/runtime";
 import { recordCloudFileEdit } from "@/renderer/state/cloud-file-edit-activity";
 import { recordWorkspaceActivity } from "@/renderer/state/workspace-store";
@@ -57,6 +57,8 @@ const DRAFT_JOURNAL_DELAY_MS = 150;
 const DISK_CHANGED = "The file changed on disk. Your edits are kept. ⌘S replaces the file with your draft.";
 // Local and Cloud return the same refusal without a separate reason code.
 const WRITE_CONFLICT = "The file changed. Refresh it before saving; your draft is still available.";
+const sameDraft = (a: EditorDraft, b: EditorDraft) =>
+  a.updatedAt === b.updatedAt && a.base === b.base && a.draft === b.draft;
 const fileName = (path: string) => path.split("/").pop() || path;
 const BLAME_GUTTER = gitBlameGutter();
 const missingCharacter = (text: string, encoding: string) => {
@@ -74,6 +76,8 @@ interface SourceEditorProps {
   path: string;
   /** The latest on-disk content (the viewer re-reads this on gitRefresh). */
   content: string;
+  /** A completed read can return the same text after a formatter undoes a save. */
+  readVersion?: object;
   /** The encoding of the file on disk, when it isn't UTF-8. */
   encoding?: string;
   /** True while the viewer shows Diff / Markdown preview instead of this editor
@@ -109,6 +113,7 @@ export function SourceEditor({
   cwd,
   path,
   content,
+  readVersion,
   encoding: fileEncoding,
   offscreen,
   active = !offscreen,
@@ -136,7 +141,6 @@ export function SourceEditor({
   const [draft, setDraft] = useState(content);
   const baselineRef = useRef(content); // last on-disk content we're in sync with
   const conflictingDraftBase = useRef<string | null>(null);
-  const lastContentRef = useRef(content); // last `content` prop we processed
   const pendingSaveRef = useRef<string | null>(null);
   const saveEchoesRef = useRef<string[]>([]);
   const savingRef = useRef(false);
@@ -177,13 +181,13 @@ export function SourceEditor({
   }, []);
   const autoSaveRef = useRef(autoSave);
   autoSaveRef.current = autoSave;
-  const editedSinceOpen = useRef(false);
+  const editedAt = useRef(0);
   const journalKey = useMemo(() => editorDraftKey(cwd, path), [cwd, path]);
   const flushJournal = useRef<(() => Promise<void>) | null>(null);
   const journalWrite = useRef<Promise<void>>(Promise.resolve());
   // Only an entry this editor wrote is removed when its draft becomes clean;
   // a clean first render must not race the restore read for an older entry.
-  const journaled = useRef(false);
+  const journaled = useRef<EditorDraft | null>(null);
   const editorReview = useEditorCodeReview({
     review,
     path,
@@ -223,7 +227,7 @@ export function SourceEditor({
   const changeDraft = useCallback(
     (next: string) => {
       void recordCloudFileEdit(cwd);
-      editedSinceOpen.current = true;
+      editedAt.current = editorDraftStamp();
       currentDraft.current = next;
       setDraft(next);
       if (next === baselineRef.current) conflictingDraftBase.current = null;
@@ -236,8 +240,11 @@ export function SourceEditor({
   );
 
   const restoreDraft = useCallback(
-    (text: string, originalBase = baselineRef.current) => {
+    (entry: EditorDraft, explicit = false) => {
       if (!mountedRef.current) return;
+      const { draft: text, base: originalBase } = entry;
+      editedAt.current = explicit ? editorDraftStamp() : entry.updatedAt;
+      journaled.current = entry;
       currentDraft.current = text;
       conflictingDraftBase.current = text !== baselineRef.current && originalBase !== baselineRef.current ? originalBase : null;
       setDraft(text);
@@ -268,26 +275,28 @@ export function SourceEditor({
   // keeps its disk content and the draft is offered instead.
   useEffect(() => {
     let cancelled = false;
-    const stop = onEditorDraftDiscard((folder, file) => {
-      if (cwd !== folder || path !== file) return;
+    const stop = onEditorDraftDiscard((folder, file, confirmed) => {
+      if (cwd !== folder || path !== file) return true;
       cancelled = true;
-      journaled.current = false;
+      if (editedAt.current > confirmed && currentDraft.current !== baselineRef.current) return false;
+      journaled.current = null;
       adoptDisk();
+      return true;
     });
     if (!journalKey) return stop;
     const journal = editorDraftJournal();
     void journal.read(journalKey).then(entry => {
       if (cancelled || !entry) return;
       if (entry.draft === baselineRef.current) {
-        if (!journaled.current) void journal.remove(journalKey).catch(() => {});
-      } else if (!editedSinceOpen.current && entry.base === baselineRef.current) {
-        restoreDraft(entry.draft);
+        if (journaled.current === null) void journal.remove(journalKey, row => sameDraft(row, entry)).catch(() => {});
+      } else if (!editedAt.current && entry.base === baselineRef.current) {
+        restoreDraft(entry);
       } else if (!encodingRef.current || !entry.draft.includes("\ufffd")) {
         // A draft from before the file's encoding was known has � for its letters.
         toast.info(`Unsaved changes to ${fileName(path)} weren't restored because the file changed.`, {
           id: `editor-draft:${journalKey}`,
           duration: 20_000,
-          action: { label: "Restore", onClick: () => { if (!cancelled) restoreDraft(entry.draft, entry.base); } },
+          action: { label: "Restore", onClick: () => { if (!cancelled) restoreDraft(entry, true); } },
         });
       }
     }).catch(() => {});
@@ -305,12 +314,16 @@ export function SourceEditor({
       const clean = text === baselineRef.current;
       // Reopening must still offer a conflicted draft for explicit restore.
       const base = conflictingDraftBase.current ?? baselineRef.current;
-      if (clean && !journaled.current) return journalWrite.current;
-      journaled.current = !clean;
-      journalWrite.current = (clean
-        ? journal.remove(journalKey)
-        : journal.write({ key: journalKey, base, draft: text, updatedAt: Date.now() })
-      ).catch(() => {});
+      if (clean) {
+        const previous = journaled.current;
+        if (!previous) return journalWrite.current;
+        journaled.current = null;
+        journalWrite.current = journal.remove(journalKey, row => sameDraft(row, previous)).catch(() => {});
+      } else {
+        const entry = { key: journalKey, base, draft: text, updatedAt: editedAt.current };
+        journaled.current = entry;
+        journalWrite.current = journal.write(entry).catch(() => {});
+      }
       return journalWrite.current;
     };
     flushJournal.current = flush;
@@ -364,14 +377,12 @@ export function SourceEditor({
     const previousBaseline = baselineRef.current;
     const sync = resolveDiskContentSync({
       incoming: content,
-      lastSeen: lastContentRef.current,
       baseline: previousBaseline,
-      draft,
+      draft: currentDraft.current,
       pendingSave: pendingSaveRef.current,
       saveEchoes: saveEchoesRef.current,
     });
     if (sync.kind === "unchanged") return;
-    lastContentRef.current = content;
     baselineRef.current = sync.baseline;
     if (sync.kind === "adopt-disk") {
       adoptDisk();
@@ -388,7 +399,7 @@ export function SourceEditor({
       setSavedRevision(version => version + 1);
     }
     pendingSaveRef.current = sync.pendingSave;
-  }, [content, draft, adoptDisk, cancelExplicitRetry]);
+  }, [content, readVersion, adoptDisk, cancelExplicitRetry]);
 
   const save = useCallback(
     async (text: string, convert = false) => {
@@ -398,7 +409,6 @@ export function SourceEditor({
       const lost = from && !convert ? missingCharacter(text, from) : null;
       setMissing(lost);
       if (lost !== null) { setError(null); return; }
-      const lastSeenAtSaveStart = lastContentRef.current;
       pendingSaveRef.current = text;
       savingRef.current = true;
       setSaving(true);
@@ -451,18 +461,9 @@ export function SourceEditor({
         retry.attempt = 0;
         if (convert) { encodingRef.current = undefined; setConverted(true); }
         if (mountedRef.current) { setRetryAttempt(0); setSavedRevision(revision => revision + 1); }
-        // Advance the baseline only — do NOT reset `draft`. The editor stays
-        // editable during the await, so resetting it would silently discard any
-        // keystrokes typed mid-save (and clear `dirty`, hiding the loss). A clean
-        // draft already equals `text`; an edited one stays dirty so the next
-        // save persists it.
-        // If a different external version arrived while this write was pending,
-        // leave its adopted baseline intact until the refresh below confirms
-        // which writer won. Otherwise this successful write is authoritative.
-        if (
-          lastContentRef.current === lastSeenAtSaveStart ||
-          lastContentRef.current === text
-        ) {
+        // A different disk revision cancels the retry generation. If it
+        // arrived before this reply, keep that newer baseline.
+        if (generation === retry.generation) {
           baselineRef.current = text;
           conflictingDraftBase.current = null;
           setError(null);
@@ -542,7 +543,7 @@ export function SourceEditor({
           {markerNotice}
         </MessageRow>
       )}
-      {error && (
+      {error && !(saving && error === DISK_CHANGED) && (
         <MessageRow tone="error" bar role="alert">
           {error === DISK_CHANGED ? error : `Couldn't save ${path}. Your edits are kept; ⌘S tries again.`}
         </MessageRow>
