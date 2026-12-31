@@ -157,7 +157,7 @@ public class ChatDesk internal constructor(
             sender = sender,
             putAway = putAway,
             options = ::options,
-            undelivered = { visit?.asks?.undelivered(it) },
+            undelivered = { visit?.asks?.keepForRetry(it) == true },
             returned = { mutableEvents.trySend(DeskEvent.Returned(it, hadFiles = false)) },
         )
 
@@ -276,6 +276,7 @@ public class ChatDesk internal constructor(
         visit?.let { return it }
         val visitScope = scope + SupervisorJob(scope.coroutineContext.job)
         val asks = AskSession(chat.chatId, link, visitScope, clock, kept.plans.toSet(), viewerId, commands, newId)
+        asks.queuedDecision = { id -> sender.state.value.decisions.any { it.decision.id == id } }
         asks.decided(kept.pendingPlans)
         asks.restrict { _, _ -> false }
         visitScope.launch { followRights(asks) }

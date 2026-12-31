@@ -25,8 +25,8 @@ internal class FollowUpSends(
     private val putAway: KeptPutAway,
     /** What the next message of [AgentId] runs with, or one that joins the turn. */
     private val options: (AgentId?, joinsTurn: Boolean) -> SendOptions?,
-    /** The ask can be answered again. */
-    private val undelivered: (followUpId: String) -> Unit,
+    /** True if the original card is still holding this answer for retry. */
+    private val undelivered: (followUpId: String) -> Boolean,
     /** Nothing else keeps these words. */
     private val returned: (text: String) -> Unit,
 ) {
@@ -108,8 +108,7 @@ internal class FollowUpSends(
     }
 
     private fun giveUp(decision: Decision) {
-        undelivered(decision.id)
-        if (decision.id !in given) decision.words?.let(returned)
+        if (!undelivered(decision.id)) decision.words?.let(returned)
     }
 
     suspend fun retry(queued: QueuedDecision) {
