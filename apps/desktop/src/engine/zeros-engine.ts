@@ -28,6 +28,7 @@ import { HandoverLine } from "./local-orchestration/handover-line";
 import { checkoutOriginRepository, OrganizationMcpRuntime, organizationLocalServers } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
+import { onAcpInstall, replayAcpInstalls } from "./agents/adapters/acp/runtime";
 import { acpSettingsOwner } from "./agents/acp-settings-owner";
 import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-gateways";
 import { mcpGatewayChatView } from "./agents/gateway/chat-tools";
@@ -323,7 +324,7 @@ import {
   findProjectRoot,
   type Framework,
 } from "./framework-detector";
-import { createMessage, type CardAnsweredBy, type EngineMessage } from "./types";
+import { ACP_RUNTIME_PREPARE_CAPABILITY, createMessage, type CardAnsweredBy, type EngineMessage } from "./types";
 import { scrubError } from "@zeros/protocol/scrub";
 import { WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 import { backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
@@ -885,6 +886,7 @@ export class ZerosEngine {
   private settingsWatcher: SettingsWatcher | null = null;
   private stopSettingsCommits: (() => void) | null = null;
   private pendingSettingsCommit: SettingsLayerRef[] | null = null;
+  private offAcpInstall?: () => void;
   private readonly driveRuntime = new DriveRuntime();
   /** Reads open pull requests also with no window, and only while the desktop is there to be told. */
   private readonly pullRequests = this.createPullRequestWatch();
@@ -3321,6 +3323,10 @@ export class ZerosEngine {
       }, 0);
     });
 
+    this.offAcpInstall = onAcpInstall((agentId, progress) => {
+      this.router.broadcastLocal(createMessage({ type: "AGENT_INSTALL_PROGRESS", source: "engine", agentId, progress }));
+    });
+
     // Workspace + git watcher: agents, hand edits, and the embedded terminal
     // bypass bridge writes. Watch worktree content (create/change/delete) and
     // stat-poll tiny git-dir state (stage/commit/checkout), then broadcast one
@@ -3625,6 +3631,7 @@ export class ZerosEngine {
     this.stopSettingsCommits?.();
     this.stopSettingsCommits = null;
     this.pendingSettingsCommit = null;
+    this.offAcpInstall?.();
     await settle(() => this.driveRuntime.stop());
     const gitWatcher = this.gitWatcher;
     this.gitWatcher = null;
@@ -8799,7 +8806,7 @@ export class ZerosEngine {
           const cwd = workspaceId ? this.workspace.resolveReadCwd(workspaceId, false) : undefined;
           const owner = acpSettingsOwner(workspace, params.owner);
           const action = op === "acp.discoverModels" ? "models" : params.action;
-          if (action !== "models" && action !== "inspect" && action !== "refresh") throw new Error("Unknown ACP runtime action");
+          if (action !== "models" && action !== "inspect" && action !== "prepare" && action !== "refresh") throw new Error("Unknown ACP runtime action");
           const result = await this.agents.acpSettingsOperation(params.agentId, action, owner, cwd, params.force === true);
           if (workspace && (getWorkspaceById(workspace.id)?.organizationId !== workspace.organizationId ||
               getWorkspaceById(workspace.id)?.placement !== workspace.placement)) throw new Error("Workspace ownership changed during discovery");
@@ -10760,11 +10767,14 @@ export class ZerosEngine {
             DESIGN_RECORDINGS_READ_FAILURES_CAPABILITY, DESIGN_RECORDINGS_COLOR_SCHEME_CAPABILITY] : [])] : []),
           CODE_REVIEW_DELETE_CAPABILITY,
           CODE_REVIEW_FILE_EDIT_CAPABILITY,
-          ...(client.kind === "local" ? [WORKSPACE_TITLE_CODE_POINTS_FEATURE] : []),
+          ...(client.kind === "local" ? [WORKSPACE_TITLE_CODE_POINTS_FEATURE, ACP_RUNTIME_PREPARE_CAPABILITY] : []),
           ...(client.kind === "local" && startsCommands() ? [TERMINAL_COMMANDS_CAPABILITY] : []),
         ],
       }),
     );
+    if (client.kind === "local") replayAcpInstalls((agentId, progress) => {
+      client.send(createMessage({ type: "AGENT_INSTALL_PROGRESS", source: "engine", agentId, progress }));
+    });
     // A window that opens while chats work here has to hear of each. It attaches to them and gets what they wait for.
     if (client.kind === "local") for (const prompt of this.activePromptContexts.values())
       if (prompt.chatId && !prompt.cancelledByUser && this.activePromptIsLive(prompt)) client.send(this.turnStateMessage(prompt, "running"));

@@ -12,6 +12,7 @@ import { providerAuthChanged } from "../../../platform/provider-auth-state";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { getOpenCodeModelSelection, setOpenCodeModelSelection } from "../../agent/opencode-model-selection";
 import type { AuthUser } from "../../auth/auth-store";
+import { setInstallProgress } from "../../agent/agent-install-progress";
 import { OpenCodeProviderSettings } from "../opencode-provider-settings";
 import { hydrateProviderPreferences } from "../provider-prefs";
 
@@ -354,4 +355,28 @@ it("keeps the reset dialog actionable when the repair fails", async () => {
   await click("Reset");
   expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe("Couldn’t reset the saved providers. Try again.");
   expect(button("Reset")).toBeTruthy();
+});
+
+it("prepares a cold managed install before starting model discovery", async () => {
+  const capable = { ...bridge, supportsEngineCapability: () => true } as unknown as RuntimeClient;
+  await draw(JSON.stringify(["member", "cold-install"]), true, capable);
+  await click("Configure");
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({
+    op: "acp.runtime", params: expect.objectContaining({ action: "prepare", agentId: "opencode" }),
+  }), 0);
+  expect(discover).toHaveBeenCalledOnce();
+});
+
+it("opens mid-download, follows installation, then reads the installed version", async () => {
+  setInstallProgress("opencode", 40);
+  try {
+    await draw(JSON.stringify(["member", "downloading"]));
+    expect(document.body.textContent).toContain("Downloading OpenCode… 40%");
+    expect(document.body.textContent).not.toContain("Version unavailable");
+    await act(async () => setInstallProgress("opencode", "installing"));
+    expect(document.body.textContent).toContain("Installing OpenCode…");
+    runtime.mockResolvedValue({ executable: "/managed/opencode", version: "2.4.4" });
+    await act(async () => setInstallProgress("opencode", null));
+    expect(document.body.textContent).toContain("Installed 2.4.4");
+  } finally { setInstallProgress("opencode", null); }
 });

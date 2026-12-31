@@ -10,6 +10,15 @@ import {
 const base = { id: "1", timestamp: 0 } as const;
 
 describe("parseBridgeMessage — trust-boundary validation", () => {
+  it("admits only engine install events with a whole percent or a known phase", () => {
+    const event = { ...base, source: "engine", type: "AGENT_INSTALL_PROGRESS", agentId: "opencode" };
+    for (const progress of [null, "downloading", 0, 40, 100, "installing"])
+      expect(safeParseBridgeMessage({ ...event, progress })).toEqual({ ...event, progress });
+    for (const progress of [undefined, -1, 101, 4.5, "40%"])
+      expect(safeParseBridgeMessage({ ...event, progress })).toBeNull();
+    expect(safeParseClientBridgeMessage({ ...event, source: "browser", progress: 40 })).toBeNull();
+  });
+
   it("admits Local queue state before a provider execution exists", () => {
     const frame = { ...base, source: "browser", type: "LOCAL_CHAT_QUEUE_STATE", chatId: "chat", pending: true };
     expect(parseBridgeMessage(frame)).toEqual(frame);

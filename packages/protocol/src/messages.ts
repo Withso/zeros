@@ -988,6 +988,15 @@ export interface AgentSessionUpdateMessage extends BaseMessage {
   chatId?: string;
 }
 
+export const ACP_RUNTIME_PREPARE_CAPABILITY = "acp.runtime.prepare";
+export type AgentInstallProgress = number | "downloading" | "installing" | null;
+
+export interface AgentInstallProgressMessage extends BaseMessage {
+  type: "AGENT_INSTALL_PROGRESS";
+  agentId: string;
+  progress: AgentInstallProgress;
+}
+
 /** Owner-routed, redacted health for one live execution. This is diagnostic
  * state only and cannot grant or replay a boundary capability. */
 export interface AgentBoundaryStatusChangedMessage extends BaseMessage {
@@ -1506,6 +1515,7 @@ export type BridgeMessage =
   | AgentAgentInitializedMessage
   | AgentAuthCompletedMessage
   | AgentSessionUpdateMessage
+  | AgentInstallProgressMessage
   | AgentBoundaryStatusChangedMessage
   | AgentBoundaryPortsChangedMessage
   | AgentBoundaryPortOpenedMessage

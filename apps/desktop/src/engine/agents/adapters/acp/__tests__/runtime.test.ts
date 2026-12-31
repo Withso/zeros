@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { lockOwnerIdentity } from "../../../../../../../../scripts/exclusive-file-lock.mjs";
-import { acpRuntimeLocation, resolveAcpRuntime } from "../runtime";
+import { acpRuntimeLocation, onAcpInstall, resolveAcpRuntime } from "../runtime";
 
 const darwinTool = vi.hoisted(() => ({ run: undefined as
   ((file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>) | undefined,
@@ -227,4 +227,78 @@ it("rejects unsafe archive member paths and cleartext URLs before fetching", asy
     runtime: { ...provider.runtime, targets: { [platform]: { ...provider.runtime.targets[platform]!, archiveUrl: "http://runtime.example/archive" } } },
   })).rejects.toThrow();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("keeps a slow transfer alive on data, shares the current percent and clears it after installation", async () => {
+  const { bytes, integrity } = await archive("2.12.1");
+  const provider = { ...descriptor(integrity), id: "opencode" };
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const fetch = vi.fn(async (_url: string, { signal }: { signal: AbortSignal }) => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      stream = controller;
+      signal.addEventListener("abort", () => controller.error(signal.reason));
+    },
+  }), { headers: { "content-length": String(bytes.length) } }));
+  vi.stubGlobal("fetch", fetch);
+  const updates: unknown[] = [];
+  const off = onAcpInstall((id, progress) => updates.push([id, progress]));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const first = resolveAcpRuntime(provider);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    for (let i = 0; i < 8; i++) {
+      await vi.advanceTimersByTimeAsync(55_000);
+      stream.enqueue(bytes.slice(i, i + 1));
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const end = Math.ceil(bytes.length * 0.6);
+    stream.enqueue(bytes.slice(8, end));
+    await vi.waitFor(() => expect(updates.at(-1)).toEqual(["opencode", 60]));
+    const late = vi.fn();
+    onAcpInstall(late)();
+    expect(late).toHaveBeenCalledWith("opencode", 60);
+    const second = resolveAcpRuntime(provider);
+    await new Promise(resolve => setImmediate(resolve));
+    stream.enqueue(bytes.slice(end));
+    stream.close();
+    await Promise.all([first, second]);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(updates.slice(-2)).toEqual([["opencode", "installing"], ["opencode", null]]);
+  } finally { off(); vi.useRealTimers(); }
+});
+
+it("shows no made-up percent and fails only after a whole silent minute, then retries from scratch", async () => {
+  const { bytes, integrity } = await archive("2.12.1");
+  const provider = { ...descriptor(integrity), id: "antigravity" };
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const fetch = vi.fn(async (_url: string, { signal }: { signal: AbortSignal }) => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      stream = controller;
+      signal.addEventListener("abort", () => controller.error(signal.reason));
+    },
+  })));
+  vi.stubGlobal("fetch", fetch);
+  const updates: unknown[] = [];
+  const off = onAcpInstall((id, progress) => updates.push([id, progress]));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const failed = expect(resolveAcpRuntime(provider)).rejects.toThrow("Couldn’t download Antigravity. Nothing arrived for a minute. Check your connection.");
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(50_000);
+    stream.enqueue(bytes.slice(0, 5));
+    await new Promise(resolve => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(updates.at(-1)).toEqual(["antigravity", "downloading"]);
+    await vi.advanceTimersByTimeAsync(1);
+    await failed;
+    expect(updates.at(-1)).toEqual(["antigravity", null]);
+    fetch.mockResolvedValueOnce(new Response(bytes));
+    await resolveAcpRuntime(provider);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally { off(); vi.useRealTimers(); }
+});
+
+it.each([["ENOSPC", "Not enough space on this Mac"], ["ENOTFOUND", "Check your connection"]])("explains %s without exposing the transport error", async (code, message) => {
+  vi.stubGlobal("fetch", async () => { throw Object.assign(new Error("fetch failed"), { code }); });
+  await expect(resolveAcpRuntime({ ...descriptor("unused"), id: "opencode" })).rejects.toThrow(message);
 });

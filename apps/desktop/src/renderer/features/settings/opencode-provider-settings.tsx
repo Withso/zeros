@@ -20,6 +20,8 @@ import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { useDocumentActive } from "../../state/use-document-active";
 import { useRecoveringRead } from "../../state/use-recovering-read";
+import { prepareAgentRuntime } from "../agent/session-admission-policy";
+import { useInstallLabel } from "../agent/agent-install-progress";
 import { AgentIcon } from "../agent/agent-icon";
 import { getOpenCodeModelSelection, getOpenCodeSelectedModels, setOpenCodeModelSelection, subscribeOpenCodeModelSelection } from "../agent/opencode-model-selection";
 import { getKnownPersonalOrganizationIds } from "../team/organization-membership-history";
@@ -52,7 +54,6 @@ const modelCatalog = new KeyedAsyncCache<AdvertisedModel[]>();
 const docs = "https://opencode.ai/docs/";
 const MODEL_MAX_AGE_MS = 60 * 60_000;
 const RUNTIME_TIMEOUT_MS = 30_000;
-// A cold discovery can wait for the installer's five-minute download.
 const MODEL_DISCOVERY_TIMEOUT_MS = 360_000;
 const upgradeNotice = `Update your custom OpenCode to ${OPEN_CODE_MINIMUM_VERSION} or newer.`;
 const executablePreferenceKey = JSON.stringify(["providers", "opencode", "executable_path"]);
@@ -122,6 +123,10 @@ async function readInstallation(bridge: RuntimeClient | null, key: string, actio
 async function discoverModels(bridge: RuntimeClient | null, key: string, force?: true) {
   const { revision, ...scope } = JSON.parse(key) as DiscoveryScope;
   const models = await withSavedExecutable(scope, async () => {
+    if (bridge && !scope.executablePath) {
+      await prepareAgentRuntime(bridge, null, "opencode", scope.checkout?.id);
+      checkExecutablePath(scope);
+    }
     const result = await localRequest(bridge, scope, "acp.discoverModels", { force }) as { models: AdvertisedModel[] };
     if (providerKeys.peekSnapshot(inventoryKey).data?.revision !== revision)
       throw new Error("The configured providers changed.");
@@ -156,6 +161,11 @@ function LocalOpenCodeSettings({ owner, bridge }: { owner: string; bridge: Runti
   }, [native]);
   const scope: RuntimeScope = { owner, checkout: localCheckout(workspace, owner), executablePath: override };
   const installationKey = JSON.stringify(scope);
+  const installLabel = useInstallLabel("opencode");
+  const installing = !!installLabel && !override;
+  useEffect(() => {
+    if (installing) return () => installations.invalidate(installationKey);
+  }, [installing, installationKey]);
   const runtime = useRecoveringRead(installations, installationKey, key => readInstallation(bridge, key, "inspect"), {
     connected, maxAgeMs: 30_000,
   });
@@ -225,7 +235,7 @@ function LocalOpenCodeSettings({ owner, bridge }: { owner: string; bridge: Runti
           <SkeletonLine className="w-32" /><SkeletonLine className="w-24" />
         </div>
       )}
-      <ProviderAdvanced title="OpenCode" version={runtime.data?.version ?? null} executablePath={override}
+      <ProviderAdvanced title="OpenCode" installLabel={installLabel} version={runtime.data?.version ?? null} executablePath={override}
         loading={nativeStatus !== "browser" && runtime.loading}
         error={showRuntimeUpgrade ? upgradeNotice : runtime.error ? "Couldn’t read the installed version. Check the executable path and refresh." : undefined}
         onSavePath={savePath} onDocs={() => shellOpenUrl(docs)}
