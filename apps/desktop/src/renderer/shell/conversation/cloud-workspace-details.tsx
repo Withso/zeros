@@ -116,7 +116,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
         {/* A failed workspace does not sleep: say why it failed instead. */}
         {workspace.status === "failed"
           ? workspace.error?.message && <span className="text-fg2">{workspace.error.message}</span>
-          : <span className="text-fg3">Sleeps after 15 minutes without agent activity. Servers and terminals stop.</span>}
+          : <span className="text-fg3">Sleeps after 5 minutes without activity. Waiting servers and terminals stop.</span>}
       </span>
     ) },
     ...(workspace.setup ? [{ Icon: Wrench, label: "Setup", value: onViewSetupLog ? <span className="inline-flex min-w-0 items-center justify-end gap-1">

@@ -16,7 +16,7 @@ const failed = (errorCode: string, extra: Record<string, unknown> = {}) => cloud
 const card = (workspace: ReturnType<typeof cloudV2Document>) => renderToStaticMarkup(createElement(CloudWorkspaceDetailsCard,
   { workspace, statusLabel: "Failed", resources: null, changing: false, onChange: vi.fn() }));
 
-const IDLE_HINT = "Sleeps after 15 minutes without agent activity. Servers and terminals stop.";
+const IDLE_HINT = "Sleeps after 5 minutes without activity. Waiting servers and terminals stop.";
 
 it("explains idle sleep in Cloud status", () => {
   expect(card({ ...failed(""), status: "stopped", error: null })).toContain(IDLE_HINT);
