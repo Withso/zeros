@@ -14,6 +14,8 @@ export interface IsolatedPty {
   onData(cb: (data: string) => void): void;
   /** Asks the shell itself to end its command. Absent: only a key reaches it. */
   terminate?(): void;
+  /** Ends what its command left, for a shell that said the command's end without that. `before`: `TerminalCommand.before`. */
+  rest?(before: number | undefined): void;
   /** Ends it with everything it started, at once. Absent: `kill` does. */
   force?(): void;
   onExit(cb: (code?: number | null) => void): void;
@@ -378,12 +380,9 @@ export class HostTerminals {
   private stopCommand(session: Active, why: true | "unattended" = true) {
     if (!session.started || session.gone) return;
     const { pty } = session, write = (data: string) => { try { pty.write(data); } catch { /* it is over */ } };
-    let pressed = false;
-    // The terminal shows the key, so it is pressed once.
-    const press = () => { if (!pressed) write(TERMINAL_COMMAND_STOP_KEY); pressed = true; };
     stopTerminalCommand(session.started.command, {
-      signal: () => { try { if (pty.terminate) pty.terminate(); else press(); } catch { /* it is over */ } },
-      write, kill: () => {
+      signal: () => { try { if (pty.terminate) pty.terminate(); else write(TERMINAL_COMMAND_STOP_KEY); } catch { /* it is over */ } },
+      write, rest: before => pty.rest?.(before), kill: () => {
         if (session.gone) return;
         if (!pty.force) this.end(session);
         else try { pty.force(); } catch { /* only onExit confirms shutdown */ }

@@ -2,7 +2,7 @@ import { linuxWorkload } from "./linux-workload";
 import { shellIdle, terminalMark } from "./terminal-activity";
 import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { commandShell, commandShellLaunch, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
+import { commandShell, commandShellLaunch, endCommandPrograms, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
 import { buildLoginArgs, pickShell } from "../pty/shell-setup";
 import { endTerminalPrograms } from "../pty/terminal-programs";
 import { spawnPty } from "./host-pty";
@@ -47,7 +47,7 @@ export const accountShell = (github: Pick<HostGithubCommands, "terminal"> | null
       force = setTimeout(() => { everything(); pty.kill(signal); }, 2_000).unref();
       pty.kill("SIGHUP");
     },
-    terminate: () => pty.kill(TERMINAL_COMMAND_STOP_SIGNAL), force: everything,
+    terminate: () => pty.kill(TERMINAL_COMMAND_STOP_SIGNAL), rest: before => endCommandPrograms(pty.pid, before), force: everything,
     onData: receive => pty.onData(receive), onExit: end => pty.onExit(({ exitCode, signal }) => end(signal ? null : exitCode)),
   };
 };

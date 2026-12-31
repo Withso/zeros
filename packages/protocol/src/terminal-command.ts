@@ -11,6 +11,8 @@ export const TERMINAL_COMMANDS_CAPABILITY = "terminal-commands-v1";
 export const TERMINAL_COMMAND_MAX = 8_192;
 /** What Ctrl+C didn't end by then is ended for good, with everything it started. */
 export const TERMINAL_COMMAND_STOP_MS = 3_000;
+/** A shell that said TERMINAL_COMMAND_STOPS is well, and only a slow computer needs that long to end the rest. */
+const TERMINAL_COMMAND_STOPS_MS = 10_000;
 /** A shell that says nothing for this long and hasn't run its command doesn't seem busy with the person's files any more. */
 export const TERMINAL_COMMAND_START_MS = 10_000;
 /** Kept of what a command printed, its latest part. */
@@ -40,6 +42,8 @@ export function isTerminalCommandRequest(value: unknown): value is TerminalComma
 
 /** The number of the marks (`terminal-command-shell`). */
 export const TERMINAL_COMMAND_MARK = 7717;
+/** In one of them: a stopped command let go of its shell, which now only ends what is left. Nothing is in front any more. */
+export const TERMINAL_COMMAND_STOPS = "stop";
 
 // ── Its output ──────────────────────────────────────────
 
@@ -87,16 +91,23 @@ export class TerminalCommandOutput {
 export class TerminalCommand {
   private readonly startMark: string;
   private readonly endMark: string;
+  private readonly stopsMark = `${TERMINAL_COMMAND_STOPS}\x07`;
   private phase: "starting" | "running" | "after" = "starting";
   private held = "";
   private stopping: true | "unattended" | undefined;
+  /** Its shell said TERMINAL_COMMAND_STOPS, or is gone: it needs to hear of no stop any more. */
+  stops = false;
+  /** The last program that was started in its terminal before it. What ran there already is not the command's. */
+  before: number | undefined;
+  /** Hears its end. */
+  over?: () => void;
   /** When its shell last said something. */
   private heard = Date.now();
   private readonly kept = new TerminalCommandOutput();
   end: TerminalCommandEnd | undefined;
 
   constructor(token: string) {
-    this.startMark = `\x1b]${TERMINAL_COMMAND_MARK};${token};start\x07`;
+    this.startMark = `\x1b]${TERMINAL_COMMAND_MARK};${token};start`;
     this.endMark = `\x1b]${TERMINAL_COMMAND_MARK};${token};`;
   }
 
@@ -114,7 +125,11 @@ export class TerminalCommand {
       const at = text.indexOf(this.startMark);
       if (at < 0) { this.hold(text, this.startMark, parts); return parts; }
       if (at) parts.push({ data: text.slice(0, at) });
-      text = text.slice(at + this.startMark.length);
+      text = text.slice(at);
+      const mark = /^(\d{0,10})\x07/.exec(text.slice(this.startMark.length)); // eslint-disable-line no-control-regex -- the mark ends with BEL
+      if (!mark) { this.held = text; return parts; }
+      if (mark[1]) this.before = Number(mark[1]);
+      text = text.slice(this.startMark.length + mark[0].length);
       this.phase = "running";
       if (!text) parts.push({ data: "", command: true });
     }
@@ -128,7 +143,13 @@ export class TerminalCommand {
         if (rest.length > code[0].length) parts.push({ data: rest.slice(code[0].length) });
         return parts;
       }
-      if (/^\d{0,3}$/.test(rest)) {
+      if (rest.startsWith(this.stopsMark)) {
+        this.stops = true;
+        text = text.slice(0, at) + rest.slice(this.stopsMark.length);
+        from = at;
+        continue;
+      }
+      if (/^\d{0,3}$/.test(rest) || this.stopsMark.startsWith(rest)) {
         this.print(text.slice(0, at), parts);
         this.held = text.slice(at);
         return parts;
@@ -146,6 +167,7 @@ export class TerminalCommand {
 
   /** The shell is gone. A command that replaced it, or that took its last word, ends with the shell's own code. */
   closed(exitCode: number | null): TerminalCommandPart[] {
+    this.stops = true;
     const parts: TerminalCommandPart[] = [];
     if (this.end) return parts;
     if (this.phase === "running") this.print(this.held, parts);
@@ -200,26 +222,61 @@ export class TerminalCommand {
     this.end = { exitCode, ...(this.stopping ? { stopped: this.stopping } : this.starting ? { unstarted: true } : {}) };
     this.phase = "after";
     parts.push({ end: this.end });
+    this.over?.();
   }
+}
+
+/** What stops the shell of a command. */
+export interface TerminalCommandShell {
+  /** Asks the shell itself to run no further line. */
+  signal?(): void;
+  write(data: string): void;
+  /** Settles once what the shell said until now was read, where that takes its turn. */
+  read?(): Promise<unknown>;
+  /** Ends what the command left in the terminal (`endCommandPrograms`), and nothing that ran there before it. */
+  rest?(before: number | undefined): void;
+  /** Ends the shell with everything in its terminal. */
+  kill(): void;
 }
 
 /**
  * Stops a command: asks its shell to run no further line, presses Ctrl+C, and ends everything there if that didn't help. The
- * shell then ends what the command left running. One that still starts would run it all the same, so that ends at once.
+ * shell then ends what the command left running, or `rest` does. One that still starts would run it all the same, so that ends at once.
  */
-export function stopTerminalCommand(command: TerminalCommand, shell: { signal?(): void; write(data: string): void; kill(): void }, why: true | "unattended" = true): void {
+export function stopTerminalCommand(command: TerminalCommand, shell: TerminalCommandShell, why: true | "unattended" = true): void {
   if (!command.stop(why)) return;
   const later = (ms: number, act: () => void) => {
     const timer: { unref?(): void } | number = setTimeout(() => { if (!command.end) act(); }, ms);
     if (typeof timer === "object") timer.unref?.();
   };
+  /** After what the shell said until then was read, also by an app that was busy. */
+  const thereafter = (ms: number, act: () => void) => later(ms, () => later(0, act));
   if (command.starting) return shell.kill();
+  // A shell that took the key for the person's own says the end without a word of the stop, and so does one whose command was over
+  // just then. Both leave what runs in the background.
+  command.over = () => { if (!command.stops) shell.rest?.(command.before); };
   shell.signal?.();
-  // A key pressed while a shell starts a program can miss the program.
-  later(50, () => shell.write("\x03"));
-  // It leaves out the lines that the key interrupts, and with them what it didn't get to yet.
-  later(150, () => shell.signal?.());
-  later(TERMINAL_COMMAND_STOP_MS, () => shell.kill());
+  // The shell leaves out the lines that the key interrupts, and with them a signal from before the program in front was gone. So it
+  // is told until it says that it heard it.
+  const again = () => later(150, () => { if (!command.stops) { shell.signal?.(); again(); } });
+  again();
+  const lastResort = (ms: number, due: () => boolean) => thereafter(ms, () => {
+    let acts = true;
+    const act = () => { if (acts && !command.end && due()) { command.stops = true; shell.kill(); } acts = false; };
+    if (!shell.read) return act();
+    void shell.read().then(act, act);
+    // Not for long: whoever its output waits for may have gone.
+    later(1_000, act);
+  });
+  // A key pressed while a shell starts a program can miss the program. It is only for that one: a Mac's terminal throws away what
+  // nobody has read yet when the key comes, such as the end from a shell that stops by itself.
+  const key = 50;
+  thereafter(key, () => {
+    if (!command.stops) shell.write("\x03");
+    // From here on, as a busy app may press it late.
+    lastResort(TERMINAL_COMMAND_STOP_MS - key, () => !command.stops);
+    lastResort(TERMINAL_COMMAND_STOPS_MS - key, () => true);
+  });
 }
 
 // ── How long one that nobody opened stays ───────────────

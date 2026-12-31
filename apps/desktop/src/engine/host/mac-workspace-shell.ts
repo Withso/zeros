@@ -1,6 +1,6 @@
 import { shellIdle, terminalMark } from "./terminal-activity";
 import { spawn } from "node:child_process";
-import { TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
+import { endCommandPrograms, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
 import { endTerminalPrograms } from "../pty/terminal-programs";
 import { spawnPty } from "./host-pty";
 import type { IsolatedShell, ShellCommand } from "./terminals";
@@ -56,7 +56,7 @@ export function macWorkspaceShell(): IsolatedShell {
     if (!authorized()) throw new Error("terminal-access-changed");
     const base = options(root), mark = terminalMark();
     const pty = spawnPty(executable, args, { ...base, env: { ...base.env, ...mark }, cols, rows });
-    return { ...readyShell(pty), terminate: () => pty.kill(TERMINAL_COMMAND_STOP_SIGNAL), force: () => endTerminalPrograms(pty.pid), idle: shellIdle(pty.pid, "/bin/bash", mark.ZEROS_TERMINAL) };
+    return { ...readyShell(pty), terminate: () => pty.kill(TERMINAL_COMMAND_STOP_SIGNAL), rest: before => endCommandPrograms(pty.pid, before), force: () => endTerminalPrograms(pty.pid), idle: shellIdle(pty.pid, "/bin/bash", mark.ZEROS_TERMINAL) };
   };
 }
 

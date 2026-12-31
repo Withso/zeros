@@ -7,7 +7,8 @@
  * program as it reads, since a command may look for programs by their arguments. All of ours is called `__zcmd_`, as a terminal
  * of the app has other `__zeros_` things that stay.
  */
-import { TERMINAL_COMMAND_MARK } from "./terminal-command";
+import { execFile } from "node:child_process";
+import { TERMINAL_COMMAND_MARK, TERMINAL_COMMAND_STOPS } from "./terminal-command";
 
 /** Ctrl+Z, for a shell that nothing outside can signal: it suspends the program in front, and so the shell hears it. */
 export const TERMINAL_COMMAND_STOP_KEY = "\x1a";
@@ -20,6 +21,8 @@ export function commandShell(shell: string): "bash" | "zsh" | "fish" | null {
   return /^(bash|zsh|fish)[-.\d]*$/.exec(shell.split("/").pop()!.replace(/^-/, ""))?.[1] as "bash" | "zsh" | "fish" | undefined ?? null;
 }
 
+/** Each letter takes four times its place there, and an argument has an end. */
+const withoutNotes = (text: string) => text.replace(/^ *# .*\n/gm, "");
 const bytes = (text: string) => [...new TextEncoder().encode(text)].map(byte => `\\x${byte.toString(16).padStart(2, "0")}`).join("");
 /** A word that says `text` to bash and zsh, and to nobody else. */
 const hidden = (text: string) => `$'${bytes(text)}'`;
@@ -27,49 +30,73 @@ const hidden = (text: string) => `$'${bytes(text)}'`;
 const fishHidden = (text: string) => [...text].map(letter => letter < "\x80" ? bytes(letter) : `\\U${letter.codePointAt(0)!.toString(16).padStart(8, "0")}`).join("");
 
 /**
- * Ends every program in the terminal of the shell that runs it, wherever a program was started from: asked first, and forced
- * after a second. Linux has /proc and not always ps, macOS only ps. Fails where neither can be seen. It never touches a
- * program outside this terminal, nor the one that leads it.
+ * Ends what a command left in the terminal of the shell $1, wherever it was started from: asked first, and forced after a second.
+ * What ran there already stays, with all that it starts: $2 is the last program from before the command. Linux has /proc and not
+ * always ps, macOS only ps. Fails where neither can be seen. It never touches the shell, a program outside this terminal, nor the
+ * one that leads it.
  */
 const END_PROGRAMS = `
 trap '' INT TERM TSTP
-PATH=/usr/bin:/bin told=' ' turn=0 last=10
+PATH=/usr/bin:/bin shell=$1 before=\${2:-$1} told=' ' turn=0 last=10 here=''
+# Started after $1, and $2 not after it. Programs have rising numbers, which start again at some point.
+between() { if [ $1 -le $3 ]; then [ $2 -gt $1 ] && [ $2 -le $3 ]; else [ $2 -gt $1 ] || [ $2 -le $3 ]; fi; }
 programs() {
-  ids=''
+  all=''
   if [ -r /proc/$$/stat ]; then
-    for at in /proc/$$ /proc/[0-9]*; do
+    for at in /proc/$shell /proc/[0-9]*; do
       { read -r line < "$at/stat"; } 2>/dev/null || continue
       set -- \${line##*) }
-      [ "$at" = /proc/$$ ] && { here=$4; continue; }
-      [ "$4" = "$here" ] && [ "$1" != Z ] && [ "$2" != $$ ] || continue
-      case \${at#/proc/} in $PPID|"$here") ;; *) ids="$ids \${at#/proc/}";; esac
+      [ "$at" != /proc/$shell ] || here=$4
+      [ "$4" = "$here" ] && [ "$1" != Z ] && all="$all \${at#/proc/}:$2"
     done
   else
-    here=$(ps -o tty= -p $$) && list=$(ps -A -o pid= -o ppid= -o stat= -o tty=) || return
-    set -- $here
-    # Without a terminal, "?" would stand for every program that has none.
-    case $1 in *[0-9]) here=$1;; *) return 1;; esac
-    last=7 own=" $$ $PPID "
-    while read -r id from state at; do
-      [ "$at" = "$here" ] || continue
-      case "$state $own" in Z*|*" $id "*) continue;; esac
-      [ "$from" = $$ ] && own="$own$id " && continue
-      [ "$from" != $PPID ] && case "$own" in *" $from "*) continue;; esac
-      ids="$ids $id"
-    done <<END
+    if [ ! "$here" ]; then
+      set -- $(ps -o tty= -p $shell)
+      # Without a terminal, "?" would stand for every program that has none.
+      case $1 in *[0-9]) here=$1;; *) return 1;; esac
+    fi
+    # Of this terminal only, and without its name: a Mac goes through all of /dev for each name that it says.
+    list=$(ps -t "$here" -o pid= -o ppid= -o stat=) || return
+    last=7
+    while read -r id from state; do case $state in Z*) ;; *) all="$all $id:$from";; esac; done <<END
 $list
 END
   fi
+  stays=" $$ " more=1 ids=''
+  while [ $more ]; do
+    more=''
+    for one in $all; do
+      id=\${one%:*}
+      case $stays in *" $id "*) ;; *" \${one#*:} "*) stays="$stays$id " more=1;; *) between $shell $id $before && stays="$stays$id " more=1;; esac
+    done
+  done
+  for one in $all; do
+    id=\${one%:*}
+    case "$stays$shell $here " in *" $id "*) continue;; esac
+    # From outside, the shell goes on meanwhile, and what it starts then is the person's.
+    [ $PPID = $shell ] || case $told in *" $id "*|*" \${one#*:} "*) ;; *) [ $turn = 0 ] && between $before $id $$ || continue;; esac
+    ids="$ids $id"
+  done
   return 0
 }
 while programs || exit 1; [ "$ids" ]; do
   turn=$((turn + 1))
   for id in $ids; do
     if [ $turn -gt $last ]; then kill -KILL $id
-    else case "$told" in *" $id "*) ;; *) told="$told$id "; kill -TERM $id; kill -CONT $id;; esac; fi
+    else case $told in *" $id "*) ;; *) told="$told$id "; kill -TERM $id; kill -CONT $id;; esac; fi
   done 2>/dev/null
   sleep 0.1
 done`;
+
+/** The same from outside, for a command whose end was said and that left its programs. `before`: `TerminalCommand.before`. */
+export function endCommandPrograms(shell: number, before?: number): void {
+  if (process.platform === "win32" || !Number.isSafeInteger(shell) || shell <= 1) return;
+  // Not for ever, where one can't be ended at all. It ignores a polite end itself.
+  execFile("/bin/sh", ["-c", END_PROGRAMS, "sh", String(shell), String(before ?? "")], { cwd: "/", env: {}, timeout: 10_000, killSignal: "SIGKILL" }, () => {});
+}
+
+/** Said right before the command, with the number of the last program from before it. */
+const starts = (mark: (what: string) => string) => `__zcmd_before=$(/bin/sh -c 'echo $$'); builtin printf '${mark("start%s")}' "$__zcmd_before"`;
 
 /** A command may have sent its own output somewhere else. */
 const TERMINAL = "[ -t 0 ] && [ -t 1 ] && [ -t 2 ] || exec <>/dev/tty >&0 2>&0";
@@ -80,31 +107,41 @@ const QUIET = (first: string) => `{ ${first}; builtin set +xv; } 2>/dev/null`;
 /** What the command wants done at the shell's exit is done at a real one, whose code is then the command's. Whatever still runs in
  * the terminal ends after that, as nobody could see or stop it any more. Once the shell is gone, macOS doesn't say what belonged
  * to it. `own`: that the command set something. `leave`: bash says a word when it leaves. Zsh would tell a function nothing about
- * the shell's own, except for this way to set it, which its subshells get as well. */
+ * the shell's own, except for this way to set it, which its subshells get as well. `jobs`: the numbers of what runs in the
+ * background. */
 const EXIT_TRAP = {
-  bash: { set: (text: string) => `builtin trap ${shellQuote(text)} EXIT`, own: 'case $(builtin trap -p EXIT) in ""|*__zcmd_end*) false;; esac', gone: "builtin trap - EXIT",
+  bash: { set: (text: string) => `builtin trap ${shellQuote(text)} EXIT`, own: 'case $(builtin trap -p EXIT) in ""|*__zcmd_end*) false;; esac', gone: "builtin trap - EXIT", jobs: "$(builtin jobs -p)",
     leave: 'builtin eval "set -- $(builtin trap -p EXIT)"; exec 9>&2 2>/dev/null; builtin trap "exec 2>&9 9>&-; ( builtin exit $__zcmd_code ); $3\n__zcmd_programs" EXIT' },
-  zsh: { set: (text: string) => `builtin trap - EXIT; () { setopt localoptions posixtraps; TRAPEXIT() { (( ZSH_SUBSHELL )) || { ${text}; }; }; }`, own: "(( ! ${+functions[TRAPEXIT]} ))", gone: "unfunction TRAPEXIT",
+  zsh: { set: (text: string) => `builtin trap - EXIT; () { setopt localoptions posixtraps; TRAPEXIT() { (( ZSH_SUBSHELL )) || { ${text}; }; }; }`, own: "(( ! ${+functions[TRAPEXIT]} ))", gone: "unfunction TRAPEXIT", jobs: "${${(v)jobstates#*:*:}%%=*}",
     leave: "unsetopt checkjobs monitor; typeset -ga zshexit_functions; zshexit_functions+=(__zcmd_programs)" },
 };
 
-/** For bash and zsh. `letGo`: what else the shell takes back at the end. `again`: the shell that follows one that the command
- * left. */
-const around = (trap: typeof EXIT_TRAP.bash, mark: (what: string) => string, letGo: string, again: string) => `
+/** For bash and zsh. `again`: the shell that follows one that the command left. */
+const around = (trap: typeof EXIT_TRAP.bash, mark: (what: string) => string, again: string, stopKey = false) => `
 __zcmd_flags=$-
-# Ends all others in this terminal.
+# Ends what the command started in this terminal.
 __zcmd_programs() {
-  { /bin/sh -c ${shellQuote(END_PROGRAMS)} || { for __zcmd_job in $(builtin jobs -p); do builtin kill -TERM -- "-$__zcmd_job"; done; builtin wait; }; } 2>/dev/null
+  { /bin/sh -c ${shellQuote(END_PROGRAMS)} sh $$ "\${__zcmd_before-}" || for __zcmd_how in "kill -TERM -- -" "wait "; do
+    for __zcmd_job in ${trap.jobs}; do
+      { [ "$__zcmd_job" -gt $$ ] && [ "$__zcmd_job" -le "\${__zcmd_before:-0}" ]; } || builtin eval "builtin $__zcmd_how$__zcmd_job"
+    done
+  done; } 2>/dev/null
 }
 __zcmd_end() {
   # Whoever stops it may still send the signal, which would end a shell that has no word for it.
-  { builtin set +euxv; builtin trap : USR2; ${letGo}; } 2>/dev/null
+  { builtin set +euxv; builtin trap : USR2; ${stopKey ? "builtin trap - DEBUG TSTP; builtin set +T" : ":"}; } 2>/dev/null
   if [ "\${__zcmd_stop-}" ]; then
     __zcmd_code=130
+    # Heard once is enough: it would cut the wait for what the command left short.
+    builtin trap "" USR2
+    { builtin printf '${mark(TERMINAL_COMMAND_STOPS)}' >/dev/tty; } 2>/dev/null
     # A program that doesn't end keeps the end from being said, and is then ended with this shell.
     __zcmd_programs
+    builtin trap : USR2
   fi
   if ${trap.own}; then
+    # All that is left goes with the shell.
+    __zcmd_before=''
     [ -z "\${__zcmd_stop-}" ] || builtin trap "" INT
     # One within that comes before what would follow. Zsh goes on to it all the same.
     function exit { { __zcmd_last=$?; [ "\${BASH_SUBSHELL-1}" != 0 ] || __zcmd_programs; ( builtin exit $__zcmd_last ); } 2>/dev/null; builtin exit "$@" 2>/dev/null; }
@@ -118,11 +155,10 @@ __zcmd_end() {
   builtin printf '${mark("%s")}' "$(( __zcmd_code & 255 ))"
   for __zcmd_flag in e u x v; do case $__zcmd_flags in *$__zcmd_flag*) builtin set -$__zcmd_flag;; esac; done
 }
-# Interrupted by a key, or by a stop. The signal can get lost with the lines that are left out, and comes once more.
+# Interrupted by a key, or by a stop. The signal can get lost with the lines that are left out, and comes again.
 __zcmd_interrupted() {
   __zcmd_code=130
-  builtin trap '__zcmd_stop=1' USR2
-  [ "\${__zcmd_stop-}" ] || /bin/sh -c 'trap "" INT TSTP; sleep 0.3'
+  [ "\${__zcmd_stop-}" ] || { builtin trap '__zcmd_stop=1; builtin trap "" USR2' USR2; ${stopKey ? "builtin trap __zcmd_stop=1 TSTP; builtin set +m; " : ""}/bin/sh -c 'trap "" INT TSTP; sleep 0.3'; }${stopKey ? "\n  builtin set -m" : ""}
 }
 __zcmd_again() { ${again}; }
 # In a way that has no trouble with an alias of that name.
@@ -138,10 +174,10 @@ const ZSH_PLACES = [1, 2, 3, 4, 5, 6];
 
 /** `prompt`: read as the first of its files, or run by a shell that ends with it. */
 function zshText(mark: (what: string) => string, again: string, prompt: boolean): string {
-  const run = `${around(EXIT_TRAP.zsh, mark, ":", again)}
+  const run = `${around(EXIT_TRAP.zsh, mark, again)}
 TRAPUSR2() { [ -z "\${__zcmd_stop-}" ] || return 0; __zcmd_stop=1; return 143; }
 {
-  builtin printf '${mark("start")}'
+  ${starts(mark)}
   builtin eval "${prompt ? `{ builtin disown ${ZSH_PLACES.map(place => `%${place}`).join(" ")}; } 2>/dev/null; ` : ""}$__zcmd_command"
   ${QUIET("__zcmd_code=$?")}
 } always {
@@ -184,16 +220,16 @@ __zcmd_unhook() {
   case $(__zcmd_kind) in *'=""') builtin unset PROMPT_COMMAND;; esac
 }
 __zcmd_unhook
-${around(EXIT_TRAP.bash, mark, stopKey ? "builtin trap - DEBUG TSTP; builtin set +T" : ":", again)}
-# An older bash ends with a signal that it got back.
-__zcmd_term='__zcmd_stop=1; [ -z "$(builtin trap -p INT)" ] || builtin trap - INT; builtin kill -INT $$'
+${around(EXIT_TRAP.bash, mark, again, stopKey)}
+# Heard once is enough: said again, it would interrupt what follows. An older bash ends with a signal that it got back.
+__zcmd_term='__zcmd_stop=1; builtin trap "" USR2; [ -z "$(builtin trap -p INT)" ] || builtin trap - INT; builtin kill -INT $$'
 builtin trap "$__zcmd_term" USR2
 ${stopKey ? `# The key suspends the program in front, which the shell sees before its next one.
 builtin trap "$__zcmd_term" TSTP; builtin trap '{ [ $? != 148 ]; } 2>/dev/null || { builtin trap - DEBUG; builtin eval "$__zcmd_term"; }' DEBUG; builtin set -T` : ""}
 # A command that is interrupted ends at the next prompt, before anything else there.
 __zcmd_own=\${PROMPT_COMMAND-} __zcmd_was=$(__zcmd_kind)
 PROMPT_COMMAND=$__zcmd_hook\${__zcmd_own:+$'\\n'$__zcmd_own}
-builtin printf '${mark("start")}'
+${starts(mark)}
 case $__zcmd_was in
 "declare -x"*) # What it starts gets the person's own.
   PROMPT_COMMAND=$__zcmd_own builtin eval '{ builtin eval "$__zcmd_command"; ${QUIET('__zcmd_code=$? __zcmd_new=("${PROMPT_COMMAND[@]}")')}; }'
@@ -241,17 +277,24 @@ function __zcmd_end
   function __zcmd_term --on-signal USR2; end
   if set -q __zcmd_stop
     set code 130
-    /bin/sh -c '${END_PROGRAMS.replace(/[\\']/g, "\\$&")}' 2>/dev/null
+    printf '${mark(TERMINAL_COMMAND_STOPS)}' >/dev/tty
+    if not /bin/sh -c '${END_PROGRAMS.replace(/[\\']/g, "\\$&")}' sh $fish_pid $__zcmd_before 2>/dev/null
+      set -l left
+      for id in (jobs -p | string match -r '^\\d+$'); test $id -gt $fish_pid -a $id -le "0$__zcmd_before"; or set -a left $id; end
+      test -n "$left"; and kill $left; and wait $left
+    end
   end
   printf '${mark("%s")}' $code >/dev/tty
   status job-control interactive
-  set -e __zcmd_stop; set -e __zcmd_command
+  set -e __zcmd_stop; set -e __zcmd_before; set -e __zcmd_command
   functions -e __zcmd_end
 end
 # Whatever else let go of the lines.
 function __zcmd_left --on-event fish_prompt; __zcmd_end; end
-function __zcmd_term --on-signal USR2; set -g __zcmd_stop 1; kill -INT $fish_pid; end
-printf '${mark("start")}' >/dev/tty
+# Heard once is enough: said again, it would interrupt what follows.
+function __zcmd_term --on-signal USR2; set -q __zcmd_stop; and return; set -g __zcmd_stop 1; kill -INT $fish_pid; end
+set -g __zcmd_before (/bin/sh -c 'echo $$')
+printf '${mark("start%s")}' "$__zcmd_before" >/dev/tty
 ${leaves ? 'if test -n "$__zcmd_file"; source $__zcmd_file; else; set -e __zcmd_file; eval $__zcmd_command; end' : "eval $__zcmd_command"}`;
 
 /** A place that only this account reads, for a moment. */
@@ -301,11 +344,11 @@ export function commandShellLaunch(shell: string, args: readonly string[], comma
   const again = [shell, ...start].map(shellQuote).join(" ");
   if (kind === "fish") {
     const leaves = /\b(exit|return)\b/.test(command);
-    const own = [...start, "--init-command", `set -g __zcmd_command ${fishHidden(command)}; eval ${fishHidden(fishText(mark, leaves))}`, "--init-command", "__zcmd_end"];
+    const own = [...start, "--init-command", `set -g __zcmd_command ${fishHidden(command)}; eval ${fishHidden(withoutNotes(fishText(mark, leaves)))}`, "--init-command", "__zcmd_end"];
     return leaves ? { file: "/bin/sh", args: ["-c", FISH_FILES, "sh", shell, ...own] } : { file: shell, args: own };
   }
   // After its own, so that nothing of it is quoted twice.
-  const file = (text: string) => `__zcmd_command=${hidden(command)}\nbuiltin eval ${hidden(text)}`;
+  const file = (text: string) => `__zcmd_command=${hidden(command)}\nbuiltin eval ${hidden(withoutNotes(text))}`;
   if (kind === "zsh") return { file: "/bin/sh", args: ["-c", ZSH_FILES, "sh", ...[true, false].map(prompt => file(zshText(mark, `exec ${again}`, prompt))), shell, ...start] };
   if (kind !== "bash") return null;
   const files = args.includes("-l") ? "login" : args.includes("--norc") ? null : "interactive";

@@ -24,7 +24,7 @@ class Shell implements TerminalProcess {
   /** What a program that looks through the arguments doesn't see. */
   get text() { return this.options.args.join("\n").replace(/\\x([0-9a-f]{2})/g, (_, code: string) => String.fromCharCode(Number.parseInt(code, 16))); }
   get token() { return /7717;([0-9a-f]{32});start/.exec(this.text)![1]!; }
-  start() { this.data(`Welcome\r\n\x1b]7717;${this.token};start\x07`); }
+  start() { this.data(`Welcome\r\n\x1b]7717;${this.token};start4711\x07`); }
   print(data: string) { this.data(data); }
   finish(code: number) { this.data(`\x1b]7717;${this.token};${code}\x07$ `); }
   leave(code: number) { this.exit({ exitCode: code }); }
@@ -44,10 +44,10 @@ async function setup(options: Partial<ConstructorParameters<typeof Terminals>[1]
   const { scope, root } = await repositoryFixture(), shells: Shell[] = [];
   let opens: Promise<void> | undefined;
   const hold = () => { let open!: () => void; opens = new Promise<void>(resolve => { open = resolve; }); return open; };
-  const notices: BridgeMessage[] = [], ended: number[] = [], terminated: number[] = [];
+  const notices: BridgeMessage[] = [], ended: number[] = [], terminated: number[] = [], rested: [number, number | undefined][] = [];
   const service = new Terminals(scope, { spawn: async spawn => { const shell = new Shell(5_000_000 + shells.length, spawn); shells.push(shell); await opens; return shell; },
     mirror: () => new Screen() as unknown as TerminalMirror,
-    broadcast: message => { notices.push(message); }, terminate: pid => { terminated.push(pid); }, end: pid => { ended.push(pid); }, ...options });
+    broadcast: message => { notices.push(message); }, terminate: pid => { terminated.push(pid); }, rest: (pid, before) => { rested.push([pid, before]); }, end: pid => { ended.push(pid); }, ...options });
   services.push(service);
   const window = (id: string) => {
     const frames: BridgeMessage[] = [], client: AppClient = { id, send: async message => { frames.push(message); } };
@@ -62,7 +62,7 @@ async function setup(options: Partial<ConstructorParameters<typeof Terminals>[1]
       end: (sessionId: string) => data().find(message => message.sessionId === sessionId && message.commandEnd)?.commandEnd,
     };
   };
-  return { service, scope, root, hold, shells, notices, ended, terminated, window };
+  return { service, scope, root, hold, shells, notices, ended, terminated, rested, window };
 }
 
 it("starts the workspace's own shell with the command, which only its viewers and no list know", async () => {
@@ -135,7 +135,7 @@ it("is a normal terminal once it is shown, with its screen and the command's lat
 });
 
 it("stops the command alone, and everything in its terminal when that doesn't help", async () => {
-  const { service, shells, ended, terminated, window } = await setup(), one = window("one");
+  const { service, shells, ended, terminated, rested, window } = await setup(), one = window("one");
   await one.run("a"); await one.run("b");
   for (const shell of shells) shell.start();
   await service.flush();
@@ -147,6 +147,32 @@ it("stops the command alone, and everything in its terminal when that doesn't he
   shells[0]!.finish(130); await service.flush();
   vi.advanceTimersByTime(3_000); await service.flush();
   expect(ended).toEqual([shells[1]!.pid]);
+  // The first one ended without a word of the stop, so what it left is ended from outside.
+  expect(rested).toEqual([[shells[0]!.pid, 4711]]);
+  expect([one.end("a"), one.end("b")]).toEqual([{ exitCode: 130, stopped: true }, { exitCode: null, stopped: true }]);
+});
+
+it.each([true, false])("ends a stopped shell for good only after what it said was read, and doesn't wait for that forever: %s", async arrive => {
+  const { service, shells, ended, window } = await setup(), one = window("one"), slow = window("slow");
+  await one.run("a"); await one.run("b");
+  for (const shell of shells) shell.start();
+  await service.flush();
+  let arrives = () => {};
+  for (const sessionId of ["a", "b"]) await slow.send("PTY_CREATE", { sessionId, command: { attach: true } });
+  slow.client.send = () => new Promise<void>(resolve => { const last = arrives; arrives = () => { last(); resolve(); }; });
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  for (const sessionId of ["a", "b"]) await one.send("PTY_KILL", { sessionId, stop: true });
+  for (const shell of shells) shell.print("bye\r\n");
+  // Said in time, and still waits for its turn.
+  shells[0]!.finish(130);
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  await turn(); vi.advanceTimersByTime(3_100); await turn();
+  expect(ended).toEqual([]);
+  if (arrive) { arrives(); await turn(); }
+  else vi.advanceTimersByTime(1_000);
+  expect(ended).toEqual(arrive ? [shells[1]!.pid] : shells.map(shell => shell.pid));
+  slow.client.send = async () => {};
+  arrives(); await service.flush();
   expect([one.end("a"), one.end("b")]).toEqual([{ exitCode: 130, stopped: true }, { exitCode: null, stopped: true }]);
 });
 
