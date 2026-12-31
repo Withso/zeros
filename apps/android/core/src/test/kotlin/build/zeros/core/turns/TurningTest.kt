@@ -1,5 +1,6 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.ViewerAsk
 import build.zeros.core.turns.Entry.Call.Status
 import build.zeros.core.turns.Story.Companion.fields
 import kotlinx.serialization.json.JsonObject
@@ -61,6 +62,23 @@ class TurningTest {
                 .filterIsInstance<Turning>()
                 .map { it.what },
         )
+    }
+
+    @Test
+    fun `a viewer can read a pending review without it becoming the latest answer`() {
+        val plan = ViewerAsk.Review("review", "Proposed changes")
+        for (isTool in listOf(true, false)) {
+            val story =
+                Story(LiveState(viewerPlan = plan)).apply {
+                    asks("first")
+                    says("Finished.")
+                    asks("next")
+                    if (isTool) calls("switch_mode", plan.id, status = Status.Running) else says(plan.text, plan.id)
+                }
+            val items = story.page().items
+            assertEquals(plan.text, items.filterIsInstance<Said>().last().text)
+            assertEquals(listOf("Finished."), items.filterIsInstance<TurnEnd>().map { it.answer })
+        }
     }
 
     @Test

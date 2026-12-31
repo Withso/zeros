@@ -120,7 +120,7 @@ private fun GroupLine(
     files: ChangedFiles?,
 ) {
     PressedLine({ onOpen(group.id) }) {
-        LineWords(LocalResources.current.words(group, files), ZerosColors.fg2)
+        LineWords(LocalResources.current.words(group, files), if (files == null) ZerosColors.fg2 else ZerosColors.fg3)
         if (files != null && (files.additions != null || files.deletions != null)) {
             Text(changedLines(files.additions, files.deletions), Modifier.padding(start = 8.dp), style = ZerosType.text)
         }
