@@ -413,7 +413,7 @@ export const DashboardListRow = forwardRef<
       {display.cost && (
         <td className={cn(OPTION_CELL_CLS, HIDE_UNDER_560_CLS)}>
           <span className={cn(OPTION_CLS, "text-fg3 text-3xxs tabular-nums")}>
-            <DashboardCost />
+            <DashboardCost workspace={w} active={active} />
           </span>
         </td>
       )}

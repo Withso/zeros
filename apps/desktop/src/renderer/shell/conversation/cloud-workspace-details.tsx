@@ -25,6 +25,7 @@ import { cloudStartOperation, cloudWorkspaceCanStop, cloudWorkspaceRunsAsViewer 
 import { useMyUserId } from "../../platform/team-sharing-state";
 import { renameSharedCloudWorkspace } from "../../state/team-sharing-actions";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
+import { formatAgentCost } from "../../shared/lib/format-agent-cost";
 import { workspaceNumberName } from "../../shared/lib/workspace-name";
 import { WorkspaceIdentityLabel, WorkspaceIdentityTrigger, useWorkspaceDetailsOpen } from "./workspace-identity";
 import { WorkspaceTitle } from "./workspace-title";
@@ -124,7 +125,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
     </span> : setupLabel(workspace.setup) }] : []),
     // Same rounding as a turn's usage card.
     ...(workspace.agentCost ? [{ Icon: CircleDollarSign, label: "Agent cost",
-      value: `$${workspace.agentCost.totalUsd.toFixed(2)}${workspace.agentCost.estimated ? " · estimated" : ""}` }] : []),
+      value: `${formatAgentCost(workspace.agentCost.totalUsd)}${workspace.agentCost.estimated ? " · estimated" : ""}` }] : []),
     ...(resources ? [
       { Icon: Cpu, label: "CPU", value: `${resources.cpu.cores} ${resources.cpu.cores === 1 ? "core" : "cores"} · ${formatPercent(resources.cpu.usedPercent)}` },
       { Icon: MemoryStick, label: "Memory", value: `${formatBytes(resources.memory.totalBytes)} · ${formatPercent(resources.memory.usedPercent)}` },
