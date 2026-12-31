@@ -1,5 +1,6 @@
 package build.zeros.android
 
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
@@ -132,6 +133,45 @@ class CreateSendFlowTest {
         await("And the tests")
         text(words).assertIsDisplayed()
         assertEquals(1, app.cloud.requests.count { it.route == create })
+    }
+
+    @Test
+    fun aSecondTouchAfterSendDoesNotStopTheNewWorkspace() {
+        val stop = "POST /v1/cloud-v2/workspaces/{id}/stop"
+
+        fun checks() =
+            app.cloud.requests.count {
+                it.route == "GET /v1/cloud-v2/workspaces/{id}" &&
+                    workspace.id in it.ids
+            }
+        receipt()
+        app.cloud.routes[stop] = {
+            workspace.state = WorkspaceState.Failed
+            workspace.errorCode = "cloud_create_stopped"
+            buildJsonObject { put("workspace", workspace.document()) }
+        }
+        open()
+        app.closeKeyboard()
+        val sent = compose.touch(send().fetchSemanticsNode().boundsInWindow.center, SystemClock.uptimeMillis())
+        val button = compose.onNodeWithContentDescription("Stop the agent")
+        app.waitUntil { button.isDisplayed() && checks() > 0 }
+        val point = button.fetchSemanticsNode().boundsInWindow.center
+        val before = checks()
+        // The second touch reaches a different field, even if drawing it took longer than the tap interval.
+        val released = compose.touch(point, sent + 180)
+        compose.mainClock.advanceTimeBy(6000)
+        app.waitUntil { checks() > before }
+        val pending = checkNotNull(saved()).pending.values.single()
+        assertTrue(pending.active && !pending.stopped)
+        assertEquals(0, app.cloud.requests.count { it.route == stop })
+        assertEquals(1, app.cloud.requests.count { it.route == create })
+        compose.touch(point, released + 600)
+        await("Stopped, nothing was made")
+        assertEquals(1, app.cloud.requests.count { it.route == stop })
+        assertTrue(
+            app.cloud.prompts.sent
+                .isEmpty(),
+        )
     }
 
     @Test
