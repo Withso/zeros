@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         AccountScreen(
                             home = open.home,
+                            sessions = open.sessions,
                             person = person,
                             isSigningOut = isBusy,
                             onSignOut = model::signOut,

@@ -92,6 +92,7 @@ nonisolated struct SessionPageBuilder {
         var switches = SessionLineReader.Switches()
         var live: SessionLive?
         for stretch in scope.stretches {
+            let firstItem = feed.items.count
             let isWorking = scope.isWorking && stretch == scope.stretches.last
             let isOver = !isWorking || stretch.endedAt != nil || (inputs.waitsForTasks && !scope.isHelper)
             let shown = Set(stretch.rows.filter { memory.shown(scope.rows[$0]) != nil })
@@ -105,8 +106,18 @@ nonisolated struct SessionPageBuilder {
             if !isOver, scope.isHelper || !inputs.waitsForYou, let last = stretch.rows.last, isWritten(scope.rows[last]) { place.writing = last }
             for index in stretch.rows { read(scope.rows[index], at: index, of: scope, &place, &todos, into: &feed) }
             if isWorking { live = self.live(scope, place, isOver: isOver, &feed) }
+            feed.close()
+            if !isWorking, let turn = stretch.turn {
+                let rows = scope.rows[stretch.rows]
+                let summary = rows.first?.fields["turnSummary"]?.objectValue
+                guard summary?["status"]?.text != "running",
+                      summary?["files"]?.arrayValue != nil || (place.answers.last != nil && !inputs.partialTurns.contains(turn)),
+                      !rows.contains(where: { $0.fields["steeredTurnId"]?.text.map { $0 != turn } == true }),
+                      let files = SessionTurnFiles(TurnChangeReader.files(opening: rows.first, rows: rows.dropFirst())) else { continue }
+                let group = feed.lastGroup(for: turn, since: firstItem, files: files)
+                page.changes[group] = files
+            }
         }
-        feed.close()
         if scope.isWorking, scope.stretches.isEmpty { return SessionLive(text: SessionStepWords.thinking, since: scope.startedAt) }
         return live
     }
@@ -137,9 +148,14 @@ nonisolated struct SessionPageBuilder {
                 return
             }
         }
-        if let line = SessionLineReader.text(row) { return feed.add(.line(SessionLine(id: row.id, text: line))) }
+        if let line = SessionLineReader.change(row, afterApproval: feed.afterApproval(inputs.approvedPlans)) {
+            return feed.add(.line(line))
+        }
+        if row.kind == "mode_switch" || row.toolKind == "harness_switch" { return }
         if SessionLineReader.isCompaction(row) {
-            if let line = SessionLineReader.compaction(row, working: place.isWorking) { feed.add(.line(line)) }
+            // Stop owns the main chat’s running line until the worker settles.
+            let working = place.isWorking && (scope.isHelper || !inputs.stopping)
+            if let line = SessionLineReader.compaction(row, working: working) { feed.add(.line(line)) }
             return
         }
         switch row.kind {
@@ -200,7 +216,8 @@ nonisolated struct SessionPageBuilder {
     // MARK: Questions, plans and tools
 
     private mutating func ask(_ row: SessionRow, isPast: Bool, into feed: inout SessionFeed) {
-        if !SessionAnsweredQuestion.all(in: row.fields).isEmpty { return feed.add(.answered(row)) }
+        let answers = SessionAnsweredQuestion.all(in: row.fields)
+        if !answers.isEmpty { return feed.add(.answered(id: row.id, items: answers)) }
         // While it waits it stands above the field.
         guard isPast, let first = row.fields["questions"]?.arrayValue?.first?.objectValue?.words("prompt", "question"),
               let words = SessionStepWords.firstLine(first) else { return }
@@ -214,7 +231,8 @@ nonisolated struct SessionPageBuilder {
             return
         }
         if row.toolKind == "question" {
-            if !SessionAnsweredQuestion.all(in: row.fields).isEmpty { feed.add(.answered(row)) }
+            let answers = SessionAnsweredQuestion.all(in: row.fields)
+            if !answers.isEmpty { feed.add(.answered(id: row.id, items: answers)) }
             return
         }
         if row.toolKind == "budget_stop" {

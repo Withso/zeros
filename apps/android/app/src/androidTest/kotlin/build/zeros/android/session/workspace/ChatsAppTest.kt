@@ -650,9 +650,7 @@ class ChatsAppTest {
         waitForNewChat()
         app.cloud.isOnline = false
         send("Look at the loader")
-        compose.onNode(hasSetTextAction()).performTextInput("And at the rows")
-        compose.onNodeWithContentDescription("Send").performClick()
-        waitFor("2 queued messages")
+        send("And at the rows")
         tapMore("Close chat")
         waitFor("2 messages aren’t sent yet. Delete them and close?")
         save("unsent")
@@ -671,7 +669,7 @@ class ChatsAppTest {
         openMenu()
         compose.onNode(hasText("New chat") and isRow).performClick()
         waitForChat("New chat")
-        waitFor("2 queued messages")
+        app.waitUntil { isSaid("Look at the loader") && isSaid("And at the rows") }
         compose.onNode(hasSetTextAction()).assertIsNotFocused()
 
         app.cloud.isOnline = true

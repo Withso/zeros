@@ -7,33 +7,16 @@ struct SessionPlanRecord: View {
     @State private var opened = false
 
     var body: some View {
-        Button { opened = true } label: { words }
-            .buttonStyle(.plain)
+        Button { opened = true } label: { SessionDisclosureLine(title: title) }
+            .modifier(SessionLineButton(height: 28))
+            .accessibilityLabel(Text(verbatim: title))
             .accessibilityHint("Opens the whole plan")
             .accessibilityIdentifier("plan-record")
             .sheet(isPresented: $opened) { SessionPlanSheet(plan: plan) }
     }
 
-    private var words: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            if let approved {
-                Image(approved ? "lucide-check" : "lucide-x").font(.callout).foregroundStyle(ZerosColor.secondary)
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                if let approved {
-                    (approved ? Text("Plan approved") : Text("Plan rejected")).boardFont(15).foregroundStyle(ZerosColor.secondary)
-                }
-                Text(verbatim: plan.title).boardFont(16, relativeTo: .callout).foregroundStyle(ZerosColor.ink)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            RowChevron()
-        }
-        .padding(.horizontal, 14).padding(.vertical, 12)
-        .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
-        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(ZerosColor.ink.opacity(0.08), lineWidth: 0.5) }
-        .contentShape(.rect)
-        .accessibilityElement(children: .combine)
+    private var title: String {
+        guard let approved else { return plan.title }
+        return approved ? String(localized: "Plan approved") : String(localized: "Plan rejected")
     }
 }

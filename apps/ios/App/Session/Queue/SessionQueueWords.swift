@@ -7,11 +7,14 @@ nonisolated struct SessionQueueWords: Equatable {
     let title: String
     /// Why the messages wait, or what makes room when no more fit.
     let line: String
-    /// `line` is more than the usual wait for the agent, so it stands there even where the card has only one line for it.
     let isReason: Bool
     let loads: Bool
     let isBad: Bool
     let button: String?
+
+    static func blocks(_ face: SendQueueFace, isFull: Bool) -> Bool {
+        face.wait != .agent || (isFull && face.count >= ChatSendQueue.limit)
+    }
 
     /// `why`: the words for a refusal. `isFull`: no further message may wait.
     init(_ face: SendQueueFace, why: String?, isFull: Bool) {
@@ -20,7 +23,7 @@ nonisolated struct SessionQueueWords: Equatable {
         // the twenty is on its way the card holds fewer, and then there is room in a moment.
         let full = isFull && face.count >= ChatSendQueue.limit && face.action == nil && !face.isBad
         line = full ? String(localized: "Send or delete one before you add more.") : Self.reason(face.wait, why: why)
-        isReason = full || face.wait != .agent
+        isReason = Self.blocks(face, isFull: isFull)
         loads = face.loads && !full
         isBad = face.isBad
         button = face.wait == .refused(ChatSendQueue.missingModel) ? String(localized: "Choose a model") : face.action.map(Self.button)

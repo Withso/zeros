@@ -354,13 +354,17 @@ class AnswerFlowTest : AboveFlow() {
         assertEquals("How about this?", prompt.shown)
     }
 
+    private fun choosePlan() {
+        press("Opus 5.6")
+        press("Full access")
+        press("Plan, Reads and plans, changes nothing")
+    }
+
     @Test
     fun aSideChatCanBranchAgainWithoutRepeatingTheEarlierHandoff() {
         open()
         field.performClick()
-        waitFor(hasText("Full access"))
-        compose.onNodeWithText("Full access").performClick()
-        compose.onAllNodesWithText("Reads and plans, changes nothing", useUnmergedTree = true).onFirst().performClick()
+        choosePlan()
         app.closeKeyboard()
         hold("Cycle:")
         press("Side chat from here")
@@ -401,7 +405,7 @@ class AnswerFlowTest : AboveFlow() {
         app.closeKeyboard()
         waitFor(hasText("Waiting for connection"))
         compose.onNodeWithText("context_handoff", substring = true).assertDoesNotExist()
-        press("More for this message")
+        holdWaitingMessage()
         press("Edit")
         waitFor(hasText("Editing queued message"))
         field.assertTextContains("How long?").performTextReplacement("How often?")
@@ -434,7 +438,7 @@ class AnswerFlowTest : AboveFlow() {
         send("Original")
         app.closeKeyboard()
         waitFor(hasText("Waiting for connection"))
-        press("More for this message")
+        holdWaitingMessage()
         press("Edit")
         waitFor(hasText("Editing queued message"))
         field.performTextReplacement("Changed")
@@ -485,7 +489,7 @@ class AnswerFlowTest : AboveFlow() {
         compose.runOnIdle { app.cloud.isOnline = false }
         press("Try again")
         waitFor(hasText("Waiting for connection"))
-        press("More for this message")
+        holdWaitingMessage()
         press("Edit")
         waitFor(hasText("Editing queued message"))
         field.assertTextContains("Inspect @file")
@@ -602,9 +606,7 @@ class AnswerFlowTest : AboveFlow() {
     fun bothOfflineQuestionsKeepPlan() {
         open()
         field.performClick()
-        waitFor(hasText("Full access"))
-        compose.onNodeWithText("Full access").performClick()
-        compose.onAllNodesWithText("Reads and plans, changes nothing", useUnmergedTree = true).onFirst().performClick()
+        choosePlan()
         app.closeKeyboard()
         branch()
         compose.runOnIdle { app.cloud.isOnline = false }
@@ -708,7 +710,7 @@ class AnswerFlowTest : AboveFlow() {
         send("Old queued words")
         app.closeKeyboard()
         waitFor(hasText("Waiting for connection"))
-        press("More for this message")
+        holdWaitingMessage()
         press("Edit")
         waitFor(hasText("Editing queued message"))
         field.performTextReplacement("New unsaved words")
@@ -736,7 +738,7 @@ class AnswerFlowTest : AboveFlow() {
         send("Do not send the old wording")
         app.closeKeyboard()
         waitFor(hasText("Waiting for connection"))
-        press("More for this message")
+        holdWaitingMessage()
         app.sends.isFull = fail
         press("Edit")
         waitFor(hasText("Editing queued message"))
@@ -782,9 +784,7 @@ class AnswerFlowTest : AboveFlow() {
         press("Edit and send again")
         field.performTextReplacement("Revision of the first turn")
         field.performClick()
-        waitFor(hasText("Full access"))
-        compose.onNodeWithText("Full access").performClick()
-        compose.onAllNodesWithText("Reads and plans, changes nothing", useUnmergedTree = true).onFirst().performClick()
+        choosePlan()
         waitFor(hasText("Plan"))
         app.closeKeyboard()
         compose.mainClock.advanceTimeBy(1500)
@@ -844,7 +844,7 @@ class AnswerFlowTest : AboveFlow() {
         send("Discard this")
         app.closeKeyboard()
         waitFor(hasText("Waiting for connection"))
-        press("More for this message")
+        holdWaitingMessage()
         press("Delete")
         waitFor(hasText("Message deleted"))
         send("Replacement question")
@@ -865,8 +865,8 @@ class AnswerFlowTest : AboveFlow() {
         waitFor(hasText("Waiting for connection"))
         send("My second")
         app.closeKeyboard()
-        press("2 queued messages")
-        waitFor(hasText("My second") and !hasSetTextAction())
+        press("My second")
+        waitFor(hasText("2 queued messages"))
         val actions = compose.onNodeWithText("My second").fetchSemanticsNode().config[SemanticsActions.CustomActions]
         compose.runOnUiThread { actions.first { it.label == "Move up" }.action() }
         compose.waitForIdle()
@@ -1011,7 +1011,8 @@ class AnswerFlowTest : AboveFlow() {
         val quote = compose.onNodeWithText("Quote from this chat").getUnclippedBoundsInRoot()
         assertTrue("Both lines must fit inside the tile", quote.bottom - quote.top > 64.dp)
         compose.onNodeWithText("Full access").assertIsNotDisplayed()
-        press("Add photos or files")
+        press("Opus 5.6")
+        compose.onNodeWithText("Full access").performScrollTo().performClick()
         val mode = hasText("Full access") and hasAnySibling(hasText("Changes files and runs commands"))
         compose
             .onNode(mode, useUnmergedTree = true)
@@ -1030,9 +1031,7 @@ class AnswerFlowTest : AboveFlow() {
     fun editingOnlyTheWordingKeepsTheModeChosenWhenSent() {
         open()
         field.performClick()
-        waitFor(hasText("Full access"))
-        compose.onNodeWithText("Full access").performClick()
-        compose.onAllNodesWithText("Reads and plans, changes nothing", useUnmergedTree = true).onFirst().performClick()
+        choosePlan()
         app.closeKeyboard()
         branch()
         compose.runOnIdle { app.cloud.isOnline = false }
@@ -1044,7 +1043,7 @@ class AnswerFlowTest : AboveFlow() {
         compose.onNodeWithText("Plan").performClick()
         compose.onAllNodesWithText("Changes files and runs commands", useUnmergedTree = true).onFirst().performClick()
         app.closeKeyboard()
-        press("More for this message")
+        holdWaitingMessage()
         press("Edit")
         waitFor(hasText("Editing queued message"))
         field.performTextReplacement("More precise question")
@@ -1101,7 +1100,7 @@ class AnswerFlowTest : AboveFlow() {
         app.closeKeyboard()
         waitFor(hasText("Waiting for connection"))
         if (edit) {
-            press("More for this message")
+            holdWaitingMessage()
             press("Edit")
             waitFor(hasText("Editing queued message"))
             field.performTextReplacement("My abandoned edit")

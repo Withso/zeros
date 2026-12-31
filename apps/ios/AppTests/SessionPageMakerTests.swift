@@ -36,7 +36,7 @@ struct SessionPageMakerTests {
             ["path": "src/B.swift", "oldPath": "src/A.swift", "status": "renamed", "additions": 6, "deletions": 2],
             ["path": "C.swift", "status": "modified", "additions": 3, "deletions": 1]
         ]]])
-        let tail: [Stored] = [.run("make format"), .you("And tests", ["steeredTurnId": "start"]), .agent("Done.")]
+        let tail: [Stored] = [.run("make format", id: "format"), .you("And tests", ["steeredTurnId": "start"]), .agent("Done.")]
         let files = changes(snapshot(tail, from: 40, opening: opening)).map(\.changed)
         #expect(files == [
             ChangedFile(repositoryPath: "src/B.swift", oldPath: "src/A.swift", kind: .renamed, additions: 6, deletions: 2),
@@ -44,10 +44,55 @@ struct SessionPageMakerTests {
         ])
         let maker = SessionPageMaker()
         let visible = await maker.make(snapshot(tail, from: 40, opening: opening), .init())
-        #expect(visible.changes.map(\.changed) == files)
+        #expect(visible.changes["format"]?.files.map(\.changed) == files)
         let next = snapshot([opening] + tail + [.you("Next")])
         #expect(changes(next).isEmpty)
-        #expect(await maker.make(next, .init()).changes.isEmpty)
+        let continued = await maker.make(next, .init())
+        #expect(continued.changes["format"]?.files.map(\.changed) == files)
+    }
+
+    @Test func loadingTheMissingStepsKeepsTheSummaryAccessibleUnderTheSameID() async {
+        let opening = Stored.you("Format", id: "turn", ["turnSummary": ["files": [
+            ["path": "a", "status": "modified", "additions": 1, "deletions": 0]
+        ]]])
+        let answer = Stored.agent("Done", id: "answer")
+        let maker = SessionPageMaker()
+        let tail = await maker.make(snapshot([answer], from: 2, opening: opening), .init())
+        let full = await maker.make(snapshot([opening, .run("format"), answer]), .init())
+        #expect(tail.items.map(\.id) == ["turn", "work-turn", "answer"])
+        #expect(full.items.map(\.id) == tail.items.map(\.id))
+        #expect(full.work("turn")?.steps.map(\.id) == ["m1"])
+        #expect(full.changes["turn"]?.spoken == "Edited 1 file, 1 line added")
+    }
+
+    @Test func aFollowUpKeepsEarlierEditsOnTheFinalGroupOfItsOwnTurn() async {
+        let maker = SessionPageMaker()
+        let opening = Stored.you("Rename", id: "start")
+        let tail: [Stored] = [.you("Also check", id: "follow", ["steeredTurnId": "start"]),
+                              .edit("b", id: "last"), .agent("Done", id: "done")]
+        let partial = await maker.make(snapshot(tail, from: 5, opening: opening), .init())
+        #expect(partial.changes.isEmpty)
+        let earlier: [Stored] = [.you("Earlier"), .edit("other", id: "other"), .agent("OK")]
+        let full = snapshot(earlier + [opening, .edit("a", id: "first")] + tail)
+        #expect(changes(full).map(\.path) == ["a", "b"])
+        let page = await maker.make(full, .init())
+        #expect(page.changes["other"]?.files.map(\.path) == ["other"])
+        #expect(page.changes["first"] == nil)
+        #expect(page.changes["last"]?.files.map(\.path) == ["a", "b"])
+        #expect(page.items.suffix(3).map(\.id) == partial.items.suffix(3).map(\.id))
+        let empty = Stored.you("Rename", id: "start", ["turnSummary": ["files": []]])
+        let recorded = await maker.make(snapshot([empty, .edit("a")] + tail), .init())
+        #expect(recorded.changes.isEmpty)
+    }
+
+    @Test func aPartialTurnWithoutRecordedFilesCannotProvideTotals() async {
+        let opening = Stored.you("Change both", id: "start")
+        let tail: [Stored] = [.edit("b", id: "last"), .agent("Done")]
+        let maker = SessionPageMaker()
+        let partial = await maker.make(snapshot(tail, from: 10, opening: opening), .init())
+        #expect(partial.changes.isEmpty)
+        let full = await maker.make(snapshot([opening, .edit("a")] + tail), .init())
+        #expect(full.changes["last"]?.files.map(\.path) == ["a", "b"])
     }
 
     @Test func aFollowUpCannotBorrowAnOlderTurnsFiles() async {
@@ -65,14 +110,59 @@ struct SessionPageMakerTests {
         #expect(await SessionPageMaker().make(retained, .init()).changes.isEmpty)
     }
 
-    @Test func aTerminalErrorKeepsTheFilesUnderTheAnswer() async {
+    @Test func aTerminalErrorKeepsTheFilesInStepsBeforeTheAnswer() async {
         let opening = Stored.you("Test it", id: "start", ["turnSummary": ["status": "failed", "files": [
             ["path": "actual.swift", "status": "added", "additions": 3, "deletions": 0]
         ]]])
         let page = await SessionPageMaker().make(snapshot([opening, .agent("Added it.", ["phase": "final_answer"]),
             .init(kind: "error_notice", fields: ["severity": "error", "message": "Tests failed", "recoverable": false])]), .init())
         let rows = SessionTimelineRow.all(page.items, changes: page.changes, outgoing: [])
-        #expect(rows.last?.changes.map(\.path) == ["actual.swift"])
+        #expect(rows.map(\.id) == ["start", "work-start", "m1"])
+        #expect(rows.first { $0.id == "work-start" }?.changes?.files.map(\.path) == ["actual.swift"])
+        #expect(SessionTimelineRow.all(page.items, outgoing: []).map(\.id) == ["start", "m1"])
+    }
+
+    @Test func oneTotalPerFinishedTurnEvenWhenWorkSplits() async {
+        let first = Stored.you("Format", id: "format", ["turnSummary": ["files": [
+            ["path": "a", "status": "modified", "additions": 9, "deletions": 3],
+            ["path": "b", "status": "added", "additions": 2, "deletions": 0]
+        ]]])
+        let second = Stored.you("Check", id: "check", ["turnSummary": ["files": [
+            ["path": "c", "status": "deleted", "additions": 0, "deletions": 1]
+        ]]])
+        let read = snapshot([first, .read("a"), .agent("Formatting"), .run("format"), .agent("Done"),
+                             second, .agent("Checked")])
+        let maker = SessionPageMaker()
+        let page = await maker.make(read, .init())
+        let rows = SessionTimelineRow.all(page.items, changes: page.changes, outgoing: [])
+        #expect(rows.filter { $0.changes != nil }.map(\.id) == ["work-m3", "work-check"])
+        #expect(page.changes["m3"]?.added == 11 && page.changes["m3"]?.removed == 3)
+        #expect(page.changes["check"]?.files.map(\.path) == ["c"])
+        #expect(rows.filter(\.showsFooter).map(\.id) == ["m6"])
+        let running = await maker.make(read, .init(working: true))
+        #expect(running.changes["check"] == nil)
+        #expect(SessionTimelineRow.all(running.items, outgoing: []).filter(\.showsFooter).map(\.id) == ["m4"])
+    }
+
+    @Test func unknownLineCountsDoNotBecomeZeroOrPartialTotals() async {
+        let page = await SessionPageMaker().make(snapshot([.you("Change both"), .edit("a"),
+            .tool("Edit", "edit", ["file_path": "b"]), .agent("Done")]), .init())
+        let counts = page.changes["m1"]
+        #expect(counts?.files.count == 2)
+        #expect(counts?.added == nil && counts?.removed == nil)
+        #expect(counts?.spoken == "Edited 2 files")
+    }
+
+    @Test func aFileWithoutLineCountsStillBelongsToTheRecordedTurn() async {
+        let opening = Stored.you("Update the icon", id: "turn", ["turnSummary": ["files": [
+            ["path": "icon.png", "status": "modified"],
+            ["path": "view.swift", "status": "modified", "additions": 2, "deletions": 1]
+        ]]])
+        let page = await SessionPageMaker().make(snapshot([opening, .agent("Done")]), .init())
+        let totals = page.changes["turn"]
+        #expect(totals?.spoken == "Edited 2 files")
+        #expect(totals?.files.first?.path == "icon.png")
+        #expect(totals?.files.first?.changed.additions == nil)
     }
 
     @Test func anEmptyRecordWinsOverEdits() {
@@ -165,6 +255,37 @@ struct SessionPageMakerTests {
             try? await Task.sleep(for: .milliseconds(5))
         }
         return holds()
+    }
+
+    @Test func stoppingReplacesOnlyTheRunningCompactionUntilTheWorkerSettles() async {
+        let chat = SessionChat(settings: SessionChatSettings(defaults: Self.defaults())), source = Source()
+        let following = Task { await chat.follow { source.value } }
+        defer { following.cancel() }
+        let earlier = Stored.tool("Compact", "compaction", id: "earlier")
+        let current = Stored.tool("Compact", "compaction", status: "in_progress", id: "current")
+        let rows: [Stored] = [.you("Read"), earlier, .you("Continue"), current]
+        let running = snapshot(rows)
+        func lines() -> [SessionLine] {
+            chat.page?.items.compactMap { if case .line(let line) = $0 { line } else { nil } } ?? []
+        }
+        source.value = SessionPageSource(snapshot: running, inputs: .init(working: true))
+        #expect(await settles { lines().last?.working == true })
+        #expect(chat.page?.live == nil)
+        source.value = SessionPageSource(snapshot: running, inputs: .init(working: true, stopping: true))
+        #expect(await settles { chat.page?.live?.text == "Stopping…" })
+        #expect(chat.page?.live?.waits == true)
+        #expect(lines().map(\.id) == ["earlier"])
+        #expect(lines().map(\.working) == [false])
+
+        // History can finish the compaction before the worker reports idle.
+        let finished = snapshot(Array(rows.dropLast()) + [.tool("Compact", "compaction", id: "current")], revision: 2)
+        source.value = SessionPageSource(snapshot: finished, inputs: .init(working: true, stopping: true))
+        #expect(await settles { lines().last?.text == "Context compacted" && lines().count == 2 })
+        #expect(chat.page?.live?.text == "Stopping…")
+        source.value = SessionPageSource(snapshot: finished, inputs: .init())
+        #expect(await settles { chat.page?.live == nil })
+        #expect(lines().map(\.id) == ["earlier", "current"])
+        #expect(lines().map(\.working) == [false, false])
     }
 
     @Test func theChatFollowsItsStoreAndEndsWithTheNewest() async {

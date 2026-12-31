@@ -1310,6 +1310,17 @@ import ZerosCore
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { screen.desk.queue?.wait == .refused("rate_limited") }
         #expect(screen.cards == [.queue] && screen.desk.why == "Too many messages at once")
+        let entry = try #require(screen.sender.queue.entries.first)
+        let message = try #require(screen.desk.messages.first)
+        #expect(entry.text == "Continue" && message.text == entry.text && message.id == entry.id)
+        let retry = try #require(screen.desk.queue?.action)
+        #expect(retry == .retry(entry.id))
+        #expect(await server.accepted.isEmpty)
+        screen.desk.act(retry)
+        try await sessionWait { await server.accepted.count == 1 && screen.desk.queue == nil }
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.userMessageId == entry.id && sent.said == "Fix the login page")
+        #expect(sent.bubble?.displayText == "Continue" && sent.bubble?.retryText == "Fix the login page")
     }
 
     @Test(.timeLimit(.minutes(1))) func aRetryThatCanNotBeSavedSaysSoAndKeepsTheCard() async throws {
@@ -1369,6 +1380,34 @@ import ZerosCore
         #expect(desk.spoken(from: desk.heard, to: desk.heard) == nil)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aFullQueueCanBeManagedBehindAnErrorWithoutAnAction() async throws {
+        let screen = try await screen([.said("Earlier")])
+        let id = try await screen.sender.send(SendContent(text: "Run the checks"), options: SendOptions())
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        for index in 1...ChatSendQueue.limit {
+            try await screen.sender.send("Follow up \(index)", options: SendOptions())
+        }
+        await server.append(.said("Run the checks", id: id, more: #","turnSummary":{"agentId":"claude","status":"failed"}"#))
+        await server.append(.notice("auth-required"))
+        await server.end(id, "failed", ["begun": true])
+        await screen.store.open()
+        await screen.sender.refreshDelivered()
+        let card = try trouble(screen)
+        guard case .signedOut = card.kind else { Issue.record("Missing sign-in guidance"); return }
+        #expect(card.action(now: .now) == nil && !screen.desk.canClose(card))
+        #expect(screen.cards == [.error] && screen.sender.queue.isFull)
+        #expect(screen.desk.waitingBehindError == "20 messages wait")
+        let first = try #require(screen.desk.messages.first)
+        #expect(first.canDelete && screen.desk.queue?.action == .resume)
+        screen.desk.act(.delete(first.id))
+        try await sessionWait { screen.desk.messages.count == 19 }
+        #expect(!screen.sender.queue.isFull && screen.desk.waitingBehindError == "19 messages wait")
+        #expect(await server.accepted.count == 1)
+        screen.desk.act(.resume)
+        try await sessionWait { await server.accepted.count == 2 }
+        #expect(await server.accepted.last?.said == "Follow up 2")
+    }
+
     /// What waits behind the turn that failed waits for Resume, whatever becomes of the retry.
     @Test(.timeLimit(.minutes(1))) func aRetryThatCanNotBeSavedLeavesThePauseAfterTheError() async throws {
         let screen = try await screen([.said("Earlier")])
@@ -1379,7 +1418,8 @@ import ZerosCore
         await server.end(id, "failed", ["begun": true])
         await server.append(.said("one", id: id, more: #","turnSummary":{"status":"failed"}"#))
         await screen.sender.refreshDelivered()
-        #expect(screen.cards == [.error, .queue] && screen.desk.queue?.wait == .pausedByError)
+        #expect(screen.cards == [.error] && screen.desk.queue?.wait == .pausedByError)
+        #expect(screen.desk.waitingBehindError == "1 message waits")
         await screen.journal.fill(true)
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { !screen.said.isEmpty }
@@ -1717,7 +1757,7 @@ import ZerosCore
         #expect(screen.sender.queue.stops?.isEmpty != false)
     }
 
-    @Test(.timeLimit(.minutes(1))) func atMostTwoCardsStandInTheirOrder() async throws {
+    @Test(.timeLimit(.minutes(1))) func anUnconfirmedStopGuardsTheQueueUntilChecked() async throws {
         let screen = try await screen([.said("Read the issue"), .signIn("linear")])
         screen.sender.live = .working
         try await screen.listen()
@@ -1725,15 +1765,16 @@ import ZerosCore
         #expect(screen.cards == [.error, .queue])
         await server.loseNextStop()
         await screen.sender.stopTurn()
-        #expect(screen.sender.stop == .unconfirmed(throughEpoch: "0") && screen.cards == [.error, .queue])
+        #expect(screen.sender.stop == .unconfirmed(throughEpoch: "0") && screen.cards == [.error])
+        #expect(screen.desk.waitingBehindError == nil)
         worker.ask(.approval("a"))
         try await sessionWait { screen.desk.front != nil }
-        #expect(screen.cards == [.ask, .error])
+        #expect(screen.cards == [.ask])
         worker.settle("a", nil)
         try await sessionWait { screen.desk.front == nil }
         screen.desk.checkStop()
         try await sessionWait { screen.sender.stop == .idle && !screen.sender.checkingStop }
-        #expect(screen.cards == [.error, .queue])
+        #expect(screen.cards == [.queue] && screen.desk.queue?.action == .resume)
         screen.desk.close(try trouble(screen))
         #expect(screen.cards == [.queue])
     }
@@ -2060,7 +2101,7 @@ private extension SessionTestItem {
 
     var desk: SessionDesk { shown! }
     /// The desk's cards from the top down, as the dock puts them.
-    var cards: [SessionDockPlan.Slot] { SessionDockPlan(shown: desk.shown, writing: false).items.map(\.slot) }
+    var cards: [SessionDockPlan.Slot] { SessionDockPlan(shown: desk.shown, writing: false, desk: desk).items.map(\.slot) }
     var sender: ChatSender { store.sender }
     var asks: LiveAskConnection { store.asks }
 

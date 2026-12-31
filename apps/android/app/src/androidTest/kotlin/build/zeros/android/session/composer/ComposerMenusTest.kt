@@ -73,19 +73,19 @@ class ComposerMenusTest {
             "",
             screen.look.copy(hint = ComposerHint.NewChat, agent = agent.copy(keeps = null, isFast = false)),
         )
-        tap("Opus 5.6 High")
+        tap("Opus 5.6")
         screen.save(65)
         tap("Effort")
         screen.save(66)
         tap("Max")
-        tap("Opus 5.6 High")
+        tap("Opus 5.6")
         tap("Sonnet 5.6")
         assertEquals(
             listOf("choose claude claude-opus-5-6 max", "choose claude claude-sonnet-5-6 high"),
             done().filter { "choose" in it },
         )
         screen.look = screen.look.copy(agent = agent.copy(isFast = true))
-        tap("Opus 5.6 High")
+        tap("Opus 5.6")
         screen.save(67)
         tap("Fast")
         assertEquals("fast false", done().last())
@@ -94,10 +94,11 @@ class ComposerMenusTest {
     @Test
     fun fullAccessOrPlan() {
         screen.write()
+        tap("Opus 5.6")
         tap("Full access")
         screen.save(68)
         tap("Reads and plans, changes nothing")
-        assertEquals(listOf("plan true"), done())
+        assertEquals(listOf("load agents", "plan true"), done())
         val plan = agent.choice?.copy(permissionMode = "plan")
         screen.write("", screen.look.copy(agent = agent.copy(choice = plan)))
         rule.onNodeWithText("What should the agent plan?", useUnmergedTree = true).assertExists()
@@ -107,7 +108,7 @@ class ComposerMenusTest {
     @Test
     fun anotherAgent() {
         screen.write(PARITY, screen.look.copy(send = SendLook.On))
-        tap("Opus 5.6 High")
+        tap("Opus 5.6")
         tap("Claude Code")
         screen.save(70)
         tap("Codex")
@@ -123,7 +124,7 @@ class ComposerMenusTest {
                 agent = AgentLook(offered, agent.choice),
             ),
         )
-        tap("Opus 5.6 High")
+        tap("Opus 5.6")
         tap("Claude Code")
         rule.onAllNodesWithText("Not set up", useUnmergedTree = true)[0].assertIsDisplayed()
         screen.save(71)
@@ -133,7 +134,7 @@ class ComposerMenusTest {
     fun modelsDontLoad() {
         val offered = OfferedAgents.State(hasFailed = true)
         screen.write("", screen.look.copy(agent = agent.copy(offered = offered)))
-        rule.onNodeWithText("Opus 5.6 High").performClick()
+        rule.onNodeWithText("Opus 5.6").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Couldn’t load models").assertIsDisplayed()
         screen.save(72)

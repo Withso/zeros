@@ -16,8 +16,7 @@ import build.zeros.core.auth.Channel
 import build.zeros.core.auth.SignInState
 import build.zeros.core.home.AccountHome
 import build.zeros.core.home.AccountPlace
-import build.zeros.core.send.asDraft
-import build.zeros.core.send.unsent
+import build.zeros.home.create.NewSessions
 import build.zeros.session.SessionFields
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,9 +64,11 @@ class ZerosApp : Application() {
     class Account(
         val home: AccountHome,
         fields: () -> SessionFields,
+        sessions: (SessionFields) -> NewSessions?,
     ) {
         /** Made on the main thread so queued files can resume even without a screen. */
         val fields: SessionFields by lazy(LazyThreadSafetyMode.NONE, fields)
+        val sessions: NewSessions? by lazy(LazyThreadSafetyMode.NONE) { sessions(this.fields) }
     }
 
     /** It ends with the sign-in. */
@@ -82,7 +83,25 @@ class ZerosApp : Application() {
                 } else {
                     supervisorScope {
                         val home = home(account, this + Dispatchers.Default.limitedParallelism(1))
-                        val signedIn = Account(home) { fields(account, home.place, this + Dispatchers.Main.immediate) }
+                        val main = this + Dispatchers.Main.immediate
+                        val signedIn =
+                            Account(
+                                home,
+                                { fields(account, home.place, main) },
+                            ) { fields ->
+                                if (BuildConfig.NEW_SESSION) {
+                                    NewSessions(
+                                        home,
+                                        fields.composers,
+                                        accounts,
+                                        main,
+                                    ) { creates, draft, withoutSending ->
+                                        creates.submit(draft, withoutSending)
+                                    }
+                                } else {
+                                    null
+                                }
+                            }
                         launch(Dispatchers.Main) { signedIn.fields }
                         emit(signedIn)
                         awaitCancellation()
@@ -121,7 +140,7 @@ class ZerosApp : Application() {
             savedDrafts = accounts,
             savedReads = accounts,
             scope = scope,
-            waiting = { accounts.unsent(account)?.map { it.asDraft } },
+            waiting = { waitingDrafts(account, accounts, accounts) },
         ),
         place,
         scope,

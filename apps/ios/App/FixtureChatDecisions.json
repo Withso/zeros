@@ -1,0 +1,56 @@
+[
+  {
+    "msgId": "history-0",
+    "kind": "text",
+    "payload": "{\"id\":\"history-0\",\"kind\":\"text\",\"createdAt\":1700000000000,\"role\":\"user\",\"text\":\"Plan the notebook update.\"}",
+    "createdAt": 1700000000000
+  },
+  {
+    "msgId": "history-1",
+    "kind": "tool",
+    "payload": "{\"id\":\"history-1\",\"kind\":\"tool\",\"createdAt\":1700000001000,\"toolCallId\":\"call-1\",\"title\":\"ExitPlanMode\",\"toolKind\":\"switch_mode\",\"rawInput\":{\"plan\":\"# Notebook update\\n1. Check the examples.\"},\"rawOutput\":{\"message\":\"Approved\"},\"status\":\"completed\"}",
+    "createdAt": 1700000001000
+  },
+  {
+    "msgId": "history-2",
+    "kind": "mode_switch",
+    "payload": "{\"id\":\"history-2\",\"kind\":\"mode_switch\",\"createdAt\":1700000002000,\"axis\":\"permission\",\"source\":\"agent\",\"from\":\"plan\",\"to\":\"bypass\"}",
+    "createdAt": 1700000002000
+  },
+  {
+    "msgId": "history-3",
+    "kind": "text",
+    "payload": "{\"id\":\"history-3\",\"kind\":\"text\",\"createdAt\":1700000003000,\"role\":\"agent\",\"text\":\"Which examples should I update?\"}",
+    "createdAt": 1700000003000
+  },
+  {
+    "msgId": "history-4",
+    "kind": "tool",
+    "payload": "{\"id\":\"history-4\",\"kind\":\"tool\",\"createdAt\":1700000004000,\"toolCallId\":\"call-4\",\"title\":\"User input\",\"toolKind\":\"question\",\"rawInput\":{\"questions\":[{\"id\":\"document\",\"prompt\":\"Document?\",\"question\":\"Document?\",\"options\":[]},{\"id\":\"examples\",\"prompt\":\"Examples?\",\"question\":\"Examples?\",\"options\":[]},{\"id\":\"private\",\"prompt\":\"Private input\",\"question\":\"Private input\",\"options\":[],\"secret\":true}]},\"rawOutput\":{\"zerosQuestion\":{\"outcome\":\"answered\",\"summary\":\"Notebook \\u00b7 Both \\u00b7 (secret answer hidden)\",\"answers\":[{\"prompt\":\"Document?\",\"value\":\"Notebook\"},{\"prompt\":\"Examples?\",\"value\":\"Both\"},{\"prompt\":\"Private input\",\"value\":\"(secret answer hidden)\"}]}},\"status\":\"completed\"}",
+    "createdAt": 1700000004000
+  },
+  {
+    "msgId": "history-5",
+    "kind": "mode_switch",
+    "payload": "{\"id\":\"history-5\",\"kind\":\"mode_switch\",\"createdAt\":1700000005000,\"axis\":\"permission\",\"source\":\"agent\",\"from\":\"plan\",\"to\":\"bypass\"}",
+    "createdAt": 1700000005000
+  },
+  {
+    "msgId": "history-6",
+    "kind": "tool",
+    "payload": "{\"id\":\"history-6\",\"kind\":\"tool\",\"createdAt\":1700000006000,\"toolCallId\":\"call-6\",\"title\":\"Switched to Sonnet 5.6\",\"toolKind\":\"model_switch\",\"rawInput\":{\"fromModel\":\"claude-opus-5-5\",\"toModel\":\"claude-sonnet-5-6\"},\"rawOutput\":{},\"status\":\"completed\"}",
+    "createdAt": 1700000006000
+  },
+  {
+    "msgId": "history-7",
+    "kind": "text",
+    "payload": "{\"id\":\"history-7\",\"kind\":\"text\",\"createdAt\":1700000007000,\"role\":\"agent\",\"text\":\"Updated both examples.\"}",
+    "createdAt": 1700000007000
+  },
+  {
+    "msgId": "history-8",
+    "kind": "tool",
+    "payload": "{\"id\":\"history-8\",\"kind\":\"tool\",\"createdAt\":1700000008000,\"toolCallId\":\"call-8\",\"title\":\"Compact\",\"toolKind\":\"compaction\",\"rawInput\":{},\"rawOutput\":{},\"status\":\"completed\"}",
+    "createdAt": 1700000008000
+  }
+]

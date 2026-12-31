@@ -300,7 +300,7 @@ import ZerosCore
         if SessionAskCards.isShown(model) { shown.insert(.ask) }
         if SessionErrorCard.isShown(model) { shown.insert(.error) }
         if SessionQueueCard.isShown(model) { shown.insert(.queue) }
-        return SessionDockPlan(shown: shown, writing: model.isWriting)
+        return SessionDockPlan(shown: shown, writing: model.isWriting, desk: model.desk)
     }
 
     var cards: [SessionDockPlan.Slot] { plan.items.map(\.slot) }
