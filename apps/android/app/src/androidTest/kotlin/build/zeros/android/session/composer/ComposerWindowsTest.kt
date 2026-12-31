@@ -227,11 +227,12 @@ class ComposerWindowsTest {
         button("Add photos or files").assertWidthIsEqualTo(44.dp).assertHeightIsEqualTo(48.dp)
         rule.onNodeWithText("Full access").assertIsNotDisplayed()
         screen.save(14)
-        openPlus()
+        rule.onNodeWithText("Opus 5.6").performClick()
+        rule.onNodeWithText("Full access").performScrollTo().performClick()
         screen.save("composer-014-menu")
         rule.onNodeWithText("Reads and plans, changes nothing", useUnmergedTree = true).performScrollTo().performClick()
         rule.waitForIdle()
-        assertEquals(listOf("plan true"), done)
+        assertEquals(listOf("load agents", "plan true"), done)
     }
 
     private fun openPhotos(): FakePhotoWindow {

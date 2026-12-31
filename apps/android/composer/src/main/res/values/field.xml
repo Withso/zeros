@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <item name="composer_send_release" type="id" />
+
     <!-- What the empty field says. -->
     <string name="composer_hint_new">Plan, ask, build…</string>
     <string name="composer_hint_follow_up">Send follow up</string>
