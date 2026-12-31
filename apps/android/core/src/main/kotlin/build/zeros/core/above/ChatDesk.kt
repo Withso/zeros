@@ -14,10 +14,10 @@ import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.FollowUp
 import build.zeros.core.asks.Form
-import build.zeros.core.asks.Question
 import build.zeros.core.asks.Pick
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.PlanResult
+import build.zeros.core.asks.Question
 import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.asks.isSameRequest
 import build.zeros.core.asks.wordsIn
@@ -216,7 +216,11 @@ public class ChatDesk internal constructor(
     }
 
     public fun picks(question: Question): Map<String, Pick> {
-        val saved = putAway.state.value?.of(chat.chatId)?.questions?.get(question.id) ?: return emptyMap()
+        val saved =
+            putAway.state.value
+                ?.of(chat.chatId)
+                ?.questions
+                ?.get(question.id) ?: return emptyMap()
         if (!saved.matches(question)) return emptyMap()
         return saved.choices.mapValues { (id, options) -> Pick(options, saved.words[id]) }
     }
@@ -226,7 +230,13 @@ public class ChatDesk internal constructor(
         picks: Map<String, Pick>,
     ) {
         scope.launch {
-            val waiting = visit?.asks?.state?.value?.waiting.orEmpty()
+            val waiting =
+                visit
+                    ?.asks
+                    ?.state
+                    ?.value
+                    ?.waiting
+                    .orEmpty()
             if (waiting.none { it.mayAnswer && question.isSameRequest(it.ask) }) return@launch
             putAway.change { it.withQuestion(question, picks) }
         }
@@ -296,7 +306,10 @@ public class ChatDesk internal constructor(
         visit?.let { return it }
         val visitScope = scope + SupervisorJob(scope.coroutineContext.job)
         val asks = AskSession(chat.chatId, link, visitScope, clock, kept.plans.toSet(), viewerId, commands, newId)
-        asks.queuedDecision = { id -> sender.state.value.decisions.any { it.decision.id == id } }
+        asks.queuedDecision = { id ->
+            sender.state.value.decisions
+                .any { it.decision.id == id }
+        }
         asks.decided(kept.pendingPlans)
         asks.restrict { _, _ -> false }
         visitScope.launch { followRights(asks) }
@@ -321,8 +334,8 @@ public class ChatDesk internal constructor(
         visitScope.launch {
             asks.state.collect { state ->
                 putAway.change {
-                    val kept = it.keepQuestions(chat.chatId, state, ::giveBack)
-                    val next = if (state.hiddenPlans.isEmpty()) kept else kept.withPlans(chat.chatId, state.hiddenPlans)
+                    val drafts = it.keepQuestions(chat.chatId, state, ::giveBack)
+                    val next = if (state.hiddenPlans.isEmpty()) drafts else drafts.withPlans(chat.chatId, state.hiddenPlans)
                     next.keepForms(chat.chatId, state, ::giveBack)
                 }
                 look()

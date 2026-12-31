@@ -460,18 +460,35 @@ public class AskSession(
         if (current !is Approval || other !is Approval) return current.isSameRequest(other)
         if (current.chatId != other.chatId || current.id != other.id || current.executionId != other.executionId ||
             current.agent != other.agent || current.isExplicit != other.isExplicit
-        ) return false
+        ) {
+            return false
+        }
         val next = other.action
         return when (val action = current.action) {
-            is Approval.Action.Command -> next is Approval.Action.Command && action == next.copy(reason = action.reason)
-            is Approval.Action.Changes ->
+            is Approval.Action.Command -> {
+                next is Approval.Action.Command && action == next.copy(reason = action.reason)
+            }
+
+            is Approval.Action.Changes -> {
                 next is Approval.Action.Changes && action.opensFolder == next.opensFolder &&
                     (action.files.isEmpty() || next.files.isEmpty() || action.files == next.files)
-            is Approval.Action.Tool -> next is Approval.Action.Tool && action == next.copy(about = action.about)
-            is Approval.Action.Network -> next is Approval.Action.Network && action == next.copy(reason = action.reason)
-            is Approval.Action.OutsideWrite ->
+            }
+
+            is Approval.Action.Tool -> {
+                next is Approval.Action.Tool && action == next.copy(about = action.about)
+            }
+
+            is Approval.Action.Network -> {
+                next is Approval.Action.Network && action == next.copy(reason = action.reason)
+            }
+
+            is Approval.Action.OutsideWrite -> {
                 next is Approval.Action.OutsideWrite && action == next.copy(reason = action.reason)
-            is Approval.Action.Other -> next is Approval.Action.Other && action == next.copy(reason = action.reason)
+            }
+
+            is Approval.Action.Other -> {
+                next is Approval.Action.Other && action == next.copy(reason = action.reason)
+            }
         }
     }
 

@@ -97,7 +97,14 @@ class PutAwayTest {
         val readOnly = WaitingAsk(form, Delivery.Waiting, null, mayAnswer = false)
         assertEquals(legacy, legacy.keepForms("a", AsksState(listOf(readOnly))) { error("Not the writer") })
         val upgraded = legacy.keepForms("a", listOf(form))
-        assertEquals(mapOf("title" to "Bug"), upgraded.of("a").forms.getValue("issue").words)
+        assertEquals(
+            mapOf("title" to "Bug"),
+            upgraded
+                .of("a")
+                .forms
+                .getValue("issue")
+                .words,
+        )
         assertEquals(upgraded, PutAway().withForm(form, mapOf("title" to "Bug")))
         assertEquals(emptyMap(), upgraded.keepForms("a", listOf(form.copy(message = "Changed"))).of("a").forms)
         assertEquals(emptyMap(), legacy.keepForms("a", listOf(form.copy(executionId = "next"))).of("a").forms)

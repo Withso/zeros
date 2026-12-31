@@ -9,9 +9,8 @@ import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Form
 import build.zeros.core.asks.Pick
-import build.zeros.core.asks.Question
-import java.security.MessageDigest
 import build.zeros.core.asks.PlanResult
+import build.zeros.core.asks.Question
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.trouble.Trouble
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +22,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import java.security.MessageDigest
 
 /** What the person put away in one workspace. The server remembers none of it. */
 @Serializable
@@ -98,67 +98,72 @@ internal data class PutAway(
         giveBack: (String) -> Unit,
     ): PutAway =
         changed(chatId) { chat ->
-            val forms = buildMap {
-                for ((id, saved) in chat.forms) {
-                    val row = state.waiting.find { it.ask.id == id }
-                    if (row == null) {
-                        if (!state.isComplete && state.notice?.askId != id) {
+            val forms =
+                buildMap {
+                    for ((id, saved) in chat.forms) {
+                        val row = state.waiting.find { it.ask.id == id }
+                        if (row == null) {
+                            if (!state.isComplete && state.notice?.askId != id) {
+                                put(id, saved)
+                            } else if (saved.request != null && !saved.submitted) {
+                                saved.returnWords(giveBack)
+                            }
+                            continue
+                        }
+                        if (!row.mayAnswer && saved.request == null) {
                             put(id, saved)
-                        } else if (saved.request != null && !saved.submitted) {
+                            continue
+                        }
+                        val form = row.ask as? Form
+                        val draft = form?.let(saved::forForm)
+                        if (draft != null) {
+                            if (draft.words.isNotEmpty()) {
+                                val refused = row.delivery is Delivery.NotDelivered
+                                put(id, if (refused) draft.copy(submitted = false) else draft)
+                            }
+                        } else if (saved.request != null) {
                             saved.returnWords(giveBack)
                         }
-                        continue
-                    }
-                    if (!row.mayAnswer && saved.request == null) {
-                        put(id, saved)
-                        continue
-                    }
-                    val form = row.ask as? Form
-                    val draft = form?.let(saved::forForm)
-                    if (draft != null) {
-                        if (draft.words.isNotEmpty()) {
-                            val refused = row.delivery is Delivery.NotDelivered
-                            put(id, if (refused) draft.copy(submitted = false) else draft)
-                        }
-                    } else if (saved.request != null) {
-                        saved.returnWords(giveBack)
                     }
                 }
-            }
             chat.copy(forms = forms)
         }
 
     fun withQuestion(
         question: Question,
         picks: Map<String, Pick>,
-    ): PutAway = changed(question.chatId) { chat ->
-        val safe = question.items.filterNot { it.isSecret }.mapNotNull { item ->
-            picks[item.id]?.let { item.id to it }
+    ): PutAway =
+        changed(question.chatId) { chat ->
+            val safe =
+                question.items.filterNot { it.isSecret }.mapNotNull { item ->
+                    picks[item.id]?.let { item.id to it }
+                }
+            val words = safe.mapNotNull { (id, pick) -> pick.words?.let { id to it } }.toMap()
+            val choices = safe.associate { (id, pick) -> id to pick.options }
+            val remaining = chat.questions - question.id
+            if (safe.isEmpty()) return@changed chat.copy(questions = remaining)
+            val saved = Written(question.executionId, words, question.identity(), choices)
+            chat.copy(questions = remaining + (question.id to saved))
         }
-        val words = safe.mapNotNull { (id, pick) -> pick.words?.let { id to it } }.toMap()
-        val choices = safe.associate { (id, pick) -> id to pick.options }
-        val remaining = chat.questions - question.id
-        if (safe.isEmpty()) return@changed chat.copy(questions = remaining)
-        val saved = Written(question.executionId, words, question.identity(), choices)
-        chat.copy(questions = remaining + (question.id to saved))
-    }
 
     /** A partial answer still belongs to the person when its question ends on another device. */
     fun keepQuestions(
         chatId: String,
         state: AsksState,
         giveBack: (String) -> Unit,
-    ): PutAway = changed(chatId) { chat ->
-        val keep = chat.questions.filter { (id, draft) ->
-            val row = state.waiting.find { it.ask.id == id }
-            if (row == null && !state.isComplete && state.notice?.askId != id) return@filter true
-            val question = row?.ask as? Question
-            if (question != null && draft.matches(question)) return@filter true
-            draft.returnWords(giveBack)
-            false
+    ): PutAway =
+        changed(chatId) { chat ->
+            val keep =
+                chat.questions.filter { (id, draft) ->
+                    val row = state.waiting.find { it.ask.id == id }
+                    if (row == null && !state.isComplete && state.notice?.askId != id) return@filter true
+                    val question = row?.ask as? Question
+                    if (question != null && draft.matches(question)) return@filter true
+                    draft.returnWords(giveBack)
+                    false
+                }
+            chat.copy(questions = keep)
         }
-        chat.copy(questions = keep)
-    }
 
     /** A hint stays dismissed in this chat. A wait belongs to just one turn. */
     @Serializable
@@ -291,21 +296,30 @@ private fun Form.identity(): String =
                     addAll(listOf("text", input.first, input.takesEmpty.toString(), input.keepsBlanks.toString()))
                     addAll(listOf(input.format, input.minLength.toString(), input.maxLength.toString()))
                 }
+
                 is Form.Input.Number -> {
                     addAll(listOf("number", input.first, input.whole.toString()))
                     addAll(listOf(input.minimum.toString(), input.maximum.toString()))
                 }
+
                 is Form.Input.OneOf -> {
                     addAll(listOf("one", input.first))
                     options(input.options)
                 }
+
                 is Form.Input.SomeOf -> {
                     addAll(listOf("many", WireJson.encodeToString(input.first.sorted()), input.takesNone.toString()))
                     addAll(listOf(input.minItems.toString(), input.maxItems.toString()))
                     options(input.options)
                 }
-                is Form.Input.YesOrNo -> addAll(listOf("boolean", input.first.toString()))
-                Form.Input.Unknown -> add("unknown")
+
+                is Form.Input.YesOrNo -> {
+                    addAll(listOf("boolean", input.first.toString()))
+                }
+
+                Form.Input.Unknown -> {
+                    add("unknown")
+                }
             }
         }
     }

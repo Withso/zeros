@@ -144,13 +144,17 @@ internal class OpenSession(
             compacting,
             stop,
             desk.state.flatMapLatest { desk ->
-                val front = desk.asks.waiting.firstOrNull()?.takeIf { it.mayAnswer }
+                val front =
+                    desk.asks.waiting
+                        .firstOrNull()
+                        ?.takeIf { it.mayAnswer }
                 above.asksForWords(front).map { takesWords ->
-                    val hint = when {
-                        !takesWords -> null
-                        front?.ask is Plan -> ComposerHint.Plan
-                        else -> ComposerHint.Answer
-                    }
+                    val hint =
+                        when {
+                            !takesWords -> null
+                            front?.ask is Plan -> ComposerHint.Plan
+                            else -> ComposerHint.Answer
+                        }
                     hint to desk.send.isFull
                 }
             },
