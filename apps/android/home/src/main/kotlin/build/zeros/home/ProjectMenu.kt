@@ -32,14 +32,22 @@ internal class ProjectAction(
     val title: String,
     val open: () -> Unit,
     val anchor: ZerosMenuAnchor,
-) {
-    fun button(fold: () -> Unit): Modifier =
-        Modifier
-            .zerosMenuButton(anchor)
-            .widthIn(min = 48.dp)
-            .heightIn(min = 48.dp)
-            .combinedClickable(role = Role.Button, onLongClickLabel = title, onLongClick = open, onClick = fold)
-            .wrapContentHeight()
+)
+
+internal fun Modifier.projectButton(
+    action: ProjectAction?,
+    tap: () -> Unit,
+): Modifier {
+    if (action == null) return this
+    return zerosMenuButton(action.anchor)
+        .widthIn(min = 48.dp)
+        .heightIn(min = 48.dp)
+        .combinedClickable(
+            role = Role.Button,
+            onLongClickLabel = action.title,
+            onLongClick = action.open,
+            onClick = tap,
+        ).wrapContentHeight()
 }
 
 private class ProjectMenu(

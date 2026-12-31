@@ -174,7 +174,7 @@ private fun GroupHeading(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = name,
-                modifier = Modifier.weight(1f, fill = false).then(action?.button(onFold) ?: Modifier),
+                modifier = Modifier.weight(1f, fill = false).projectButton(action, onFold),
                 color = ZerosColors.fg2,
                 overflow = TextOverflow.Ellipsis,
                 maxLines = 1,
