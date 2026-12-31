@@ -74,6 +74,36 @@ class PullRequestPageTest {
             assertTrue(page.pull.canMarkReady)
         }
 
+    @Test
+    fun queuedAndBlockedReviewsKeepTheirDetails() =
+        runTest {
+            github.pull = pull(""""mergeQueue":{"position":3}""")
+            val page = github.page(backgroundScope)
+            page.refresh()
+            assertEquals(PullStatus.Queued, page.pull.status)
+            assertEquals(3, page.pull.queuePosition)
+            github.pull = pull(""""mergeableState":"blocked","reviewDecision":"changes_requested"""")
+            page.refresh()
+            assertEquals(PullStatus.Blocked, page.pull.status)
+            assertEquals("changes_requested", page.pull.reviewDecision)
+            assertNull(page.pull.queuePosition)
+        }
+
+    @Test
+    fun optionalFailureStaysVisibleAndDoesNotDemoteAReadyReview() =
+        runTest {
+            github.pull = pull(""""mergeableState":"unstable"""")
+            github.checks = checks(check("Preview", "failure", fields = ""","required":false"""), failed = 1)
+            val page = github.page(backgroundScope)
+            page.refresh()
+            assertEquals(PullStatus.Ready, page.pull.status)
+            assertTrue(assertNotNull(page.pull.checks).all.single().isOptional)
+            assertNull(page.pull.fix)
+            assertTrue(PullStatus.Failed.priority < page.pull.status.priority)
+            assertTrue(page.pull.status.priority < PullStatus.Open.priority)
+            assertTrue(PullStatus.Open.priority < PullStatus.Merged.priority)
+        }
+
     private val onlyChecks = mapOf("gh.prChecks" to 1)
     private val nothing = emptyMap<String, Int>()
 
