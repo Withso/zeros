@@ -56,7 +56,9 @@ final class SessionComposerTests: SessionUploadCase {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-stop-cancelled", "-fixture-voice"] + arguments
         app.launchForTest()
-        XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 20))
+        let group = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'group-'")).firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 5))
         return app
     }
 
@@ -84,6 +86,7 @@ final class SessionComposerTests: SessionUploadCase {
 
     @MainActor func testHomeMicrophoneStartsDictation() {
         let app = home()
+        shoot(app, "field-home-new-entry", settled: element(app, "home-composer"))
         press(app.buttons["home-voice"])
         press(app.buttons["voice-cancel"])
         XCTAssertTrue(element(app, "workspace-draft").waitForExistence(timeout: 5))
@@ -94,24 +97,29 @@ final class SessionComposerTests: SessionUploadCase {
         checkTarget(app.buttons["New Workspace"])
         let menu = app.buttons["home-plus-menu"]
         checkTarget(menu)
+        shoot(app, "field-home-largest", settled: element(app, "home-composer"))
         press(menu)
         press(item(app, "Dictate a new workspace"))
         XCTAssertTrue(app.buttons["voice-cancel"].waitForExistence(timeout: 5))
     }
 
-    @MainActor private func planningChat() -> XCUIApplication {
-        let app = home()
+    @MainActor private func openWorkspace(_ app: XCUIApplication) {
         let workspace = app.buttons["workspace-" + Self.own]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 20))
+        for _ in 0..<3 where !workspace.isShown { app.swipeUp() }
         press(workspace)
         XCTAssertTrue(title(app).waitForExistence(timeout: 20))
+    }
+
+    @MainActor private func planningChat(_ app: XCUIApplication) -> XCUIApplication {
+        openWorkspace(app)
         choose("Planning session", app)
         XCTAssertTrue(closed(app).waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["copy-answer"].firstMatch.waitForExistence(timeout: 10))
         return app
     }
 
     @MainActor func testCompactChatEntry() {
-        let app = planningChat()
+        let app = planningChat(home())
         shoot(app, "field-closed", settled: composer(app))
         let frame = composer(app).frame
         XCTAssertEqual(frame.minX, 16, accuracy: 1)
@@ -130,10 +138,15 @@ final class SessionComposerTests: SessionUploadCase {
         checkTarget(app.buttons["composer-add"])
         checkTarget(app.buttons["composer-dictate"])
         checkTarget(send(app))
+        putKeyboardAway(app)
+        XCTAssertEqual(closed(app).value as? String, "Check the build")
+        checkTarget(app.buttons["composer-dictate"])
+        checkTarget(send(app))
+        shoot(app, "field-draft-closed", settled: composer(app))
     }
 
     @MainActor func testWorkingControlsFollowTheDraft() {
-        let app = planningChat()
+        let app = planningChat(home())
         closed(app).tap()
         XCTAssertTrue(text(app).waitForExistence(timeout: 5))
         type("Run the tests", into: text(app))
@@ -151,6 +164,7 @@ final class SessionComposerTests: SessionUploadCase {
 
         type("a", into: text(app))
         waitFor("The first letter replaces Dictate with Send") { !mic.exists && send(app).isShown }
+        XCTAssertEqual(words(app).count, 1)
         shoot(app, "field-working-typing", settled: composer(app))
         checkTarget(stop)
         checkTarget(send(app))
@@ -160,11 +174,102 @@ final class SessionComposerTests: SessionUploadCase {
         text(app).typeText(XCUIKeyboardKey.delete.rawValue)
         waitFor("Clearing brings Dictate back") { mic.isShown && !send(app).exists }
         checkTarget(stop)
+        XCTAssertTrue(words(app).isEmpty)
+        shoot(app, "field-working-cleared", settled: composer(app))
         type("Check the build too", into: text(app))
         press(send(app))
         XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 5))
         press(stop)
         XCTAssertTrue(words(app, "Stopped by you").waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testWorkingFieldWithOnlyAChatAttachment() {
+        let app = planningChat(home("-fixture-upload-after-next"))
+        closed(app).tap()
+        XCTAssertTrue(text(app).waitForExistence(timeout: 5))
+        // “next” lets this fixture finish uploads before the tile is photographed.
+        type("Run the tests next", into: text(app))
+        press(send(app))
+        let stop = app.buttons["stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        if text(app).exists { putKeyboardAway(app) }
+        waitFor("The empty field has closed") { closed(app).exists && !app.showsKeyboard }
+        waitUntilStill(composer(app))
+        XCTAssertEqual(composer(app).frame.height, 48, accuracy: 1)
+        checkTarget(stop)
+        checkTarget(app.buttons["composer-dictate"])
+        XCTAssertFalse(send(app).exists)
+        shoot(app, "field-working-closed", settled: composer(app))
+
+        press(app.buttons["composer-add"])
+        press(app.buttons["Another chat"])
+        press(app.buttons["chat-chat-6"].firstMatch)
+        press(app.buttons["chats-done"])
+        waitFor("Only the chat is attached") {
+            tiles(app).count == 1 && tiles(app).firstMatch.value as? String == "Chat"
+                && text(app).exists && words(app).isEmpty && send(app).isShown && send(app).isEnabled
+        }
+        checkTarget(stop)
+        checkTarget(send(app))
+        XCTAssertFalse(app.buttons["composer-dictate"].exists)
+        shoot(app, "field-working-valid-tile", settled: composer(app))
+        press(send(app))
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testClosedFieldWhileReadingEarlierMessages() {
+        let app = home()
+        openWorkspace(app)
+        choose("Long session", app)
+        XCTAssertTrue(words(app, "Notebook entry 503").waitForExistence(timeout: 15))
+        let jump = app.buttons["jump-latest"]
+        for _ in 0..<3 where !jump.exists { app.swipeDown() }
+        XCTAssertTrue(jump.waitForExistence(timeout: 5))
+        XCTAssertTrue(closed(app).exists)
+        shoot(app, "field-reading-earlier", settled: jump)
+        press(jump)
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor func testClosedFieldWithDraftAndMergedChanges() {
+        for (scenario, label, name) in [("draft", "Draft", "field-draft-changes"), ("later", "Merged", "field-merged")] {
+            let app = home("-fixture-pull", scenario)
+            openWorkspace(app)
+            let status = app.buttons.matching(NSPredicate(
+                format: "identifier == 'session-pull-request' AND label BEGINSWITH %@", label)).firstMatch
+            XCTAssertTrue(status.waitForExistence(timeout: 15))
+            XCTAssertTrue(closed(app).waitForExistence(timeout: 5))
+            waitUntilStill(status)
+            shoot(app, name, settled: composer(app))
+            app.terminate()
+        }
+    }
+
+    @MainActor func testClosedFieldWithBackgroundWork() {
+        let app = launch("background-agents-40")
+        let row = app.buttons["background-agent-mac"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(closed(app).waitForExistence(timeout: 5))
+        waitUntilStill(row)
+        shoot(app, "field-background", settled: composer(app))
+    }
+
+    @MainActor func testChatFieldAtLargestText() {
+        let app = planningChat(home("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"))
+        shoot(app, "field-chat-largest-closed", settled: composer(app))
+        closed(app).tap()
+        XCTAssertTrue(text(app).waitForExistence(timeout: 5))
+        type("Check the build", into: text(app))
+        waitFor("Ready to send") { send(app).isShown && send(app).isEnabled }
+        shoot(app, "field-chat-largest-open", settled: composer(app))
+        checkTarget(app.buttons["composer-dictate"])
+        checkTarget(send(app))
+    }
+
+    @MainActor private func putKeyboardAway(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+        waitFor("the field is one line again") { closed(app).exists && !app.showsKeyboard }
     }
 
     @MainActor func testTheFieldOpensAndClosesAgain() {
@@ -190,10 +295,7 @@ final class SessionComposerTests: SessionUploadCase {
         text(app).typeText("use the run stream")
         waitFor("Send is on") { send(app).isEnabled }
         shoot(app, "composer-03-typing", settled: composer(app))
-        // A pull down on the chat puts the keyboard away, and the words stay.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
-            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
-        waitFor("the field is one line again") { closed(app).exists }
+        putKeyboardAway(app)
         XCTAssertEqual(closed(app).value as? String, "use the run stream")
         XCTAssertTrue(send(app).isEnabled)
         checkTarget(app.buttons["composer-dictate"])
@@ -303,7 +405,7 @@ final class SessionComposerTests: SessionUploadCase {
             (34, "one-picture", true), (35, "pictures-and-files", true), (36, "more-than-fit", true),
             (38, "a-video", true), (39, "uploading", true), (40, "a-big-file", true), (43, "only-a-picture", true),
             (44, "too-large", true), (45, "not-allowed", true), (46, "couldnt-upload", false), (47, "not-found", true),
-            (48, "offline", true), (49, "asleep", true), (50, "too-many", true), (51, "without-the-faulty-one", false),
+            (48, "offline", true), (49, "asleep", true), (50, "too-many", true),
         ] {
             let app = open(number)
             XCTAssertTrue(tiles(app).firstMatch.waitForExistence(timeout: 10), name)
@@ -318,6 +420,25 @@ final class SessionComposerTests: SessionUploadCase {
             XCTAssertEqual(send(app).isEnabled, sends, name)
             XCTAssertLessThanOrEqual(composer(app).frame.maxX, app.frame.width - 9, name)
         }
+    }
+
+    @MainActor func testRejectedTileAloneKeepsDictationWhileWorking() {
+        let app = open(51)
+        let mic = app.buttons["composer-dictate"], stop = app.buttons["stop"]
+        XCTAssertTrue(tiles(app).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        shoot(app, "composer-51-without-the-faulty-one", settled: composer(app))
+        XCTAssertLessThanOrEqual(composer(app).frame.maxX, app.frame.width - 9)
+        checkTarget(mic)
+        checkTarget(stop)
+        XCTAssertFalse(send(app).exists)
+
+        type("a", into: text(app))
+        waitFor("Words can be sent without the rejected file") { !mic.exists && send(app).isShown && send(app).isEnabled }
+        text(app).typeText(XCUIKeyboardKey.delete.rawValue)
+        waitFor("Dictate returns with the rejected tile still present") { mic.isShown && !send(app).exists }
+        XCTAssertTrue(tiles(app).firstMatch.exists)
+        checkTarget(stop)
     }
 
     @MainActor func testSendWaitsForAnUpload() {

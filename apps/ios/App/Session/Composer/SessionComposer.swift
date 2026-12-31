@@ -149,9 +149,7 @@ struct SessionComposer: View {
             .accessibilityIdentifier("composer-field")
             actions(open: false, working: SessionStopButton.isShown(model))
         }
-        .padding(.leading, ComposerSize.leading)
-        .padding(.trailing, ComposerSize.trailing)
-        .frame(minHeight: ComposerSize.fieldHeight)
+        .composerClosedRow()
     }
 
     private var closedWords: Text {
@@ -181,8 +179,8 @@ struct SessionComposer: View {
                     field.words = CGRect(x: place.minX, y: place.minY, width: field.frame.width, height: place.height)
                 }
                 .padding(.top, composer.items.isEmpty ? ComposerSize.wordsTop : 0)
-            if model.changesSent { SessionFilesSwitch(model: model).padding(.top, SessionField.barGap).padding(.horizontal, 16) }
-            buttons.padding(.top, ComposerSize.barGap).padding(.bottom, ComposerSize.barEdge)
+            if model.changesSent { SessionFilesSwitch(model: model).padding(.top, ComposerSize.filesSwitchGap).padding(.horizontal, 16) }
+            buttons
         }
         .overlay(alignment: .top) {
             if field.isFull {
@@ -256,10 +254,7 @@ struct SessionComposer: View {
             Spacer(minLength: 0)
             actions(open: true, working: working)
         }
-        .frame(minHeight: ComposerSize.touch)
-        .padding(.vertical, -ComposerSize.touchInset)
-        .padding(.leading, working ? ComposerSize.leading : ComposerSize.barEdge)
-        .padding(.trailing, working ? ComposerSize.trailing : ComposerSize.barEdge)
+        .composerButtonBar(working: working)
         // A button that fades after your tap would take its new place just as slowly, and leave the field for that long
         // when a sent message makes it lower.
         .geometryGroup()
@@ -268,7 +263,7 @@ struct SessionComposer: View {
     private var savesTheChange: Bool { model.editing != nil && !model.changesSent }
 
     private func actions(open: Bool, working: Bool) -> some View {
-        let hasDraft = !composer.isEmpty || composer.isLeaving || savesTheChange
+        let hasDraft = composer.hasMessageContent || composer.isLeaving || savesTheChange
         let side = open && working && hasDraft ? ComposerSize.workingButton : ComposerSize.fieldButton
         // Reserve the full hit areas even when Stop and Send have smaller faces.
         return HStack(spacing: 0) {

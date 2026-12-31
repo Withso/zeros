@@ -15,6 +15,7 @@ enum ComposerSize {
     static let trailing: CGFloat = 9
     static let wordsTop: CGFloat = 12
     static let barEdge: CGFloat = 8
+    static let filesSwitchGap: CGFloat = 13
     static let fieldCorner: CGFloat = 26
     // TextKit uses a 24pt line, one point taller than the label it replaces.
     static let barGap: CGFloat = 7
@@ -25,7 +26,7 @@ enum ComposerSize {
         inset < 50 ? fieldBottom - inset : keyboardGap
     }
 
-    /// Dictation and the placeholder while a chat opens.
+    /// The dictation bar.
     static let closedHeight: CGFloat = 60
     static let closedMargin = SessionMetrics.dockMargin
     /// The open field and every card above it.
@@ -71,6 +72,21 @@ struct ComposerGlass: ViewModifier {
 }
 
 extension View {
+    func composerClosedRow() -> some View {
+        padding(.leading, ComposerSize.leading)
+            .padding(.trailing, ComposerSize.trailing)
+            .frame(minHeight: ComposerSize.fieldHeight)
+    }
+
+    func composerButtonBar(working: Bool = false) -> some View {
+        frame(minHeight: ComposerSize.touch)
+            .padding(.vertical, -ComposerSize.touchInset)
+            .padding(.leading, working ? ComposerSize.leading : ComposerSize.barEdge)
+            .padding(.trailing, working ? ComposerSize.trailing : ComposerSize.barEdge)
+            .padding(.top, ComposerSize.barGap)
+            .padding(.bottom, ComposerSize.barEdge)
+    }
+
     /// Apple's glass behind the field and the cards above it.
     func composerCard(corner: CGFloat = ComposerSize.cardCorner) -> some View {
         clipShape(.rect(cornerRadius: corner, style: .continuous))

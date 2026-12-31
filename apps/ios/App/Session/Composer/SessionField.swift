@@ -77,9 +77,6 @@ final class SessionField {
 
     /// Between the title and a field that is as high as the chat.
     static let edge: CGFloat = 4
-    /// Between the open field's words and its buttons, and below those.
-    static let barGap: CGFloat = 13
-    static let barEdge: CGFloat = 10
     static let head: CGFloat = 44
 
     /// Where the words stand once the field is open: an open one keeps them where they are when tiles come, since it
