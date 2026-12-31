@@ -10,6 +10,9 @@ import type { Address } from "./object.js";
 import { GRANT_SECONDS, type SmallBackupStops } from "./stop-store.js";
 import { validate, type Pointer } from "./storage.js";
 
+// Long enough for the whole recovery limit and its second attempt.
+const RESTORE_SECONDS = 120;
+
 export function signedObjects(storage: StaticCloudStorage) {
   // The bytes do not exist at signing time. The SDK default signs the
   // checksum of an empty PUT, which is wrong for every sealed archive.
@@ -20,6 +23,7 @@ export function signedObjects(storage: StaticCloudStorage) {
     put: (Key: string) => presignCloudStorage(client, new PutObjectCommand({ Bucket, Key, IfNoneMatch: "*" }), GRANT_SECONDS, storage),
     range: (Key: string, size: number) => presignCloudStorage(client,
       new GetObjectCommand({ Bucket, Key, Range: `bytes=0-${size - 1}` }), GRANT_SECONDS, storage),
+    whole: (Key: string) => presignCloudStorage(client, new GetObjectCommand({ Bucket, Key }), RESTORE_SECONDS, storage),
     async head(Key: string, signal: AbortSignal) {
       return (await client.send(new HeadObjectCommand({ Bucket, Key }), { abortSignal: signal })).ContentLength;
     },
@@ -35,21 +39,28 @@ const request = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("finish"), id: z.uuid(), lastUse: z.int(), upload: receipt.optional() }),
 ]);
 
+function encoded(address: Address, envelope: Envelope, keys: CloudAgentCredentialKeys) {
+  const key = unlockKey(address, envelope, keys);
+  try { return key.toString("base64url"); } finally { key.fill(0); }
+}
+
+export async function wholeGrant(saved: Pointer, storage: Pick<ReturnType<typeof signedObjects>, "whole">, keys: CloudAgentCredentialKeys) {
+  validate(saved);
+  const { object, version, workspace, madeAt, size, digest } = saved;
+  return { address: { object, version, workspace, madeAt }, size, digest, url: await storage.whole(object), key: encoded(saved, saved.envelope, keys) };
+}
+
 // The helper can ask any replica. Only the database selects objects and checks
 // the current boot. Never put a URL, key or machine output in the command.
-export function smallBackupRequests(store: Pick<SmallBackupStops, "open" | "ticket" | "finish">, storage: ReturnType<typeof signedObjects>,
+export function smallBackupRequests(store: Pick<SmallBackupStops, "open" | "ticket" | "finish">, storage: Omit<ReturnType<typeof signedObjects>, "whole">,
   keys: CloudAgentCredentialKeys) {
-  function encoded(address: Address, envelope: Envelope) {
-    const key = unlockKey(address, envelope, keys);
-    try { return key.toString("base64url"); } finally { key.fill(0); }
-  }
   async function prior(slot?: Pointer) {
     if (!slot) return;
     try {
       validate(slot);
       const { object, version, workspace, madeAt, size, listBytes } = slot;
       return { address: { object, version, workspace, madeAt }, size, listBytes,
-        url: await storage.range(object, listBytes), key: encoded(slot, slot.envelope) };
+        url: await storage.range(object, listBytes), key: encoded(slot, slot.envelope, keys) };
     } catch { return; } // An unreadable list cannot prevent the next save.
   }
   return async (token: string, body: unknown, signal: AbortSignal): Promise<MachineTicket | { ok: true }> => {
@@ -67,7 +78,7 @@ export function smallBackupRequests(store: Pick<SmallBackupStops, "open" | "tick
       const [url, first, second] = await Promise.all([storage.put(address.object), prior(latest), prior(older)]);
       const envelope = issueKey(address, keys);
       signal.throwIfAborted();
-      return { remainingMs: left(remainingMs), address, snapshot, plan, url, latest: first, older: second, key: encoded(address, envelope),
+      return { remainingMs: left(remainingMs), address, snapshot, plan, url, latest: first, older: second, key: encoded(address, envelope, keys),
         envelope: { keyVersion: envelope.keyVersion, ciphertext: envelope.ciphertext.toString("base64url"),
           nonce: envelope.nonce.toString("base64url"), authTag: envelope.authTag.toString("base64url") } };
     }

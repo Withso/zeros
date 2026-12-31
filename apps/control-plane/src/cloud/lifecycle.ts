@@ -61,6 +61,7 @@ const BASE_WAIT_DEADLINE_MS = 6 * 60 * 60_000;
 /** A restore also creates a VM and applies a checkpoint of up to 4 GiB. */
 const RESTORE_DEADLINE_MS = 25 * 60_000;
 /** Holds the step's claim while the VM runs a checkpoint command. */
+const SMALL_RESTORE_LEASE_MS = 4 * 60_000;
 const CHECKPOINT_LEASE_MS = (CLOUD_V2_CHECKPOINT_SECONDS + 120) * 1000;
 /** GitHub answers while Boat boots the VM; never longer than this. */
 const BASE_COMMIT_MS = 3_000;
@@ -259,6 +260,10 @@ export type CloudV2LifecycleDeps = {
   sealPortToken(token: string, workspaceId: string): unknown;
   stopWorker(workspace: CloudV2Workspace): Promise<boolean>;
   smallBackup?(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void>;
+  /** Puts the small save back on a machine that took a lost one's place. Never throws a wake off its way. */
+  smallRestore?(workspace: CloudV2LifecycleWorkspace, sandboxId: string, runtimeSha256: string): Promise<void>;
+  /** Once a day: how much the small saves hold in the storage. */
+  reportSmallBackups?: () => Promise<void>;
   /** Non-secret boot settings, e.g. the relay URL and workspace id. */
   bootEnv(workspace: CloudV2Workspace, runtime?: CloudV2Runtime): Record<string, string> | Promise<Record<string, string>>;
   sandboxName(workspace: CloudV2Workspace): string;
@@ -780,6 +785,7 @@ export class CloudV2Lifecycle {
     if (now - this.lastPromptPrune > 10 * 60_000) {
       await this.deps.prompts?.prune();
       await this.deps.pruneEnvironments?.();
+      await this.deps.reportSmallBackups?.().catch(() => {});
       this.lastPromptPrune = now;
     }
     if (this.building && this.deps.builds?.cleanup && !this.cleaning)
@@ -1160,7 +1166,7 @@ export class CloudV2Lifecycle {
         let sandboxId = workspace.boatSandboxId, restoring = workspace.restorePending;
         // The first try to wake a machine that needs nothing but its worker. Anything else takes the two commands.
         const plain = !!sandboxId && !restoring && workspace.attempts === 1 && !workspace.archiveScrub && !workspace.submodulesUnrestored?.length &&
-          !workspace.executionTransitionId && !workspace.recoveryAttemptId;
+          !workspace.executionTransitionId && !workspace.recoveryAttemptId && !workspace.smallRestoreDue;
         const deadline = restoring || (!sandboxId && workspace.checkpoint) ? RESTORE_DEADLINE_MS : BOOT_DEADLINE_MS;
         if (deadline === RESTORE_DEADLINE_MS ? now - Date.parse(workspace.updatedAt) > deadline : this.bootExpired(workspace, Date.parse(workspace.updatedAt), now)) {
           await store.transition(workspace.id, ["starting"], "failed",
@@ -1231,7 +1237,9 @@ export class CloudV2Lifecycle {
         }
         // A compatible installed release can start while the new pin is staged.
         // An approved command can need the latest worker.
-        const previous = restoring ? undefined : await this.keepableRuntime(workspace, boot.runtime);
+        // The small save comes back with the current runtime's own helper, so an older one is not kept for that.
+        const bringBack = !!this.deps.smallRestore && !projectless && (restoring || sandboxId !== workspace.boatSandboxId || workspace.smallRestoreDue === true);
+        const previous = restoring || bringBack ? undefined : await this.keepableRuntime(workspace, boot.runtime);
         const keep = previous && await this.deps.commandWaits?.(workspace.id) ? undefined : previous;
         // A plain wake starts the worker before it switches services on. A restore starts as it always has.
         const later = this.deps.fastWake === true && !restoring;
@@ -1264,6 +1272,12 @@ export class CloudV2Lifecycle {
           if (!await store.finishRestore(workspace.id, sandboxId, incomplete)) return;
           if (incomplete) this.deps.logger?.warn(`[cloud-v2] restored an earlier backup or incomplete checkpoint workspace=${workspace.id.slice(0, 8)}`);
         } else if (workspace.submodulesUnrestored?.length) await this.applyHeldSubmodules(workspace, sandboxId);
+        if (bringBack) {
+          await this.deps.authorizeWorkspace?.(workspace);
+          await store.defer(workspace.id, "starting", SMALL_RESTORE_LEASE_MS, { failure: true });
+          await this.deps.smallRestore!(workspace, sandboxId, boot.runtime.sha256).catch(() => {});
+          await this.deps.assertExecution?.(workspace);
+        }
         if (!await (routed ?? route())) return;
         const delivered = await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId, bootEnv, later), result => result ?? {});
         if (installed.kept && delivered) this.stageRuntime(sandboxId, boot.runtime);

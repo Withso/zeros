@@ -8,8 +8,14 @@ const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 export const BACKUP_WAKE_CHANNEL = "zeros_cloud_v2_backup_wake";
 
 export function backupCommand({ id, pin }: { id: string; pin: string }, url: string, ms: number) {
-  check(/^[a-f0-9]{64}$/.test(pin) && Number.isInteger(ms) && ms > 0 && ms <= 5000);
+  check(ms <= 5000);
   const input = Buffer.from(JSON.stringify({ id, url })).toString("base64url");
+  return helperCommand(pin, ms, input + " " + ms, "(disabled|masked|not-found)");
+}
+
+// Neither half of the backup ever runs beside a live worker or an install.
+export function helperCommand(pin: string, ms: number, args: string, enabled: string) {
+  check(/^[a-f0-9]{64}$/.test(pin) && Number.isInteger(ms) && ms > 0);
   const verified = [
     "set -eu",
     "exec 9</opt/zeros/runtime/.install.lock",
@@ -17,17 +23,26 @@ export function backupCommand({ id, pin }: { id: string; pin: string }, url: str
     `test "$(readlink /opt/zeros/worker)" = /opt/zeros/runtime/${pin}`,
     "test -f /opt/zeros/worker/.complete",
     `unit=$(${WORKER_UNIT_CHECK})`,
-    "[[ $unit =~ ^zeros-worker-unit\\ enabled=(disabled|masked|not-found)\\ active=(inactive|failed)$ ]] || exit 1",
-    `exec node /opt/zeros/worker/small-backup.mjs ${input} ${ms}`,
+    `[[ $unit =~ ^zeros-worker-unit\\ enabled=${enabled}\\ active=(inactive|failed)$ ]] || exit 1`,
+    `exec node /opt/zeros/worker/small-backup.mjs ${args}`,
   ];
   return `timeout -s KILL ${ms / 1000}s bash -c ${quote(verified.join("\n"))} 2>/dev/null`;
 }
 
 export class StopBackups {
   private readonly pending = new Map<string, AbortController>();
-  constructor(private readonly store: Pick<SmallBackupStops, "reserve">, private readonly exec: CloudV2Compute["exec"],
+  private nextReport = -Infinity;
+  constructor(private readonly store: Pick<SmallBackupStops, "reserve" | "report">, private readonly exec: CloudV2Compute["exec"],
     private readonly url: string, private readonly supports: (pin: string, signal: AbortSignal) => Promise<boolean>,
     private readonly log: (line: string) => void) {}
+
+  /** Nothing in the storage is removed yet, so once a day the log says how much there is. */
+  async report(now = Date.now()) {
+    if (now < this.nextReport) return;
+    this.nextReport = now + 86_400_000;
+    const { live, megabytes, expired, pending, retired } = await this.store.report();
+    this.log(`[cloud-v2] small backups stored live=${live} expired=${expired} megabytes=${megabytes} replaced=${retired} unfinished=${pending}`);
+  }
 
   wake(id: string) { this.pending.get(id)?.abort(); }
   disconnect() { for (const pending of this.pending.values()) pending.abort(); }

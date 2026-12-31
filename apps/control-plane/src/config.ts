@@ -395,7 +395,7 @@ export type CloudV2Config = {
   /** Probe on stop, back up unpushed work on a fork and wake sleeping disks before expiry. */
   retention?: boolean;
   ageRemoval?: boolean;
-  /** An extra small save on stop. The existing checkpoint runs first and stays authoritative. */
+  /** An extra small save on stop, put back when the machine is lost. The existing checkpoint runs first both times. */
   smallBackup?: boolean;
   /** Shorter idle timeout and wake controls. */
   sleepRules?: boolean;
@@ -495,7 +495,6 @@ export type CloudV2Config = {
  * 24-hour background program tracking has not shipped. */
 const cloudFeatures = {
   // Fixed off
-  smallBackup: false, // Saving on stop still needs qualification.
   // The 14-day rule isn't finished. The clocks keep running without showing dates.
   // Restart them before enabling removal so nobody is archived without notice.
   ageRemoval: false,
@@ -518,7 +517,7 @@ const cloudFeatures = {
   directTerminals: true, directDesign: true, directReads: true, directGrantLife: true, directGithub: true,
   environmentReloadQuiet: true, historyCadence: "conductor", historyTailRange: true, historyGzip: true,
   checkoutUpstream: true, messageAuthority: true, cleanMachines: true, failedHeal: true, wakeBreaker: true,
-  silentWorkerStop: true, workerWatchdog: true, retention: true, fastWake: true, installedRuntimes: true,
+  silentWorkerStop: true, workerWatchdog: true, retention: true, smallBackup: true, fastWake: true, installedRuntimes: true,
   sleepRules: true, asyncCreate: true, workerSessionCache: "on", authorityRevisionCache: "on",
   appAccessCache: "on", relayClientLease: true, botsEnabled: true,
   largeMachines: "plan", readyCopies: true, freeStartsOnly: true,

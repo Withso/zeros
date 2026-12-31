@@ -3,7 +3,8 @@ import type { Source } from "./format.js";
 import { check } from "./git.js";
 import type { Address } from "./object.js";
 import type { Snapshot } from "./storage.js";
-import { writeOnMachine } from "./transfer.js";
+import { bringBack, type RestorePlan, type Restored } from "./bring-back.js";
+import { readSmallBackup, writeOnMachine } from "./transfer.js";
 
 type ListGrant = { address: Address; size: number; listBytes: number; url: string; key: string };
 export type MachineTicket = {
@@ -13,6 +14,38 @@ export type MachineTicket = {
   key: string; envelope: { keyVersion: number; ciphertext: string; nonce: string; authTag: string };
 };
 export type MachineInput = { url: string; id: string };
+type WholeGrant = { address: Address; size: number; digest: string; url: string; key: string };
+export type RestoreInput = { latest: WholeGrant; older?: WholeGrant; plan: RestorePlan };
+
+// Runs on a machine that was built again, before its worker has a sign-in.
+// Everything it may read arrives with the command: two objects at most, each
+// with its own key and a short-lived address. The saves are read completely,
+// with every byte checked, before anything on this machine changes.
+export async function restoreOnMachine({ latest, older, plan }: RestoreInput, signal: AbortSignal, request = fetch): Promise<Restored> {
+  const snapshot: Snapshot = { latest: latest.address.object, older: older?.address.object, lastUse: Date.now() };
+  const saves = await readSmallBackup((_access, read) => ({
+    snapshot: async () => snapshot,
+    recheck: async () => { signal.throwIfAborted(); },
+    finish: async () => {},
+    begin: () => { throw new Error("backup_read_only"); },
+    async load(object) {
+      const grant = object === snapshot.latest ? latest : older;
+      check(grant?.address.object === object);
+      return { address: grant.address, digest: grant.digest, size: grant.size, unlock: async () => Buffer.from(grant.key, "base64url"),
+        async get() {
+          const response = await request(grant.url, { redirect: "error", signal: AbortSignal.any([signal, read.signal]) });
+          if (!response.ok || Number(response.headers.get("content-length")) !== grant.size) {
+            void response.body?.cancel().catch(() => {});
+            throw new Error("backup_unavailable");
+          }
+          return Buffer.from(await response.arrayBuffer());
+        },
+      };
+    },
+  }), { workspace: latest.address.workspace, accessEpoch: "" });
+  const restored = await bringBack(saves, plan, signal);
+  return saves.olderUnavailable ? { ...restored, failed: restored.failed + 1 } : restored;
+}
 
 // Runs on the stopped worker's machine. The stock credential is sent only to
 // the configured control plane. Storage gets single-object, short-lived URLs.

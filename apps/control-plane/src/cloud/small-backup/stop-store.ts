@@ -13,13 +13,18 @@ import { validate, type Pointer, type Snapshot } from "./storage.js";
 
 type Stop = { id: string; boatSandboxId: string; stopGeneration: string };
 export type Claim = { id: string; token: string };
-type Entry = { id: string; workspace_id: string; made_at: Date; state: "pending" | "latest" | "older";
+export type Entry = { id: string; workspace_id: string; made_at: Date; state: "pending" | "latest" | "older";
   expires_at: Date; key_version: number; sealed_key: Buffer; nonce: Buffer; auth_tag: Buffer;
   ciphertext_bytes: number; ciphertext_sha256: Buffer; list_bytes: number };
 
+// A save that still has to come back is the only copy of that work. No newer
+// one replaces it before it's back or its fourteen days are over.
+const waiting = `(w.small_restore_tries IS NOT NULL AND EXISTS (SELECT 1 FROM cloud_v2_small_backups s
+  WHERE s.live_workspace_id=w.id AND s.state='latest' AND s.expires_at>clock_timestamp()))`;
 const lastUseSql = "greatest(w.created_at,w.machine_person_activity_at)";
 const eligible = `w.state='stopping' AND NOT w.restore_pending AND w.checkpoint_retry_fork IS NULL
   AND w.maintenance_attempt IS NULL AND w.recovery_attempt_id IS NULL AND w.execution_transition_id IS NULL
+  AND NOT ${waiting}
   AND w.worker_token_hash IS NOT NULL AND w.worker_runtime_sha256 IS NOT NULL
   AND w.worker_boot_id=w.worker_small_backup_boot_id AND w.worker_runtime_boot_id=w.worker_boot_id
   AND w.restart_stop_generation IS DISTINCT FROM w.stop_generation
@@ -38,7 +43,7 @@ const inTime = `upload_until > clock_timestamp() + interval '${GRANT_SECONDS} se
 function address(row: Entry): Address {
   return { workspace: row.workspace_id, object: objectFor(row.workspace_id, row.id), madeAt: row.made_at.getTime(), version: 2 };
 }
-function pointer(row: Entry): Pointer {
+export function pointer(row: Entry): Pointer {
   return { ...address(row), size: row.ciphertext_bytes, digest: row.ciphertext_sha256.toString("hex"), listBytes: row.list_bytes,
     envelope: { keyVersion: row.key_version, ciphertext: row.sealed_key, nonce: row.nonce, authTag: row.auth_tag } };
 }
@@ -61,6 +66,32 @@ async function locked(tx: Tx, { id, token }: Claim) {
   const latest = slot("latest"), older = latest && slot("older");
   const snapshot: Snapshot = { latest: latest && address(latest).object, older: older && address(older).object, lastUse };
   return { remainingMs: current.remaining, address: address(pending), snapshot, latest: latest && pointer(latest), older: older && pointer(older) };
+}
+
+// The same authorized layout as the checkpoint. The only bases a recovery may
+// need from GitHub are those pinned at creation. A submodule has no branch.
+export async function savedLayout(tx: Tx, id: string) {
+  const layout = (await tx.query<{ repository: string; folder: string | null; checkout_path: string | null; branch: string;
+    base_commit: string | null }>("SELECT repository,folder,checkout_path,branch,base_commit FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0]!;
+  const first = { id, repository: layout.repository, ...(layout.folder && { folder: layout.folder }),
+    ...(layout.checkout_path && { checkoutFolder: layout.checkout_path }) };
+  const workspaceRoot = workspaceRootPath(first);
+  const source = (id: string, root: string, base: string | null, branch: string): Source & { branch: string } =>
+    ({ id, root, workspaceRoot, bases: base ? [base] : [], branch });
+  const sources = [source("0", workspaceCheckoutPath(first), layout.base_commit, layout.branch)];
+  const { repositories, submodules } = await workspaceCheckouts(tx, first);
+  if (layout.folder) {
+    const { rows } = await tx.query<{ position: number; folder: string; branch: string; base_commit: string | null }>(`SELECT position,folder,branch,base_commit
+      FROM cloud_v2_workspace_repositories WHERE workspace_id=$1 AND position>0 ORDER BY position`, [id]);
+    check(rows.length === repositories.length && rows.length > 0);
+    rows.forEach((row, index) => {
+      const root = "/home/user/" + repositories[index]!.checkoutFolder;
+      check(root === workspaceRoot + "/" + row.folder);
+      sources.push(source(String(row.position), root, row.base_commit, row.branch));
+    });
+  }
+  for (const sub of submodules) sources.push(source(sub.position + "/" + sub.gitDir, "/home/user/" + sub.checkoutFolder, sub.baseCommit, ""));
+  return { sources, projectRoot: layout.folder ? workspaceRoot : undefined };
 }
 
 export class SmallBackupStops {
@@ -104,40 +135,22 @@ export class SmallBackupStops {
   }
 
   // Counts only. An expired save stays sealed until erasure is separately approved.
+  // A retired object keeps no size, so only what's still readable has one.
   report() {
-    return withSystemTx(this.pool, async tx => (await tx.query<{ expired: number; pending: number; retired: number }>(`
-      SELECT count(*) FILTER (WHERE state IN ('latest','older') AND expires_at<=now())::int AS expired,
+    return withSystemTx(this.pool, async tx => (await tx.query<{ live: number; megabytes: number; expired: number; pending: number; retired: number }>(`
+      SELECT count(*) FILTER (WHERE state IN ('latest','older') AND expires_at>now())::int AS live,
+        ceil(coalesce(sum(ciphertext_bytes),0)/1000000.0)::int AS megabytes,
+        count(*) FILTER (WHERE state IN ('latest','older') AND expires_at<=now())::int AS expired,
         count(*) FILTER (WHERE state='pending' AND upload_until<=now())::int AS pending,
         count(*) FILTER (WHERE state='retired' AND upload_until<=now())::int AS retired
       FROM cloud_v2_small_backups`)).rows[0]!);
   }
 
-  // Use the same authorized layout as the checkpoint. The only bases a
-  // recovery may need from GitHub are those pinned at creation.
   open(auth: Claim) {
     return withSystemTx(this.pool, async tx => {
       const ticket = await locked(tx, auth);
-      const id = ticket.address.workspace;
-      const layout = (await tx.query<{ repository: string; folder: string | null; checkout_path: string | null;
-        base_commit: string | null }>("SELECT repository,folder,checkout_path,base_commit FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0]!;
-      const first = { id, repository: layout.repository, ...(layout.folder && { folder: layout.folder }),
-        ...(layout.checkout_path && { checkoutFolder: layout.checkout_path }) };
-      const workspaceRoot = workspaceRootPath(first);
-      const source = (id: string, root: string, base: string | null): Source => ({ id, root, workspaceRoot, bases: base ? [base] : [] });
-      const sources = [source("0", workspaceCheckoutPath(first), layout.base_commit)];
-      const { repositories, submodules } = await workspaceCheckouts(tx, first);
-      if (layout.folder) {
-        const { rows } = await tx.query<{ position: number; folder: string; base_commit: string | null }>(`SELECT position,folder,base_commit
-          FROM cloud_v2_workspace_repositories WHERE workspace_id=$1 AND position>0 ORDER BY position`, [id]);
-        check(rows.length === repositories.length && rows.length > 0);
-        rows.forEach((row, index) => {
-          const root = "/home/user/" + repositories[index]!.checkoutFolder;
-          check(root === workspaceRoot + "/" + row.folder);
-          sources.push(source(String(row.position), root, row.base_commit));
-        });
-      }
-      for (const sub of submodules) sources.push(source(sub.position + "/" + sub.gitDir, "/home/user/" + sub.checkoutFolder, sub.baseCommit));
-      return { ...ticket, plan: { sources, ...(layout.folder && { projectRoot: workspaceRoot }) } };
+      const { sources, projectRoot } = await savedLayout(tx, ticket.address.workspace);
+      return { ...ticket, plan: { sources: sources.map(({ branch: _branch, ...source }) => source), ...(projectRoot && { projectRoot }) } };
     });
   }
 

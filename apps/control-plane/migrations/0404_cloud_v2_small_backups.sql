@@ -3,6 +3,9 @@ SET LOCAL lock_timeout = '5s';
 
 -- Evidence of the optional helper belongs to one boot, like worker_recovery_boot_id.
 ALTER TABLE cloud_v2_workspaces ADD COLUMN worker_small_backup_boot_id uuid;
+-- Set to 0 with a machine that takes a lost one's place while a save exists.
+-- Counts the tries to put it back. NULL when nothing has to come back.
+ALTER TABLE cloud_v2_workspaces ADD COLUMN small_restore_tries smallint;
 
 CREATE TABLE cloud_v2_small_backups (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -15,8 +15,9 @@ function setup() {
   const exec = vi.fn(async (_id: string, _command: string, _seconds: number, _signal?: AbortSignal) =>
     ({ stdout: "small-backup saved 400 1\n", exitCode: 0, timedOut: false }));
   const log = vi.fn();
-  const backups = new StopBackups({ reserve }, exec, api, async () => true, log);
-  return { exec, reserve, log, backups, run: () => backups.run(workspace, "bx") };
+  const report = vi.fn(async () => ({ live: 3, megabytes: 41, expired: 1, pending: 0, retired: 7 }));
+  const backups = new StopBackups({ reserve, report }, exec, api, async () => true, log);
+  return { exec, reserve, report, log, backups, run: () => backups.run(workspace, "bx") };
 }
 
 it("issues no machine command without a live claim", async () => {
@@ -81,4 +82,11 @@ it.runIf(process.platform === "linux")("checks the installed release and service
       expect(() => run(enabled, active)).toThrow();
     expect(() => run("disabled", "inactive", "b".repeat(64))).toThrow();
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it("says once a day how much is stored and removes nothing", async () => {
+  const f = setup(), day = 86_400_000;
+  for (const now of [0, 1, day - 1, day]) await f.backups.report(now);
+  expect(f.report).toHaveBeenCalledTimes(2);
+  expect(f.log).toHaveBeenCalledWith("[cloud-v2] small backups stored live=3 expired=1 megabytes=41 replaced=7 unfinished=0");
 });

@@ -98,6 +98,7 @@ import { workerReroute, workerRouteQuestion } from "./worker-reroute.js";
 import { SmallBackupStops } from "./small-backup/stop-store.js";
 import { smallBackupRequests, signedObjects } from "./small-backup/requests.js";
 import { BACKUP_WAKE_CHANNEL, StopBackups } from "./small-backup/stop.js";
+import { SmallBackupWakes, WakeRestores } from "./small-backup/wake.js";
 import type { CloudV2WorkerRouteDeps } from "./worker-routes.js";
 import { cloudV2PreviewResourceScope, cloudV2ResourceOwner, cloudV2SandboxName } from "./resource-names.js";
 import { CloudV2PromptSignals } from "./prompt-signals.js";
@@ -261,9 +262,12 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Preview storage is scoped to v1 checkpoints. It cannot grant this separate namespace.
   const backups = v2.smallBackup === true && !preview && !("credentialProvider" in v2.runtime.store)
     ? { store: new SmallBackupStops(pool), objects: signedObjects(v2.runtime.store) } : undefined;
+  const savesSmall = async (pin: string, signal?: AbortSignal) => (await readInstalledRuntimeCapabilities(pin, v2.runtime.store, undefined, signal))
+    ?.features.includes("small-backup-v2") === true;
   const stopBackups = roles.lifecycle && backups ? new StopBackups(backups.store, compute.exec.bind(compute), v2.apiUrl,
-    async (pin, signal) => (await readInstalledRuntimeCapabilities(pin, v2.runtime.store, undefined, signal))
-      ?.features.includes("small-backup-v2") === true, line => console.info(line)) : undefined;
+    savesSmall, line => console.info(line)) : undefined;
+  const wakeRestores = roles.lifecycle && backups ? new WakeRestores(new SmallBackupWakes(pool), backups.objects, keys, compute.execLong.bind(compute),
+    savesSmall, line => console.info(line)) : undefined;
   const machineSizes = roles.lifecycle && largeMachines ? new CloudMachineSizes(pool, compute, largeMachines) : undefined;
   const apiCredentials = new CloudApiCredentials(pool), apiTokens = new CloudWorkspaceApiTokens(pool, keys);
   const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool, { signIn: v2.deviceEventsPush === true,
@@ -1341,7 +1345,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     stopWorker: workspace => connections!.stopWorkspace(workspace),
     ...(stopBackups ? { smallBackup: async (workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void> => {
       if (lifecycleChanges?.healthy()) await stopBackups.run(workspace, sandboxId);
-    } } : {}),
+    }, reportSmallBackups: () => stopBackups.report() } : {}),
+    ...(wakeRestores ? { smallRestore: (workspace: CloudV2LifecycleWorkspace, sandboxId: string, pin: string) => wakeRestores.run(workspace, sandboxId, pin) } : {}),
     bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl,
       CLOUD_V2_RUNTIME_SHA256: (selected ?? await runtimeForWorkspace(workspace)).sha256, ZEROS_WORKSPACE_ID: workspace.id,
       CLOUD_V2_LINK_SCHEME: workerLinkScheme(config.deploymentChannel) }),

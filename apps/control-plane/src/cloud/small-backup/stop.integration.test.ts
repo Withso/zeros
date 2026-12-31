@@ -195,7 +195,7 @@ database("small saves on the stopping machine", () => {
     await pool.query("UPDATE cloud_v2_small_backups SET upload_until=made_at WHERE id=$1", [auth.id]);
     await expect(store.finish(auth, ticket.snapshot, pointer(ticket.address))).rejects.toThrow();
     expect((await read()).filter(row => row.keyed)).toHaveLength(2);
-    expect(await store.report()).toEqual({ expired: 2, pending: 1, retired: 0 });
+    expect(await store.report()).toEqual({ live: 0, megabytes: 1, expired: 2, pending: 1, retired: 0 });
   });
 
   function pointer(address: { workspace: string; object: string; madeAt: number; version: 2 }) {
