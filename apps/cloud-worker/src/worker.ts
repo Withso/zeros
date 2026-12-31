@@ -80,6 +80,7 @@ import { McpGateway } from "./mcp/gateway";
 import { MCP_OUTPUT_DIRECTORY, MCP_OUTPUT_LINES, mcpOutputKey } from "./mcp/server-output";
 import { WorkspaceToolsMcp } from "./mcp/workspace-tools";
 import { WorkspaceAgentTools } from "./mcp/agent-tools";
+import { ProgramActivity } from "./resources/program-activity";
 import { MemoryWatchdog, type KillReport } from "./resources/watchdog";
 import { WorkerCodeReview } from "./workspace/code-review";
 import { measureStartup, recordStartupTiming, type StartupTimingObserver } from "./startup-timings";
@@ -271,6 +272,7 @@ export class CloudWorker {
   private syncLayout?: SyncLayout;
   private terminals?: Terminals;
   private application?: ApplicationEnvironment;
+  private programs?: ProgramActivity;
   private watchdog?: MemoryWatchdog;
   private workspaceApi?: WorkspaceApiEnvironment;
   private setup?: WorkspaceSetup;
@@ -671,7 +673,7 @@ export class CloudWorker {
     for (const timer of this.resourceWatchers.values()) clearInterval(timer);
     this.resourceWatchers.clear();
     if (this.disposed) return;
-    this.disposed = true; this.runtimeUpdater?.stop(); this.recoveryQuiesce?.stop(); this.watchdog?.stop(); clearInterval(this.heartbeat); this.tokens.dispose(); this.githubCredentials.invalidate();
+    this.disposed = true; this.runtimeUpdater?.stop(); this.recoveryQuiesce?.stop(); this.watchdog?.stop(); this.programs?.stop(); clearInterval(this.heartbeat); this.tokens.dispose(); this.githubCredentials.invalidate();
     void this.designEngine?.then(engine => engine.stop(), () => {});
     for (const flight of this.repositoryGithub.values()) { flight.tokens.dispose(); flight.recovery.invalidate(); }
     const workspaceTools = this.workspaceMcp.dispose();
@@ -1481,6 +1483,16 @@ export class CloudWorker {
       this.unsubscribers.push(...unsubscribers); this.scope = scope; published = true;
       recordStartupTiming("worker_services", servicesStarted, timing);
       if (this.options.memoryWatchdog && process.platform === "linux" && process.getuid) this.startWatchdog(this.options.memoryWatchdog.runtimeRoots, process.getuid());
+      if (transport.reportProgramActivity && process.platform === "linux") {
+        this.programs = new ProgramActivity({
+          workspaceId: scope.workspace.id,
+          terminals: () => this.terminals?.programShells() ?? new Map(),
+          turn: chat => this.agents?.programTurn(chat),
+          progress: (chat, delivery) => this.agents?.busyCommand(chat, delivery),
+          program: () => transport.reportProgramActivity?.(),
+        });
+        this.programs.start();
+      }
       const refreshing = refresh?.start();
       // Before start: a file a hard stop left running reads as interrupted, never as this run.
       void setup?.reportCurrent();
@@ -2024,7 +2036,7 @@ export class CloudWorker {
     await Promise.allSettled(others);
   }
   private async prepareStop(archive = false): Promise<void> {
-    clearInterval(this.heartbeat); this.watchdog?.stop();
+    clearInterval(this.heartbeat); this.watchdog?.stop(); this.programs?.stop();
     const workspaceTools = this.workspaceMcp.dispose();
     // A delivery waiting behind a mutation can hold inbox/configuration drain.
     // Retire native inputs before either wait permits a late approval.

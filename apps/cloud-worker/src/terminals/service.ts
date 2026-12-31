@@ -89,7 +89,7 @@ interface Session extends PtyTerminalInfo {
   userId?: string; contextId?: string;
   /** Resume after a dropped connection: this shell's output identity, its end offset, and the latest output as
    * published chunks (each with its end offset), at most TERMINAL_RESUME_WINDOW code units. */
-  stream: string; outputEnd: number; history: Array<{ end: number; data: string }>; historyLength: number;
+  stream: string; outputEnd: number; nativeBytes: number; history: Array<{ end: number; data: string }>; historyLength: number;
 }
 /** What a restorable shell leaves for the next worker on this disk. */
 interface TerminalRecord { version: 1; sessionId: string; cwd: string; cols: number; rows: number; screen: string; savedAt: number }
@@ -264,6 +264,11 @@ export class Terminals {
   /** Every live PTY shell, for the memory watchdog's protected set. */
   shellPids(): Map<number, string> {
     return new Map([...this.sessions.values()].filter(session => !session.exit && !session.removed).map(session => [session.native.pid, session.sessionId]));
+  }
+
+  /** Only bytes from the PTY. Notices, replays and screen clears are not program output. */
+  programShells(): Map<number, number> {
+    return new Map([...this.sessions.values()].filter(session => !session.exit && !session.removed).map(session => [session.native.pid, session.nativeBytes]));
   }
 
   /** Writes a worker line into a shell's screen, as its own output would be. */
@@ -485,7 +490,7 @@ export class Terminals {
         action, native, descriptor, mirror, owner: pending.owner,
         subscribers: new Set(), disposers: [], tail: Promise.resolve(), pendingBytes: 0, paused: false, removed: false,
         attachments: 0, hasOutput: !!record, exitPublished: false, lastActivityAt: Date.now(), restorable, restored: !!record,
-        stream: randomUUID(), outputEnd: 0, history: [], historyLength: 0,
+        stream: randomUUID(), outputEnd: 0, nativeBytes: 0, history: [], historyLength: 0,
         ...(lease ? { userId: lease.userId, contextId: lease.contextId } : {}) };
       if (run) {
         session.started = { session, command: new TerminalCommand(token), hidden: true, unattendedSince: Date.now(), get open() { return !session.exit; } };
@@ -512,7 +517,7 @@ export class Terminals {
   private data(session: Session, data: string): void {
     if (session.removed || session.exit || !data) return;
     this.activity(session); this.scheduleRecord(session);
-    const bytes = Buffer.byteLength(data); session.pendingBytes += bytes;
+    const bytes = Buffer.byteLength(data); session.pendingBytes += bytes; session.nativeBytes += bytes;
     if (!session.paused && session.pendingBytes >= 256 * 1024) { session.paused = true; try { session.native.pause(); } catch { /* Exit may have won. */ } }
     void this.enqueue(session, async () => {
       try {

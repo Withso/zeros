@@ -15,6 +15,7 @@ import { BotReplySchema, type BotCompletion, type CloudBotConversations } from "
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { WorkerLoaded } from "./command-time.js";
+import { QUIET_REPORT_FEATURE } from "./machine-activity.js";
 import { HttpError } from "../authz.js";
 import { createPrivateRateLimitKey, rateLimit } from "../ratelimit.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
@@ -74,6 +75,7 @@ export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type CloudV2WorkerRouteDeps = {
   starts?: Pick<CloudStartRecords, "firstWords">;
+  programActivity?: (workspace: string, boot: string) => Promise<void>;
   agentProgress?: (workspace: string, boot: string, delivery: string) => Promise<void>;
   botConversations?: Pick<CloudBotConversations, "source" | "reply" | "assignment" | "advance">;
   outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
@@ -756,7 +758,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?
     if (ready.boatSandboxId) void deps.outboundProof?.({ workspaceId: ready.id, bootId: input.bootId,
       sandboxId: ready.boatSandboxId, accessEpoch: workspace.accessEpoch }).catch(() => {});
     // The envelope, outside the strict configuration, is ignored by older workers.
-    return c.json({ config, ...(deps.agentProgress && { agentProgress: true }), ...(deps.starts && ready.startRequestedAt && { firstWordsUntil: ready.startRequestedAt + 60_000 }) });
+    return c.json({ config, ...(deps.programActivity && { programActivity: true }), ...(deps.agentProgress && { agentProgress: true }), ...(deps.starts && ready.startRequestedAt && { firstWordsUntil: ready.startRequestedAt + 60_000 }) });
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/program-activity`, async c => {
+    const { workspace, bootId } = await session(c, deps);
+    await body(c, z.object({}).strict());
+    await deps.programActivity?.(workspace.id, bootId);
+    return c.json({ ok: true });
   });
   app.post(`${CLOUD_V2_WORKER_API}/agent-progress`, async c => {
     const { workspace, bootId } = await session(c, deps);
@@ -935,7 +943,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?
       // live-waiting-v1: a set this worker was not offered is ignored and left unconfirmed; the worker keeps it pending.
       const waiting = report.waiting && liveWaitingOffered(deps, workerFeatures(c)) ? report.waiting : undefined;
       const readings = report.planUsage && workerFeatures(c).has(PLAN_USAGE_FEATURE) ? report.planUsage : undefined;
-      const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting, readings);
+      const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting, readings, workerFeatures(c).has(QUIET_REPORT_FEATURE));
       if (!workspace) return privateActivity(token, bootId);
       credentialVerified(c);
       const loginRevision = workspace.executionMode === "active" ? await refreshLogins?.(workspace) : null;

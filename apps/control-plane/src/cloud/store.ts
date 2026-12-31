@@ -27,6 +27,7 @@ import { SECURITY_STREAM_AUTHORITY, securityStreamAuthority, securityStreamParam
 import { HttpError } from "../authz.js";
 import { type CloudPlanObservation, CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
 import { hashCloudV2Token, newCloudV2Token } from "./tokens.js";
+import { inactiveSince, quietReport, withoutActiveProgram, workReport } from "./machine-activity.js";
 import { freshAgentProgress } from "./agent-progress.js";
 import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
 import type { OrganizationLimits } from "../organization-limits.js";
@@ -150,10 +151,10 @@ const withoutProgress = sql` AND NOT (${CLOUD_V2_LIVE_ACCESS_SQL} AND EXISTS (
   SELECT 1 FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats c USING(workspace_id,chat_id)
   WHERE p.workspace_id=w.id AND p.worker_boot_id=w.worker_boot_id AND p.access_epoch=w.access_epoch
     AND p.epoch=c.epoch AND p.state IN ('dispatching','accepted') AND ${freshAgentProgress}))`;
-const idleRunning = (before: SqlFragment, progress = false) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL}${progress ? withoutProgress : sql``} OR
-  coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})`;
+const idleRunning = (before: SqlFragment, progress = false, programs = false) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL}${progress ? withoutProgress : sql``} OR
+  ${inactiveSince(before)} AND ${IDLE_STOP_UNBLOCKED})${programs ? withoutActiveProgram(progress) : sql``}`;
 /** The idle-stop candidates (CloudV2Store.idleSince); the sweep probe (sweep-probe.ts) asks whether any exists. */
-export const cloudV2IdleWorkspaces = (before: SqlFragment, progress = false) => sql`FROM cloud_v2_workspaces w WHERE ${idleRunning(before, progress)}`;
+export const cloudV2IdleWorkspaces = (before: SqlFragment, progress = false, programs = false) => sql`FROM cloud_v2_workspaces w WHERE ${idleRunning(before, progress, programs)}`;
 /** Running machines whose lease was last renewed before `before` (CloudV2Store.leasesDue). */
 export const cloudV2LeasesDue = (before: SqlFragment) => sql`FROM cloud_v2_workspaces WHERE state='running' AND boat_sandbox_id IS NOT NULL
        AND (lease_renewed_at IS NULL OR lease_renewed_at<${before})`;
@@ -966,7 +967,7 @@ export class CloudV2Store {
   readonly chatEdits: CloudV2ChatEdits;
   constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys,
     private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">, private readonly organizationLimits?: OrganizationLimits,
-    private readonly agentProgress = false, previewBotHomes = false) {
+    private readonly agentProgress = false, previewBotHomes = false, private readonly programActivity = false) {
     this.planUsage = new CloudPlanUsage(environmentKeys);
     this.prompts = new CloudV2PromptOutbox(pool, undefined, organizationLimits, previewBotHomes);
     this.api = new CloudApiReads(pool);
@@ -1987,7 +1988,7 @@ export class CloudV2Store {
     });
   }
 
-  async relayActivity(binding: CloudV2WorkerBinding, idle: boolean, waiting?: CloudV2WaitingReport): Promise<(CloudV2WorkerSession & { promptsPending: boolean }) | null> {
+  async relayActivity(binding: CloudV2WorkerBinding, idle: boolean, waiting?: CloudV2WaitingReport, quietReports = false): Promise<(CloudV2WorkerSession & { promptsPending: boolean }) | null> {
     type ActivityRow = Row & { execution_mode: "legacy" | "prepared" | "active"; access_epoch: string; login_revision: string; prompts_pending: boolean };
     const proof = relayProof(binding);
     // live-waiting-v1: on the idle path the set rides in the same statement, under the same boot proof. So does
@@ -2000,7 +2001,8 @@ export class CloudV2Store {
         ${waiting ? sql`` : sql`AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=m.workspace_id
           AND p.worker_boot_id=${SqlFragment.uuid(binding.bootId)} AND p.state IN ('dispatching','accepted') AND p.awaiting_input)`}
       RETURNING 1)`;
-    const ctes = [...(kept ? [kept] : []), ...(waiting ? [waitingCtes(waiting, binding.workspaceId, binding.bootId, proof)] : [])];
+    const quiet = quietReports ? sql`quiet AS (${quietReport(SqlFragment.uuid(binding.workspaceId), proof)} RETURNING 1)` : null;
+    const ctes = [...(kept ? [kept] : []), ...(quiet ? [quiet] : []), ...(waiting ? [waitingCtes(waiting, binding.workspaceId, binding.bootId, proof)] : [])];
     const { rows } = idle ? await withSystemStatement<ActivityRow>(this.pool, sql`${ctes.length ? sql`WITH ${SqlFragment.list(ctes)} ` : sql``}
       SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, access_epoch::text, login_revision::text, ${PENDING_WORKER_PROMPTS_SQL} AS prompts_pending
       FROM cloud_v2_workspaces w WHERE w.id=${SqlFragment.uuid(binding.workspaceId)} AND ${proof}`)
@@ -2014,6 +2016,7 @@ export class CloudV2Store {
             AND state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}
           RETURNING ${COLUMNS}, execution_mode, access_epoch::text, login_revision::text, ${PENDING_WORKER_PROMPTS_SQL.text} AS prompts_pending`,
         [binding.workspaceId, binding.bootId, binding.accessEpoch, binding.workerTokenHash]);
+        if (updated.rows[0] && quietReports) await workReport(tx, binding.workspaceId);
         if (updated.rows[0] && waiting) await tx.query(sql`WITH ${waitingCtes(waiting, binding.workspaceId, binding.bootId, proof)} SELECT 1`.text);
         return updated;
       });
@@ -2146,10 +2149,11 @@ export class CloudV2Store {
 
   /** A worker's activity report: its session read and the active mark in one transaction. The login refresh stays a
    * separate serializable transaction after this one commits (an outage must never undo the active mark). */
-  async workerActivity(token: string, bootId: string, idle: boolean, waiting?: CloudV2WaitingReport, readings?: CloudPlanObservation[]): Promise<(CloudV2WorkerSession & { promptsPending?: boolean }) | null> {
+  async workerActivity(token: string, bootId: string, idle: boolean, waiting?: CloudV2WaitingReport, readings?: CloudPlanObservation[], quietReports = false): Promise<(CloudV2WorkerSession & { promptsPending?: boolean }) | null> {
     return withSystemTx(this.pool, async tx => {
       const session = await this.workerSessionIn(tx, token, bootId, !!readings);
       if (session && !idle) await markActiveIn(tx, session.id);
+      if (session && quietReports) await (idle ? tx.query(quietReport(sql`$1`, sql`w.worker_boot_id=$2`).text, [session.id, bootId]) : workReport(tx, session.id));
       // D87: an idle worker runs no turn that keeps a server its creator's choices left out. A turn waiting for a person
       // still may (D94): live-waiting-v1 names its chat once per change, so a report without the set (the pulse, a repeat)
       // goes by the set already recorded on this boot's prompts. Only older (non-active) workspaces keep servers, so
@@ -2175,7 +2179,7 @@ export class CloudV2Store {
   /** Running workspaces due for either stop deadline. */
   async idleSince(before: Date, limit = 50): Promise<CloudV2Workspace[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<Row>(
-      `SELECT ${COLUMNS} ${cloudV2IdleWorkspaces(sql`$1`, this.agentProgress).text}
+      `SELECT ${COLUMNS} ${cloudV2IdleWorkspaces(sql`$1`, this.agentProgress, this.programActivity).text}
        ORDER BY (${MACHINE_PERSON_CAP_REACHED}) DESC, coalesce(active_at, updated_at) LIMIT $2`,
       [before, limit],
     ));
@@ -2219,7 +2223,7 @@ export class CloudV2Store {
       await tx.query(PROMPT_CANCEL_CAUSE, ["idle_stop"]);
       await tx.query(`UPDATE cloud_v2_workspaces w SET state='stopping',attempts=0,stop_generation=stop_generation+1,
       next_attempt_at=NULL,updated_at=clock_timestamp()
-      WHERE id=$1 AND ${idleRunning(sql`$2`, this.agentProgress).text}`, [id, before]);
+      WHERE id=$1 AND ${idleRunning(sql`$2`, this.agentProgress, this.programActivity).text}`, [id, before]);
     });
   }
 

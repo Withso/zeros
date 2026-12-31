@@ -382,6 +382,8 @@ export type CloudV2Config = {
   silentWorkerStop?: boolean;
   /** Optional evidence that a live turn is progressing, independent of machine or person activity. */
   agentProgress?: boolean;
+  /** A program at work without an agent keeps its machine awake, at most 24 hours after the last person or agent. */
+  programActivity?: boolean;
   /** Runtime installs add a root timer that restarts a worker whose
    * heartbeat stopped advancing (cloud/runtime.ts WORKER_WATCHDOG_SERVICE); off removes it on each VM's next install. */
   workerWatchdog?: boolean;
@@ -491,8 +493,7 @@ export type CloudV2Config = {
 };
 
 /** Server policy for 0.1.35. The legacy paths still exist for compatibility tests.
- * Outside Cloud, MCP both-run was never qualified in Alpha, and slow remote usage is undecided.
- * 24-hour background program tracking has not shipped. */
+ * Outside Cloud, MCP both-run was never qualified in Alpha, and slow remote usage is undecided. */
 const cloudFeatures = {
   // Fixed off
   smallBackup: false, // Saving on stop still needs qualification.
@@ -511,7 +512,7 @@ const cloudFeatures = {
 
   accountStream: true, accountStreamLive: true, accountStreamRenew: true, accountStreamReauth: true,
   accountStreamTopics: true, accountStreamWakes: "on", teamDetailOneTransaction: true, teamChangeParts: true,
-  teamOwnership: true, deployDrain: true, promptOutbox: true, agentProgress: true, personalCloud: true,
+  teamOwnership: true, deployDrain: true, promptOutbox: true, agentProgress: true, programActivity: true, personalCloud: true,
   deviceTopic: true, deviceTopicHeartbeat: true, deviceEventsPush: true, devicePresenceRenew: true,
   devicePresenceLease: true, deviceTokenHandoff: true, deviceSyncHints: true, deviceHeldHeartbeat: true,
   devicePairing: true, deviceCommands: true, agentHandovers: true, agentHandoverResults: true, fileLinks: true,

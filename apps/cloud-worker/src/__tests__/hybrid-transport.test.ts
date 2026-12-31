@@ -18,7 +18,7 @@ import * as notifyProtocol from "@zeros/protocol/notify-user";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
-async function fixture(options: { agentProgress?: boolean; firstWordsUntil?: number; hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
+async function fixture(options: { programActivity?: boolean; agentProgress?: boolean; firstWordsUntil?: number; hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
   eventResult?: (event: any) => unknown; batchStatus?: (body: any, encoding: string | null) => number | undefined; activityStatus?: (body: any) => number | undefined;
   wakeSample?: () => Promise<{ loadedMs: number }>;
   activityPrompts?: boolean; waitingConfirmed?: (body: any) => boolean;
@@ -44,7 +44,7 @@ async function fixture(options: { agentProgress?: boolean; firstWordsUntil?: num
       ...(path === "batch" ? { bytes: typeof init!.body === "string" ? Buffer.byteLength(init!.body) : (init!.body as Uint8Array).byteLength } : {}) });
     if (options.down?.()) { requests.at(-1)!.down = true; return new Response(null, { status: 503 }); }
     if (path === "hello") await options.hello;
-    if (path === "hello" || path === "config") return Response.json({ agentProgress: options.agentProgress, firstWordsUntil: options.firstWordsUntil, config: { ...config, ...options.config, loginRevision: revision } });
+    if (path === "hello" || path === "config") return Response.json({ programActivity: options.programActivity, agentProgress: options.agentProgress, firstWordsUntil: options.firstWordsUntil, config: { ...config, ...options.config, loginRevision: revision } });
     const activityStatus = path === "activity" && options.activityStatus?.(body);
     if (activityStatus) return new Response(null, { status: activityStatus });
     if (path === "activity") return Response.json({ state: "running", loginRevision: revision,
@@ -1468,4 +1468,12 @@ it.each([10, -40])("sends progress without the machine clock when it is %i minut
     await expect.poll(() => requests.filter(r => r.path === "agent-progress"))
       .toEqual([{ path: "agent-progress", body: { deliveryId }, authorized: true }]);
   } finally { clock.mockRestore(); }
+});
+
+it("reports only an empty, authenticated program observation after opt-in", async () => {
+  expect((await fixture()).transport.reportProgramActivity).toBeUndefined();
+  const { transport, requests } = await fixture({ programActivity: true });
+  transport.reportProgramActivity!();
+  await expect.poll(() => requests.filter(r => r.path === "program-activity"))
+    .toEqual([{ path: "program-activity", body: {}, authorized: true }]);
 });
