@@ -19,7 +19,7 @@ import { isCloudV2Token } from "./tokens.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
-import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsDeviceCommands, workerSupportsWorkspaceCommands, workerSupportsAgentHandovers, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsMcpToolAccount, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsMcpFormFields, workerSupportsContextCompact, workerSupportsSetupRerun, workerSupportsCutRevision, workerSupportsMergePreview, workerSupportsInteractionResults, workerSupportsFileSizes, workerSupportsAttachmentResume, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsQuietReports, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
+import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsDeviceCommands, workerSupportsWorkspaceCommands, workerSupportsAgentHandovers, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsMcpToolAccount, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsMcpFormFields, workerSupportsContextCompact, workerSupportsSetupRerun, workerSupportsCutRevision, workerSupportsMergePreview, workerSupportsInteractionResults, workerSupportsFileSizes, workerSupportsAttachmentResume, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
 import { addressForgotten } from "./worker-reroute.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { WorkerDialBackoff } from "./worker-dial-backoff.js";
@@ -128,7 +128,7 @@ export type CloudV2RelayDeps = {
   rerouteStored?: boolean;
   /** A refused dial of a running route may mean Boat archived the VM (cloud/provider-stop.ts). */
   providerStop?: (route: WorkerRoute) => void;
-  workerActivity?(binding: CloudV2WorkerBinding, idle: boolean, waiting?: { seq: number; chats: readonly string[] }, quietReports?: true): Promise<ActivityReply | null>;
+  workerActivity?(binding: CloudV2WorkerBinding, idle: boolean, waiting?: { seq: number; chats: readonly string[] }): Promise<ActivityReply | null>;
   firstCommitPublished?(workspace: CloudV2Workspace, repository: string): Promise<void>;
   mintWorkerToken(workspaceId: string, bootId: string): string;
   wake(workspace: CloudV2Workspace): Promise<void>;
@@ -996,8 +996,7 @@ export class CloudV2Relay implements PromptReceiptSink {
           // source outage must not suppress an active worker's idle-stop receipt.
           // live-waiting-v1: a set this connection was not offered is ignored and left unconfirmed; the worker keeps it pending.
           const waiting = frame.waiting && workerSupportsLiveWaiting(ws) && this.deps.liveWaiting ? frame.waiting : undefined;
-          void (workerSupportsQuietReports(ws) ? this.deps.workerActivity(binding, frame.idle, waiting, true)
-            : waiting ? this.deps.workerActivity(binding, frame.idle, waiting) : this.deps.workerActivity(binding, frame.idle)).then(reply => {
+          void (waiting ? this.deps.workerActivity(binding, frame.idle, waiting) : this.deps.workerActivity(binding, frame.idle)).then(reply => {
             if (room.worker !== ws || room.revoked || ws.readyState !== WebSocket.OPEN) return;
             if (!reply) { ws.close(1013, "worker_unavailable"); return; }
             send(ws, { t: "activity-reply", id: frame.id, ...reply, ...(waiting ? { waiting: waiting.seq } : {}) });

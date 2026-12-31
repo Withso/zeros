@@ -33,7 +33,6 @@ import { ALL_SWEEP_DUE, anyRow, type CloudV2SweepDue, type CloudV2SweepProbe } f
 import { sql, SqlFragment } from "../sql-fragment.js";
 import { CLOUD_EXECUTION_ACTIVATIONS_DUE } from "./execution/activation.js";
 import { CLOUD_RUNTIME_HANDOFFS_PENDING } from "./runtime-handoff-store.js";
-import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_QUIET_STOP_MS } from "./machine-activity.js";
 import { cloudV2PromptWakePending } from "./prompt-outbox.js";
 import { CLOUD_V2_PROVIDER_STOP_SUSPECTS, cloudV2CheckpointRetryDue, cloudV2ClaimableWorkspaces, cloudV2HealCandidates, cloudV2IdleWorkspaces, cloudV2LeasesDue,
   cloudV2MaintenanceWakeDue } from "./store.js";
@@ -96,7 +95,8 @@ export const CLOUD_V2_LIFECYCLE_CHANNEL = "zeros_cloud_v2_lifecycle";
 /** Each sweep starts Computer build and maintenance checks in the background;
  * one that settles this quickly found nothing long-running to do. */
 const BACKGROUND_SETTLE_MS = 1_000;
-export { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_QUIET_STOP_MS };
+// Keep 15 minutes until the five-minute timeout and wake controls share CLOUD_V2_SLEEP_RULES_ENABLED.
+export const CLOUD_V2_IDLE_STOP_MS = 15 * 60_000;
 /** A waiting message that no pull took, or a begun turn, with no busy report for this long stops a running workspace.
  * A live worker's long poll takes a message within a minute and a busy one reports at least every five minutes, so
  * this is four missed busy reports; it also lies past the idle stop that the waiting message holds open. A turn that

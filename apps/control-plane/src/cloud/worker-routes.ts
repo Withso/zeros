@@ -15,7 +15,6 @@ import { BotReplySchema, type BotCompletion, type CloudBotConversations } from "
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { WorkerLoaded } from "./command-time.js";
-import { QUIET_REPORT_FEATURE } from "./machine-activity.js";
 import { HttpError } from "../authz.js";
 import { createPrivateRateLimitKey, rateLimit } from "../ratelimit.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
@@ -957,7 +956,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?
       // live-waiting-v1: a set this worker was not offered is ignored and left unconfirmed; the worker keeps it pending.
       const waiting = report.waiting && liveWaitingOffered(deps, workerFeatures(c)) ? report.waiting : undefined;
       const readings = report.planUsage && workerFeatures(c).has(PLAN_USAGE_FEATURE) ? report.planUsage : undefined;
-      const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting, readings, workerFeatures(c).has(QUIET_REPORT_FEATURE));
+      const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting, readings);
       if (!workspace) return privateActivity(token, bootId);
       credentialVerified(c);
       const loginRevision = workspace.executionMode === "active" ? await refreshLogins?.(workspace) : null;
