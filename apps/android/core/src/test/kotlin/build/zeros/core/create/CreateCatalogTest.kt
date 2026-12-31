@@ -144,8 +144,7 @@ class CreateCatalogTest {
                                 404,
                                 emptyMap(),
                                 """{"error":{"code":"github_repository_unavailable",
-                                    "details":{"repository":"owner/web"}}}"""
-                                    .encodeToByteArray(),
+                                    "details":{"repository":"owner/web"}}}""".encodeToByteArray(),
                             ).exception(Instant.EPOCH)
                         }
                         HttpResponse(200, emptyMap(), """{"branches":[]}""".encodeToByteArray())

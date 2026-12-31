@@ -1,0 +1,396 @@
+package build.zeros.core.create
+
+import build.zeros.core.CloudClient
+import build.zeros.core.CloudFailure
+import build.zeros.core.Placement
+import build.zeros.core.Workspace
+import build.zeros.core.WorkspaceAccess
+import build.zeros.core.WorkspaceResponse
+import build.zeros.core.WorkspaceState
+import build.zeros.core.auth.AccountKey
+import build.zeros.core.changes.WorkspaceComputer
+import build.zeros.core.changes.checkout
+import build.zeros.core.composer.AgentOptions
+import build.zeros.core.known
+import build.zeros.core.send.Posted
+import build.zeros.core.send.QueuedMessage
+import build.zeros.core.send.SendProblem
+import build.zeros.core.send.SendQueue
+import build.zeros.core.send.message
+import build.zeros.core.send.options
+import build.zeros.core.sharedCheckoutPath
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.time.Clock
+
+internal class CreateRunner(
+    private val client: CloudClient,
+    private val account: AccountKey,
+    private val organizationId: String,
+    private val online: StateFlow<Boolean>,
+    private val stateClock: Clock,
+    private val state: StateFlow<CreateState?>,
+    private val computer: (Workspace) -> WorkspaceComputer,
+    private val update: suspend (PendingCreate, suspend (CreateState, PendingCreate) -> CreationChange) -> Boolean,
+) {
+    private val posting = mutableMapOf<String, Deferred<WorkspaceResponse>>()
+
+    /** A check after Stop can arrive while the original request is still in flight. */
+    private suspend fun post(item: PendingCreate): WorkspaceResponse =
+        coroutineScope {
+            val request =
+                synchronized(posting) {
+                    posting.getOrPut(item.key) {
+                        async(start = CoroutineStart.LAZY) { client.createWorkspace(item.body, item.key) }
+                    }
+                }
+            try {
+                request.await()
+            } finally {
+                synchronized(posting) {
+                    if (request.isCompleted && posting[item.key] === request) posting.remove(item.key)
+                }
+            }
+        }
+
+    private suspend fun change(
+        item: PendingCreate,
+        edit: (PendingCreate) -> PendingCreate,
+    ) = update(item) { before, latest -> CreationChange(before.with(edit(latest))) }
+
+    suspend fun run(start: PendingCreate) {
+        if (start.stopped) {
+            checkStopped(start, requestStop = false)
+            return
+        }
+        var errors = 0
+        while (true) {
+            val item =
+                state.value
+                    ?.pending
+                    ?.get(start.id)
+                    ?.takeIf { it.attempt == start.attempt && it.active } ?: return
+            if (!online.value) {
+                change(item) { it.copy(stage = CreateStage.Waiting) }
+                online.first { it }
+                continue
+            }
+            try {
+                if (item.workspaceId == null) {
+                    if (!change(item) { it.copy(stage = progress(it), dispatched = true) }) {
+                        delay(POLL)
+                        continue
+                    }
+                    val receipt = post(item)
+                    val workspace = receipt.workspace
+                    if (!workspace.belongsTo(item)) throw CloudFailure(CloudFailure.Reason.Unreadable)
+                    // The same key always answers the original receipt, even after an archive or a later failure.
+                    val recorded =
+                        change(item) {
+                            it.copy(
+                                workspaceId = workspace.id,
+                                uncertain = false,
+                                stage = progress(it, workspace),
+                                unreadableSubmoduleCount = receipt.unreadableSubmoduleCount?.takeIf { n -> n > 0 },
+                            )
+                        }
+                    if (!recorded) {
+                        val latest = state.value?.pending?.get(item.id)
+                        if (latest != null && latest.stopped && latest.key == item.key &&
+                            latest.attempt == item.attempt + 1
+                        ) {
+                            checkStopped(latest.copy(workspaceId = workspace.id), requestStop = true)
+                            return
+                        }
+                        delay(POLL)
+                    }
+                    errors = 0
+                    continue
+                }
+                val workspace = client.workspace(organizationId, item.workspaceId)
+                if (!workspace.belongsTo(item)) throw CloudFailure(CloudFailure.Reason.Unreadable)
+                when {
+                    workspace.archivedAt != null -> {
+                        failed(item, CreateProblem.Archived)
+                    }
+
+                    workspace.state.known in listOf(WorkspaceState.Deleted, WorkspaceState.Deleting) -> {
+                        failed(item, CreateProblem.Deleted)
+                    }
+
+                    (workspace.access(account.accountId) as? WorkspaceAccess.Available)?.canExecute != true -> {
+                        failed(item, CreateProblem.NoAccess)
+                    }
+
+                    workspace.state.known == WorkspaceState.Running -> {
+                        prepare(item, workspace)
+                    }
+
+                    workspace.confirmedStop -> {
+                        change(item) {
+                            it.copy(stage = CreateStage.Stopped, terminal = true, stopped = true)
+                        }
+                    }
+
+                    item.retryStart && (
+                        workspace.state.known == WorkspaceState.Stopped ||
+                            (workspace.state.known == WorkspaceState.Failed && workspace.recoverable == true)
+                    ) -> {
+                        client.start(workspace)
+                        change(item) { it.copy(retryStart = false, stage = progress(it)) }
+                    }
+
+                    workspace.state.known == WorkspaceState.Failed -> {
+                        failed(item, createProblem(workspace.errorCode), terminal = workspace.recoverable != true)
+                    }
+
+                    workspace.state.known in listOf(WorkspaceState.Stopped, WorkspaceState.Stopping) -> {
+                        change(item) { it.copy(stage = CreateStage.Stopped, stopped = true) }
+                    }
+
+                    workspace.state.known == null -> {
+                        throw CloudFailure(CloudFailure.Reason.Unreadable)
+                    }
+
+                    else -> {
+                        change(item) { it.copy(stage = progress(it, workspace), retryStart = false) }
+                    }
+                }
+                errors = 0
+                delay(POLL)
+            } catch (failure: CloudFailure) {
+                when {
+                    item.workspaceId != null && failure.status == 404 && failure.code == "not_found" -> {
+                        failed(item, CreateProblem.Deleted)
+                    }
+
+                    item.workspaceId == null && failure.code == "cloud_computer_preparing" -> {
+                        change(item) {
+                            it.copy(
+                                stage = CreateStage.Preparing,
+                                uncertain = item.uncertain || item.dispatched,
+                            )
+                        }
+                        delay(60_000)
+                        continue
+                    }
+
+                    failure.reason == CloudFailure.Reason.Refused && failure.code != "idempotency_conflict" &&
+                        !item.uncertain && (item.workspaceId != null || !item.dispatched) -> {
+                        failed(item, createProblem(failure.code), failure = failure)
+                    }
+
+                    else -> {
+                        errors++
+                        change(item) {
+                            it.copy(
+                                stage = if (errors >= 3) CreateStage.Unknown else CreateStage.Checking,
+                                uncertain = true,
+                            )
+                        }
+                    }
+                }
+                delay(POLL)
+            }
+        }
+    }
+
+    private val Workspace.confirmedStop: Boolean get() =
+        state.known == WorkspaceState.Failed && errorCode == "cloud_create_stopped"
+
+    /** Reconciliation is isolated from delivery, including after process death. */
+    suspend fun checkStopped(
+        item: PendingCreate,
+        requestStop: Boolean,
+    ) {
+        try {
+            val id =
+                item.workspaceId ?: post(item).workspace.let {
+                    if (!it.belongsTo(item)) throw CloudFailure(CloudFailure.Reason.Unreadable)
+                    it.id
+                }
+            if (!change(item) { it.copy(workspaceId = id, stage = CreateStage.Checking) }) return
+            val workspace = client.workspace(organizationId, id)
+            if (!workspace.belongsTo(item)) throw CloudFailure(CloudFailure.Reason.Unreadable)
+            val result =
+                if (requestStop && workspace.archivedAt == null &&
+                    workspace.state.known == WorkspaceState.Creating &&
+                    state.value
+                        ?.pending
+                        ?.get(item.id)
+                        ?.attempt == item.attempt
+                ) {
+                    client.stopCreation(id)
+                    client.workspace(organizationId, id)
+                } else {
+                    workspace
+                }
+            if (!result.belongsTo(item)) throw CloudFailure(CloudFailure.Reason.Unreadable)
+            val problem =
+                when {
+                    result.archivedAt != null -> CreateProblem.Archived
+
+                    result.state.known in
+                        listOf(
+                            WorkspaceState.Deleted,
+                            WorkspaceState.Deleting,
+                        )
+                    -> CreateProblem.Deleted
+
+                    else -> null
+                }
+            change(item) { it.copy(stage = CreateStage.Stopped, terminal = result.confirmedStop, problem = problem) }
+        } catch (_: CloudFailure) {
+            change(item) { it.copy(stage = CreateStage.Unknown) }
+        }
+    }
+
+    private fun Workspace.belongsTo(item: PendingCreate): Boolean =
+        organizationId == this@CreateRunner.organizationId && placement.known == Placement.Cloud && id.isNotBlank() &&
+            creatorUserId == account.accountId &&
+            repository.equals(
+                item.selection.project
+                    ?.repositories
+                    ?.firstOrNull()
+                    ?.repository,
+                true,
+            ) &&
+            (item.workspaceId == null || id.equals(item.workspaceId, true)) &&
+            (project == null || item.selection.project?.id == null || project.id == item.selection.project.id)
+
+    private fun progress(
+        item: PendingCreate,
+        workspace: Workspace? = null,
+    ): CreateStage =
+        when {
+            workspace?.preparing == "computer" -> CreateStage.Preparing
+            item.uncertain && workspace == null -> CreateStage.Checking
+            stateClock.millis() - item.startedAt >= 90_000 -> CreateStage.Longer
+            else -> CreateStage.Creating
+        }
+
+    private suspend fun failed(
+        item: PendingCreate,
+        problem: CreateProblem,
+        terminal: Boolean = false,
+        failure: CloudFailure? = null,
+    ) = update(item) { before, latest ->
+        val original =
+            when {
+                latest.visible -> null
+                latest.messages.isEmpty() -> latest.field
+                latest.field.isEmpty -> latest.messages.singleOrNull()?.field
+                else -> null
+            }
+        val starts = latest.selection.starts
+        val single = starts.entries.singleOrNull()?.takeIf { problem == CreateProblem.BranchGone }
+        val repository = failure?.repository ?: single?.key
+        val branch = failure?.branch ?: single?.takeIf { it.key == repository }?.value?.branch
+        // Any intervening edit, including a second Send, owns its field independently.
+        if ((latest.workspaceId == null || terminal) && original != null &&
+            before.draft == latest.selection
+        ) {
+            CreationChange(
+                before.copy(
+                    pending = before.pending - latest.id,
+                    problem = problem,
+                    draft = latest.selection.copy(field = original, revision = before.draft.revision + 1),
+                    repository = repository,
+                    branch = branch,
+                    refusedKey = latest.key.takeUnless { terminal },
+                    refusedBody = latest.body.takeUnless { terminal },
+                ),
+            )
+        } else {
+            CreationChange(
+                before.with(
+                    latest.copy(
+                        stage = CreateStage.Failed,
+                        problem = problem,
+                        terminal = terminal,
+                        repository = repository,
+                        branch = branch,
+                    ),
+                ),
+            )
+        }
+    }
+
+    private suspend fun prepare(
+        item: PendingCreate,
+        workspace: Workspace,
+    ) {
+        val target = item.selection.mergeInto
+        if (target != null && workspace.checkout.baseBranch != target && !item.targetSet) {
+            val fields =
+                buildJsonObject {
+                    put("newTarget", target)
+                    put("rebase", false)
+                }
+            val reply = computer(workspace).ask("git.changeTarget", fields) as? JsonObject
+            if (reply?.get("baseBranch") != JsonPrimitive(target)) throw CloudFailure(CloudFailure.Reason.Unreadable)
+            if (!change(item) { it.copy(targetSet = true) }) return
+        }
+        if (item.messages.isEmpty()) {
+            deliver(item, workspace, null)
+            return
+        }
+        val options = client.agentOptions(workspace.id)
+        if (!options.workspaceId.equals(workspace.id, true)) throw CloudFailure(CloudFailure.Reason.Unreadable)
+        deliver(item, workspace, options)
+    }
+
+    private suspend fun deliver(
+        item: PendingCreate,
+        workspace: Workspace,
+        options: AgentOptions?,
+    ) = update(item) { before, latest ->
+        if (options == null && latest.messages.isNotEmpty()) return@update CreationChange(before)
+        val made = MadeWorkspace(workspace, newId(), latest.unreadableSubmoduleCount, latest.field.choice)
+        val messages =
+            latest.messages.map { message ->
+                QueuedMessage(
+                    message.id,
+                    message.field.message(workspace.sharedCheckoutPath),
+                    checkNotNull(message.field.choice?.options),
+                    message.createdAt,
+                    lastStop = workspace.personStoppedAt ?: "none",
+                    refreshWake = true,
+                )
+            }
+        var queue = SendQueue(messages)
+        for ((index, message) in messages.withIndex()) {
+            val choice = checkNotNull(latest.messages[index].field.choice)
+            val model = checkNotNull(options).model(choice)
+            if (options.agent(choice)?.available != true || model == null ||
+                (choice.effort != null && choice.effort !in model.effortLevels)
+            ) {
+                queue = queue.notSent(message, Posted.Refused(SendProblem.AgentNotSetUp, message.options.agent))
+            } else if (choice.speed != null && model.supportsFast == false) {
+                queue = queue.notSent(message, Posted.Refused(SendProblem.FastUnavailable))
+            }
+        }
+        val recent =
+            before.made.entries
+                .toList()
+                .takeLast(15)
+                .associate { it.key to it.value }
+        CreationChange(
+            before.copy(pending = before.pending - item.id, made = recent + (item.id to made)),
+            CreateTransfer(made, queue),
+        )
+    }
+
+    private companion object {
+        const val POLL = 5000L
+    }
+}
