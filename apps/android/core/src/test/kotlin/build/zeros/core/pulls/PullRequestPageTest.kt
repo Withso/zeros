@@ -136,11 +136,12 @@ class PullRequestPageTest {
     @Test
     fun aRefusedRepositoryClearsOnlyThePassiveReadAtEveryBoundary() =
         runTest {
-            val refusals = listOf(
-                404 to "not_found",
-                409 to "github_pr_identity_changed",
-                409 to "github_authorization_changed",
-            )
+            val refusals =
+                listOf(
+                    404 to "not_found",
+                    409 to "github_pr_identity_changed",
+                    409 to "github_authorization_changed",
+                )
             for ((status, code) in refusals) {
                 for (boundary in 1..3) {
                     val server = FakeGithub()
@@ -148,7 +149,12 @@ class PullRequestPageTest {
                     val original = page.state.value
                     val visible = backgroundScope.launch { page.followSummary(place, checkout) }
                     runCurrent()
-                    assertEquals(PullStatus.Ready, page.summary.value?.details?.status)
+                    assertEquals(
+                        PullStatus.Ready,
+                        page.summary.value
+                            ?.details
+                            ?.status,
+                    )
                     visible.cancel()
                     runCurrent()
                     server.news()
@@ -176,13 +182,23 @@ class PullRequestPageTest {
             val page = github.page(backgroundScope)
             val visible = backgroundScope.launch { page.followSummary(place, checkout) }
             runCurrent()
-            assertEquals(PullStatus.Ready, page.summary.value?.details?.status)
+            assertEquals(
+                PullStatus.Ready,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
             visible.cancel()
             github.pull = pull(""""state":"draft"""")
             github.refuse("gh.prChecks", null)
             backgroundScope.launch { page.followSummary(place, checkout) }
             runCurrent()
-            assertEquals(PullStatus.Draft, page.summary.value?.details?.status)
+            assertEquals(
+                PullStatus.Draft,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
         }
 
     @Test
@@ -191,7 +207,12 @@ class PullRequestPageTest {
             val page = github.page(backgroundScope)
             val visible = backgroundScope.launch { page.followSummary(place, checkout) }
             runCurrent()
-            assertEquals(PullStatus.Ready, page.summary.value?.details?.status)
+            assertEquals(
+                PullStatus.Ready,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
             visible.cancel()
             val wait = CompletableDeferred<Unit>()
             github.pull = pull(""""headSha":"$NEW_HEAD"""")

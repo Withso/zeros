@@ -242,7 +242,10 @@ class SendFlowTest : AboveFlow() {
     @Test
     fun aHeldAnswerDoesNotIncludeALaterChoice() = heldAnswer(false, changeChoice = true)
 
-    private fun heldAnswer(elsewhere: Boolean, changeChoice: Boolean = false) {
+    private fun heldAnswer(
+        elsewhere: Boolean,
+        changeChoice: Boolean = false,
+    ) {
         open()
         play("question")
         press("Type something…")
@@ -274,13 +277,19 @@ class SendFlowTest : AboveFlow() {
         }
         if (elsewhere) {
             compose.runOnIdle { app.cloud.answerElsewhere(chat) }
-            app.waitUntil { desk.state.value.asks.waiting.isEmpty() }
+            app.waitUntil {
+                desk.state.value.asks.waiting
+                    .isEmpty()
+            }
         }
         compose.runOnIdle { release.complete(Unit) }
         compose.mainClock.advanceTimeBy(1000)
         val answers = app.cloud.frames.filter { it.text("type") == "AGENT_QUESTION_RESPONSE" }
         assertTrue(prompts.isEmpty())
-        assertTrue(desk.sender.state.value.rows.isEmpty())
+        assertTrue(
+            desk.sender.state.value.rows
+                .isEmpty(),
+        )
         if (elsewhere || changeChoice) {
             assertTrue(answers.isEmpty())
             assertEquals(words, app.drafts[address].words.text)

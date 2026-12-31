@@ -76,8 +76,7 @@ public class AboveState(
         words: String,
         front: WaitingAsk?,
         onAnswer: (Answer) -> Unit,
-    ): Boolean =
-        front != null && front.ask.id == seen && answer(words, front, onAnswer)
+    ): Boolean = front != null && front.ask.id == seen && answer(words, front, onAnswer)
 
     /** The caller has checked that this is still the question seen when Send was tapped. */
     internal fun answer(

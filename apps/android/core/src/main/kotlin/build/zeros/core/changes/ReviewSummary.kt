@@ -24,11 +24,12 @@ public data class ReviewSummary(
     val isDanger: Boolean = false,
 ) {
     public val priority: Int
-        get() = when {
-            status == PullStatus.Closed -> 1
-            isDanger -> 0
-            else -> (status?.priority ?: PullStatus.Open.priority) + 1
-        }
+        get() =
+            when {
+                status == PullStatus.Closed -> 1
+                isDanger -> 0
+                else -> (status?.priority ?: PullStatus.Open.priority) + 1
+            }
 }
 
 public fun Workspace.reviewSummary(
@@ -82,7 +83,8 @@ public fun Workspace.reviewSummary(
 
 /** Auto-merge keeps its name while checks run or fail. The color still reports a failure. */
 private val PullRequestDetails.summaryStatus: PullStatus
-    get() = when (val current = status) {
-        PullStatus.Draft, PullStatus.Closed, PullStatus.Merged, PullStatus.Queued, PullStatus.Conflicts -> current
-        else -> if (autoMerge) PullStatus.Automatic else current
-    }
+    get() =
+        when (val current = status) {
+            PullStatus.Draft, PullStatus.Closed, PullStatus.Merged, PullStatus.Queued, PullStatus.Conflicts -> current
+            else -> if (autoMerge) PullStatus.Automatic else current
+        }
