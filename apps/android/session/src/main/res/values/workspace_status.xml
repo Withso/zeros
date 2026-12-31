@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="workspace_status">Workspace status</string>
+    <string name="status_comments_added">Added %1$d of %2$d comments to chat</string>
+    <string name="status_add_loaded">Add loaded comments to chat</string>
+    <string name="status_log_partial">Partial log</string>
+    <string name="status_comments_partial">Only loaded comments are shown</string>
+    <string name="status_cached_files">Show saved workspace changes</string>
+    <string name="status_optional">Optional</string>
     <string name="status_state">Status</string>
     <string name="status_files">Files changed</string>
     <string name="status_lines">Lines changed</string>

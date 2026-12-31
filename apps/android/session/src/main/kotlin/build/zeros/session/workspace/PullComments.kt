@@ -207,9 +207,7 @@ internal fun ActivityRows(
                 }
             }
         }
-        if (pull.comments?.inlineKnown != true || pull.reviews == null || pull.commits == null ||
-            pull.comments?.threadsTruncated == true
-        ) {
+        if (pull.reviews == null || pull.commits == null) {
             item { StatusNote(stringResource(R.string.workspace_pull_missed_part)) }
         } else if (entries.isEmpty()) {
             item { StatusNote(stringResource(R.string.status_empty_activity)) }

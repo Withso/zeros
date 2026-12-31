@@ -323,6 +323,35 @@ class PullCommentsAppTest {
     }
 
     @Test
+    fun addAllReportsHowManyCommentsFitInTheDraft() {
+        repeat(101) { pull.comment("Ada", "Comment $it") }
+        open()
+        compose.onNodeWithContentDescription("Add all comments to chat").performClick()
+        compose.onNodeWithText("Added 100 of 101 comments to chat").assertIsDisplayed()
+        compose.pressBack()
+        compose.pressBack()
+        assertTrue(app.cloud.prompts.sent.isEmpty())
+    }
+
+    @Test
+    fun anotherWorkspaceOpensTheAddressedDraftAndBackReturnsHere() {
+        comments()
+        open()
+        workspace.chats.first().isArchived = true
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        tap(PLACE)
+        tap("Add to chat")
+        waitFor("Add to a chat")
+        val destination = app.cloud.asleep
+        val rows = compose.onAllNodes(hasText(destination.chats.first().title))
+        rows[rows.fetchSemanticsNodes().lastIndex].performClick()
+        compose.onNode(hasContentDescription(PLACE, substring = true)).assertIsDisplayed()
+        compose.pressBack()
+        compose.onNodeWithText("Workspace status").assertIsDisplayed()
+    }
+
+    @Test
     fun whenTheChatWasClosedOnAnotherPhoneThePersonPicksAnother() {
         comments()
         open()
