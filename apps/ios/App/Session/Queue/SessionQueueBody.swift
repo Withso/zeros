@@ -14,9 +14,12 @@ struct SessionQueueBody: View {
     var oneLine = false
     /// What "Choose an agent" opens; `act` hears of it once you chose.
     var agents: SessionModelChoice?
+    /// When opened from an error, folding returns to that error.
+    var onFold: (() -> Void)?
     let act: (SendQueueFace.Action) -> Void
     let row: (SessionQueueRowAction) -> Void
-    @State private var opened = false
+    @State private var expanded = false
+    private var opened: Bool { expanded || onFold != nil }
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -66,7 +69,7 @@ struct SessionQueueBody: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 10))
         return layout {
             Button(action: toggle) {
-                SessionQueueHead(words: words, form: form, detail: detail, chevron: !opened || face.action == nil)
+                SessionQueueHead(words: words, form: form, detail: detail, chevron: !opened || onFold != nil || face.action == nil)
             }
             .buttonStyle(.plain)
             .contextMenu { if let single { SessionQueueMenu(message: single, act: row) } }
@@ -108,14 +111,20 @@ struct SessionQueueBody: View {
     private var next: SessionQueuedMessage? { messages.first { $0.id == face.first } ?? messages.first }
 
     private func toggle() {
-        withAnimation(reduced ? nil : .snappy) { opened.toggle() }
+        if opened { fold(); return }
+        withAnimation(reduced ? nil : .snappy) { expanded = true }
         // The list needs the keyboard's room.
-        if opened, small {
+        if small {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
     }
 
-    private func fold() { withAnimation(reduced ? nil : .snappy) { opened = false } }
+    private func fold() {
+        withAnimation(reduced ? nil : .snappy) {
+            expanded = false
+            onFold?()
+        }
+    }
 
     private static func id(_ action: SendQueueFace.Action) -> String {
         switch action {

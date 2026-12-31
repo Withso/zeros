@@ -67,15 +67,20 @@ struct SessionDockPlan: Equatable {
     }
 }
 
+extension SessionDockPlan {
+    @MainActor init(shown: Set<Slot>, writing: Bool, desk: SessionDesk) {
+        let hint = shown.contains(.error) && !desk.asksAboutStop && desk.trouble?.isHint == true
+        let waiting = shown.contains(.queue) && ((shown.contains(.error) && !hint) || SessionQueueCard.blocks(desk))
+        self.init(shown: shown, writing: writing, waiting: waiting, errorIsHint: hint)
+    }
+}
+
 struct SessionDock: View {
     let model: SessionModel
 
     private var plan: SessionDockPlan {
         let shown = Set(SessionDockPlan.Slot.allCases.filter { card($0).isShown(model) })
-        let desk = model.desk
-        return SessionDockPlan(shown: shown, writing: model.isWriting,
-                               waiting: shown.contains(.queue) && SessionQueueCard.blocks(desk),
-                               errorIsHint: shown.contains(.error) && !desk.asksAboutStop && desk.trouble?.isHint == true)
+        return SessionDockPlan(shown: shown, writing: model.isWriting, desk: model.desk)
     }
 
     private func card(_ slot: SessionDockPlan.Slot) -> any SessionDockCard.Type {

@@ -1,11 +1,14 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%lld messages wait": {},
     "%lld more": {},
+    "1 message waits": {},
     "^[%lld queued message](inflect: true)": {},
     "Account": {},
     "Back": {},
     "Check": {},
+    "Check the notes": {},
     "Choose a model": {},
     "Choose an agent": {},
     "Collapsed": {},
@@ -57,6 +60,7 @@
     "Sends on %@ at %@": {},
     "Sends when the agent is done": {},
     "Sessions": {},
+    "Shows queued messages": {},
     "Sign out": {},
     "Sign out other sessions": {},
     "Sign-in isn't available in this build": {},

@@ -29,7 +29,7 @@ final class OpeningListTests: SessionAsksCase {
     }
 
     @MainActor func testRefusedMessageKeepsRetrySeparateFromOpeningTheList() {
-        let app = home("refused")
+        let app = home("retry-once")
         XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 10))
         let text = "Check the changes before saving the updated document"
         write(text, in: app)
@@ -45,9 +45,41 @@ final class OpeningListTests: SessionAsksCase {
         XCTAssertEqual(app.buttons.matching(identifier: "retry-send").count, 1)
         press(card)
         XCTAssertTrue(row(app, text).waitForNonExistence(timeout: 5))
+        let sent = words(app, "You said: " + text)
+        XCTAssertFalse(sent.exists)
         press(retry)
-        XCTAssertTrue(eventually { retry.isHittable && card.label.hasPrefix(text) })
-        XCTAssertFalse(row(app, text).exists)
+        XCTAssertTrue(sent.waitForExistence(timeout: 10))
+        goes(app, "queue-card")
+        goes(app, "retry-send")
+    }
+
+    @MainActor func testErrorOpensWaitingMessagesAndReturnsAfterDeletingOne() {
+        let app = home("waiting-error")
+        let link = app.buttons["waiting-messages"]
+        XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 10))
+        for (index, text) in ["Read the logs", "Check the report"].enumerated() {
+            write(text, in: app)
+            press(app.buttons["composer-send"])
+            let count = index == 0 ? "1 message waits" : "2 messages wait"
+            XCTAssertTrue(eventually { link.exists && link.label.contains(count) })
+        }
+        XCTAssertTrue(link.label.contains("Some work was lost"))
+        XCTAssertTrue(link.label.contains("The workspace was rebuilt"))
+        XCTAssertTrue(app.buttons["trouble-act"].isHittable)
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+        shoot(app, "waiting-error", settled: link)
+        press(link)
+        let last = row(app, "Check the report")
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertFalse(link.exists || app.buttons["trouble-act"].exists)
+        shoot(app, "waiting-error-open", settled: last)
+        hold(last)
+        press(app.buttons["Delete"])
+        XCTAssertTrue(last.waitForNonExistence(timeout: 5))
+        press(app.buttons["queue-card"])
+        XCTAssertTrue(eventually { link.exists && link.label.contains("1 message waits") })
+        XCTAssertTrue(app.buttons["trouble-act"].isHittable)
+        XCTAssertFalse(app.buttons["queue-card"].exists)
     }
 
     @MainActor func testWaitingActionsAtLargestTextSize() {
