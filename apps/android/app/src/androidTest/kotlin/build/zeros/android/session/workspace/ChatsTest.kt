@@ -162,7 +162,9 @@ class ChatsTest {
     fun rowsOpenTheirChatAndSayWhatTheEyeSees() {
         stage.show { chats.Page() }
         row("Working rows").assertIsSelected().assertSays("On screen, Working")
-        row("Snapshots on both phones").assertSays("Needs input").assert(hasText("4 minutes ago"))
+        row(
+            "Snapshots on both phones",
+        ).assertSays("Needs input").assert(!hasText("4 minutes ago")).assert(hasText("Which size first?"))
         row("Release note").assert(hasText("1 day ago")).performClick()
         compose.onNodeWithContentDescription("New chat").performClick()
         compose.onNodeWithContentDescription("Back").performClick()
@@ -183,14 +185,14 @@ class ChatsTest {
                 "3" to UnsentDraft("Below what is done", emptyList()),
             )
         stage.show { chats.Page() }
-        row("Chat 0").assertSays("Unsent draft").assert(hasText("Match this layout"))
-        row("Chat 1").assertSays("Unsent draft").assert(hasText("2 pictures, The curve has four numbers."))
+        row("Chat 0").assertSays("Unsent draft").assert(!hasText("Match this layout"))
+        row("Chat 1").assertSays("Unsent draft").assert(!hasText("2 pictures, The curve has four numbers."))
         // The one on screen has its words in the field, and news come first.
-        row("Chat 2").assertSays("On screen").assert(hasText("Said last"))
+        row("Chat 2").assertSays("On screen").assert(!hasText("Said last"))
         row("Easing on the desktop").assertSays("Done")
         gone("Below what is done")
         chats.drafts = emptyMap()
-        row("Chat 0").assert(hasText("Said last"))
+        row("Chat 0").assert(!hasText("Said last"))
         gone("Match this layout")
     }
 
@@ -556,12 +558,12 @@ class ChatsTest {
     }
 
     @Test
-    fun onlyAWorkingChatCountsAsActiveNow() {
+    fun workingChatsOmitTheTimeAndPreview() {
         val working = ChatsSamples.rows
         chats.state = chats.state.copy(open = listOf(working))
         stage.show { chats.Page() }
-        row("Working rows").assert(hasText("now"))
+        row("Working rows").assert(!hasText("now")).assert(!hasText(working.line!!))
         compose.runOnIdle { chats.state = chats.state.copy(open = listOf(working.copy(state = RoomState.NeedsYou))) }
-        row("Working rows").assert(hasText("12 minutes ago"))
+        row("Working rows").assert(!hasText("12 minutes ago"))
     }
 }
