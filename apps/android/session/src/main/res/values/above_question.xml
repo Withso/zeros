@@ -23,7 +23,6 @@
     <string name="above_secret_show">Show the value</string>
 
     <string name="above_form_required_value">Required</string>
-    <string name="above_form_optional_value">Optional</string>
     <string name="above_form_secret">Key or password</string>
     <string name="above_form_leave_empty">Leave empty</string>
     <string name="above_form_missing">This is needed</string>

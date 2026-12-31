@@ -375,7 +375,7 @@ private fun Beside(
 
 @Composable
 internal fun formRequirement(required: Boolean): String =
-    stringResource(if (required) R.string.above_form_required_value else R.string.above_form_optional_value)
+    stringResource(if (required) R.string.above_form_required_value else R.string.session_optional)
 
 @Composable
 private fun WordsField(
