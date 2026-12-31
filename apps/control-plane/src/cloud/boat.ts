@@ -181,15 +181,20 @@ class FreeStarts {
   private starting = 0;
 
   private reported?: string;
+  private nextLook = 0;
+  private filling = false;
 
-  constructor(private readonly client: Pick<BoatApiClient, "request">, private readonly info: (line: string) => void) {}
+  constructor(private readonly client: Pick<BoatApiClient, "request">, private readonly info: (line: string) => void,
+    private readonly peopleWait: () => boolean) {}
 
   async allow(): Promise<boolean> {
+    // People before our upkeep: a place that comes free is theirs.
+    if (this.peopleWait()) return false;
     const now = Date.now();
     if (this.starting || now < this.until) return false;
     this.until = now + 30_000;
     const generation = ++this.generation;
-    const quote = await this.client.request("/limits", { method: "GET", timeoutMs: 3000 }).catch(() => null);
+    const quote = await this.limits();
     if (generation !== this.generation || Date.now() >= this.until) return false;
     const price = quote?.nextStartDollars;
     const kind = price === 0 ? "free" : price === null ? "would fail"
@@ -205,7 +210,23 @@ class FreeStarts {
     this.generation++;
     this.starting++;
     try { return await send(); }
-    finally { this.starting--; this.until = 0; }
+    finally {
+      this.starting--; this.until = 0;
+      // Only a start can fill Boat, so a start is when to look.
+      if (Date.now() >= this.nextLook) { this.nextLook = Date.now() + 60_000; void this.limits(); }
+    }
+  }
+
+  /** One line when more than 70 % of Boat's places are taken, and the next only after it was less. */
+  private async limits(): Promise<Record<string, unknown> | null> {
+    const quote = await this.client.request("/limits", { method: "GET", timeoutMs: 3000 }).catch(() => null);
+    const taken = quote?.activeSandboxes, places = quote?.maxActiveSandboxes;
+    if (typeof taken === "number" && typeof places === "number" && places > 0) {
+      const filling = taken / places > 0.7;
+      if (filling && !this.filling) this.info(`[cloud-v2] Boat is filling up: ${taken} of ${places} places taken`);
+      this.filling = filling;
+    }
+    return quote;
   }
 }
 
@@ -218,9 +239,9 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     private readonly sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
     private readonly settings: { channel: string; previewScope?: string; cleanMachines?: CleanMachinePolicy; largeMachines?: { has(org: string): boolean | Promise<boolean> };
       snapshotRefused?: (name: string) => Promise<void>;
-      freeStartsOnly?: boolean; info?: (line: string) => void; recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
+      freeStartsOnly?: boolean; peopleWait?: () => boolean; info?: (line: string) => void; recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
   ) {
-    if (settings.freeStartsOnly) this.freeStarts = new FreeStarts(client, settings.info ?? console.info);
+    if (settings.freeStartsOnly) this.freeStarts = new FreeStarts(client, settings.info ?? console.info, settings.peopleWait ?? (() => false));
   }
 
   private start<T>(send: () => Promise<T>): Promise<T> {

@@ -90,6 +90,7 @@ import { LiveRecoveryStore } from "./live-recovery-store.js";
 import { cloudV2Runtime } from "./runtime.js";
 import type { CloudV2RouteDeps } from "./routes.js";
 import { CloudStartRecords, START_CHANNEL } from "./start-records.js";
+import { CloudV2StartQueue } from "./start-queue.js";
 import { DevChatWriteProbe } from "./dev-chat-write-probe.js";
 import { CLOUD_V2_LIFECYCLE_NEXT_DUE_MS, CloudV2Store, cloudV2SandboxUnclaimed, cloudV2WorkspaceFromRow, setCloudV2RetentionDocuments, setCloudV2SleepRuleDocuments, type CloudV2LifecycleWorkspace, type CloudV2WorkerSession, type CloudV2Workspace } from "./store.js";
 import { CloudV2WorkerSigner } from "./worker-auth.js";
@@ -251,11 +252,12 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const checkPrivateBases = !preview && v2.readyCopies ? (name?: string): Promise<void> =>
     computers.checkPrivateBases(compute, { channel: config.deploymentChannel, owner,
       warn: line => console.warn(line), info: line => console.info(line) }, name) : undefined;
+  const startQueue = new CloudV2StartQueue();
   const compute = new BoatCloudV2Compute(new BoatApiClient({
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, { channel: config.deploymentChannel, ...(previewScope ? { previewScope } : {}), cleanMachines: v2.cleanMachines ?? false,
     ...(checkPrivateBases ? { snapshotRefused: checkPrivateBases } : {}),
-    freeStartsOnly: v2.freeStartsOnly === true,
+    freeStartsOnly: v2.freeStartsOnly === true, peopleWait: () => startQueue.waiting(),
     ...(largeMachines ? { largeMachines: largeMachines === "plan" ? machineSizeByPlan(pool) : largeMachines } : {}),
     ...(deletions ? { recordDeletion: (op, machine) => deletions.record(op, machine) } : {}),
     unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
@@ -1325,7 +1327,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     pruneEnvironments: () => environments.prune(),
     checkpointRetry: v2.checkpointRetry === true,
     healFailed: v2.failedHeal !== false,
-    wakeBreaker: v2.wakeBreaker !== false,
+    startQueue, wakeBreaker: v2.wakeBreaker !== false,
     ...(v2.silentWorkerStop === true ? { silentWorkerStop: true,
       silentWorkerAbsent: silentWorkerProbe({ route: workerRoute, mint: (id, boot) => signer.mint(id, boot),
         ...(confirmRoute ? { confirm: route => confirmRoute(route) } : {}) }) } : {}),

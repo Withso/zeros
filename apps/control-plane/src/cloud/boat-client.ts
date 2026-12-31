@@ -115,7 +115,7 @@ export class BoatCreateRejectedError extends CloudProviderError {
   constructor(
     code: string, retryable: boolean,
     readonly createRejectionCode: CloudProviderCreateRejectionCode,
-    options: { retryAfterMs?: number },
+    options: { retryAfterMs?: number; startRefused?: boolean },
   ) {
     super(code, "Boat API request did not succeed", retryable, options);
   }
@@ -405,6 +405,8 @@ export class BoatApiClient {
         if (allocation && response.status === 409 && value?.code === "idempotency_key_reused")
           throw new CloudProviderError("provider_idempotency_conflict", "Boat request differs from an earlier attempt", true, retryOptions);
         const assessment = allocation && response.status === 429 ? assessCreateRefusal(value) : null;
+        // The account's places or starts are used up. Waiting helps, unlike a used up trial allowance.
+        if ((allocation || resuming) && response.status === 429 && !trialBudgetExhausted) Object.assign(retryOptions, { startRefused: true });
         if (assessment?.code) throw new BoatCreateRejectedError(code, retryable, assessment.code, retryOptions);
         if (assessment) this.reportUncertifiedRefusal(value, assessment.reasons);
         throw new CloudProviderError(
