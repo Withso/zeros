@@ -204,7 +204,7 @@ public fun PullRequestPage(
                     }
                 }
                 if (offline) {
-                    StatusNote(stringResource(R.string.chat_offline))
+                    StatusNote(stringResource(shown.mergeFailure?.words ?: R.string.chat_offline))
                 } else if (shown.isMissed && !shown.hasReason) {
                     ZerosPill(stringResource(R.string.workspace_not_up_to_date), onClick = retry)
                 }
@@ -258,16 +258,22 @@ public fun PullRequestPage(
                                     quiet = offer || changes?.isAskingForPullRequest == true,
                                 )
                             }
-                            if (pull.standing != PullRequestStanding.Draft) PullBottom(
-                                pull,
-                                state.isMerging,
-                                state.mergeFailure,
-                                isAgentWorking,
-                                anchor,
-                                if (isFixHidden || pull.inMergeQueue) null else actions::fix,
-                                { method -> if (ways != null) question = MergeQuestion(pull, method, ways.revision) },
-                                { isMenuOpen = true },
-                            )
+                            if (pull.standing != PullRequestStanding.Draft) {
+                                PullBottom(
+                                    pull,
+                                    state.isMerging,
+                                    state.mergeFailure,
+                                    isAgentWorking,
+                                    anchor,
+                                    if (isFixHidden || pull.inMergeQueue) null else actions::fix,
+                                    { method ->
+                                        if (ways != null) {
+                                            question = MergeQuestion(pull, method, ways.revision)
+                                        }
+                                    },
+                                    { isMenuOpen = true },
+                                )
+                            }
                         }
                     }
 
@@ -286,24 +292,23 @@ public fun PullRequestPage(
             }
         }
         if (ways != null) {
-        ZerosMenu(
-            page = if (isMenuShown) Unit else null,
-            name = { stringResource(R.string.workspace_pull_merge_more) },
-            onPage = { isMenuOpen = it != null },
-            anchor = anchor,
-            hasChecks = { false },
-        ) {
-            for (method in ways.others) {
-                ZerosMenuItem(
-                    text = stringResource(method.words),
-                    onClick = {
-                        isMenuOpen = false
-                        question = MergeQuestion(pull, method, ways.revision, isNamed = true)
-                    },
-                )
+            ZerosMenu(
+                page = if (isMenuShown) Unit else null,
+                name = { stringResource(R.string.workspace_pull_merge_more) },
+                onPage = { isMenuOpen = it != null },
+                anchor = anchor,
+                hasChecks = { false },
+            ) {
+                for (method in ways.others) {
+                    ZerosMenuItem(
+                        text = stringResource(method.words),
+                        onClick = {
+                            isMenuOpen = false
+                            question = MergeQuestion(pull, method, ways.revision, isNamed = true)
+                        },
+                    )
+                }
             }
-        }
-
         }
     }
     question?.let { asks ->
