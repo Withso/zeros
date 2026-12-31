@@ -12,6 +12,11 @@ struct SessionQueueCard: SessionDockCard {
 
     static func isShown(_ model: SessionModel) -> Bool { model.desk.shown.contains(.queue) }
 
+    static func blocks(_ desk: SessionDesk) -> Bool {
+        guard let face = desk.queue else { return false }
+        return SessionQueueWords.blocks(face, isFull: desk.sender.queue.isFull)
+    }
+
     var body: some View {
         if let face = desk.queue {
             SessionQueueBody(face: face, messages: desk.messages, why: desk.why, busy: desk.queueBusy,

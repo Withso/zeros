@@ -46,7 +46,13 @@ struct SessionDockPlan: Equatable {
 
     let items: [Item]
 
-    init(shown: Set<Slot>, writing: Bool) {
+    init(shown: Set<Slot>, writing: Bool, waiting: Bool = false, errorIsHint: Bool = false) {
+        if waiting, shown.contains(.queue) {
+            let first: Slot = shown.contains(.ask) ? .ask : shown.contains(.error) && !errorIsHint ? .error : .queue
+            items = [Item(slot: first, form: writing ? .small : .full)]
+            return
+        }
+
         // Who goes first when there are more than two, and then who stands on top.
         let important = [Slot.ask, .error, .queue, .background].filter(shown.contains).prefix(2)
         let cards = [Slot.ask, .error, .background, .queue].filter(important.contains)
@@ -65,7 +71,11 @@ struct SessionDock: View {
     let model: SessionModel
 
     private var plan: SessionDockPlan {
-        SessionDockPlan(shown: Set(SessionDockPlan.Slot.allCases.filter { card($0).isShown(model) }), writing: model.isWriting)
+        let shown = Set(SessionDockPlan.Slot.allCases.filter { card($0).isShown(model) })
+        let desk = model.desk
+        return SessionDockPlan(shown: shown, writing: model.isWriting,
+                               waiting: shown.contains(.queue) && SessionQueueCard.blocks(desk),
+                               errorIsHint: shown.contains(.error) && !desk.asksAboutStop && desk.trouble?.isHint == true)
     }
 
     private func card(_ slot: SessionDockPlan.Slot) -> any SessionDockCard.Type {

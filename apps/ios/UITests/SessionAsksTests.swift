@@ -178,6 +178,11 @@ final class SessionAsksTests: SessionAsksCase {
         shoot(app, "session-92-queue-menu")
 
         app = open("96", "retry-send", picture: "session-96-not-sent")
+        let refused = app.buttons["queue-card"]
+        XCTAssertTrue(refused.label.contains("Couldn’t be sent"))
+        XCTAssertFalse(refused.label.contains("queued message"))
+        XCTAssertEqual(app.buttons["retry-send"].label, "Try again")
+        XCTAssertTrue(refused.frame.maxX <= app.buttons["retry-send"].frame.minX)
         press(app.buttons["retry-send"])
         goes(app, "queue-card")
 

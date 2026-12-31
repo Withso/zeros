@@ -3,9 +3,10 @@ import XCTest
 final class OpeningListTests: SessionAsksCase {
     override func setUp() { continueAfterFailure = false }
 
-    @MainActor private func home(_ example: String, cache: String? = nil) -> XCUIApplication {
+    @MainActor private func home(_ example: String, cache: String? = nil, largest: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account"]
+        if largest { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         app.launchEnvironment["CHAT_LIST_EXAMPLE"] = example
         app.launchEnvironment["OPENING_CACHE"] = cache
         app.launchForTest()
@@ -25,6 +26,42 @@ final class OpeningListTests: SessionAsksCase {
     @MainActor private func write(_ words: String, in app: XCUIApplication) {
         if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
         type(words, into: app.textViews["composer-text"].firstMatch)
+    }
+
+    @MainActor func testRefusedMessageKeepsRetrySeparateFromOpeningTheList() {
+        let app = home("refused")
+        XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 10))
+        let text = "Check the changes before saving the updated document"
+        write(text, in: app)
+        press(app.buttons["composer-send"])
+        let card = app.buttons["queue-card"], retry = app.buttons["retry-send"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.label.hasPrefix(text))
+        XCTAssertTrue(card.label.contains("Couldn’t be sent"))
+        XCTAssertFalse(card.label.contains("queued message"))
+        shoot(app, "waiting-refused", settled: card)
+        press(card)
+        XCTAssertTrue(row(app, text).waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "retry-send").count, 1)
+        press(card)
+        XCTAssertTrue(row(app, text).waitForNonExistence(timeout: 5))
+        press(retry)
+        XCTAssertTrue(eventually { retry.isHittable && card.label.hasPrefix(text) })
+        XCTAssertFalse(row(app, text).exists)
+    }
+
+    @MainActor func testWaitingActionsAtLargestTextSize() {
+        let app = home("refused", largest: true)
+        XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 10))
+        write("Check the notes", in: app)
+        press(app.buttons["composer-send"])
+        let card = app.buttons["queue-card"], retry = app.buttons["retry-send"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        shoot(app, "waiting-largest", settled: retry)
+        XCTAssertTrue(card.isHittable && retry.isHittable)
+        XCTAssertGreaterThanOrEqual(card.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(retry.frame.height, 44)
+        XCTAssertLessThanOrEqual(card.frame.maxY, retry.frame.minY)
     }
 
     @MainActor func testWritingBeforeTheListArrivesKeepsTheKeyboardAndBothDrafts() {
