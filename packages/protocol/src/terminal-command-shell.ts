@@ -91,7 +91,8 @@ done`;
 /** The same from outside, for a command whose end was said and that left its programs. `before`: `TerminalCommand.before`. */
 export function endCommandPrograms(shell: number, before?: number): void {
   if (process.platform === "win32" || !Number.isSafeInteger(shell) || shell <= 1) return;
-  execFile("/bin/sh", ["-c", END_PROGRAMS, "sh", String(shell), String(before ?? "")], { cwd: "/", env: {} }, () => {});
+  // Not for ever, where one can't be ended at all. It ignores a polite end itself.
+  execFile("/bin/sh", ["-c", END_PROGRAMS, "sh", String(shell), String(before ?? "")], { cwd: "/", env: {}, timeout: 10_000, killSignal: "SIGKILL" }, () => {});
 }
 
 /** Said right before the command, with the number of the last program from before it. */

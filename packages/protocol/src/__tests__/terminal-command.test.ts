@@ -4,7 +4,10 @@ import {
   TERMINAL_COMMAND_STOP_MS, TerminalCommand,
   type HiddenCommandTerminal, type TerminalCommandPart,
 } from "../terminal-command";
-import { commandShell, commandShellLaunch } from "../terminal-command-shell";
+import { execFile } from "node:child_process";
+import { commandShell, commandShellLaunch, endCommandPrograms } from "../terminal-command-shell";
+
+vi.mock("node:child_process", () => ({ execFile: vi.fn() }));
 
 const token = "k7f3", start = `\x1b]7717;${token};start\x07`, end = (code: number) => `\x1b]7717;${token};${code}\x07`;
 const printed = (parts: TerminalCommandPart[]) => parts.flatMap(part => part.end === undefined && part.command ? [part.data] : []).join("");
@@ -149,6 +152,11 @@ describe("what a command printed", () => {
     over.read(noted + end(0));
     stopTerminalCommand(over, { write: () => {}, rest: ends, kill: () => {} });
     expect(ends).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === "win32")("looks no longer than ten seconds for what it left, as a program may not end at all", () => {
+    endCommandPrograms(4711, 4712);
+    expect(vi.mocked(execFile).mock.calls).toEqual([["/bin/sh", expect.arrayContaining(["4711", "4712"]), expect.objectContaining({ timeout: 10_000, killSignal: "SIGKILL" }), expect.any(Function)]]);
   });
 
   it("is ended for good only after what its shell said was read", async () => {

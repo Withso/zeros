@@ -321,6 +321,11 @@ for (const shell of shells) {
         it.stop();
         await it.ended();
         expect(it.command.end).toEqual({ exitCode: 130, stopped: true });
+        // At its prompt fish still waits for an answer from the terminal, which the key would throw away. It has it once it takes a letter.
+        await it.until("the prompt", () => /[$%#>] /.test(it.shown.slice(it.shown.indexOf("go\r\n"))));
+        const prompt = it.shown.length;
+        it.pty.write("Q");
+        await it.until("a letter at the prompt", () => it.shown.slice(prompt).includes("Q"));
         it.pty.write("\x03");
         await expect.poll(() => {
           it.pty.write(fish ? "echo at-$PWD-$KEPT-$PATH[1]\r" : "echo at-$PWD-$KEPT-${PATH%%:*}\r");
