@@ -40,10 +40,10 @@ struct SessionReviewComments: View {
                             Button {
                                 for row in page.rows { model.addReview(row, from: pull) }
                             } label: {
-                                Label("Add all to chat", systemImage: "plus.message")
-                                    .font(.subheadline.weight(.medium)).frame(minHeight: 30)
+                                Label("Add all to chat", image: "lucide-message-square-plus")
+                                    .font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink).frame(minHeight: 30)
                             }
-                            .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(ZerosColor.quietButton)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                         }
                         ForEach(items.sorted { $0.date < $1.date }) { item in
@@ -75,7 +75,7 @@ struct SessionReviewComments: View {
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(spacing: 10))
         return layout {
-            Image(systemName: "point.topleft.down.to.point.bottomright.curvepath").accessibilityHidden(true)
+            Image("lucide-git-commit-horizontal").accessibilityHidden(true)
             Text(verbatim: String(commit.message.prefix { !$0.isNewline })).font(.callout)
                 .lineLimit(size.isAccessibilitySize ? nil : 1)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -106,7 +106,7 @@ struct SessionReviewComments: View {
             }
             if canAdd, model.work.reviews.canAdd(row, to: pull) {
                 Button { model.addReview(row, from: pull) } label: {
-                    Image(systemName: "plus.message").frame(width: 44, height: 44).contentShape(.rect)
+                    Image("lucide-message-square-plus").frame(width: 44, height: 44).contentShape(.rect)
                 }
                 .foregroundStyle(ZerosColor.secondary).padding(.top, 6)
                 .accessibilityLabel("Add to chat").accessibilityIdentifier("add-" + row.id)
@@ -120,7 +120,7 @@ struct SessionReviewComments: View {
         if canAdd, model.work.reviews.canAdd(row, to: pull) {
             Button {
                 model.addReview(row, from: pull)
-            } label: { Label("Add to chat", image: "lucide-message-square") }
+            } label: { Label("Add to chat", image: "lucide-message-square-plus") }
         }
         Button { SessionClipboard.copy(ReviewRow.visibleBody(row.comment.first.body)) } label: { Label("Copy", image: "lucide-copy") }
         if let url = row.reference.url.flatMap(PullRequestWork.web) ?? pull.url {
@@ -130,11 +130,24 @@ struct SessionReviewComments: View {
     }
 }
 
-private struct ActivityDate: View {
+struct ActivityDate: View {
     let time: Double
+    var comment = false
+
+    static func label(_ time: Double, now: Date, comment: Bool) -> String {
+        let elapsed = now.timeIntervalSince1970 - time / 1000
+        guard let seconds = Int(exactly: max(0, elapsed).rounded(.down)) else { return "" }
+        let age = switch seconds {
+        case 0..<60: String(localized: "\(seconds)s")
+        case 60..<3600: String(localized: "\(seconds / 60)m")
+        case 3600..<86400: String(localized: "\(seconds / 3600)h")
+        default: String(localized: "\(seconds / 86400)d")
+        }
+        return comment ? String(localized: "\(age) ago") : age
+    }
 
     var body: some View {
-        Text(verbatim: Date(timeIntervalSince1970: time / 1000).formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))
+        Text(verbatim: Self.label(time, now: Date(), comment: comment))
             .font(.footnote).foregroundStyle(ZerosColor.secondary)
     }
 }
@@ -176,7 +189,7 @@ private struct SessionReviewName: View {
                 Text(verbatim: name).boardFont(16, weight: .semibold, relativeTo: .callout)
                     .foregroundStyle(ZerosColor.ink).lineLimit(1).truncationMode(.middle)
             }
-            if let time { ActivityDate(time: time) }
+            if let time { ActivityDate(time: time, comment: true) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

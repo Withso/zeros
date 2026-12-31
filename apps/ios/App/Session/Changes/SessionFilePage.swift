@@ -71,9 +71,9 @@ private struct SessionFileContent: View {
 
     var body: some View {
         let changes = model.work.changes, place = SessionFilePath(path, in: model.row)
-        let list = pull?.submission?.changes ?? changes.list.value?.only(pull?.repository)
+        let list = changes.files(for: pull)
         let file = list.flatMap(place.file)
-        SessionChangesContent(model: model, failed: "Couldn’t load the file") { _ in
+        SessionChangesContent(model: model, failed: "Couldn’t load the file", pull: pull) { _ in
             if let file, let list {
                 SessionFileLoaded(model: model, file: file, comparison: pull?.submission?.comparison)
                     .id(file.path)

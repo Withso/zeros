@@ -57,7 +57,7 @@ public struct CloudGithubCall: Encodable, Equatable, Sendable {
     }
 
     public static func markReady(_ pull: CloudPullRequest, expected: CloudGithubAuthority, repository: String? = nil) -> Self? {
-        guard let head = pull.headSha, let base = pull.baseSha, pull.state == .known(.draft), !pull.isMerged,
+        guard let head = pull.headSha, !head.isEmpty, let base = pull.baseSha, !base.isEmpty, pull.state == .known(.draft), !pull.isMerged,
               pull.canMerge == true, expected.complete else { return nil }
         if let repository, expected.fields["repository"] != .string(repository) { return nil }
         return Self(op: .markReady, params: Params(prNumber: pull.number, headSha: head, baseSha: base),
@@ -65,7 +65,8 @@ public struct CloudGithubCall: Encodable, Equatable, Sendable {
     }
 
     public static func merge(_ pull: CloudPullRequest, method: MergeMethod, expected: CloudGithubAuthority, repository: String? = nil) -> Self? {
-        guard let head = pull.headSha, let base = pull.baseSha else { return nil }
+        guard let head = pull.headSha, !head.isEmpty, let base = pull.baseSha, !base.isEmpty, expected.complete else { return nil }
+        if let repository, expected.fields["repository"] != .string(repository) { return nil }
         return Self(op: .merge, params: Params(prNumber: pull.number, headSha: head, baseSha: base, method: method),
                     expected: expected, repository: repository)
     }

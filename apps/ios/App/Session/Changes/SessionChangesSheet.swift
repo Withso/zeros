@@ -6,15 +6,18 @@ struct SessionChangesPage: View {
     let pull: PullRequestWork?
 
     var body: some View {
-        SessionChangesContent(model: model, failed: "Couldn’t load the changes") { list in
-            SessionChangesList(model: model, changes: pull?.submission?.changes ?? list.only(pull?.repository), pull: pull)
+        SessionChangesContent(model: model, failed: "Couldn’t load the changes", pull: pull) { list in
+            SessionChangesList(model: model, changes: list, pull: pull)
         }
         .navigationTitle("Changes")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-extension WorkspaceChanges {
+nonisolated extension WorkspaceChanges {
+    var knownAdditions: Int? { files.allSatisfy { $0.additions != nil } ? additions : nil }
+    var knownDeletions: Int? { files.allSatisfy { $0.deletions != nil } ? deletions : nil }
+
     func only(_ repository: String?) -> WorkspaceChanges {
         guard let repository else { return self }
         return WorkspaceChanges(files.filter { $0.repository == repository })
@@ -25,12 +28,13 @@ extension WorkspaceChanges {
 struct SessionChangesContent<Content: View>: View {
     let model: SessionModel
     let failed: LocalizedStringKey
+    let pull: PullRequestWork?
     @ViewBuilder let content: (WorkspaceChanges) -> Content
 
     var body: some View {
         let changes = model.work.changes
         ZStack {
-            if let list = changes.list.value, !model.isArchived, !model.isViewOnly, !model.isAsleep {
+            if let list = changes.files(for: pull), !model.isArchived, !model.isViewOnly, !model.isAsleep {
                 content(list)
             } else if model.isArchived {
                 QuietScreen(line: "The workspace is archived")
@@ -100,7 +104,7 @@ extension SessionModel {
 nonisolated enum SessionChangeWords {
     /// "7 files, 184 lines added, 197 removed". A side with nothing is left out.
     static func total(_ changes: WorkspaceChanges) -> String {
-        let count = changes.files.count, added = changes.additions, removed = changes.deletions
+        let count = changes.files.count, added = changes.knownAdditions ?? 0, removed = changes.knownDeletions ?? 0
         var parts = [count == 1 ? String(localized: "1 file") : String(localized: "\(count) files")]
         if added > 0 { parts.append(added == 1 ? String(localized: "1 line added") : String(localized: "\(added) lines added")) }
         if removed > 0 {

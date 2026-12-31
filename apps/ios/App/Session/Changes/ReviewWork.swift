@@ -4,7 +4,8 @@ import ZerosCore
 
 extension PullRequestWork {
     var reviewRevision: ReviewRevision? {
-        number.map { ReviewRevision(number: $0, head: pull?.headSha, base: pull?.baseSha, authority: authority) }
+        number.map { ReviewRevision(number: $0, head: pull?.headSha, base: pull?.baseSha, authority: authority,
+                                    target: pull?.baseBranch, repository: repository, checkout: changes?.comparison?.checkout(of: repository)) }
     }
 }
 
@@ -13,6 +14,9 @@ nonisolated struct ReviewRevision: Equatable, Sendable {
     let head: String?
     let base: String?
     var authority: CloudGithubAuthority? = nil
+    var target: String? = nil
+    var repository: String? = nil
+    var checkout: SavedChangeCounts.Comparison.Checkout? = nil
 }
 
 /// Only the open sheet asks for comments. Checks on the same revision need no extra requests.
@@ -63,9 +67,8 @@ final class ReviewWork {
         }
         let key = pull.workspace, repository = pull.repository, number = revision.number
         if reads[repository]?.revision != revision {
-            let previous = self.page(pull)
             reads[repository]?.page.invalidate()
-            reads[repository] = Read(revision: revision, page: Resource(retaining: previous))
+            reads[repository] = Read(revision: revision, page: Resource())
         } else if ifChanged { return }
         guard let page = reads[repository]?.page else { return }
         let previous = page.value

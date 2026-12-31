@@ -7,7 +7,7 @@ import ZerosCore
 final class ChangesWork {
     @ObservationIgnored private let workspaceID: String
     /// A request to the open workspace itself: the operation, what it needs, and its answer. It never starts the computer.
-    @ObservationIgnored private let ask: @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue
+    @ObservationIgnored private let request: @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue
     @ObservationIgnored private let document: () -> CloudWorkspaceDocument?
     @ObservationIgnored private let saved: SavedCopy?
     @ObservationIgnored private let saves: SerialSaves
@@ -17,10 +17,22 @@ final class ChangesWork {
 
     var comparison: SavedChangeCounts.Comparison? { document().map(SavedChangeCounts.Comparison.init) }
 
+    var current: WorkspaceChanges? {
+        guard let listed, listed == comparison, document()?.state == .known(.running) else { return nil }
+        return list.value
+    }
+
+    /// The summary, list and file navigation always use the same checkout and comparison.
+    func files(for pull: PullRequestWork?) -> WorkspaceChanges? {
+        guard document()?.state == .known(.running) else { return nil }
+        if let repository = pull?.repository, comparison?.checkout(of: repository) == nil { return nil }
+        return pull?.submission?.changes ?? current?.only(pull?.repository)
+    }
+
     var counts: SavedChangeCounts? {
         guard let last, last.comparison == comparison else { return nil }
         if document()?.state == .known(.stopped) { return last.comparison.attached ? last : nil }
-        return list.value == nil ? nil : last
+        return current == nil ? nil : last
     }
 
     /// What each file's page shows, by path.
@@ -39,7 +51,15 @@ final class ChangesWork {
         self.saved = saved
         self.saves = saves
         self.document = document
-        self.ask = ask
+        request = ask
+    }
+
+    /// Recheck the live seat, workspace access and checkout on both sides of every suspension.
+    private func ask(_ op: String, _ params: [String: CloudJSONValue]) async throws -> CloudJSONValue {
+        guard let key = comparison, document()?.state == .known(.running), !Task.isCancelled else { throw CancellationError() }
+        let result = try await request(op, params)
+        guard key == comparison, document()?.state == .known(.running), !Task.isCancelled else { throw CancellationError() }
+        return result
     }
 
     func load(again: Bool = false) async {
@@ -106,7 +126,8 @@ final class ChangesWork {
     private var revisions: [String: [String: CloudJSONValue]] = [:]
 
     func page(_ file: ChangedFile, comparison: [String: CloudJSONValue]? = nil) -> Resource<FileChange>? {
-        revisions[file.path] == comparison ? pages[file.path] : nil
+        guard document()?.state == .known(.running), listed == nil || listed == self.comparison else { return nil }
+        return revisions[file.path] == comparison ? pages[file.path] : nil
     }
 
     func load(_ file: ChangedFile, again: Bool = false, comparison paramsForRevision: [String: CloudJSONValue]? = nil) async {
@@ -179,39 +200,37 @@ final class ChangesWork {
         if let repository { common["repository"] = .string(repository) }
         guard let counts = try? await ask("git.changeCounts", common),
               let uncommitted = counts.objectValue?["uncommitted"]?.integer else { return nil }
+        guard let head, !head.isEmpty,
+              let log = try? await ask("git.log", common.merging(["limit": 1000]) { $1 }),
+              case .array(let commits) = log.objectValue?["commits"],
+              case .string(let tip) = commits.first?.objectValue?["sha"] else { return nil }
         var diff = common
-        diff["base"] = .string(base)
         diff["summaryLimit"] = 0
-        if uncommitted == 0 {
-            guard let head, !head.isEmpty, document()?.state == .known(.running) else { return nil }
-            let log = try? await ask("git.log", common.merging(["limit": 100]) { $1 })
-            guard case .array(let commits) = log?.objectValue?["commits"],
-                  case .string(let tip) = commits.first?.objectValue?["sha"],
-                  commits.contains(where: { $0.objectValue?["parents"]?.arrayValue?.contains(.string(head)) == true }),
-                  document()?.state == .known(.running) else { return nil }
-            // An explicit ref excludes commits already on the target, even when Changes falls back to
-            // the branch's creation point. Compare the remaining commits from their merge base.
+        diff["mode"] = "worktree-vs-head"
+        if tip != head {
+            guard commits.contains(where: { $0.objectValue?["parents"]?.arrayValue?.contains(.string(head)) == true }) else { return nil }
             let target: CloudJSONValue = .string("origin/" + base)
-            let ahead = try? await ask("git.log", common.merging(["base": target, "ref": .string(tip), "limit": 1]) { $1 })
-            guard ahead?.objectValue?["commits"]?.arrayValue?.isEmpty == false else { return nil }
-            diff["mode"] = "refs"
-            diff["base"] = target
-            diff["head"] = .string(tip)
-        } else {
-            diff["mode"] = "worktree-vs-head"
-            diff["base"] = nil
+            let ahead = try? await ask("git.log", common.merging(["base": target, "ref": .string(tip), "limit": 1000]) { $1 })
+            guard case .array(let outgoing) = ahead?.objectValue?["commits"], outgoing.count < 1000 else { return nil }
+            if !outgoing.isEmpty {
+                let refs = diff.merging(["mode": "refs", "base": target, "head": .string(tip)]) { _, value in value }
+                guard let published = try? await ask("git.diff", refs) else { return nil }
+                if published.objectValue?["files"]?.arrayValue?.isEmpty == false {
+                    // A true ancestor strictly before HEAD avoids the worker's creation-reflog fallback.
+                    // If the merged head is already on the target, its merge base may be newer. A squash
+                    // leaves the head outside the target, so use that exact commit to exclude the old work.
+                    let squashed = outgoing.contains { $0.objectValue?["sha"] == .string(head) }
+                    diff["mode"] = "worktree-vs-base"
+                    diff["base"] = squashed ? .string(head) : target
+                }
+            }
         }
-        guard document()?.state == .known(.running), let status = try? await ask("git.status", common) else { return nil }
+        guard diff["mode"] != "worktree-vs-head" || uncommitted > 0,
+              let status = try? await ask("git.status", common),
+              let answer = try? await ask("git.diff", diff),
+              let latest = try? await ask("git.log", common.merging(["limit": 1]) { $1 }),
+              latest.objectValue?["commits"]?.arrayValue?.first?.objectValue?["sha"] == .string(tip) else { return nil }
         let checkout = AgentTask.Checkout(status: status, counts: counts)
-        guard document()?.state == .known(.running), var answer = try? await ask("git.diff", diff) else { return nil }
-        if uncommitted == 0 {
-            guard answer.objectValue?["files"]?.arrayValue?.isEmpty == false, let head,
-                  document()?.state == .known(.running) else { return nil }
-            diff["mode"] = "range"
-            diff["base"] = .string(head)
-            guard let range = try? await ask("git.diff", diff) else { return nil }
-            answer = range
-        }
         let folder = repository.flatMap { name in
             document()?.repositories?.first { $0.repository == name }?.checkoutPath.split(separator: "/").last.map(String.init)
         }

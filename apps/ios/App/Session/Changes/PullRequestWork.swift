@@ -26,7 +26,8 @@ final class PullRequestWork {
 
     private(set) var pull: CloudPullRequest? {
         didSet {
-            if pull?.number != oldValue?.number || pull?.headSha != oldValue?.headSha || pull?.baseSha != oldValue?.baseSha {
+            if pull?.number != oldValue?.number || pull?.headSha != oldValue?.headSha ||
+                pull?.baseSha != oldValue?.baseSha || pull?.baseBranch != oldValue?.baseBranch {
                 checks = nil
                 workAfterMerge = nil
             }
@@ -34,10 +35,14 @@ final class PullRequestWork {
     }
     private(set) var authority: CloudGithubAuthority? {
         didSet {
-            if authority != oldValue { checks = nil }
+            if authority != oldValue {
+                checks = nil
+                workAfterMerge = nil
+            }
         }
     }
     private(set) var checks: CloudPullRequestChecks?
+    private(set) var checksCurrent = false
     /// GitHub was asked and there is none for this branch.
     private(set) var none = false
     /// The number the document still named then. Another one there is a newer pull request.
@@ -130,7 +135,7 @@ final class PullRequestWork {
                 _ = await checkForNewWork(again: again)
                 missed = false
             } catch is CancellationError {
-            } catch { missed = true }
+            } catch { checksCurrent = false; missed = true }
         }
         flight = task
         await task.value
@@ -162,7 +167,7 @@ final class PullRequestWork {
             do {
                 let first: CloudGithubReply<CloudPullRequest> = try await transport.github(workspace, .get(number, repository: repository))
                 guard pull == before else { return }
-                if let old = before, old.headSha != first.result.headSha || old.baseSha != first.result.baseSha {
+                if let old = before, old.headSha != first.result.headSha || old.baseSha != first.result.baseSha || old.baseBranch != first.result.baseBranch {
                     changing = number
                     pull = nil
                     before = nil
@@ -178,6 +183,8 @@ final class PullRequestWork {
                 let last: CloudGithubReply<CloudPullRequest> = try await transport.github(workspace, .get(number, repository: repository))
                 guard pull == before else { return }
                 guard first.result.number == number, last.result.number == number, first.authority == last.authority,
+                      first.authorityCurrent, last.authorityCurrent, runs?.authorityCurrent != false,
+                      first.result.baseBranch == last.result.baseBranch,
                       runs == nil || runs?.authority == last.authority,
                       first.result.headSha != nil, first.result.headSha == last.result.headSha,
                       first.result.baseSha == last.result.baseSha else { throw CloudRefusal(status: 409, code: "github_pr_changed") }
@@ -185,6 +192,7 @@ final class PullRequestWork {
                 changing = nil
                 authority = last.authority
                 pull = last.result
+                checksCurrent = runs != nil
                 if let runs { checks = runs.result }
                 return
             } catch let refusal as CloudRefusal where refusal.code == "github_pr_changed" {
@@ -227,13 +235,25 @@ final class PullRequestWork {
     }
 
     private func change(ready: Bool, allowed: () -> Bool) async -> Bool {
-        guard !merging, !missed, changing == nil, let before = pull, let authority, allowed() else { return false }
+        guard !merging, !missed, changing == nil, let before = pull, let authority, allowed(),
+              let confirmed = reviewRevision, let target = confirmed.target, !target.isEmpty, before.canMerge == true else { return false }
+        guard authority.fields["baseBranch"] == .string(target) else {
+            refusal = Self.words(for: CloudRefusal(status: 409, code: "github_pr_changed"))
+            return false
+        }
+        if let checkout = confirmed.checkout {
+            guard authority.fields["repository"] == .string(checkout.repository),
+                  checkout.id == nil || authority.fields["repositoryId"] == checkout.id.map(CloudJSONValue.string),
+                  let branch = checkout.branch, authority.fields["branch"] == .string(branch),
+                  authority.fields["baseBranch"] == .string(checkout.baseBranch) else { return false }
+        } else if changes != nil { return false }
         merging = true
         refusal = nil
         defer { merging = false }
         do {
             let fresh: CloudGithubReply<CloudPullRequest> = try await transport.github(workspace, .get(before.number, repository: repository))
-            guard allowed(), self.authority == authority, authority == fresh.authority, pull == before,
+            guard allowed(), reviewRevision == confirmed, !missed, fresh.authorityCurrent,
+                  self.authority == authority, authority == fresh.authority, pull == before, fresh.result.canMerge == true,
                   before.number == fresh.result.number, before.headSha == fresh.result.headSha, before.baseSha == fresh.result.baseSha,
                   before.baseBranch == fresh.result.baseBranch, !Task.isCancelled else {
                 throw CloudRefusal(status: 409, code: "github_pr_changed")
@@ -245,13 +265,17 @@ final class PullRequestWork {
                 else { throw CloudRefusal(status: 409, code: "github_pr_changed") }
                 let answer: CloudGithubReply<CloudPullRequest> = try await transport.github(workspace, call)
                 guard answer.result.number == before.number, answer.authority == fresh.authority,
+                      answer.result.headSha == before.headSha, answer.result.baseSha == before.baseSha,
+                      answer.result.baseBranch == before.baseBranch,
                       answer.result.state == .known(.ready) else { throw CloudRefusal(status: 409, code: "github_pr_changed") }
                 if answer.authorityCurrent, pull == fresh.result { pull = answer.result }
             } else {
-                guard case .ready(allowed: true) = PullRequestStage.of(fresh.result, checks: checks), let method = fresh.result.mergeMethod,
+                guard before.state == .known(.ready), fresh.result.state == .known(.ready),
+                      case .ready(allowed: true) = PullRequestStage.of(fresh.result, checks: checks), let method = fresh.result.mergeMethod,
                       let call = CloudGithubCall.merge(fresh.result, method: method, expected: fresh.authority, repository: repository)
                 else { throw CloudRefusal(status: 409, code: "github_merge_blocked") }
                 let answer: CloudGithubReply<Merged> = try await transport.github(workspace, call)
+                guard answer.authority == fresh.authority else { throw CloudRefusal(status: 409, code: "github_pr_changed") }
                 if answer.authorityCurrent, pull == fresh.result, let merged = fresh.result.asMerged(at: now()) { pull = merged }
             }
             await read()

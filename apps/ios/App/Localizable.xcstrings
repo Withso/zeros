@@ -78,6 +78,8 @@
     "%lld optional checks failed": {},
     "%lld removed": {},
     "%@, number %@": {},
+    "%@ ago": {},
+    "%lldd": {},
     "%lldh": {},
     "%lldh %lldm": {},
     "%lldm": {},

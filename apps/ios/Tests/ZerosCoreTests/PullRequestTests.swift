@@ -192,8 +192,20 @@ struct PullRequestCallTests {
         #expect(try json(.checks(7, repository: "example/api")) == ["op": "gh.prChecks", "params": ["prNumber": 7], "repository": "example/api"])
     }
 
+    @Test func mergeRequiresTheSelectedCheckoutAndCompleteAuthority() throws {
+        let pull: CloudPullRequest = try (["number": 7, "state": "ready", "headSha": "a", "baseSha": "b", "baseBranch": "main"] as CloudJSONValue).decoded()
+        let receipt: CloudJSONValue = ["repositoryId": "1", "repository": "example/api", "branch": "topic",
+                                       "baseBranch": "main", "connectionGeneration": "2", "contextRevision": "3"]
+        let authority: CloudGithubAuthority = try receipt.decoded()
+        #expect(CloudGithubCall.merge(pull, method: .merge, expected: authority, repository: "example/web") == nil)
+        let partial: CloudGithubAuthority = try (["repositoryId": "1"] as CloudJSONValue).decoded()
+        #expect(CloudGithubCall.merge(pull, method: .merge, expected: partial) == nil)
+    }
+
     @Test func aMergeSendsWhatWasReadBack() throws {
-        let authority: CloudJSONValue = ["repositoryId": "1", "connection": ["id": "c", "revision": 4], "headSha": nil]
+        let authority: CloudJSONValue = ["repositoryId": "1", "connection": ["id": "c", "revision": 4], "headSha": nil,
+                                         "repository": "example/api", "branch": "topic", "baseBranch": "main",
+                                         "connectionGeneration": "2", "contextRevision": "3"]
         let reply: CloudGithubReply<CloudPullRequest> = try (["authority": authority, "result": [
             "number": 7, "state": "ready", "headSha": "aaa", "baseSha": "bbb", "allowedMergeMethods": ["merge", "squash"],
         ]] as CloudJSONValue).decoded()

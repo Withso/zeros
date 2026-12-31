@@ -64,7 +64,7 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         let tile = tiles.firstMatch
         XCTAssertTrue(eventually(15) { tile.exists && tile.value as? String == "ActivityLead.swift, line 42" })
         XCTAssertEqual(tiles.count, 1)
-        XCTAssertTrue(tile.label.hasPrefix("Maya: use the shared timing"))
+        XCTAssertTrue(tile.label.hasPrefix("reviewer: use the shared timing"))
         press(tile)
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertTrue(words(app, "yes, the Mac has the same").waitForExistence(timeout: 5))
@@ -99,13 +99,26 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         XCTAssertTrue(commit.waitForExistence(timeout: 10))
         let first = element(app, "review-github:T1")
         XCTAssertLessThan(commit.frame.minY, first.frame.minY)
-        shoot(app, "status-activity", settled: first)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'yr. ago'")).firstMatch.exists)
+        XCTAssertTrue(commit.label.contains("2h"), commit.label)
+        captureStatusPair(app, "activity", title: "Activity")
         press(app.buttons["add-github:T1"].firstMatch)
         press(app.buttons["Add all to chat"].firstMatch)
         press(app.navigationBars["Activity"].buttons.element(boundBy: 0))
         press(app.buttons["Close"].firstMatch)
-        let tiles = app.descendants(matching: .any).matching(identifier: "composer-tile")
-        XCTAssertTrue(eventually(10) { tiles.count == 3 })
+        // The horizontal collection only exposes visible cells. Remove each expected comment
+        // from the end, then check that neither a duplicate nor a commit was added.
+        let row = app.collectionViews["composer-tiles"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        shoot(app, "status-added-comments", settled: row)
+        for text in ["Looks good on my phone", "this runs on every frame", "use the shared timing"] {
+            let remove = app.buttons.matching(NSPredicate(format: "identifier == 'composer-tile-remove' AND label CONTAINS %@", text)).firstMatch
+            for _ in 0..<3 where !remove.exists || !remove.isHittable { row.swipeLeft() }
+            press(remove)
+            XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(element(app, "composer-tile").exists)
     }
 
     @MainActor func testRetryBringsCommentsWithTheChecks() {

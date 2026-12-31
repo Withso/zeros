@@ -69,6 +69,32 @@ import ZerosCore
         #expect(!reviews.canAdd(held, to: pull))
     }
 
+    @Test func aTimedOutTimelineNeverMovesOldTextOntoAnotherRevision() async throws {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let key = OrganizationKey(account: account, organizationID: Self.org).workspace(Self.workspace)
+        let pull = PullRequestWork(workspace: key, transport: transport, now: Date.init) { nil }
+        wire.pull(head: "a", base: "b")
+        await pull.read()
+        let reviews = ReviewWork()
+        await reviews.read(pull, transport: ReviewScript())
+        let old = try #require(reviews.page(pull)?.rows.first { $0.id == "review:2" })
+        #expect(reviews.canAdd(old, to: pull))
+        wire.pull(head: "new", base: "b")
+        await pull.read()
+        let unavailable = ReviewScript(head: "new", base: "b")
+        await unavailable.resolve()
+        await reviews.read(pull, transport: unavailable)
+        #expect(!reviews.canAdd(old, to: pull))
+        let page = try #require(reviews.page(pull))
+        #expect(page.timeline == nil)
+        #expect(page.rows.allSatisfy { !reviews.canAdd($0, to: pull) })
+        await reviews.read(pull, transport: ReviewScript(head: "new", base: "b"))
+        let fresh = try #require(reviews.page(pull)?.rows.first { $0.id == "review:2" })
+        #expect(reviews.canAdd(fresh, to: pull))
+        #expect(!reviews.canAdd(old, to: pull))
+    }
+
     @Test func agentOptionsAndPromptsAskForOptionalFieldFeatures() async throws {
         let wire = Wire()
         let (transport, account) = try await signedIn(wire)

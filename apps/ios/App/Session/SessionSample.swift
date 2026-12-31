@@ -447,6 +447,9 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
                 ]
                 push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op),
                       "result": ["state": "ready", "entries": entries, "groups": [["kind": "mcp", "state": "ready", "entries": entries]]]])
+            } else if case .object(let params) = frame["params"], case .string(let repo) = params["repository"],
+                      let result = sample.answers[op + " " + repo + path] {
+                push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op), "result": result])
             } else if let result = sample.answers[op + path] ?? sample.answers[op] {
                 push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op), "result": result])
             } else {

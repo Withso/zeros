@@ -10,6 +10,7 @@ struct SessionPullRequestSheet: View {
 
     private enum Route: Hashable {
         case repository(String)
+        case file(String?, String)
         case activity(String?), checks(String?), description(String?), files(String?)
     }
 
@@ -31,7 +32,7 @@ struct SessionPullRequestSheet: View {
         }
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
-        .presentationBackground(Color(uiColor: .secondarySystemBackground))
+        .presentationBackground(Color(uiColor: .systemGroupedBackground))
         .onChange(of: path) { if !path.isEmpty { detent = .large } }
         .onChange(of: size, initial: true) { if size.isAccessibilitySize { detent = .large } }
         .task(id: model.scope.chats.online) { await read() }
@@ -51,12 +52,17 @@ struct SessionPullRequestSheet: View {
             if let pull = pull(name) { summary([pull]).navigationTitle(Text(verbatim: name)) }
         case .files(let name):
             SessionChangesPage(model: model, pull: pull(name))
+        case .file(let name, let path):
+            if let pull = pull(name) { SessionFilePage(model: model, path: path, pull: pull) }
         case .activity(let name):
             if let pull = pull(name) { SessionReviewComments(model: model, pull: pull).navigationTitle("Activity") }
         case .checks(let name):
             if let pull = pull(name) { SessionChecks(model: model, pull: pull).navigationTitle("Checks") }
         case .description(let name):
-            if let pull = pull(name) { PullDescription(model: model, pull: pull).navigationTitle("Description") }
+            if let pull = pull(name) {
+                PullDescription(model: model, pull: pull) { path.append(.file(name, $0)) }
+                    .navigationTitle("Description")
+            }
         }
     }
 
@@ -94,14 +100,15 @@ struct SessionPullRequestSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
             .listSectionSpacing(14)
             .contentMargins(.top, 0, for: .scrollContent)
             .environment(\.defaultMinListRowHeight, 52)
-            .safeAreaInset(edge: .bottom) {
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .safeAreaBar(edge: .bottom, spacing: 0) {
                 if pulls.count == 1, let single = pulls.first {
                     actions(single, inline: false)
                         .padding(.horizontal, 24).padding(.vertical, 10)
+                        .background { Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .bottom) }
                 }
             }
             .refreshable { await read(again: true) }
@@ -150,8 +157,11 @@ struct SessionPullRequestSheet: View {
             if let url = pull.url {
                 Button { Task { await UIApplication.shared.open(url) } } label: {
                     LabeledContent("Pull request") {
-                        Text(verbatim: "#\(number)")
-                        Image(systemName: "arrow.up.right").font(.footnote).accessibilityHidden(true)
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(verbatim: "#\(number)")
+                            Image(systemName: "arrow.up.right").font(.footnote).accessibilityHidden(true)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                     .contentShape(.rect)
                 }
@@ -184,11 +194,10 @@ struct SessionPullRequestSheet: View {
     }
 
     @ViewBuilder private func files(_ pull: PullRequestWork, compact: Bool) -> some View {
-        let revision = pull.stage == nil || pull.newWork ? nil : pull.pull
-        let work = pull.submission?.changes ?? (pull.stage == nil && !model.isViewOnly ? model.work.changes.list.value?.only(pull.repository) : nil)
-        let count = revision?.changedFiles ?? work?.files.count ?? savedCount(pull)
-        let added = revision?.additions ?? work?.additions
-        let removed = revision?.deletions ?? work?.deletions
+        let work = model.work.changes.files(for: pull)
+        let count = work?.files.count ?? savedCount(pull)
+        let added = work?.knownAdditions
+        let removed = work?.knownDeletions
         NavigationLink(value: Route.files(pull.repository)) {
             LabeledContent("Files changed") {
                 if let count { Text(verbatim: String(count)) }
@@ -197,12 +206,12 @@ struct SessionPullRequestSheet: View {
         .accessibilityHint("Shows workspace changes")
         .accessibilityIdentifier("status-files")
         if !compact, (added ?? 0) > 0 || (removed ?? 0) > 0 {
-            LabeledContent("Lines changed") { SessionLineCounts(added: added, removed: removed) }
+            LabeledContent("Lines changed") { SessionLineCounts(added: added, removed: removed, rowStyle: true) }
         }
     }
 
     private func savedCount(_ pull: PullRequestWork) -> Int? {
-        guard pull.stage == nil, !model.isViewOnly, let counts = model.work.changes.counts else { return nil }
+        guard !model.isViewOnly, let counts = model.work.changes.counts, counts.comparison.checkout(of: pull.repository) != nil else { return nil }
         return pull.repository.map { counts.files[$0, default: 0] } ?? counts.total
     }
 
@@ -239,16 +248,19 @@ struct SessionPullRequestSheet: View {
     }
 
     private func action(_ title: String, bright: Bool, id: String = "session-pull-request-step", perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
+        let button = Button(action: perform) {
             Text(verbatim: title).font(.body.weight(.semibold))
                 .foregroundStyle(bright ? ZerosColor.canvas : ZerosColor.ink)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 34)
         }
-        .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
         .tint(bright ? ZerosColor.ink : ZerosColor.quietButton)
         .accessibilityIdentifier(id)
+        return Group {
+            if bright { button.buttonStyle(.borderedProminent) }
+            else { button.buttonStyle(.bordered) }
+        }
     }
 
     private func next(_ pull: PullRequestWork) -> SessionPullRequestFace.Step? {
@@ -260,6 +272,12 @@ struct SessionPullRequestSheet: View {
     private func read(again: Bool = false) async {
         guard model.scope.chats.online else { return }
         await withTaskGroup(of: Void.self) { group in
+            if model.canWrite, !model.isWorking, model.row?.state == .known(.running) {
+                group.addTask { [model] in
+                    if again { await model.work.changes.load(again: true) }
+                    else { await model.work.changes.refresh() }
+                }
+            }
             for pull in model.work.pulls {
                 let before = pull.reviewRevision
                 group.addTask { [model] in
@@ -274,6 +292,7 @@ struct SessionPullRequestSheet: View {
 private struct PullDescription: View {
     let model: SessionModel
     let pull: PullRequestWork
+    let openChange: (String) -> Void
     @State private var blocks: [SessionBlock] = []
 
     var body: some View {
@@ -286,7 +305,13 @@ private struct PullDescription: View {
                         .padding(.horizontal, 22).padding(.vertical, 14)
                         .tint(Color("accent-text"))
                         .environment(\.openURL, OpenURLAction { url in
-                            ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host != nil ? .systemAction : .discarded
+                            if let file = SessionFileReference(url: url), model.canWrite, model.scope.chats.online,
+                               !model.isAsleep, let work = model.work.changes.files(for: pull),
+                               let change = work.files.first(where: { $0.repositoryPath == file.path }) {
+                                openChange(change.path)
+                                return .handled
+                            }
+                            return ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host != nil ? .systemAction : .discarded
                         })
                 }
             }
@@ -313,6 +338,7 @@ struct SessionSheetLoader: View {
 struct SessionLineCounts: View {
     let added: Int?
     let removed: Int?
+    var rowStyle = false
 
     private var spoken: String {
         if let added, let removed { return String(localized: "\(added) lines added, \(removed) removed") }
@@ -322,11 +348,14 @@ struct SessionLineCounts: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        let counts = HStack(spacing: 6) {
             if let added, added > 0 { Text(verbatim: "+\(added)").foregroundStyle(ZerosColor.additionText) }
             if let removed, removed > 0 { Text(verbatim: "−\(removed)").foregroundStyle(ZerosColor.deletionText) }
         }
-        .boardFont(13, design: .monospaced, relativeTo: .footnote)
+        Group {
+            if rowStyle { counts.font(.body) }
+            else { counts.boardFont(13, design: .monospaced, relativeTo: .footnote) }
+        }
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: spoken))

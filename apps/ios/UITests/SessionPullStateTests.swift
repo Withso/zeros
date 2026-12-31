@@ -3,9 +3,9 @@ import XCTest
 final class SessionPullStateTests: SessionCase {
     override func setUp() { continueAfterFailure = false }
 
-    @MainActor private func open(_ scenario: String) -> XCUIApplication {
+    @MainActor private func open(_ scenario: String, arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-fixture-account", "-fixture-pull", scenario]
+        app.launchArguments = ["-fixture-account", "-fixture-pull", scenario] + arguments
         app.launchForTest()
         let workspace = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 15))
@@ -66,11 +66,10 @@ final class SessionPullStateTests: SessionCase {
         let archive = app.buttons["status-archive"].firstMatch
         XCTAssertTrue(archive.waitForExistence(timeout: 5))
         XCTAssertTrue(create.waitForExistence(timeout: 10))
-        expand(app)
+        captureStatusPair(app, "merged-new-work")
         XCTAssertTrue(app.buttons["pull-request-github"].firstMatch.exists)
         XCTAssertGreaterThan(archive.frame.minY, create.frame.maxY)
         XCTAssertTrue(state(app).label.contains("new changes") || (state(app).value as? String)?.contains("new changes") == true)
-        shoot(app, "status-merged-new-work", settled: archive)
         archive.tap()
         let question = app.alerts.firstMatch
         XCTAssertTrue(question.waitForExistence(timeout: 5))
@@ -106,9 +105,10 @@ final class SessionPullStateTests: SessionCase {
         let ready = app.buttons["session-pull-request-step"].firstMatch
         XCTAssertTrue(ready.waitForExistence(timeout: 8))
         XCTAssertEqual(ready.label, "Ready for review")
-        shoot(app, "status-draft", settled: ready)
-        expand(app)
-        shoot(app, "status-draft-expanded", settled: app.buttons["status-description"])
+        let link = app.buttons["pull-request-github"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        XCTAssertLessThan(link.frame.maxY, ready.frame.minY)
+        captureStatusPair(app, "draft")
         app.buttons["status-description"].tap()
         let title = app.navigationBars["Description"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
@@ -132,7 +132,8 @@ final class SessionPullStateTests: SessionCase {
                 XCTAssertTrue(button.waitForExistence(timeout: 8))
                 XCTAssertEqual(button.label, action)
             }
-            shoot(app, "status-" + scenario, settled: expected)
+            if scenario == "files" || scenario == "ready" { captureStatusPair(app, scenario) }
+            else { shoot(app, "status-" + scenario, settled: expected) }
             app.terminate()
         }
     }
@@ -147,12 +148,66 @@ final class SessionPullStateTests: SessionCase {
         tests.tap()
         let copy = app.buttons["Copy log"]
         XCTAssertTrue(copy.waitForExistence(timeout: 8))
-        shoot(app, "status-log", settled: copy)
+        let last = app.staticTexts["Process completed with exit code 1."].firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertTrue(last.isHittable)
+        let first = app.staticTexts["Test 1 passed"].firstMatch
+        XCTAssertFalse(first.exists && first.isHittable)
+        XCTAssertLessThan(last.frame.minX, app.frame.width * 0.12)
+        XCTAssertLessThan(last.frame.height, 30)
+        captureStatusPair(app, "log", title: "Checks")
+        XCTAssertTrue(last.isHittable)
         copy.tap()
         tests.tap()
         XCTAssertTrue(copy.waitForNonExistence(timeout: 5))
         app.buttons["group-failed"].tap()
         XCTAssertTrue(tests.waitForNonExistence(timeout: 5))
+        shoot(app, "status-checks-folded", settled: app.buttons["group-failed"])
+        app.navigationBars["Checks"].buttons.element(boundBy: 0).tap()
+        app.buttons["Close"].firstMatch.tap()
+        let field = app.textViews["composer-text"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.press(forDuration: 1)
+        let paste = app.descendants(matching: .any)["Paste"].firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        let expected = (1...60).map { "Test \($0) passed" } + ["error: Expected 120 ms", "Process completed with exit code 1."]
+        expectation(for: NSPredicate(format: "value == %@", expected.joined(separator: "\n")), evaluatedWith: field)
+        waitForExpectations(timeout: 5)
+    }
+
+    @MainActor func testUnavailableLogKeepsTheAnnotationAndCloses() {
+        let app = status("unavailable")
+        expand(app)
+        app.buttons["status-checks"].tap()
+        let job = app.buttons["check-job-9"].firstMatch
+        XCTAssertTrue(job.waitForExistence(timeout: 8))
+        job.tap()
+        let message = app.staticTexts["Log unavailable"].firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Timing assertion failed"].exists)
+        XCTAssertFalse(app.buttons["Copy log"].exists)
+        shoot(app, "status-log-unavailable", settled: message)
+        job.tap()
+        XCTAssertTrue(message.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor func testViewOnlySeatSeesGitHubWithoutPostMergeWork() {
+        let app = open("later", arguments: ["-fixture-view-only"])
+        let pill = app.buttons["session-pull-request"].firstMatch
+        XCTAssertTrue(pill.waitForExistence(timeout: 10))
+        pill.tap()
+        XCTAssertTrue(state(app).waitForExistence(timeout: 5))
+        expand(app)
+        XCTAssertTrue(app.buttons["pull-request-github"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["session-pull-request-step"].exists)
+        XCTAssertFalse(state(app).label.contains("new changes") || (state(app).value as? String)?.contains("new changes") == true)
+        XCTAssertFalse(app.staticTexts["Lines changed"].exists)
+        app.buttons["status-files"].tap()
+        XCTAssertTrue(app.staticTexts["Only people who can write here see the changes"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["changed-file"].exists)
+        shoot(app, "status-view-only-files")
     }
 
     @MainActor func testChangesMenuOpensTheFilesWithBackToStatus() {
@@ -192,16 +247,53 @@ final class SessionPullStateTests: SessionCase {
         let first = state(app)
         XCTAssertTrue(first.label.contains("failed") || (first.value as? String)?.contains("failed") == true)
         XCTAssertEqual(app.buttons.matching(identifier: "status-files").count, 2)
-        shoot(app, "status-repositories", settled: state(app))
+        captureStatusPair(app, "repositories")
         app.buttons["status-repository"].firstMatch.tap()
         XCTAssertTrue(app.buttons["pull-request-github"].waitForExistence(timeout: 5))
+        let web = app.buttons["status-files"].firstMatch
+        XCTAssertTrue(web.waitForExistence(timeout: 5))
+        XCTAssertTrue(web.label.contains("1") || (web.value as? String)?.contains("1") == true)
+        web.tap()
+        let file = app.buttons["changed-file"].firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        XCTAssertTrue(file.label.contains("Web.swift"))
+        file.tap()
+        let webTitle = app.navigationBars["Web.swift"]
+        XCTAssertTrue(webTitle.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'let web = 3'")).firstMatch.waitForExistence(timeout: 8))
+        webTitle.buttons.element(boundBy: 0).tap()
+        app.navigationBars["Changes"].buttons.element(boundBy: 0).tap()
         app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
         app.buttons.matching(identifier: "status-files").element(boundBy: 1).tap()
         let files = app.navigationBars["Changes"]
         XCTAssertTrue(files.waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons.matching(identifier: "changed-file").count, 1)
+        XCTAssertTrue(file.label.contains("List.swift"))
+        XCTAssertFalse(file.label.contains("Web.swift"))
         shoot(app, "status-file-list", settled: files)
         files.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Workspace status"].waitForExistence(timeout: 5))
+    }
+}
+
+extension SessionCase {
+    @MainActor func captureStatusPair(_ app: XCUIApplication, _ name: String, title: String = "Workspace status") {
+        let bar = app.navigationBars[title].firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let screen = app.frame
+        func show(half: Bool) {
+            if (bar.frame.midY > screen.height * 0.36) != half {
+                let grabber = origin.withOffset(CGVector(dx: screen.midX, dy: bar.frame.midY - 32))
+                let end = origin.withOffset(CGVector(dx: screen.midX, dy: screen.height * (half ? 0.47 : 0.10)))
+                grabber.press(forDuration: 0.1, thenDragTo: end, withVelocity: 520, thenHoldForDuration: 0.3)
+            }
+            XCTAssertTrue(bar.exists)
+            if half { XCTAssertGreaterThan(bar.frame.midY, screen.height * 0.4) }
+            else { XCTAssertLessThan(bar.frame.midY, screen.height * 0.3) }
+            shoot(app, "status-" + name + (half ? "-half" : "-full"))
+        }
+        show(half: true)
+        show(half: false)
     }
 }

@@ -33,7 +33,8 @@ final class WorkspaceWork {
     var useEnded: CloudWakesOnUse?
 
     init(workspace: ChatCacheKey.Workspace, transport: any ShellTransport, now: @escaping () -> Date, saved: SavedCopy?, saves: SerialSaves,
-         document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
+         document: @escaping () -> CloudWorkspaceDocument?, mayReadGit: @escaping () -> Bool,
+         ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
         self.workspace = workspace
         let all = document()?.repositories ?? []
         let names: [String?] = all.count > 1 ? all.map(\.repository) : [nil]
@@ -44,7 +45,8 @@ final class WorkspaceWork {
                 return row.repositories?.first { $0.repository == name }?.github
             }
         }
-        changes = ChangesWork(workspaceID: workspace.workspaceID, saved: saved, saves: saves, document: document, ask: ask)
+        changes = ChangesWork(workspaceID: workspace.workspaceID, saved: saved, saves: saves,
+                              document: { mayReadGit() ? document() : nil }, ask: ask)
         setup = SetupWork(workspaceID: workspace.workspaceID, saved: saved, document: document, ask: ask)
         for pull in pulls { pull.changes = changes }
     }
