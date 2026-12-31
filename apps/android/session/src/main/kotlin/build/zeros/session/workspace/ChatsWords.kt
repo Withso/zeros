@@ -14,6 +14,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.UnsentDraft
 import build.zeros.core.home.AgeUnit
 import build.zeros.core.home.RowAge
 import build.zeros.core.rooms.Room
@@ -24,6 +26,7 @@ import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosWorkingMark
 import build.zeros.design.withShortWords
 import build.zeros.session.R
+import build.zeros.session.above.filesInWords
 import java.time.ZonedDateTime
 
 /** What a chat is called on screen. */
@@ -50,7 +53,7 @@ internal fun ChatSign(
     hasDraft: Boolean = false,
 ) {
     if (hasDraft && room.state == RoomState.Read) {
-        Icon(painterResource(R.drawable.ic_workspace_rename), null, Modifier.size(15.dp), ZerosColors.fg1)
+        Icon(painterResource(R.drawable.ic_workspace_rename), null, Modifier.size(16.dp), ZerosColors.fg1)
         return
     }
     when (room.state) {
@@ -124,3 +127,32 @@ internal val RoomRefusal.word: Int
             RoomEdit.Close -> R.string.workspace_chat_not_closed
             RoomEdit.Reopen -> R.string.workspace_chat_not_reopened
         }
+
+/** One line of what the person has written and not sent, or of what waits there without words. */
+@Composable
+@ReadOnlyComposable
+internal fun UnsentDraft.line(): String {
+    if (words.isNotEmpty()) return words
+    val (pictures, files) = tiles.filterIsInstance<TileContent.File>().partition { it.mimeType.startsWith("image/") }
+    val texts = tiles.filterIsInstance<TileContent.PastedText>()
+    val said =
+        tiles.firstNotNullOfOrNull {
+            when (it) {
+                is TileContent.Quote -> it.text
+                is TileContent.Comment -> it.text
+                is TileContent.Chat -> it.title
+                is TileContent.File, is TileContent.PastedText -> null
+            }
+        }
+    return listOfNotNull(
+        filesInWords(pictures.size, files.map { it.name } + texts.map { it.name }).ifEmpty { null },
+        // A comment can be a whole page.
+        said
+            ?.trimStart()
+            ?.take(LINE)
+            ?.replace(Spaces, " "),
+    ).joinToString()
+}
+
+private val Spaces = Regex("\\s+")
+private const val LINE = 300

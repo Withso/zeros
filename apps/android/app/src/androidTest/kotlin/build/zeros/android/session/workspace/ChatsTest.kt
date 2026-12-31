@@ -172,6 +172,17 @@ class ChatsTest {
     }
 
     @Test
+    fun anUnsentAttachmentNamesItsChatEvenWhenItIsCurrent() {
+        val room = Room("draft", null, isNew = true)
+        val photo = TileContent.File("sketch.png", "image/png", 1, "/")
+        chats.state = chats.state.copy(open = listOf(room), current = room)
+        chats.drafts = mapOf(room.id to UnsentDraft("", listOf(photo, photo)))
+        stage.show { chats.Page() }
+        row("2 pictures").assertSays("On screen, Unsent draft").assertIsSelected()
+        gone("New chat")
+    }
+
+    @Test
     fun aWaitingChatWithoutAPreviewStillExplainsItsDot() {
         val room = Room("waiting", "Updates", state = RoomState.NeedsYou)
         chats.state = chats.state.copy(open = listOf(room), current = null)
