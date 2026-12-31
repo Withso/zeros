@@ -140,6 +140,7 @@ private fun ChoiceButton(
 internal fun StopButton(
     look: StopLook,
     onStop: () -> Unit,
+    modifier: Modifier,
 ) {
     val isStopping = look == StopLook.Stopping
     val label = stringResource(if (isStopping) R.string.composer_stopping else R.string.composer_stop)
@@ -155,7 +156,7 @@ internal fun StopButton(
     if (isStopping) {
         Box(Modifier.size(48.dp).semantics { contentDescription = label }, Alignment.Center) { content() }
     } else {
-        ZerosIconButton(label, onStop, content = content)
+        ZerosIconButton(label, onStop, modifier, content = content)
     }
 }
 
