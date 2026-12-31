@@ -108,6 +108,7 @@ import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosMenu
 import build.zeros.design.ZerosMenuAnchor
 import build.zeros.design.ZerosMenuItem
+import build.zeros.design.ZerosMenuLabel
 import build.zeros.design.ZerosMenuLine
 import build.zeros.design.ZerosMenuRole
 import build.zeros.design.ZerosType
@@ -689,6 +690,7 @@ internal fun PlainIconButton(
 @Stable
 public class AboveMenu {
     internal var page: MenuPage? by mutableStateOf(null)
+    internal var interrupted by mutableStateOf(false)
 
     public val isOpen: Boolean get() = page != null
 }
@@ -710,6 +712,8 @@ internal class MenuPage(
     val name: String,
     val choices: State<List<AboveChoice>>,
     val anchor: ZerosMenuAnchor,
+    val heading: String? = null,
+    val isQueue: Boolean = false,
 )
 
 @Composable
@@ -723,13 +727,17 @@ public fun AboveMenuLayer(menu: AboveMenu) {
         anchor = anchor,
         hasChecks = { page -> page.choices.value.any { it.isChosen != null } },
     ) { page ->
+        page.heading?.let { ZerosMenuLabel(it) }
         for (choice in page.choices.value) {
             if (choice.isDanger && choice !== page.choices.value.first()) ZerosMenuLine()
             ZerosMenuItem(
                 text = choice.text,
                 onClick = {
-                    menu.page = null
-                    choice.onClick()
+                    // A touch or accessibility action can outlive the menu it started on.
+                    if (!page.isQueue || menu.page === page) {
+                        menu.page = null
+                        choice.onClick()
+                    }
                 },
                 icon = choice.icon,
                 role = choice.isChosen?.let { ZerosMenuRole.Choice(it) } ?: ZerosMenuRole.Action,
@@ -737,6 +745,14 @@ public fun AboveMenuLayer(menu: AboveMenu) {
                 wrap = choice.wrap,
                 isDanger = choice.isDanger,
             )
+        }
+    }
+    // A server update closed the menu while a finger could still be on its way to it.
+    if (menu.interrupted) {
+        if (!menu.isOpen) Box(Modifier.fillMaxSize().ignoresTaps())
+        LaunchedEffect(menu) {
+            delay(STILL)
+            menu.interrupted = false
         }
     }
 }
@@ -748,9 +764,16 @@ internal fun MoreButton(
     menu: AboveMenu,
     label: String = stringResource(R.string.session_more),
 ) {
-    val page = rememberMenuPage(menu, label, choices)
+    MoreButton(rememberMenuPage(menu, label, choices), menu)
+}
+
+@Composable
+internal fun MoreButton(
+    page: MenuPage,
+    menu: AboveMenu,
+) {
     val place = Modifier.opens(menu, page, UnderDots)
-    PlainIconButton(R.drawable.ic_above_more, label, { menu.page = page }, place, size = 18.dp)
+    PlainIconButton(R.drawable.ic_above_more, page.name, { menu.page = page }, place, size = 18.dp)
 }
 
 @Composable
@@ -778,7 +801,7 @@ internal fun Modifier.opens(
 ): Modifier = if (menu.page === page) offset(shift).zerosMenuButton(page.anchor).offset(-shift) else this
 
 /** Keeps the whole card free of its menu. */
-private val LocalCardAnchor = staticCompositionLocalOf<ZerosMenuAnchor?> { null }
+internal val LocalCardAnchor = staticCompositionLocalOf<ZerosMenuAnchor?> { null }
 
 // ---- content
 

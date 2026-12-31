@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -101,10 +102,6 @@ public object DeletedMessage {
         get() = stringResource(R.string.above_queue_undo)
 }
 
-/**
- * The messages that wait, each with its reason. One stands there in its own words. From two on, the card says how many
- * there are, and a tap opens the list.
- */
 @Composable
 public fun QueueCard(
     state: SendState,
@@ -142,21 +139,59 @@ private fun FilledCard(
     val count = pluralStringResource(R.plurals.above_queue_count, rows.size, rows.size)
     val full = stringResource(R.string.above_queue_full)
     val reason = if (isFull) full else first.reason.words(names, isOneOfSeveral = only == null)
-    // While you write, only what you have to know takes a second line.
-    val isLow = isTyping && !isOpen && !isFull && first.reason.rank > WaitReason.Paused.rank
-    // A button that comes, and a list that opens under a finger, are not what that finger was on its way to.
-    val key = listOf(only?.message?.id, first.help(state.editing), isOpen)
+    val automatic = first.reason == WaitReason.Agent || first.reason == WaitReason.Nothing
+    // Only Resume acts on the whole queue. An individual problem can belong to a row outside the preview.
+    val help = first.help(state.editing)?.takeIf { only != null || it == QueueHelp.Resume }
+    val button = help?.let { WaitingButton(stringResource(it.word)) { actions.help(it, first) } }
+    val key = listOf(only?.message?.id, help, isOpen)
+    if (!isOpen && (!automatic || isFull)) {
+        val preview = rows.take(PREVIEW).map { it.message.content.words() }
+        val more = rows.size - preview.size
+        val words =
+            if (more == 0) preview else preview + pluralStringResource(R.plurals.above_queue_more_count, more, more)
+        AboveLines(key, announcement = "$count, $reason") {
+            key(only?.message?.id) {
+                val page =
+                    only?.let { row ->
+                        val choices = actions.choices(row, state.editing)
+                        if (choices.isEmpty()) null else rememberMessageMenu(menu, row, choices)
+                    }
+                val tap =
+                    when {
+                        only == null -> {
+                            val label = stringResource(R.string.above_queue_open)
+                            Modifier.clickable(onClickLabel = label, role = Role.Button) { onOpen(true) }
+                        }
+
+                        page != null -> {
+                            Modifier.opens(menu, page)
+                        }
+
+                        else -> {
+                            Modifier
+                        }
+                    }
+                WaitingContent(
+                    words = words,
+                    line = reason,
+                    running = first.reason.runs && !isFull,
+                    button = button,
+                    isError = first.reason.isWrong,
+                    modifier = tap,
+                    onHold = page?.let { { menu.page = it } },
+                )
+            }
+        }
+        return
+    }
+    val isLow = isTyping && !isOpen
     CardSurface(key, Modifier, "$count, $reason", liftsRows = true) {
         Box(Modifier.animateContentSize(tween(FOLD))) {
             if (only != null) {
                 val more = actions.choices(only, state.editing)
                 val end = @Composable {
                     if (more.isNotEmpty()) {
-                        MoreButton(
-                            more,
-                            menu,
-                            stringResource(R.string.above_queue_more),
-                        )
+                        MoreButton(rememberMessageMenu(menu, only, more), menu)
                     }
                 }
                 val words = only.message.content.words()
@@ -166,7 +201,7 @@ private fun FilledCard(
                         content = end,
                     )
                 } else {
-                    ReasonLine(words, reason, only, actions, state.editing, content = end)
+                    ReasonLine(words, reason, only.reason.isWrong, button, content = end)
                 }
             } else {
                 val label = stringResource(if (isOpen) R.string.above_queue_fold else R.string.above_queue_open)
@@ -175,10 +210,10 @@ private fun FilledCard(
                 if (isLow) {
                     val next = stringResource(R.string.above_queue_next, rows.next.content.words())
                     LowLine(count, tap, next, content = arrow)
-                } else if (isOpen && !isFull && first.reason.isInRow) {
-                    LowLine(count, tap, isWrong = first.reason.isWrong, content = arrow)
+                } else if (isOpen && !isFull && automatic) {
+                    LowLine(count, tap, content = arrow)
                 } else {
-                    ReasonLine(count, reason, first, actions, state.editing, tap, arrow)
+                    ReasonLine(count, reason, first.reason.isWrong, button, tap, arrow)
                 }
             }
         }
@@ -201,23 +236,20 @@ private fun FilledCard(
 private fun ReasonLine(
     title: String,
     reason: String,
-    /** The message that the reason and the button are about. */
-    row: QueueRow,
-    actions: QueueActions,
-    editing: String?,
+    isWrong: Boolean,
+    button: WaitingButton?,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val help = row.help(editing)
     CardLine(
         title = title,
         modifier = modifier,
         note = reason,
-        red = RedPart.Note.takeIf { row.reason.isWrong },
+        red = RedPart.Note.takeIf { isWrong },
         titleLines = 1,
-        icon = icon(row.reason.isWrong),
-        action = help?.let { stringResource(it.word) },
-        onAction = { help?.let { actions.help(it, row) } },
+        icon = icon(isWrong),
+        action = button?.label,
+        onAction = { button?.onClick?.invoke() },
         content = content,
     )
 }
@@ -228,10 +260,9 @@ private fun LowLine(
     title: String,
     modifier: Modifier = Modifier,
     note: String? = null,
-    isWrong: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val color = if (isWrong) ZerosColors.redText else ZerosColors.fg3
+    val color = ZerosColors.fg3
     if (isLargeType()) {
         CardLine(
             title,
@@ -239,7 +270,7 @@ private fun LowLine(
             note = note,
             titleLines = 1,
             noteLines = 1,
-            icon = icon(isWrong),
+            icon = R.drawable.ic_above_clock,
             iconColor = color,
             content = content,
         )
@@ -251,7 +282,7 @@ private fun LowLine(
         Alignment.CenterVertically,
     ) {
         Box(Modifier.width(18.dp), Alignment.Center) {
-            Icon(painterResource(icon(isWrong)), null, Modifier.size(17.dp), color)
+            Icon(painterResource(R.drawable.ic_above_clock), null, Modifier.size(17.dp), color)
         }
         Row(Modifier.weight(1f), Arrangement.spacedBy(6.dp)) {
             Text(
@@ -367,7 +398,9 @@ internal val QueueRow.canSendNow: Boolean
 internal fun QueueActions.choices(
     row: QueueRow,
     editing: String?,
+    issue: String? = null,
 ): List<AboveChoice> {
+    val recovery = row.help(editing)?.takeUnless { it == QueueHelp.Resume }
     val message = row.message
     val id = message.id
     val text = message.content.text
@@ -378,17 +411,31 @@ internal fun QueueActions.choices(
     val waitsForSomeone =
         problem == SendProblem.AgentNotSetUp || problem == SendProblem.CreatorNotSetUp ||
             problem == SendProblem.CreatorMissing
+    val retryNote = issue.takeIf { recovery == null }
     // The answer to a plan is no text to be changed, and a chat that is gone takes nothing more.
     val canEdit =
         isInHand && id != editing && message.planReview == null && problem != SendProblem.SessionDeleted &&
             problem != SendProblem.Archived
     return listOfNotNull(
+        if (issue != null && recovery != null) {
+            AboveChoice(stringResource(recovery.word), note = issue, wrap = true) { help(recovery, row) }
+        } else {
+            null
+        },
         AboveChoice(stringResource(R.string.above_queue_send_now), R.drawable.ic_above_send_now) { sendNow(id) }
             .takeIf { row.canSendNow },
-        AboveChoice(stringResource(R.string.chat_try_again), R.drawable.ic_above_retry) { retry(id) }
-            .takeIf { waitsForSomeone },
+        if (waitsForSomeone) {
+            AboveChoice(
+                stringResource(R.string.chat_try_again),
+                R.drawable.ic_above_retry,
+                note = retryNote,
+                wrap = retryNote != null,
+            ) { retry(id) }
+        } else {
+            null
+        },
         AboveChoice(stringResource(R.string.above_queue_edit), R.drawable.ic_above_pen) { edit(id) }
-            .takeIf { canEdit },
+            .takeIf { canEdit && (issue == null || recovery != QueueHelp.Edit) },
         AboveChoice(stringResource(R.string.chat_copy), R.drawable.ic_above_copy) { copy(text) }
             .takeIf { text.isNotBlank() },
         AboveChoice(stringResource(R.string.above_queue_delete), R.drawable.ic_above_trash, isDanger = true) {
@@ -431,9 +478,8 @@ private val WaitReason.rank: Int
 
 internal val WaitReason.isWrong: Boolean get() = rank == WaitReason.Unsure.rank
 
-/** It is said by the row it is about, or it is what a queue is for. */
-private val WaitReason.isInRow: Boolean
-    get() = isWrong || this == WaitReason.Editing || rank >= WaitReason.Agent.rank
+private val WaitReason.runs: Boolean
+    get() = this == WaitReason.Workspace || this == WaitReason.Connection || this == WaitReason.Update
 
 @Composable
 @ReadOnlyComposable
@@ -563,14 +609,8 @@ private fun WaitReason.Problem.words(
 @Composable
 @ReadOnlyComposable
 internal fun MessageContent.words(): String {
-    // No line is longer, and a message can hold a whole file.
     val shown = bubble?.displayText?.ifBlank { null } ?: text
-    val line =
-        shown
-            .trimStart()
-            .take(LINE)
-            .trimEnd()
-            .replace(Spaces, " ")
+    val line = shown.preview()
     if (line.isNotEmpty()) return line
     val (pictures, others) = files.partition { it.isPicture }
     return filesInWords(pictures.size, others.map { it.name }).ifEmpty { stringResource(R.string.chat_box_words) }
@@ -624,8 +664,7 @@ private val MessageContent.files: List<QueuedFile>
 
 private val String.fileName: String get() = Uri.decode(trimEnd('/').substringAfterLast('/'))
 
-private val Spaces = Regex("\\s+")
-private const val LINE = 300
+private const val PREVIEW = 3
 
 /** As the cards come and go. */
 private const val FOLD = 120
