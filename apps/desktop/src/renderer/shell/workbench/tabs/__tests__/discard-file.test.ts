@@ -144,6 +144,17 @@ describe("planDiscard", () => {
     expect(gitMocks.forgetEditorDraft).toHaveBeenCalledExactlyOnceWith(options.cwd, "file.ts", 42);
   });
 
+  it("passes a refused cloud rename back to the editor without retiring either draft", async () => {
+    gitMocks.gitStatus.mockResolvedValueOnce(status({
+      staged: [{ path: "new.ts", oldPath: "old.ts", status: "renamed" }],
+      untracked: ["old.ts"],
+    }));
+    const refusal = new Error("Discarding could delete other files.");
+    gitMocks.gitDiscard.mockRejectedValueOnce(refusal);
+    await expect(discardPath("workspace", "new.ts", { cwd: "cloud://organization/a" })).rejects.toBe(refusal);
+    expect(gitMocks.forgetEditorDraft).not.toHaveBeenCalled();
+  });
+
   it("restores both sides of a real staged rename", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "discard-rename-"));
     const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });

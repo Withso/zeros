@@ -1,6 +1,6 @@
 import { mergePreview } from "./merge-preview";
 import { createHash } from "node:crypto";
-import { access } from "node:fs/promises";
+import { access, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { boundedInteger, commandRunner, GitCommandError, safeRef, type CommandOptions, type CommandRunner } from "./commands";
 import { bucketPorcelain, parseNameStatus, parseNumstat, parseUnifiedDiff, type DiffFileSummary } from "./git-parsers";
@@ -579,13 +579,30 @@ export class GitService {
         if (op === "git.stage") await this.git(["add", "-A", "--", ...literal]);
         else if (op === "git.unstage") await this.git(["reset", "HEAD", "--", ...literal]);
         else {
-          const status = await this.status({ paths, includeTracking: false }, { keepContext: true }), untracked = new Set(status.untracked);
-          // A staged deletion can have an untracked replacement at the same path.
+          // Even literal pathspecs expand directories. Check the whole batch
+          // before restoring the index, replacing files or cleaning anything.
+          const unsafe = new WorkspaceError("GIT_STATE_CHANGED", "Discarding could delete other files.");
+          const present = new Set<string>();
+          for (const path of paths) {
+            const info = await lstat(this.scope.path(path)).catch(error => {
+              if (error.code !== "ENOENT") throw error;
+            });
+            if (info?.isDirectory()) throw unsafe;
+            if (info) present.add(path);
+          }
+          // A trailing slash matches indexed children even after the folder is gone.
+          const folders = this.literal(paths.map(path => path + "/"));
+          if (await this.git(["ls-files", "--cached", "-z", "--", ...folders], { readOnly: true })) throw unsafe;
+
+          // Filtering by the old name alone hides a rename as a deletion.
+          const status = await this.status({ includeTracking: false }, { keepContext: true });
+          const untracked = new Set(status.untracked);
           for (const file of status.staged) {
+            if (file.oldPath && present.has(file.oldPath)) throw unsafe;
             untracked.delete(file.path);
-            if (file.oldPath) untracked.delete(file.oldPath);
           }
           const tracked = paths.filter(path => !untracked.has(path));
+          const clean = paths.filter(path => untracked.has(path));
           if (tracked.length) {
             // Only a missing HEAD (exit 1) means the checkout has no first
             // commit. A failed lookup must never turn a restore into deletion.
@@ -593,7 +610,7 @@ export class GitService {
             const source = head.code === 1 ? await this.emptyTree() : head.stdout.trim();
             await this.git(["restore", `--source=${source}`, "--staged", "--worktree", "--", ...this.literal(tracked)]);
           }
-          if (untracked.size) await this.git(["clean", "-f", "--", ...this.literal([...untracked])]);
+          if (clean.length) await this.git(["clean", "-f", "--", ...this.literal(clean)]);
         }
         return { ok: true };
       }

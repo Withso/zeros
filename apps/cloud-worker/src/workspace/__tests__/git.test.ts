@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { GitService } from "../git";
@@ -173,6 +173,56 @@ it("discards both sides of a staged rename and leaves unrelated work staged", as
   expect(await readFile(join(root, "readme.txt"), "utf8")).toBe("initial\n");
   await expect(access(join(root, "renamed.txt"))).rejects.toMatchObject({ code: "ENOENT" });
   expect(await git("status", "--porcelain")).toBe("A  unrelated.txt");
+});
+
+async function expectRefusedDiscard(fixture: Awaited<ReturnType<typeof repositoryFixture>>, paths: string[]) {
+  const { root, scope, git } = fixture;
+  await writeFile(join(root, "selected.txt"), "keep too\n");
+  const index = await git("ls-files", "--stage");
+  const disk = await git("status", "--porcelain", "-uall");
+  await expect(new GitService(scope).handle("git.discard", { paths: ["selected.txt", ...paths] })).rejects.toMatchObject({
+    message: "Discarding could delete other files.",
+  });
+  expect(await git("ls-files", "--stage")).toBe(index);
+  expect(await git("status", "--porcelain", "-uall")).toBe(disk);
+  expect(await readFile(join(root, "selected.txt"), "utf8")).toBe("keep too\n");
+}
+
+it.each(["untracked child", "staged child", "index only", "empty folder"])(
+  "refuses discard when a folder replaces the file (%s)", async scenario => {
+    const fixture = await repositoryFixture();
+    const { root, git } = fixture;
+    const folder = join(root, "readme.txt"), other = "readme.txt/other.txt";
+    await rm(folder);
+    await mkdir(folder);
+    if (scenario !== "empty folder") await writeFile(join(root, other), "keep\n");
+    if (scenario === "staged child" || scenario === "index only") await git("add", "--", other);
+    if (scenario === "index only") await rm(folder, { recursive: true });
+
+    await expectRefusedDiscard(fixture, ["readme.txt"]);
+    if (scenario === "index only") expect(await git("show", ":" + other)).toBe("keep");
+    else if (scenario === "empty folder") expect((await stat(folder)).isDirectory()).toBe(true);
+    else expect(await readFile(join(root, other), "utf8")).toBe("keep\n");
+  },
+);
+
+it.each([true, false])("refuses discard when a rename source is reused (both names selected %s)", async both => {
+  const fixture = await repositoryFixture();
+  const { root, git } = fixture;
+  await git("mv", "readme.txt", "renamed.txt");
+  await writeFile(join(root, "readme.txt"), "keep\n");
+  await expectRefusedDiscard(fixture, both ? ["readme.txt", "renamed.txt"] : ["readme.txt"]);
+  expect(await readFile(join(root, "readme.txt"), "utf8")).toBe("keep\n");
+  expect(await readFile(join(root, "renamed.txt"), "utf8")).toBe("initial\n");
+});
+
+it("cleans only explicitly selected untracked files", async () => {
+  const { root, scope } = await repositoryFixture();
+  await writeFile(join(root, "selected.txt"), "remove\n");
+  await writeFile(join(root, "other.txt"), "keep\n");
+  await new GitService(scope).handle("git.discard", { paths: ["selected.txt"] });
+  await expect(access(join(root, "selected.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(join(root, "other.txt"), "utf8")).toBe("keep\n");
 });
 
 it("restores a staged deletion even when the path has been recreated", async () => {
