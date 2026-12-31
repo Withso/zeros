@@ -1079,7 +1079,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
             void relay?.refreshLogins(identity);
             return;
           }
-          source.invalidate({ ...(identity.ownerUserId ? { userId: identity.ownerUserId } : {}), ...(identity.organizationId ? { organizationId: identity.organizationId } : {}) });
+          source.invalidate({ ...(identity.ownerUserId ? { userId: identity.ownerUserId } : {}), ...(identity.organizationId ? { organizationId: identity.organizationId } : {}),
+            ...(notice.channel === "zeros_cloud_github_access" && typeof scope.claimId === "string" ? { claimId: scope.claimId } : {}) });
           relay?.revalidateSources(identity);
           if (notice.channel === "zeros_cloud_v2_logins") void relay?.refreshLogins(identity);
         }

@@ -638,6 +638,13 @@ class WaitingUploadTest : AboveFlow() {
         compose.mainClock.advanceTimeBy(1200)
         compose.onNodeWithText("Undo", useUnmergedTree = true).performClick()
         finish()
+        val address = home.chats.open(workspace.id, id).address
+        app.waitUntil {
+            app.drafts[address]
+                .tiles
+                .singleOrNull()
+                ?.state is TileState.Ready
+        }
         val rows =
             home
                 .desk(workspace.id, id)

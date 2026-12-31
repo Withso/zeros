@@ -15,13 +15,15 @@ nonisolated extension SessionRow {
 nonisolated struct SessionOwnMessage: Identifiable, Equatable, Sendable {
     let id: String
     let text: String
+    let label: String
     let date: Date?
 
     init(id: String, text: String, date: Date?) {
         self.id = id
-        // Two lines of it are shown, so line breaks count as spaces and the rest isn't kept.
-        let words = text.prefix(600).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let preview = text.drop(while: \.isWhitespace).prefix(600)
+        let words = preview.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         self.text = words.isEmpty ? String(localized: "Photo or file") : words
+        label = words.isEmpty ? self.text : text
         self.date = date
     }
 
@@ -96,8 +98,11 @@ struct SessionOwnMessages: View {
     func visible(_ own: [SessionOwnMessage]) async throws -> [SessionOwnMessage] {
         let page = model.page, snapshot = page?.read.snapshot
         var missing = Set(own.map(\.id))
-        var shown = Set(SessionOwnMessage.held(in: page).map(\.id))
-        missing.subtract(shown)
+        // The prompt index has only the first 200 characters. Keep the text we read to check visibility for VoiceOver.
+        var shown: [String: String] = [:]
+        for message in SessionOwnMessage.held(in: page) where missing.remove(message.id) != nil {
+            shown[message.id] = message.label
+        }
         missing.subtract(page?.excludedPrompts ?? [])
         var end = snapshot?.messageCount ?? model.store.metadata?.historyCache?.messageCount ?? 0
         while !missing.isEmpty && end > 0 {
@@ -108,10 +113,13 @@ struct SessionOwnMessages: View {
             let older = try await model.workspaces.history(model.key, .range(chatId: model.key.chatID, fromIndex: start, toIndex: end))
             for row in older.rows where missing.remove(row.msgId) != nil {
                 let message = SessionRow(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt)
-                if message.isPersonalPrompt { shown.insert(row.msgId) }
+                if message.isPersonalPrompt { shown[row.msgId] = message.fields["text"]?.text ?? "" }
             }
         }
-        return own.filter { shown.contains($0.id) }
+        return own.compactMap { prompt in
+            guard let text = shown[prompt.id] else { return nil }
+            return SessionOwnMessage(id: prompt.id, text: text, date: prompt.date)
+        }
     }
 
     private func go(_ message: SessionOwnMessage) {
@@ -129,10 +137,11 @@ private struct SessionOwnMessageList: View {
             List(messages) { message in
                 Button { go(message) } label: { SessionOwnMessageRow(message: message) }
                     .buttonStyle(.plain)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                    .sessionSheetRow()
                     .id(message.id)
             }
-            .listStyle(.insetGrouped)
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .contentMargins(.top, 8, for: .scrollContent)
             .onAppear { if let last = messages.last { list.scrollTo(last.id, anchor: .bottom) } }
         }
@@ -144,15 +153,12 @@ private struct SessionOwnMessageRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        SessionTimedRow(date: message.date) {
             Text(verbatim: message.text).font(.body).foregroundStyle(ZerosColor.ink)
-                .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
-            if let date = message.date {
-                Text(verbatim: SessionDay.moment(date)).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-            }
+                .lineLimit(typeSize.isAccessibilitySize ? 4 : 1)
+                .accessibilityLabel(Text(verbatim: message.label))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 10).frame(minHeight: 44)
+        .padding(.vertical, 8).frame(minHeight: 44)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityHint("Goes to this message in the chat")

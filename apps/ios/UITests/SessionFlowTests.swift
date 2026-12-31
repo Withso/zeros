@@ -690,16 +690,41 @@ final class SessionFlowTests: SessionUploadCase {
         }
     }
 
+    @MainActor func testWorkspaceDetailsFromChat() throws {
+        let app = try open("Planning session")
+        press(app.buttons["More"].firstMatch)
+        openDetailsMenu(app)
+        press(app.buttons["Workspace details"].firstMatch)
+        let branch = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Branch'")).firstMatch
+        XCTAssertTrue(branch.waitForExistence(timeout: 5))
+        XCTAssertTrue(words(app, "Repository").exists)
+        shoot(app, "workspace-details", settled: branch)
+        press(branch)
+        press(app.navigationBars["Workspace"].buttons.firstMatch)
+        XCTAssertTrue(branch.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor func testClosedChatsKeepUnknownDatesBelowKnownClosures() throws {
         let app = try open("Planning session", in: Self.own, "-fixture-closed-dates")
         press(title(app))
         press(app.buttons["All chats"].firstMatch)
-        press(words(app, "Closed chats"))
+        let closed = app.buttons["closed-chats"].firstMatch
+        XCTAssertTrue(closed.waitForExistence(timeout: 5))
+        XCTAssertTrue(closed.label.contains("2"))
+        shoot(app, "chats-and-count", settled: closed)
+        press(closed)
         let known = words(app, "Try the glass bar"), old = words(app, "Icon sizes")
         XCTAssertTrue(known.waitForExistence(timeout: 5) && old.waitForExistence(timeout: 5))
         XCTAssertTrue(known.label.contains("Closed yesterday"), known.label)
         XCTAssertTrue(old.label.contains("Today") && !old.label.contains("Closed"), old.label)
         XCTAssertLessThan(known.frame.minY, old.frame.minY)
+        shoot(app, "closed-chats", settled: known)
+        let search = app.searchFields.firstMatch
+        search.tap()
+        search.typeText("glass")
+        XCTAssertTrue(old.waitForNonExistence(timeout: 5))
+        press(known)
+        XCTAssertTrue(app.staticTexts["Closed"].firstMatch.waitForExistence(timeout: 5))
     }
 
     @MainActor func testStopWaitsForTheWorker() throws {
@@ -826,6 +851,93 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10))
         press(app.buttons["plan-approve"])
         goes(app, "ask-plan", within: 10)
+    }
+
+    @MainActor func testChangeAndSubmitAnAnswer() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-answer-choice")
+        let first = option(app, "Vitest"), second = option(app, "Jest")
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(first.isSelected && !second.isSelected)
+        press(second)
+        XCTAssertTrue(eventually { second.isSelected && !first.isSelected })
+        shoot(app, "question-choice", settled: second)
+        press(app.buttons["ask-send"])
+        goes(app, "ask-question")
+    }
+
+    @MainActor func testSkipAnEmptySecret() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-skip-secret")
+        let input = app.secureTextFields["ask-secret"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertEqual(input.placeholderValue, "Key or password")
+        XCTAssertFalse(app.buttons["ask-send"].isEnabled)
+        press(input)
+        XCTAssertTrue(eventually { app.showsKeyboard })
+        shoot(app, "secret-placeholder", settled: input)
+        press(app.buttons["ask-skip"])
+        goes(app, "ask-question")
+    }
+
+    @MainActor func testDeclineToolFieldsAtLargestSize() throws {
+        let app = try open(nil, in: Self.own, "-fixture-decline-form",
+                           "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        press(title(app))
+        // At this size the menu loads the last chats only as they scroll into view.
+        let menu = app.collectionViews.firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        let chat = menu.buttons["chat-chat-7"].firstMatch
+        for _ in 0..<6 where !chat.exists || !chat.isHittable { menu.swipeUp(velocity: .slow) }
+        XCTAssertTrue(chat.label.hasPrefix("Needs you"))
+        press(chat)
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5), "The menu stayed open")
+        let decline = app.buttons["ask-decline"]
+        XCTAssertTrue(decline.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(decline.frame.height, 44)
+        shoot(app, "tool-fields-large", settled: decline)
+        let rows = app.scrollViews["ask-rows"].firstMatch
+        XCTAssertTrue(rows.waitForExistence(timeout: 5))
+        let note = app.textFields.matching(NSPredicate(format: "label == 'Note' OR placeholderValue == 'Optional'")).firstMatch
+        for _ in 0..<8 where !note.isShown { rows.swipeUp(velocity: .slow) }
+        XCTAssertTrue(note.isShown)
+        XCTAssertEqual(note.placeholderValue, "Optional")
+        shoot(app, "tool-fields-large-optional", settled: note)
+        type("Follow up", into: note)
+        XCTAssertTrue(eventually { app.showsKeyboard && note.isHittable && decline.isHittable })
+        waitUntilStill(rows)
+        XCTAssertGreaterThanOrEqual(rows.frame.height, note.frame.height)
+        shoot(app, "tool-fields-large-active", settled: decline)
+        for _ in 0..<4 where note.isShown { rows.swipeDown(velocity: .slow) }
+        XCTAssertTrue(eventually { !note.isShown && app.showsKeyboard })
+        for _ in 0..<8 where !note.isShown { rows.swipeUp(velocity: .slow) }
+        XCTAssertTrue(note.isShown && app.showsKeyboard && decline.isHittable)
+        XCTAssertEqual(note.value as? String, "Follow up")
+        XCTAssertLessThanOrEqual(decline.frame.maxY, app.keyboards.firstMatch.frame.minY)
+        press(decline)
+        goes(app, "ask-question")
+    }
+
+    @MainActor func testFillAndSubmitToolFields() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-answer-form")
+        let menu = app.buttons["ask-menu"], send = app.buttons["ask-send"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        XCTAssertEqual(menu.value as? String, "Web")
+        let fields = app.textFields.matching(identifier: "ask-field")
+        let field = fields.firstMatch
+        XCTAssertEqual(field.placeholderValue, "Required")
+        let note = fields.element(boundBy: 1)
+        XCTAssertEqual(note.placeholderValue, "Optional")
+        shoot(app, "tool-fields-empty", settled: menu)
+        XCTAssertTrue(field.readsWellOnGlass, "The required prompt needs 4.5:1 contrast")
+        XCTAssertTrue(note.readsWellOnGlass, "The optional prompt needs 4.5:1 contrast")
+        XCTAssertFalse(send.isEnabled)
+        press(menu)
+        press(app.buttons["Mobile"].firstMatch)
+        XCTAssertTrue(eventually { menu.value as? String == "Mobile" })
+        type("Improve search", into: field)
+        XCTAssertTrue(eventually { send.isEnabled })
+        shoot(app, "tool-fields", settled: send)
+        press(send)
+        goes(app, "ask-question")
     }
 
     /// The agent waits for an approval and an answer, which come through the live connection.
