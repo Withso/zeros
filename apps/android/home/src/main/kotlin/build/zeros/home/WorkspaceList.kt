@@ -37,8 +37,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.zeros.core.create.PendingCreate
+import build.zeros.core.create.repositoryName
+import build.zeros.core.create.withStarts
 import build.zeros.core.home.GroupKey
 import build.zeros.core.home.HomeGroup
+import build.zeros.core.home.HomeGrouping
 import build.zeros.core.home.HomeRow
 import build.zeros.core.home.HomeView
 import build.zeros.design.ZerosColors
@@ -56,8 +60,10 @@ internal fun WorkspaceList(
     onFold: (GroupKey, Boolean) -> Unit,
     onOpen: (HomeRow) -> Unit,
     modifier: Modifier = Modifier,
+    starts: List<PendingCreate> = emptyList(),
+    onPending: (String) -> Unit = {},
 ) {
-    val lines = remember(groups, view) { groups.lines(view) }
+    val lines = remember(groups, view, starts) { groups.lines(view, starts) }
     KeepPlace(list, remember(lines) { lines.map { it.key } })
     val look = view.rowLook
     LazyColumn(modifier.fillMaxSize().fadingEnd(), list, PaddingValues(bottom = FADE)) {
@@ -67,6 +73,7 @@ internal fun WorkspaceList(
                     val key = line.group.key
                     GroupHeading(
                         group = line.group,
+                        count = line.count,
                         isFolded = line.isFolded,
                         onFold = { onFold(key, !line.isFolded) },
                         modifier =
@@ -74,6 +81,10 @@ internal fun WorkspaceList(
                                 .animateItem()
                                 .padding(top = if (line.isFirst || key is GroupKey.Part) 0.dp else 8.dp),
                     )
+                }
+
+                is Line.Start -> {
+                    PendingRow(line.item, onPending)
                 }
 
                 is Line.Row -> {
@@ -96,10 +107,17 @@ private sealed interface Line {
 
     class Heading(
         val group: HomeGroup,
+        val count: Int,
         val isFolded: Boolean,
         val isFirst: Boolean,
     ) : Line {
         override val key get() = group.key.id
+    }
+
+    class Start(
+        val item: PendingCreate,
+    ) : Line {
+        override val key get() = "start-" + item.id
     }
 
     class Row(
@@ -110,19 +128,36 @@ private sealed interface Line {
     }
 }
 
-private fun List<HomeGroup>.lines(view: HomeView): List<Line> =
+private fun List<HomeGroup>.lines(
+    view: HomeView,
+    starts: List<PendingCreate>,
+): List<Line> =
     buildList {
         fun add(
             group: HomeGroup,
             showsRepository: Boolean,
+            pending: List<PendingCreate> = emptyList(),
         ) {
             val isFolded = group.key != GroupKey.All && view.folds(group.key)
-            if (group.key != GroupKey.All) add(Line.Heading(group, isFolded, isFirst = isEmpty()))
+            if (group.key !=
+                GroupKey.All
+            ) {
+                add(Line.Heading(group, group.rows.size + pending.size, isFolded, isFirst = isEmpty()))
+            }
             if (isFolded) return
+            pending.mapTo(this) { Line.Start(it) }
             if (group.parts.isEmpty()) group.rows.mapTo(this) { Line.Row(it, showsRepository) }
             for (part in group.parts) add(part, showsRepository)
         }
-        // Where a heading names the repository, its rows don't.
+        if (view.grouping == HomeGrouping.Repository) {
+            val byRepository = starts.groupBy { it.repositoryName?.lowercase() }
+            for (group in view.withStarts(this@lines, starts)) {
+                val repository = group.key as? GroupKey.Repository
+                add(group, repository == null, byRepository[repository?.name?.lowercase()].orEmpty())
+            }
+            return@buildList
+        }
+        starts.mapTo(this) { Line.Start(it) }
         for (group in this@lines) add(group, showsRepository = group.key !is GroupKey.Repository)
     }
 
@@ -131,6 +166,7 @@ internal val HomeView.rowLook: RowLook get() = RowLook(isCompact, showsProjectNa
 @Composable
 private fun GroupHeading(
     group: HomeGroup,
+    count: Int,
     isFolded: Boolean,
     onFold: () -> Unit,
     modifier: Modifier = Modifier,
@@ -138,7 +174,7 @@ private fun GroupHeading(
     val key = group.key
     val isPart = key is GroupKey.Part
     val name = key.title()
-    val count = pluralStringResource(R.plurals.home_workspaces, group.rows.size, group.rows.size)
+    val spoken = pluralStringResource(R.plurals.home_workspaces, count, count)
     val style = if (isPart) ZerosType.part else ZerosType.smallLabel
     Row(
         modifier
@@ -149,7 +185,7 @@ private fun GroupHeading(
                 onClick = onFold,
             ).clearAndSetSemantics {
                 heading()
-                contentDescription = "$name, $count"
+                contentDescription = "$name, $spoken"
                 val turn = {
                     onFold()
                     true
@@ -173,7 +209,7 @@ private fun GroupHeading(
                 style = style,
             )
             Text(
-                text = "${group.rows.size}",
+                text = count.toString(),
                 color = ZerosColors.fg3,
                 style = style.copy(fontWeight = FontWeight.Normal).withEvenNumbers,
             )
