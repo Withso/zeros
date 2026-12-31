@@ -5,10 +5,11 @@ import {
   type CloudTerminalFrameEvent,
   type CloudTerminalReconnectedEvent,
 } from "../../../../shared/cloud-terminal";
+import { recordCloudFileEdit } from "../../state/cloud-file-edit-activity";
 import { cloudWorkspaceDocument } from "../../state/cloud-workspace-catalog";
 import { isElectron, nativeInvoke, nativeListen } from "../runtime";
 import { cloudIncoming, cloudOutgoing, type CloudRuntimeScope, type WireRecord } from "./cloud-runtime-wire";
-import { parseCloudWorkspaceKey } from "./cloud-workspace-key";
+import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "./cloud-workspace-key";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import type { RuntimeClient } from "./ws-client";
 
@@ -115,7 +116,13 @@ function transport(bridge: RuntimeClient, args: DirectPtyCreateArgs): Promise<Tr
   return chosen;
 }
 
+/** A person's key or command, not the terminal's own answer to a query. The worker and the relay read it the same way. */
+const byPerson = (message: WireRecord): boolean => message.type === "PTY_WRITE" ? !!message.data && message.inputSource !== "auto"
+  : message.type === "PTY_CREATE" && !!message.command && "run" in (message.command as object);
+
 function sendDirect(session: DirectSession, message: WireRecord): Promise<boolean> {
+  // A direct frame passes no relay that could mark the person, so the app does, with their own sign-in.
+  if (byPerson(message)) void recordCloudFileEdit(cloudWorkspaceKey(session.scope));
   let frame: WireRecord;
   try { frame = cloudOutgoing(session.scope, { source: "browser", timestamp: Date.now(), ...message, id: message.id ?? createMessageId() }); }
   catch { return Promise.resolve(false); }
