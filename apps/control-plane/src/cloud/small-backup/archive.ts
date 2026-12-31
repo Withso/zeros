@@ -18,7 +18,7 @@ const index = z.strictObject({ mode: z.enum(["100644", "100755", "120000", "1600
 const edit = z.strictObject({
   path, index: z.array(index).max(4).exactOptional(), file: z.strictObject({ oid, mode: z.int().min(0).max(0o777), kind }).nullable(),
 });
-const tree = z.strictObject({ name, head: oid, original: oid.exactOptional(), edits: z.array(edit) });
+const tree = z.strictObject({ name, head: oid, original: oid.exactOptional(), main: z.literal(true).exactOptional(), edits: z.array(edit) });
 const manifest = z.strictObject({
   version: z.literal(2),
   project: z.array(z.strictObject({ path: path.refine(privateFile), oid, kind })),

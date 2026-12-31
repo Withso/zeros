@@ -25,14 +25,14 @@ export function paths(bytes: Buffer, invalid?: (bytes: Buffer) => void): string[
   return result;
 }
 
-export function git(root: string, signal?: AbortSignal) {
+export function git(root: string, signal?: AbortSignal, index?: string) {
   return (args: string[], input?: Buffer | string) => new Promise<Buffer>((resolve, reject) => {
     signal?.throwIfAborted();
     const child = execFile("git", ["--no-optional-locks", "--no-replace-objects", "-c", "core.hooksPath=/dev/null",
       "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", ...args], {
       cwd: root, signal, killSignal: "SIGKILL", encoding: "buffer", maxBuffer: 32 * 1024 * 1024,
       env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ALLOW_PROTOCOL: "",
-        GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" },
+        GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C", ...(index && { GIT_INDEX_FILE: index }) },
     }, (error, stdout) => error ? reject(new Error("backup_git_failed")) : resolve(stdout));
     child.stdin?.on("error", () => reject(new Error("backup_git_failed")));
     child.stdin?.end(input);

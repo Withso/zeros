@@ -74,7 +74,7 @@ async function captureTree(repo: Repository, tree: Scan, part: ReturnType<typeof
     base = ancestor.toString().trim();
     files = await changes(tree.root, base, signal, skip);
   }
-  const saved: Tree = { name, head: base, edits: [] };
+  const saved: Tree = { name, head: base, edits: [], ...(tree.main && { main: true }) };
   if (original && await include(original)) saved.original = original;
   let count = 0;
   for (const item of files) {

@@ -15,10 +15,10 @@ export function withParent<T>(root: string, path: string, create: boolean, visit
   try {
     for (const part of parts) {
       const child = "/proc/self/fd/" + fd + "/" + part;
-      if (!lstatSync(child, { throwIfNoEntry: false })) {
-        if (!create) return undefined;
-        mkdirSync(child, { mode: 0o700 });
-      }
+      const info = lstatSync(child, { throwIfNoEntry: false });
+      // A file or link in a folder's place holds nothing below it. Git calls that deleted, too.
+      if (!create && !info?.isDirectory()) return undefined;
+      if (!info) mkdirSync(child, { mode: 0o700 });
       const next = openSync(child, directory);
       closeSync(fd);
       fd = next;
