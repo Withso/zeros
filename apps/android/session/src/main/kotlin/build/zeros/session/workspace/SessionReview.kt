@@ -58,7 +58,11 @@ private fun OpenWorkspace.review(
     val summary = workspace.reviewSummary(name, details, null)
     if (summary != null && summary.status != PullStatus.Merged) return summary
     val awake by sleep.state.collectAsState()
-    if (!online || awake != Wakefulness.Awake) return workspace.reviewSummary(name, details, changes.cachedComparison(name))
+    if (!online ||
+        awake != Wakefulness.Awake
+    ) {
+        return workspace.reviewSummary(name, details, changes.cachedComparison(name))
+    }
 
     // The files page owns its comparison and any explicitly selected turn.
     val reader =

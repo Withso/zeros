@@ -324,7 +324,7 @@ class SessionPillTest {
         val review = label.getUnclippedBoundsInRoot()
         val target = button.getUnclippedBoundsInRoot()
         assertTrue(review.right <= target.left)
-        assertTrue(review.height >= 47.8.dp && target.height >= 47.8.dp)
+        assertTrue(review.bottom - review.top >= 47.8.dp && target.bottom - target.top >= 47.8.dp)
         if (suffix.isNotEmpty()) text("+149").assertDoesNotExist()
         shot("reading$suffix")
         app.cloud.say(chat, SampleMessages.person("Check the result"), SampleMessages.agent("Done."))
@@ -385,6 +385,36 @@ class SessionPillTest {
     }
 
     @Test
+    fun theArrowDoesNotMoveAShortFileCount() = shortCountWhileReading("")
+
+    @Test
+    fun theArrowLeavesRoomForLargeFileCounts() {
+        app.fontScale = 2f
+        shortCountWhileReading("-large")
+    }
+
+    private fun shortCountWhileReading(suffix: String) {
+        files(4, 149, 105)
+        app.cloud.say(chat, *SampleScenes.history(turns = 25))
+        open()
+        val label = text("4 files")
+        app.waitUntil { label.isDisplayed() }
+        val before = label.getUnclippedBoundsInRoot()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(6)
+        val arrow = compose.onNodeWithContentDescription("Go to the newest message")
+        arrow.assertIsDisplayed()
+        val after = label.getUnclippedBoundsInRoot()
+        assertTrue(after.right <= arrow.getUnclippedBoundsInRoot().left)
+        if (suffix.isEmpty()) assertTrue(before.left == after.left)
+        shot("files-reading$suffix")
+        app.cloud.status(chat, LiveState.Working)
+        app.cloud.say(chat, SampleMessages.person("Check this too", turn = "running"))
+        app.waitUntil { compose.onNodeWithContentDescription("New activity").isDisplayed() }
+        label.assertDoesNotExist()
+        shot("working-news$suffix")
+    }
+
+    @Test
     fun unpublishedFilesAndDraftSurviveTheKeyboard() {
         files(4, 149, 105)
         open()
@@ -416,10 +446,12 @@ class SessionPillTest {
         app.waitUntil { text("Wake workspace").isDisplayed() }
         text("3 files").assertIsDisplayed()
         text("+54").assertIsDisplayed()
+        shot("files-asleep")
         compose.runOnIdle { app.cloud.isOnline = false }
         compose.mainClock.advanceTimeBy(3000)
         text("3 files").assertIsDisplayed()
         text("−7").assertIsDisplayed()
+        shot("files-offline")
         assertTrue(app.cloud.requests.none { it.path.endsWith("/start") })
     }
 
@@ -457,6 +489,7 @@ class SessionPillTest {
 
     @Test
     fun setupOpensItsOutput() {
+        app.cloud.status(chat, LiveState.Working)
         app.cloud.setup.begin(running)
         app.cloud.setup.print(running, "Preparing tools")
         open()
@@ -504,14 +537,25 @@ class SessionPillTest {
     }
 
     @Test
-    fun helpersAndFiles() {
+    fun helpersAndFiles() = helpersAndFiles("")
+
+    @Test
+    fun helpersAndFilesAtLargeType() {
+        app.fontScale = 2f
+        helpersAndFiles("-large")
+    }
+
+    private fun helpersAndFiles(suffix: String) {
         files(4, 149, 105)
         helpers()
         open()
         app.waitUntil { text("4 files").isDisplayed() }
-        expect("2 agents", "helpers-files")
+        text("2 agents").assertIsDisplayed()
+        if (suffix.isNotEmpty()) text("+149").assertDoesNotExist()
+        shot("helpers-files$suffix")
         text("2 agents").performClick()
-        expect("2 background agents", "helpers-open")
+        app.waitUntil { text("2 background agents").isDisplayed() }
+        shot("helpers-open$suffix")
         text("4 files").assertDoesNotExist()
         text("2 background agents").performClick()
         app.waitUntil { text("4 files").isDisplayed() }
@@ -524,6 +568,7 @@ class SessionPillTest {
         open()
         app.waitUntil { text("2 agents").isDisplayed() }
         expect("#412 Waiting for review", "helpers-review")
+        text("+149").assertDoesNotExist()
     }
 
     @Test
@@ -546,6 +591,8 @@ class SessionPillTest {
         shot("helpers-draft$suffix")
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
         compose.onNodeWithContentDescription("Go to the newest message").assertIsDisplayed()
+        text("#412 Draft").assertIsDisplayed()
+        text("+149").assertDoesNotExist()
         shot("helpers-arrow$suffix")
     }
 }

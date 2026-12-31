@@ -18,15 +18,15 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import build.zeros.composer.above.ComposerAbove
 import build.zeros.composer.above.LocalWorkspaceSleep
 import build.zeros.composer.above.WakeRow
@@ -244,7 +244,9 @@ internal fun SessionAbove(
                             }
 
                             SessionPill.Review -> {
-                                around.review(active)?.let { ReviewPill(it, around::openWorkspaceStatus) }
+                                around.review(active)?.let {
+                                    ReviewPill(it, layout.pills.size == 2, around::openWorkspaceStatus)
+                                }
                             }
                         }
                     }
