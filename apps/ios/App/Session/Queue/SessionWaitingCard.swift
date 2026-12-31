@@ -76,13 +76,8 @@ struct SessionWaitingCard<Action: View, MenuItems: View>: View {
             }
             HStack(spacing: 7) {
                 if moving { RunStream(phase: 0, since: since ?? appeared, side: 12) }
-                if typeSize.isAccessibilitySize && isError {
-                    SessionLargeWords { Text(verbatim: reason).fixedSize(horizontal: false, vertical: true) }
-                } else {
-                    Text(verbatim: reason)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                let line = Text(verbatim: reason).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                if typeSize.isAccessibilitySize && isError { SessionLargeWords { line } } else { line }
                 if let since { Text(since, style: .timer).monospacedDigit().fixedSize() }
             }
             .boardFont(14).boardLine()

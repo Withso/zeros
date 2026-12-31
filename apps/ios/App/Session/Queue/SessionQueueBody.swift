@@ -73,6 +73,7 @@ struct SessionQueueBody: View {
             }
             .buttonStyle(.plain)
             .contextMenu { if let single { SessionQueueMenu(message: single, act: row) } }
+            .accessibilityLabel(Text(verbatim: words.title + ", " + words.line), isEnabled: opened && words.isReason)
             .accessibilityValue(form == .opened ? Text("Expanded") : Text("Collapsed"))
             .accessibilityIdentifier("queue-card")
             if form != .line {
@@ -227,7 +228,7 @@ private struct SessionQueueHead: View {
     }
 
     private var line: some View {
-        Text(verbatim: words.line).boardFont(14)
+        Text(verbatim: words.line).boardFont(14).lineLimit(nil)
             .foregroundStyle(words.isBad ? ZerosColor.deletionText : ZerosColor.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
