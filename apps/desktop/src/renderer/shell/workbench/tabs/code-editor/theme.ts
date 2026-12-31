@@ -21,8 +21,7 @@
 //
 // The `dark` flag tells CM which polarity its UNSTYLED internals (autocomplete
 // tooltip, fold placeholder, panels it invents) should default to — it must
-// track the app variant, so the theme is a factory, not a constant (the caller
-// passes the active code theme's appearance, which always matches the variant).
+// track the app variant.
 // ──────────────────────────────────────────────────────────
 
 import { EditorView } from "@codemirror/view";
@@ -39,12 +38,14 @@ export function editorLineNumberColor(baseFg: string | null): string {
   return `color-mix(in lab, ${baseFg ?? "var(--fg1)"} 65%, var(--bg1))`;
 }
 
-const chrome = (dark: boolean, baseFg: string | null): Extension =>
+const foreground = "var(--zeros-editor-fg)";
+
+const chrome = (dark: boolean): Extension =>
   EditorView.theme(
     {
       "&": {
         backgroundColor: "var(--bg1)",
-        color: baseFg ?? "var(--fg1)",
+        color: foreground,
         height: "100%",
         fontSize: `${EDITOR_FONT_SIZE_PX}px`,
       },
@@ -63,7 +64,7 @@ const chrome = (dark: boolean, baseFg: string | null): Extension =>
       ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--fg1)" },
       ".cm-gutters": {
         backgroundColor: "var(--bg1)",
-        color: editorLineNumberColor(baseFg),
+        color: editorLineNumberColor(foreground),
         border: "none",
       },
       // 12px from the pane edge, then 4px to the fold column or the code.
@@ -119,6 +120,11 @@ const chrome = (dark: boolean, baseFg: string | null): Extension =>
     { dark },
   );
 
+// CodeMirror keeps mounted theme rules for the life of the document. Share
+// just two themes and scope each foreground to its own editor element.
+const darkChrome = chrome(true);
+const lightChrome = chrome(false);
+
 /** Editor chrome only — token color comes from the Shiki layer
  *  (shiki-highlight.ts). `dark` must be the active code theme's appearance
  *  (=== the app variant); `baseFg` is that theme's own foreground for text Shiki
@@ -127,5 +133,8 @@ export function zerosEditorTheme(
   dark: boolean,
   baseFg: string | null = null,
 ): Extension {
-  return chrome(dark, baseFg);
+  return [
+    dark ? darkChrome : lightChrome,
+    EditorView.editorAttributes.of({ style: `--zeros-editor-fg: ${baseFg ?? "var(--fg1)"}` }),
+  ];
 }
