@@ -9,6 +9,9 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.await
+import build.zeros.core.WireJson
+import build.zeros.core.create.CreateState
+import build.zeros.core.create.SavedCreates
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.AuthFailure
 import build.zeros.core.auth.SignInState
@@ -35,9 +38,10 @@ import kotlin.time.Duration.Companion.minutes
 /** Schedule before committing. Even a worker that starts immediately must see the result of the save. */
 internal class DeliveryWork(
     private val saved: SavedSends,
+    private val starts: SavedCreates? = saved as? SavedCreates,
     private val schedule: suspend () -> Unit,
 ) : SavedSends by saved {
-    constructor(context: Context, saved: SavedSends) : this(saved, {
+    constructor(context: Context, saved: SavedSends) : this(saved, schedule = {
         val request =
             OneTimeWorkRequestBuilder<DeliveryWorker>()
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -50,6 +54,35 @@ internal class DeliveryWork(
 
     private val writes = Mutex()
     private val revision = MutableStateFlow(0L)
+
+    private val creations get() = starts?.takeIf { BuildConfig.NEW_SESSION && BuildConfig.SENDS }
+
+    /** The first queue can be committed by the creation transaction without calling save. */
+    suspend fun <T> admit(create: suspend () -> T): T? =
+        writes.withLock {
+            if (creations == null) return@withLock null
+            try {
+                schedule()
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                return@withLock null
+            }
+            create()
+        }
+
+    private suspend fun pending(account: AccountKey, organization: String): Boolean {
+        val row = creations?.creations(account)?.get(organization.lowercase()) ?: return false
+        return withContext(Dispatchers.Default) {
+            try {
+                WireJson.decodeFromString<CreateState>(row.text).pending.values.any { it.active }
+            } catch (_: IllegalArgumentException) {
+                throw IOException()
+            }
+        }
+    }
+
+    private suspend fun needsWork(account: AccountKey, id: String) =
+        writes.withLock { pending(account, id) || saved.needsDelivery(account, id) }
 
     override suspend fun save(
         account: AccountKey,
@@ -74,7 +107,7 @@ internal class DeliveryWork(
     ) {
         if (!BuildConfig.SENDS) return
         try {
-            if (writes.withLock { saved.needsDelivery(account, organizationId) }) schedule()
+            if (needsWork(account, organizationId)) schedule()
         } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
             // The work scheduled at admission still owns the saved queue.
@@ -90,14 +123,21 @@ internal class DeliveryWork(
         var complete = true
         val pending =
             home.organizations.value.filter { organization ->
-                writes.withLock { saved.needsDelivery(account, organization.id) }
+                needsWork(account, organization.id)
             }
         for (organization in pending) {
             val id = organization.id
             val done =
                 withTimeoutOrNull(3.minutes / pending.size) {
                     home.deliver(id) { serving ->
-                        fields.deliver(serving) { drain(account, id) }
+                        fields.deliver(serving) {
+                            val store = creations
+                            if (store != null && writes.withLock { pending(account, id) }) {
+                                val owner = serving.creates(store, fields.composers.drafts)
+                                owner.state.first { state -> state != null && state.pending.values.none { it.active } }
+                            }
+                            drain(account, id)
+                        }
                     }
                 }
             if (done == null) complete = false
