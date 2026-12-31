@@ -211,7 +211,7 @@ struct WorkspaceHome: View {
         // The bar brings its own fade; Apple's draws a lighter band with a hard upper edge behind the composer.
         .scrollEdgeEffectHidden(true, for: .bottom)
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            VStack(spacing: 10) {
+            VStack(spacing: ComposerSize.homeBarGap) {
                 // Over the fade behind the bar.
                 if composes { HomeComposer(action: newWorkspace, dictate: dictate).zIndex(1) }
                 PlaceBar(place: place, here: .home, covers: composes ? 40 : 0) { next in
@@ -219,7 +219,7 @@ struct WorkspaceHome: View {
                     place = next
                 }
             }
-            .padding(.bottom, BottomGap.of(safeBottom))
+            .padding(.bottom, composes ? ComposerSize.bottomGap(safeBottom) : BottomGap.of(safeBottom))
         }
         .readsBottomInset(into: $safeBottom)
         // Home has no field of its own: Search's keyboard moves nothing here.
@@ -360,8 +360,6 @@ private struct GroupHeading: View {
     }
 }
 
-/// Home's composer, as on the board: a 60pt glass pill with + and the mic in quiet discs, and "Plan, ask, build…". The
-/// pill opens the new workspace sheet; the mic opens it listening.
 struct HomeComposer: View {
     let action: () -> Void
     var dictate: (() -> Void)? = nil
@@ -376,35 +374,40 @@ struct HomeComposer: View {
                     Button(action: action) { Label("New Workspace", image: "lucide-square-pen") }
                     Button(action: dictate) { Label("Dictate a new workspace", image: "lucide-mic") }
                 } label: {
-                    ComposerDisc(image: "lucide-plus")
+                    ComposerPlus()
                 }
                 .accessibilityLabel("More ways to start")
                 .accessibilityIdentifier("home-plus-menu")
             }
             Button(action: action) {
-                HStack(spacing: 8) {
-                    if !folded { ComposerDisc(image: "lucide-plus") }
+                HStack(spacing: ComposerSize.buttonGap) {
+                    if !folded { ComposerPlus().composerTouch(ComposerSize.fieldButton).accessibilityHidden(true) }
                     // Shorter at the accessibility sizes, as on the Accessibility board, so it stays one line.
                     let prompt: LocalizedStringKey = typeSize.isAccessibilitySize ? "Plan, ask…" : "Plan, ask, build…"
                     // Secondary, not the board's quieter grey: on the glass the quieter grey fails the contrast audit.
                     Text(prompt).foregroundStyle(ZerosColor.secondary)
                     Spacer(minLength: 0)
                 }
-                .padding(.leading, folded ? 9 : 0)
-                .frame(minHeight: 44)
+                .padding(.leading, folded ? ComposerSize.buttonGap - ComposerSize.touchInset : 0)
+                .frame(minHeight: ComposerSize.fieldHeight)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("New Workspace")
             if !folded, let dictate {
-                Button(action: dictate) { ComposerDisc(image: "lucide-mic") }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dictate a new workspace").accessibilityIdentifier("home-voice")
+                ComposerRoundButton(image: "lucide-mic", label: "Dictate a new workspace",
+                                    side: ComposerSize.fieldButton, action: dictate)
+                    .frame(width: ComposerSize.touch)
+                    .accessibilityIdentifier("home-voice")
             }
         }
-        .padding(.leading, 8).padding(.trailing, 6).padding(.vertical, 8)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .padding(.horizontal, 14)
+        .padding(.leading, folded ? ComposerSize.leading - ComposerSize.touchInset : ComposerSize.leading)
+        .padding(.trailing, ComposerSize.trailing - ComposerSize.touchInset)
+        .modifier(ComposerGlass(interactive: true))
+        .contentShape(.accessibility, .rect)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home-composer")
+        .padding(.horizontal, ComposerSize.fieldMargin)
     }
 }
 

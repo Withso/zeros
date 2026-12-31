@@ -7,7 +7,10 @@ final class FieldChoicesTests: SessionAsksCase {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-field-choices", scenario]
         app.launchForTest()
-        let home = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
+        let home = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].firstMatch
+        // On a cold launch Home can still be loading when the simulator starts answering queries.
+        let loading = app.otherElements["Loading workspaces"].firstMatch
+        if loading.exists { XCTAssertTrue(loading.waitForNonExistence(timeout: 45)) }
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         press(home)
         XCTAssertTrue(app.buttons["More"].firstMatch.waitForExistence(timeout: 15))
@@ -101,6 +104,9 @@ final class FieldChoicesTests: SessionAsksCase {
         XCTAssertTrue(eventually(10) {
             card.exists && card.label.contains("Fast isn’t available right now") && app.buttons["Try again"].firstMatch.exists
         })
+        XCTAssertTrue(card.label.hasPrefix("Keep my choice"))
+        XCTAssertFalse(card.label.contains("queued message"))
+        shoot(app, "waiting-speed-refused", settled: card)
         press(card)
         hold(row(app, "Keep my choice"))
         press(app.buttons["Edit"].firstMatch)

@@ -129,6 +129,9 @@ actor FixtureTransport: ShellTransport {
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
         if Self.changeCount { revisited["github"] = nil }
         listWorkspace(&revisited)
+        if listScenario == "waiting-error" {
+            revisited["lostWork"] = ["restored": "backup", "stoppedAt": "2026-12-24T10:00:00.000Z"]
+        }
         var archived = template
         archived["id"] = Self.archivedID
         archived["name"] = "Archived workspace"
@@ -820,14 +823,22 @@ actor FixtureTransport: ShellTransport {
         return try decode(["epoch": String(epoch), "items": items, "nextAfter": NSNull(), "queueRevision": sent.count])
     }
 
+    private var refusedForRetry: Data?
     private var refusedForLogin: Data?
     private var reportedMissingLogin = false
 
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
-        if listScenario == "refused" { return .refused("model_unavailable") }
+        if listScenario == "refused" || listScenario == "waiting-error" { return .refused("model_unavailable") }
         if Self.openingDeleted, key.chatID == "chat-1" { return .neverLeft }
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
+        if listScenario == "retry-once" {
+            guard let refusedForRetry else {
+                self.refusedForRetry = body
+                return .refused("model_unavailable")
+            }
+            guard body == refusedForRetry else { return .refused("prompt_conflict") }
+        }
         if Self.fieldCase == "refusal" {
             let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
             if fields?["speed"] as? String == "fast" { return CloudSendOutcome(status: 503, code: "prompt_speed_unavailable") }
