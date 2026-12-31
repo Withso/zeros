@@ -1074,7 +1074,7 @@ class DetailsAppTest {
         app.cloud.status(chat, LiveState.Working)
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         val field = compose.onNode(hasSetTextAction())
         field.performTextInput(WAITING)
         waitForButton("Send")
