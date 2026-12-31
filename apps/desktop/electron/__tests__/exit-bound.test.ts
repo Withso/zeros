@@ -17,8 +17,9 @@ describe.skipIf(process.platform === "win32")("a closed app that still waits for
   const run = (then: string) => {
     const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
       import fs from "node:fs";
-      import { boundExit } from ${JSON.stringify(path.resolve(__dirname, "../exit-bound.ts"))};
-      boundExit(${JSON.stringify(log)}, 500);
+      // Node 22 loads this TypeScript file as CommonJS under tsx, where named imports are not detected.
+      const loaded = await import(${JSON.stringify(path.resolve(__dirname, "../exit-bound.ts"))});
+      (loaded.boundExit ?? loaded.default.boundExit)(${JSON.stringify(log)}, 500);
       ${then}
     `], { stdio: ["ignore", "ignore", "inherit"] });
     return { child, exit: once(child, "exit", { signal: AbortSignal.timeout(10_000) }).finally(() => child.kill("SIGKILL")) };
