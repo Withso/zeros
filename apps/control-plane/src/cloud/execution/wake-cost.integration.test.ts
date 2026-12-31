@@ -99,15 +99,17 @@ database("execution wake request costs", () => {
     expect(totals.queries).toBeLessThanOrEqual(20);
   });
 
-  it.each([false, true])("starts a stopped workspace within three transactions and eighteen calls (team headers: %s)", async team => {
+  it.each([false, true])("starts a stopped workspace within three transactions, eighteen calls plus one limit check (team headers: %s)", async team => {
     expect((await f.hello()).status).toBe(200);
     await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [f.workspace.id]);
     const path = `/v1/cloud-v2/workspaces/${f.workspace.id}/start`;
+    const checks = vi.spyOn(f.cp.organizationLimits, "ask");
     const { value, totals } = await measure("start", path, () => f.call(path, "POST", {}, f.viewer,
       team ? { "X-Zeros-Team-Sharing": "1", "X-Zeros-Team-Ownership": "1" } : {}), 202);
     expect((await value.json()).workspace.state).toBe("starting");
     expect(totals.transactions).toBeLessThanOrEqual(3);
-    expect(totals.queries).toBeLessThanOrEqual(18);
+    expect(checks).toHaveBeenCalledExactlyOnceWith(expect.anything(), f.organizationId, "start");
+    expect(totals.queries - checks.mock.calls.length).toBeLessThanOrEqual(18);
   });
 
   it.each(["membership", "session", "stop"])("refuses a ticket when %s changes after the workspace read", async change => {

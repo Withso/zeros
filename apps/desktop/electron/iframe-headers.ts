@@ -43,7 +43,7 @@
 // This policy stays isolated because weakening upstream framing controls is a
 // security-sensitive browser-session decision, not ordinary renderer layout.
 
-import { type Session, type WebFrameMain } from "electron";
+import { type HeadersReceivedResponse, type OnHeadersReceivedListenerDetails, type Session, type WebFrameMain } from "electron";
 import { previewFrameAuthorizations } from "./preview-frame-authorizations";
 
 function frameTreeNodeIds(frame: WebFrameMain | null | undefined): number[] {
@@ -68,10 +68,24 @@ function frameTreeNodeIds(frame: WebFrameMain | null | undefined): number[] {
   return ids;
 }
 
+type HeadersListener = (details: OnHeadersReceivedListenerDetails, callback: (response: HeadersReceivedResponse) => void) => void;
+/** Whether a page may not be shown. Null: nothing to find out. */
+type KeptAway = (details: OnHeadersReceivedListenerDetails) => Promise<boolean> | null;
+
+/** What is kept away gets an answer without a page, so its frame stays on the one it shows. */
+function unlessKeptAway(keptAway: KeptAway, listener: HeadersListener): HeadersListener {
+  return (details, callback) => {
+    const kept = keptAway(details);
+    if (!kept) return listener(details, callback);
+    void kept.catch(() => true).then(away => away ? callback({ statusLine: "HTTP/1.1 204 No Content", responseHeaders: {} }) : listener(details, callback));
+  };
+}
+
 /** Strip iframe-blocking headers from this session's http(s)
  *  responses. Idempotent — calling twice replaces the listener.
- *  Pass `win.webContents.session` from createMainWindow(). */
-export function installIframeHeaderStripping(session: Session, appDocument?: { url: string; webContentsId: number; csp: string }): void {
+ *  Pass `win.webContents.session` from createMainWindow(). A session has
+ *  one such listener only, so it asks `keptAway` too. */
+export function installIframeHeaderStripping(session: Session, appDocument?: { url: string; webContentsId: number; csp: string }, keptAway: KeptAway = () => null): void {
   session.webRequest.onBeforeSendHeaders(
     { urls: ["https://*/*", "wss://*/*"] },
     (details, callback) => {
@@ -100,7 +114,7 @@ export function installIframeHeaderStripping(session: Session, appDocument?: { u
   );
   session.webRequest.onHeadersReceived(
     { urls: ["http://*/*", "https://*/*", ...(appDocument ? ["file://*/*"] : [])] },
-    (details, callback) => {
+    unlessKeptAway(keptAway, (details, callback) => {
       if (appDocument && details.resourceType === "mainFrame" && details.webContentsId === appDocument.webContentsId &&
           details.url?.split(/[?#]/, 1)[0] === appDocument.url) {
         const headers = { ...(details.responseHeaders ?? {}) };
@@ -141,6 +155,6 @@ export function installIframeHeaderStripping(session: Session, appDocument?: { u
         next[key] = Array.isArray(value) ? value : [value];
       }
       callback({ cancel: false, responseHeaders: next });
-    },
+    }),
   );
 }

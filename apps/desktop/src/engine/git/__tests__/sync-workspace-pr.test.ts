@@ -222,6 +222,26 @@ describe("syncWorkspacePr", () => {
     expect(getWorkspace(workspaceId).prTitle).toBeUndefined();
   });
 
+  it("with a commit given, takes only the pull request whose newest commit it is", async () => {
+    const branch = getWorkspace(workspaceId).branch;
+    const pushed = "a".repeat(40);
+    // Somebody else's pull request from a branch that has the same name.
+    const other = await octokitMock.octokit.pulls.create({ owner: "Acme", repo: "widgets", title: "Other", body: "", head: branch, base: "main", draft: false });
+    Object.assign(other.data.head, { sha: "b".repeat(40) });
+    // Asked after every turn, so one request answers for open and merged ones.
+    const list = vi.spyOn(octokitMock.octokit.pulls, "list");
+    expect(await syncWorkspacePr(workspaceId, { headSha: pushed })).toBeNull();
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(getWorkspace(workspaceId).prNumber).toBeNull();
+    const own = await octokitMock.octokit.pulls.create({ owner: "Acme", repo: "widgets", title: "Own", body: "", head: branch, base: "main", draft: false });
+    Object.assign(own.data.head, { sha: pushed });
+    // The older one is listed again, as the newest of the two.
+    octokitMock.prs.delete(other.data.number);
+    octokitMock.prs.set(other.data.number, other.data);
+    expect((await syncWorkspacePr(workspaceId, { headSha: pushed }))?.number).toBe(own.data.number);
+    expect(getWorkspace(workspaceId).prNumber).toBe(own.data.number);
+  });
+
   it("is idempotent when the PR is already recorded", async () => {
     await createPr({ workspaceId, title: "t", body: "b" });
     const before = getWorkspace(workspaceId);

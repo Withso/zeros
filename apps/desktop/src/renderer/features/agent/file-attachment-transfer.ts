@@ -18,10 +18,12 @@ import { offerPendingFilePreview } from "../../platform/pending-file-preview";
 import { workspaceFileAccessKey } from "../../platform/workspace-file-scope";
 import { blobBase64 } from "@/renderer/shared/lib/blob-base64";
 import { parseRemoteWorkspaceKey, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
-import { RemoteFileError } from "../../platform/bridge/remote-attachments";
+import { RemoteFileError, type FileStanding } from "../../platform/bridge/remote-attachments";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { messageFile, messageFilePath } from "../../platform/bridge/remote-message-files";
 import { createDrafts } from "../remote-hosts/remote-create-drafts";
+import { madeFrom, sourceOf } from "../remote-hosts/remote-file-sources";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
 
 export type FileAttachmentProgress = {
   phase: "saving" | "ready" | "error";
@@ -107,7 +109,7 @@ async function withUploadSlot<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
-/** A file of a first message was picked before its workspace was there. Its bytes lie on this device until that computer has them. */
+/** A file of a first message was picked before its workspace was there. Its bytes lie on this device until main has them. */
 async function keptForComputer(attachmentId: string): Promise<ComposerAttachment | undefined> {
   const kept = createDrafts.going(attachmentId);
   if (!kept) return undefined;
@@ -116,14 +118,24 @@ async function keptForComputer(attachmentId: string): Promise<ComposerAttachment
   return source;
 }
 
-/** To another computer a file goes over that computer's own connection, and no copy of it stays on this device. */
-async function sendToComputer(target: RemoteWorkspaceTarget, attachment: ComposerAttachment, onPercent: (percent: number) => void): Promise<AttachmentWriteResult> {
-  const files = activeRemoteHostBridge()?.attachments, file = messageFile(attachment);
+const shownAs = ({ percent, problem }: FileStanding, diskPath: string): FileAttachmentProgress =>
+  problem !== undefined ? { phase: "error", percent: 0, error: problem, diskPath } : percent !== undefined ? { phase: "saving", percent, diskPath } : { phase: "ready", percent: 100, diskPath };
+/** Also once it was taken: main brings it to its computer, and that one can still refuse it. */
+export const saysNotAttached = (cwd: string, name: string, description: string) => void toast.error(`“${name}” isn’t attached`, { id: `context-graph-staging:${cwd}`, description });
+
+/** One for another computer is taken once main has it. From then on main says how far it is on its way there. */
+async function sendToComputer(target: RemoteWorkspaceTarget, attachment: ComposerAttachment, show: (state: FileAttachmentProgress) => void): Promise<AttachmentWriteResult> {
+  const files = activeRemoteHostBridge()?.attachments, file = messageFile(attachment), folder = remoteWorkspaceKey(target);
   if (!files) throw new RemoteFileError("Connect to that computer first.");
   const kept = await keptForComputer(file.attachmentId), path = messageFilePath(file);
-  await files.send(target, file, attachment.sourceFile ?? kept?.sourceFile, onPercent);
+  if (attachment.sourceKey) madeFrom(file.attachmentId, attachment.sourceKey);
+  await files.send(target, file, attachment.sourceFile ?? kept?.sourceFile, standing => {
+    show(shownAs(standing, path));
+    // Beside a message that waits, its card says it.
+    if (standing.problem !== undefined && activeRemoteHostBridge()?.queues.drafts.names(file.attachmentId)) saysNotAttached(folder, attachment.name, standing.problem);
+  }, sourceOf(file.attachmentId));
   createDrafts.gone(file.attachmentId);
-  if (kept) void completeAttachmentSource({ ...kept, diskPath: path, owner: attachmentOwner(remoteWorkspaceKey(target)) }).catch(() => {});
+  if (kept) void completeAttachmentSource({ ...kept, diskPath: path, owner: attachmentOwner(folder) }).catch(() => {});
   return { relativePath: path, absolutePath: path, mimeType: file.mimeType, bytes: file.size };
 }
 
@@ -171,7 +183,7 @@ export async function ensureFileAttachment(
       ? offerPendingFilePreview(cwd, attachment.diskPath ?? contextAttachmentPath(id, safeAttachmentFilename(attachment.name)), attachment.sourceFile) : undefined;
     publish(key, { phase: "saving", percent: 0 });
     const releaseOwner = registerAttachmentSourceOwner(() => [transferSource, attachment]);
-    flight = (computer ? sendToComputer(computer, attachment, percent => publish(key, { phase: "saving", percent })) : withUploadSlot(async () => {
+    flight = (computer ? sendToComputer(computer, attachment, state => publish(key, state)) : withUploadSlot(async () => {
       if (!canUpload) {
         return writeContextAttachment({ ...args, base64: "", resolve: true });
       }
@@ -287,11 +299,8 @@ export async function ensureFileAttachment(
     void flight
       .then(
         (result) => {
-          publish(key, {
-            phase: "ready",
-            percent: 100,
-            diskPath: result.relativePath,
-          });
+          // It can be on its way to its computer by now.
+          publish(key, shownAs(computer && activeRemoteHostBridge()?.attachments.standing(messageFile(attachment).attachmentId) || {}, result.relativePath));
         },
         (error: unknown) => {
           publish(key, {

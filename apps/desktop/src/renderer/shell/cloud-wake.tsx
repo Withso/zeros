@@ -79,11 +79,11 @@ function WakePart({ folder, state, full, onWake }: { folder: string; state: Clou
 
 /** Above the message box. Nothing while using the box wakes the workspace by itself. `reasonShown`: the card of a
  * message that couldn't go out already says why the start failed. */
-export function CloudWakeRow({ folder, full, reasonShown, onWake }: {
-  folder: string | null | undefined; full?: CloudMemoryFull; reasonShown?: boolean; onWake?: () => void;
+export function CloudWakeRow({ folder, full, reasonShown, startFailureCard, onWake }: {
+  folder: string | null | undefined; full?: CloudMemoryFull; reasonShown?: boolean; startFailureCard?: boolean; onWake?: () => void;
 }) {
   const state = useCloudWake(folder), failure = useCloudStartFailure(folder);
-  if (!folder || !state || state === "dozing") return null;
+  if (!folder || !state || state === "dozing" || (startFailureCard && failure?.failed && state === "failed")) return null;
   if (state === "failed") return (
     <div data-cloud-wake={state} className="flex flex-col items-center gap-2">
       {failure?.reason && !reasonShown && <EmptyStateError>{failure.reason}</EmptyStateError>}

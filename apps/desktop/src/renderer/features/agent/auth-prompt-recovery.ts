@@ -1,3 +1,4 @@
+import type { LocalMessageNote } from "@zeros/protocol/agent-messages";
 import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
 import type { SessionsActions } from "./sessions-context";
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
@@ -41,15 +42,42 @@ export class AuthPromptRecovery {
   }
 }
 
-export function lastUserPrompt(
-  messages: readonly AgentMessage[],
-): AgentTextMessage | undefined {
+/** Written by Zeros about a failed check. Only Auto-fix sends it, and it asks before every send whether it still counts. */
+export const isAutoFixNote = (message: AgentMessage | undefined): message is AgentTextMessage & { localNote: LocalMessageNote } =>
+  message?.kind === "text" && message.localNote?.event === "check";
+/** In the middle of a turn, the message that opened the turn stays the one to send again. */
+const joinedAsNote = (message: AgentTextMessage): boolean => isAutoFixNote(message) && !!message.steeredTurnId;
+
+const isSentPrompt = (message: AgentMessage | null | undefined): message is AgentTextMessage =>
+  message?.kind === "text" && message.role === "user" && !message.queued;
+
+/** The newest user row, also when it is another chat's note that joined the running turn. Auto-fix's own never counts there. */
+export function newestUserRow(messages: readonly AgentMessage[]): AgentTextMessage | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message.kind === "text" && message.role === "user" && !message.queued)
-      return message;
+    if (isSentPrompt(message) && !joinedAsNote(message)) return message;
   }
   return undefined;
+}
+
+/** The message Retry and Resume send again. A turn that another chat's note joined still belongs to the person's own
+ * message in it, or to Auto-fix's note that opened it. `opening`: the turn's first message, when it lies outside `messages`. */
+export function lastUserPrompt(
+  messages: readonly AgentMessage[],
+  opening?: AgentMessage | null,
+): AgentTextMessage | undefined {
+  const newest = newestUserRow(messages);
+  if (!newest) return isSentPrompt(opening) ? opening : undefined;
+  const turnId = newest.localNote && newest.steeredTurnId;
+  if (!turnId) return newest;
+  const isOwn = (message: AgentMessage | null | undefined): message is AgentTextMessage =>
+    isSentPrompt(message) && !message.localFrom && !joinedAsNote(message) && (!message.localNote || isAutoFixNote(message)) &&
+    (message.steeredTurnId ?? message.id) === turnId;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (isOwn(message)) return message;
+  }
+  return isOwn(opening) ? opening : newest;
 }
 
 // Compatibility for already-persisted provider failures. Ordinary assistant
@@ -169,6 +197,7 @@ export function pendingAuthenticationPrompts(
       message.kind !== "text" ||
       message.role !== "user" ||
       message.queued ||
+      joinedAsNote(message) ||
       message.id === currentMessageId
     )
       continue;
@@ -176,7 +205,7 @@ export function pendingAuthenticationPrompts(
       ? terminal.kind === "auth-required"
       : !!message.authRecovery || legacyFailure;
     if (!blocked) break;
-    pending.push(
+    if (!isAutoFixNote(message)) pending.push(
       message.authRecovery
         ? message
         : {

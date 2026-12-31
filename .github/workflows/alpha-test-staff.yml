@@ -36,7 +36,6 @@ jobs:
       PLANETSCALE_ORG: ${{ vars.PLANETSCALE_ORG }}
       PLANETSCALE_DATABASE: ${{ vars.PLANETSCALE_DATABASE }}
       PLANETSCALE_BRANCH: ${{ vars.PLANETSCALE_BRANCH }}
-      ORGANIZATION_PLANS_ENABLED: ${{ vars.ORGANIZATION_PLANS_ENABLED }}
       TEST_STAFF_CHANGE: ${{ inputs.change }}
       TEST_STAFF_MODE: ${{ inputs.mode }}
     steps:

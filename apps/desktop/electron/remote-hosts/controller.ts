@@ -19,6 +19,7 @@ import {
 } from "@zeros/protocol/remote-authority";
 import { remoteArchivedList, RemoteWorkspaceArchiveResultSchema, RemoteWorkspaceRestoreResultSchema } from "@zeros/protocol/remote-archive";
 import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
+import type { StoredPromptFiles } from "./prompt-files";
 import { promptQueueKey, type StoredHistoryCache, type StoredWorkspaceNames, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type DevicePrompt, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
@@ -72,7 +73,7 @@ import {
   RemoteAgentUpdateSchema,
   RemoteDeferredEventSchema, type RemoteChatFocus, RemoteSessionCapabilitiesResultSchema,
   REMOTE_SESSION_CAPABILITIES_AT_ONCE,
-  RemoteStopReasonSchema,
+  RemoteInterruptionSchema, RemoteStopReasonSchema,
   RemoteOptionAnswerSchema, RemotePermissionOptionsSchema,
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
@@ -82,12 +83,14 @@ import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS } from "@zeros/protocol/remo
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS, type HostUpdate } from "@zeros/protocol/remote-host-update";
-import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
+import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ, type OperationCatalog } from "@zeros/protocol/remote-operation-catalog";
+import { PREVIEW_READS, PREVIEW_SERVER_READS, PreviewHostFrameSchema, type PreviewAppFrame } from "@zeros/protocol/remote-previews";
+import { PageLine, PageRefused } from "./page-line";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
 import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
 import { RemoteRewindResultSchema, RemoteRewoundEventSchema, RemoteRewoundSchema, RemoteUndoRewindResultSchema } from "@zeros/protocol/remote-rewinds";
-import { answersRemoteQuestions, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
+import { answersRemoteQuestions, remoteAnswerText, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
@@ -132,6 +135,8 @@ export type OpenCarrier = (target: SshCarrierTarget) =>
 
 export interface AdmittedChannel {
   readonly slow?: boolean;
+  /** Bytes that were sent and may not have arrived yet. */
+  readonly onTheWay?: number;
   readonly ended: Promise<RemoteHostEvidence>;
   send(bytes: Buffer): void;
   listen(receive: (bytes: Buffer) => void): void;
@@ -187,6 +192,9 @@ export interface RemoteControllerDeps {
   workspaceNames?: () => StoredWorkspaceNames;
   /** Removes this account's saved chat history from one host. */
   clearHistory?: (hostId: string) => void;
+  promptFiles?: () => StoredPromptFiles;
+  /** Removes the files that wait here for one host. */
+  clearFiles?: (hostId: string) => void;
   open: OpenCarrier;
   openLocal?: (profileId: string) => AdmittedChannel | null;
   discoverLocalProfile?: () => string | null;
@@ -422,7 +430,7 @@ const entry = { seq: count, turnId: uuid, recordedAt: time };
 const TranscriptEntrySchema = z.discriminatedUnion("kind", [
   z.object({ ...entry, kind: z.literal("user"), text: z.string(), sender: RemoteSenderSchema.nullable().optional() }).strict(),
   z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
-  z.object({ ...entry, kind: z.literal("done"), stopReason: z.string().max(64) }).strict(),
+  z.object({ ...entry, kind: z.literal("done"), stopReason: z.string().max(64), interruption: RemoteInterruptionSchema }).strict(),
   z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
   z.object({ ...entry, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
 ]);
@@ -467,7 +475,7 @@ export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
 export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
   RemoteDeferredEventSchema, textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema, RemoteRewoundEventSchema,
   ...PromptSchema.options,
-  z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
+  z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema, interruption: RemoteInterruptionSchema }).strict(),
   refusedEvent,
   z.object({ ...eventBase, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
 ]);
@@ -600,6 +608,7 @@ const READ_RESULTS = {
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
   "hostGithub.projects": HOST_GITHUB_READS["hostGithub.projects"].result,
   "hostGithub.show": HOST_GITHUB_READS["hostGithub.show"].result,
+  "previews.servers": PREVIEW_SERVER_READS["previews.servers"].result,
   "handout.open": HANDOUT_READS["handout.open"].result,
   "handout.press": HANDOUT_READS["handout.press"].result,
   "handout.answer": HANDOUT_READS["handout.answer"].result,
@@ -716,6 +725,10 @@ class FrameLink {
   private hangUp(reason: HungUp): void {
     if (!this.closed) logHungUp(this.hostId, reason);
     this.close();
+  }
+
+  get onTheWay(): number {
+    return "stream" in this.connection ? this.connection.stream.writableLength : this.connection.onTheWay ?? 0;
   }
 
   /**
@@ -871,6 +884,7 @@ export class RemoteHostController {
   private readonly leftovers = new Set<string>();
   /** Hosts whose saved history could not be cleared yet: retried with {@link leftovers}. */
   private readonly unclearedHistory = new Set<string>();
+  private readonly unclearedFiles = new Set<string>();
 
   readonly github: GithubAgreements;
   readonly reconnects: ReconnectList;
@@ -897,6 +911,10 @@ export class RemoteHostController {
     return this.deps.promptQueue?.();
   }
 
+  openPromptFiles(): StoredPromptFiles | undefined {
+    return this.deps.promptFiles?.();
+  }
+
   openHistoryCache(): StoredHistoryCache | undefined {
     return this.deps.historyCache?.();
   }
@@ -915,8 +933,26 @@ export class RemoteHostController {
     return this.now();
   }
 
+  private readonly unsavedSeen = new Map<string, number>();
+  private checkpointTimer: NodeJS.Timeout | undefined;
+
+  private checkpoint(sessions: Iterable<RemoteHostSession>): void {
+    const at = this.now();
+    const aliases = new Set(Array.from(sessions, s => s.host).filter(h => h.carrier !== "local").map(h => h.pairingAlias));
+    if (!aliases.size) return;
+    try {
+      this.deps.store.checkpoint(aliases, at);
+      for (const alias of aliases) this.unsavedSeen.delete(alias);
+    } catch {
+      for (const alias of aliases) this.unsavedSeen.set(alias, at);
+    }
+  }
+
   paired(): PairedHost[] {
-    return this.deps.store.list();
+    return this.deps.store.list().map(host => {
+      const lastSeen = this.unsavedSeen.get(host.pairingAlias);
+      return lastSeen === undefined ? host : { ...host, lastSeen };
+    });
   }
 
   pendingPairings(): RemotePendingPairingView[] {
@@ -1182,16 +1218,28 @@ export class RemoteHostController {
   private retryLeftovers(): void {
     for (const alias of [...this.leftovers]) this.removePairingFiles(alias);
     for (const hostId of [...this.unclearedHistory]) this.clearHistory(hostId);
+    for (const hostId of [...this.unclearedFiles]) this.clearFiles(hostId);
   }
 
-  /** Also what this device saved of its workspaces' names. */
-  clearHistory(hostId: string): void {
+  /** The person removed this host. One that only took this device off, or that is paired again, still gets what waits for it. */
+  clearFiles(hostId: string): void {
     try {
-      this.deps.clearHistory?.(hostId);
-      this.unclearedHistory.delete(hostId);
+      this.deps.clearFiles?.(hostId);
+      this.unclearedFiles.delete(hostId);
     } catch {
-      this.unclearedHistory.add(hostId);
+      this.unclearedFiles.add(hostId);
     }
+  }
+
+  /** Set by whoever opens pages that run there. */
+  clearPages?: (hostId: string) => void;
+
+  /** Also what this device saved of its workspaces' names, and what its pages kept here. */
+  clearHistory(hostId: string): void {
+    let failed = false;
+    for (const clear of [this.clearPages, this.deps.clearHistory]) try { clear?.(hostId); } catch { failed = true; }
+    if (failed) this.unclearedHistory.add(hostId);
+    else this.unclearedHistory.delete(hostId);
   }
 
   /** Zeros said so where the host itself no longer can. A try under way would write "unreachable" over it. */
@@ -1470,7 +1518,9 @@ export class RemoteHostController {
     this.attempts.get(hostId)?.close();
     this.attempts.delete(hostId);
     this.connecting.delete(hostId);
-    this.sessions.get(hostId)?.close();
+    const session = this.sessions.get(hostId);
+    if (session) this.checkpoint([session]);
+    session?.close();
     this.sessions.delete(hostId);
   }
 
@@ -1539,6 +1589,9 @@ export class RemoteHostController {
     const pairings = [...this.pairing];
     const links = [...this.attempts.values(), ...this.recoveries.values(), ...pairings.flatMap(run => (run.link ? [run.link] : []))];
     const sessions = [...this.sessions.values()];
+    clearInterval(this.checkpointTimer);
+    this.checkpointTimer = undefined;
+    this.checkpoint(sessions);
     this.attempts.clear();
     this.recoveries.clear();
     this.connecting.clear();
@@ -1746,6 +1799,7 @@ export class RemoteHostController {
         // A session that is no longer this host's current one never writes its state over a newer one's.
         if (this.sessions.get(hostId) !== session) return;
         this.sessions.delete(hostId);
+        if (current()) this.checkpoint([session]);
         if (current()) this.setReading(hostId, this.held(hostId, reading));
       });
       try {
@@ -1763,6 +1817,10 @@ export class RemoteHostController {
       // Cleared only once the session is live: a sync refused for a revalidation keeps the host's last reading.
       this.readings.delete(hostId);
       published = true;
+      this.unsavedSeen.delete(host.pairingAlias);
+      if (host.carrier !== "local") this.checkpointTimer ??= setInterval(() => {
+        this.checkpoint(this.sessions.values());
+      }, 5 * 60_000).unref();
       // In the background: a recovery pass never delays or fails the session.
       void session.keepRelayRecovery();
       return { ok: true, session };
@@ -2314,6 +2372,8 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
 
 /** The host ends a connection with more than 32 requests open. What is left is for the requests that never wait. */
 const MAX_OPEN = 24;
+/** A page sends on once less than this waits, so that a chat's next word isn't behind a page's upload. */
+const PAGE_BACKLOG = 128 * 1024;
 
 /** One admitted connection to a host. */
 export class RemoteHostSession {
@@ -2367,6 +2427,7 @@ export class RemoteHostSession {
   /** Set once, before catching up, from the host's answer to `session.capabilities`. */
   private agentSessionsAccepted = false;
   private focusAccepted = false;
+  private questionNotesAccepted = false;
   private selection: RemoteChatFocus = null;
   private desired: RemoteChatFocus = null;
   private changing?: Promise<boolean>;
@@ -2420,7 +2481,7 @@ export class RemoteHostSession {
     this.granted = deepFreeze(grant);
     this.ended = link.done.then(async () => this.accessEnded ??
       (this.deliveryFailed ? { state: "unreachable" as const, cause: "delivery-failed" } : remoteHostStateOf(await link.connection.ended, { paired: true })));
-    void link.done.then(() => this.watch(false));
+    void link.done.then(() => { this.watch(false); this.line?.close(); });
     link.attach(frame => this.claim(frame));
   }
 
@@ -2589,6 +2650,12 @@ export class RemoteHostSession {
           this.options.onAccess?.(update.data);
         }
       }
+      return true;
+    }
+    if (kind === "preview") {
+      const pages = PreviewHostFrameSchema.safeParse(frame);
+      if (!pages.success || !this.line) this.hangUp("bad-preview");
+      else this.line.take(pages.data.parts);
       return true;
     }
     // Doesn't compile once the list has a kind that nothing here takes.
@@ -2807,6 +2874,7 @@ export class RemoteHostSession {
     const accepted = result.ok ? RemoteSessionCapabilitiesResultSchema.safeParse(result.result).data?.accepted ?? [] : [];
     if (accepted.some(name => !announce.includes(name))) return true;
     this.focusAccepted ||= accepted.includes("chat-focus");
+    this.questionNotesAccepted ||= accepted.includes("question-notes");
     this.agentSessionsAccepted ||= accepted.includes("agent-sessions");
     this.transcriptBindingAccepted ||= accepted.includes("transcript-binding");
     this.relayRecoveryAccepted ||= accepted.includes("relay-recovery");
@@ -2973,9 +3041,10 @@ export class RemoteHostSession {
    * Main process only. The current scope comes from the active attachment.
    * An uncertain prompt blocks later drafts until a terminal receipt. A retry
    * names that exact prompt and performs a fresh status check before sending.
+   * `there`: the files its computer has. One with another file is `files-first`.
    */
   async deliverQueuedPrompt(
-    queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined, retryId?: string,
+    queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined, retryId?: string, there?: ReadonlySet<string>,
   ): Promise<RemoteCallResult> {
     const { operation, destination, check } = this.queuedPrompts(scope, current);
     const chat = promptQueueKey(scope);
@@ -2990,7 +3059,9 @@ export class RemoteHostSession {
       if (!head || (retryId !== undefined && (head.state !== "uncertain" || retryId !== head.operationId)))
         return refuse("unknown-operation");
       if (head.held) return refuse(head.held === "pairing-changed" ? "identity-changed" : "binding-changed");
-      const { operationId, text } = head;
+      const { operationId, text, files = [] } = head;
+      // Changed since its files were brought there.
+      if (there && head.state === "unsent" && files.some(file => !there.has(file.attachmentId))) return refuse("files-first");
       const { request, params } = this.promptRequest(scope, head);
       if (!uuid.safeParse(operationId).success || !paramsAdmitted(operation, params)) return refuse("invalid-params");
       if (head.state === "uncertain") {
@@ -3004,7 +3075,7 @@ export class RemoteHostSession {
       const confirmed = await this.read("workspace.get", destination, { promptTarget: { bindingGeneration, chatId } });
       const changedTarget = check();
       if (changedTarget || !confirmed.ok) return changedTarget ?? confirmed;
-      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text, () => !check())) return refuse("superseded");
+      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text, () => !check(), files)) return refuse("superseded");
       const before = check();
       if (before) return before;
       // Keep the original payload digest for receipts created before generation checks.
@@ -3422,6 +3493,38 @@ export class RemoteHostSession {
     return catalog.success ? { ok: true, result: catalog.data } : this.malformed(REMOTE_OPERATION_CATALOG_READ) ?? refuse("invalid-response");
   }
 
+  /** For pages that run there, from the first one on. */
+  private line: PageLine | null = null;
+  private opening: Promise<PageLine> | null = null;
+
+  /** The line for pages that run there. It fails with a {@link PageRefused}, and the next one who asks starts anew. */
+  pages(): Promise<PageLine> {
+    return this.opening ??= this.openLine().catch(error => { this.opening = null; throw error; });
+  }
+
+  private async openLine(): Promise<PageLine> {
+    const gone = (reply: RemoteCallResult | null) => new PageRefused(reply?.reason === "not-available" ? "unavailable" : "offline");
+    if (this.refusal()) throw gone(null);
+    // A computer that doesn't know it would end the connection at a page's frame, so it is asked first.
+    const catalog = await this.readCatalog(undefined, {});
+    if (!catalog.ok) throw gone(catalog);
+    if (!(catalog.result as OperationCatalog).operations.some(({ operation, state }) => operation === "previews.open" && state === "available")) throw new PageRefused("unavailable");
+    const { link } = this;
+    const line = this.line = new PageLine({
+      relayed: this.host.carrier === "relay",
+      // Nothing goes out while the account is being checked again.
+      room: () => !this.refusal() && link.onTheWay < PAGE_BACKLOG,
+      send: parts => link.send({ type: "preview", parts } satisfies PreviewAppFrame),
+    });
+    const { params, result } = PREVIEW_READS["previews.open"];
+    const reply = await this.call("read", { request: { principal: this.principal, operation: "previews.open", destination: { kind: "host", hostId: this.host.hostId }, params: params.parse({ version: 1 }) } });
+    if (reply?.ok && result.safeParse(reply.result).success && !line.closed) return line;
+    line.close();
+    this.line = null;
+    if (reply?.ok) this.malformed("previews.open");
+    throw gone(reply);
+  }
+
   /**
    * Answers a permission or question prompt. Only a prompt this session was
    * shown, exactly as shown (workspace, turn, kind, resolver epoch) and before
@@ -3451,6 +3554,15 @@ export class RemoteHostSession {
     const grant = this.authorizeLocally("AGENT_PROMPT", { kind: "workspace", hostId: destination.hostId, workspaceId: destination.workspaceId });
     if (grant) return grant;
     let sent: typeof reply.data & { publish?: RemotePublishConsent } = reply.data;
+    // Older hosts count text as another choice on single-select questions.
+    if (!this.questionNotesAccepted && "answers" in data && shown.kind === "question" && shown.questions) {
+      const questions = shown.questions;
+      sent = { answers: data.answers.map((answer, index) => {
+        const question = questions[index]!;
+        return !question.several && answer.choices.length && answer.text
+          ? { choices: [], text: remoteAnswerText(question, answer) } : answer;
+      }) };
+    }
     if (shown.kind === "permission" && shown.publish && "decision" in reply.data && reply.data.decision === "allow") {
       const agreed = await this.consentTo(shown.publish, { kind: "workspace", hostId: destination.hostId, workspaceId: destination.workspaceId }, ask);
       if (!("consent" in agreed)) return agreed;

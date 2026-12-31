@@ -9,7 +9,7 @@ const hooks = vi.hoisted(() => ({
   effects: [] as Array<{ deps?: readonly unknown[]; cleanup?: () => void }>,
   pending: [] as Array<{ index: number; run: () => void | (() => void); deps?: readonly unknown[] }>,
   stateIndex: 0, refIndex: 0, callbackIndex: 0, effectIndex: 0,
-  writes: vi.fn(), ready: true, internal: true,
+  writes: vi.fn(), ready: true, internal: false,
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
@@ -110,7 +110,7 @@ beforeEach(() => {
   win = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
   vi.stubGlobal("document", page); vi.stubGlobal("window", win);
   hooks.states.length = hooks.refs.length = hooks.callbacks.length = hooks.pending.length = 0;
-  hooks.ready = hooks.internal = true; hooks.writes.mockClear();
+  hooks.ready = true; hooks.writes.mockClear();
   native.snapshot.mockReset().mockResolvedValue(snapshot(1));
   native.census.mockReset().mockResolvedValue({ pids: [10], workspaces: new Map([[10, "w-3 · zeros"]]) });
   native.diagnostics.mockReset();
@@ -157,8 +157,8 @@ describe("resource monitor activity", () => {
     expect(vi.getTimerCount()).toBe(1);
   });
 
-  it.each([false, true])("does not render or sample without Internal access (open=%s)", async (open) => {
-    hooks.internal = false;
+  it.each([false, true])("does not render or sample without a native runtime (open=%s)", async (open) => {
+    hooks.ready = false;
     expect(render(open)).toBeNull();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(native.snapshot).not.toHaveBeenCalled();
@@ -168,7 +168,7 @@ describe("resource monitor activity", () => {
   });
 
   it("renders a cached display slot without starting native reads or inspector access", async () => {
-    hooks.internal = false;
+    hooks.ready = false;
     const rendered = render(false, true, true);
     const buttons = findElements(rendered).filter(
       (element) => element.props["aria-label"] === "App resources",
@@ -209,7 +209,7 @@ describe("resource monitor activity", () => {
       ),
     ).toBe(true);
 
-    hooks.internal = false;
+    hooks.ready = false;
     const displayOnly = render(false, true, true);
     expect(hooks.states[1]).toEqual(retained);
     expect(
@@ -242,17 +242,17 @@ describe("resource monitor activity", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("retires a held scan when Internal access is disabled and resumes without overlap", async () => {
+  it("retires a held scan when the native runtime disconnects and resumes without overlap", async () => {
     let finish!: (value: ProcessMetricsSnapshot) => void;
     native.snapshot.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     render(true); await settle();
-    hooks.internal = false;
+    hooks.ready = false;
     expect(render(true)).toBeNull();
     hooks.writes.mockClear();
     finish(snapshot(99)); await settle();
     expect(hooks.writes).not.toHaveBeenCalledWith(snapshot(99));
     expect(vi.getTimerCount()).toBe(0);
-    hooks.internal = true; render(false); await settle();
+    hooks.ready = true; render(false); await settle();
     expect(native.snapshot).toHaveBeenCalledTimes(2);
     expect(hooks.states[1]).toEqual(snapshot(1));
   });

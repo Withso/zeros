@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { runSessionId, type RunAction } from "../../platform/workspace-run-identity";
 import { workspaceRunLog } from "../../platform/git";
 import { bindPtyWriter } from "./terminal-store";
 import { runPreviewCache, type RunPreviewTarget } from "./run-preview-cache";
 import { type RunStatusMap } from "./use-run-status";
-import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
+import { usePreviewAvailable } from "../../platform/cloud-workspace-access";
 
 /** One controller subscription serves main, docked, and sidebar buttons.
  * Inactive workspaces detach streams and reads; returning revalidates logs
@@ -16,23 +17,24 @@ export function useRunPreviewUrls(
   statuses: RunStatusMap,
   active: boolean,
 ) {
-  const previewAvailable = workspacePreviewAvailable(folderKey);
+  const previewAvailable = usePreviewAvailable(folderKey);
   const identities = JSON.stringify(
     actions
       .filter((action) => statuses[action.id]?.state === "running")
-      .map((action) => [action.id, statuses[action.id].startedAt ?? null]),
+      .map(({ id }) => [id, statuses[id]!.startedAt ?? null, isRemoteDestinationValue(folderKey) ? (statuses[id] as { operationId?: string }).operationId : undefined]),
   );
   const targets = useMemo(
     () =>
       workspaceId && previewAvailable
-        ? (JSON.parse(identities) as Array<[string, number | null]>).map(
-            ([actionId, startedAt]) => ({
+        ? (JSON.parse(identities) as Array<[string, number | null, string | null]>).map(
+            ([actionId, startedAt, run]) => ({
               actionId,
               target: {
                 workspaceId,
                 folderKey,
                 sessionId: runSessionId(folderKey, actionId),
                 startedAt,
+                ...(run && { run }),
               } satisfies RunPreviewTarget,
             }),
           )
@@ -56,11 +58,12 @@ export function useRunPreviewUrls(
         runPreviewCache.append(target, data),
       ),
     );
-    for (const { target } of targets)
+    for (const { actionId, target } of targets)
       void runPreviewCache.warm(target, () =>
         workspaceRunLog({
           workspaceId: target.workspaceId,
           sessionId: target.sessionId,
+          ...(target.run && { actionId, operationId: target.run }),
         }),
       );
     return () => {

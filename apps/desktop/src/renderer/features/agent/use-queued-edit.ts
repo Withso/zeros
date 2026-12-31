@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { composerDraftContent } from "../../state/composer-draft-payload";
 import type { ComposerDraft, QueuedEdit } from "../../state/store";
+import type { Transaction } from "@tiptap/pm/state";
+import { SentContent } from "./composer-editor/sent-content";
 import type { ComposerEditorApi, ComposerInitialContent, ComposerSerialized } from "./composer-editor";
 import { isSubmittedComposerDocument } from "./composer-submission";
 import { appendComposerContent } from "./harness-switch";
@@ -95,6 +97,20 @@ function both(above: ComposerInitialContent | null, below: ComposerInitialConten
   return { json: { type: "doc", content: lines }, attachments: [...above.attachments, ...below.attachments] };
 }
 
+/** What comes into the box while that which stands there now is saved. */
+const writtenSince = ({ editor, serialize }: Pick<ComposerEditorApi, "editor" | "serialize">) => {
+  if (!editor) return undefined;
+  const saved = new SentContent(editor.state.doc), follow = ({ transaction }: { transaction: Transaction }) => saved.follow(transaction);
+  editor.on("transaction", follow);
+  return {
+    end: () => { editor.off("transaction", follow); },
+    written: (): ComposerInitialContent | null => {
+      const left = saved.left();
+      return left && { json: left.toJSON(), attachments: serialize()?.attachments ?? [] };
+    },
+  };
+};
+
 const draftOf = ({ displayText, attachments, json }: ComposerSerialized): ComposerDraft => ({ text: displayText, attachments, json });
 
 /** Choosing, changing, copying and removing a waiting message with the box and its keys. */
@@ -118,8 +134,9 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
   /** The message as it came into the box. */
   const cameRef = useRef<object | null>(null);
   /** Re-entrancy latch for save (a second Enter while attachment
-   *  encoding awaits would double-apply the edit). */
-  const saveInFlightRef = useRef(false);
+   *  encoding awaits would double-apply the edit). It is its edit's
+   *  own, so one that was left holds back no other. */
+  const saveInFlightRef = useRef<object | false>(false);
   const generationRef = useRef(0);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -168,12 +185,13 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
       stashRef.current = s && !s.isEmpty ? { json: s.json, attachments: s.attachments } : null;
     }
     generationRef.current++;
+    saveInFlightRef.current = false;
     openRef.current = id;
     editingRef.current = id;
     setEditingId(id);
     setSelectedId(id);
     setCollapsed(false);
-    editor.setContent(content);
+    editor.setContent(content, { aside: true });
   };
 
   /** Load a queued message into the composer for editing. Stash the current
@@ -227,8 +245,8 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
     if (queue.kept && !messages.some((m) => m.id === id)) return false;
     const generation = generationRef.current;
     const here = () => editingRef.current === id && generationRef.current === generation;
-    saveInFlightRef.current = true;
-    let saved = false;
+    const flight = saveInFlightRef.current = {};
+    let saved = false, since: ReturnType<typeof writtenSince>;
     try {
       const write = queue.save(id);
       while (editor.hasPendingAttachmentReads()) {
@@ -237,6 +255,7 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
       }
       const draft = editor.serialize();
       if (!draft) return false;
+      since = writtenSince(editor);
       saved = await write(draft, () => {
         // Upload completion belongs to this edit instance and document only.
         // Keep newer typing (or a different/reopened edit) intact, including
@@ -250,10 +269,12 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
       });
       if (!saved) return false;
     } finally {
-      saveInFlightRef.current = false;
+      since?.end();
+      if (saveInFlightRef.current === flight) saveInFlightRef.current = false;
       if (!saved && queue.lost && here() && !messagesRef.current.some((m) => m.id === id)) loseQueuedEdit();
     }
-    exitQueuedEdit(releaseQueue);
+    // Left meanwhile, the box can hold another message by now.
+    if (here()) exitQueuedEdit(releaseQueue, since?.written());
     return true;
   };
 
@@ -296,7 +317,8 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
       // idle queue can drain its earlier head (or this row) before Send now.
       delivery = send(wasEditing);
     } finally {
-      if (wasEditing) {
+      // Another one can be open by now, and that one keeps its hold.
+      if (wasEditing && (editingRef.current === null || editingRef.current === id)) {
         queue.kept?.end();
         queue.release?.();
       }

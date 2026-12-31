@@ -7,6 +7,7 @@ import React, {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react";
@@ -14,7 +15,7 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { createPortal } from "react-dom";
 import type { BrowserAppearance } from "@zeros/protocol/browser-tools";
 import { browserIframeResizeFreezeProps } from "./browser-iframe-resize-freeze";
-import { previewUnavailable, workspacePreviewAvailable } from "../../../platform/cloud-workspace-access";
+import { previewUnavailable, previewUnavailableWords, usePagesElsewhere, workspacePreviewAvailable } from "../../../platform/cloud-workspace-access";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { useCloudWorkspaceAccountAccess } from "../../../features/team/cloud-workspace-account-access";
 import {
@@ -57,10 +58,12 @@ import {
   moveNodePreservingState,
   onBrowserFloatSlotRemoved,
   useBrowserFloatEntries,
+  useBrowserFloatResting,
   useBrowserFloatSlot,
   useBrowserTabFloating,
 } from "../../../features/browser/browser-float-store";
 import {
+  BROWSER_WINDOW_PREVIEW_UNSUPPORTED,
   browserDeviceToolbarUnavailableReason,
   browserDevToolsUnavailableReason,
   browserWindowUnavailableReason,
@@ -68,7 +71,7 @@ import {
   openBrowserWindow,
 } from "../../../features/browser/browser-window-actions";
 import { stageSelectedElementsInComposer } from "../../../features/browser/element-composer-staging";
-import { isPickerPageUrl } from "../../../features/browser/picker-message-guard";
+import { isPickerPageUrl, type PickerPinStatus } from "../../../features/browser/picker-message-guard";
 import {
   useIframeWebview,
   type SelectedElement,
@@ -111,17 +114,19 @@ import {
   useBrowserTabFeedback,
   useIframeBrowserTabNotices,
   useNativeBrowserTabNotices,
+  useRemoteBrowserTabNotices,
 } from "../../../features/browser/browser-tab-notices";
 import {
   browserFramePermissionPolicy,
   useBrowserLeaveAsk,
   useIframeFrameAsks,
 } from "../../../features/browser/browser-frame-asks";
-import {
-  browserEscapeExitsDesignMode,
-  browserShortcutAllowed,
-} from "../../../features/browser/browser-shortcuts";
-import { forgetBrowserTabFavicon } from "../../../features/browser/browser-tab-favicon-store";
+import { browserShortcutAllowed } from "../../../features/browser/browser-shortcuts";
+import { askRemotePage, usePageComputer, useRemotePage, useRemotePagePicture, useRemotePagePlace, useRemotePageStill } from "../../../features/browser/use-remote-page";
+import { insteadOfPage, type InsteadOfPage, type PageComputer } from "../../../features/browser/remote-page-words";
+import { openPage } from "../open-page";
+import { forgetBrowserTabFavicon, showBrowserTabFavicon } from "../../../features/browser/browser-tab-favicon-store";
+import { browserFrameName } from "../../../features/browser/browser-frame-name";
 import { publishBrowserTabLoading } from "../../../features/browser/browser-tab-loading-store";
 import {
   AnnotateFrameLayer,
@@ -129,6 +134,11 @@ import {
   AnnotateToolbar,
   useAnnotateCardNotice,
 } from "../../../features/browser/annotate-ui";
+import { useDesignModeKeys } from "../../../features/browser/use-design-mode-keys";
+import type { AnnotatePoint } from "../../../features/browser/annotate-region";
+import { useRemotePicker, useStillPin, useStillPress, type StandingPicture } from "../../../features/browser/use-remote-picker";
+import { RemotePageMarks, RemotePageStillPicture } from "../../../features/browser/remote-page-still";
+import { useAddsToChat } from "../../../features/remote-hosts/adds-to-chat";
 import {
   useAnnotateSession,
   type AnnotateRegionHandlers,
@@ -140,7 +150,7 @@ import {
   useWorkspaceDispatch,
   type PendingComposerAppend,
 } from "../../../state/store";
-import { isShortcut, shortcutText, useShortcut, useShortcutText } from "../../../state/shortcuts";
+import { isShortcut, shortcutText, useShortcutText } from "../../../state/shortcuts";
 import {
   isExpectedElectron,
   nativeInvoke,
@@ -178,6 +188,7 @@ import {
   clearPreviewRuntimeForTab,
   consumePreviewNavigation,
   isPreviewRuntimeUrlForTab,
+  previewLogicalUrlForTab,
   previewNavigationForTab,
   previewNavigationDescriptor,
   previewRuntimeStateForTab,
@@ -240,6 +251,11 @@ export function BrowserTab(props: BrowserTabProps) {
   );
   const folder = props.scope ?? previewFolder ?? "";
   const cloudPreviews = useCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(folder)?.organizationId);
+  const elsewhere = usePagesElsewhere(folder);
+  if (!props.tab.browserConversationId && elsewhere !== false) {
+    // Before anything is known of its computer, nobody can tell where its pages belong.
+    return elsewhere ? <RemoteBrowserTab key={`${folder}/${props.tab.id}`} {...props} scope={folder} /> : <div className="bg-bg1 min-h-0 flex-1" />;
+  }
   if (!props.tab.browserConversationId && (props.tab.previewSource || isLoopbackUrl(normalizeBrowserUrl(props.tab.url ?? "") ?? "")) && isCloudWorkspace(folder) && !cloudPreviews) return null;
   if (
     !props.tab.browserConversationId &&
@@ -261,12 +277,269 @@ export function BrowserTab(props: BrowserTabProps) {
 function UnavailableBrowser({ folder }: { folder: string }) {
   return (
     <div className="bg-bg1 flex min-h-0 flex-1 flex-col">
-      <EmptyState icon={CloudOff} title={previewUnavailable(folder)}>
-        Local pages open in a Local workspace.
-      </EmptyState>
+      <PreviewsUnavailable title={previewUnavailable(folder)} />
     </div>
   );
 }
+
+function PreviewsUnavailable({ title }: { title: string | null }) {
+  return (
+    <EmptyState icon={CloudOff} title={title}>
+      Local pages open in a Local workspace.
+    </EmptyState>
+  );
+}
+
+/** Why a page of another computer isn't there, in the place of the page. */
+function InsteadOfRemotePage({ instead, computer, slow, retrying, onRetry }: {
+  instead: InsteadOfPage;
+  computer: PageComputer;
+  /** It has been asked for, and comes from that computer. */
+  slow: boolean;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  if (instead === "nothing") return slow ? <StillLoading name={computer.name} /> : null;
+  if ("failure" in instead) return <BrowserLoadFailureState copy={instead.failure} retrying={retrying} onRetry={onRetry} />;
+  return (
+    <div data-remote-page-state={instead.why} className="bg-bg1 absolute inset-0 flex flex-col">
+      {instead.why === "unavailable" ? <PreviewsUnavailable title={previewUnavailableWords(false)} /> : <EmptyState icon={Globe} role="status">{instead.words}</EmptyState>}
+    </div>
+  );
+}
+
+const SLOW_MS = 5_000;
+
+function StillLoading({ name }: { name: string }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return slow ? (
+    <div className="absolute inset-0 flex flex-col">
+      <EmptyState icon={Globe} role="status">{`Still loading from ${name}…`}</EmptyState>
+    </div>
+  ) : null;
+}
+
+/** A page of a workspace on another computer. Its own `localhost` is that computer: nothing in this tab ever leads to this Mac's. */
+function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
+  const dispatch = useWorkspaceDispatch();
+  const updateTab = useCallback(
+    (updates: Partial<Omit<WorkbenchTab, "id" | "type">>) => {
+      dispatch({ type: "UPDATE_WORKBENCH_TAB", id: tab.id, scope, updates });
+    },
+    [dispatch, scope, tab.id],
+  );
+  const electron = useNativeRuntime().ready;
+  const frameName = browserFrameName(tab.id, scope);
+  const computer = usePageComputer(scope);
+  const openLink = useCallback((url: string) => { openPage(scope, { url }); }, [scope]);
+  const { state, navigate, tell, signIn } = useRemotePage({
+    tab: frameName, folder: scope, url: normalizeBrowserUrl(tab.url ?? "") ?? "", reach: computer.reach, appearance: tab.appearance, openLink,
+  });
+  const { url, title, favicon, loading, arriving, stands } = state;
+  const floatKey = browserFloatKey(scope, tab.id);
+  const floatRequested = useBrowserTabFloating(floatKey);
+  const floatSlot = useBrowserFloatSlot(floatKey);
+  const floating = floatRequested && floatSlot !== null;
+  const floatResting = useBrowserFloatResting(floatKey);
+  const floatViewport = useBrowserFloatEntries(scope).find((entry) => entry.key === floatKey)?.viewport ?? { width: BROWSER_DEFAULT_WIDTH, height: BROWSER_DEFAULT_HEIGHT };
+  const noticeLayout = useBrowserNoticeLayout(useBrowserTabNoticeHost() ?? "");
+  const instead = url ? insteadOfPage(state, computer) : null;
+  const failure = instead && instead !== "nothing" && "failure" in instead ? instead.failure : null;
+
+  // Annotate begins on a page that is there, and is for somebody who may write in the chat its notes go to. As in this Mac's own
+  // tabs it stays on, and a note open, while the page is away.
+  const pageRef = useRef<HTMLDivElement>(null), rootRef = useRef<HTMLDivElement>(null);
+  const activeChatId = useWorkspaceStore((state) => state.activeChatId);
+  const annotates = useAddsToChat(activeChatId, "file", active);
+  const annotatable = isPickerPageUrl(url) && stands && instead === null, pickable = annotates && isPickerPageUrl(url) && !floating;
+  const pins = useRef({ event: (_event: AnnotatePinEvent) => {}, status: (_pins: PickerPinStatus[], _page?: string) => {} });
+  const regions = useRef<AnnotateRegionHandlers | null>(null), standsStill = useRef<StandingPicture | null>(null), lastBare = useRef(0), scrolled = useRef<AnnotatePoint | null>(null);
+  const picker = useRemotePicker(frameName, pageRef, state, standsStill, {
+    active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found, page) => pins.current.status(found, page),
+    onRegionDrag: (drag) => regions.current?.onRegionDrag(drag), onPageScroll: (scroll) => { scrolled.current = scroll; if (!standsStill.current) regions.current?.onPageScroll(scroll); },
+    onRegionsEscape: () => regions.current?.onRegionsEscape(), onRegionKey: (key) => regions.current?.onRegionKey(key),
+  });
+  const annotating = pickable && picker.designModeActive;
+  const annotate = useAnnotateSession({
+    scope, active, annotating, pageUrl: url, webview: picker, dispatch, onNavigate: navigate, keepsEdits: true,
+    tabFrame: () => rootRef.current?.closest("[data-workbench-frame]") ?? rootRef.current,
+  });
+  regions.current = annotate;
+  useAnnotateCardNotice(annotate);
+  const { designModeActive, setDesignMode } = picker, { closePinPreviewSoon } = annotate;
+  // A page that is gone doesn't say any more that the pointer left a pin.
+  useEffect(() => { if (!annotatable) closePinPreviewSoon(); }, [annotatable, closePinPreviewSoon]);
+  useEffect(() => { if (!pickable && designModeActive) setDesignMode(false); }, [pickable, designModeActive, setDesignMode]);
+  useDesignModeKeys({ enabled: active && pickable && (annotatable || annotating), on: picker.designModeActive, toggle: () => picker.setDesignMode(!picker.designModeActive), root: () => rootRef.current, escape: annotate.escape });
+
+  // The page lies above everything the window draws, so it steps aside for whatever of the app is in its place, and stands
+  // still under a note and under what is drawn on it.
+  const { note, pinPreview, onRegionDrag, onPageScroll } = annotate, [holds, hold] = useReducer((count: number, by: 1 | -1) => count + by, 0);
+  const noted = annotating && annotatable && !annotate.spaceHeld && (note?.open === true || pinPreview !== null || annotate.regions.length > 0 || holds > 0);
+  const visible = !!url && instead === null && (floating ? floatResting : active);
+  const { ready, picture: stillPicture, number, marks, scroll, stood, bare } = useRemotePageStill({ tab: frameName, wanted: noted, seen: visible, held: holds > 0 || annotate.regionMoving, hostRef: pageRef, onMarks: picker.onMarks });
+  const { shown, stood: still } = useRemotePagePlace({ tab: frameName, shown: visible && (floating || !noticeLayout.spread), aside: ready, hostRef: pageRef, width: floating ? floatViewport.width : undefined });
+  // A note stays open while its computer is away. What is moved in it then is cut from the last picture that the person saw.
+  if (still && marks) lastBare.current = number; else if (shown) lastBare.current = 0;
+  standsStill.current = still ? { number, bare } : instead && lastBare.current ? { number: 0, bare: async () => lastBare.current } : null;
+  useEffect(() => { if (still) stood(); }, [still, stood]);
+  // What is drawn over the picture is as far down as that is, and a drag that the page can't end any more is over.
+  useLayoutEffect(() => {
+    const now = still ? scroll : scrolled.current;
+    if (now) onPageScroll(now);
+  }, [still, scroll, onPageScroll]);
+  const idle = useRef(true);
+  idle.current = holds === 0;
+  useEffect(() => { if (still && idle.current) onRegionDrag({ phase: "cancel", rect: { x: 0, y: 0, width: 0, height: 0 }, scroll: { x: 0, y: 0 } }); }, [still, onRegionDrag]);
+  const lastPicture = useRemotePagePicture({ tab: frameName, page: stands && !arriving ? `${url}\u0000${loading}` : null, shown: shown || still });
+  const onPin = useStillPin({ hostRef: pageRef, rect: pinPreview?.rect ?? null, still: still && pinPreview !== null, stay: annotate.keepPinPreview, leave: annotate.closePinPreviewSoon });
+  pins.current = { event: annotate.onPinEvent, status: annotate.onPinsStatus };
+
+  const reload = useCallback(() => void tell("reload"), [tell]);
+  useRemoteBrowserTabNotices({
+    loadFailure: failure,
+    asks: state.signIn,
+    signIn,
+    trust: useCallback(() => void tell("trust").then((trusted) => { if (trusted) reload(); }), [reload, tell]),
+  });
+  useIframeFrameAsks({ electron, frameName, scope, pageUrl: url, reload, answer: answerRemotePagePermission });
+  useBrowserLeaveAsk(
+    state.holds !== false,
+    () => {
+      void tell("leave");
+      if (state.holds !== "tab") return;
+      forgetBrowserTabFavicon(frameName);
+      dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope });
+    },
+    () => void tell("stay"),
+  );
+  useBrowserOfflineNotice({ active, remotePage: stands && !isLoopbackUrl(url), failedOffline: failure?.kind === "offline", retry: reload });
+  const feedback = useBrowserTabFeedback();
+  // What is missing, and why, this tab says itself.
+  useWorkbenchStatusSource({ error: null, pending: loading, primary: true, hasContent: true }, url);
+
+  useEffect(() => {
+    publishBrowserTabLoading(frameName, loading);
+  }, [frameName, loading]);
+  useEffect(() => () => publishBrowserTabLoading(frameName, false), [frameName]);
+  useEffect(() => {
+    if (url) showBrowserTabFavicon(frameName, url, favicon);
+  }, [favicon, frameName, url]);
+  useEffect(() => {
+    if (!loading && url && url !== tab.url) updateTab({ url });
+  }, [loading, tab.url, updateTab, url]);
+  useEffect(() => {
+    if (!loading && title && title !== tab.title) updateTab({ title });
+  }, [loading, tab.title, title, updateTab]);
+  useEffect(() => () => dockBrowserTab(floatKey), [floatKey]);
+
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const toggleFloat = () => {
+    if (floatRequested) {
+      dockBrowserTab(floatKey);
+      return;
+    }
+    const body = bodyRef.current;
+    floatBrowserTab({ scope, tabId: tab.id, viewport: body ? { width: body.clientWidth, height: body.clientHeight } : null });
+    requestWorkbenchCollapse();
+  };
+  const startPageNavRef = useRef<BrowserStartPageNav | null>(null);
+  const covered = () => { if (visible && !shown && !still) dismissNativeBrowserOverlay(); };
+  const stillPress = useStillPress({ hostRef: pageRef, page: state.loaded, gone: !noted, hold, onRegionDrag, pageScroll: annotate.pageScroll, pressAt: picker.pressAt });
+  const pressed = (at: React.PointerEvent) => {
+    // Its picture also takes a press in the moment in which the page comes or goes.
+    if (!ready && (!shown || !stillPicture || annotate.spaceHeld)) return covered();
+    if (at.button !== 0 || !number) return;
+    if (pinPreview && onPin(at)) annotate.startEdit(pinPreview.note, pinPreview.rect);
+    else stillPress(at);
+  };
+  const page = (
+    <div
+      ref={pageRef}
+      className={cn("bg-bg1 absolute", floating ? "top-0 left-0" : annotating ? "inset-0.5" : "inset-0")}
+      style={floating ? { ...floatViewport, transform: "scale(var(--zeros-browser-float-scale, 1))", transformOrigin: "top left" } : undefined}
+      aria-label={tab.title}
+      onPointerDown={pressed}
+      onWheel={covered}
+    >
+      {instead !== null ? null : stillPicture ? <RemotePageStillPicture picture={stillPicture} still={still} />
+        : !shown && lastPicture ? <img data-browser-page-picture="" src={lastPicture} alt="" className={cn("absolute inset-0 size-full object-fill", still && "cursor-crosshair")} draggable={false} /> : null}
+      {stillPicture && marks && instead === null ? <RemotePageMarks marks={marks} /> : null}
+      {annotating ? <AnnotateFrameLayer session={annotate} around /> : null}
+      {instead ? <InsteadOfRemotePage instead={instead} computer={computer} slow={arriving && computer.reach === "here" && isLoopbackUrl(url)} retrying={arriving} onRetry={reload} /> : null}
+    </div>
+  );
+  const cardBand = visible && !floating ? noticeLayout.height : 0;
+
+  return (
+    <div ref={rootRef} className="bg-bg1 flex h-full min-h-0 flex-col">
+      <WorkbenchTabToolbar>
+        {annotating ? (
+          <AnnotateToolbar
+            session={annotate}
+            pageUrl={url}
+            electron={electron}
+            onLeave={() => picker.setDesignMode(false)}
+            canvasUnavailable="Canvas works on local pages"
+            onCanvas={() => {}}
+            canFloat={electron}
+            floating={false}
+            onFloat={toggleFloat}
+            onReload={reload}
+            deviceToolbar={false}
+            deviceToolbarUnavailable={BROWSER_WINDOW_PREVIEW_UNSUPPORTED}
+            onToggleDeviceToolbar={() => {}}
+            appearance={tab.appearance}
+            onAppearanceChange={(appearance) => updateTab({ appearance })}
+          />
+        ) : (
+        <BrowserChrome
+          webview={{
+            state: { currentUrl: url, canGoBack: state.back, canGoForward: state.forward, isLoading: loading, faviconDataUrl: favicon },
+            back: () => void tell("back"), forward: () => void tell("forward"), reload, stop: () => void tell("stop"), hardReload: () => void tell("hard-reload"),
+            designModeActive: picker.designModeActive, setDesignMode: picker.setDesignMode,
+          }}
+          elsewhere={{ name: url ? computer.name : null, reconnecting: computer.reach === "soon", annotates }}
+          displayUrl={url}
+          onNavigate={navigate}
+          electron={electron}
+          designModeAvailable={annotatable}
+          annotateNoteCount={annotate.notes.length}
+          localToolsEnabled={false}
+          canvasMode={false}
+          onToggleCanvasMode={() => {}}
+          floating={floatRequested}
+          canFloat={electron && !!url}
+          onToggleFloat={toggleFloat}
+          deviceToolbar={false}
+          deviceToolbarUnavailable={BROWSER_WINDOW_PREVIEW_UNSUPPORTED}
+          onToggleDeviceToolbar={() => {}}
+          windowUnavailable={browserWindowUnavailableReason({ url, scope })}
+          onOpenWindow={() => {}}
+          devToolsUnavailable={browserDevToolsUnavailableReason(url)}
+          onOpenDevTools={() => void askRemotePage({ do: "inspect", tab: frameName }).then((opened) => { if (!opened) feedback.error("Couldn't open DevTools for this page."); })}
+          appearance={tab.appearance}
+          onAppearanceChange={(appearance) => updateTab({ appearance })}
+          startPageNav={url ? undefined : startPageNavRef}
+          onRequestClear={() => {}}
+        />
+        )}
+      </WorkbenchTabToolbar>
+      <div ref={bodyRef} className="relative min-h-0 flex-1 overflow-hidden">
+        {url ? null : <BrowserStartPage scope={scope} active={active} onOpen={navigate} navRef={startPageNavRef} />}
+        {floating ? <FloatingPreviewPlaceholder onDock={() => dockBrowserTab(floatKey)} /> : null}
+        {url ? (floating ? createPortal(page, floatSlot) : page) : null}
+      </div>
+      {cardBand > 0 ? <div aria-hidden="true" data-browser-card-band="" className="bg-bg1 shrink-0" style={{ height: cardBand }} /> : null}
+    </div>
+  );
+}
+
+const answerRemotePagePermission = (answer: { id: string; allow: boolean; kinds: readonly string[] }) => askRemotePage({ do: "permission", ...answer });
 
 /** The workbench and agent share one Electron WebContentsView. Attaching moves
  * that view from its hidden parking window into this exact rectangle; it does
@@ -509,7 +782,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["data-state", "role", "style"],
+      attributeFilter: ["data-state", "role", "style", "aria-hidden"],
     });
     window.addEventListener("resize", refresh);
     const unlistenIntent = listenForNativeSurfaceOverlayIntent((open) => {
@@ -1198,12 +1471,12 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     (entry) => entry.key === floatKey,
   )?.viewport;
   const live = active || floating;
-  const frameName = `zeros-browser-${tab.id}`;
+  const frameName = browserFrameName(tab.id, scope);
   // Annotate (features/browser/use-annotate-session.ts) is set up below, once
   // Canvas mode is known; these refs hand it the page's pin messages.
   const annotateLiveRef = useRef(false);
   const annotatePinRef = useRef<(event: AnnotatePinEvent) => void>(() => {});
-  const annotatePinsStatusRef = useRef<(pins: Array<{ id: string; found: boolean }>) => void>(() => {});
+  const annotatePinsStatusRef = useRef<(pins: PickerPinStatus[], page?: string) => void>(() => {});
   const annotateRegionRef = useRef<AnnotateRegionHandlers | null>(null);
   const webview = useIframeWebview({
     initialUrl: initialFrameUrl,
@@ -1212,7 +1485,8 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     trustedPreviewOrigin: previewRuntime?.origin,
     livePicks: annotateLiveRef.current,
     onPinEvent: (event) => annotatePinRef.current(event),
-    onPinsStatus: (pins) => annotatePinsStatusRef.current(pins),
+    // A preview says its runtime's address. The notes know the tab's.
+    onPinsStatus: (pins, page) => annotatePinsStatusRef.current(pins, page && (previewLogicalUrlForTab(tab.id, page) ?? page)),
     onRegionDrag: (drag) => annotateRegionRef.current?.onRegionDrag(drag),
     onPageScroll: (scroll) => annotateRegionRef.current?.onPageScroll(scroll),
     onRegionsEscape: () => annotateRegionRef.current?.onRegionsEscape(),
@@ -1629,37 +1903,20 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     webview.state.title,
   ]);
 
-  // The Design Mode key toggles it here for the active tab. With focus inside the
-  // iframe, the picker forwards the chord as `zeros:picker:toggle-request` to
-  // that tab's own listener (use-iframe-webview.ts).
-  useShortcut("browser-design-mode", () => webview.setDesignMode(!webview.designModeActive), {
-    enabled: active && designModeEnabled,
-    // Text fields keep the chord.
-    when: browserShortcutAllowed,
-  });
-
   const annotateEscapeRef = useRef<() => void>(() => {});
-  // The first Escape dismisses the chip (ElementChip stops propagation); the next
-  // exits Design Mode. The picker handles Escape inside the iframe; this covers
-  // focus left in the React shell, but only on this tab: Esc in a text field,
-  // another pane, or one that closed a menu leaves Design Mode on.
-  useEffect(() => {
-    if (!active || !designModeEnabled || !webview.designModeActive) return;
-    const handler = (e: KeyboardEvent) => {
-      const root = tabRootRef.current;
-      const tabFrame = root?.closest("[data-workbench-frame]") ?? root;
-      if (browserEscapeExitsDesignMode(e, tabFrame ?? null)) {
-        // ElementChip stops propagation on its own Escape, so if
-        // this fires the chip is already gone (or was never up).
-        e.preventDefault();
-        // Annotate steps back one layer at a time: note, picks, mode.
-        if (annotateLiveRef.current) annotateEscapeRef.current();
-        else webview.setDesignMode(false);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [active, designModeEnabled, webview.designModeActive, webview]);
+  useDesignModeKeys({
+    enabled: active && designModeEnabled,
+    on: webview.designModeActive,
+    toggle: () => webview.setDesignMode(!webview.designModeActive),
+    root: () => tabRootRef.current,
+    escape: () => {
+      // ElementChip stops propagation on its own Escape, so if
+      // this fires the chip is already gone (or was never up).
+      // Annotate steps back one layer at a time: note, picks, mode.
+      if (annotateLiveRef.current) annotateEscapeRef.current();
+      else webview.setDesignMode(false);
+    },
+  });
 
   const hasUrl = Boolean(webview.state.currentUrl || safeTabUrl);
   const frameSrc = hasUrl
@@ -2778,8 +3035,14 @@ function BrowserLoadFailureState({
   );
 }
 
+type BrowserChromePage = Pick<ReturnType<typeof useIframeWebview>, "back" | "forward" | "reload" | "stop" | "hardReload" | "designModeActive" | "setDesignMode"> & {
+  state: Pick<ReturnType<typeof useIframeWebview>["state"], "currentUrl" | "canGoBack" | "canGoForward" | "isLoading" | "faviconDataUrl">;
+};
+
 interface BrowserChromeProps {
-  webview: ReturnType<typeof useIframeWebview>;
+  webview: BrowserChromePage;
+  /** The page is another computer's: its name stands in the address field, and what this Mac alone can do is left out. */
+  elsewhere?: { name: string | null; reconnecting: boolean; annotates: boolean };
   displayUrl: string;
   onNavigate: (url: string) => void;
   electron: boolean;
@@ -2815,8 +3078,9 @@ interface BrowserChromeProps {
   startPageNav?: React.MutableRefObject<BrowserStartPageNav | null>;
 }
 
-function BrowserChrome({
+export function BrowserChrome({
   webview,
+  elsewhere,
   displayUrl,
   onNavigate,
   electron,
@@ -2856,6 +3120,7 @@ function BrowserChrome({
   const [focused, setFocused] = useState(false);
   const addressAtRest =
     !focused && address === displayUrl ? browserAddressParts(address) : null;
+  const needed = elsewhere ? browserAddressParts(displayUrl) : null;
 
   // Sync the address to the webview's canonical URL when the user isn't editing.
   // Without this guard, an internal navigation would yank the cursor
@@ -2882,6 +3147,41 @@ function BrowserChrome({
       inputRef.current?.blur();
     },
     [address, displayUrl, feedback, onNavigate, reload, startPageNav, state.currentUrl],
+  );
+
+  const field = (
+    <>
+      <input
+        ref={inputRef}
+        type="text"
+        value={address}
+        onChange={(e) => setAddress(e.target.value)}
+        onFocus={(e) => {
+          setFocused(true);
+          e.currentTarget.select();
+        }}
+        onBlur={() => {
+          setFocused(false);
+        }}
+        onKeyDown={(e) => {
+          // ↑ ↓ move the start page's highlighted server (frame 02).
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          if (address.trim() || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+          if (startPageNav?.current?.move(e.key === "ArrowDown" ? 1 : -1)) e.preventDefault();
+        }}
+        placeholder={electron ? "Search or enter URL" : "Mac app only"}
+        disabled={!electron}
+        spellCheck={false}
+        autoCorrect="off"
+        autoCapitalize="off"
+        aria-label="Browser URL"
+        className={cn(
+          "text-fg1 placeholder:text-fg3 w-full min-w-0 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed",
+          addressAtRest && "text-transparent",
+        )}
+      />
+      {addressAtRest && <BrowserAddressAtRest parts={addressAtRest} />}
+    </>
   );
 
   return (
@@ -2949,38 +3249,40 @@ function BrowserChrome({
               aria-hidden="true"
             />
           )}
-          <span className="relative flex min-w-0 flex-1">
-  <input
-              ref={inputRef}
-              type="text"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              onFocus={(e) => {
-                setFocused(true);
-                e.currentTarget.select();
-              }}
-              onBlur={() => {
-                setFocused(false);
-              }}
-              onKeyDown={(e) => {
-                // ↑ ↓ move the start page's highlighted server (frame 02).
-                if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-                if (address.trim() || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
-                if (startPageNav?.current?.move(e.key === "ArrowDown" ? 1 : -1)) e.preventDefault();
-              }}
-              placeholder={electron ? "Search or enter URL" : "Mac app only"}
-              disabled={!electron}
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              aria-label="Browser URL"
-              className={cn(
-                "text-fg1 placeholder:text-fg3 w-full min-w-0 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed",
-                addressAtRest && "text-transparent",
-              )}
-            />
-            {addressAtRest && <BrowserAddressAtRest parts={addressAtRest} />}
-          </span>
+          {elsewhere ? (
+            // The port and the start of the path come first. A name that doesn't fit beside them
+            // goes to a second line, which isn't seen. That it reconnects always is.
+            <span className={cn("-mr-1 flex h-5 min-w-0 flex-1 overflow-hidden", !elsewhere.reconnecting && "flex-wrap")}>
+              <span className="relative h-5 min-w-0 grow">
+                <span
+                  aria-hidden="true"
+                  className="invisible flex min-w-24 text-xs whitespace-nowrap"
+                >
+                  <span className="shrink-0">{needed?.host}</span>
+                  <span className="max-w-16 truncate">{needed?.path}</span>
+                </span>
+                <span className="absolute inset-0 flex items-center">
+                  <span className="relative flex min-w-0 flex-1">{field}</span>
+                </span>
+              </span>
+              {elsewhere.name ? (
+                <span className={cn("flex pl-2", elsewhere.reconnecting ? "max-w-full shrink-0" : "max-w-max min-w-0 grow-999 basis-12")}>
+                  <span
+                    role="status"
+                    data-browser-computer=""
+                    className={cn(
+                      "bg-selected-bg max-w-40 min-w-0 truncate rounded-sm px-1.5 text-3xxs leading-5",
+                      elsewhere.reconnecting ? "text-yellow-text" : "text-fg3",
+                    )}
+                  >
+                    {elsewhere.reconnecting ? "Reconnecting" : elsewhere.name}
+                  </span>
+                </span>
+              ) : null}
+            </span>
+          ) : (
+            <span className="relative flex min-w-0 flex-1">{field}</span>
+          )}
         </div>
       </form>
 
@@ -2988,13 +3290,15 @@ function BrowserChrome({
           button does not shift. */}
       {/* Annotate (Design mode outside Canvas): unavailable without a web page,
           with the reason as its tooltip. */}
-      <AnnotateToggleButton
-        active={designModeActive}
-        available={designModeAvailable}
-        disabled={!electron || floating}
-        noteCount={annotateNoteCount}
-        onToggle={() => setDesignMode(!designModeActive)}
-      />
+      {elsewhere?.annotates === false ? null : (
+        <AnnotateToggleButton
+          active={designModeActive}
+          available={designModeAvailable}
+          disabled={!electron || floating}
+          noteCount={annotateNoteCount}
+          onToggle={() => setDesignMode(!designModeActive)}
+        />
+      )}
       {localToolsEnabled && (
         <Tooltip label="Canvas mode" shortcut={"⌘\\"}>
           <IconButton
@@ -3080,11 +3384,11 @@ function BrowserChrome({
             onAppearanceChange={onAppearanceChange}
           />
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => onRequestClear("cookies")}>
+          <DropdownMenuItem onSelect={() => onRequestClear("cookies")} disabledReason={elsewhere ? BROWSER_WINDOW_PREVIEW_UNSUPPORTED : null}>
             <Cookie aria-hidden="true" />
             Clear cookies…
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => onRequestClear("cache")}>
+          <DropdownMenuItem onSelect={() => onRequestClear("cache")} disabledReason={elsewhere ? BROWSER_WINDOW_PREVIEW_UNSUPPORTED : null}>
             <Database aria-hidden="true" />
             Clear cache…
           </DropdownMenuItem>

@@ -104,3 +104,23 @@ it("sends search hit senders only to sessions speaking authority", () => {
   expect(readForSession(request, read, true, true)).toEqual({ ok: true, result: { hits: [hit, hit] } });
   expect(readForSession(request, read, true, true, true)).toEqual(read);
 });
+
+it("keeps live, replay, snapshot and window bytes unchanged without negotiated interruption reasons", () => {
+  const event = { ...base, kind: "done", stopReason: "interrupted" } as const;
+  const entry = { ...at, seq: 3, kind: "done", stopReason: "interrupted" } as const;
+  const gap = { ...at, seq: 2, kind: "gap", missing: 1 };
+  const coded = { ...event, interruption: "restart" } as const;
+  const window = { chatId: "c", entries: [gap, { ...entry, interruption: "recovered" }] };
+  for (const agents of [false, true]) {
+    const stopReason = agents ? "interrupted" : "cancelled";
+    const earlier = { chatId: "c", entries: [gap, { ...entry, stopReason }] };
+    expect(JSON.stringify(eventForSession(coded, true, agents))).toBe(JSON.stringify({ ...event, stopReason }));
+    expect(JSON.stringify(snapshotForSession({ transcripts: [window] }, true, agents))).toBe(JSON.stringify({ transcripts: [earlier] }));
+    expect(JSON.stringify(readForSession({ operation: "messages.window" }, { ok: true, result: window }, true, agents)))
+      .toBe(JSON.stringify({ ok: true, result: earlier }));
+  }
+  expect(eventForSession(coded, true, true, true, { interruptions: true })).toEqual(coded);
+  expect(snapshotForSession({ transcripts: [window] }, true, true, true, undefined, true)).toEqual({ transcripts: [window] });
+  expect(readForSession({ operation: "messages.window" }, { ok: true, result: window }, true, true, true, true, true))
+    .toEqual({ ok: true, result: window });
+});

@@ -315,7 +315,8 @@ function markCallouts(html: string): string {
 
 export type MarkdownSegment =
   | { type: "html"; html: string; formulas?: SegmentFormulas }
-  | { type: "code"; lang: string; code: string };
+  /** `open`: its closing fence hasn't come. */
+  | { type: "code"; lang: string; code: string; open?: true };
 
 /** A segment's `html` shows its formulas as code. This is what it takes to
  *  draw them instead, once formula-drawing.ts is loaded (drawFormulas). */
@@ -378,7 +379,7 @@ function closedFence(raw: string): boolean {
   const opening = /^ {0,3}(`{3,}|~{3,})[^\n]*\n/.exec(raw);
   if (!opening) return false;
   const fence = opening[1];
-  return new RegExp(`\\n {0,3}${fence[0]}{${fence.length},}[ \\t]*$`).test(raw);
+  return new RegExp(`\\n {0,3}${fence[0]}{${fence.length},}[ \\t]*\\n?$`).test(raw);
 }
 
 function markdownSegmentInput(text: string): string {
@@ -399,6 +400,16 @@ export function renderMarkdownSegments(
 ): MarkdownSegment[] {
   if (!text) return [];
   return renderMarkdownTokenSegments(lexSegments(markdownSegmentInput(text), breaks, formulas, live), fileLink);
+}
+
+/** The code blocks among the segments, without rendering any of the text. */
+export function codeBlocks(text: string): { lang: string; code: string }[] {
+  return marked.lexer(markdownSegmentInput(text)).flatMap((token) => token.type === "code" ? [codeSegment(token)] : []);
+}
+
+function codeSegment(token: Token) {
+  const { lang, text } = token as Tokens.Code;
+  return { type: "code" as const, lang: typeof lang === "string" ? lang.trim() : "", code: text ?? "" };
 }
 
 function lexSegments(input: string, breaks: boolean, formulas: boolean, live: boolean): TokensList {
@@ -429,9 +440,8 @@ function renderMarkdownTokenSegments(tokens: TokensList, fileLink?: FileLink): M
     if (tok.type === "code") {
       flushProse();
       segments.push({
-        type: "code",
-        lang: typeof tok.lang === "string" ? tok.lang.trim() : "",
-        code: tok.text ?? "",
+        ...codeSegment(tok),
+        ...(tok.codeBlockStyle === "indented" || closedFence(tok.raw) ? {} : { open: true as const }),
       });
     } else {
       prose.push(tok);

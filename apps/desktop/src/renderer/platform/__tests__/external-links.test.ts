@@ -12,8 +12,13 @@ import { ReviewCommentPreviewDialog } from "../../features/code-review/review-co
 import { ToolMarkdownResource } from "../../features/agent/renderers/tool-markdown-resource";
 import * as hosts from "../bridge/remote-host-bridge";
 import { registerWorkspaceLinks, WorkspaceLinkFolder } from "../workspace-link-origin";
+import { setRemoteRouter, type RemoteRouter } from "../bridge/remote-router";
+import { useWorkspaceStore } from "../../state/workspace-store";
 import { toast } from "../../shared/ui/primitives/elements/toast";
 import { externalLinkActivation, installExternalLinkRouter } from "../external-links";
+import * as app from "../app";
+import { activateTerminalLink } from "../../shell/terminal/terminal-links";
+import { useOpenChatPreviewInWorkbench } from "../../shell/workbench/use-open-browser";
 
 let opened: string[] = [];
 let deferred: Array<() => void> = [];
@@ -280,6 +285,72 @@ describe("workspace links in tabs and transcripts", () => {
     expect(opened).toEqual([]);
     expect(toast.info).toHaveBeenCalledWith("localhost runs on the cloud machine",
       expect.objectContaining({ description: "Previews aren’t available in cloud workspaces yet" }));
+  });
+
+  it("opens the address of a computer that offers its pages in that workspace's Browser, and never on this one", () => {
+    install(true);
+    setRemoteRouter({ opensPages: folder => folder === remote } as RemoteRouter);
+    const { dispatch } = useWorkspaceStore.getState();
+    try {
+      const { anchor, label } = link("http://localhost:5173/cart", { target: "_blank" });
+      const tabs = () => (useWorkspaceStore.getState().workbenchByScope[remote]?.tabs ?? []).filter(tab => tab.type === "browser");
+      registerWorkspaceLinks(anchor, remote);
+      press(label);
+      press(label, { metaKey: true });
+      press(label, { type: "auxclick", button: 1 });
+      expect(tabs()).toMatchObject([{ url: "http://localhost:5173/cart" }]);
+      expect([opened, vi.mocked(toast.info).mock.calls]).toEqual([[], []]);
+      // A public one goes where it went.
+      anchor.href = "https://example.org/";
+      press(label);
+      expect([opened, tabs().length]).toEqual([["https://example.org/"], 1]);
+      // And of a computer that doesn't, the same words as before.
+      anchor.href = "http://localhost:5173/";
+      registerWorkspaceLinks(anchor, remote.replace("1111", "3333"));
+      press(label);
+      expect(toast.info).toHaveBeenCalledOnce();
+    } finally {
+      for (const tab of useWorkspaceStore.getState().workbenchByScope[remote]?.tabs ?? []) if (tab.type === "browser") dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope: remote });
+      setRemoteRouter(null);
+    }
+  });
+  // As servers print them. In a browser they lead to the computer it runs on.
+  it.each(["http://[::]:8000/", "http://[::ffff:127.0.0.1]:8000/", "http://[::ffff:0.0.0.0]:8000/", "http://0.0.0.0:8000/"])("never opens %s of another computer or of the cloud here, from a chat, its menu or a terminal", async url => {
+    let choose!: (url: string) => void;
+    vi.stubGlobal("__ZEROS_NATIVE__", { on: (name: string, handler: typeof choose) => { if (name === "open-loopback-link") choose = handler; return () => {}; } });
+    install(true);
+    const inOwnBrowser = vi.spyOn(app, "shellOpenUrl").mockResolvedValue(undefined);
+    setRemoteRouter({ opensPages: folder => folder === remote } as RemoteRouter);
+    const { dispatch } = useWorkspaceStore.getState(), older = remote.replace("1111", "3333");
+    const tabs = () => (useWorkspaceStore.getState().workbenchByScope[remote]?.tabs ?? []).filter(tab => tab.type === "browser").map(tab => tab.id);
+    const close = () => { const all = tabs(); for (const id of all) dispatch({ type: "REMOVE_WORKBENCH_TAB", id, scope: remote }); return all.length; };
+    const { anchor, label } = link(url, { target: "_blank" });
+    let openPreview!: ReturnType<typeof useOpenChatPreviewInWorkbench>;
+    const root = createRoot(document.createElement("div"));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    await act(() => root.render(h(() => { openPreview = useOpenChatPreviewInWorkbench(); return null; })));
+    const ways = (folder: string) => [
+      () => { registerWorkspaceLinks(anchor, folder); press(label, { metaKey: true }); },
+      () => { registerWorkspaceLinks(anchor, folder); label.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); choose(anchor.href); },
+      () => activateTerminalLink(folder, new MouseEvent("click", { metaKey: true }), url),
+      () => { expect(openPreview(folder, url)).toBe(true); },
+    ];
+    try {
+      for (const open of ways(remote)) { open(); expect(close()).toBe(1); }
+      expect(toast.info).not.toHaveBeenCalled();
+      for (const folder of [older, cloud]) for (const open of ways(folder)) { vi.mocked(toast.info).mockClear(); open(); expect(toast.info).toHaveBeenCalledOnce(); }
+      expect([opened, inOwnBrowser.mock.calls]).toEqual([[], []]);
+      // Local opens them where it did.
+      registerWorkspaceLinks(anchor, "/local");
+      press(label, { metaKey: true });
+      activateTerminalLink("/local", new MouseEvent("click", { metaKey: true }), url);
+      expect([opened, inOwnBrowser.mock.calls]).toEqual([[anchor.href], [[url]]]);
+    } finally {
+      close();
+      setRemoteRouter(null);
+      inOwnBrowser.mockRestore();
+      await act(() => root.unmount());
+    }
   });
 
   it("uses the originating workspace when Open link is chosen after a switch", () => {

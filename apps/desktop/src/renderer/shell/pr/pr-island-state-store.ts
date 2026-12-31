@@ -25,6 +25,10 @@ let version = 0;
 
 const STORAGE_KEY = "zeros.pr-island.kinds.v1";
 const kinds = new Map<string, string>();
+/** When the look at GitHub behind a kind began, in this session. */
+const lookedAt = new Map<string, number>();
+/** Pull requests whose bar is on screen: it follows every local edit, so the row is its own. */
+const onScreen = new Map<string, number>();
 const listeners = new Set<() => void>();
 const MAX_KINDS = 128;
 
@@ -78,6 +82,7 @@ registerPrWorkspaceCacheForget((workspaceId) => {
   for (const key of kinds.keys()) {
     if (!key.startsWith(prefix)) continue;
     kinds.delete(key);
+    lookedAt.delete(key);
     changed = true;
   }
   if (!changed) return;
@@ -90,14 +95,53 @@ function ownerKey(workspaceId: string, prNumber: number): string {
   return `${workspaceId}#${prNumber}`;
 }
 
+/** Zero for a time from before the computer's clock was set back. */
+function lastLook(key: string): number {
+  const at = lookedAt.get(key) ?? 0;
+  return at > Date.now() ? 0 : at;
+}
+
 /** Record the island's currently derived state kind for a workspace (null
- *  clears it — e.g. the PR number changed and nothing is derived yet). */
+ *  clears it — e.g. the PR number changed and nothing is derived yet). `look`:
+ *  when the look at GitHub behind it began, for a pull request the engine reads
+ *  too. What isn't derived, only remembered, never replaces what a look said. */
 export function publishPrIslandKind(
   workspaceId: string,
   prNumber: number,
   kind: string | null,
+  look?: { at: number; derived: boolean },
 ): void {
   const key = ownerKey(workspaceId, prNumber);
+  if (look) {
+    if (!look.derived && lastLook(key) > 0) return;
+    lookedAt.set(key, Math.max(look.at, lastLook(key)));
+  }
+  write(key, kind);
+}
+
+/** The same from the engine's reading, for a row whose bar isn't on screen. An earlier look never replaces a later one. */
+export function publishPrReadingKind(workspaceId: string, prNumber: number, kind: string, at: number): void {
+  const key = ownerKey(workspaceId, prNumber);
+  if (onScreen.has(key) || at < lastLook(key)) return;
+  lookedAt.set(key, at);
+  write(key, kind);
+}
+
+/** Keeps the row to the bar on screen until the returned function runs. */
+export function holdPrIslandKind(workspaceId: string, prNumber: number): () => void {
+  const key = ownerKey(workspaceId, prNumber);
+  onScreen.set(key, (onScreen.get(key) ?? 0) + 1);
+  return () => {
+    const bars = onScreen.get(key)! - 1;
+    if (bars > 0) onScreen.set(key, bars);
+    else onScreen.delete(key);
+  };
+}
+export function isPrIslandKindHeld(workspaceId: string, prNumber: number): boolean {
+  return onScreen.has(ownerKey(workspaceId, prNumber));
+}
+
+function write(key: string, kind: string | null): void {
   const prev = kinds.get(key);
   if (kind == null) {
     if (prev === undefined) return;
@@ -111,6 +155,7 @@ export function publishPrIslandKind(
       const oldest = kinds.keys().next().value as string | undefined;
       if (oldest === undefined) break;
       kinds.delete(oldest);
+      lookedAt.delete(oldest);
     }
   }
   persist();
@@ -151,6 +196,8 @@ export function usePrIslandKind(
 
 export function resetPrIslandKindsForTesting(): void {
   kinds.clear();
+  lookedAt.clear();
+  onScreen.clear();
   try {
     storage()?.removeItem(STORAGE_KEY);
   } catch {

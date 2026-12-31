@@ -72,7 +72,6 @@ export async function runDesignSavedEditingOwnerAdmissionSmoke({ page, check }) 
       let previous;
       if (entry !== "cold") {
         await control.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`, { waitUntil: "networkidle" });
-        await openLayersDrawer(control);
         await control.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').waitFor();
         previous = await control.evaluate(async () => {
           const { captureDesignPageOwner } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
@@ -82,7 +81,6 @@ export async function runDesignSavedEditingOwnerAdmissionSmoke({ page, check }) 
         expect(previous.pageId).toBe("main");
       }
       await control.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?selectionReferences`, { waitUntil: "networkidle" });
-      await openLayersDrawer(control);
       await control.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').waitFor();
       const resolved = await control.evaluate(async (entry) => {
         const { captureDesignPageOwner, useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
@@ -99,6 +97,9 @@ export async function runDesignSavedEditingOwnerAdmissionSmoke({ page, check }) 
       expect(resolved.directoryId).toBe("design_harness");
       expect(resolved.pageId).toBe("main");
       if (previous) expect(resolved.revision).toBe(previous.revision);
+      // The marquee starts on empty canvas. A floating Layers card would
+      // own the press if it covered the bottom-left corner of the frame.
+      await expect(control.locator("[data-design-sidebar-panel]")).toHaveCount(0);
       const home = await control.locator('[data-design-frame="home.html"]').boundingBox();
       const pricing = await control.locator('[data-design-frame="pricing.html"]').boundingBox();
       await control.mouse.move(home.x - 12, home.y + home.height + 20);

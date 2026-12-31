@@ -132,11 +132,13 @@ describe("a controller's session capabilities", () => {
   });
 
   it("names more than eight in two announcements, sent together, and does without the second on a computer from before", async () => {
-    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(["questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus"]);
+    const second = ["questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus", "question-notes", "interruptions"];
+    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(second);
+    expect(second.length).toBeLessThanOrEqual(REMOTE_SESSION_CAPABILITIES_AT_ONCE);
     const { h, sent, connect } = await setup();
     const session = await connect({ announce: APP_SESSION_CAPABILITIES });
     expect(capabilityReads(sent).map(frame => (frame.request as { params: { announce: string[] } }).params.announce))
-      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), ["questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus"]]);
+      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), second]);
     expect(session.agentSessions).toBe(true);
     expect(h.transport.showsQuestions(() => true)).toBe(true);
     session.close();
@@ -166,6 +168,29 @@ describe("a controller's session capabilities", () => {
     expect(sent).toHaveLength(before);
     expect(await session.answer(target, { answers: [{ choices: [1] }, { choices: [0, 1] }] })).toEqual({ ok: true, result: { answered: true } });
     expect(h.port.answers).toEqual([{ providerRequestId: "ask", response: { answers: [{ choices: [1] }, { choices: [0, 1] }] } }]);
+  });
+
+  it.each([true, false])("sends notes in the form the computer accepts (separate notes %s)", async separate => {
+    const { h, sent, connect } = await setup({ host: { sessionCapabilities: separate ? undefined : ["questions"] } });
+    const events: RemoteHostEventView[] = [];
+    const session = await connect({ announce: APP_SESSION_CAPABILITIES, onEvent: event => events.push(event) });
+    const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    const chatId = crypto.randomUUID();
+    await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
+    const { turnId } = (await session.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go" })).result as { turnId: string };
+    const question = { prompt: "Which?", choices: [{ label: "A" }, { label: "Postgres" }], several: false, other: true };
+    h.port.open.set("ask", { turnId, kind: "question" });
+    h.port.emit({ kind: "question", turnId, providerRequestId: "ask", prompt: "As text", questions: [question, { ...question, several: true }] });
+    await expect.poll(() => events.at(-1)).toMatchObject({ kind: "question", questions: [question, { ...question, several: true }] });
+    const { requestId, resolverEpoch } = events.at(-1) as Extract<RemoteHostEventView, { kind: "question" }>;
+    const target = { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch, turnId, kind: "question" }, before = sent.length;
+    const many = { choices: [1, 0], text: "except logs" }, one = { choices: [1], text: "only for new tables" };
+    expect(await session.answer(target, { answers: [{ choices: [1], text: "x".repeat(4087) }, many] })).toEqual({ ok: false, reason: "invalid-request" });
+    expect(sent).toHaveLength(before);
+    expect(await session.answer(target, { answers: [one, many] })).toMatchObject({ ok: true });
+    expect(h.port.answers).toEqual([{ providerRequestId: "ask", response: { answers: [
+      separate ? one : { choices: [], text: "Postgres, only for new tables" }, many,
+    ] } }]);
   });
 
   it("sends only a choice that the request has, and shows choices only where the person may take them", async () => {
@@ -789,4 +814,22 @@ it.each(["silent", "unavailable", "renewed", "daily"])("drops the last good mont
     expect(notices).toHaveBeenLastCalledWith(undefined);
     expect(!!host["transfers"]).toBe(mode === "daily");
   } finally { await requests.stop(); vi.useRealTimers(); }
+});
+
+it.each(["older app", "older host", "both current"])("negotiates interruptions for live and recorded replies with %s", async versions => {
+  const { h, connect } = await setup(versions === "older host" ? { host: { sessionCapabilities: ["agent-sessions"] } } : {});
+  const events: RemoteHostEventView[] = [];
+  const session = await connect({ announce: versions === "older app" ? ["agent-sessions"] : APP_SESSION_CAPABILITIES, onEvent: e => events.push(e) });
+  const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const chatId = crypto.randomUUID(), dest = workspaceDestination(workspaceId);
+  await session.operate("chats.upsert", dest, { chat: { chatId } });
+  const { turnId } = (await session.operate("AGENT_PROMPT", dest, { chatId, prompt: "go" })).result as { turnId: string };
+  h.adapter.stopQueuedTurns();
+  h.port.emit({ kind: "done", turnId, stopReason: "cancelled" });
+  await expect.poll(() => events.at(-1)?.kind).toBe("done");
+  const end = { kind: "done", turnId, stopReason: "interrupted", ...(versions === "both current" && { interruption: "restart" }) };
+  expect(events.at(-1)).toEqual({ ...end, chatId, workspaceId });
+  const window = await session.read("messages.window", dest, { chatId });
+  const last = (window.result as { entries: object[] }).entries.at(-1);
+  expect(last).toEqual({ ...end, seq: expect.any(Number), recordedAt: expect.any(Number) });
 });

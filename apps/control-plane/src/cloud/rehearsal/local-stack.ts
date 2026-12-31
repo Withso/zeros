@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { RehearsalFailure, type Switch } from "./contract.js";
 import type { RehearsalTarget } from "./live.js";
 
-/** The switch names a Dev stack records (profile.mjs CLOUD_V2_SWITCHES) and the rehearsal's switch each turns on. */
+/** The switch names a Dev stack records and the rehearsal's switch each turns on. */
 export const STACK_SWITCHES: Readonly<Record<string, Switch>> = Object.freeze({
   CLOUD_V2_READY_COPIES_ENABLED: "projects", CLOUD_V2_PERSONAL_CLOUD_ENABLED: "personal", CLOUD_V2_RETENTION_ENABLED: "retention",
 });

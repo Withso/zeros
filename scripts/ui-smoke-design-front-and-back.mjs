@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): ] brings what is
+// The new Design tab: ] brings what is
 // selected to the front, [ sends it to the back.
 // DESIGN_STACK_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";

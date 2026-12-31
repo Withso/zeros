@@ -31,7 +31,7 @@ export class SendQueue<T extends { bubbleId: string; sendWhilePaused?: boolean }
   string,
   T[]
 > {
-  private readonly paused = new Map<string, QueuePauseReason | undefined>();
+  private readonly paused = new Map<string, { reason?: QueuePauseReason; failedSend?: symbol }>();
   private readonly sending = new Map<string, Set<string>>();
   /** Called after a chat's entries, in-flight claims or pause change, so a durable
    * copy can follow the queue without every caller remembering to save. */
@@ -43,11 +43,12 @@ export class SendQueue<T extends { bubbleId: string; sendWhilePaused?: boolean }
     return this;
   }
 
-  pause(chatId: string, reason?: QueuePauseReason): void {
+  pause(chatId: string, reason?: QueuePauseReason, failedSend?: symbol): void {
     // A second Stop also stops an edit still waiting for its session.
     for (const entry of this.get(chatId) ?? []) delete entry.sendWhilePaused;
-    if (this.paused.has(chatId) && this.paused.get(chatId) === reason) return;
-    this.paused.set(chatId, reason);
+    const current = this.paused.get(chatId);
+    if (current && current.reason === reason && current.failedSend === failedSend) return;
+    this.paused.set(chatId, { reason, failedSend });
     this.onChange?.(chatId);
   }
   resume(chatId: string): boolean {
@@ -56,10 +57,16 @@ export class SendQueue<T extends { bubbleId: string; sendWhilePaused?: boolean }
     return true;
   }
   pauseReason(chatId: string): QueuePauseReason | undefined {
-    return this.paused.get(chatId);
+    return this.paused.get(chatId)?.reason;
+  }
+  pausedBy(chatId: string, send: symbol): boolean {
+    return this.paused.get(chatId)?.failedSend === send;
   }
   isPaused(chatId: string): boolean {
     return this.paused.has(chatId);
+  }
+  pauseState(chatId: string) {
+    return { queuePaused: this.isPaused(chatId), queuePauseReason: this.pauseReason(chatId) };
   }
   isSending(chatId: string, messageId?: string): boolean {
     const ids = this.sending.get(chatId);
@@ -135,7 +142,8 @@ export class QueueHolds {
     return this.holders.restart.has(chatId) || this.edited(chatId) === messageId;
   }
 
-  has(chatId: string): boolean {
+  has(chatId: string, holder?: QueueHolder): boolean {
+    if (holder) return this.holders[holder].has(chatId);
     return this.holders.edit.has(chatId) || this.holders.restart.has(chatId);
   }
   add(chatId: string, holder: QueueHolder = "edit"): void {

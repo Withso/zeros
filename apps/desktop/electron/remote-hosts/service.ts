@@ -1,10 +1,13 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ConsentDecision, DeviceQuestion } from "../../src/engine/host/admin-channel";
-import { saysSomething, type AttachmentPiece, type AttachmentRead } from "../../shared/remote-attachment-contract";
+import { saysSomething, type AttachmentPiece, type AttachmentRead, type DeviceFileAction, type MessageFile } from "../../shared/remote-attachment-contract";
 import { readPiece, readTerminal, sendPiece } from "./checkout-transfer";
+import type { PromptFileWriter, StoredPromptFiles } from "./prompt-files";
+import { PromptUploads, type FilePlace, type FileStanding } from "./prompt-uploads";
 import type { GithubDialog } from "./github-dialog";
 import type { ComputersFollow, ComputersFollowDeps } from "./computers-follow";
 import type { GithubStandings, GithubStandingsDeps } from "./github-standings";
-import { REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame } from "@zeros/protocol/remote-authority";
+import { REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import type { DeviceRegistrations } from "./device-registration";
 import type { OwnComputerAdding } from "./adding-client";
 import { WorkspaceScopeSchema, workspaceScopeKey } from "@zeros/protocol/workspace-client";
@@ -31,6 +34,9 @@ import type { ComputerHandoutCard, HandoutCard, HandoutElsewhere, HandoutGoOn } 
 import type { CloudQuestions, CloudSeat } from "./cloud-questions";
 import type { HandoutCarrier, HandoutCarrierDeps } from "./handout-carrier";
 import type { RemoteNoticeReader, RemoteNotices } from "./notices";
+import { PageRefused, type PageLine } from "./page-line";
+import type { PageTabs } from "./page-tabs";
+import type { PageView, RemotePages } from "./remote-pages";
 import type { PairedHost } from "./paired-hosts";
 import { computerName, pairingName } from "../local-commands/device-identity";
 import { WorkspaceStorageError, type SavedNames, type SavedPage, type SavedWorkspace, type StoredPromptQueue } from "./workspace-storage";
@@ -64,13 +70,15 @@ export interface RemoteHostView {
   hostKeyFingerprint: string;
   carrier?: "relay" | "ssh" | "local";
   sshKeyFingerprint: string | null;
-  /** When the host last admitted this Mac; null if never since pairing. */
+  /** Last contact with this computer, if known. */
   lastSeen: number | null;
   /** Names the granted repositories were last read under; a repository not read yet has none. */
   repositoryLabels: Record<string, string>;
   connected: boolean;
   /** The connection state as last read from evidence; null while connected or never tried. */
   state: RemoteHostConnectionState | null;
+  cause?: string;
+  recovering?: true;
   /** With `relay-allowance-used`: when a Connect dials again. */
   retryAt?: number;
   /** The grant the host last confirmed: repositories and their capabilities, and its expiry. */
@@ -173,6 +181,8 @@ export type RemoteHostsEvent =
   | { kind: "pairing"; pairingId: string; progress: RemotePairingProgress }
   /** What this device keeps for one chat, after every change of it. */
   | ({ kind: "prompts" } & DevicePromptChat & DevicePromptsView)
+  /** A file that waits here for its computer, or is on its way there. */
+  | ({ kind: "file"; attachmentId: string } & FilePlace & FileStanding)
   /** What the window holds of these workspaces is no longer valid. The removed ones can't be seen any more. */
   /** `listed`: named again under the access it had. Only what a list says of it may differ. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
@@ -257,7 +267,7 @@ const LOCAL_CONTROLLER_NAME = "Zeros on this computer";
 /** What the app speaks on every connection. The first eight go out alone, so a host from before `questions` still takes them. */
 export const APP_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([
   "authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "relay-recovery", "publish-requests",
-  "questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus",
+  "questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus", "question-notes", "interruptions",
 ]);
 const LOCAL_RETRY_MS = [250, 1_000, 5_000, 15_000, 30_000] as const;
 /** Only the person can change these: a typed code, or pairing again what they chose to forget. */
@@ -306,9 +316,12 @@ export interface RemoteHostsServiceDeps {
   signedIn?: (account: string) => boolean;
   /** Removes what this app saved of the account's chats and workspace names on other computers. Needs no keychain. */
   forgetSaved?: (account: string) => void;
+  /** What pages that run on the person's computers kept on this one, and those that are open in the window. */
+  pages?: Pick<RemotePages<PageView>, "clear" | "keep"> & Pick<PageTabs, "leave" | "moved">;
   /** Main → the owner's window document only. */
   emit: (owner: RemoteHostsOwner, event: RemoteHostsEvent) => void;
   now?: () => number;
+  online?: () => boolean;
   /** What this device calls itself to a computer it asks to be added to. */
   deviceName?: () => Promise<string>;
   /** Asks one of the person's own computers for an invitation, as the account signed in now. */
@@ -351,13 +364,31 @@ export interface RemoteHostsServiceDeps {
 const ACCESS_GONE: ReadonlySet<string> = new Set(["relay-pass-revoked", "relay-room-expired", "relay-ended"]);
 /** How long a Connect waits, each time, for the host to hear that Zeros lists this device. */
 const EXPIRY_CHECK_MS = 60_000;
+const FILES_SWEEP_MS = 60_000;
+/** How often the names of files are read again, as messages can leave meanwhile. */
+const RELEASE_TRIES = 5;
 /** Between two questions to Zeros about computers whose names are about to go. */
 const ZEROS_ASK_MS = 5 * 60_000;
 const LISTED_WAITS_MS = [500, 1_000, 2_000, 4_000];
 const RECONNECTS_AT_ONCE = 3;
-/** Before each try to connect again. After these, and without an end, every ten minutes; every minute while a visible window shows its work or Zeros has paused connections. */
+/** Before each try to connect again. After these, and without an end, every ten minutes; every minute for visible or pending work or while Zeros has paused connections. */
 const RECONNECT_WAITS_MS = [0, 2_000, 10_000, 30_000, 120_000, 120_000, 120_000, 120_000, 120_000] as const;
-const RECONNECT_LATER_MS = 600_000, RECONNECT_WATCHED_MS = 60_000;
+const RECONNECT_LATER_MS = 600_000, RECONNECT_PENDING_MS = 60_000;
+const PENDING_LIMIT_MS = 4 * 60 * 60_000;
+
+interface Outage {
+  alias: string;
+  until: number;
+  queued: boolean;
+  running: boolean;
+  scan: number;
+  failures: number;
+  fullStreak: number;
+  refused?: true;
+  recovering: boolean;
+  warning?: "device-key-changed" | "ssh-key-changed";
+  cause?: string;
+}
 /** A connection that ended sooner didn't hold, so the next try takes the next wait. */
 const HELD_MS = 60_000;
 
@@ -498,7 +529,7 @@ export class RemoteHostsService {
     scope: chat => this.promptScope(chat),
     queue: () => this.current()?.openPromptQueue(),
     saved: hostId => this.promptChats(hostId),
-    connected: hostId => !!this.sessions.get(hostId) && !this.sessions.get(hostId)!.closed && !this.suspension,
+    connected: hostId => this.isLive(hostId),
     attach: async chat => {
       const caller = this.ownerCaller(), scope = this.promptScope(chat), { generation } = this;
       if (!caller || !scope) return null;
@@ -509,10 +540,129 @@ export class RemoteHostsService {
     change: ({ hostId, workspaceId, chatId }, replaces, text, files) => this.promptOperation(hostId, "AGENT_PROMPT", { kind: "workspace", hostId, workspaceId }, { chatId, prompt: text, ...(files && { attachments: files.map(file => file.attachmentId) }), replaces }),
     // Its computer takes the waiting message's own words and files, whatever is said here.
     steer: ({ hostId, workspaceId, chatId }, replaces, turnId) => this.promptOperation(hostId, "AGENT_STEER", { kind: "workspace", hostId, workspaceId }, { chatId, turnId, prompt: "Send now", replaces }),
-    changed: (chat, view) => { this.emitFrom(this.generation, { kind: "prompts", ...chat, ...view }); },
+    bring: (chat, files) => this.uploads.bring(chat, files),
+    letGo: (chat, files) => void this.releaseFiles(chat, files.map(file => file.attachmentId)),
+    missing: ({ hostId }, files) => {
+      const store = this.current()?.openPromptFiles();
+      return !!store && files.some(file => !store.has(hostId, file.attachmentId));
+    },
+    changed: (chat, view) => {
+      this.emitFrom(this.generation, { kind: "prompts", ...chat, ...view });
+      this.sweepFiles();
+    },
   });
+  private readonly uploads = new PromptUploads({
+    connected: hostId => this.isLive(hostId),
+    files: () => this.current()?.openPromptFiles(),
+    send: ({ hostId, workspaceId }, piece) => this.promptOperation(hostId, "chats.attach", { kind: "workspace", hostId, workspaceId }, piece),
+    detach: ({ hostId, workspaceId }, attachmentId) => this.promptOperation(hostId, "chats.detach", { kind: "workspace", hostId, workspaceId }, { attachmentId }),
+    show: ({ hostId, workspaceId }, attachmentId, standing) => this.emitFrom(this.generation, { kind: "file", hostId, workspaceId, attachmentId, ...standing }),
+  });
+  /** Files a window is handing over, by their place in it. */
+  private readonly writers = new Map<string, { file: MessageFile; writer: PromptFileWriter }>();
+  private filesSweep?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly deps: RemoteHostsServiceDeps) {}
+
+  /**
+   * A file goes once no message has named it for a minute: Edit takes a message
+   * back before the box has saved what it holds. Looked after a minute from a
+   * change on, however much changes meanwhile. After a quit it is done at the
+   * next start.
+   */
+  private sweepFiles(): void {
+    this.filesSweep ??= setTimeout(async () => {
+      this.filesSweep = undefined;
+      try { if (await this.current()?.openPromptFiles()?.sweep()) this.sweepFiles(); }
+      catch { /* Every file stays while a message, or their folder, can't be read. The next change tries again. */ }
+    }, FILES_SWEEP_MS);
+    this.filesSweep.unref();
+  }
+
+  private isLive(hostId: string): boolean {
+    const session = this.sessions.get(hostId);
+    return !!session && !session.closed && !this.suspension;
+  }
+
+  /** What waits here for this computer goes. */
+  private bringBack(hostId: string): Promise<void> {
+    this.uploads.connected(hostId);
+    return this.prompts.connected(hostId);
+  }
+
+  /** A message or a box named these. One that nothing else names needn't go there any more, and with `away` a whole one is deleted there too. */
+  private async releaseFiles(place: FilePlace, attachmentIds: readonly string[], away = false): Promise<void> {
+    if (!attachmentIds.length) return;
+    const { generation } = this;
+    // While a record can't be read or changes, every file stays: it is cleared here once nothing names it, and there after a week.
+    let named: Awaited<ReturnType<StoredPromptQueue["fileIds"]>> | null | undefined;
+    for (let tries = 0; tries < RELEASE_TRIES && !named?.unchanged(); tries++) named = await this.current()?.openPromptQueue()?.fileIds().catch(() => null);
+    if (!named?.unchanged() || this.generation !== generation) return;
+    for (const attachmentId of attachmentIds) if (!named.ids.has(attachmentId)) this.uploads.drop({ hostId: place.hostId, workspaceId: place.workspaceId }, attachmentId, away);
+  }
+
+  /** The files of the box and of what waits here, which a window hands over once. Needs no connection. */
+  async deviceFiles(caller: RemoteHostsCaller, { hostId, workspaceId }: FilePlace, action: DeviceFileAction): Promise<RemoteCallResult> {
+    await this.checked();
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const { generation } = this, store = this.current()?.openPromptFiles();
+    if (!store || !this.current()?.paired().some(host => host.hostId === hostId)) return refuse("not-connected");
+    const place = { hostId, workspaceId };
+    try {
+      const result = await this.fileStep(place, action, store, () => this.generation === generation);
+      return this.generation !== generation ? refuse("host-changed") : "refused" in result ? refuse(result.refused) : { ok: true, result };
+    } catch (error) {
+      const code = error instanceof WorkspaceStorageError ? error.code : "unavailable";
+      return refuse(code === "locked" ? "storage-locked" : code === "no-space" ? "no-space-here" : code);
+    }
+  }
+
+  private async fileStep(place: FilePlace, action: DeviceFileAction, store: StoredPromptFiles, live: () => boolean): Promise<object | { refused: string }> {
+    const abandoned = (attachmentId: string) => {
+      const before = this.writers.get(attachmentId);
+      this.writers.delete(attachmentId);
+      return before?.writer.abandon().catch(() => {});
+    };
+    // The account can be another one once the keychain has answered.
+    const begin = (file: MessageFile) => { if (live()) this.uploads.begin(place, file); };
+    if (action.do === "begin") {
+      const { file, source } = action;
+      await abandoned(file.attachmentId);
+      const writer = await store.begin(place.hostId, file, source);
+      if (!writer) begin(file);
+      else if (live()) this.writers.set(file.attachmentId, { file, writer });
+      else await writer.abandon();
+      return { here: !writer };
+    }
+    if (action.do === "bring") {
+      const reply = await this.uploads.bring(place, action.files);
+      return reply.ok ? {} : { refused: reply.reason ?? "file-not-sent" };
+    }
+    const { attachmentId } = action;
+    if (action.do === "remove") {
+      await abandoned(attachmentId);
+      await this.releaseFiles(place, [attachmentId], true);
+      this.sweepFiles();
+      return {};
+    }
+    if (action.do === "have" || action.do === "read") {
+      const kept = await store.open(place.hostId, attachmentId);
+      if (action.do === "read") return { base64: (await kept?.read(action.offset, action.maxBytes))?.toString("base64") ?? null, size: kept?.file.size ?? 0 };
+      if (kept) begin(kept.file);
+      return { here: !!kept, ...(kept?.source && { source: kept.source }) };
+    }
+    const going = this.writers.get(attachmentId);
+    if (!going) return { refused: "unavailable" };
+    // One that failed takes nothing more.
+    if (action.do === "write") await going.writer.write(Buffer.from(action.base64, "base64"));
+    else {
+      this.writers.delete(attachmentId);
+      await going.writer.finish();
+      begin(going.file);
+    }
+    return {};
+  }
 
   private async promptOperation(hostId: string, operation: string, destination: RemoteDestination, params: unknown): Promise<RemoteCallResult & { operationId?: string }> {
     const caller = this.ownerCaller();
@@ -551,6 +701,10 @@ export class RemoteHostsService {
   async devicePrompts(caller: RemoteHostsCaller, chat: DevicePromptChat, action: DevicePromptAction | DeviceDraftAction): Promise<RemoteCallResult> {
     if (action.do === "draft" || action.do === "keep-draft") return this.refusal(caller) ?? this.deviceDraft(chat, action);
     const reply = this.refusal(caller) ?? await this.prompts.act(chat, action);
+    if (reply.ok && action.do !== "list") {
+      const outage = this.outages.get(chat.hostId);
+      if (outage) void this.checkQueue(chat.hostId, outage, action.do === "save");
+    }
     if (reply.ok && action.do === "save") this.githubUsed(chat.hostId, this.current()?.repositoryOf(chat.hostId, chat.workspaceId));
     return reply;
   }
@@ -562,7 +716,10 @@ export class RemoteHostsService {
     if (!account || !host || !queue) return refuse("not-connected");
     const chat = { accountId: account, hostId, profileId: host.profileId, workspaceId, chatId };
     try {
-      if (action.do === "keep-draft") await queue.keepDraft(chat, saysSomething(action.text, action.files) ? { text: action.text, files: action.files } : null, live);
+      if (action.do === "keep-draft") {
+        await queue.keepDraft(chat, saysSomething(action.text, action.files) ? { text: action.text, files: action.files } : null, live);
+        this.sweepFiles();
+      }
       const kept = action.do === "draft" ? await queue.draft(chat) : null;
       return live() ? { ok: true, result: { text: null, ...kept } } : refuse("host-changed");
     } catch (error) {
@@ -1025,6 +1182,7 @@ export class RemoteHostsService {
     this.localOnly = localOnly;
     this.history.start();
     this.names.start();
+    this.sweepFiles();
   }
 
   /**
@@ -1086,6 +1244,77 @@ export class RemoteHostsService {
     this.local = { stop, done: run().catch(() => undefined) };
   }
 
+  sleeping = false;
+  private offline = false;
+  private missedNetwork = false;
+
+  private networkTimer: NodeJS.Timeout | undefined;
+  private readonly outages = new Map<string, Outage>();
+  // The controller returns the same failed outcome to every caller that joined an admission.
+  private readonly counted = new WeakSet<object>();
+  private lastPublished: RemoteHostView[] | undefined;
+  private stagger = 0;
+
+  private canDial(): boolean {
+    if (this.sleeping) return false;
+    if (this.deps.online?.() !== false) return true;
+    this.missedNetwork = true;
+    return false;
+  }
+
+  private watchNetwork(): void {
+    if (!this.deps.online || this.networkTimer) return;
+    // A brief change of network stops a dial immediately, but need not change any words.
+    let missed = 0;
+    this.networkTimer = setInterval(() => {
+      if (this.sleeping || this.suspension) return;
+      if (this.deps.online!()) {
+        missed = 0;
+        if (!this.missedNetwork && !this.offline) return;
+        try { this.reconnect(); } catch { this.missedNetwork = true; }
+      } else {
+        if (++missed < 3 || this.offline) return;
+        this.offline = true;
+        try { this.publish(); } catch { this.offline = false; }
+      }
+    }, 3_000).unref();
+  }
+
+  private outage(hostId: string, alias: string, recovering = false): Outage {
+    const previous = this.outages.get(hostId);
+    if (previous?.alias === alias) return previous;
+    const outage = {
+      alias, until: this.now() + PENDING_LIMIT_MS, queued: false, scan: 0, failures: 0, fullStreak: 0, recovering,
+      running: this.deps.notices?.running(hostId) ?? false,
+    };
+    this.outages.set(hostId, outage);
+    return outage;
+  }
+
+  private hasPendingWork(outage: Outage): boolean {
+    return this.now() < outage.until && (outage.queued || outage.running);
+  }
+
+  private async checkQueue(hostId: string, outage: Outage, saved = false): Promise<void> {
+    const controller = this.current(), accountId = this.owner?.account;
+    if (!controller || !accountId) return;
+    const scan = ++outage.scan;
+    try {
+      const host = controller.paired().find(entry => entry.pairingAlias === outage.alias);
+      if (!host || controller.noAccess.aliases().includes(outage.alias) || controller.takenOff.aliases().includes(outage.alias)) return;
+      const chats = await controller.openPromptQueue()?.chats({ hostId, accountId, profileId: host.profileId }, {
+        deviceId: host.controllerId, pairingId: outage.alias, binding: id => this.opened.get(hostId + "/" + id)?.bindingGeneration,
+      });
+      if (this.outages.get(hostId) !== outage || outage.scan !== scan) return;
+      const pending = this.hasPendingWork(outage);
+      outage.queued = !!chats?.length;
+      if (saved && outage.queued) outage.until = this.now() + PENDING_LIMIT_MS;
+      const attempt = this.tries.get(hostId);
+      if (attempt?.idle === undefined || attempt.turn < 4 || attempt.stop.signal.aborted) return;
+      if (pending !== this.hasPendingWork(outage)) this.comeBack(hostId, attempt.turn);
+    } catch { if (outage.scan === scan) outage.scan = 0; }
+  }
+
   /** The try each computer is at, what ends its tries, and since when none is under way. */
   private readonly tries = new Map<string, { turn: number; stop: AbortController; idle?: number }>();
   private trying = 0;
@@ -1093,6 +1322,18 @@ export class RemoteHostsService {
 
   /** From the first try, for every computer the person left connected: when they are admitted, and when this Mac wakes or has its network back. */
   reconnect(): void {
+    if (!this.canDial()) return;
+    this.missedNetwork = false;
+    if (this.offline) {
+      this.offline = false;
+      for (const outage of this.outages.values()) {
+        outage.recovering = false;
+        outage.failures = 0;
+        outage.fullStreak = 0;
+        if (outage.cause !== "update-required") delete outage.cause;
+      }
+      this.publish();
+    }
     for (const session of this.sessions.values()) void session.prove();
     void this.askZeros();
     for (const { hostId } of this.current()?.paired() ?? []) {
@@ -1105,23 +1346,36 @@ export class RemoteHostsService {
   private comeBack(hostId: string, from: number): void {
     const { generation } = this, caller = this.ownerCaller(), controller = this.current();
     const alias = controller?.paired().find(host => host.hostId === hostId)?.pairingAlias;
-    if (!caller || !controller || alias === undefined || this.localOnly) return;
+    if (!caller || !controller || alias === undefined || this.localOnly || this.sessions.has(hostId)) return;
     this.tries.get(hostId)?.stop.abort();
+    if (!controller.reconnects.aliases().includes(alias)) return;
     const stop = new AbortController(), { signal } = stop, state: { turn: number; stop: AbortController; idle?: number } = { turn: from, stop };
     this.tries.set(hostId, state);
+    if (from >= 4) state.idle = this.now();
+    const outage = this.outage(hostId, alias);
+    // A short-lived connection can inherit a long wait before its first new try.
+    if (from >= 4 && !outage.scan) void this.checkQueue(hostId, outage);
     const wanted = () => !signal.aborted && this.generation === generation && !this.sessions.has(hostId) &&
       controller.paired().some(host => host.pairingAlias === alias) && controller.reconnects.aliases().includes(alias);
     const pause = (ms: number) => new Promise<void>(resolve => {
-      const timer = setTimeout(resolve, ms);
+      const done = () => { signal.removeEventListener("abort", done); clearTimeout(timer); resolve(); };
+      const timer = setTimeout(done, ms);
       timer.unref();
-      signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+      signal.addEventListener("abort", done, { once: true });
     });
     const run = async () => {
       // Nobody tells the app when a pause for everyone is over.
-      let forEveryone = false;
+      let forEveryone = controller.status(hostId).reading?.cause === "remote-access-paused";
+      let staggered = false;
       for (; wanted(); state.turn++) {
         const wait = RECONNECT_WAITS_MS[state.turn] ?? RECONNECT_LATER_MS;
-        if (wait) await pause(forEveryone || this.watched.has(hostId) ? Math.min(wait, RECONNECT_WATCHED_MS) : wait);
+        const pending = this.hasPendingWork(outage);
+        const fast = !outage.refused && (pending || forEveryone || (!this.hidden && this.watched.has(hostId))) &&
+          !controller.noAccess.aliases().includes(alias) && !controller.takenOff.aliases().includes(alias);
+        const spread = fast && pending && !forEveryone && !staggered && wait > RECONNECT_PENDING_MS;
+        const delay = spread ? (this.stagger++ % 10) * 1_000 : 0;
+        if (spread) staggered = true;
+        if (wait && !controller.status(hostId).reading?.retryAt) await pause(fast ? Math.min(wait, RECONNECT_PENDING_MS - delay) : wait);
         for (let until = 0; wanted() && (until = controller.status(hostId).reading?.retryAt ?? 0) > this.now();) {
           state.turn = 0;
           await pause(until - this.now());
@@ -1133,7 +1387,7 @@ export class RemoteHostsService {
           while (this.trying >= RECONNECTS_AT_ONCE) await new Promise<void>(resolve => this.line.push(resolve));
           this.trying += 1;
           try {
-            if (!wanted()) return;
+            if (!wanted() || !this.canDial()) return;
             const reply = await this.reach(caller, hostId).catch(() => refuse("not-connected"));
             if (reply.ok) return;
             ({ reason } = reply);
@@ -1144,7 +1398,8 @@ export class RemoteHostsService {
           }
         }
         state.idle = this.now();
-        void this.askZeros();
+        if (!outage.scan) void this.checkQueue(hostId, outage);
+        if (!this.sleeping && this.deps.online?.() !== false) void this.askZeros();
       }
     };
     void run().catch(() => undefined);
@@ -1268,7 +1523,7 @@ export class RemoteHostsService {
     }
     this.tellHandouts();
     for (const hostId of this.sessions.keys()) {
-      void this.prompts.connected(hostId);
+      void this.bringBack(hostId);
       // Nothing could be shown meanwhile.
       void this.deps.handouts?.again(hostId).catch(() => {});
       void this.deps.github?.connected(hostId);
@@ -1355,7 +1610,18 @@ export class RemoteHostsService {
     this.kept.clear();
     for (const { stop } of this.tries.values()) stop.abort();
     this.tries.clear();
+    this.outages.clear();
+    this.lastPublished = undefined;
+    this.offline = false;
+    this.missedNetwork = false;
+    clearInterval(this.networkTimer);
+    this.networkTimer = undefined;
     clearTimeout(this.expiry);
+    clearTimeout(this.filesSweep);
+    this.filesSweep = undefined;
+    this.uploads.clear();
+    for (const { writer } of this.writers.values()) void writer.abandon().catch(() => {});
+    this.writers.clear();
     // A pairing waiting on the owner's answer is answered no; shutdown below stops every pairing at whatever step it is.
     const pairings = [...this.pairings.values()];
     this.pairings.clear();
@@ -1368,14 +1634,46 @@ export class RemoteHostsService {
     controller?.shutdown();
     this.deps.registrations?.stop();
     this.deps.notices?.clear();
+    // Another account in front is no sign-out.
+    this.deps.pages?.leave(!!owner && (this.retiring.has(identityKey(owner)) || this.deps.signedIn?.(owner.account) === false));
     // Only a document that still exists is told; a reloaded or closed one gets nothing.
     if (owner && tell) this.deps.emit(owner, { kind: "hosts", enabled: false, hosts: [] });
   }
 
   private current(): RemoteHostController | null {
     if (!this.owner) return null;
-    this.controller ??= this.deps.controller(this.owner.account);
+    this.controller ??= this.withPages(this.owner.account, this.deps.controller(this.owner.account));
     return this.controller;
+  }
+
+  private withPages(account: string, controller: RemoteHostController | null): RemoteHostController | null {
+    const { pages } = this.deps;
+    if (!controller || !pages) return controller;
+    controller.clearPages = hostId => pages.clear(account, hostId);
+    // A list of computers that can't be read says nothing about which ones are left.
+    try { pages.keep(account, controller.paired().map(host => host.hostId)); } catch { /* Tried again at the next start. */ }
+    return controller;
+  }
+
+  /** Whose pages the window's document may open and drive. Also while the account is read again: a page must still get out of the way. */
+  pageOwner(caller: RemoteHostsCaller): RemoteHostsOwner | null { return this.owns(caller) ? this.owner : null; }
+
+  /** Whether the workspace is closed off there for this person, with ports of its own. */
+  async closedOff(account: string, hostId: string, workspaceId: string): Promise<boolean> {
+    const caller = this.owner?.account === account ? this.ownerCaller() : null;
+    const answer = caller && await this.read(caller, hostId, "workspace.access", { kind: "workspace", hostId, workspaceId }, {});
+    if (answer?.ok) return (answer.result as RemoteWorkspaceAccess).may.terminal === "isolated";
+    throw new PageRefused(answer?.reason === "unknown-workspace" ? "no-workspace" : answer?.reason === "not-available" ? "unavailable" : "offline");
+  }
+
+  /** Whether this person may open pages of that workspace now, by the same answer as each connection gets. It fails with a {@link PageRefused}. */
+  async mayOpenPages(account: string, hostId: string, workspaceId: string): Promise<void> { await (await this.pageLine(account, hostId)).allowed(workspaceId); }
+
+  /** The line for pages on a computer that this account is connected to now. */
+  async pageLine(account: string, hostId: string): Promise<PageLine> {
+    const session = this.owner?.account === account ? this.sessions.get(hostId) : undefined;
+    if (!session || session.closed) throw new PageRefused("offline");
+    return session.pages();
   }
 
   private reader(hostId: string): RemoteNoticeReader {
@@ -1422,10 +1720,16 @@ export class RemoteHostsService {
   private publish(): void {
     if (this.suspension) return;
     const hosts = this.views();
+    if (!this.localOnly && hosts.some(host => host.carrier !== "local")) this.watchNetwork();
+    else {
+      clearInterval(this.networkTimer);
+      this.networkTimer = undefined;
+    }
     this.letGo(hosts);
     this.toldExpiries = this.expiries(hosts.map(host => host.hostId));
     this.watchExpiry();
-    this.emitFrom(this.generation, { kind: "hosts", enabled: true, hosts });
+    if (!isDeepStrictEqual(this.lastPublished, hosts) && this.emitFrom(this.generation, { kind: "hosts", enabled: true, hosts }))
+      this.lastPublished = hosts;
     this.deps.hostsChanged?.(hosts.length > 0);
     this.deps.cloudQuestions?.seated();
   }
@@ -1568,6 +1872,13 @@ export class RemoteHostsService {
     return controller.paired().map(host => {
       const status = controller.status(host.hostId);
       const connected = status.connected && this.sessions.has(host.hostId);
+      const prior = this.outages.get(host.hostId);
+      const outage = prior?.alias === host.pairingAlias ? prior : undefined;
+      const state = status.reading?.state;
+      const ended = state === "access-revoked" || state === "access-expired";
+      const transientFull = state === "relay-full" && (outage?.fullStreak ?? 0) < 3;
+      const recovering = !connected && !ended && outage?.recovering && !this.offline;
+      const cause = host.carrier === "local" ? undefined : this.offline ? "offline" : !connected ? outage?.cause : undefined;
       return {
         hostId: host.hostId,
         name: this.nameOf(host),
@@ -1578,8 +1889,10 @@ export class RemoteHostsService {
         lastSeen: host.lastSeen,
         repositoryLabels: controller.repositoryLabels(host.hostId),
         connected,
-        state: connected ? null : status.reading?.state ?? null,
-        ...(!connected && status.reading?.retryAt !== undefined ? { retryAt: status.reading.retryAt } : {}),
+        state: connected ? null : ended ? state : outage?.warning ?? (transientFull ? "unreachable" : state ?? null),
+        ...(recovering && { recovering: true as const }),
+        ...(cause && { cause }),
+        ...(!connected && reconnects.includes(host.pairingAlias) && status.reading?.retryAt !== undefined ? { retryAt: status.reading.retryAt } : {}),
         grant: {
           repositories: Object.fromEntries(Object.entries(host.grant.repositories).map(([id, caps]) => [id, [...caps]])),
           ...(host.grant.expiresAt === undefined ? {} : { expiresAt: host.grant.expiresAt }),
@@ -1684,7 +1997,7 @@ export class RemoteHostsService {
     // Somebody came back to its work: no long wait, and no second try right after the last.
     for (const hostId of hostIds) {
       const { idle, turn } = this.tries.get(hostId) ?? {};
-      if (before.has(hostId) || this.sessions.has(hostId) || idle === undefined || turn! <= 2) continue;
+      if (before.has(hostId) || this.outages.get(hostId)?.refused || this.sessions.has(hostId) || idle === undefined || turn! <= 2) continue;
       this.comeBack(hostId, this.now() - idle < RECONNECT_WAITS_MS[2] ? 2 : 0);
     }
     return { ok: true };
@@ -1701,6 +2014,7 @@ export class RemoteHostsService {
     if (host.carrier === "local") return refuse("not-available");
     const kept = this.setReconnects(hostId, false);
     this.tries.get(hostId)?.stop.abort();
+    this.outages.delete(hostId);
     this.disconnects.set(hostId, (this.disconnects.get(hostId) ?? 0) + 1);
     this.sessions.delete(hostId);
     controller.disconnect(hostId);
@@ -1787,6 +2101,7 @@ export class RemoteHostsService {
     const host = controller.paired().find(entry => entry.hostId === hostId);
     if (!host) return refuse("not-paired");
     if (this.localOnly && host.carrier !== "local") return refuse("entitlement-unknown");
+    if (host.carrier !== "local" && !this.canDial()) return refuse("not-connected");
     const existing = this.sessions.get(hostId);
     if (existing && host.grant.expiresAt !== undefined && host.grant.expiresAt <= this.now()) {
       // Admitted under a grant that has lapsed: only a fresh admission can show whether the host renewed it.
@@ -1904,16 +2219,32 @@ export class RemoteHostsService {
       return refuse("revalidating");
     }
     if (!outcome.ok) {
+      if (host.carrier !== "local" && !this.counted.has(outcome)) {
+        this.counted.add(outcome);
+        const outage = this.outage(hostId, host.pairingAlias);
+        const { state, cause } = outcome.reading;
+        if (state === "device-key-changed" || state === "ssh-key-changed") outage.warning = state;
+        outage.fullStreak = state === "relay-full" ? outage.fullStreak + 1 : 0;
+        const settled = state === "relay-full" ? outage.fullStreak >= 3 :
+          state !== "unreachable" || remoteHostRefused(outcome.reading) || cause === "remote-access-paused" || ++outage.failures >= 3;
+        if (settled) {
+          outage.recovering = false;
+          if (cause === "relay-host-offline" || cause === "relay-host-stale" || cause === "relay-unavailable" || cause === "relay-disconnected" || cause === "update-required")
+            outage.cause = cause;
+          else delete outage.cause;
+        }
+      }
       this.publish();
       // Zeros may have ended this access meanwhile, which cut the try short.
       const now = controller.status(hostId).reading, { state, cause } = now?.state === "access-revoked" ? now : outcome.reading;
       // An enrolled host's own word on this device's person, which only it can give.
-      return refuse(remoteHostStateBlocksExecution(state) ? state : cause !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, cause) ? cause : "not-connected");
+      return refuse(remoteHostStateBlocksExecution(state) || state === "relay-full" || state === "relay-allowance-used" ? state : cause !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, cause) ? cause : "not-connected");
     }
     const { session } = outcome;
     handedOut = true;
     if (this.sessions.get(hostId) !== session) {
       this.sessions.set(hostId, session);
+      this.outages.delete(hostId);
       // The view may have changed while the connection was catching up.
       if (askedForFocus || (this.visibleChats && host.carrier !== "local")) void session.focus(this.focusFor(hostId));
       session.watch(this.watched.has(hostId));
@@ -1937,6 +2268,8 @@ export class RemoteHostsService {
         this.sessions.delete(hostId);
         if (remoteHostStateBlocksExecution(reading.state)) this.deps.notices?.lost(hostId);
         this.accessEnded(hostId, reading);
+        if (host.carrier !== "local")
+          this.outage(hostId, host.pairingAlias, reading.state === "relay-full" || reading.state === "unreachable" && !remoteHostRefused(reading) && reading.cause !== "remote-access-paused");
         this.kept.set(hostId, host.pairingAlias);
         this.publish();
         this.comeBack(hostId, this.now() - since < HELD_MS ? (this.tries.get(hostId)?.turn ?? -1) + 1 : 0);
@@ -1945,7 +2278,7 @@ export class RemoteHostsService {
     this.publish();
     // A message for a chat that was only known from what is saved here goes out under what the host says now.
     const unconfirmed = [...this.opened].some(([key, known]) => known.saved && key.startsWith(`${hostId}/`));
-    void (unconfirmed ? this.promptChats(hostId).catch(() => {}).then(() => this.prompts.connected(hostId)) : this.prompts.connected(hostId));
+    void (unconfirmed ? this.promptChats(hostId).catch(() => {}).then(() => this.bringBack(hostId)) : this.bringBack(hostId));
     void this.checkHistory(hostId);
     void this.deps.handouts?.connected(hostId).catch(() => {});
     void this.deps.github?.connected(hostId);
@@ -1957,7 +2290,11 @@ export class RemoteHostsService {
 
   /** A host that turned the person away isn't tried by itself again. Refused for good, the window also lets go of every workspace it opened there. */
   private accessEnded(hostId: string, reading: RemoteHostStateReading, who?: "person" | "device"): void {
-    if (remoteHostRefused(reading)) this.setReconnects(hostId, false);
+    if (remoteHostRefused(reading) && !this.setReconnects(hostId, false)) {
+      // The old preference can still schedule ordinary retries. Never hurry them after a refusal.
+      const host = this.current()?.paired().find(entry => entry.hostId === hostId);
+      if (host) this.outage(hostId, host.pairingAlias).refused = true;
+    }
     const { state, cause } = reading;
     if (cause === "directory-expired") this.setOverdue(hostId, true);
     if (state !== "access-revoked" && cause !== "not-a-member") return;
@@ -2002,6 +2339,8 @@ export class RemoteHostsService {
       this.shown.set(key, accessRevision);
     }
     if (!access.changed.length && !removed.length) return;
+    // A closed-off workspace had ports of its own, so its pages kept things apart from every other's.
+    if (removed.length && this.owner) try { this.deps.pages?.clear(this.owner.account, hostId, removed); } catch { /* It goes with the computer. */ }
     for (const workspaceId of [...changed, ...removed]) {
       const key = `${hostId}/${workspaceId}`;
       this.moves.set(key, (this.moves.get(key) ?? 0) + 1);
@@ -2014,6 +2353,7 @@ export class RemoteHostsService {
       this.opened.delete(`${hostId}/${workspaceId}`);
       this.shown.delete(`${hostId}/${workspaceId}`);
     }
+    this.deps.pages?.moved(hostId, changed, removed);
     void this.names.remove(hostId, removed);
     this.deps.notices?.lost(hostId, removed);
     const { generation } = this;
@@ -2212,7 +2552,7 @@ export class RemoteHostsService {
         dismissUncertain: (id: string) => guard(() => queue.dismissUncertain(scope, id, writable), false),
         failedDrafts: () => guard(() => queue.failedDrafts(scope), null),
         dismissFailedDraft: (id: string) => guard(() => queue.dismissFailedDraft(scope, id, writable), false),
-        deliver: (retryId?: string) => this.deliverQueuedPrompt(caller, queue, scope, active, retryId),
+        deliver: (retryId?: string, there?: ReadonlySet<string>) => this.deliverQueuedPrompt(caller, queue, scope, active, retryId, there),
         follow: () => this.onPrompts(caller, scope, active, (session, current) => session.followQueuedPrompts(queue, scope, current)),
       };
     } catch { return null; }
@@ -2220,9 +2560,9 @@ export class RemoteHostsService {
 
   private async deliverQueuedPrompt(
     caller: RemoteHostsCaller, queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined,
-    retryId?: string,
+    retryId?: string, there?: ReadonlySet<string>,
   ): Promise<RemoteCallResult> {
-    return this.onPrompts(caller, scope, current, (session, active) => session.deliverQueuedPrompt(queue, scope, active, retryId));
+    return this.onPrompts(caller, scope, current, (session, active) => session.deliverQueuedPrompt(queue, scope, active, retryId, there));
   }
 
   private async onPrompts(
@@ -2250,7 +2590,7 @@ export class RemoteHostsService {
     return reply;
   }
 
-  /** The window sends one piece after the other, and a piece may come again: one that got no answer is nobody's to look after. */
+  /** Pieces go one after the other, and one may come again: one that got no answer is nobody's to look after. */
   private async attachPiece(session: RemoteHostSession, destination: RemoteDestination, piece: AttachmentPiece): Promise<RemoteCallResult & { operationId?: string }> {
     const reply = await sendPiece(session, "chats.attach", destination, piece);
     if (reply.reason === "uncertain" && reply.operationId) try { this.current()?.dismissUncertain(reply.operationId); } catch { /* It stays in the list of what may have run. */ }
@@ -2503,7 +2843,7 @@ export class RemoteHostsService {
     const pairs = (input: RelayConfirmation, given: Pick<RelayPairInput, "invitation" | "source" | "label" | "pendingAlias">) => controller.pairRelay({ ...given, ...input, replace: async hostId => {
       // Anything less than the host's own word or Zeros' may pass: its messages wait here and its turns run on.
       const { state, cause } = controller.status(hostId).reading ?? {};
-      return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || this.hasNoAccess(hostId) || await this.removedAtZeros(hostId)) && this.forget(caller, hostId).ok;
+      return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || this.hasNoAccess(hostId) || await this.removedAtZeros(hostId)) && this.forgetPairing(caller, hostId).ok;
     } });
     const own = async (machineId: string): Promise<PairOutcome> => {
       const input = await named();
@@ -2514,7 +2854,7 @@ export class RemoteHostsService {
       if (!paired.ok || run.generation !== this.generation) return paired;
       // Setup there waits for the Yes, but not for ever. Then it has taken this device off again.
       const { hostId } = paired.host, reply = await this.connect(caller, hostId), { state, cause = "" } = controller.status(hostId).reading ?? {};
-      return !reply.ok && (state === "access-revoked" || ACCESS_GONE.has(cause)) && this.forget(caller, hostId).ok ? { ok: false, reason: "not-seen" } : paired;
+      return !reply.ok && (state === "access-revoked" || ACCESS_GONE.has(cause)) && this.forgetPairing(caller, hostId).ok ? { ok: false, reason: "not-seen" } : paired;
     };
     const outcome = "ssh" in request
       ? controller.pair({ ...confirmation, controllerName: request.controllerName, ssh: { ...request.ssh }, sshPin: { ...request.sshPin } })
@@ -2620,8 +2960,15 @@ export class RemoteHostsService {
     return controller.abandonPairing(alias) ? { ok: true } : refuse("not-pending");
   }
 
-  /** Forgets a paired host: its record, SSH pin and device key. The window hears the new host list. */
+  /** The person removes a computer. The files that wait here for it go too. */
   forget(caller: RemoteHostsCaller, hostId: string, pairing?: string): RemoteCallResult {
+    const reply = this.forgetPairing(caller, hostId, pairing);
+    if (reply.ok) this.current()?.clearFiles(hostId);
+    return reply;
+  }
+
+  /** Forgets a paired host: its record, SSH pin and device key. The window hears the new host list. */
+  private forgetPairing(caller: RemoteHostsCaller, hostId: string, pairing?: string): RemoteCallResult {
     const refused = this.refusal(caller);
     if (refused) return refused;
     const controller = this.current();
@@ -2633,6 +2980,9 @@ export class RemoteHostsService {
     this.sessions.delete(hostId);
     this.draftStreams.delete(hostId);
     if (this.owner) this.deps.registrations?.forget(forgotten, { account: this.owner.account, session: this.owner.session });
+    this.tries.get(hostId)?.stop.abort();
+    this.tries.delete(hostId);
+    this.outages.delete(hostId);
     controller.forget(hostId);
     this.history.forgot(hostId);
     this.deps.notices?.lost(hostId);

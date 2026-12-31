@@ -215,7 +215,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     private readonly client: Pick<BoatApiClient, "request">,
     private readonly machineType = "default",
     private readonly sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
-    private readonly settings: { channel: string; previewScope?: string; cleanMachines?: CleanMachinePolicy; largeMachines?: ReadonlySet<string>;
+    private readonly settings: { channel: string; previewScope?: string; cleanMachines?: CleanMachinePolicy; largeMachines?: { has(org: string): boolean | Promise<boolean> };
       freeStartsOnly?: boolean; info?: (line: string) => void; recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
   ) {
     if (settings.freeStartsOnly) this.freeStarts = new FreeStarts(client, settings.info ?? console.info);
@@ -245,7 +245,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     const labels = boatLabels(input, this.settings.previewScope ?? this.settings.channel, idempotencyKey);
     try {
       const large = !this.settings.previewScope && (input.kind === "workspace" || input.kind === "recovery") &&
-        this.settings.largeMachines?.has(input.organizationId.toLowerCase());
+        await this.settings.largeMachines?.has(input.organizationId.toLowerCase());
       return await this.withSizeFallback(large ? "large" : this.machineType, (type, fallback) => this.start(() => this.client.request(path, {
         method: "POST",
         // Boat can retain the refused body for two minutes. Only an explicit size

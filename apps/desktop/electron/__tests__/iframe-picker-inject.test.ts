@@ -27,6 +27,9 @@ import {
 } from "../ipc/iframe-picker";
 import { CAPTURE_ABANDONED_MAX, CAPTURE_PAGE_TIMEOUT_MS } from "../capture-page-timeout";
 import { PICKER_SCRIPT } from "../iframe-picker-script";
+import { HTML_FRAME_BACK_SCRIPT } from "../html-frame-alone-script";
+import { guardHtmlFrames } from "../html-frames";
+import { emitEvent } from "../ipc/events";
 import { screen } from "electron";
 
 interface FakeFrame {
@@ -235,6 +238,29 @@ describe("iframe-picker:capture-region (main-side clamp)", () => {
     expect(capturePage).not.toHaveBeenCalled();
   });
 
+  // The page speaks in its own pixels. What the window is asked for is in the window's, whatever the app's zoom is.
+  it.each([[0.8, { x: 240, y: 48, width: 960, height: 240 }], [1.25, { x: 375, y: 75, width: 905, height: 375 }], [1.5, { x: 450, y: 90, width: 830, height: 450 }]])(
+    "takes the same part of the page at an app zoom of %d", async (zoom, part) => {
+      const { handler, ownedEvent, capturePage, win } = setup({ left: 300, top: 40, right: 1500, bottom: 700 });
+      Object.assign(win.webContents, { getZoomFactor: () => zoom });
+      expect(await handler({ frameName: "zeros-browser-a", x: 200, y: 60, width: 1300, height: 300 }, ownedEvent)).toMatchObject({ ok: true });
+      expect(capturePage).toHaveBeenCalledWith(part);
+    });
+
+  it("counts the pixels a screen draws for it, at any zoom", async () => {
+    vi.mocked(screen.getAllDisplays).mockReturnValue([{ scaleFactor: 2 }] as never);
+    const { handler, ownedEvent, capturePage, win } = setup({ left: 0, top: 0, right: 1600, bottom: 1000 });
+    const zoomed = { zoom: 0.8 };
+    Object.assign(win.webContents, { getZoomFactor: () => zoomed.zoom });
+    const take = () => handler({ frameName: "zeros-browser-a", x: 0, y: 0, width: 1200, height: 900 }, ownedEvent);
+    // 960 × 720 points are 2.8 million pixels there. At 125% it is the window's 1280 × 800, and 4.1 million are too many.
+    expect(await take()).toMatchObject({ ok: true });
+    expect(capturePage).toHaveBeenCalledWith({ x: 0, y: 0, width: 960, height: 720 });
+    zoomed.zoom = 1.25;
+    expect(await take()).toEqual({ ok: false, error: "capture pixel budget exceeded" });
+    expect(capturePage).toHaveBeenCalledTimes(1);
+  });
+
   it("fails closed when the iframe is hidden or unknown", async () => {
     const hidden = setup(null);
     expect(
@@ -376,5 +402,101 @@ describe("Browser frame controls with a crashed frame in the window", () => {
       control({ frameName: "zeros-browser-crashed", action: "reload" }, {}),
     ).resolves.toMatchObject({ ok: false });
     await expect(reinjectBrowserPicker(win as never)).resolves.toBe(true);
+  });
+});
+
+describe("the closed-off frames of HTML files and artifacts", () => {
+  const FILE = "zeros-html-file-a1", CARD = "zeros-html-card-b2", ARTIFACT = `zeros-artifact://artifact/${"a".repeat(64)}`;
+  function setup() {
+    const env = makeWindow([
+      { name: FILE, url: "about:srcdoc" },
+      { name: CARD, url: ARTIFACT },
+      { name: "zeros-browser-a", url: "https://example.com/" },
+    ]);
+    guardHtmlFrames(env.win.webContents as never, () => {});
+    registerIframePickerCommands({ mainWindow: env.win as never });
+    const emit = (event: string, ...args: unknown[]) => {
+      for (const [name, listener] of env.win.webContents.on.mock.calls as unknown as [string, (...args: unknown[]) => void][])
+        if (name === event) listener(...args);
+    };
+    for (const frame of env.frames) emit("frame-created", {}, { frame });
+    return { ...env, emit, ownedEvent: { sender: env.win.webContents, senderFrame: env.mainFrame } };
+  }
+
+  it("get the picker only when the app asks for it", async () => {
+    const { win, frames, ownedEvent } = setup();
+    await reinjectBrowserPicker(win as never);
+    expect(injectedFrames(frames)).toEqual(["zeros-browser-a"]);
+    const place = commands.get("html-frame:place-picker")!;
+    expect(await place({ frameName: FILE }, { sender: win.webContents, senderFrame: frames[0] })).toEqual({ ok: false });
+    expect(await place({ frameName: "zeros-browser-a" }, ownedEvent)).toEqual({ ok: false });
+    expect(injectedFrames(frames)).toEqual(["zeros-browser-a"]);
+    expect(await place({ frameName: FILE }, ownedEvent)).toEqual({ ok: true });
+    expect(injectedFrames(frames)).toEqual([FILE, "zeros-browser-a"]);
+    expect(frames[0].executeJavaScript).toHaveBeenLastCalledWith(PICKER_SCRIPT, false);
+  });
+
+  it("never pass for a Browser page, whatever the page calls itself", async () => {
+    const { win, frames, emit, ownedEvent } = setup();
+    vi.mocked(emitEvent).mockClear();
+    frames[1].name = "zeros-browser-victim";
+    emit("will-frame-navigate", { frame: frames[1], url: "https://evil.example/", isMainFrame: false, preventDefault: vi.fn() });
+    expect(emitEvent).not.toHaveBeenCalled();
+    frames[1].url = "https://evil.example/";
+    await reinjectBrowserPicker(win as never);
+    expect(injectedFrames(frames)).toEqual(["zeros-browser-a"]);
+    expect(await commands.get("iframe-picker:capture-region")!(
+      { frameName: "zeros-browser-victim", x: 0, y: 0, width: 10, height: 10 }, ownedEvent,
+    )).toMatchObject({ ok: false });
+  });
+
+  describe("in a picture", () => {
+    const rect = { x: 0, y: 0, width: 1280, height: 800 };
+    const box = { left: 300, top: 90, right: 1100, bottom: 760 };
+    function pictures(alone: unknown = true, bounds: unknown = box) {
+      const env = setup();
+      const order: string[] = [];
+      env.mainFrame.executeJavaScript.mockImplementation(async (code: string) => {
+        order.push(code === HTML_FRAME_BACK_SCRIPT ? "back" : "aside");
+        return code === HTML_FRAME_BACK_SCRIPT ? alone : bounds;
+      });
+      env.capturePage.mockImplementation(async () => { order.push("picture"); return { toDataURL: () => "data:image/png;base64,AAAA" }; });
+      return { ...env, order, take: (frameName: string) => commands.get("iframe-picker:capture-region")!({ frameName, ...rect }, env.ownedEvent) };
+    }
+
+    it.each([FILE, CARD])("are alone in it, and cut to what is visible of them: %s", async name => {
+      const { take, order, capturePage } = pictures();
+      expect(await take(name)).toEqual({ ok: true, dataUrl: "data:image/png;base64,AAAA" });
+      expect(capturePage).toHaveBeenCalledWith({ x: 300, y: 90, width: 800, height: 670 });
+      expect(order).toEqual(["aside", "picture", "back"]);
+    });
+
+    it("are cut the same at another app zoom", async () => {
+      const { take, win, capturePage } = pictures(true, { left: 100, top: 40, right: 500, bottom: 340 });
+      Object.assign(win.webContents, { getZoomFactor: () => 1.25 });
+      expect(await take(FILE)).toMatchObject({ ok: true });
+      expect(capturePage).toHaveBeenCalledWith({ x: 125, y: 50, width: 500, height: 375 });
+    });
+
+    it("throw it away when something came over them meanwhile", async () => {
+      expect(await pictures(false).take(FILE)).toEqual({ ok: false, error: "capture covered" });
+    });
+
+    it("bring everything back when there is no picture", async () => {
+      const failed = pictures();
+      failed.capturePage.mockRejectedValueOnce(new Error("no surface"));
+      expect(await failed.take(FILE)).toEqual({ ok: false, error: "no surface" });
+      expect(failed.order).toEqual(["aside", "back"]);
+      const hidden = pictures(true, null);
+      expect(await hidden.take(FILE)).toMatchObject({ ok: false });
+      expect(hidden.order).toEqual(["aside", "back"]);
+      expect(hidden.capturePage).not.toHaveBeenCalled();
+    });
+
+    it("leave a Browser page's picture as it was", async () => {
+      const { take, order } = pictures();
+      expect(await take("zeros-browser-a")).toMatchObject({ ok: true });
+      expect(order).toEqual(["aside", "picture"]);
+    });
   });
 });

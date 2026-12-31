@@ -9,11 +9,13 @@ const state = vi.hoisted(() => ({
   error: null as Error | null,
   loading: false,
   invoke: vi.fn(),
+  listen: vi.fn(),
 }));
 vi.mock("../../../state/use-cached-read", () => ({ useCachedRead: () => state }));
 vi.mock("../../../platform/runtime", async original => ({
   ...(await original<typeof import("../../../platform/runtime")>()),
   nativeInvoke: state.invoke,
+  nativeListen: state.listen,
 }));
 
 import { AntigravitySettings } from "../antigravity-settings";
@@ -46,6 +48,7 @@ beforeEach(() => {
   state.error = null;
   state.loading = false;
   state.invoke.mockReset();
+  state.listen.mockReset().mockResolvedValue(() => {});
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -94,6 +97,38 @@ describe("Antigravity Settings", () => {
     await act(async () => field.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     expect(state.invoke).toHaveBeenCalledWith("antigravity_settings", { action: "saveKey", key });
     expect(field.value).toBe("");
+  });
+
+  it.each([
+    ["install", "Install Antigravity"],
+    ["login", "Sign in with Google"],
+  ])("shows native install progress during %s and unsubscribes on completion", async (action, label) => {
+    state.data = { ...state.data!, version: null, installAvailable: true, status: "disconnected" };
+    const off = vi.fn();
+    let report!: (value: number | string) => void;
+    state.listen.mockImplementation(async (event, listener) => {
+      if (event !== "antigravity-install-progress") return () => {};
+      report = listener;
+      return off;
+    });
+    let finish!: () => void;
+    state.invoke.mockImplementation(async (_command, request) => {
+      if (request?.action !== action) return;
+      await new Promise<void>(resolve => { finish = resolve; });
+      if (action === "login") return { attemptId: "00000000-0000-4000-8000-000000000001" };
+    });
+    await render();
+    await act(async () => button(label)!.click());
+    expect(state.invoke).toHaveBeenCalledWith("antigravity_settings", { action });
+    expect(state.listen).toHaveBeenCalledWith("antigravity-install-progress", expect.any(Function));
+    await act(async () => report(40));
+    expect(container.textContent).toContain("Downloading Antigravity… 40%");
+    await act(async () => report("installing"));
+    expect(container.textContent).toContain("Installing Antigravity…");
+    await act(async () => finish());
+    expect(off).toHaveBeenCalledOnce();
+    expect(container.textContent).not.toContain("Installing Antigravity…");
+    if (action === "login") expect(container.textContent).toContain("Google verification code");
   });
 
   it("shows explicit installation on a missing managed runtime", async () => {

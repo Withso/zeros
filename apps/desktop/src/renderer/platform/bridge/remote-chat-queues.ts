@@ -122,6 +122,7 @@ interface Chat {
   saving: Set<string>;
   reading?: Promise<void>;
   again: boolean;
+  queued?: boolean;
 }
 
 /**
@@ -131,12 +132,14 @@ interface Chat {
  */
 export class RemoteChatQueues {
   private readonly chats = new Map<string, Chat>();
-  readonly drafts = new RemoteChatDrafts((chatKey, action) => this.deps.prompts(chatKey, action));
+  readonly drafts = new RemoteChatDrafts((chatKey, action) => this.deps.prompts(chatKey, action), async (chatKey, files) => this.deps.lookUp?.(chatKey, files));
 
   constructor(private readonly deps: {
     hostOf(chatKey: string): string;
     connected(hostId: string): boolean;
     prompts(chatKey: string, action: RemotePromptAction | RemoteDraftAction): Promise<unknown>;
+    /** Before the box shows an earlier start's files. */
+    lookUp?(chatKey: string, files: readonly MessageFile[]): Promise<void>;
     /** Null from a host that keeps no queue. */
     waiting(chatKey: string): Promise<HostQueue | null>;
     /** Which files waiting messages came with. This device keeps those of its own. */
@@ -177,6 +180,14 @@ export class RemoteChatQueues {
     return this.chats.get(chatKey)?.view;
   }
 
+  /** A disconnected chat can still accept a saved message. While connected,
+   * wait for the first host list and for a newly announced queued message. */
+  canContinue(chatKey: string): boolean {
+    const chat = this.chats.get(chatKey);
+    return !!chat?.view && !chat.turnId && !chat.saving.size && !chat.view.messages.length &&
+      !chat.queued && (!this.deps.connected(chat.hostId) || !!chat.host);
+  }
+
   /** What was chosen for the chat, as far as this device knows, also before its own messages were read. */
   choice(chatKey: string): RemoteChatChoice | undefined {
     const chat = this.chats.get(chatKey);
@@ -193,7 +204,11 @@ export class RemoteChatQueues {
     const removed = action.do === "cancel" || action.do === "dismiss" || action.do === "change" || action.do === "steer" ? this.chats.get(chatKey)?.removed : undefined;
     if (removed) removed.add((action as { operationId: string }).operationId);
     if (action.do === "save") askForNotifications();
-    const saving = action.do === "save" ? this.chats.get(chatKey)?.saving.add(action.operationId) : undefined;
+    const saving = this.chats.get(chatKey);
+    if (action.do === "save" && saving) {
+      saving.saving.add(action.operationId);
+      for (const listener of [...saving.listeners]) listener();
+    }
     try {
       this.device(chatKey, await this.deps.prompts(chatKey, action));
     } catch (error) {
@@ -202,7 +217,10 @@ export class RemoteChatQueues {
       // It started, or somebody took it out: this list doesn't know that yet.
       if (chat && error instanceof RemoteRefusedError && error.reason === "superseded") await this.read(chatKey, chat);
       throw error;
-    } finally { saving?.delete((action as { operationId: string }).operationId); }
+    } finally {
+      if (action.do === "save" && saving?.saving.delete(action.operationId))
+        for (const listener of [...saving.listeners]) listener();
+    }
   }
 
   /** All of one that waits there, which stays there until it was changed or left. Null: an agent wrote it. */
@@ -293,6 +311,10 @@ export class RemoteChatQueues {
   event(chatKey: string, { kind, state, turnId, sender }: Pick<RemoteChatEvent, "kind" | "state" | "turnId" | "sender">): void {
     const chat = this.chats.get(chatKey);
     if (!chat) return;
+    if (kind === "message" && state === "queued") {
+      chat.queued = true;
+      for (const listener of [...chat.listeners]) listener();
+    }
     if (kind === "message" && sender) {
       // One that the running turn took begins nothing. An older computer puts it into the chat under another number, so no row there would take it away.
       const joined = state === "running" && !!turnId && turnId === chat.turnId;
@@ -331,7 +353,8 @@ export class RemoteChatQueues {
 
   private read(chatKey: string, chat: Chat): Promise<void> {
     if (!this.deps.connected(chat.hostId)) {
-      this.show(chat, { host: undefined });
+      if (chat.host?.waiting.length) chat.queued = true;
+      this.show(chat, { host: undefined }, true);
       return Promise.resolve();
     }
     chat.again = true;
@@ -343,20 +366,22 @@ export class RemoteChatQueues {
         const files = host?.waiting.length ? await this.deps.files(chatKey, host.waiting.map(message => message.sender.operationId)).catch(() => undefined) : undefined;
         if (chat.again || !this.deps.connected(chat.hostId)) continue;
         // Without an answer nobody knows whether the choice moved.
-        this.show(chat, { host: host ?? undefined, files, ...(host !== undefined && { choice: host?.choice }) });
+        const notify = !!chat.host !== !!host || chat.queued;
+        chat.queued = false;
+        this.show(chat, { host: host ?? undefined, files, ...(host !== undefined && { choice: host?.choice }) }, notify);
         if (host !== undefined) this.deps.keepChoice?.(chatKey, host?.choice);
       }
     })().finally(() => { chat.reading = undefined; });
   }
 
-  private show(chat: Chat, change: Partial<Pick<Chat, "device" | "host" | "files" | "turnId" | "choice" | "wanted">>): void {
+  private show(chat: Chat, change: Partial<Pick<Chat, "device" | "host" | "files" | "turnId" | "choice" | "wanted">>, notify = false): void {
     Object.assign(chat, change);
     if (!chat.device) return;
     const view: RemoteQueueView = {
       ...merge(chat.device, chat.host, chat.files, chat.turnId, chat.starting), ...(chat.choice && { choice: Object.values(chat.wanted).reduce(changedChoice, chat.choice) }),
     };
-    if (JSON.stringify(view) === JSON.stringify(chat.view)) return;
-    chat.view = view;
+    if (JSON.stringify(view) !== JSON.stringify(chat.view)) chat.view = view;
+    else if (!notify) return;
     for (const listener of [...chat.listeners]) listener();
   }
 }

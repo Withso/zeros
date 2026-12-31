@@ -238,16 +238,17 @@ describe("while the window can't say how many agents work", () => {
     expect(host.ask).toHaveBeenCalledWith(3);
   });
 
-  it("trusts the window again as soon as it reports", () => {
+  it("keeps the larger count without adding overlapping chats", () => {
     withEngine(3);
     forgetWorkingAgents();
-    reportWorkingAgents(1);
+    reportWorkingAgents(4);
     holdQuitForConfirm(quitEvent());
-    expect(host.ask).toHaveBeenCalledWith(1);
+    expect(host.ask).toHaveBeenCalledWith(4);
     resetQuitConfirmForTests();
     withEngine(3);
     reportWorkingAgents(0);
-    expect(holdQuitForConfirm(quitEvent())).toBe(false);
+    expect(holdQuitForConfirm(quitEvent())).toBe(true);
+    expect(host.ask).toHaveBeenCalledWith(3);
   });
 
   it("quits at once when the engine has none", () => {

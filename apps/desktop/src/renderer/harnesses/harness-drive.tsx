@@ -33,7 +33,8 @@ const projects: Project[] = [
   addedAt: index + 1,
 }));
 localStorage.setItem("zeros-projects-v1", JSON.stringify(projects));
-localStorage.setItem("zeros.internalFeatures", JSON.stringify({ drive: !params.has("today") }));
+Object.defineProperty(navigator, "platform", { value: params.has("windows") ? "Win32" : "MacIntel" });
+localStorage.setItem("zeros.internalFeatures", JSON.stringify({ drive: params.has("windows") }));
 const rows: Workspace[] = (
   [
     ["lantern", "oslo", "Shorten the sign-up", "in-progress", 24 * MIN],
@@ -102,7 +103,6 @@ let bin = [
 let all = [...pinned, ...files];
 if (scene === "restart")
   all.push(...Array.from({ length: 75 }, (_, i) => file("notes/test-" + i + ".txt", 1, HOUR, "person")));
-const refusal = ["cloud", "organization", "remote"].find((reason) => reason === scene);
 
 const memory = (lines: string[]) =>
   `# Memory\n\nWhat every agent should know about Lantern.\n\n${lines.map((line) => `- ${line}`).join("\n")}\n`;
@@ -223,7 +223,7 @@ const picture = `data:image/svg+xml,${encodeURIComponent(
 )}`;
 Object.assign(window, {
   __ZEROS_NATIVE__: {
-    localDevelopment: true,
+    localDevelopment: false,
     on: () => () => {},
     pathForFile: (dropped: File) => `/Users/sam/Desktop/${dropped.name}`,
     invoke: async (op: string) => (op === "workspace_clone_list" ? [] : op === "file_media_open" ? picture : null),
@@ -394,10 +394,7 @@ const answers: Record<string, (params: Record<string, unknown>) => unknown> = {
   ...Object.fromEntries(
     Object.entries(driveAnswers).map(([op, answer]) => [
       op,
-      (given: Record<string, unknown>) =>
-        refusal
-          ? { available: false, reason: refusal }
-          : { available: true, ...(answer as (value: unknown) => object)(given) },
+      (given: Record<string, unknown>) => ({ available: true, ...(answer as (value: unknown) => object)(given) }),
     ]),
   ),
   "workspace.list": (given) => ({
@@ -415,14 +412,14 @@ const answers: Record<string, (params: Record<string, unknown>) => unknown> = {
 };
 const { RuntimeClient: Client } = await import("../platform/bridge/ws-client");
 const { setActiveBridge } = await import("../platform/bridge/active-bridge");
-const requests: { op: string; params: unknown }[] = [];
+const requests: { op: string; params: unknown; placement: string }[] = [];
 const failures = new Set<string>();
 const { refreshDrive } = await import("../features/drive/drive-data");
 Object.assign(window, { __drive: { requests: () => requests, failures, refreshDrive } });
 const failOnce = new Set(params.getAll("fail"));
 if (params.has("fail-save")) failOnce.add("drive.save");
-const request = async (message: { op: string; params?: Record<string, unknown> }) => {
-  if (message.op?.startsWith("drive.")) requests.push({ op: message.op, params: message.params });
+const request = async function (this: RuntimeClient, message: { op: string; params?: Record<string, unknown> }) {
+  if (message.op?.startsWith("drive.")) requests.push({ op: message.op, params: message.params, placement: this.executionIdentity.kind });
   if (failures.has(message.op) || failOnce.delete(message.op)) {
     return { type: "WORKSPACE_RESPONSE", result: { available: false, reason: "io", message: "Drive unavailable." } };
   }
@@ -445,6 +442,8 @@ const { setPrefs } = await import("../shared/theme/store");
 Object.assign(window, { driveTheme: (theme: "dark" | "light") => setPrefs({ mode: theme }) });
 const { useWorkspaceStore } = await import("../state/store");
 useWorkspaceStore.setState({
+  lastWorkspaceFolder: scene === "remote" || scene === "cloud"
+    ? scene + "://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" : null,
   chats: rows.map(
     (row) =>
       ({
@@ -465,7 +464,16 @@ useWorkspaceStore.setState({
 
 useWorkspaceStore
   .getState()
-  .dispatch({ type: "SET_ACTIVE_PAGE", page: params.has("today") || scene === "restart" ? "drive" : "dashboard" });
+  .dispatch({ type: "SET_ACTIVE_PAGE", page: params.has("windows") || ["restart", "remote", "cloud", "organization"].includes(scene) ? "drive" : "dashboard" });
+const { useActiveOrganization } = await import("../features/team/team-store");
+if (scene === "organization") {
+  const { acceptOrganizationSnapshot } = await import("../features/team/team-store");
+  const { setActiveOrganizationSelection } = await import("../features/team/active-team");
+  const { accountSnapshot, defaultOrganizationRow, teamOrganizationRow, TEAM_ORGANIZATION_ID } = await import("./default-organization-fixture");
+  acceptOrganizationSnapshot(accountSnapshot([defaultOrganizationRow(), teamOrganizationRow()]));
+  setActiveOrganizationSelection(TEAM_ORGANIZATION_ID, false);
+}
+const { useShellPage } = await import("../shell/use-shell-page");
 const { useDriveTab } = await import("../features/drive/drive-page");
 const { AppSidebar } = await import("../shell/app-sidebar");
 const { ShellFrame } = await import("../shell/shell-frame");
@@ -504,9 +512,8 @@ const auth = {
 } as unknown as AuthContextValue;
 
 function Window() {
-  const page = useWorkspaceStore((value) => value.activePage);
-
-  const tab = useDriveTab(page === "drive", scene === "remote", scene !== "organization");
+  const { activePage } = useShellPage();
+  const tab = useDriveTab(activePage === "drive", useActiveOrganization()?.isPersonal);
   return (
     <div
       data-zeros-root=""

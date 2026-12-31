@@ -25,6 +25,8 @@ export interface CloudGithubPrContext {
   baseBranch: string;
   headSha: string | null;
   revision: string;
+  /** Request-local. Merge acts on the published commits even if the VM restarts. */
+  merge?: { revisionChanged: boolean };
 }
 export interface CloudGithubPrAccess {
   api: CloudGithubApi;
@@ -33,10 +35,11 @@ export interface CloudGithubPrAccess {
   generation: string;
   assertCurrent(tx?: Tx): Promise<void>;
 }
+export type CloudGithubPrOptions = { checkout: boolean; forMerge?: true };
 export interface CloudGithubPrDependencies {
   /** Reads and verifies creator, membership, source access and current metadata. */
   /** `repository`: one of a workspace of several's repositories; the first without one. */
-  open(workspaceId: string, userId: string, options?: { checkout: boolean }, repository?: string): Promise<{ context: CloudGithubPrContext; access: CloudGithubPrAccess }>;
+  open(workspaceId: string, userId: string, options?: CloudGithubPrOptions, repository?: string): Promise<{ context: CloudGithubPrContext; access: CloudGithubPrAccess }>;
   /** Reconciles canonical metadata only; original checkout and source scope stay fixed. */
   repository(
     context: CloudGithubPrContext,
@@ -64,11 +67,17 @@ const changed = () =>
     "Your GitHub connection or workspace changed. Refresh before continuing.",
   );
 
+export function githubCheckoutChanged(expected: CloudGithubPrContext, current: CloudGithubPrContext): boolean {
+  return (!expected.merge && current.revision !== expected.revision) ||
+    current.branch !== expected.branch || current.baseBranch !== expected.baseBranch;
+}
+
 export function assertCloudGithubPrContext(expected: CloudGithubPrContext, current: CloudGithubPrContext, checkout = true): void {
   if (current.workspaceId !== expected.workspaceId || current.organizationId !== expected.organizationId ||
-    current.creatorUserId !== expected.creatorUserId || current.actorUserId !== expected.actorUserId || current.authorityRevision !== expected.authorityRevision || (checkout && (current.revision !== expected.revision ||
-    current.branch !== expected.branch || current.baseBranch !== expected.baseBranch)) ||
+    current.creatorUserId !== expected.creatorUserId || current.actorUserId !== expected.actorUserId ||
+    current.authorityRevision !== expected.authorityRevision || (checkout && githubCheckoutChanged(expected, current)) ||
     (current.repositoryId && current.repositoryId !== expected.repositoryId)) throw changed();
+  if (expected.merge && current.revision !== expected.revision) expected.merge.revisionChanged = true;
 }
 
 /** What the requesting app understands beyond the first contract (X-Zeros-Client-Features). */
@@ -107,7 +116,8 @@ export class CloudGithubPrService {
     client: CloudGithubPrClient,
     repository?: string,
   ) {
-    const open = () => repository ? this.deps.open(workspaceId, userId, { checkout: true }, repository) : this.deps.open(workspaceId, userId);
+    const open = () => this.deps.open(workspaceId, userId,
+      request.op === "gh.prMerge" ? { checkout: true, forMerge: true } : { checkout: true }, repository);
     const initial = await open();
     try {
       return await this.perform(workspaceId, userId, request, client, initial);
@@ -153,7 +163,8 @@ export class CloudGithubPrService {
       repository: identity.repository,
       branch: context.branch,
       baseBranch: context.baseBranch,
-      contextRevision: context.revision,
+      // Older clients compare the entire receipt with the authority sent before wake.
+      contextRevision: request.op === "gh.prMerge" ? request.expected.contextRevision : context.revision,
     };
     if (
       request.expected &&
@@ -338,6 +349,9 @@ export class CloudGithubPrService {
         await this.deps.recordPr(context, remembered, access).catch(() => {});
       } else await this.deps.recordPr(context, remembered, access);
     }
+    // Older apps may already hold a newer checkout snapshot. Accept the write without republishing the old one.
+    if (request.op === "gh.prMerge" && (authority.contextRevision !== context.revision || context.merge?.revisionChanged))
+      return { authority, authorityCurrent: false, result };
     return { authority, result };
   }
 }

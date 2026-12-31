@@ -374,11 +374,17 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
     await expect(issuer.desktop(mac(), ask())).rejects.toMatchObject({ status: 403 });
   });
   it("does not issue to a member on Hold", async () => {
+    // Lite ranks members by join time after the owner. The fourth person is on Hold.
+    const fourth = randomUUID();
+    await pool.query("INSERT INTO users(id,email) VALUES($1,$2)", [fourth, `${fourth}@example.test`]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [org, fourth]);
     await pool.query(
-      `UPDATE organization_member_seat_periods SET hold_periods=tstzmultirange(tstzrange(now()-interval '1 hour',null)) WHERE user_id=$1`,
-      [me],
+      "INSERT INTO auth_sessions(provider_session_id,provider_sub,user_id,client_kind) VALUES($1,$1,$2,'desktop')",
+      [fourth, fourth],
     );
-    await expect(issuer.desktop(mac(), ask())).rejects.toMatchObject({ status: 403 });
+    await expect(issuer.desktop(mac(fourth), ask())).rejects.toMatchObject({ status: 403 });
+    await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [org, me]);
+    await expect(issuer.desktop(mac(fourth), ask())).resolves.toMatchObject({ drives: [expect.anything()] });
   });
   it("returns the allowed Drives and only the refused project ids", async () => {
     const gone = randomUUID();

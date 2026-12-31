@@ -1,6 +1,7 @@
 import type { Workspace, WorkspaceStatus } from "../../platform/git";
 import type { Project } from "../../state/projects-store";
 import type { MachineWorkspace } from "../../shell/sidebar-machine-workspace";
+import { parsePrSearch, workspaceMatchesPr } from "../../shell/pr/pr-url-match";
 import { workspaceProjectKey } from "../../state/workspace-resolution";
 import { projectDisplayName } from "../../state/project-identity";
 import type { PendingWorkspaceCreate } from "../../state/pending-workspaces";
@@ -181,22 +182,23 @@ export function filterDashboardRows(
   query: string,
   sort: DashboardSort,
 ): DashboardRow[] {
+  const pr = parsePrSearch(query);
   return rows
-    .filter(
-      (row) =>
-        (!repoSlug || (row.machine ? row.project?.repoSlug : row.workspace.repoSlug) === repoSlug) &&
-        matchesQuery(query, [
-          row.title,
-          row.workspace.title,
-          row.branch,
-          row.workspace.branch,
-          row.repoName,
-          // A computer's row has no slug here, only its key.
-          row.machine ? row.machine.name : row.workspace.repoSlug,
-          row.workspace.prNumber == null ? null : `#${row.workspace.prNumber}`,
-          workspaceNumberName(row.workspace),
-        ]),
-    )
+    .filter((row) => {
+      if (repoSlug && (row.machine ? row.project?.repoSlug : row.workspace.repoSlug) !== repoSlug) return false;
+      if (pr) return !row.machine && workspaceMatchesPr(pr, row.workspace, row.project?.originUrl);
+      return matchesQuery(query, [
+        row.title,
+        row.workspace.title,
+        row.branch,
+        row.workspace.branch,
+        row.repoName,
+        // A computer's row has no slug here, only its key.
+        row.machine ? row.machine.name : row.workspace.repoSlug,
+        row.workspace.prNumber == null ? null : `#${row.workspace.prNumber}`,
+        workspaceNumberName(row.workspace),
+      ]);
+    })
     .sort((a, b) => {
       const byName = () => collator.compare(a.title, b.title);
       const primary =

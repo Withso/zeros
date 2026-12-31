@@ -56,7 +56,7 @@ overrides:
   form-data: "4.0.6"
   hono: "4.13.26"
   ip-address: "10.7.4"
-  js-yaml: "4.3.2"
+  js-yaml: "4.3.3"
   joi: "18.2.9"
   nanoid: "3.3.18"
   "jsdom@26>parse5": "8.1.1"

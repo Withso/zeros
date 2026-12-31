@@ -5,7 +5,7 @@
 // One renderer for every menu that lists apps a path can be opened with
 // (the workspace header's Open-in split button + pane submenu, the settings
 // page's per-agent config card). Shows the REAL installed-app icon when
-// detection extracted one (open-apps.ts — Finder, Xcode, Cursor, …) and falls
+// detection extracted one (open-apps.ts — Finder, Xcode, Grok Build, …) and falls
 // back to a bundled/lucide mark otherwise, so Finder is the blue smiley
 // everywhere instead of a generic folder glyph in one place.
 // ──────────────────────────────────────────────────────────
@@ -43,7 +43,7 @@ export function OpenAppIcon({ app }: { app: DetectedOpenApp }) {
     return <GitBranch className="text-fg2 size-3.5" />;
   // Reuse bundled monochrome marks when a CLI has no application bundle or
   // native icon extraction misses.
-  if (app.id === "opencode" || app.id === "cursor") {
+  if (app.id === "opencode") {
     return (
       <AgentIcon
         agentId={app.id}

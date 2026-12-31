@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
-import { CLOUD_PROMPT_STOP_TARGET_FEATURE, CloudV2TargetedStopSchema } from "./prompt-contract.js";
+import { CloudV2PromptIdSchema, CLOUD_PROMPT_STOP_TARGET_FEATURE, CloudV2TargetedStopSchema } from "./prompt-contract.js";
 import { HttpError } from "../authz.js";
 import { readSend } from "./prompt-wake.js";
 import { localDeviceHeaders } from "./local-commands/routes.js";
@@ -51,6 +51,13 @@ export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorize
     if (cache) await authorizeSource?.(workspaceId, userId);
     if (fields.features?.has(CLOUD_PROMPT_STOPPER_FEATURE)) await outbox.confirmStoppers(workspaceId, result.items);
     return c.json(result);
+  });
+  app.post(`${path}/take-back`, body, async c => {
+    const input = z.object({ chatId: CloudV2PromptIdSchema, userMessageId: CloudV2PromptIdSchema }).strict()
+      .safeParse(await c.req.json().catch(() => null));
+    if (!input.success) throw new HttpError(400, "invalid_request", "Invalid message");
+    const takenBack = await outbox.takeBack(id(c.req.param("id")), c.get("user"), input.data.chatId, input.data.userMessageId);
+    return c.json({ takenBack });
   });
   app.post(`${path}/stop`, body, async c => {
     const input = await c.req.json().catch(() => null);

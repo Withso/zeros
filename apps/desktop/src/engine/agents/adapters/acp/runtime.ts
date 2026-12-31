@@ -1,3 +1,4 @@
+import type { AgentInstallProgress } from "@zeros/protocol/messages";
 import {
   acquireExclusiveLock,
   LockBusyError,
@@ -40,6 +41,34 @@ type HostInstall = {
 const hostEnvironment = (host: HostInstall) => host.env ?? { PATH: "/usr/bin:/bin" };
 const installs = new Map<string, Promise<void>>();
 const execute = promisify(execFile);
+type InstallListener = (agentId: string, progress: AgentInstallProgress) => void;
+const listeners = new Set<InstallListener>();
+const progress = new Map<string, AgentInstallProgress>();
+
+export function replayAcpInstalls(listener: InstallListener) {
+  for (const [id, value] of progress) listener(id, value);
+}
+
+export function onAcpInstall(listener: InstallListener) {
+  listeners.add(listener);
+  replayAcpInstalls(listener);
+  return () => listeners.delete(listener);
+}
+
+function report(id: string, value: AgentInstallProgress) {
+  if (progress.get(id) === value) return;
+  if (value === null) progress.delete(id);
+  else progress.set(id, value);
+  for (const listener of listeners) listener(id, value);
+}
+
+function agentName(id: string) {
+  return id === "opencode" ? "OpenCode" : id === "antigravity" ? "Antigravity" : "the agent";
+}
+
+function diskFull(error: unknown) {
+  return (error as NodeJS.ErrnoException)?.code === "ENOSPC";
+}
 
 function safePath(path: string) {
   if (
@@ -87,10 +116,11 @@ async function installUnderLock(
       });
     } catch (error) {
       if (!(error instanceof LockBusyError)) throw error;
-      if (Date.now() > deadline)
+      if (context?.hostInstall && Date.now() > deadline)
         throw new Error(
           "Another process is still installing this agent. Retry the download.",
         );
+      if (!context?.hostInstall) report(provider.id, "downloading");
       await new Promise((resolve) => setTimeout(resolve, 100));
       continue;
     }
@@ -104,6 +134,46 @@ async function installUnderLock(
     } finally {
       release();
     }
+  }
+}
+
+async function download(id: string, url: string, archive: string, host: boolean) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), host ? 300_000 : 60_000);
+  try {
+    if (!host) report(id, "downloading");
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok || !response.body)
+      throw new Error("Could not download ACP runtime (HTTP " + response.status + ")");
+    const total = Number(response.headers.get("content-length"));
+    const known = Number.isSafeInteger(total) && total > 0 && !response.headers.has("content-encoding");
+    if (!host && known) report(id, 0);
+    let received = 0;
+    const hash = createHash("sha512");
+    await pipeline(
+      response.body,
+      async function* (chunks) {
+        for await (const chunk of chunks) {
+          if (!host && chunk.byteLength) {
+            timer.refresh();
+            received += chunk.byteLength;
+            if (known) report(id, Math.min(100, Math.floor(received * 100 / total)));
+          }
+          hash.update(chunk);
+          yield chunk;
+        }
+      },
+      createWriteStream(archive, { flags: "wx", mode: 0o600 }),
+      { signal: controller.signal },
+    );
+    if (!host) report(id, "installing");
+    return hash;
+  } catch (error) {
+    if (host || diskFull(error)) throw error;
+    const reason = controller.signal.aborted ? " Nothing arrived for a minute." : "";
+    throw new Error(`Couldn’t download ${agentName(id)}.${reason} Check your connection.`);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -121,25 +191,8 @@ async function install(
   const file = join(stage, safePath(target.executablePath));
   const locked: string[] = [];
   try {
-    const response = await fetch(target.archiveUrl, {
-      signal: AbortSignal.timeout(300_000),
-    });
-    if (!response.ok || !response.body)
-      throw new Error(
-        "Could not download ACP runtime (HTTP " + response.status + ")",
-      );
     const archive = join(scratch, ".download.tgz");
-    const hash = createHash("sha512");
-    await pipeline(
-      response.body,
-      async function* (chunks) {
-        for await (const chunk of chunks) {
-          hash.update(chunk);
-          yield chunk;
-        }
-      },
-      createWriteStream(archive, { flags: "wx", mode: 0o600 }),
-    );
+    const hash = await download(provider.id, target.archiveUrl, archive, !!context?.hostInstall);
     const integrity = /^[0-9a-f]{128}$/i.test(target.integrity)
       ? "sha512-" + Buffer.from(target.integrity, "hex").toString("base64")
       : target.integrity;
@@ -245,7 +298,13 @@ export async function resolveAcpRuntime(
           location.target,
           provider,
           context,
-        ).finally(() => installs.delete(location.root));
+        ).catch(error => {
+          if (!host && diskFull(error)) throw new Error("Not enough space on this Mac.");
+          throw error;
+        }).finally(() => {
+          installs.delete(location.root);
+          if (!host) report(provider.id, null);
+        });
         installs.set(location.root, pending);
       }
       await pending;

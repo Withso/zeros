@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { planBrowserOpen } from "../use-open-browser";
+import { planBrowserOpen } from "../open-page";
 import { createBrowserTab, type WorkbenchTab } from "../tab-model";
 
 it("keeps same-port previews separate across agent listeners and human applications", () => {

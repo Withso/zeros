@@ -44,6 +44,8 @@ export interface HostAccessDirectory {
   accessRevision?(controllerId: string, binding: RemoteWorkspaceBinding): string;
   summary?(controllerId: string, binding: RemoteWorkspaceBinding): z.infer<typeof RemoteWorkspaceAccessSummarySchema>;
   administers?(controllerId: string): boolean;
+  /** Whether anybody but this person can use this computer now. */
+  others?(accountId: string): boolean;
   /** What this host knows of a person whose work runs here. */
   named?(accountId: string): RemotePerson;
   /** Its owner has as many workspaces in this project here as they may. */

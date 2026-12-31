@@ -9,6 +9,7 @@ import { CircleDashed, PlugZap, ServerCrash, Settings, TriangleAlert } from "luc
 import {
   getBotFile,
   removeBotQueueItem,
+  retryBotMessage,
   retryBotWake,
   sendBotQueueItem,
   updateBotQueue,
@@ -287,6 +288,20 @@ export function BotView({ scope, summary, summaryAt = 0, active, needsPro = fals
     retryingRef.current = false;
     setBusy(null);
   }, [id, key, pickSent, profile.data?.name, refresh, revision, scope, setupFailed, summary.name]);
+
+  /** The try that the service took again: its card offers nothing, also while the new one can't be read yet. */
+  const [taken, setTaken] = useState<string | null>(null);
+  /** Asks the service for the try it names again. An error stands in the card while that still offers Retry, and never becomes a send. */
+  const retryTurn = async (messageId: string) => {
+    const failed = await retryBotMessage(scope.organizationId, id, messageId).then(() => null, (error: unknown) => ({ error }));
+    if (!failed) setTaken(messageId);
+    else if (isModelGone(failed.error)) refreshBotOptions(scope);
+    // An answer may be lost, or another window was first: read what happened before anything is offered again.
+    if (!await rereadBot(scope, id)) refresh();
+    if (!failed) return;
+    const changed = failed.error instanceof ControlPlaneError && failed.error.status === 409;
+    throw new Error(errorText(changed ? null : failed.error, "Couldn’t retry. Try again."));
+  };
 
   const send = async (text: string, retry?: "same-key" | "new-key", { keepDraft = false } = {}) => {
     // Without a model only the request that already went out can be asked for again.
@@ -635,9 +650,18 @@ export function BotView({ scope, summary, summaryAt = 0, active, needsPro = fals
     dock = <PausedLine label={pausedLabel(activity)} busy={busy === "resume"} onResume={() => void runAction("resume")} />;
   }
 
-  // A turn that ended without an answer on a healthy machine: its outcome note
-  // in the thread carries Retry, which sends the request again as a new send.
-  const retry = withoutPro || noModel ? null : retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending || didntWake });
+  // ── The card of a turn that ended in an error ──
+  // Only the owner's last message can be asked for again. The service names its latest try, which may have another ID
+  // than the message, also while others wait. An older one names none: then it goes out as a new send, when nothing waits.
+  const named = history.data?.retryMessageId;
+  const asked = [...messages].reverse().find((message) => message.role === "user");
+  const readOnly = withoutPro || archived || pending?.state === "sending" || pending?.state === "accepted" || (!!named && named === taken);
+  const sendAgain = named !== undefined || readOnly || noModel ? null
+    : retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending || didntWake });
+  const retry = readOnly || !asked ? null
+    : named ? { messageId: asked.id, onRetry: () => retryTurn(named) }
+      : sendAgain && { messageId: sendAgain.messageId, onRetry: () => send(sendAgain.text, undefined, { keepDraft: true }) };
+  const signIn = readOnly || !asked ? null : { messageId: asked.id, onSignIn: connectAgent };
 
   const recoverHint = recovery && !didntWake ? "Recover to send" : undefined;
   const wakeReason = didntWake ? `${failureTitle}.${recovery ? " Retry to send." : ""}` : undefined;
@@ -680,7 +704,10 @@ export function BotView({ scope, summary, summaryAt = 0, active, needsPro = fals
           onOpenResult={withoutPro ? undefined : openResult}
           opening={opening}
           denied={denied}
-          retry={retry ? { messageId: retry.messageId, onRetry: () => void send(retry.text, undefined, { keepDraft: true }) } : null}
+          agent={own?.agent}
+          retry={retry}
+          signIn={signIn}
+          onRetried={() => { if (showsRef.current) inputRef.current?.focus(); }}
         />
       )}
       <div className="mx-auto flex w-full max-w-3xl min-w-0 shrink-0 flex-col gap-2 px-6 pb-4">

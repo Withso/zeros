@@ -8,12 +8,13 @@ import type { Project } from "../projects-store";
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", H = 3_600_000;
 const web = { id: "p1", name: "web", repoSlug: "web", repoRoot: "/r/web", originUrl: "https://github.com/acme/web" } as Project;
 const h = vi.hoisted(() => ({
+  live: [] as object[], archived: [] as object[], cost: false,
   view: "board" as "board" | "list", repo: null as string | null, by: "anyone", rows: [] as object[], machines: [] as object[], turn: null as string | null, unread: false, status: null as "yes" | "not-connected" | null,
   organization: "acme" as string | null, open: vi.fn(), openHere: vi.fn(), changes: vi.fn(), remote: vi.fn(), archive: vi.fn(),
 }));
 vi.mock("../use-projects", () => ({
-  useArchivedWorkspaces: () => ({ workspaces: [], localComplete: true, cloudComplete: true, loading: false, error: null, refresh() {} }),
-  useLiveWorkspaces: () => ({ workspaces: [], loading: false }), notifyWorkspacesChanged() {}, commitWorkspaceArchived() {},
+  useArchivedWorkspaces: () => ({ workspaces: h.archived, localComplete: true, cloudComplete: true, loading: false, error: null, refresh() {} }),
+  useLiveWorkspaces: () => ({ workspaces: h.live, loading: false }), notifyWorkspacesChanged() {}, commitWorkspaceArchived() {},
 }));
 vi.mock("../use-organization-projects", () => ({ useOrganizationProjects: () => ({ projects: [web] }) }));
 vi.mock("../use-folder-workspaces", () => ({ useFolderWorkspaces: (workspaces: unknown[]) => workspaces }));
@@ -30,12 +31,13 @@ vi.mock("../../features/auth/use-auth", () => ({ useAuth: () => ({ status: "auth
 vi.mock("../../features/settings/experimental-features", async original => ({ ...await original<object>(), useExperimentalFeature: () => [false] }));
 vi.mock("../../shell/pr/use-workspace-has-changes", () => ({ useWorkspaceHasChanges: (workspace: unknown, active: boolean) => { h.changes(workspace, active); return undefined; } }));
 vi.mock("../../features/repositories/use-repository-remote", () => ({ useRepositoryRemote: (_root: string, _url: string, active: boolean) => { h.remote(active); return { remoteUrl: null }; } }));
+vi.mock("../use-warm-workspace-history", () => ({ useWarmWorkspaceHistory: () => vi.fn() }));
 vi.mock("../use-open-workspace", () => ({ useOpenWorkspace: () => h.openHere }));
 vi.mock("../archive-actions", () => ({ restoreWorkspaceWithFeedback() {}, useArchiveWorkspace: () => h.archive }));
 vi.mock("../../shell/add-project-provider", () => ({ useOptionalAddProject: () => null }));
 vi.mock("../../features/dashboard/preferences", async original => ({
   ...await original<object>(), useDashboardRepoFilter: () => h.repo, useDashboardByState: () => [h.by, () => {}],
-  useDashboardPreferences: () => ({ view: h.view, archive: "active", sort: "activity", display: { repository: true, repositoryIcon: true, lineChanges: true, cost: false, owner: true, lastActive: true } }),
+  useDashboardPreferences: () => ({ view: h.view, archive: h.archived.length ? "all" : "active", sort: "activity", display: { repository: true, repositoryIcon: true, lineChanges: true, cost: h.cost, owner: true, lastActive: true } }),
 }));
 vi.mock("../use-remote-change", async original => ({ ...await original<object>(), useRemoteChange: (_path: string, change: string) => change === "workspace.setStatus" ? h.status : null }));
 vi.mock("../use-document-active", () => ({ useDocumentActive: () => true }));
@@ -43,6 +45,7 @@ vi.mock("../../platform/team-sharing-state", async original => ({ ...await origi
 vi.mock("../organization-roster", () => ({ memberName: (_: unknown, id: string) => id === "sam" ? "Sam" : "A teammate", useOrganizationRoster: () => [] }));
 vi.mock("../../features/dashboard/dashboard-toolbar", () => ({ DashboardToolbar: () => null, DashboardViewToggle: () => null }));
 
+import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog, getCloudWorkspaceRows } from "../cloud-workspace-catalog";
 import { DashboardPage } from "../../features/dashboard/dashboard-page";
 import { dashboardMachineRow, dashboardRowBuilder, filterDashboardRows } from "../../features/dashboard/dashboard-model";
 import { TooltipProvider } from "../../shared/ui/primitives";
@@ -57,7 +60,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   vi.clearAllMocks();
-  Object.assign(h, { organization: "acme", view: "board", repo: null, by: "anyone", turn: null, unread: false, status: null, machines: [machine], rows: [row(1)] });
+  Object.assign(h, { live: [], archived: [], cost: false, organization: "acme", view: "board", repo: null, by: "anyone", turn: null, unread: false, status: null, machines: [machine], rows: [row(1)] });
 });
 
 async function show() {
@@ -163,4 +166,35 @@ it("is found by its name, its project and its computer, and not by the letters o
   const found = (query: string) => filterDashboardRows(rows, null, query, "activity").length;
   expect(["boston", "web", "studio", "fix-login"].map(found)).toEqual([1, 1, 1, 1]);
   expect(["aaaaaaaa", "remote", "2222"].map(found)).toEqual([0, 0, 0]);
+});
+
+it.each(["list", "board"] as const)("shows reported Cloud costs on the %s alongside Local and remote dashes", async view => {
+  const organizationId = "11111111-1111-4111-8111-111111111111";
+  const cloud = (n: number, status: "stopped" | "archived" | "ready", totalUsd?: number) =>
+    acceptCloudWorkspaceDocument({
+      id: `22222222-2222-4222-8222-22222222222${n}`, organizationId, teamId: organizationId, createdBy: organizationId,
+      name: `cloud-${n}`, placement: "cloud", status, version: 1, error: null,
+      createdAt: "2026-09-26T00:00:00Z", updatedAt: "2026-09-26T00:00:00Z", deletedAt: null,
+      capabilities: { canWrite: true, canManage: true, canStart: true, startUnavailableReason: null },
+      repository: { forge: "github.com", owner: "example", name: "web", revision: "refs/heads/main" },
+      generation: { number: 1, architecture: "x86_64", resources: { cpuMillicores: 2000, memoryMiB: 4096, storageMiB: 20480 }, observedState: status === "ready" ? "running" : "stopped", lastObservedAt: null },
+      ...(totalUsd === undefined ? {} : { agentCost: { totalUsd, estimated: n === 1 } }),
+    });
+  onTestFinished(clearCloudWorkspaceCatalog);
+  cloud(1, "stopped", 1.23);
+  cloud(2, "archived", 0.001);
+  cloud(3, "ready");
+  const rows = getCloudWorkspaceRows();
+  const local = { ...rows[0], id: "local", path: "/r/local", placement: "local", branch: "local" };
+  Object.assign(h, { view, organization: organizationId, cost: true,
+    live: [...rows.filter(w => !w.archivedAt), local], archived: rows.filter(w => w.archivedAt) });
+  const { cards } = await show();
+  const workspace = (id: string) => cards().find(el => el.dataset.dashboardWorkspace === id)!;
+  const cloudId = (n: number) => rows.find(w => w.branch === `cloud-${n}`)!.id;
+  expect(workspace(cloudId(1)).textContent).toContain("$1.23");
+  expect(workspace(cloudId(2)).textContent).toContain("<$0.01");
+  for (const id of [cloudId(3), "local", key(1)])
+    expect(workspace(id).querySelector('[aria-label="Cost unavailable"]')?.textContent).toBe("—");
+  await act(async () => cloud(3, "ready", 0));
+  expect(workspace(cloudId(3)).textContent).toContain("$0.00");
 });

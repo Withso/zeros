@@ -515,13 +515,13 @@ function TabRow({
   const trailingMark = awaitingMark ?? (showDraft ? "draft" : null);
   // The agent finished while this tab wasn't on screen: a dot takes the agent
   // logo's place until the chat is shown (chat-unread.ts).
-  const unread = useChatUnread(chat.id) && !readOnly && !isTerminal;
+  const unread = useChatUnread(readOnly || isTerminal ? null : chat.id);
   const tabLabel =
     hasDraft || awaitingMark || unread
       ? [
           chatTabTitle(chat),
           awaitingMark && AGENT_AWAITING_LABEL[awaitingMark].toLowerCase(),
-          unread && "unread",
+          unread === "failed" ? "failed, unread" : unread && "unread",
           hasDraft && "unsent draft",
         ]
           .filter(Boolean)
@@ -698,7 +698,7 @@ function TabRow({
               className="shrink-0"
             />
           ) : unread ? (
-            <ChatUnreadDot />
+            <ChatUnreadDot failed={unread === "failed"} />
           ) : (
             <AgentIcon
               agentId={chat.agentId}

@@ -76,6 +76,7 @@ import { RevealHeldContext, useTextReveal } from "./use-text-reveal";
 import { fallbackDisplayText } from "../model-fallback";
 import { wakeupDisplayText } from "../wakeup-notice";
 import type { RemoteHostNotice, RemoteWentBack } from "../../../platform/bridge/remote-transcripts";
+import { isShellBlock } from "../../command-runs/command-block";
 import { LocalLinkHtml, LocalLinkText } from "../local-links/text";
 import { LocalNoteRow } from "../local-links/note-row";
 import { formulaSourceCopy, parseReply, previewText } from "../chat-selection";
@@ -261,6 +262,11 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     );
     const drawing = useLazyModule(formulaDrawing, !!parsed?.some((segment) => segment.type === "html" && segment.formulas));
     const segments = useMemo(() => parsed && drawing ? drawFormulas(parsed, drawing.drawFormula) : parsed, [parsed, drawing]);
+    const { chatId, attachmentCwd, attachmentImagesActive, runsCommands } = ctx;
+    const runs = useMemo(() => useMarkdown && runsCommands && chatId && attachmentCwd
+      ? { source: chatId, part: message.id, folder: attachmentCwd, at: message.createdAt, active: attachmentImagesActive !== false } : undefined,
+    [useMarkdown, runsCommands, chatId, attachmentCwd, attachmentImagesActive, message.id, message.createdAt]);
+    const showsCommands = !!runs && !!segments?.some((segment) => segment.type === "code" && isShellBlock(segment.lang));
     useTextReveal(proseRef, { source: text, live, turnLive: ctx.isStreaming,
       endedNaturally: !ctx.isStreaming && ctx.turnEndedNaturally === true,
       active: ctx.attachmentImagesActive !== false, createdAt: message.createdAt, phase: message.phase,
@@ -325,11 +331,12 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
             // the blue bubble TurnPromptHeader paints (cn/twMerge lets this
             // override the flat variant's text-fg1).
             // A formula on its own line is centered in the lane, however
-            // narrow the text around it is.
+            // narrow the text around it is. A command that can run has the
+            // whole lane for what it prints, from before the click.
             className={
               message.role === "user" && message.autoAction
                 ? "text-accent-on-bg"
-                : "has-[.zeros-md-formula-display]:w-full"
+                : cn("has-[.zeros-md-formula-display]:w-full", showsCommands && "w-full")
             }
           >
             {sentImages.length > 0 && (
@@ -421,6 +428,10 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                             key={i}
                             code={seg.code}
                             lang={seg.lang}
+                            writing={live && i === segments.length - 1 && !tailClosed(text)}
+                            open={seg.open}
+                            index={segments.slice(0, i).filter(({ type }) => type === "code").length}
+                            runs={runs}
                           />
                         ) : (
                           <LocalLinkHtml

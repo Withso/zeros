@@ -205,7 +205,10 @@ describe("CI and Preflight job parity", () => {
         steps
           .filter((step) => step.if === "matrix.part == 3")
           .map((step) => step.name),
-      ).toEqual(["Codex's own sandbox on a Linux computer (remote hosts)"]);
+      ).toEqual([
+        "Codex's own sandbox on a Linux computer (remote hosts)",
+        "Memory groups with a real systemd (remote hosts)",
+      ]);
       expect(
         steps.every(
           (step) => !step.if || /^matrix\.part == [123]$/.test(step.if),

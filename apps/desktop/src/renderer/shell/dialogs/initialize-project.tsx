@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { GIT_SETUP_MESSAGE } from "../folder-git";
 import { Button } from "../../shared/ui";
 import {
   Dialog,
@@ -37,7 +38,7 @@ export function InitializeProjectDialog({
         </DialogHeader>
         <DialogBody className="gap-5">
           <p className="text-fg2 text-xs">
-            Set up Git to create a workspace for this folder.
+            {GIT_SETUP_MESSAGE}
           </p>
           <label className="flex items-center justify-between gap-2">
             <span className="flex flex-col gap-0.5">

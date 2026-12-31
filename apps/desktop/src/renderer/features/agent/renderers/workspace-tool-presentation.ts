@@ -1,6 +1,9 @@
+import { LOCAL_ORCHESTRATION_TOOL_SERVER } from "@zeros/protocol/local-orchestration";
+import type { WorkspaceOperation } from "@zeros/protocol/workspace-tools";
 import { BellRing, Cloud, FileDiff, Laptop, Server, SquareTerminal, Terminal, Wrench } from "lucide-react";
 import type { AgentToolMessage } from "../use-agent-session";
 import { toolRecord } from "./native-tool-presentation";
+import { workspaceOperationLabels } from "./workspace-operation-labels";
 import type { EventMeta } from "./event-meta";
 
 const SERVER = "zeros_workspace";
@@ -103,11 +106,45 @@ export function localCommandCall(tool: AgentToolMessage): { command: string | un
   return call?.name === "RunLocalCommand" ? { command: text(call.args.command), device: text(call.args.device)?.trim(), workspace: text(call.args.workspace)?.trim() } : null;
 }
 
+/** The tool's own answer, or nothing where its text isn't one: a call that ended without it may have begun something. */
+export function workspaceToolResult(tool: AgentToolMessage): Record<string, unknown> {
+  const kept = toolRecord(toolRecord(tool.rawOutput).structuredContent);
+  if (typeof kept.ok === "boolean") return kept;
+  return parseWorkspaceReply(toolResultText(tool));
+}
+
+export function parseWorkspaceReply(text: string): Record<string, unknown> {
+  try { return toolRecord(JSON.parse(text)); } catch { return {}; }
+}
+
+const preview = (value: unknown) => typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 120) || undefined : undefined;
+
+function operationMeta(tool: AgentToolMessage, name: string, args: Record<string, unknown>): EventMeta {
+  const running = tool.status === "pending" || tool.status === "in_progress";
+  const row = (label: string, target?: string): EventMeta => ({
+    Icon: Wrench, label, target: tool.status === "failed" ? label : target, targetTone: "neutral", expandable: true,
+  });
+  if (name === "ListWorkspaceTools") return row(running ? "Listing Zeros tools" : "Zeros tools listed");
+
+  const operation = args.operation;
+  if (typeof operation !== "string" || !Object.hasOwn(workspaceOperationLabels, operation))
+    return row("Zeros tool", preview(operation));
+
+  const label = workspaceOperationLabels[operation as WorkspaceOperation][running ? 1 : 0];
+  if (operation !== "session.create" && operation !== "workspace.create") return row(label);
+  const requested = preview(toolRecord(args.input).name);
+  if (requested || tool.status !== "completed") return row(label, requested);
+  return row(label, preview(toolRecord(workspaceToolResult(tool).data).name));
+}
+
 const humanize = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ").replace(/^./, first => first.toUpperCase());
 
 /** A human row for every zeros_workspace tool: never the raw `mcp__…` name. */
 export function workspaceToolMeta(tool: AgentToolMessage, state?: LocalCommandRowState): EventMeta | null {
   const call = workspaceToolCall(tool);
+  const operation = call ?? productToolCall(tool, LOCAL_ORCHESTRATION_TOOL_SERVER);
+  if (operation?.name === "CallWorkspaceTool" || operation?.name === "ListWorkspaceTools")
+    return operationMeta(tool, operation.name, operation.args);
   if (!call) return null;
   const { name, args } = call;
   if (name === "RunLocalCommand") return localCommandMeta(tool, args, state);

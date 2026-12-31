@@ -12,6 +12,8 @@ export interface ChatScrollNavigation {
   /** Intended scrollTop, so reaching a near-tail or no-op target releases the
    * reading suppression without trusting an older navigation's scrollend. */
   target?: number;
+  /** The turn or the text it goes to, which then keeps its place. */
+  to?: Node;
 }
 
 export function beginChatScrollNavigation(

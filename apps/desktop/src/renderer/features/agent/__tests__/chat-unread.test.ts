@@ -1,10 +1,13 @@
-import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   CHAT_UNREAD_LIMIT,
   chatFinishedUnread,
   chatUnread,
+  unreadOfChats,
+  remoteWorkspaceUnread,
+  startChatUnreadTracking,
   closedChats,
   finishedChats,
   forgetChatUnread,
@@ -17,7 +20,7 @@ import {
   setChatsInView,
   subscribeChatsInView,
 } from "../chat-unread";
-import { BLANK } from "../sessions-store";
+import { BLANK, useSessionsStore } from "../sessions-store";
 import type { AgentSessionState } from "../use-agent-session";
 
 const STORAGE_KEY = "zeros-chat-unread-v1";
@@ -76,6 +79,10 @@ describe("finishedChats", () => {
         kind: "text", role: "user", id: "queued", text: "Follow up", createdAt: 2, queued: true,
       }] });
       expect(finishedChats(snapshot({ a: working }), snapshot({ a: pending }))).toEqual([]);
+      const reloaded = slot({ ...pending, queuePaused: true, queuePauseReason: "reload" });
+      expect(finishedChats(snapshot({ a: working }), snapshot({ a: reloaded }))).toEqual([]);
+      const paused = slot({ ...pending, queuePaused: true, queuePauseReason: "turn-failed" });
+      expect(finishedChats(snapshot({ a: working }), snapshot({ a: paused }))).toEqual(cwd.startsWith("cloud:") ? [] : ["a"]);
       expect(finishedChats(snapshot({ a: pending }), snapshot({ a: working }))).toEqual([]);
       expect(finishedChats(snapshot({ a: working }), snapshot({ a: done }))).toEqual(["a"]);
     },
@@ -136,6 +143,100 @@ describe("finishedChats", () => {
 });
 
 describe("chat unread state", () => {
+  it.each([
+    slot({ cwd: "/personal", status: "auth-required" }),
+    slot({ cwd: "/organization", status: "ready", error: "Interrupted after output" }),
+    slot({ status: "ready", lastStopReason: "blocking_limit" }),
+    slot({ status: "ready", lastStopReason: "prompt_too_long" }),
+    slot({ status: "ready", turnFailed: true }),
+    slot({ status: "failed", error: "Usage limit" }),
+    slot({ cwd: "/personal", status: "ready", lastStopReason: "blocking_limit",
+      queuePaused: true, queuePauseReason: "turn-failed", messages: [
+        { kind: "text", role: "user", id: "queued", text: "Follow up", createdAt: 2, queued: true },
+      ] }),
+    slot({ cwd: "cloud://org/workspace", status: "ready", foregroundTurnId: "t",
+      cloudTurnPresentations: { t: { startedAt: 1, endedAt: 2, source: "receipt", status: "failed" } } }),
+  ])("keeps an unseen $status failure across restart until read or resumed", (ending) => {
+    const working = slot({ cwd: ending.cwd, status: "streaming" });
+    const done = slot({ status: "ready" });
+    const track = startChatUnreadTracking();
+    try {
+      useSessionsStore.setState({ sessions: { a: working, b: working } });
+      useSessionsStore.setState({ sessions: { a: ending, b: done } });
+      expect(stored()).toEqual(["a", "b"]);
+      resetChatUnreadForTests();
+      expect(unreadOfChats(["b", "a"])).toBe("failed");
+      expect(unreadOfChats(["b"])).toBe(true);
+      useSessionsStore.setState({ sessions: { a: working, b: done } });
+      expect(chatUnread("a")).toBe(false);
+      useSessionsStore.setState({ sessions: { a: ending, b: done } });
+      expect(unreadOfChats(["a"])).toBe("failed");
+      setChatsInView(["a"]);
+      expect(chatUnread("a")).toBe(false);
+      markChatUnread("a");
+      expect(unreadOfChats(["a"])).toBe(true);
+    } finally {
+      track();
+      useSessionsStore.setState(useSessionsStore.getInitialState());
+    }
+  });
+
+  it.each([
+    ["/personal", false], ["/organization", true], ["cloud://org/workspace", false], ["cloud://org/workspace", true],
+  ] as const)("corrects a late background result in %s only while unread (evicted %s)", (cwd, evicted) => {
+    const store = useSessionsStore.getState();
+    const sessionId = "execution", turnId = "t";
+    const sendNotice = (noticeId: string, recovered = false) => store.applyBridgeUpdate({ sessionId, turnId, update: {
+      sessionUpdate: "error_notice", noticeId, message: "Result", severity: recovered ? "warning" : "error",
+      recoverable: recovered, code: recovered ? "claude-background-recovered" : "claude-background-failed",
+    } });
+    const stop = startChatUnreadTracking();
+    try {
+      store.setSession("chat", slot({ cwd, sessionId, foregroundTurnId: turnId, status: "streaming", messages: [
+        { id: turnId, kind: "text", role: "user", text: "Run", createdAt: 1 },
+      ] }));
+      store.applyBridgeUpdate({ sessionId, update: { sessionUpdate: "turn_state", state: "completed", turnId, startedAt: 1, stopReason: "end_turn" } });
+      expect(unreadOfChats(["chat"])).toBe(true);
+      if (evicted) store.evictTranscript("chat");
+      sendNotice("failed");
+      expect(unreadOfChats(["chat"])).toBe("failed");
+      store.applyBridgeUpdate({ sessionId, turnId: "other", update: { sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Late answer" }, messageId: "other-answer" } });
+      expect(unreadOfChats(["chat"])).toBe("failed");
+      sendNotice("recovered", true);
+      expect(unreadOfChats(["chat"])).toBe(true);
+      sendNotice("disconnected");
+      expect(unreadOfChats(["chat"])).toBe("failed");
+      store.applyBridgeUpdate({ sessionId, turnId, update: { sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "All done" }, messageId: "answer" } });
+      expect(unreadOfChats(["chat"])).toBe(true);
+      if (evicted) expect(useSessionsStore.getState().sessions.chat.messages).toEqual([]);
+      setChatsInView(["chat"]);
+      setChatsInView([]);
+      sendNotice("seen");
+      expect(chatUnread("chat")).toBe(false);
+      markChatUnread("chat");
+      sendNotice("manual");
+      expect(unreadOfChats(["chat"])).toBe(true);
+    } finally {
+      stop();
+      useSessionsStore.setState(useSessionsStore.getInitialState());
+    }
+  });
+
+  it("clears a persisted failure on a new send before the first row mounts", () => {
+    values.set(STORAGE_KEY, JSON.stringify(["a"]));
+    values.set("zeros-chat-unread-failed-v1", JSON.stringify(["a", "gone"]));
+    const stop = startChatUnreadTracking();
+    try {
+      useSessionsStore.setState({ pendingLocalTurns: { a: "retry" } });
+      expect(unreadOfChats(["a", "gone"])).toBe(false);
+    } finally {
+      stop();
+      useSessionsStore.setState(useSessionsStore.getInitialState());
+    }
+  });
+
   it("publishes the active Workbench side chat alongside the conversation pane", () => {
     const views: string[][] = [];
     const stop = subscribeChatsInView(ids => views.push([...ids]));
@@ -220,6 +321,15 @@ describe("newestUnreadChatInFolder", () => {
 describe("chats on other computers", () => {
   const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", W = "11111111-1111-4111-8111-111111111111";
   const chat = (hostId: string, id: string) => remoteScopedId({ hostId, workspaceId: W }, id);
+
+  it("keeps the failure with its computer, even when chat IDs match", () => {
+    const a = chat(A, "one"), b = chat(B, "one");
+    noteChatsFinished([a, b], new Set([a]));
+    expect(remoteWorkspaceUnread(remoteWorkspaceKey({ hostId: A, workspaceId: W }))).toBe("failed");
+    expect(remoteWorkspaceUnread(remoteWorkspaceKey({ hostId: B, workspaceId: W }))).toBe(true);
+    forgetRemoteUnread(({ hostId }) => hostId === B);
+    expect(unreadOfChats([a, b])).toBe(true);
+  });
 
   it("turns unread when one ends off screen, is read when shown, and leaves with its computer", () => {
     setChatsInView([chat(A, "one")]);

@@ -105,6 +105,7 @@ describe("a terminal on a paired computer", () => {
   it.each([
     ["workspace-terminal-limit", "Four terminals are open in this workspace. Close one and try again."],
     ["host-terminal-limit", "Too many terminals are open on studio. Close one and try again."],
+    ["host-run-limit", "Too many commands are running on studio. Stop one and try again."],
     ["host-operation-failed", "Couldn't load the terminal."], // Older computer.
   ])("offers a retry after %s without displaying arbitrary host text", async (code, message) => {
     computer.answer = () => ({ ok: false, reason: "failed", error: { code, message: "untrusted" } });

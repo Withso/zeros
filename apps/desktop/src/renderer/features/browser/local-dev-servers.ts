@@ -19,7 +19,7 @@ export const LOCAL_DEV_SERVERS_HISTORY_LIMIT = 24;
 /** Workspaces whose history is kept; the least recently probed go first. */
 export const LOCAL_DEV_SERVERS_SCOPE_LIMIT = 32;
 export const LOCAL_DEV_SERVERS_POLL_MS = 5_000;
-/** Mirrors the native scope validation (electron/browser/local-dev-servers.ts). */
+/** Mirrors the native scope validation (engine/local-dev-servers.ts). */
 export const LOCAL_DEV_SERVERS_MAX_EXCLUDES = 256;
 const MAX_FOLDER_LENGTH = 4_096;
 /** Polls closer together than this reuse the last confirmed snapshot. */

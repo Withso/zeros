@@ -122,12 +122,12 @@ export async function runDesignInspectorScrubIntegritySmoke({ page, check }) {
   await openDesign(page);
   // W shows the measured number; its sizing word keeps the mode.
   const width = page.getByRole("textbox", { name: "W", exact: true });
-  const widthSizing = page.getByRole("button", { name: /^Width sizing: / });
+  const widthSizing = page.getByRole("combobox", { name: "Width sizing", exact: true });
   await expect(width).toHaveValue("900");
-  await expect(widthSizing).toHaveAccessibleName("Width sizing: Fill");
+  await expect(widthSizing).toHaveText("Fill");
   await page.getByRole("button", { name: "Scrub W", exact: true }).click();
   await expect(width).toHaveValue("900");
-  await expect(widthSizing).toHaveAccessibleName("Width sizing: Fill");
+  await expect(widthSizing).toHaveText("Fill");
   expect(await styleWrites(page)).toBe(0);
 
   const size = page.getByRole("textbox", { name: "Size", exact: true });
@@ -654,7 +654,7 @@ async function runLostAnswersSmoke({ page, check, url, field, sign, again, layer
     await page.keyboard.press("Escape");
   };
   for (const tab of ["", "&newDesignTab&panelClosed"]) {
-    const name = tab ? "new tab" : "today's tab";
+    const name = tab ? "directory named" : "older directory";
     await page.goto(`${url}?layoutGestures&measureManipulation&engineDelayMs=80${tab}`, { waitUntil: "networkidle" });
     await page.evaluate(async () => {
       const { getActiveBridge } = await import("/apps/desktop/src/renderer/platform/bridge/active-bridge.ts");
@@ -722,7 +722,7 @@ export async function runDesignUnsavedWordsSmoke({ page, check }) {
     await expect(sign).toBeVisible();
   };
   for (const tab of ["", "&newDesignTab&panelClosed"]) {
-    const name = tab ? "new tab" : "today's tab";
+    const name = tab ? "directory named" : "older directory";
     await page.goto(`${url}?autoLayout&layoutGestures&measureManipulation&folders&engineDelayMs=80${tab}`, { waitUntil: "networkidle" });
     await leaveUnsaved(" one");
     await expect(refused).toBeVisible();

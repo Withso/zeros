@@ -11,7 +11,12 @@ vi.mock("../../../platform/app", async (importOriginal) => ({
   shellOpenUrl: mocks.openUrl,
 }));
 
-import type { Workspace } from "../../../platform/git";
+import { createElement } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { useGitShortcutTarget } from "../../use-git-shortcut-keys";
+import { createBranchCatalogCache } from "../../../state/read-caches";
+import type { RepoBranchCatalog, Workspace } from "../../../platform/git";
 import { useWorkspaceStore } from "../../../state/store";
 import { onWorkbenchRevealRequest } from "../../workbench/workbench-visibility-controller";
 import {
@@ -121,4 +126,22 @@ describe("runGitShortcut", () => {
     runGitShortcut("merge", { workspace: workspace(), originUrl: origin });
     expect(takeGitShortcut(["merge"])).toBeNull();
   });
+});
+
+it("offers and opens the resolved origin before a pull request exists", async () => {
+  const repoRoot = "/repo", originUrl = "git@work:acme/app.git", githubUrl = "https://github.com/acme/app";
+  await createBranchCatalogCache.load(JSON.stringify([repoRoot, originUrl]), async () => ({
+    remotes: [{ name: "origin", url: originUrl, githubUrl, isGitHub: true }],
+  } as RepoBranchCatalog));
+  let target: ReturnType<typeof useGitShortcutTarget> = null;
+  function Probe() {
+    target = useGitShortcutTarget({ workspace: workspace({ repoRoot }), originUrl });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  flushSync(() => root.render(createElement(Probe)));
+  flushSync(() => root.unmount());
+  expect(gitShortcutsFor(target)).toContain("open-on-github");
+  runGitShortcut("open-on-github", target);
+  expect(mocks.openUrl).toHaveBeenCalledWith(githubUrl);
 });

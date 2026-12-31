@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
-import { useInternalFeatureActive } from "../settings/internal-features";
 import {
   designOverlayCounterTransform,
   designSelectionBox,
@@ -270,7 +269,6 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
   const [entry, setEntry] = useState<EntryState | null>(null);
   const entryInputRef = useRef<HTMLInputElement | null>(null);
   const entrySettledRef = useRef(false);
-  const calm = useInternalFeatureActive("newDesignTab");
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   /** The quiet marks for a pointer place, over the marks as last drawn. */
@@ -299,7 +297,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
   const { width, height, affine } = frame;
   useEffect(() => {
     const root = rootRef.current, owner = root?.closest<HTMLElement>("[data-design-layout-owner]");
-    if (!calm || !shown || !root || !owner) return;
+    if (!shown || !root || !owner) return;
     const move = (event: PointerEvent) => {
       if (event.buttons) return;
       const rect = root.getBoundingClientRect();
@@ -312,7 +310,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
     };
     owner.addEventListener("pointermove", move, { passive: true });
     return () => owner.removeEventListener("pointermove", move);
-  }, [affine, calm, height, rotation, shown, width, zoom]);
+  }, [affine, height, rotation, shown, width, zoom]);
   if (!model || !shown) return null;
 
   const active = interaction?.active ?? entry?.key ?? hovered;
@@ -492,7 +490,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
       shownTargets.push(placed.target);
     }
   }
-  if (calm) {
+  {
     const marks = {
       zoom,
       gaps: model.gaps.map((gap) => ({ key: gap.key, property: gap.property, ...gapTicks.get(gap.key)! })),
@@ -500,7 +498,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
     };
     quietRef.current = (pointer) => designQuietSpacingMarks({ ...marks, pointer }).join(" ");
   }
-  const quiet = new Set(calm ? quietRef.current(pointerRef.current).split(" ") : []);
+  const quiet = new Set(quietRef.current(pointerRef.current).split(" "));
   // While a gap drag reflows its row, the pair it started between may no
   // longer exist; the property keeps the drag's feedback on screen.
   const activeGapKey = interaction
@@ -700,7 +698,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
       data-design-inline-spacing-root=""
       data-design-layout-tools-key={ownerKey}
       // A field that is pointed at shows only its own marks in the new tab.
-      data-design-spacing-active={active ?? (emphasized.size && !calm ? [...emphasized].join(" ") : undefined)}
+      data-design-spacing-active={active}
       data-design-spacing-dragging={interaction ? "" : undefined}
       className="zd-design-layout-tools pointer-events-none absolute inset-0"
     >
@@ -808,7 +806,6 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
                 cursor,
               }}
               aria-label={`${designSpacingLabel(band.property)}, ${designSpacingReadout(value)} pixels`}
-              title={calm ? undefined : "Drag to adjust. Option sets both sides, Shift+Option all sides. Click to type."}
               onPointerEnter={() => setHovered(band.property)}
               onPointerLeave={() =>
                 setHovered((current) =>
@@ -924,11 +921,6 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
                   ? `Auto, ${designSpacingReadout(value)}`
                   : designSpacingReadout(value)
               } pixels`}
-              title={
-                calm ? undefined : automatic
-                  ? "Auto spacing. Drag or click to set a fixed gap."
-                  : "Drag to adjust. Click to type."
-              }
               onPointerEnter={() => setHovered(gap.key)}
               onPointerLeave={() =>
                 setHovered((current) => (current === gap.key ? null : current))

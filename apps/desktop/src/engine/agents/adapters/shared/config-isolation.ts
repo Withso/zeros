@@ -99,19 +99,27 @@ export function stripEngineAuthorityEnv(
   return out;
 }
 
+/** Drop the Mac sidecar's trust setting before applying the user's shell and settings. */
+export function ambientAgentEnv(platform = process.platform): Record<string, string> {
+  const ambient = Object.fromEntries(
+    Object.entries(process.env).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
+  );
+  if (platform === "darwin" && process.env.ZEROS_PTY_HOST_RUNTIME_ELECTRON === "1") {
+    delete ambient.NODE_USE_SYSTEM_CA;
+  }
+  return ambient;
+}
+
 /** Construct the one complete ambient-compatible environment at the trusted
  * gateway boundary. Downstream adapters and supervisors treat its result as
  * authoritative and must not spread `process.env` again. */
 export function completeAgentSpawnEnv(
   overrides: Record<string, string> | undefined,
 ): Record<string, string> {
-  const ambient = Object.fromEntries(
-    Object.entries(process.env).filter(
-      (entry): entry is [string, string] => typeof entry[1] === "string",
-    ),
-  );
   return withoutAgentGitCredentialBroker(
-    preserveAmbientConfigRoots({ ...ambient, ...(overrides ?? {}) }),
+    preserveAmbientConfigRoots({ ...ambientAgentEnv(), ...(overrides ?? {}) }),
   );
 }
 

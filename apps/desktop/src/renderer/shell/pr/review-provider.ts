@@ -16,6 +16,7 @@
 
 import {
   ghAuthStatus,
+  ghPrAutoMerge,
   ghPrChecks,
   ghPrCheckAnnotations,
   ghPrCheckLog,
@@ -104,6 +105,7 @@ export interface ReviewProvider {
     body: string,
   ): Promise<{ id: number; url: string }>;
   merge(target: ReviewTarget, method: ReviewMergeMethod): Promise<{ sha: string }>;
+  cancelAutoMerge?(target: ReviewTarget): Promise<void>;
   markReady(target: ReviewTarget): Promise<PR>;
   /** Replace the description; Description offers Edit only when present. */
   updateBody?(target: ReviewTarget, body: string): Promise<PR>;
@@ -172,6 +174,9 @@ const githubProvider: ReviewProvider = {
       noticeBranchDeletion(result);
       return result;
     });
+  },
+  cancelAutoMerge: async (target) => {
+    await ghPrAutoMerge({ ...githubArgs(target), enable: false });
   },
   markReady: (target) => ghPrMarkReady(githubArgs(target)),
   updateBody: (target, body) => ghPrUpdate({ ...githubArgs(target), body }),

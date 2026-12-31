@@ -24,9 +24,8 @@ nonisolated struct SessionApprovalFace: Equatable, Sendable {
     struct Way: Equatable, Sendable, Identifiable {
         enum Kind: Equatable, Sendable {
             /// Remembered by this phone.
-            case chat
-            /// Kept in the workspace. The provider's own name stands where it reaches further than a call like this one.
-            case project(name: String?)
+            case chat(String)
+            case project(String)
             /// A rule the provider keeps for this command, or for the first words of it.
             case command(String)
             /// Anything else under the provider's own name, since only that says how far it goes.
@@ -158,9 +157,10 @@ nonisolated struct SessionApprovalFace: Equatable, Sendable {
 
     private static func kind(of option: LiveApproval.Option, in approval: LiveApproval) -> Way.Kind {
         switch option.kind {
-        case .allowAlways where LiveAllowance(approval)?.option(for: approval)?.id == option.id: return .chat
-        // One about edits is named "Allow all edits in this workspace".
-        case .allowAlwaysProject: return .project(name: isEdit(approval.call) ? option.name : nil)
+        case .allowAlways where LiveAllowance(approval)?.option(for: approval)?.id == option.id:
+            if approval.isCommand, approval.call.title == "Bash" { return .chat(String(localized: "Allow all commands in this chat")) }
+            return .chat(approval.isCommand ? option.name : String(localized: "Allow for this chat"))
+        case .allowAlwaysProject: return .project(option.name)
         default: return rule(option, in: approval).map(Way.Kind.command) ?? .other
         }
     }

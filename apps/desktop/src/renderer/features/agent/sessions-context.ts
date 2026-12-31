@@ -146,6 +146,7 @@ export interface SessionsActions {
     /** Durable cloud journal committed and its bubble published; not HTTPS acceptance. */
     onCommitted?: () => void,
     admitEdit?: () => Promise<string>,
+    localResumeId?: string,
   ): Promise<void>;
   cancel(chatId: string): Promise<void>;
   /** Observe the original cloud command before an explicit Retry. False means
@@ -227,6 +228,7 @@ export interface SessionsActions {
    *  is the send order, so Local saves and the cloud hand-off keep it. A row
    *  that is already being delivered never moves. */
   reorderQueued(chatId: string, messageId: string, beforeId: string | null): boolean;
+  takeBackQueued(chatId: string, messageId: string, edit: boolean): void;
   getQueuedDraft(chatId: string, messageId: string): CloudQueuedDraft | undefined;
   /** Replace a still-pending queued send's payload in place (before it
    *  flushes). Updates both the queued bubble and the prompt that will be

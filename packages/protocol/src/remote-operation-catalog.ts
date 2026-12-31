@@ -105,6 +105,15 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'workspace.list': 2,
   // Checks separate repositories, including ignored folders. Counts only when requested.
   'workspace.archive': 2,
+  'workspace.restore': 2,
+  'workspace.setupInfo': 2,
+  'workspace.rerunSetup': 2,
+  /** `command` runs in a terminal that no list shows until a create names it. A host whose shells can't stays at 1. */
+  PTY_CREATE: 2,
+  /** `stop`: only that command. */
+  PTY_KILL: 2,
+  /** `command`: what that command printed, and how it ended. */
+  PTY_LIST: 2,
 });
 
 /** What every host offers from before the catalogue. Closed: a later operation is only ever announced. */

@@ -1,6 +1,7 @@
-import { chmod, lstat, mkdir, readFile, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import type { CommandRunner } from "../commands";
 import { FileService } from "../files";
 import { repositoryFixture } from "./repository-fixture";
 
@@ -124,13 +125,41 @@ it("lists exact Git paths, including newline names, and lazily expands ignored e
   expect(await files.handle("file.tree", { includeIgnored: true, query: "file.txt", limit: 1 })).toEqual({ files: ["ignored/file.txt"] });
 });
 
+it("drops deleted and moved paths before ranking and lists restored files on refresh", async () => {
+  const { scope, root, git } = await repositoryFixture();
+  const files = new FileService(scope);
+  const old = 'session "ä"\nold.txt', moved = "session new.txt";
+  await writeFile(join(root, old), "move");
+  await writeFile(join(root, ".gitignore"), "session.log\n");
+  await git("add", ".");
+  await git("commit", "-m", "add session");
+  await writeFile(join(root, "session.log"), "ignored");
+  await rm(join(root, "readme.txt"));
+  await rename(join(root, old), join(root, moved));
+
+  expect(await files.handle("file.tree", {})).toEqual({ files: [".gitignore", moved] });
+  expect(await files.handle("file.tree", { query: "readme" })).toEqual({ files: [] });
+  expect(await files.handle("file.tree", { query: "session", limit: 1 })).toEqual({ files: [moved] });
+  const mentions = await files.handle("file.tree", { includeIgnored: true, query: "session" }) as { files: string[] };
+  expect(mentions.files.sort()).toEqual([moved, "session.log"]);
+
+  await git("restore", "readme.txt");
+  expect(await files.handle("file.tree", { query: "readme" })).toEqual({ files: ["readme.txt"] });
+  await git("add", "-A");
+  await git("rm", "readme.txt");
+  await git("mv", moved, "renamed.txt");
+  expect(await files.handle("file.tree", {})).toEqual({ files: [".gitignore", "renamed.txt"] });
+});
+
+const listing = (paths: string[]): CommandRunner => async (_, args) => ({
+  stdout: args.includes("--deleted") ? "" : paths.join("\0"),
+  code: 0,
+});
+
 it("ranks project files before cutting an inclusive Cloud search window", async () => {
   const { scope } = await repositoryFixture();
   const dependencies = Array.from({ length: 70 }, (_, i) => `node_modules/pkg${i}/Button.tsx`);
-  const files = new FileService(scope, async () => ({
-    stdout: [...dependencies, "src/components/Button.tsx"].join("\0"),
-    code: 0,
-  }));
+  const files = new FileService(scope, listing([...dependencies, "src/components/Button.tsx"]));
   const exact = await files.handle("file.tree", { includeIgnored: true, query: "button", limit: 64 }) as { files: string[] };
   expect(exact.files).toHaveLength(64);
   expect(exact.files[0]).toBe("src/components/Button.tsx");
@@ -177,7 +206,7 @@ it("aligns file sizes with the ranked listing, keeping zero, missing and unsafe 
   await writeFile(join(root, "two"), "é");
   await writeFile(join(directory, "other"), "outside");
   await symlink(join(directory, "other"), join(root, "link"));
-  const files = new FileService(scope, async () => ({ stdout: "two\0link\0empty\0readme.txt\0absent\0", code: 0 }));
+  const files = new FileService(scope, listing(["two", "link", "empty", "readme.txt", "absent"]));
   expect(await files.handle("file.tree", { includeSizes: true })).toEqual({
     files: ["absent", "empty", "link", "readme.txt", "two"], sizes: [null, 0, null, 8, 2],
   });
@@ -187,7 +216,7 @@ it("aligns file sizes with the ranked listing, keeping zero, missing and unsafe 
 it("limits size lookups to a requested window without dropping the other paths", async () => {
   const { scope } = await repositoryFixture();
   const paths = [...Array.from({ length: 256 }, (_, i) => "a" + i), "readme.txt"];
-  const files = new FileService(scope, async () => ({ stdout: paths.join("\0"), code: 0 }));
+  const files = new FileService(scope, listing(paths));
   const sorted = paths.sort();
   expect(await files.handle("file.tree", { includeSizes: true })).toEqual({ files: sorted, sizes: sorted.map(() => null) });
   expect(await files.handle("file.tree", { includeSizes: true, sizeOffset: 256 })).toEqual({
@@ -199,7 +228,8 @@ it("sizes visible paths without listing or returning the full tree again", async
   const { scope, root } = await repositoryFixture();
   await writeFile(join(root, "empty"), "");
   let listings = 0;
-  const files = new FileService(scope, async () => { listings++; return { stdout: "readme.txt\0empty\0", code: 0 }; });
+  const run = listing(["readme.txt", "empty"]);
+  const files = new FileService(scope, (...args) => { listings++; return run(...args); });
   const visible = (sizePaths: string[]) => files.handle("file.tree", { includeSizes: true, sizePaths });
   const paths = ["readme.txt", "empty", "deleted"];
   expect(await visible(paths)).toEqual({ files: paths, sizes: [8, 0, null] });

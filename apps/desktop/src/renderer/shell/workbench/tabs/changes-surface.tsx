@@ -54,6 +54,7 @@ import { inWorkspaceFolder } from "@/renderer/state/workspace-repositories";
 import { useActiveWorkspace } from "@/renderer/state/use-active-workspace";
 import { useGithubReview } from "@/renderer/features/code-review/use-github-review";
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
+import { useRepositoryOrigin } from "../../../features/repositories/use-repository-remote";
 import { parseRemote } from "../../pr/github-url";
 import { resolveReviewProvider } from "../../pr/review-provider";
 import { Input, Tooltip } from "@/renderer/shared/ui/primitives";
@@ -87,7 +88,7 @@ import { DiscardDialog } from "./discard-file";
 import { FileViewer } from "./file-viewer";
 import { ChangesDiffViewer } from "./changes-diff-viewer";
 import { withoutListPatches } from "./changes-diff-data";
-import { useHideWhitespace } from "./hide-whitespace-store";
+import { useHideWhitespace } from "./changes-view-preferences";
 import { useFilesSidebarFraction } from "./files-sidebar-width";
 import { useSidebarResizeDrag } from "./use-sidebar-drag";
 import { useResizeHint } from "../../use-resize-hint";
@@ -128,8 +129,9 @@ export const ChangesWorkbenchSurface = React.memo(
     // The same live refresh bus as the File tabs: agent turn-end / git
     // writes / editor saves re-pull the list, the PR row, and the open diff.
     const gitRefresh = useGitRefreshKey(cwd, changesTarget, active);
+    const { remoteUrl } = useRepositoryOrigin(project?.repoRoot, project?.originUrl ?? null, active);
     const githubReview = useGithubReview({
-      workspaceId: resolveReviewProvider(parseRemote(project?.originUrl)?.host ?? "github.com") ? changesTarget : undefined,
+      workspaceId: resolveReviewProvider(parseRemote(remoteUrl)?.host ?? "github.com") ? changesTarget : undefined,
       prNumber: workspace?.prNumber, cwd, active, localComparison: true,
     });
     // The Local main folder might not be a git repo yet — offer Initialize /
@@ -417,6 +419,12 @@ export function ChangesSurface({
     baseBranch,
     ...(hideWhitespace ? ["hide-whitespace"] : []),
   ]);
+  // Find moves the list highlight without asking the viewer to navigate a
+  // second time to the top of the file. A normal selection takes over again.
+  const [foundPath, setFoundPath] = useState<string | null>(null);
+  useLayoutEffect(() => setFoundPath(null), [requestNonce, diffOwnerKey]);
+  const listSelection = foundPath && diffFiles.some(file => file.path === foundPath) ? foundPath : selected;
+  if (foundPath && foundPath !== listSelection) setFoundPath(null);
   const queryForFile = useCallback(
     (file: ChangedFile): WorkspaceFileDiffQuery => {
       const intent = changeOpenIntent(model.scope, model.turnFilter, file);
@@ -681,6 +689,7 @@ export function ChangesSurface({
         openInWorkbench(inWorkspaceFolder(folder, file.path).path, intent);
         return;
       }
+      setFoundPath(null);
       applySelection(file.path, intent);
       setSelectionRequest((value) => value + 1);
     },
@@ -840,7 +849,7 @@ export function ChangesSurface({
   const rowActions: RowActions = useMemo(
     () => ({
       itemFolder: active ? folder : undefined,
-      selected,
+      selected: listSelection,
       busy: model.busy,
       // Discard only under the "All changes" filter (the full per-file revert
       // needs the whole-tree context) — never a turn view. Workbench's targets are
@@ -856,7 +865,7 @@ export function ChangesSurface({
     [
       active,
       folder,
-      selected,
+      listSelection,
       model.busy,
       model.turnFilter,
       model.scope.kind,
@@ -919,7 +928,7 @@ export function ChangesSurface({
   ]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div data-changes-surface="" tabIndex={-1} className="flex min-h-0 flex-1 flex-col">
       <WorkbenchTabToolbar>
         <div
           data-testid="changes-toolbar"
@@ -949,7 +958,8 @@ export function ChangesSurface({
                 key={diffOwnerKey}
                 active={active}
                 files={viewerFiles}
-                selected={selected}
+                selected={listSelection}
+                onFindFile={setFoundPath}
                 selectionRequest={selectionRequest}
                 requestedFile={tab.changesRequestedFile}
                 workspaceId={workspaceId}

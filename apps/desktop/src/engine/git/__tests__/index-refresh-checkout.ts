@@ -63,6 +63,12 @@ export async function checkout(name = "one", ...config: string[]): Promise<strin
   await git(repoRoot, ...config, "worktree", "add", "-q", "-b", name, folder);
   return sameSecond(folder);
 }
+/** One after the other, as Zeros' own are: Git can fail when it adds two to a repository at the same time. */
+export async function checkouts(...names: string[]): Promise<string[]> {
+  const folders: string[] = [];
+  for (const name of names) folders.push(await checkout(name));
+  return folders;
+}
 export async function sameSecond(folder: string): Promise<string> {
   const newest = Math.max(...[...(await git(folder, "ls-files", "--debug")).matchAll(/^ {2}mtime: (\d+):/gm)].map(found => Number(found[1])));
   await utimes(await indexOf(folder), newest, newest);

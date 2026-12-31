@@ -1,17 +1,22 @@
 // The first program inside a closed space. It starts what the host asks for, and leads everybody's network to the one door.
 // Whoever is in the space can end or change it, so the host believes nothing it says beyond "this came from that space".
 export const INSIDE = `
-import base64, fcntl, json, os, pty, queue, select, signal, socket, struct, subprocess, sys, termios, threading, time
+import base64, errno, fcntl, json, os, pty, queue, select, signal, socket, struct, subprocess, sys, termios, threading, time
 
 control = socket.socket(fileno=int(sys.argv[1]))
 port = int(sys.argv[2])
 lock = threading.Lock()
-running, typed = {}, {}
+running, typed, dialing = {}, {}, {}
 
 def say(**what):
     with lock:
         try: control.sendall((json.dumps(what) + "\\n").encode())
         except OSError: os._exit(0)
+
+def cut(*ends):
+    for end in ends:
+        try: end.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
 
 def copy(source, target):
     try:
@@ -20,9 +25,7 @@ def copy(source, target):
             if not data: break
             target.sendall(data)
     except OSError: pass
-    for end in (source, target):
-        try: end.shutdown(socket.SHUT_RDWR)
-        except OSError: pass
+    cut(source, target)
 
 def door():
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -37,6 +40,72 @@ def door():
             host.connect("/run/door.sock")
             for pair in ((client, host), (host, client)): threading.Thread(target=copy, args=pair, daemon=True).start()
         except (OSError, RuntimeError): client.close()
+
+def give(data, target, host):
+    # Once the host is gone, a server that reads nothing for this long keeps nobody here. One that reads gets all that was said.
+    ready, left, gone = select.poll(), memoryview(data), False
+    ready.register(target, select.POLLOUT)
+    ready.register(host, 0)
+    while left:
+        found = ready.poll(2000 if gone else None)
+        if not found: raise OSError()
+        if not gone and any(which == host.fileno() for which, _ in found):
+            gone = True
+            ready.unregister(host)
+        try: left = left[target.send(left, socket.MSG_DONTWAIT):]
+        except BlockingIOError: pass
+        except ConnectionError: return False
+    return True
+
+def hand(source, target, host, back=None):
+    # A page's server and the host each may say their last and still listen. Once the host is gone, so is the connection.
+    try:
+        while True:
+            data = source.recv(65536)
+            if not data: break
+            if target is host: target.sendall(data)
+            elif not give(data, target, host):
+                # The server takes no more. What it said before is often why, and goes to the host first.
+                back.join()
+                raise OSError()
+        target.shutdown(socket.SHUT_WR)
+        if source is not host: return
+        gone = select.poll()
+        gone.register(host, 0)
+        gone.poll()
+    except OSError: pass
+    cut(source, target)
+
+NOBODY = (errno.ECONNREFUSED, errno.EADDRNOTAVAIL, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EAFNOSUPPORT)
+
+def dial(token, port, six):
+    server, found = None, "+"
+    try:
+        server = socket.socket(socket.AF_INET6 if six else socket.AF_INET, socket.SOCK_STREAM)
+        server.settimeout(5)
+        # Given up before it began.
+        if token not in dialing: raise OSError()
+        dialing[token] = server
+        server.connect(("::1" if six else "127.0.0.1", port))
+        server.settimeout(None)
+        server.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError as error: found = "-" if error.errno in NOBODY else "?"
+    dialing.pop(token, None)
+    if found != "+" and server: server.close()
+    host = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        host.connect("/run/pages.sock")
+        host.sendall((token + found).encode())
+        if found == "+":
+            back = threading.Thread(target=hand, args=(server, host, host), daemon=True)
+            back.start()
+            threading.Thread(target=hand, args=(host, server, host, back), daemon=True).start()
+    except (OSError, RuntimeError): cut(host, *([server] if server else []))
+
+def leave(token):
+    server = dialing.pop(token, None)
+    # One that still connects stops at once.
+    if server: cut(server)
 
 def read(name, source, child, credit):
     while True:
@@ -115,6 +184,12 @@ with control.makefile("r") as lines:
     for line in lines:
         request = json.loads(line)
         if "argv" in request: start(request)
+        elif "page" in request:
+            dialing[request["page"]] = None
+            try: threading.Thread(target=dial, args=(request["page"], request["port"], request["six"]), daemon=True).start()
+            # The host waits for no call longer than a moment.
+            except RuntimeError: leave(request["page"])
+        elif "leave" in request: leave(request["leave"])
         elif "stop" in request and request["stop"] in running:
             end(running[request["stop"]].pid)
         elif request.get("to") in typed:

@@ -28,6 +28,8 @@ import { WorkspaceRuntimeClient, type ChatSnapshotRefresh } from "./workspace-ru
 import type {
   Workspace,
   WorkspaceRecoveryInfo,
+  RestoreResult,
+  WorkspaceSetupInfo,
   StatusResult,
   ChangeCounts,
   ChangeLineCounts,
@@ -39,6 +41,7 @@ import type {
   ShowCommitResult,
   PR,
   PrChecksResult,
+  PullRequestReading,
   PrCommitSummary,
   PrTimelineItem,
   AuthStatusResult,
@@ -58,6 +61,7 @@ import type {
   TurnUndoResult,
   TurnResetMode,
 } from "../turns";
+import type { AutoFixState } from "../../../../shared/auto-fix";
 import type { Project } from "../../state/projects-store";
 import type {
   ChatRowWire,
@@ -1063,6 +1067,7 @@ export async function bridgeMessageSearch(
 }
 
 export interface WorkspaceFileListing {
+  truncated?: boolean;
   files: string[];
   /** Absent on older engines; an empty array is a confirmed lack of Design roots. */
   designDirectories?: string[];
@@ -1746,6 +1751,33 @@ export async function bridgeGhPrSync(
   )) as PR | null;
 }
 
+/** Returns the current snapshot immediately. Older engines ignore the foreground refresh hint. */
+export async function bridgeGhPrObserved(bridge: RuntimeClient, workspaceIds?: readonly string[], refresh = false): Promise<PullRequestReading[]> {
+  return (await workspaceOp(bridge, "gh.prObserved", { ...(workspaceIds && { workspaceIds }), ...(refresh && { refresh }) })) as PullRequestReading[];
+}
+
+/** Where Auto-fix is on, on this Mac. */
+export async function bridgeGhAutoFix(bridge: RuntimeClient): Promise<AutoFixState[]> {
+  return (await workspaceOp(bridge, "gh.autoFix", {})) as AutoFixState[];
+}
+
+export interface AutoFixChange { workspaceId: string; prNumber: number; chatId: string | null; on: boolean }
+
+/** Answers with where it is on now. */
+export async function bridgeGhSetAutoFix(bridge: RuntimeClient, change: AutoFixChange): Promise<AutoFixState[]> {
+  return (await workspaceOp(bridge, "gh.setAutoFix", { ...change })) as AutoFixState[];
+}
+
+/** The person wants this chat's last note about a failed check again. */
+export async function bridgeGhAutoFixAgain(bridge: RuntimeClient, chatId: string): Promise<void> {
+  await workspaceOp(bridge, "gh.autoFixAgain", { chatId });
+}
+
+/** Whose older organization workspaces on this Mac the engine may read, besides the person's own. */
+export async function bridgeGhPrOrganizations(bridge: RuntimeClient, organizationIds: readonly string[]): Promise<void> {
+  await workspaceOp(bridge, "gh.prOrganizations", { organizationIds });
+}
+
 export async function bridgeGhPrChecks(
   bridge: RuntimeClient,
   args: { workspaceId: string; prNumber: number },
@@ -2374,28 +2406,14 @@ export async function bridgeWorkspaceContinueOnNewBranch(
 export async function bridgeWorkspaceRestore(
   bridge: RuntimeClient,
   args: { workspaceId: string },
-): Promise<{
-  restoredAt: number;
-  conflicts: string[];
-  path: string;
-  branch: string;
-  adaptations: string[];
-  workspace?: Workspace;
-}> {
+): Promise<RestoreResult> {
   // Restore applies its checkpoint or legacy stash after recreating the checkout, so use the create budget.
   return (await workspaceOp(
     bridge,
     "workspace.restore",
     { ...args },
     60_000,
-  )) as {
-    restoredAt: number;
-    conflicts: string[];
-    path: string;
-    branch: string;
-    adaptations: string[];
-    workspace?: Workspace;
-  };
+  )) as RestoreResult;
 }
 
 export async function bridgeWorkspaceRecover(
@@ -2486,28 +2504,16 @@ export async function bridgeWorkspaceSetupInfo(
     statusOnly?: boolean;
     omitLog?: boolean;
   },
-): Promise<{
-  hasCommand: boolean;
-  command: string | null;
-  state: "running" | "passed" | "failed" | "stopped" | null;
-  log: string;
-  truncated: boolean;
-}> {
+): Promise<WorkspaceSetupInfo> {
   return (await workspaceOp(bridge, "workspace.setupInfo", {
     ...args,
-  })) as {
-    hasCommand: boolean;
-    command: string | null;
-    state: "running" | "passed" | "failed" | "stopped" | null;
-    log: string;
-    truncated: boolean;
-  };
+  })) as WorkspaceSetupInfo;
 }
 
 /** Synthetic trunk workspaces pass repoRoot because they have no engine workspace row. */
 export async function bridgeWorkspaceRerunSetup(
   bridge: RuntimeClient,
-  args: { workspaceId: string; repoRoot?: string },
+  args: { workspaceId: string; repoRoot?: string; setupRestoreId?: string },
 ): Promise<{ ok: boolean; hasCommand: boolean }> {
   return (await workspaceOp(bridge, "workspace.rerunSetup", {
     ...args,

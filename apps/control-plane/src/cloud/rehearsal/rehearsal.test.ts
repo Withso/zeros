@@ -397,14 +397,14 @@ describe("rehearsal stages against a fake Alpha", () => {
     expect(() => localStack({ ...launcher, storage: () => ({}) })).toThrow(expect.objectContaining({ code: "profile_storage" }));
   });
 
-  it.each([["true", "false"], [undefined, "true"]])("--local changes Pro and staff with the plan switch the stack runs with (%s), not this shell's (%s)", async (stack, shell) => {
+  it.each([["false", "invalid"], [undefined, "false"]])("--local changes Pro and staff with plans regardless of old stack (%s) and shell (%s) settings", async (stack, shell) => {
     vi.stubEnv("ORGANIZATION_PLANS_ENABLED", shell);
     try {
       const pool = { query: async () => ({ rows: [{ owner: true }] }), end: async () => undefined, on: () => undefined } as unknown as pg.Pool;
       const { database } = targetPorts({ readUrl: "postgresql://r@127.0.0.1:1/d", ownerUrl: "postgresql://o@127.0.0.1:1/d",
         started: stack === undefined ? {} : { ORGANIZATION_PLANS_ENABLED: stack } } as never, () => { throw new Error("unused"); }, { pool: () => pool });
       const context = await database("run").asTableOwner("public.users", async held => operatorDatabaseContext(held));
-      expect(context.includes("set_config('app.organization_plans', '', true)")).toBe(stack === undefined);
+      expect(context).toContain('"pro":{"members":null,"cloud":true}');
     } finally { vi.unstubAllEnvs(); }
   });
 
@@ -1947,9 +1947,9 @@ describe("rehearsal --plan", () => {
     // The shared base for the pinned runtime comes first, with what it means for the switch.
     const shared = (sharedBase: PreconditionFacts["sharedBase"]) => preconditionLines({ ...states[1]!, sharedBase });
     expect(shared({ table: false })[1]).toBe("  shared base for the pinned runtime: not built (no cloud_v2_shared_bases table: the server predates the shared base)");
-    expect(shared({ table: true, pinned: null, atBoat: null, perName: [], ownBases: 0 })[1]).toContain("do not turn ready copies on");
+    expect(shared({ table: true, pinned: null, atBoat: null, perName: [], ownBases: 0 })[1]).toContain("check the active shared base before rehearsing");
     expect(shared({ table: true, pinned: { name: "zeros-alpha-base-1a2b3c4d5e6f", state: "building" }, atBoat: false, perName: [], ownBases: 2 })[1])
-      .toBe("  shared base for the pinned runtime: zeros-alpha-base-1a2b3c4d5e6f building: do not turn ready copies on, at Boat no");
+      .toBe("  shared base for the pinned runtime: zeros-alpha-base-1a2b3c4d5e6f building: check the active shared base before rehearsing, at Boat no");
     const ready = shared({ table: true, pinned: { name: "zeros-alpha-base-1a2b3c4d5e6f", state: "ready" }, atBoat: true,
       perName: [{ name: "zeros-alpha-base-1a2b3c4d5e6f", organizations: 4 }], ownBases: 2 });
     expect(ready.slice(1, 3)).toEqual(["  shared base for the pinned runtime: zeros-alpha-base-1a2b3c4d5e6f ready, at Boat yes",
@@ -1961,8 +1961,8 @@ describe("rehearsal --plan", () => {
         perName: [{ name: "zeros-alpha-base-1a2b3c4d5e6f", organizations: 4 }], ownBases: 2 });
     expect(await sharedBaseFacts({ read: async () => [{ present: false }] }, null, async () => true)).toEqual({ table: false });
     const lines = preconditionLines(states[0]!);
-    expect(lines).toContain("  projects routes: not mounted (CLOUD_V2_READY_COPIES_ENABLED off)");
-    expect(lines.join(" ")).toContain("CLOUD_V2_READY_COPIES_ENABLED=true, CLOUD_V2_PERSONAL_CLOUD_ENABLED=true, CLOUD_V2_RETENTION_ENABLED=true");
+    expect(lines).toContain("  projects routes: not mounted");
+    expect(lines.join(" ")).toContain("Age-based removal and Keep are unavailable");
   });
 
   it("reads accounts with GETs only and lists every write without making one", async () => {

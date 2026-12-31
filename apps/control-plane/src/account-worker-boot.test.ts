@@ -1,4 +1,3 @@
-import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const f = vi.hoisted(() => ({
@@ -32,23 +31,20 @@ vi.mock("./cloud/channels.json", () => ({ default: f.channels }));
 vi.mock("./config.js", async original => {
   const actual = await original<typeof import("./config.js")>();
   const { workosTestEnv } = await import("./test-workos-env.js");
-  return { ...actual, loadConfig: () => ({ ...actual.loadConfig({
-    DATABASE_URL: "postgres://fixture@localhost/test_boot", DATABASE_MIGRATIONS_ON_BOOT: "false",
-    ...workosTestEnv(), AUTH_AUDIENCE: "https://api.example.test",
-    CONTROL_PLANE_PROCESS_ROLE: f.role, RAILWAY_ENVIRONMENT_NAME: f.channel,
-    CLOUD_V2_WORKER_SIGNING_KEY: generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
-    CLOUD_V2_ENABLED: String(f.cloudEnabled), BOAT_API_KEY: "synthetic-never-used",
-    CLOUD_V2_PROMPT_OUTBOX_ENABLED: String(f.promptOutbox), CLOUD_V2_DEVICE_PRESENCE_LEASE: f.presenceLease ? "on" : "off",
-    CLOUD_V2_RELAY_CLIENT_LEASE: f.relayLease ? "on" : "off",
-    CLOUD_V2_DEPLOY_DRAIN_ENABLED: String(f.deployDrain), CONTROL_PLANE_DRAIN_SECONDS: String(f.drainSeconds),
-    AUTH_EVENTS_PUSH: f.authEventsPush ? "on" : "off", AUTH_SESSION_VERDICTS: f.sessionVerdicts,
-    CLOUD_V2_API_URL: "https://api.example.test", CLOUD_V2_REALTIME_URL: "wss://realtime.example.test",
-    CLOUD_V2_RUNTIME_SHA256: "a".repeat(64), CLOUD_V2_RUNTIME_STORE_ENDPOINT: "https://storage.example.test",
-    CLOUD_V2_RUNTIME_STORE_BUCKET: "test", CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: "fixture", CLOUD_V2_RUNTIME_STORE_SECRET_ACCESS_KEY: "fixture",
-  }), databaseMaintenanceMode: f.maintenance,
-  ...(f.workosEnabled ? {} : { workos: null }),
-  workerPollIntervalsMs: { workos: 2_000, security: 3_000 },
-  }) };
+  const { hostedTestEnv } = await import("./test-hosted-env.js");
+  return { ...actual, loadConfig: () => {
+    const config = actual.loadConfig({
+      DATABASE_URL: "postgres://fixture@localhost/test_boot", DATABASE_MIGRATIONS_ON_BOOT: "false",
+      ...workosTestEnv(), AUTH_AUDIENCE: "https://api.example.test", ...hostedTestEnv(),
+      ...(f.channel === "development" ? { REMOTE_RELAY_SECRET: undefined } : {}),
+      CONTROL_PLANE_PROCESS_ROLE: f.role, RAILWAY_ENVIRONMENT_NAME: f.channel, CONTROL_PLANE_DRAIN_SECONDS: String(f.drainSeconds),
+    });
+    return { ...config, databaseMaintenanceMode: f.maintenance, authEventsPush: f.authEventsPush, sessionVerdicts: f.sessionVerdicts,
+      workerEventScheduling: false, remoteMachines: undefined,
+      cloudV2: config.cloudV2 && f.cloudEnabled ? { ...config.cloudV2, promptOutbox: f.promptOutbox,
+        devicePresenceLease: f.presenceLease, relayClientLease: f.relayLease, deployDrain: f.deployDrain } : null,
+      ...(f.workosEnabled ? {} : { workos: null }), workerPollIntervalsMs: { workos: 2_000, security: 3_000 } };
+  } };
 });
 vi.mock("./db.js", async original => ({ ...(await original<typeof import("./db.js")>()), createPool: f.createPool }));
 vi.mock("./migrate.js", async original => ({ ...(await original<typeof import("./migrate.js")>()),
@@ -141,6 +137,24 @@ describe("account workers and cloud v2 boot composition", () => {
     expect(f.createApp.mock.calls[0]?.[3] ?? {}).not.toHaveProperty("sessionVerdicts");
   });
 
+  it("starts after at most twenty seconds when project preparation is blocked", async () => {
+    f.cloudEnabled = true;
+    const compose = f.cloud.getMockImplementation()!;
+    const preparing = Promise.withResolvers<void>();
+    f.cloud.mockImplementationOnce((...args) => {
+      preparing.resolve();
+      return { ...compose(...args), projectsPrepared: new Promise<void>(() => {}) };
+    });
+    const started = import("./index.js");
+    await preparing.promise;
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(f.serve).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.serve).toHaveBeenCalledOnce();
+    await started;
+    expect(vi.mocked(console.warn).mock.calls.filter(([line]) => String(line).includes("project preparation"))).toHaveLength(1);
+  });
+
   it("uses the worker pool and keeps account work enabled without cloud", async () => {
     f.role = "worker";
     await import("./index.js");
@@ -158,7 +172,7 @@ describe("account workers and cloud v2 boot composition", () => {
     expect(Object.keys(handlers).sort()).toEqual(["security", "workos"]);
     handlers.workos!(); handlers.security!();
     expect(f.workos.notify).toHaveBeenCalledOnce(); expect(f.securityNotify).toHaveBeenCalledOnce();
-    expect(f.brokerConstructor).toHaveBeenCalledExactlyOnceWith(f.listenerPool, { securityScopes: false });
+    expect(f.brokerConstructor).toHaveBeenCalledExactlyOnceWith(f.listenerPool, { securityScopes: true });
     expect(f.apiPool.query).not.toHaveBeenCalled(); expect(f.apiPool.connect).not.toHaveBeenCalled();
   });
 
@@ -302,6 +316,6 @@ describe("account workers and cloud v2 boot composition", () => {
   it("proves the security broker's LISTEN session through the cloud pool only when AUTH_EVENTS_PUSH is on", async () => {
     f.authEventsPush = true;
     await import("./index.js"); await vi.advanceTimersByTimeAsync(0);
-    expect(f.brokerConstructor).toHaveBeenCalledExactlyOnceWith(f.listenerPool, { securityScopes: false, deliveryProof: { pool: f.workerPool } });
+    expect(f.brokerConstructor).toHaveBeenCalledExactlyOnceWith(f.listenerPool, { securityScopes: true, deliveryProof: { pool: f.workerPool } });
   });
 });

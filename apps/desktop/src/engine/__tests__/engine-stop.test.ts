@@ -66,6 +66,7 @@ describe("ZerosEngine.stop", () => {
           throw new Error("mcp stop failed");
         },
       },
+      commands: { dispose: () => calls.push("commands") },
       pty: { killAll: () => calls.push("pty") },
       terminals: { clear: () => calls.push("terminals") },
       watcher: { stop: async () => calls.push("watcher") },
@@ -106,6 +107,7 @@ describe("ZerosEngine.stop", () => {
       "organization-mcp",
       "mcp-probe",
       "mcp",
+      "commands",
       "pty",
       "terminals",
       "watcher",

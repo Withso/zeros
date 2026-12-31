@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { htmlArtifactPrefix, visualizationPrefix } from "@zeros/protocol/visualize";
+import { htmlFrameKind } from "../../../../../shared/html-frame-name";
 import type { AgentToolMessage } from "../use-agent-session";
 import type { RendererContext } from "../renderers/types";
 import { HtmlArtifactCard, VisualizationCard } from "../renderers/visualization-card";
@@ -15,35 +16,130 @@ const cloud = vi.hoisted(() => ({ status: null as string | null }));
 vi.mock("../../../shell/sidebar-cloud-mark", () => ({ useCloudWorkspaceStatus: () => cloud.status }));
 vi.mock("../../../shared/visualize/html", () => ({
   htmlArtifactHtml: (html: string) => html.replace("Map", "Custom"),
-  visualizationHtml: async () => "<p></p>",
+  visualizationHtml: vi.fn(async () => "<p></p>"),
   liveColors: () => ({}),
 }));
 
-async function open(host: HTMLElement, card: typeof VisualizationCard = VisualizationCard, snapshot = visualizationPrefix + JSON.stringify({
+const chart = visualizationPrefix + JSON.stringify({
   version: 1, title: "Report", columns: ["Count"], rows: [[2]], blocks: [{ kind: "table" }],
-})) {
+});
+
+function mount(host: HTMLElement, card = VisualizationCard, snapshot = chart, chatId = "chat", cwd?: string) {
   const root = createRoot(host);
-  await act(async () => root.render(createElement(card, {
-    message: { id: "tool", rawOutput: snapshot } as AgentToolMessage, ctx: { chatId: "chat" } as RendererContext,
+  act(() => root.render(createElement(card, {
+    message: { id: "tool", rawOutput: snapshot } as AgentToolMessage, ctx: { chatId, attachmentCwd: cwd } as RendererContext,
   })));
-  await vi.waitFor(() => expect(host.querySelector("iframe")).not.toBeNull());
+  return root;
+}
+
+async function open(host: HTMLElement, card = VisualizationCard, snapshot = chart, chatId?: string, cwd?: string) {
+  const root = mount(host, card, snapshot, chatId, cwd);
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(host.querySelector("iframe")).not.toBeNull();
   return { root, frame: host.querySelector("iframe")! };
 }
 
-it("restores a card's view when its chat is reopened", async () => {
+function expectLoading(host: HTMLElement, height: number, action: string) {
+  const card = host.querySelector('section[aria-busy="true"]')!;
+  expect(card).not.toBeNull();
+  expect(card.querySelector<HTMLElement>("div[aria-hidden]")?.style.height).toBe(`${height}px`);
+  expect(Array.from(card.querySelectorAll("button"), button => [button.textContent, button.disabled]))
+    .toEqual([["Save HTML", true], [action, true]]);
+}
+
+function report(frame: HTMLIFrameElement, height: number, state = {}) {
+  act(() => { window.dispatchEvent(new MessageEvent("message", {
+    source: frame.contentWindow, data: { type: "zeros-visualization", state, height },
+  })); });
+}
+
+it.each(["/personal", "/organization", "cloud://org/workspace"])("restores a card's view and height when its chat is reopened in %s", async cwd => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.body.appendChild(document.createElement("div"));
-  const first = await open(host);
+  const first = await open(host, VisualizationCard, chart, "first", cwd);
+  expect(first.frame.height).toBe("360");
   const state = { filter: "API" };
-  await act(async () => window.dispatchEvent(new MessageEvent("message", {
-    source: first.frame.contentWindow, data: { type: "zeros-visualization", state },
-  })));
+  report(first.frame, 633, state);
   act(() => first.root.unmount());
 
-  const { frame } = await open(host);
+  const other = mount(host, VisualizationCard, chart, "second", cwd);
+  expectLoading(host, 360, "Expand");
+  act(() => other.unmount());
+  const root = mount(host, VisualizationCard, chart, "first", cwd);
+  expectLoading(host, 633, "Expand");
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(host.querySelector("iframe")?.height).toBe("633");
+  const frame = host.querySelector("iframe")!;
   const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
   act(() => { frame.dispatchEvent(new Event("load")); });
   expect(post).toHaveBeenCalledWith(expect.objectContaining({ restore: state }), "*");
+  report(frame, 521, state);
+  expect(frame.height).toBe("521");
+  expect(host.querySelector("button")?.disabled).toBe(false);
+  act(() => root.unmount());
+});
+
+it("replaces the reserved frame with the load error if the kit fails", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const { visualizationHtml } = await import("../../../shared/visualize/html");
+  vi.mocked(visualizationHtml).mockRejectedValueOnce(new Error("Unavailable"));
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = mount(host);
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(host.querySelector("section")).toBeNull();
+  expect(host.textContent).toContain("Unable to load the visualization kit.");
+  act(() => root.unmount());
+});
+
+it("keeps the inline height when the expanded chart measures a wider layout", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const { root, frame } = await open(host, VisualizationCard, chart, "wide");
+  report(frame, 612);
+  act(() => host.querySelectorAll("button")[1].click());
+  const dialog = document.querySelector<HTMLIFrameElement>('[role="dialog"] iframe')!;
+  report(dialog, 410);
+  expect(host.querySelector<HTMLElement>("section > div")?.style.height).toBe("612px");
+  act(() => { window.dispatchEvent(new MessageEvent("message", {
+    source: dialog.contentWindow, data: { type: "zeros-visualization-close" },
+  })); });
+  expect(host.querySelector("iframe")?.height).toBe("612");
+  act(() => root.unmount());
+});
+
+it("keeps only 64 measured cards and restores only bounded heights", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  for (let i = 0; i < 65; i++) {
+    const { root, frame } = await open(host, VisualizationCard, chart, String(i));
+    report(frame, i === 1 ? 10 : 900);
+    report(frame, NaN);
+    act(() => root.unmount());
+  }
+  for (const [id, height] of [["0", 360], ["1", 160], ["64", 660]] as const) {
+    const root = mount(host, VisualizationCard, chart, id);
+    expectLoading(host, height, "Expand");
+    act(() => root.unmount());
+  }
+});
+
+it.each([{ html: "<p>Hello</p>" }, { path: "pending.html" }])("reserves the whole artifact until its page loads for %o", async doc => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const snapshot = htmlArtifactPrefix + JSON.stringify({ version: 1, title: "Map", ...doc });
+  native.read.mockResolvedValue({ kind: "text", content: "<p>Hello</p>" });
+  const holdLoad = (event: Event) => event.stopPropagation();
+  host.addEventListener("load", holdLoad, true);
+  const root = mount(host, HtmlArtifactCard, snapshot, "chat", "/project");
+  expectLoading(host, 360, "Open");
+  expect(host.textContent).toContain("MapHTML artifact");
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(host.querySelector("iframe")?.height).toBe("360");
+  expect(host.querySelector("button")?.disabled).toBe(true);
+  host.removeEventListener("load", holdLoad, true);
+  act(() => { host.querySelector("iframe")!.dispatchEvent(new Event("load")); });
+  expect(host.querySelector("button")?.disabled).toBe(false);
+  act(() => root.unmount());
 });
 
 it("shows an artifact in its own card and never sends it the Zeros appearance", async () => {
@@ -56,6 +152,8 @@ it("shows an artifact in its own card and never sends it the Zeros appearance", 
   expect(post).not.toHaveBeenCalled();
   expect(frame.srcdoc).toBe("<h1>Custom</h1>");
   expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  // Main knows the frame by this name; the page and its saved copy hold nothing of it.
+  expect(htmlFrameKind(frame.name)).toBe("card");
   expect(host.textContent).toContain("HTML artifact");
   expect(host.textContent).toContain("Save HTML");
 });

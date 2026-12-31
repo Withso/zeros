@@ -227,6 +227,19 @@ it("Creator pays: a refusal for the Creator's login keeps Retry but is not the s
   expect(cloudPromptView(record, "ready").rows.find(value => value.id === "one")!.recoveryFailure).toEqual({ kind: "creator-required",
     message: "This workspace has no Creator. An admin can reassign it." });
 });
+it("keeps the refused copy in chat while a new copy waits, without guessing from old refusal text", () => {
+  const record = journal(), original = record.entries[0]!;
+  original.phase = "refused";
+  original.state = undefined;
+  original.failure = "This message wasn't accepted. Retry to send it again.";
+  const old = cloudPromptView(record, "failed");
+  expect(old.rows[0]?.recoveryFailure?.kind).toBe("transport-closed");
+  original.refusal = { code: "workspace_unavailable" };
+  const waking = cloudPromptView(record, "waking", old);
+  expect(waking.rows[0]?.recoveryFailure).toEqual({ kind: "workspace-start-failed", message: original.failure });
+  expect(waking.rows.filter(row => row.queued).map(row => row.id)).toEqual(["two"]);
+  expect(cloudPromptView(record, "ready", waking).waiting).toBe(false);
+});
 it("labels a message cancelled because its workspace failed to start as a start failure, never as stopped by user", () => {
   const record = journal();
   record.entries[0] = { ...record.entries[0]!, state: "cancelled", cancelRequested: true, startFailed: true };
@@ -341,4 +354,33 @@ it.each(["completed", "failed", "cancelled", "interrupted"] as const)("keeps a c
   const slot = { ...BLANK, cwd, transcriptState: "resident" as const, transcriptHistoryState: { revision: 2 },
     cloudOutbox: cloudPromptView(record, "ready") };
   expect(projectCloudPromptSession(slot).messages.map(row => row.id)).toEqual(["two"]);
+});
+
+it("offers take-back only for a waiting sender, without moving a steer or the working head", () => {
+  const record = journal(), [head, follow] = record.entries;
+  head.state = "accepted";
+  follow.takeBack = "available";
+  for (const agent of ["codex", "claude", "cursor"] as const) {
+    follow.payload.agentId = agent;
+    follow.payload.mode = "steer";
+    const legacy = cloudPromptView(record, "busy");
+    expect(cloudPromptView(record, "busy", legacy, true)).toBe(legacy);
+    expect(legacy.rows[1].queuedEditable).not.toBe(true);
+  }
+  follow.payload.mode = "prompt";
+  expect(cloudPromptView(record, "busy").rows[1].queued).toBeUndefined();
+  const view = cloudPromptView(record, "busy", undefined, true);
+  expect(view.rows[0].queued).toBeUndefined();
+  expect(view.rows[1]).toMatchObject({ queued: true, queuedEditable: true, cloudWaiting: true, queuedDelivery: "sending" });
+  follow.takeBack = undefined;
+  expect(cloudPromptView(record, "busy", view, true).rows[1].queuedEditable).toBe(false);
+  follow.takeBack = "withdrawn"; follow.state = "cancelled";
+  expect(cloudPromptView(record, "busy", view, true).rows.map(row => row.id)).toEqual(["one"]);
+});
+
+it("keeps the first ready prompt in the transcript and offers Edit while starting", () => {
+  const record = journal();
+  record.entries[0].takeBack = "available";
+  expect(cloudPromptView(record, "ready", undefined, true).rows[0].queued).toBeUndefined();
+  expect(cloudPromptView(record, "starting", undefined, true).rows[0].queuedEditable).toBe(true);
 });

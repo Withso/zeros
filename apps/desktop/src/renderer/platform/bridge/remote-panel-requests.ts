@@ -32,6 +32,8 @@ export interface PanelHost {
   withFiles(messages: AgentMessage[]): Promise<AgentMessage[]>;
   /** A file that this window sent there itself, so it isn't read back over the line. */
   sentFile(attachmentId: string): Blob | undefined;
+  /** A part of one that still waits on this device, maybe since before the app's start. Null: it has none here. */
+  keptFile(attachmentId: string, offset: number, maxBytes: number): Promise<{ base64: string; size: number } | null>;
 }
 
 type BranchTarget = z.infer<(typeof checkoutReadResults)["git.target"]>;
@@ -90,7 +92,7 @@ export function remotePanelRequest(message: RemoteWireRecord): ((host: PanelHost
 
 const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O>) => Promise<unknown> } = {
   "workspace.get": async host => remoteWorkspaceRow(host.target, await host.read<RemoteRow>("workspace.get")),
-  "file.tree": async (host, { limit }) => ({ files: await listedFiles(host, Math.min(limit ?? FILE_LIMIT, FILE_LIMIT)) }),
+  "file.tree": (host, { limit }) => listedFiles(host, Math.min(limit ?? FILE_LIMIT, FILE_LIMIT)),
   // A host never names what the repository ignores.
   "file.ignored": async () => ({ entries: [] }),
   "file.read": (host, { path, includeVideo }) => readFile(host, path, includeVideo === true),
@@ -116,8 +118,7 @@ const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O
   },
   "messages.windowOlder": async (host, { chatId, limit = PAGE, beforeMsgId }) => {
     const chat = chatIn(host, chatId);
-    if (await storesHistory(host)) return { messages: (await olderStoredMessages(host, chat, beforeMsgId, Math.min(limit, MESSAGE_LIMIT))).map(storedRow) };
-    const older = await olderMessages(host, chat, beforeMsgId);
+    const older = await storesHistory(host) ? await olderStoredMessages(host, chat, beforeMsgId, Math.min(limit, MESSAGE_LIMIT)) : await olderMessages(host, chat, beforeMsgId);
     return { messages: (await host.withFiles(older).catch(() => older)).map(storedRow) };
   },
   "messages.search": (host, params) => search(host, params),
@@ -141,35 +142,42 @@ export function remoteWorkspaceRow(target: RemoteWorkspaceTarget, row: Pick<Remo
   };
 }
 
-async function listedFiles(host: PanelHost, limit: number): Promise<string[]> {
-  const [tracked, untracked] = await Promise.all([trackedFiles(host, limit), untrackedFiles(host)]);
-  return [...new Set([...tracked, ...untracked])].slice(0, limit);
+async function listedFiles(host: PanelHost, limit: number) {
+  const [tracked, changes] = await Promise.all([trackedFiles(host, limit), listingChanges(host)]);
+  const paths = new Set(tracked.files);
+  for (const { path, index, worktree } of changes.files) {
+    if (worktree === "D" && !CONFLICTS.has(index + worktree)) paths.delete(path);
+  }
+  for (const path of changes.untracked ?? []) paths.add(path);
+  return { files: [...paths].slice(0, limit), ...((tracked.truncated || changes.truncated || paths.size > limit) && { truncated: true }) };
 }
 
-/** None where the host doesn't name them to this person. */
-async function untrackedFiles(host: PanelHost): Promise<string[]> {
-  if (!await host.supports("git.status", 3)) return [];
-  const current = await changedFiles(host, { includeUntracked: true }).catch((error: unknown) => {
-    // Too many, or never the same between two pages while an agent makes hundreds: the files Git tracks are still worth showing.
-    if ((error as { code?: unknown } | null)?.code === "REMOTE_TOO_LARGE" || (error instanceof RemoteRefusedError && error.reason === "failed")) return null;
+async function listingChanges(host: PanelHost): Promise<Pick<Status, "files" | "untracked" | "truncated">> {
+  if (!await host.supports("git.status", 3)) return { files: [], truncated: false };
+  try {
+    const { files, untracked } = await changedFiles(host, { includeUntracked: true });
+    return { files, untracked, truncated: false };
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === "REMOTE_TOO_LARGE") return { files: [], truncated: true };
+    if (error instanceof RemoteRefusedError && error.reason === "failed") return { files: [], truncated: false };
     throw error;
-  });
-  return current?.untracked ?? [];
+  }
 }
 
-async function trackedFiles(host: PanelHost, limit: number): Promise<string[]> {
+async function trackedFiles(host: PanelHost, limit: number) {
   type Listing = { paths: string[]; truncated: boolean };
   const files = new Set<string>();
   const page = (offset: number) => host.read<Listing>("checkout.list", { offset, limit: Math.min(PAGE, limit - offset) });
   const first = await page(0);
   for (const path of first.paths) files.add(path);
-  for (let offset = PAGE, more = first.truncated; more && offset < limit; offset += PAGES * PAGE) {
+  let more = first.truncated;
+  for (let offset = PAGE; more && offset < limit; offset += PAGES * PAGE) {
     const starts = Array.from({ length: PAGES }, (_, n) => offset + n * PAGE).filter(start => start < limit);
     const listings = await Promise.all(starts.map(page));
     for (const listing of listings) for (const path of listing.paths) files.add(path);
     more = listings.at(-1)!.truncated;
   }
-  return [...files];
+  return { files: [...files], truncated: more };
 }
 
 /** The most a picture or a video of a message may weigh to be shown here. */
@@ -203,11 +211,16 @@ async function messageFile(host: PanelHost, attachmentId: string, limit: number)
     const base64 = await blobBase64(own).catch(() => null);
     if (base64 !== null) return { base64 };
   }
-  type Piece = { digest: string; size: number; base64: string };
+  type Piece = { digest?: string; size: number; base64: string };
+  // One that waits here from before the app's start may not be there yet.
+  return await wholeFile(limit, offset => host.keptFile(attachmentId, offset, PIECE))
+    ?? wholeFile(limit, offset => unlessUnreadable(host.read<Piece>("chats.attachment", { attachmentId, offset, maxBytes: PIECE })));
+}
+async function wholeFile(limit: number, read: (offset: number) => Promise<{ digest?: string; size: number; base64: string } | null>): Promise<FileContent> {
   const pieces: string[] = [];
   let digest: string | undefined;
   for (let offset = 0, size = 1; offset < size; offset += PIECE) {
-    const piece = await unlessUnreadable(host.read<Piece>("chats.attachment", { attachmentId, offset, maxBytes: PIECE }));
+    const piece = await read(offset);
     if (!piece || (digest !== undefined && piece.digest !== digest)) return null;
     ({ digest, size } = piece);
     if (size > limit) return { size };

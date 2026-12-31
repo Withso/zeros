@@ -304,7 +304,7 @@ describe("host adapter", () => {
       "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.setTarget", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
       "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.target", "git.unstage",
       "git.unstageHunk", "handout.answer", "handout.open", "handout.press", "hostAgents.allow", "hostAgents.cancel", "hostAgents.install", "hostAgents.list", "hostAgents.resize", "hostAgents.signIn", "hostAgents.signInCancel", "hostAgents.signInLink",
-      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostApprovals.list", "hostApprovals.remove", "hostAutomation.set", "hostAutomation.show", "hostGithub.allow", "hostGithub.end", "hostGithub.projects", "hostGithub.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.archive", "workspace.create",
+      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostApprovals.list", "hostApprovals.remove", "hostAutomation.set", "hostAutomation.show", "hostGithub.allow", "hostGithub.end", "hostGithub.projects", "hostGithub.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "previews.open", "previews.servers", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.archive", "workspace.create",
       "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rename", "workspace.rerunSetup", "workspace.restore",
       "workspace.runInfo", "workspace.runLog", "workspace.setStatus", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
@@ -1473,6 +1473,47 @@ describe("host adapter status", () => {
       for (const [operation, params] of [["hostAgents.allow", { provider: "codex", allowed: false }], ["hostAgents.signInLink", { provider: "codex" }]] as const) {
         const { input } = request(operation, { kind: "host", hostId: HOST }, params);
         expect(await host.adapter.operate(me, input, params), operation).toEqual(FULL_DISK);
+      }
+    });
+
+    it("is looked for where the database only says that it couldn't write, and never guessed", async () => {
+      // As a quota that was used up before says it.
+      let code = "SQLITE_IOERR_WRITE";
+      const stuck = () => { throw Object.assign(new Error("disk I/O error"), { code }); };
+      const host = setup({ [ME]: grantFor(ME, { web: COMMAND }) }), looked = vi.fn(() => true), workspaceId = await createWorkspace(host), chatId = await createChat(host, workspaceId);
+      (host.adapter as unknown as { deps: { diskFull: () => boolean } }).deps.diskFull = looked;
+      const ask = ({ input, params }: ReturnType<typeof request>) => host.adapter.operate(me, input, params);
+      const prompt = () => ask(request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" })), create = () => ask(request("workspace.create", repo(), { baseBranch: "main" }));
+      const begin = vi.spyOn(host.ledger, "claim"), end = vi.spyOn(host.ledger, "settle"), { openTurn } = host.transcript, { createWorkspace: made } = host.port;
+      Object.assign(host.port, { hostAgents: { change: stuck }, listAgents: stuck, renameChat: stuck });
+      const places: [string, () => Promise<unknown>][] = [
+        ["an agent", () => { const params = { provider: "codex", allowed: false }; return ask(request("hostAgents.allow", { kind: "host", hostId: HOST }, params)); }],
+        ["a read", () => host.adapter.read(me, { principal: me, operation: "agents.list", params: {} })],
+        ["a name", () => ask(request("chats.rename", ws(workspaceId), { chatId, title: "Other" }))],
+        ["a turn", () => { host.transcript.openTurn = stuck; return prompt().finally(() => { host.transcript.openTurn = openTurn; }); }],
+        ["a workspace", () => { host.port.createWorkspace = async () => stuck(); return create().finally(() => { host.port.createWorkspace = made; }); }],
+      ];
+      for (const [place, happens] of places) {
+        code = "SQLITE_IOERR_WRITE";
+        looked.mockReturnValue(true);
+        expect(await happens(), place).toEqual(FULL_DISK);
+        // With room it is some other trouble, and no other error makes it look.
+        looked.mockReturnValue(false);
+        expect(await happens(), place).toMatchObject({ ok: false, reason: "failed", error: { code: "host-operation-failed" } });
+        looked.mockClear().mockReturnValue(true);
+        code = "SQLITE_BUSY";
+        expect(await happens(), place).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
+        expect(looked, place).not.toHaveBeenCalled();
+      }
+      code = "SQLITE_IOERR_WRITE";
+      begin.mockImplementationOnce(stuck);
+      expect(await create()).toEqual(FULL_DISK);
+      end.mockImplementationOnce(stuck);
+      expect(await create()).toMatchObject({ ok: true });
+      looked.mockReturnValue(false);
+      for (const written of [begin, end]) {
+        written.mockImplementationOnce(stuck);
+        await expect(create()).rejects.toMatchObject({ code });
       }
     });
 
@@ -3356,6 +3397,14 @@ describe("shared host turns", () => {
       expect(host.prompts().join()).not.toContain("After the stop");
     });
 
+    it("refuses work for a chat with an unknown saved mode even after confirmation", async () => {
+      const host = await handing();
+      Object.assign(host.port, { chatProvider: () => "opencode", chatChoice: () => ({ modeId: "future", modelId: null }) });
+      const work = host.handover({ to: host.toChat(host.chatId) });
+      expect(await host.hand(work, true)).toEqual({ state: "refused", reason: "not-possible" });
+      expect(host.start).not.toHaveBeenCalled();
+    });
+
     it("keeps the mode, the model and its settings that a chat has for the next work it is handed", async () => {
       const host = await handing(), saved = new Map<string, HostPromptChoice>(), upsert = host.port.upsertChatIfOwnedOrAbsent.bind(host.port);
       Object.assign(host.port, { chatChoice: (id: string) => saved.get(id) ?? { modeId: null, modelId: null },
@@ -4318,7 +4367,7 @@ describe("shared host turns", () => {
     host.directory.sharing = () => ({ projectId: null, owner: senderId, creator: { accountId: senderId, device: null }, visibility: "private", sharedWith: [] });
     host.grants[ME] = grantFor(ME, { web: capabilities });
     for (const operation of ["PTY_CREATE", "checkout.write", "git.push", "git.commit", "workspace.share", "AGENT_SIGN_IN",
-      "AGENT_SET_MODE", "workspace.create", "repository.prepare", "chats.attach"]) {
+      "AGENT_SET_MODE", "workspace.create", "repository.prepare"]) {
       const change = request(operation, host.destination, {});
       expect(await host.run(change), operation).toMatchObject({ ok: false, reason: "not-available" });
       expect(host.ledger.get(change.input.operationId)).toBeUndefined();
@@ -4329,7 +4378,7 @@ describe("shared host turns", () => {
       .toMatchObject({ ok: false, reason: "not-available" });
     host.grants[ME] = grantFor(ME, { web: ["read", "run-agent"] });
     expect((await host.run(host.send(other, "other"))).ok).toBe(false);
-    // It takes no files yet, so it never drops one without a word.
+    // Where nothing takes its files, a message never drops one without a word.
     expect(await host.run(request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "personal", attachments: [randomUUID()] })))
       .toMatchObject({ ok: false, reason: "not-available" });
     const prompt = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "personal", modeId: "default" });
@@ -4425,7 +4474,7 @@ describe("shared host turns", () => {
     await flush();
     expect(host.prompts()).toEqual(["first"]);
     expect(host.events.map(row => row.event)).toContainEqual(expect.objectContaining({
-      kind: "done", turnId: host.turnId, stopReason: "interrupted",
+      kind: "done", turnId: host.turnId, stopReason: "interrupted", interruption: "unknown",
     }));
     expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_prompt_queue WHERE turn_id IS NULL").get()).toEqual({ n: 2 });
     host.accounts.delete(OTHER);
@@ -4433,6 +4482,46 @@ describe("shared host turns", () => {
     await host.adapter.expirePending();
     await flush();
     expect(host.prompts()).toEqual(["first", "eligible"]);
+  });
+
+  it("ends a queued message that failed to start without calling it a restart", async () => {
+    const host = await sharedChat();
+    await host.run(host.send(other, "next"));
+    host.port.explode.add("startTurn");
+    host.finish();
+    await flush();
+    const end = { kind: "done", stopReason: "interrupted", interruption: "unknown" };
+    expect(host.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries.at(-1)).toMatchObject(end);
+    expect(host.events.map(row => row.event)).toContainEqual(expect.objectContaining(end));
+  });
+
+  it("does not promise saved output after a failed write during shutdown", async () => {
+    const host = await sharedChat();
+    vi.spyOn(host.transcript, "append").mockImplementationOnce(() => { throw new Error("full"); });
+    host.adapter.onAgentEvent({ kind: "text", turnId: host.turnId, text: "lost" });
+    host.adapter.stopQueuedTurns();
+    host.finish();
+    await flush();
+    expect(host.events.at(-1)?.event).toMatchObject({ kind: "done", interruption: "recovered" });
+    expect(host.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries.slice(-2))
+      .toMatchObject([{ kind: "gap" }, { kind: "done", interruption: "recovered" }]);
+  });
+
+  it("saves the shutdown reason separately and keeps the old transcript and database version", async () => {
+    const host = await sharedChat();
+    const version = () => host.db.prepare("SELECT MAX(version) FROM schema_migrations").pluck().get();
+    expect(version()).toBe(41);
+    host.adapter.stopQueuedTurns();
+    host.finish();
+    await flush();
+    const end = { kind: "done", stopReason: "interrupted", interruption: "restart" };
+    expect(host.events.at(-1)?.event).toMatchObject(end);
+    expect(host.db.prepare("SELECT body FROM host_transcript WHERE kind = 'done'").all()).toEqual([{ body: "interrupted" }]);
+    expect(version()).toBe(41);
+    host.db.close();
+    const reopened = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink }, undefined, host.directory, undefined, true);
+    expect(reopened.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries
+      .filter(entry => entry.kind === "done")).toEqual([expect.objectContaining(end)]);
   });
 
   it.each([
@@ -4451,7 +4540,7 @@ describe("shared host turns", () => {
     await end(host);
     await flush();
     expect(host.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries.filter(entry => entry.kind === "done"))
-      .toEqual([expect.objectContaining({ turnId: host.turnId, stopReason })]);
+      .toEqual([expect.objectContaining({ turnId: host.turnId, stopReason, ...(stopReason === "interrupted" && { interruption: "unknown" }) })]);
   });
 
   it("preserves an away pause even if the directory returns before anyone resumes", async () => {
@@ -4521,6 +4610,64 @@ describe("shared host turns", () => {
     expect(overflow).toMatchObject({ ok: false, error: { code: "queue-full" } });
   });
 
+  it.each([false, true])("honors a saved Stop when the host crashes before cancellation finishes, another device sent=%s", async sent => {
+    const host = await sharedChat();
+    vi.spyOn(host.port, "cancelTurn").mockResolvedValue({ cancelled: true });
+    expect(await host.stop(me, host.turnId)).toMatchObject({ result: { cancelled: true } });
+    if (sent) {
+      expect(await host.run(host.send(second, "next"))).toMatchObject({ result: { state: "queued" } });
+      expect((await queueOf(host)).paused).toBeNull();
+    }
+    host.db.close();
+    const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink }, undefined, host.directory, undefined, true);
+    const end = restarted.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries
+      .find(entry => entry.turnId === host.turnId && entry.kind === "done");
+    expect(end).toMatchObject({ kind: "done", stopReason: "cancelled" });
+    expect(end).not.toHaveProperty("interruption");
+    expect(restarted.db.prepare("SELECT reason FROM host_turn_interruptions WHERE turn_id = ?").get(host.turnId)).toBeUndefined();
+  });
+
+  it("still acknowledges Stop if only the turn marker cannot be saved", async () => {
+    const host = await sharedChat();
+    vi.spyOn(host.port, "cancelTurn").mockResolvedValue({ cancelled: true });
+    host.db.exec("CREATE TRIGGER reject_cause BEFORE INSERT ON host_turn_interruptions BEGIN SELECT RAISE(ABORT, 'metadata'); END");
+    expect(await host.stop(me, host.turnId)).toMatchObject({ result: { cancelled: true } });
+    expect((await queueOf(host)).paused).toMatchObject({ reason: "stopped" });
+  });
+
+  it("reports an unknown interruption live when only the reason cannot be written", async () => {
+    const host = await sharedChat();
+    host.db.exec("CREATE TRIGGER reject_cause BEFORE INSERT ON host_turn_interruptions BEGIN SELECT RAISE(ABORT, 'metadata'); END");
+    host.adapter.stopQueuedTurns();
+    host.finish();
+    await flush();
+    expect(host.events.at(-1)?.event).toMatchObject({ kind: "done", stopReason: "interrupted", interruption: "unknown" });
+  });
+
+  it("retains the ending across two boots if writing the recovery reason fails", async () => {
+    const host = await sharedChat();
+    host.db.exec("CREATE TRIGGER reject_cause BEFORE INSERT ON host_turn_interruptions BEGIN SELECT RAISE(ABORT, 'metadata'); END");
+    const scope = { workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 };
+    let db = host.db;
+    for (let boot = 0; boot < 2; boot++) {
+      db.close();
+      const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink }, undefined, host.directory, undefined, true);
+      db = restarted.db;
+      expect.soft(restarted.transcript.window(scope).entries.slice(-2)).toMatchObject([
+        { kind: "gap" }, { kind: "done", stopReason: "interrupted", interruption: "unknown" },
+      ]);
+    }
+  });
+
+  it("refuses the same operation from a second device belonging to the same person", async () => {
+    const host = await sharedChat();
+    const first = host.send(me, "continue");
+    expect((await host.run(first)).ok).toBe(true);
+    const again = request("AGENT_PROMPT", host.destination, first.params, second, first.input.operationId);
+    expect((await host.run(again)).ok).toBe(false);
+    expect(host.db.prepare("SELECT COUNT(*) FROM host_prompt_queue WHERE turn_id IS NULL").pluck().get()).toBe(1);
+  });
+
   it("recovers only the waiting prompt on a fresh provider and database connection", async () => {
     const host = await sharedChat();
     const next = host.send(other, "waiting");
@@ -4538,7 +4685,7 @@ describe("shared host turns", () => {
     await flush();
     expect.soft(await restarted.adapter.status(other, next.input, next.params)).toMatchObject({ ok: true, result: { state: "running" } });
     expect.soft(restarted.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries)
-      .toContainEqual(expect.objectContaining({ turnId: host.turnId, kind: "done", stopReason: "interrupted" }));
+      .toContainEqual(expect.objectContaining({ turnId: host.turnId, kind: "done", stopReason: "interrupted", interruption: "recovered" }));
     expect(start.mock.calls.map(([input]) => input.prompt)).toEqual(["waiting"]);
   });
 

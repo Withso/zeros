@@ -159,3 +159,8 @@ describe("parseUnifiedDiffFiles on a cloud PR diff assembled from GitHub's files
     ]);
   });
 });
+
+it("counts header-like additions and removals inside a hunk without changing the paths", () => {
+  const patch = "diff --git a/real b/real\n--- a/real\n+++ b/real\n@@ -1 +1 @@\n--- old\n+++ needle\n";
+  expect(parseUnifiedDiffFiles(patch)).toMatchObject([{ path: "real", oldPath: "real", additions: 1, deletions: 1 }]);
+});

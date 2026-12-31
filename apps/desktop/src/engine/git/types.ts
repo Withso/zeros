@@ -413,6 +413,7 @@ export interface ArchiveResult {
 }
 
 export interface RestoreResult {
+  setupRestoreId?: string;
   restoredAt: number;
   /** List of paths with conflicts during stash-apply. Empty when clean. */
   conflicts: string[];

@@ -27,8 +27,9 @@ describe("Design layout smoke synchronization", () => {
     const locator = {
       locator: () => locator,
       first: () => locator,
-      // The Layers drawer helper waits for the fold and reads it as open.
+      // The Layers helpers wait for the page card and find its rows on screen.
       waitFor: async () => {},
+      isVisible: async () => true,
       getAttribute: async () => "true",
       getByRole: () => locator,
       getByLabel: () => locator,

@@ -156,6 +156,7 @@ describe("before/after command isolation", () => {
         const value = Number(await readFile(join(checkout, "cost.txt"), "utf8")); visits.push(String(value));
         expect((await exec(process.execPath, [join(checkout, "read-package.cjs")], { cwd: checkout })).stdout).toBe(String(value));
         overlays.push(await readFile(join(checkout, LOAD_BUDGET_SOURCE), "utf8"));
+        expect(await readFile(join(checkout, "apps/control-plane/src/organization-limit-query.ts"), "utf8")).toContain("isLimitCheckQuery");
         await writeFile(path, JSON.stringify({ ...report(value), census: CENSUS_CAPTURE,
           ...backgroundReport(background, ["idle", "r1-fallback-idle", ...CENSUS_PROFILES.map(profile => profile.name)]), budgets: shared.map(row => ({ ...row,
           observed: row.scenario === "workspace-list" ? value : row.baseline })) }));

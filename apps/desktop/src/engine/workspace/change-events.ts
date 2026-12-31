@@ -226,6 +226,8 @@ export function dbChangedKinds(op: string, result?: unknown): string[] | null {
   if (op === "project.upsert" || op === "project.bulkUpsert") return ["projects", "workspaces"];
   if (PROJECT_MUTATIONS.has(op)) return ["projects"];
   if (SETTINGS_MUTATIONS.has(op)) return ["settings"];
+  if (op === "workspace.restore" && (result as { setupRestoreId?: string } | undefined)?.setupRestoreId)
+    return ["workspaces", "chats", "setup"];
   // Recovery can rebind exact and descendant chat folders to a sibling path; peers must refresh both collections.
   if (op === "workspace.restore" || op === "workspace.recover" || op === "workspace.locate") return ["workspaces", "chats"];
   if (op === "design.directory.change" && result && typeof result === "object" && (result as { refused?: unknown }).refused) return null;

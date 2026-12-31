@@ -12,11 +12,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { initialAgentControlAvailability } from "@zeros/protocol/agent-control-rollout";
 import type { EngineMessage } from "../types";
+import { resumedMessageId } from "../../../shared/resumed-message";
 import { ZerosEngine } from "../index";
 import { setAgentControlAvailability } from "../agent-control/availability";
 import { closeZerosDb, setZerosDbPathForTesting } from "../db";
 import { upsertChat, type ChatRow } from "../db/chats";
-import { isHumanStopped, localSharesForChats, recordHumanStop } from "../db/local-orchestration";
+import { AgentFailureError } from "../agents/types";
+import { insertLocalLink, upsertLocalFollow, isHumanStopped, localSharesForChats, recordHumanStop } from "../db/local-orchestration";
 import { listChatMessagesAfterOrd } from "../db/messages";
 import { engineRuntimeDir } from "../db/paths";
 import { upsertRepoByRoot } from "../db/projects";
@@ -27,8 +29,19 @@ import { channel, schemeForChannel } from "../runtime";
 import type { TransportClient } from "../transport/types";
 
 interface Internals {
+  ownerAccountSub: string;
+  workingChatCount(): number;
+  publishPrivateHostControl(line: string): void;
+  pendingQuestionRequests: Map<string, unknown>;
   router: { register(client: TransportClient): void };
+  sessionWorkspace: Map<string, string>;
+  workspace: { pendingSetup: Map<string, import("../git/setup-runner").PendingSetup> };
   agents: {
+    events: {
+      onQuestionRequest(agent: string, id: string, request: { sessionId: string; blocking: boolean; questions: [] }): void;
+      onPermissionRequest(agent: string, id: string, request: { sessionId: string; toolCall: object; options: [] }): void;
+    };
+    setupNotice(sessionId: string, turnId: string): string;
     ensureAgent: (...args: unknown[]) => Promise<unknown>;
     newSession: (...args: unknown[]) => Promise<unknown>;
     prompt: (...args: unknown[]) => Promise<unknown>;
@@ -40,7 +53,7 @@ interface Internals {
   sessionAgent: Map<string, string>;
   sessionChat: Map<string, string>;
   conversationExecution: Map<string, string>;
-  activePromptContexts: Map<string, { turnId: string }>;
+  activePromptContexts: Map<string, { turnId: string; startedAt: number; lastActivityAt: number }>;
   localOrchestration: { ports: LocalEnginePorts; service: LocalOrchestrationService } | null;
   localOrchestrationWorkspaces: Set<string>;
   agentSpawnOpts: (...args: unknown[]) => Promise<unknown>;
@@ -83,6 +96,8 @@ function setup(port: number) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-local-engine-"));
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-local-engine-repo-"));
   roots.push(root, repo);
+  // Finder's Drive folder is a sibling of the workspaces directory.
+  vi.stubEnv("ZEROS_WORKSPACES_DIR", path.join(root, "workspaces"));
   setZerosDbPathForTesting(path.join(root, "zeros.db"));
   upsertRepoByRoot({ repoRoot: repo, name: "repo" });
   setAgentControlAvailability({ ...initialAgentControlAvailability(), localOrchestration: true });
@@ -106,6 +121,7 @@ afterEach(() => {
   setAgentControlAvailability(initialAgentControlAvailability());
   closeZerosDb();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   while (roots.length > 0) {
     const dir = roots.pop()!;
     fs.rmSync(engineRuntimeDir(dir), { recursive: true, force: true });
@@ -114,6 +130,40 @@ afterEach(() => {
 });
 
 describe("Zeros Local CLI in the engine", () => {
+  it.each([false, true])("checks setup for an agent-started chat unless it waited already (waited %s)", async waited => {
+    const { state, repo } = setup(31_100);
+    upsertChat(chatRow("child", repo));
+    vi.spyOn(state.agents, "newSession").mockResolvedValue({ executionId: "exec-child", sessionId: "exec-child" });
+    let note: string | undefined;
+    vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+      state.sessionWorkspace.set("exec-child", "existing");
+      state.workspace.pendingSetup.set("existing", { automatic: { command: "make deps" }, requests: 0 });
+      note = state.agents.setupNotice("exec-child", "first");
+      return { stopReason: "end_turn" };
+    });
+    await state.localOrchestration!.ports.startTurn({
+      chatId: "child", agentId: "claude", folder: repo, env: {}, text: "work", turnId: "first",
+      presentation: { displayText: "work", ...(waited && { waitedForSetup: true }) },
+    });
+    await vi.waitFor(() => expect(note).toBeDefined());
+    const rows = listChatMessagesAfterOrd("child", 0, 10);
+    expect(rows.map(row => JSON.parse(row.payload).text)).toEqual(["work"]);
+    if (waited) expect(note).toBe("");
+    else expect(note).toContain("about to start");
+  });
+
+  it.each(["opencode", "antigravity"])("recognizes %s before the first registry refresh", async agent => {
+    const { state, repo } = setup(31_101);
+    const { ports, service } = state.localOrchestration!;
+    upsertChat(chatRow("caller", repo));
+    vi.spyOn(ports, "currentInitialize").mockResolvedValue({ protocolVersion: 1,
+      _meta: { models: [{ value: "live-model", label: "Live model" }] } });
+    vi.spyOn(ports, "agentConnection").mockReturnValue({ connected: true });
+    const result = await service.call({ chatId: "caller", executionId: "exec", agentId: "claude", surface: "cli" },
+      { protocol: 1, command: "models", args: { agent } });
+    expect(result).toMatchObject({ ok: true, result: { models: [{ agent, model: "live-model" }] } });
+  });
+
   it("binds and prompts an agent-started chat through the desktop's own handlers", async () => {
     const { state, repo } = setup(31_101);
     upsertChat(chatRow("child", repo));
@@ -218,6 +268,123 @@ describe("Zeros Local CLI in the engine", () => {
     expect(rows).toEqual([expect.objectContaining({ id: "user-note-1", role: "user", text: 'Chat "Worker" finished its turn: completed.', localNote })]);
     expect(messages.some((m) => m.type === "AGENT_SESSION_UPDATE" &&
       (m as unknown as { notification: { update: { sessionUpdate?: string } } }).notification.update.sessionUpdate === "user_message_recorded")).toBe(true);
+  });
+
+  it.each(["Look at these", ""])("shows what another computer sent as its words (%j) and its files, and never where they lie", async words => {
+    const { state, repo } = setup(31_110);
+    upsertChat(chatRow("shared", repo));
+    vi.spyOn(state.agents, "newSession").mockResolvedValue({ executionId: "exec-shared", sessionId: "exec-shared" });
+    const prompt = vi.spyOn(state.agents, "prompt").mockImplementation(() => new Promise(() => {}));
+    const { client, messages } = renderer();
+    state.router.register(client);
+    const [picture, table] = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+    const text = [words, `[Attachment] Path: ".context/attachments/${picture}/plan.png"`].filter(Boolean).join("\n\n");
+    const outcome = await state.localOrchestration!.ports.startTurn({
+      chatId: "shared", agentId: "claude", folder: repo, env: {}, text, turnId: "from-device",
+      presentation: { displayText: words, files: [
+        { attachmentId: picture!, name: "plan.png", mimeType: "image/png", size: 5 },
+        { attachmentId: table!, name: "Zahlen 1.csv", mimeType: "text/csv", size: 0 },
+      ] },
+    });
+    expect(outcome.kind).toBe("accepted");
+    const attachments = [
+      { attachmentId: picture, name: "plan.png", mimeType: "image/png", size: 5, kind: "image", delivery: "reference", diskPath: `.context/attachments/${picture}/plan.png` },
+      { attachmentId: table, name: "Zahlen 1.csv", mimeType: "text/csv", size: 0, kind: "file", delivery: "reference", diskPath: `.context/attachments/${table}/Zahlen_1.csv` },
+    ];
+    const row = { id: "from-device", role: "user", text: words, attachments,
+      segments: [...attachments.map(file => ({ ...file, type: "attachment" })), ...(words ? [{ type: "text", text: words }] : [])] };
+    expect(listChatMessagesAfterOrd("shared", 0, 10).map(item => JSON.parse(item.payload) as unknown)).toEqual([expect.objectContaining(row)]);
+    expect(messages.flatMap(m => m.type === "AGENT_SESSION_UPDATE" ? [(m as unknown as { notification: { update: { message?: unknown } } }).notification.update.message] : []))
+      .toContainEqual(expect.objectContaining(row));
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    expect(JSON.stringify(prompt.mock.calls[0])).toContain(`${picture}/plan.png`);
+  });
+
+  it.each(["open", "send"])("a restored chat receives its interruption only on %s", async action => {
+    const { state, repo } = setup(31_115);
+    for (const chatId of ["p", "worker"]) upsertChat(chatRow(chatId, repo));
+    state.sessionAgent.set("exec-p", "claude");
+    state.sessionChat.set("exec-p", "p");
+    state.conversationExecution.set("p", "exec-p");
+    const prompt = vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    const { client } = renderer();
+    state.router.register(client);
+    upsertLocalFollow({ followerChatId: "p", targetChatId: "worker", turnId: "work", events: ["done"] });
+    state.localOrchestration!.service.onTurnInterrupted({ chatId: "worker", turnId: "work" });
+    expect(prompt).not.toHaveBeenCalled();
+    const open = { type: "WORKSPACE_REQUEST", id: "open", source: "browser", timestamp: 1, op: "local.chatOpened",
+      params: { chatId: "p", folder: repo } } as EngineMessage;
+    await state.handleMessage(action === "open" ? open : {
+      type: "AGENT_PROMPT", id: "human", source: "browser", timestamp: 1, sessionId: "exec-p", agentId: "claude",
+      userMessageId: "user-p", prompt: [{ type: "text", text: "Next task" }],
+    } as EngineMessage, client);
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    await state.handleMessage(open, client);
+    expect(prompt).toHaveBeenCalledOnce();
+    const body = JSON.stringify(prompt.mock.calls[0]![2]);
+    expect(body).toContain("Zeros closed");
+    if (action === "send") expect(body).toContain("Next task");
+    const messages = listChatMessagesAfterOrd("p", 0, 10).map(row => JSON.parse(row.payload));
+    expect(messages.filter(row => row.localNote)).toMatchObject([{ localNote: { status: "interrupted", chatId: "worker" } }]);
+  });
+
+  it("publishes alert hints before delivering the limit and resumed completion notes", async () => {
+    const { state, repo } = setup(31_117);
+    const { client, messages } = renderer();
+    state.router.register(client);
+    for (const id of ["lead", "worker"]) upsertChat(chatRow(id, repo));
+    insertLocalLink({ chatId: "worker", parentChatId: "lead", requestId: "create" });
+    upsertLocalFollow({ followerChatId: "lead", targetChatId: "worker", turnId: "work", events: ["done"] });
+    state.sessionAgent.set("exec-lead", "claude");
+    state.sessionChat.set("exec-lead", "lead");
+    state.conversationExecution.set("lead", "exec-lead");
+    state.activePromptContexts.set("exec-lead", { turnId: "busy", startedAt: Date.now(), lastActivityAt: Date.now() });
+    const { service, ports } = state.localOrchestration!;
+    const steer = vi.spyOn(ports, "steer").mockResolvedValue({ kind: "delivered" });
+    const terminal = vi.spyOn(service, "onTurnTerminal");
+    const reset = Date.now() + 60_000;
+    vi.spyOn(state.agents, "newSession").mockResolvedValue({ executionId: "child", sessionId: "child" });
+    vi.spyOn(state.agents, "prompt")
+      .mockRejectedValueOnce(new AgentFailureError({ kind: "rate-limited", message: "Usage limit", limitResetsAt: reset }))
+      .mockResolvedValue({ stopReason: "end_turn" });
+    const run = async (turnId: string, status: "failed" | "completed") => {
+      await ports.startTurn({ chatId: "worker", agentId: "claude", folder: repo, env: {}, text: "work", turnId });
+      await vi.waitFor(() => expect(terminal).toHaveBeenCalledWith(expect.objectContaining({ turnId, status })));
+      expect(messages).toContainEqual(expect.objectContaining({
+        type: "AGENT_SESSION_UPDATE", chatId: "worker",
+        notification: expect.objectContaining({ update: expect.objectContaining({
+          sessionUpdate: "turn_state", turnId, state: status, agentStarted: true, reportsToAgent: true,
+        }) }),
+      }));
+    };
+
+    await run("work", "failed");
+    const resumed = resumedMessageId("work");
+    expect(service.reportsToAgent("worker", "done", resumed)).toBe(false);
+    await state.handleMessage({ type: "WORKSPACE_REQUEST", id: "wait", source: "browser", timestamp: 1,
+      op: "local.limitWait", params: { folder: repo, chatId: "worker", turnId: "work", reset } } as EngineMessage, client);
+    expect(steer.mock.calls[0]?.[0]).toMatchObject({ chatId: "lead", text: expect.stringContaining("automatically"),
+      presentation: { localNote: { status: "failed", reason: "Usage limit", failureKind: "usage_limit" } } });
+    expect(service.reportsToAgent("worker", "done", "work")).toBe(false);
+    await run(resumed, "completed");
+    expect(steer).toHaveBeenCalledTimes(2);
+    expect(steer.mock.calls[1]?.[0]).toMatchObject({ chatId: "lead", presentation: { localNote: { status: "completed" } } });
+    expect(service.localAlertHints("worker", "done", resumed)).toEqual({ agentStarted: true });
+  });
+
+  it("keeps the worker note and the lead's own error when both hit the same limit", async () => {
+    const { state, repo } = setup(31_116);
+    for (const chatId of ["p", "worker"]) upsertChat(chatRow(chatId, repo));
+    vi.spyOn(state.agents, "newSession").mockResolvedValueOnce({ executionId: "child", sessionId: "child" })
+      .mockResolvedValueOnce({ executionId: "parent", sessionId: "parent" });
+    const limit = "Codex rate limit: You’ve hit your usage limit. Try again at 4:30 PM.";
+    const prompt = vi.spyOn(state.agents, "prompt").mockRejectedValue(new AgentFailureError({ kind: "rate-limited", message: limit }));
+    upsertLocalFollow({ followerChatId: "p", targetChatId: "worker", turnId: "work", events: ["done"] });
+    await state.localOrchestration!.ports.startTurn({ chatId: "worker", agentId: "claude", folder: repo, env: {}, text: "work", turnId: "work" });
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(2));
+    const messages = listChatMessagesAfterOrd("p", 0, 10).map(row => JSON.parse(row.payload));
+    expect(messages).toContainEqual(expect.objectContaining({ localNote: expect.objectContaining({ reason: limit }) }));
+    expect(messages).toContainEqual(expect.objectContaining({ kind: "error_notice", message: limit }));
   });
 
   it("shares links the user writes and lifts the user's Stop", async () => {
@@ -336,6 +503,72 @@ describe("Zeros Local CLI in the engine", () => {
     );
     expect(isHumanStopped("warming")).toBe(true);
     expect(queue).toHaveBeenCalledExactlyOnceWith("warming", "stop");
+  });
+
+  it.each(["finished", "failed", "blocking_limit", "prompt_too_long", "cancelled", "reporting", "stopped", "archived", "remote"] as const)("publishes Local alerts for %s turns", async outcome => {
+    const { state, repo } = setup(31_101);
+    const chatId = "notice-" + outcome;
+    upsertChat(chatRow(chatId, repo));
+    state.ownerAccountSub = "original";
+    const notices: unknown[] = [];
+    vi.spyOn(state, "publishPrivateHostControl").mockImplementation(line => {
+      const frame = JSON.parse(line);
+      if (frame.type === "agent.notice") notices.push(frame);
+    });
+    if (outcome === "reporting" || outcome === "stopped" || outcome === "archived") {
+      const { insertLocalLink, upsertLocalFollow } = await import("../db/local-orchestration");
+      upsertChat({ ...chatRow("parent", repo), archived: outcome === "archived" });
+      if (outcome === "stopped") recordHumanStop("parent");
+      insertLocalLink({ chatId, parentChatId: "parent", requestId: "start" });
+      upsertLocalFollow({ followerChatId: "parent", targetChatId: chatId, events: ["done", "question"], turnId: "turn" });
+    }
+    const sessionId = "exec-" + chatId;
+    vi.spyOn(state.agents, "newSession").mockResolvedValue({ executionId: sessionId, sessionId });
+    let finish!: () => void;
+    vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      if (outcome === "failed") throw new Error("failed");
+      return { stopReason: outcome === "cancelled" || outcome === "blocking_limit" || outcome === "prompt_too_long" ? outcome : "end_turn" };
+    });
+    const terminal = vi.spyOn(state.localOrchestration!.service, "onTurnTerminal").mockImplementation(() => {});
+    await state.localOrchestration!.ports.startTurn({
+      chatId, agentId: "claude", folder: repo, env: {}, text: "work", turnId: "turn",
+    }, outcome === "remote" ? { current: () => true, dispatch: () => true } : undefined);
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    state.ownerAccountSub = "next";
+    expect(state.workingChatCount()).toBe(1);
+    const notice = { type: "agent.notice", chatId, chatTitle: chatId, turnId: "turn", subject: "original", workspaceName: path.basename(repo) };
+    if (outcome === "reporting") {
+      vi.useFakeTimers();
+      try {
+        const ask = (id: string) => state.agents.events.onQuestionRequest("claude", id, { sessionId, blocking: true, questions: [] });
+        ask("answered");
+        state.pendingQuestionRequests.delete("answered");
+        ask("open");
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(notices).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(notices).toEqual([{ ...notice, kind: "answer", agentStarted: true, followedQuestion: true }]);
+        state.pendingQuestionRequests.clear();
+      } finally { vi.useRealTimers(); }
+    }
+    if (outcome === "stopped" || outcome === "archived") {
+      state.agents.events.onQuestionRequest("claude", "q", { sessionId, blocking: true, questions: [] });
+      expect.soft(notices).toEqual([{ ...notice, kind: "answer" }]);
+      state.pendingQuestionRequests.clear();
+    }
+    if (outcome === "finished") {
+      state.agents.events.onPermissionRequest("claude", "p", { sessionId, toolCall: {}, options: [] });
+      expect(notices).toEqual([{ ...notice, kind: "approval" }]);
+    }
+    notices.length = 0;
+    finish();
+    await vi.waitFor(() => expect(terminal).toHaveBeenCalled());
+    const silent = outcome === "cancelled" || outcome === "remote" || outcome === "reporting";
+    const helper = outcome === "stopped" || outcome === "archived";
+    const failed = ["failed", "blocking_limit", "prompt_too_long"].includes(outcome);
+    expect(notices).toEqual(silent ? [] : [{ ...notice, kind: failed ? "failed" : "finished",
+      ...(helper && { agentStarted: true }) }]);
   });
 
   it("tells every renderer which agent answered a card, once", () => {

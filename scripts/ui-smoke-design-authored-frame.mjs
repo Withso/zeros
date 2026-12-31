@@ -1,6 +1,7 @@
+import { expect } from "@playwright/test";
 import {
   designLayoutMenuState,
-  editLayer, openLayersDrawer, showPropertiesTab,
+  editLayer, openHomeLayers, openLayersDrawer, showPropertiesTab,
 } from "./ui-smoke-design-helpers.mjs";
 // An unmarked, visibly smaller HTML root must remain a real layer beneath the
 // canvas frame. Exercise both rows through the production inspector and API.
@@ -13,7 +14,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
   const layers = page.locator("[data-design-sidebar-panel]");
   const frame = page.locator('[data-design-frame="home.html"]');
   const label = frame.locator("[data-design-frame-label]");
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   const position = page.locator("[data-design-position-section]");
   const runtime = page.frameLocator(
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
@@ -40,8 +41,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
   await label.click();
   await waitFor(() => red.count(), "authored-frame-ready");
   const canvasRow = layers.locator('[data-design-frame-row="home.html"]');
-  if ((await canvasRow.getAttribute("aria-expanded")) !== "true")
-    await canvasRow.press("ArrowRight");
+  await openHomeLayers(page);
   await row.waitFor({ state: "visible" });
   check(
     "the visible red frame remains a separate layer under the canvas frame",
@@ -75,8 +75,11 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
     designWorkspaceSnapshotCache.setData("ws_design_harness", { ...snapshot, lint: { ...snapshot.lint, violations: [] } });
   });
   await blocking.waitFor({ state: "detached" });
-  await openLayersDrawer(page);
-  await row.press("ArrowRight");
+  // Tab back into the tree. A pointer-focused row gives arrows to the canvas.
+  await row.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(row).toBeFocused();
+  await page.keyboard.press("ArrowRight");
   await childRow.waitFor({ state: "visible" });
   check(
     "expanding the authored frame reveals its own child layer",
@@ -119,9 +122,14 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
   await label.click();
   const redBefore = await red.evaluate((el) => el.style.cssText);
   await committed(() =>
-    layout.getByText("Clip content", { exact: true }).click(),
+    layout.getByRole("switch", { name: "Clip content", exact: true }).click(),
   );
-  await openLayersDrawer(page);
+  const revealChildren = async () => {
+    await openHomeLayers(page);
+    if (await row.getAttribute("aria-expanded") !== "true") await row.locator("[data-layer-disclosure]").click();
+    await expect(childRow).toBeVisible();
+  };
+  await revealChildren();
   check(
     "canvas clipping preserves the authored frame's styles and layer rows",
     (await red.evaluate(
@@ -176,7 +184,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
     fullBounds.x + fullBounds.width * 0.5,
     fullBounds.y + fullBounds.height * 0.5,
   );
-  await openLayersDrawer(page);
+  await openHomeLayers(page);
   check(
     "the outer frame takes precedence over a viewport-sized authored child",
     (await canvasRow.getAttribute("aria-selected")) === "true",
@@ -217,7 +225,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
     () => runtime.locator("body > div[data-oid]").count(),
     "authored-frame-sibling-created",
   );
-  await openLayersDrawer(page);
+  await revealChildren();
   check(
     "drawing on the canvas background adds a sibling without replacing existing layers",
     (await red.count()) === 1 &&

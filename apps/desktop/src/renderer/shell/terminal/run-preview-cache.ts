@@ -9,6 +9,8 @@ export interface RunPreviewTarget {
   workspaceId: string;
   sessionId: string;
   startedAt: number | null;
+  /** Another computer names each run and says no time. */
+  run?: string;
 }
 
 // Only complete terminal lines qualify: a split write must not publish a
@@ -64,6 +66,7 @@ export class RunPreviewCache {
       target.workspaceId,
       target.sessionId,
       target.startedAt,
+      target.run,
     ]);
   }
   private entry(target: RunPreviewTarget) {
@@ -118,6 +121,13 @@ export class RunPreviewCache {
     this.publish(entry, address);
     const end = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r"));
     entry.tail = text.slice(end + 1).slice(-8192);
+  }
+  /** All of its output so far, from where nobody streams it. */
+  show(target: RunPreviewTarget, log: string) {
+    if (!workspacePreviewAvailable(target.folderKey)) return;
+    const entry = this.entry(target), address = findRunPreviewUrl(log);
+    if (address) entry.addressRevision += 1;
+    this.publish(entry, address);
   }
   warm(
     target: RunPreviewTarget,
