@@ -189,15 +189,14 @@ class PlanCardTest {
         stage.behind = SessionSamples.asking
         stage.show {
             Column(Modifier.padding(4.dp), Arrangement.spacedBy(14.dp)) {
-                DecidedPlanCard("Working rows use the run stream", isApproved = false, { opens++ })
-                DecidedPlanCard("Working rows and archived rows", isApproved = true, { opens += 10 })
-                DecidedPlanCard("A plan with a name that is a lot longer than one line of a phone", true, {})
+                DecidedPlanCard(isApproved = false, { opens++ })
+                DecidedPlanCard(isApproved = true, { opens += 10 })
             }
         }
-        assertShows("Plan rejected", "Working rows and archived rows")
+        assertShows("Plan rejected", "Plan approved")
         stage.screenshot("session-061-cards")
-        compose.onNodeWithText("Working rows use the run stream").performClick()
-        compose.onNodeWithText("Working rows and archived rows").performClick()
+        compose.onNodeWithText("Plan rejected").performClick()
+        compose.onNodeWithText("Plan approved").performClick()
         assertEquals(11, opens)
     }
 

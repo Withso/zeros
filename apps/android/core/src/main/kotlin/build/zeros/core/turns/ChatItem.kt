@@ -94,7 +94,7 @@ public data class Helpers(
     val helpers: List<Helper>,
 ) : ChatItem
 
-/** A thin line at the place where something changed for the whole chat. */
+/** A note where something changed for the whole chat. */
 public data class Turning(
     override val id: String,
     val what: Change,
@@ -107,10 +107,6 @@ public data class Turning(
 
         public data class ToMode(
             val mode: Mode,
-        ) : Change
-
-        public data class PlanApproved(
-            val mode: Mode?,
         ) : Change
 
         /** The name as people know it, for example "Sonnet 5.6". */

@@ -506,7 +506,7 @@ class PullsAppTest {
         open()
         waitFor(BOX)
         letTimePass()
-        text("Pull request #411 merged").assertIsDisplayed()
+        compose.onNodeWithText("Pull request #411 merged", substring = true).assertIsDisplayed()
     }
 
     // Looking.

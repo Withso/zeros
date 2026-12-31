@@ -64,7 +64,22 @@ class TurningTest {
     }
 
     @Test
-    fun `what the agent said to its plan can be copied, and is no part of the answer`() {
+    fun `an interim plan during work keeps the previous answer last`() {
+        val story =
+            Story().apply {
+                asks("earlier")
+                says("Finished.")
+                asks("plan", summary = Story.summary("running", 3))
+                says("Proposed steps.")
+                decides("Look")
+            }
+        val items = story.page().items
+        assertEquals(listOf("Finished."), items.filterIsInstance<TurnEnd>().map { it.answer })
+        assertEquals("Proposed steps.", items.filterIsInstance<Said>().last().text)
+    }
+
+    @Test
+    fun `what the agent said to its plan has no buttons of its own`() {
         val story =
             Story().apply {
                 asks("plan it first")
@@ -73,15 +88,13 @@ class TurningTest {
                 says("All four steps are done.")
             }
         val ends = story.page().items.filterIsInstance<TurnEnd>()
-        assertEquals(listOf("The plan has four steps.", "All four steps are done."), ends.map { it.answer })
-        assertEquals(null, ends.first().details)
-        assertEquals(2, ends.map { it.id }.toSet().size)
+        assertEquals("All four steps are done.", ends.single().answer)
     }
 
     @Test
-    fun `a turn that ends with its plan has one end`() =
+    fun `a plan alone has no answer buttons`() =
         assertEquals(
-            listOf("> plan it", "Four steps.", "end", "plan Look: Yes"),
+            listOf("> plan it", "Four steps.", "plan Look: Yes"),
             line {
                 asks("plan it")
                 says("Four steps.")
@@ -204,7 +217,6 @@ class TurningTest {
                 "-- ToMode(mode=Plan)",
                 "[Explored 1]",
                 "The plan has four steps.",
-                "end",
                 "plan Look: Yes",
                 "-- ToMode(mode=FullAccess)",
                 "[Edited 1]",
@@ -255,6 +267,16 @@ class TurningTest {
     fun `room that couldn't be made is a failed step, or the card's business if the person asked for it`() {
         assertEquals(listOf("[Used 1] 1 failed"), line { compacts(Status.Failed) })
         assertEquals(emptyList(), line { compacts(Status.Failed, trigger = "manual") })
+    }
+
+    @Test
+    fun `a completed plan without a separate decision can still be opened`() {
+        val story =
+            Story().apply {
+                calls("switch_mode", "plan", fields("plan" to "1. Look"))
+                agentSwitches("full-access")
+            }
+        assertEquals("1. Look", story.page().plan("plan")?.text)
     }
 
     @Test

@@ -132,7 +132,8 @@ class InTheChatTest {
             working(Now.Thinking, seconds = 6),
             mark = SessionMark.Working,
         )
-        save("061", "Plan rejected", "Plan approved", "Switched to Full access")
+        save("061", "Plan rejected", "Plan approved")
+        compose.onNodeWithText("Switched to Full access").assertDoesNotExist()
         compose.onNodeWithText("Plan approved").performClick()
         save("061-open", "Plan", "Change two lines")
         compose.onNodeWithText("Approve").assertDoesNotExist()

@@ -420,7 +420,7 @@ private fun Line(
         }
 
         else -> {
-            WorkItem(item, actions, parts.clock, parts.helpers)
+            WorkItem(item, actions, parts.clock, line.notes, parts.helpers)
         }
     }
 }
