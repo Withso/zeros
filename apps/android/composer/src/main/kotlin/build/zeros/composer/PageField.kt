@@ -34,6 +34,8 @@ public interface PageField : ComposerActions {
     public val state: ComposerState
     public val dictation: Dictation
     public val locked: Boolean
+    public val isCovered: Boolean
+        get() = state.isCovered || (state.over as? Over.Photos)?.isWhole == true
 
     @Composable
     public fun DropTarget(content: @Composable () -> Unit) {
@@ -51,7 +53,7 @@ internal class FirstMessage(
     override val locked get() = false
 
     override fun send() {
-        if (!state.isCovered && composer.look.value.agent.offered.options != null) composer.send()
+        if (!isCovered && composer.look.value.agent.offered.options != null) composer.send()
     }
 }
 
