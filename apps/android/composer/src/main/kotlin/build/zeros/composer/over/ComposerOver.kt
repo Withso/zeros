@@ -19,6 +19,7 @@ import androidx.compose.ui.res.stringResource
 import build.zeros.composer.ComposerActions
 import build.zeros.composer.ComposerLook
 import build.zeros.composer.ComposerState
+import build.zeros.composer.LocalField
 import build.zeros.composer.Over
 import build.zeros.composer.R
 import build.zeros.composer.intake.IntakeWindows
@@ -157,6 +158,7 @@ private fun PlusMenu(
             { open { files() } },
             icon = R.drawable.ic_composer_folder,
         )
+        if (actions is LocalField) return@ZerosMenu
         ZerosMenuLine()
         ZerosMenuItem(
             stringResource(R.string.composer_add_chat),

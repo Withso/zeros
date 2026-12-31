@@ -80,6 +80,7 @@ internal fun WordsField(
     onLines: (Int) -> Unit,
     modifier: Modifier = Modifier,
     fieldModifier: Modifier = Modifier,
+    readOnly: Boolean = false,
 ) {
     val pills = rememberPills(words)
     val scroll = rememberScrollState()
@@ -101,6 +102,7 @@ internal fun WordsField(
         ) {
             BasicTextField(
                 state = words.field,
+                readOnly = readOnly,
                 modifier =
                     fieldModifier
                         .then(if (isTall) Modifier.fillMaxSize() else Modifier.fillMaxWidth())

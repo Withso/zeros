@@ -24,6 +24,9 @@ import build.zeros.core.chat.Writers
 import build.zeros.core.composer.ComposerLink
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Drafts
+import build.zeros.core.create.CreateCatalog
+import build.zeros.core.create.SavedCreates
+import build.zeros.core.create.WorkspaceCreates
 import build.zeros.core.instantOf
 import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.link.takeOut
@@ -89,7 +92,7 @@ public class OrganizationHome internal constructor(
     private val saves: OrderedSaves,
     edits: AccountEdits,
     private val scope: CoroutineScope,
-    clock: Clock,
+    private val clock: Clock,
     /** Someone turned cloud workspaces off for the organization. */
     isCloudOff: Flow<Boolean>,
     /** Tracks even interruptions too short to put a reconnecting notice on screen. */
@@ -126,6 +129,31 @@ public class OrganizationHome internal constructor(
 
     /** The account whose home it is. */
     public val viewerId: String get() = account.accountId
+
+    public val createCatalog: CreateCatalog by lazy { CreateCatalog(client, organizationId) }
+
+    public fun createSources(): List<Workspace> = lists.state.value.known
+
+    private var creating: WorkspaceCreates? = null
+
+    /** Delivery borrows the same owner as the visible screen. */
+    @Synchronized
+    public fun creates(
+        saved: SavedCreates,
+        fields: Drafts,
+    ): WorkspaceCreates =
+        creating ?: WorkspaceCreates(
+            account,
+            organizationId,
+            client,
+            saved,
+            isOnline,
+            scope,
+            senders,
+            fields,
+            links,
+            clock,
+        ).also { creating = it }
 
     public val icons: RepositoryIcons =
         RepositoryIcons(account, organizationId, client, accountPictures, saved, saves, scope, clock)

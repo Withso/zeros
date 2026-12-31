@@ -81,6 +81,14 @@ public class Composers(
     /** The copies of what is attached. */
     public val intake: Intake = Intake(context, folder, MessageRules, resolver)
 
+    public fun localField(
+        initial: Draft,
+        owner: CoroutineScope,
+        onChange: (Draft) -> Unit,
+    ): LocalField = LocalField(initial, intake, owner, ears, onChange)
+
+    public val lastChoice: AgentChoice? get() = choices.last.value
+
     private val hints = PlanHints(account, savedReads, scope, clock)
     private val choices = AgentChoices(account, savedReads, scope, clock)
     private val bigUploads = BigUploads(BackgroundUpload(context, R.drawable.ic_composer_upload, ::stopUpload), scope)
@@ -101,7 +109,7 @@ public class Composers(
         }
     }
 
-    private val leftOut = MutableStateFlow<Map<ChatAddress, Int>>(emptyMap())
+    private val leftOut = MutableStateFlow<Map<ChatAddress?, Int>>(emptyMap())
 
     /** The fields on the screen. While a finger swipes back, there can be two. */
     private val shown = mutableListOf<Composer>()

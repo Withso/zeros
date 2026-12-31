@@ -66,6 +66,7 @@ public data class AgentLook(
     val isFast: Boolean? =
         choice?.takeIf { offered.options?.model(it)?.supportsFast == true }?.let { it.speed?.isOn == true },
     val unavailable: String? = null,
+    val showsMode: Boolean = true,
 )
 
 /** The card right above the field. */
