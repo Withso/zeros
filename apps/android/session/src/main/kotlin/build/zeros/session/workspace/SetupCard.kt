@@ -28,7 +28,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -36,7 +35,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import build.zeros.core.rooms.SetupRun
@@ -72,11 +70,15 @@ public fun SetupCard(
     if (state.needsCard) last = state
     AnimatedVisibility(
         visible = state.needsCard,
-        modifier = place.wholeOrNotAtAll(),
+        modifier = place,
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically(),
     ) {
-        ZerosCard(modifier, padding = 0.dp) { SetupLine(last, clock, onShow, onRepair, content) }
+        ZerosCard(modifier, padding = 0.dp) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                SetupLine(last, clock, onShow, onRepair, content)
+            }
+        }
     }
 }
 
@@ -126,20 +128,6 @@ private fun SetupLine(
         FailedCard(state, run, clock, mayAct, onShow, onRepair, content)
     }
 }
-
-/**
- * With large letters or a keyboard, what the agent asks can need the whole screen together with the message field. The
- * details of the workspace tell of the setup too, so the card then waits instead of covering the field.
- */
-private fun Modifier.wholeOrNotAtAll(): Modifier =
-    layout { card, room ->
-        val placeable = card.measure(room.copy(maxHeight = Constraints.Infinity))
-        if (placeable.height > room.maxHeight) {
-            layout(room.minWidth, room.minHeight) {}
-        } else {
-            layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-        }
-    }
 
 @Composable
 private fun RunningLine(

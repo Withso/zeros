@@ -497,7 +497,7 @@ class DetailsAppTest {
     @Test
     fun theSetupIsFollowedUntilItIsDone() {
         open()
-        text("Setting up").assertDoesNotExist()
+        text("Setup").assertDoesNotExist()
         setup.begin(running)
         waitFor("Setup")
         save("session-135-running")
@@ -515,7 +515,7 @@ class DetailsAppTest {
         text("Let the agent fix it").assertDoesNotExist()
         compose.pressBack()
         waitForSession()
-        waitWithout("Setting up")
+        waitWithout("Setup")
     }
 
     /** Our card is the upper one. */
@@ -867,7 +867,7 @@ class DetailsAppTest {
         tap("Try again")
         waitFor("Setup")
         setup.end(running, SampleSetup.State.Succeeded, exitCode = 0)
-        waitWithout("Setting up")
+        waitWithout("Setup")
         text("The setup failed").assertDoesNotExist()
         assertEquals(2, setup.reran.size)
         assertEquals(1, prompts.size)
@@ -1063,6 +1063,32 @@ class DetailsAppTest {
     }
 
     @Test
+    fun aSingleFailedSetupKeepsItsWaitingActionAboveTheKeyboard() {
+        app.fontScale = 2f
+        app.cloud.status(chat, LiveState.Working)
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        val field = compose.onNode(hasSetTextAction())
+        field.performTextInput(WAITING)
+        waitForButton("Send")
+        button("Send").performClick()
+        app.closeKeyboard()
+        waitFor("1 message waits")
+        app.keyboard = 380.dp
+        compose.mainClock.advanceTimeBy(600)
+        text("The setup failed").assertIsDisplayed()
+        field.assertIsDisplayed()
+        text("1 message waits").performScrollTo().assertIsDisplayed()
+        save("setup-above-keyboard")
+        text("1 message waits").performClick()
+        app.keyboard = 0.dp
+        waitFor(WAITING)
+        field.assertIsDisplayed()
+        assertEquals(0, prompts.size)
+    }
+
+    @Test
     fun aFailedSetupHasOnlyOneCardAndLeavesRoomForWhatWaits() {
         app.cloud.status(chat, LiveState.Working)
         failSetup()
@@ -1073,6 +1099,10 @@ class DetailsAppTest {
         button("Send").performClick()
         app.waitUntil { compose.onNode(hasText("Send follow up")).isDisplayed() }
         app.closeKeyboard()
+        waitFor("1 message waits")
+        text("The setup failed").assertIsDisplayed()
+        text("1 message waits").assertIsDisplayed()
+        text("1 queued").assertDoesNotExist()
         ask()
         save("cards-all")
         text("The setup failed").assertDoesNotExist()

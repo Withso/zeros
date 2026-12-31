@@ -195,7 +195,7 @@ public class WorkspaceDesk internal constructor(
         )
     }
 
-    /** The cards above the message field that are about the workspace. Where one has less room than it needs, it waits. */
+    /** Workspace cards can scroll within their share of the room above the field. */
     @Composable
     public fun Cards(
         modifier: Modifier = Modifier,
