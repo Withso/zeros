@@ -90,13 +90,23 @@ class LocalBranchTest {
             page.close()
             val back = backgroundScope.launch { page.followSummary(place, checkout) }
             runCurrent()
-            assertEquals(PullStatus.Open, page.summary.value?.details?.status)
+            assertEquals(
+                PullStatus.Open,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
             back.cancel()
             wakefulness.value = Wakefulness.Asleep
             val before = asked.size
             backgroundScope.launch { page.followSummary(place, checkout.copy(path = "elsewhere")) }
             runCurrent()
-            assertEquals(PullStatus.Ready, page.summary.value?.details?.status)
+            assertEquals(
+                PullStatus.Ready,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
             assertEquals(before, asked.size)
         }
 

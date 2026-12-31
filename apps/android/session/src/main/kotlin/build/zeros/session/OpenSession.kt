@@ -248,7 +248,11 @@ internal class OpenSession(
                 ?.isClosed == true
         val target = if (unavailable) choice?.options else options(choice)
         // A previous draft save can finish after the card has left the screen.
-        val ask = desk.state.value.asks.waiting.firstOrNull()?.ask?.takeIf { it.id == asked }
+        val ask =
+            desk.state.value.asks.waiting
+                .firstOrNull()
+                ?.ask
+                ?.takeIf { it.id == asked }
         val question = (ask as? Question)?.let { above.drafts.of(it) }
         val unchanged = question?.unchanged()
         val answering = ask is Plan || question?.takesFieldWords == true
@@ -259,7 +263,9 @@ internal class OpenSession(
                     val content = message.message(checkoutPath())
                     val answer = content.answer
                     if (answering && answer != null) {
-                        val front = desk.state.value.asks.waiting.firstOrNull() ?: return@unlessLeft false
+                        val front =
+                            desk.state.value.asks.waiting
+                                .firstOrNull() ?: return@unlessLeft false
                         if (front.ask != ask || !front.mayAnswer || front.delivery is Delivery.Answering ||
                             (ask is Question && above.drafts.of(ask) !== question) || unchanged?.invoke() == false
                         ) {

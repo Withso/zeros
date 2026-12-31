@@ -148,14 +148,16 @@ class ReviewSummaryTest {
     fun aFailingAutomaticMergeAndAClosedReviewBothPrecedeReady() {
         val failed = PullRequestChecks(listOf(PullRequestCheck("Build", CheckOutcome.Failed)))
 
-        fun summary(state: PullRequestStanding, automatic: Boolean = false) =
-            checkNotNull(
-                workspace.reviewSummary(
-                    workspace.repository,
-                    read(merged.copy(standing = state, checks = failed.takeIf { automatic }, autoMerge = automatic)),
-                    null,
-                ),
-            )
+        fun summary(
+            state: PullRequestStanding,
+            automatic: Boolean = false,
+        ) = checkNotNull(
+            workspace.reviewSummary(
+                workspace.repository,
+                read(merged.copy(standing = state, checks = failed.takeIf { automatic }, autoMerge = automatic)),
+                null,
+            ),
+        )
 
         val automatic = summary(PullRequestStanding.NeedsAttention, true)
         val closed = summary(PullRequestStanding.Closed)

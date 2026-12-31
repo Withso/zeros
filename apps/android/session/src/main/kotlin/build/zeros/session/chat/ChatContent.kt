@@ -40,11 +40,11 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -320,7 +320,8 @@ internal fun ChatAction(content: @Composable () -> Unit) {
     val top = remember { mutableFloatStateOf(Float.NEGATIVE_INFINITY) }
     val hidden by remember { derivedStateOf { top.floatValue >= edge.value } }
     Box(
-        Modifier.onGloballyPositioned { top.floatValue = it.positionInRoot().y }
+        Modifier
+            .onGloballyPositioned { top.floatValue = it.positionInRoot().y }
             .then(if (hidden) Modifier.clearAndSetSemantics {} else Modifier),
     ) { content() }
 }

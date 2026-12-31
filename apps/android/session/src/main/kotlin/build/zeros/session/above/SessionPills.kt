@@ -154,13 +154,14 @@ internal fun Modifier.queueArrival(
     val words = message.content.words()
     val measurer = rememberTextMeasurer()
     return drawWithCache {
-        val preview = measurer.measure(
-            words,
-            ZerosType.text,
-            overflow = TextOverflow.Ellipsis,
-            maxLines = 1,
-            constraints = Constraints(maxWidth = size.width.toInt()),
-        )
+        val preview =
+            measurer.measure(
+                words,
+                ZerosType.text,
+                overflow = TextOverflow.Ellipsis,
+                maxLines = 1,
+                constraints = Constraints(maxWidth = size.width.toInt()),
+            )
         onDrawWithContent {
             val distance = lift.value
             if (distance > .1f) {
