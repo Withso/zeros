@@ -434,6 +434,8 @@ extension NewSessionTests {
         }
         close(app)
         try checkEditor(app, open(app), complete)
+        XCTAssertEqual(options.label, choices)
+        if photo { XCTAssertEqual(tile.value as? String, "Photo") }
         close(app)
         app.terminate()
         app.launchForTest()
@@ -460,23 +462,34 @@ extension NewSessionTests {
 
     private enum Failure: Error { case invalidMeasurement }
 
+    @MainActor func testSixLinesScrollAndExpand() throws {
+        try checkScrolling(largest: false)
+    }
+
     @MainActor func testLargestTextScrollsAndExpands() throws {
-        let app = home(["-fixture-new-typing", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        try checkScrolling(largest: true)
+    }
+
+    @MainActor private func checkScrolling(largest: Bool) throws {
+        let size = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        let app = home(["-fixture-new-typing"] + (largest ? size : []))
         let entry = open(app)
         chooseProject(app)
         entry.tap()
-        let words = String(repeating: "interoperability", count: 13)
+        let words = String(repeating: "interoperability", count: 20)
         entry.typeText(words)
         let expand = app.buttons["expand-new-message"]
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
         let collapsed = try checkEditor(app, entry, words)
-        XCTAssertGreaterThan(collapsed.line, 24)
+        if largest { XCTAssertGreaterThan(collapsed.line, 24) }
+        else { XCTAssertEqual(collapsed.height, 6 * collapsed.line, accuracy: 0.5) }
         XCTAssertLessThanOrEqual(collapsed.height, 6 * collapsed.line + 0.5)
         XCTAssertTrue(collapsed.scrolls)
         XCTAssertGreaterThan(collapsed.offset, 0)
-        let title = app.staticTexts["new-session-title"]
+        let title = app.descendants(matching: .any)["new-session-title"].firstMatch
         let dismiss = app.buttons["close-new-session"]
         let scale = XCUIScreen.main.screenshot().image.scale
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
         let header = title.frame
         for step in 0...2 {
             let expanded = step == 1
@@ -491,11 +504,11 @@ extension NewSessionTests {
             let current = try checkEditor(app, entry, words)
             if expanded {
                 XCTAssertGreaterThan(current.height, collapsed.height)
-                shoot(app, "new-largest-expanded", settled: expand)
+                shoot(app, largest ? "new-largest-expanded" : "new-six-expanded", settled: expand)
             } else {
                 XCTAssertEqual(current.height, collapsed.height, accuracy: 0.5)
                 if step == 2 { break }
-                shoot(app, "new-largest-long", settled: expand)
+                shoot(app, largest ? "new-largest-long" : "new-six-lines", settled: expand)
                 entry.swipeDown()
                 XCTAssertLessThan(try checkEditor(app, entry, words).offset, collapsed.offset)
             }

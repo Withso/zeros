@@ -880,6 +880,11 @@ struct WorkspaceCreator: View {
         .padding(.horizontal, 16).padding(.vertical, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .background(ZerosColor.canvas.ignoresSafeArea())
+        #if DEBUG
+        .overlay(alignment: .topLeading) {
+            if let probe = NewSessionTyping.shared { NewSessionTypingControls(probe: probe, scope: scope) }
+        }
+        #endif
         .navigationTitle("New session")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden()
@@ -895,6 +900,7 @@ struct WorkspaceCreator: View {
             ToolbarItem(placement: .principal) {
                 Text("New session").font(.system(size: 17, weight: .semibold))
                     .dynamicTypeSize(.large).accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("new-session-title")
             }
         }
         .onAppear {

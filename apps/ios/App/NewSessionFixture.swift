@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import Observation
+import SwiftUI
 import UIKit
 import ZerosCore
 
@@ -11,6 +12,108 @@ import ZerosCore
         UIColor.systemOrange.setFill()
         $0.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
     }
+}
+
+/// Hold two successive encoded records just before the cache writes them. The second
+/// stop exposes the live editor after the older save has completed on the main actor.
+@MainActor @Observable final class NewSessionTyping {
+    nonisolated static let enabled = {
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("-fixture-account") && args.contains("-fixture-new-typing")
+    }()
+    static let shared = enabled ? NewSessionTyping() : nil
+
+    @ObservationIgnored weak var input: ComposerTextInput?
+    @ObservationIgnored private weak var draft: WorkspaceDraft?
+    private var owner: OrganizationKey?
+    private var write: CheckedContinuation<Void, Never>?
+    private var photo: CheckedContinuation<Void, Never>?
+    private(set) var phase = "idle"
+    private(set) var measurement = "measure"
+
+    func measure() {
+        guard let input else { measurement = "missing"; return }
+        let selection = input.selectedRange
+        measurement = "\(selection.location) \(selection.length) \(input.style.line) \(input.bounds.height) "
+            + "\(input.contentOffset.y) \(input.isScrollEnabled ? 1 : 0)"
+    }
+
+    func beforeWrite(_ key: OrganizationKey) async {
+        guard owner == key, phase == "armed" || phase == "finishing" else { return }
+        await withCheckedContinuation {
+            write = $0
+            phase = phase == "armed" ? "saving" : "writing edits"
+        }
+    }
+
+    func beforeImport(_ composer: any AttachmentComposer) async {
+        guard composer === draft, phase == "saving" else { return }
+        await withCheckedContinuation {
+            photo = $0
+            phase = "importing"
+        }
+    }
+
+    func advance(_ scope: OrganizationStores) {
+        let current = scope.newWorkspace
+        switch phase {
+        case "idle":
+            draft = current
+            owner = scope.key
+            phase = "arming"
+            Task {
+                await current.settled()
+                if phase == "arming" { phase = "armed" }
+            }
+        case "importing":
+            phase = "saving"
+            photo?.resume()
+            photo = nil
+        case "saving":
+            phase = "finishing"
+            write?.resume()
+            write = nil
+        case "writing edits":
+            phase = "flushing"
+            write?.resume()
+            write = nil
+            Task {
+                await current.settled()
+                if phase == "flushing" { phase = current.storageProblem ? "failed" : "saved" }
+            }
+        default: break
+        }
+    }
+
+    func leave() {
+        phase = "idle"
+        owner = nil
+        draft = nil
+        write?.resume()
+        write = nil
+        photo?.resume()
+        photo = nil
+    }
+}
+
+struct NewSessionTypingControls: View {
+    let probe: NewSessionTyping
+    let scope: OrganizationStores
+
+    var body: some View {
+        HStack {
+            Button { probe.advance(scope) } label: { target }
+                .accessibilityIdentifier("new-session-write")
+                .accessibilityLabel(Text(verbatim: probe.phase))
+            Button(action: probe.measure) { target }
+                .accessibilityIdentifier("new-session-measure")
+                .accessibilityLabel(Text(verbatim: probe.measurement))
+        }
+        .buttonStyle(.plain)
+        .onDisappear { probe.leave() }
+    }
+
+    private var target: some View { Color.clear.frame(width: 44, height: 44).contentShape(Rectangle()) }
 }
 
 /// Only in the relaunch fixture. Record every transport result, even a repeated or refused post.

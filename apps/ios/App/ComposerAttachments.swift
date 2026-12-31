@@ -208,6 +208,9 @@ extension AttachmentComposer {
         let id = UUID().uuidString.lowercased()
         attachments.append(DraftAttachment(id: id, name: String(localized: "Photo"), state: .preparing))
         Task {
+            #if DEBUG
+            await NewSessionTyping.shared?.beforeImport(self)
+            #endif
             let prepared = await Task.detached(priority: .userInitiated) { AttachmentImport.image(data, name: "Photo", id: id) }.value
             guard case let (attachment, preview)? = prepared else {
                 imported(DraftAttachment(id: id, name: String(localized: "Photo"), state: .failed))

@@ -163,6 +163,9 @@ nonisolated struct NewSessionStorage: Sendable {
                             destination: draft.destination, receipt: draft.receipt,
                             completedReceipt: draft.completedReceipt)
         let change = SavedReadChange(name, in: .organization(owner.organizationID), value: try JSONEncoder().encode(record))
+        #if DEBUG
+        if NewSessionTyping.enabled { await NewSessionTyping.shared?.beforeWrite(owner) }
+        #endif
         try await cache.save([change], of: owner.account, at: Date())
         if keep != copied || draft.needsCleanup {
             try? await cache.attachments.pruneNewSessionFiles(keeping: keep, account: owner.account,

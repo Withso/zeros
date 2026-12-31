@@ -101,6 +101,9 @@ private struct NewSessionEditor: UIViewRepresentable {
     func makeUIView(context: Context) -> ComposerTextInput {
         let input = context.coordinator.input
         input.accessibilityIdentifier = "workspace-draft"
+        #if DEBUG
+        NewSessionTyping.shared?.input = input
+        #endif
         return input
     }
     func updateUIView(_ input: ComposerTextInput, context: Context) { input.show(field) }
