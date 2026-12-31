@@ -111,9 +111,16 @@ private struct NewSessionEditor: UIViewRepresentable {
         let width = proposal.width ?? input.bounds.width
         let line = input.style.line
         guard width > 2 * ComposerTextView.margin, width < .infinity else { return CGSize(width: width, height: line) }
-        let height = min(input.height(of: width), input.tallest)
-        let room = max(line, proposal.height ?? height)
-        return CGSize(width: width, height: expanded ? room : min(height, room))
+        let words = input.height(of: width)
+        let height = min(words, input.tallest)
+        guard let offered = proposal.height, offered.isFinite else { return CGSize(width: width, height: height) }
+        let room = max(line, offered)
+        if expanded { return CGSize(width: width, height: room) }
+        // At large text sizes the keyboard can leave less room than the six-line limit.
+        // Keep whole lines visible and leave a line for expansion even then.
+        let limit = min(input.tallest, max(line, room - line))
+        let lines = max(1, (limit / line).rounded(.down))
+        return CGSize(width: width, height: min(words, lines * line))
     }
 }
 
