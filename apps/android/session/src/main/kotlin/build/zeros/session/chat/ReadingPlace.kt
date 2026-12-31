@@ -105,7 +105,9 @@ internal class ReadingPlace private constructor(
                 // The same working line can stay below a growing answer.
                 if (end != last.lines.lastOrNull()?.item ||
                     (end is Working && next.beforeWork() != last.beforeWork())
-                ) hasNews = true
+                ) {
+                    hasNews = true
+                }
             }
         }
         if (isFollowing) {
