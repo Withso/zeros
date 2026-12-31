@@ -89,7 +89,7 @@ The desktop and control-plane dependency graphs include [cross-spawn](https://gi
 ## WebSocket transport
 
 The root workspace and standalone control-plane dependency graphs resolve
-[`ws` 8.23.2](https://github.com/websockets/ws) under the MIT license. The
+[`ws` 8.23.4](https://github.com/websockets/ws) under the MIT license. The
 desktop engine, Cloud worker, and control plane use it for WebSocket transport.
 Its copyright and license text are included in `THIRD-PARTY-LICENSES.txt`.
 
