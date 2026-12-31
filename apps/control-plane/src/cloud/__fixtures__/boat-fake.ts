@@ -2,7 +2,7 @@
 // assumption is listed in BOAT_FAKE_ASSUMPTIONS and nothing here talks to Boat.
 import { createHash } from "node:crypto";
 import { boatLabels, cleanMachineEnabled, type CleanMachinePolicy, type BoatMachine, type BoatCreateInput, type BoatForkInput, type BoatNamedSnapshotList, type CloudV2CommandResult, type CloudV2Compute } from "../boat.js";
-import { BoatBootPendingError, BoatForkRefusedError, BoatSnapshotExpiredError } from "../boat-client.js";
+import { BoatBootPendingError, BoatCreateRejectedError, BoatForkRefusedError, BoatSnapshotExpiredError } from "../boat-client.js";
 import { CloudProviderError } from "../provider-error.js";
 import { READY_COPY_SECRET_PATHS } from "../ready-copies.js";
 
@@ -131,11 +131,12 @@ export class FakeBoat implements CloudV2Compute {
     if (this.lose.delete(op)) throw lost();
     return value;
   }
-  private takePlace(): void {
+  private takePlace(resume = false): void {
     if ([...this.machines.values()].filter(machine => machine.state === "running").length < this.places) return;
     this.refusedStarts++;
-    throw new CloudProviderError("provider_rate_limited", "Boat API request did not succeed", true,
-      { httpStatus: 429, startRefused: true, ...(this.placeWaitMs === undefined ? {} : { retryAfterMs: this.placeWaitMs }) });
+    const options = { httpStatus: 429, startRefused: true, ...(this.placeWaitMs === undefined ? {} : { retryAfterMs: this.placeWaitMs }) };
+    throw resume ? new CloudProviderError("provider_rate_limited", "Boat API request did not succeed", true, options)
+      : new BoatCreateRejectedError("provider_rate_limited", true, "limit_reached", options);
   }
   private live(id: string): Machine {
     const machine = this.machines.get(id);
@@ -232,7 +233,7 @@ export class FakeBoat implements CloudV2Compute {
   async resume(sandboxId: string, ttlSeconds?: number) {
     this.record("resume", sandboxId, ...(ttlSeconds === undefined ? [] : [ttlSeconds]));
     const machine = this.live(sandboxId);
-    if (machine.state !== "running") this.takePlace();
+    if (machine.state !== "running") this.takePlace(true);
     if (machine.cold) { machine.worker.active = machine.worker.enabled; machine.cold = false; }
     // A resume starts from what the stop archived, and from a stopped machine its restore runs again for a while.
     if (machine.archive) { machine.files = new Map(machine.archive); machine.archive = null; }

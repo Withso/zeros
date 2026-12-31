@@ -843,8 +843,9 @@ export class CloudV2Lifecycle {
     if (due.lifecycle) {
       // Creates, wakes and deletions first; stops then take at most their own slots.
       const starts = this.queue.starts(now);
+      const served = this.queue.lastServed;
       const claimed = await this.deps.store.claimPending(slots, LEASE_MS, [...this.inFlight.keys()], ["creating", "starting", "deleting"],
-        { starts, served: this.queue.lastServed });
+        ...(starts === Infinity && !served.length ? [] : [{ starts, served }]));
       const asking = claimed.filter(row => row.needsStart);
       for (const row of asking) this.queue.served(row.organizationId);
       // After a refusal one start asks for all. One whose hour is over only ends.
@@ -979,7 +980,7 @@ export class CloudV2Lifecycle {
       if ((code === "cloud_source_checkout_failed" || code === "github_access_required") && (workspace.state === "creating" || workspace.state === "starting")) {
         await this.deps.store.transition(workspace.id, [workspace.state], "failed", { errorCode: code });
       } else if (left > 0) {
-        await this.deps.store.defer(workspace.id, workspace.state, Math.min(waitMs, left), { uncounted: true });
+        await this.deps.store.defer(workspace.id, workspace.state, Math.min(waitMs, left), { failure: true, uncounted: true });
       } else if (refused || workspace.attempts >= MAX_ATTEMPTS && !held) {
         // A restore that gives up keeps its checkpoint; Start tries again.
         const restore = workspace.state === "starting" && workspace.restorePending && code !== "provider_loss_unconfirmed" && !(CLOUD_V2_CHECKPOINT_ERRORS as readonly string[]).includes(code);
@@ -1733,13 +1734,14 @@ export class CloudV2Lifecycle {
       return true;
     }
     if (this.queue.passes(workspace.id)) return false;
-    await this.deps.store.defer(workspace.id, workspace.state, workspace.needsStart ? CLOUD_V2_START_RETRY_MS : 0, { uncounted: true });
+    await this.deps.store.defer(workspace.id, workspace.state, workspace.needsStart ? CLOUD_V2_START_RETRY_MS : 0, { failure: true, uncounted: true });
     return true;
   }
 
   /** Boat gave this start its machine. When it asked for all, the others go on at once. */
   private placed(workspace: CloudV2LifecycleWorkspace): void {
     if (this.queue.placed(workspace.id)) this.notice();
+    this.deps.compute.freeStarts?.look?.();
   }
 
   /** The time to boot counts from the machine, not from the wait for it. */

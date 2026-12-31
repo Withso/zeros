@@ -51,6 +51,9 @@ const PROVIDER_IDENTIFIER = /(?<![A-Za-z0-9])(?:bx|bdop)_[A-Za-z0-9]/;
 const CERTIFIED_CREATE_REJECTIONS = new Set<string>(["limit_reached", "member_limit_reached", "trial_compute_limit_reached"]);
 // Documented refusal codes that are safe to name in operator diagnostics.
 const NAMEABLE_REFUSAL_CODES = new Set<string>([...CERTIFIED_CREATE_REJECTIONS, "rate_limited", "daily_limit_reached"]);
+// No place, or too many starts (docs.boat.dev/limits): true for the whole account, and over once others stop or time has
+// passed. Not the trial's used up hours, the limit on plain requests, or a 503, which is one machine that did not start.
+const START_REFUSALS = new Set<string>(["limit_reached", "member_limit_reached", "rate_limited", "daily_limit_reached"]);
 // Diagnostics name only plain camelCase field names; anything that could carry
 // an identifier or token is redacted.
 const NAMEABLE_FIELD = /^[a-z][A-Za-z]{0,39}$/;
@@ -115,7 +118,7 @@ export class BoatCreateRejectedError extends CloudProviderError {
   constructor(
     code: string, retryable: boolean,
     readonly createRejectionCode: CloudProviderCreateRejectionCode,
-    options: { retryAfterMs?: number; startRefused?: boolean },
+    options: { retryAfterMs?: number; httpStatus?: number; startRefused?: boolean },
   ) {
     super(code, "Boat API request did not succeed", retryable, options);
   }
@@ -159,13 +162,13 @@ const START_WINDOW_MS: Readonly<Record<string, number>> = {
   minute: 60_000, hour: MAX_RETRY_AFTER_MS, day: MAX_RETRY_AFTER_MS,
 };
 
-/** Boat sends no Retry-After header: a 503 carries `retryAfterSeconds`, the
- * per-IP limit `retryAfter`, and a refused start its rolling `window`. Their
+/** Every 429 names its wait in a Retry-After header, a refused start and a 503
+ * also in `retryAfterSeconds`, the per-IP limit in `retryAfter`. Their
  * position in the envelope is undocumented, so the envelope, its error and
- * the error's details are read. A header from an intermediary still counts;
- * the longest wait wins. */
+ * the error's details are read, and the longest wait wins. A refused start
+ * without one is paced by its rolling `window`. */
 function retryAfterMs(response: Response, value: Record<string, unknown> | null): number | undefined {
-  const waits: number[] = [];
+  const waits: number[] = [], windows: number[] = [];
   const seconds = (candidate: unknown) => {
     const parsed = typeof candidate === "number" ? candidate
       : typeof candidate === "string" && /^\d{1,7}(?:\.\d{1,3})?$/.test(candidate) ? Number(candidate) : NaN;
@@ -181,9 +184,10 @@ function retryAfterMs(response: Response, value: Record<string, unknown> | null)
     seconds(scope.retryAfterSeconds);
     seconds(scope.retryAfter);
     if (startRefused && typeof scope.window === "string" && Object.hasOwn(START_WINDOW_MS, scope.window))
-      waits.push(START_WINDOW_MS[scope.window]!);
+      windows.push(START_WINDOW_MS[scope.window]!);
   }
-  return waits.length ? Math.min(Math.ceil(Math.max(...waits)), MAX_RETRY_AFTER_MS) : undefined;
+  const named = waits.length ? waits : windows;
+  return named.length ? Math.min(Math.ceil(Math.max(...named)), MAX_RETRY_AFTER_MS) : undefined;
 }
 
 /** Credentials are sent only to the provider's pinned API origin. Redirects,
@@ -405,8 +409,7 @@ export class BoatApiClient {
         if (allocation && response.status === 409 && value?.code === "idempotency_key_reused")
           throw new CloudProviderError("provider_idempotency_conflict", "Boat request differs from an earlier attempt", true, retryOptions);
         const assessment = allocation && response.status === 429 ? assessCreateRefusal(value) : null;
-        // The account's places or starts are used up. Waiting helps, unlike a used up trial allowance.
-        if ((allocation || resuming) && response.status === 429 && !trialBudgetExhausted) Object.assign(retryOptions, { startRefused: true });
+        if ((allocation || resuming) && response.status === 429 && START_REFUSALS.has(String(value?.code))) Object.assign(retryOptions, { startRefused: true });
         if (assessment?.code) throw new BoatCreateRejectedError(code, retryable, assessment.code, retryOptions);
         if (assessment) this.reportUncertifiedRefusal(value, assessment.reasons);
         throw new CloudProviderError(

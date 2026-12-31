@@ -65,7 +65,7 @@ export function boatLabels(machine: BoatMachine, channel: string, requestKey?: s
 
 export interface CloudV2Compute {
   /** Present only when unattended starts need a fresh quote. */
-  readonly freeStarts?: { allow(): Promise<boolean> };
+  readonly freeStarts?: { allow(): Promise<boolean>; look?(): void };
   /** Idempotent per key: a retry after a lost reply returns the same sandbox. */
   /** From a named snapshot, or Boat's stock image without `from`. */
   create(input: BoatCreateInput): Promise<{ sandboxId: string }>;
@@ -210,11 +210,14 @@ class FreeStarts {
     this.generation++;
     this.starting++;
     try { return await send(); }
-    finally {
-      this.starting--; this.until = 0;
-      // Only a start can fill Boat, so a start is when to look.
-      if (Date.now() >= this.nextLook) { this.nextLook = Date.now() + 60_000; void this.limits(); }
-    }
+    finally { this.starting--; this.until = 0; }
+  }
+
+  /** After a person's start, at most once a minute: only a start can fill Boat. */
+  look(): void {
+    if (Date.now() < this.nextLook) return;
+    this.nextLook = Date.now() + 60_000;
+    void this.limits();
   }
 
   /** One line when more than 70 % of Boat's places are taken, and the next only after it was less. */

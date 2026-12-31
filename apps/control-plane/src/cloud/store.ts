@@ -3149,7 +3149,7 @@ export class CloudV2Store {
       `UPDATE cloud_v2_workspaces SET next_attempt_at = clock_timestamp() + make_interval(secs => $3::double precision / 1000),
          boat_sandbox_id = coalesce($4, boat_sandbox_id),
          worker_route_url = CASE WHEN $4 IS NULL OR boat_sandbox_id=$4 THEN worker_route_url END,
-         worker_port_token = CASE WHEN $4 IS NULL OR boat_sandbox_id=$4 THEN worker_port_token END, attempts = CASE WHEN $5::boolean THEN attempts WHEN $9::boolean THEN greatest(attempts - 1, 0) ELSE 0 END
+         worker_port_token = CASE WHEN $4 IS NULL OR boat_sandbox_id=$4 THEN worker_port_token END, attempts = CASE WHEN $9::boolean THEN greatest(attempts - 1, 0) WHEN $5::boolean THEN attempts ELSE 0 END
        WHERE id = $1 AND state = $2 AND ($6::bigint IS NULL OR stop_generation = $6::bigint)
          AND (NOT $7::boolean OR boat_sandbox_id IS NOT DISTINCT FROM $8::text)`,
       [id, state, ms, patch.boatSandboxId ?? null, patch.failure === true, patch.stopGeneration ?? null,

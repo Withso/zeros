@@ -319,6 +319,29 @@ d("cloud v2 ready copies", () => {
     });
   });
 
+  it("keeps a create's ready copy while Boat has no place, and starts from it once there is one", async () => {
+    await liveBase();
+    await copyBuilder().tick();
+    const copy = await row(1), store = new CloudV2Store(pool), id = randomUUID(), base = (await copies.base(org))!;
+    await store.createWorkspace({ id, organizationId: org, creatorUserId: member, name: "zeros", repository: "withso/zeros",
+      branch: "zeros/w", baseBranch: "main", computerBuildId: base.buildId, projectId: zeros, ...one("withso/zeros", "zeros/w") });
+    const tick = async () => {
+      await pool.query("UPDATE cloud_v2_workspaces SET next_attempt_at=NULL WHERE id=$1", [id]);
+      await new CloudV2Lifecycle({ store, compute: boat, readyCopies: forks(), runtime, prepareRepository: async () => {},
+        publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
+        sealPortToken: () => ({ encrypted: true }), stopWorker: async () => true, bootEnv: () => ({}),
+        sandboxName: () => `zeros-fixture-${id}`, sleep: async () => {}, now: () => clock, logger,
+      }).tick();
+      return (await pool.query("SELECT state, error_code, boat_sandbox_id FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0];
+    };
+    boat.places = 0;
+    expect(await tick()).toMatchObject({ state: "creating", error_code: null, boat_sandbox_id: null });
+    expect(await tick()).toMatchObject({ state: "creating", error_code: null, boat_sandbox_id: null });
+    boat.places = Number.POSITIVE_INFINITY;
+    expect(boat.machine((await tick()).boat_sandbox_id)!.source).toBe(copy.machineId);
+    expect(warnings.filter(line => line.includes("cloning directly"))).toEqual([]);
+  });
+
   it("creates from a project where no copy can be made: the project says so, and the workspace checks out directly at once", async () => {
     await liveBase();
     // What a Zeros Dev preview's provider answers for a copy's machine.

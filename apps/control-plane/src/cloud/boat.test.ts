@@ -81,6 +81,38 @@ describe("cloud v2 Boat compute", () => {
     } finally { now.mockRestore(); }
   });
 
+  it("starts nothing of our own while people wait for a place, and never asks a price for it", async () => {
+    const boat = client();
+    let waiting = true;
+    boat.request.mockResolvedValue({ nextStartDollars: 0 });
+    const compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", freeStartsOnly: true, peopleWait: () => waiting, info: () => {} });
+    expect(await compute.freeStarts!.allow()).toBe(false);
+    expect(boat.request).not.toHaveBeenCalled();
+    // A person's start doesn't ask, whatever it costs.
+    await compute.resume("bx_source");
+    expect(boat.request.mock.calls.map(([path]) => path)).toEqual(["/sandboxes/bx_source/resume"]);
+    waiting = false;
+    expect(await compute.freeStarts!.allow()).toBe(true);
+  });
+
+  it("says once that Boat fills up over 70 %, and again only after it was below", async () => {
+    const boat = client(), log = vi.fn(), now = vi.spyOn(Date, "now");
+    try {
+      const compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", freeStartsOnly: true, info: log });
+      let time = 0;
+      for (const activeSandboxes of [100, 231, 232, 300, 330, null, 231, 240]) {
+        now.mockReturnValue(time += 60_000);
+        boat.request.mockResolvedValueOnce({ nextStartDollars: 0, activeSandboxes, maxActiveSandboxes: 330 });
+        compute.freeStarts!.look!();
+        // Many starts in one minute look once.
+        compute.freeStarts!.look!();
+        await vi.waitFor(() => expect(boat.request).toHaveBeenCalledTimes(time / 60_000));
+        await Promise.resolve(); await Promise.resolve();
+      }
+      expect(log.mock.calls.map(([line]) => line)).toEqual([232, 240].map(taken => `[cloud-v2] Boat is filling up: ${taken} of 330 places taken`));
+    } finally { now.mockRestore(); }
+  });
+
   // Every create/fork caller must supply a BoatMachine. Cover the stock, snapshot and fork bodies by kind.
   const machines = [
     ["shared base", "stock", { kind: "base-build" }],
