@@ -4,6 +4,9 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.onAllNodesWithText
+import kotlinx.coroutines.CompletableDeferred
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
@@ -121,6 +124,19 @@ class WorkspaceStatusTest {
         text("Ready for review").performClick()
         app.waitUntil { !pull.draft }
         text("Ready for review").assertDoesNotExist()
+    }
+
+    @Test
+    fun draftWithConflictsAndFailuresHasOneAction() {
+        pull.draft = true
+        pull.hasConflicts = true
+        pull.failOnSimulator()
+        app.cloud.github.open(running,pull)
+        open()
+        text("Ready for review").assertIsDisplayed()
+        text("Resolve").assertDoesNotExist()
+        text("Fix checks").assertDoesNotExist()
+        text("Merge").assertDoesNotExist()
     }
 
     @Test
@@ -305,7 +321,18 @@ class WorkspaceStatusTest {
         text("No pull request yet").assertIsDisplayed()
         text("Create PR").assertIsDisplayed()
         save("repositories")
+        val route = "POST /v1/cloud-v2/workspaces/{id}/github"
+        val get = app.cloud.routes.getValue(route)
+        val release = CompletableDeferred<Unit>()
+        app.cloud.routes[route] = { request -> get(request).also { release.await() } }
         text("Create PR").performClick()
+        try {
+            text("Create PR").assertIsNotEnabled()
+            text("Create PR").performClick()
+            assertTrue(app.cloud.prompts.sent.isEmpty())
+        } finally {
+            release.complete(Unit)
+        }
         app.waitUntil {
             app.cloud.prompts.sent
                 .isNotEmpty()
@@ -330,8 +357,17 @@ class WorkspaceStatusTest {
         val first = text("#413").fetchSemanticsNode().boundsInRoot.top
         assertTrue(first < text("#412").fetchSemanticsNode().boundsInRoot.top)
         save("mixed")
+        compose.onAllNodesWithText("Files changed")[0].performClick()
+        text("Changes").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        text("#412").assertIsDisplayed()
         text("#413").performClick()
         text("Tools review").assertIsDisplayed()
+        text("Files changed").performClick()
+        text("Changes").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        text("Tools review").assertIsDisplayed()
+        text("#412").assertDoesNotExist()
         compose.pressBack()
         text("#412").assertIsDisplayed()
     }

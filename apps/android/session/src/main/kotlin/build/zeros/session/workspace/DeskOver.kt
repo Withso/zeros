@@ -48,6 +48,7 @@ public fun WorkspaceDesk.Over() {
     val pages = opened.pages
     val top = pages.lastOrNull()
     val status = top == DeskPage.PullRequest || top == DeskPage.Changes
+    val comments = remember(this,top,visit.repository) { PullCommentActions(this) }
     val pagesContent = @Composable {
         ZerosBack(
             current = Layer(top),
@@ -59,7 +60,7 @@ public fun WorkspaceDesk.Over() {
             // Nothing stands for the session, which shows through.
             layer.page?.let {
                 // What isn't a button here must not reach the session below.
-                Box(Modifier.pointerInput(Unit) {}) { Page(it) }
+                Box(Modifier.pointerInput(Unit) {}) { Page(it,comments) }
             }
         }
     }
@@ -80,9 +81,19 @@ public fun WorkspaceDesk.Over() {
         val state = page?.state?.collectAsState()?.value
         val compact =
             top == DeskPage.PullRequest && pagesByRepo.size == 1 &&
-                state?.failure == PullRequestFailure.NotFound && changes?.files != null &&
-                !isLargeType()
-        StatusSheet(::closeAll, compact = compact, expanded = top == DeskPage.Changes) { pagesContent() }
+                state?.failure == PullRequestFailure.NotFound && changes?.files != null
+        StatusSheet(::closeAll, compact = compact, expanded = top == DeskPage.Changes || comments.opensComment) {
+            pagesContent()
+        }
+        // The comment reader and chat picker need the window, not the visible fraction of the status sheet.
+        if (top == DeskPage.PullRequest && page != null && state != null &&
+            (pagesByRepo.size == 1 || visit.repository != null)) {
+            val actions = remember(this,page) { PageActions(this,page) }
+            val reading = comments.reading
+            val rows = commentRows(state,reading,comments,actions)
+            CommentOver(reading.active.takeUnless { state.isViewOnly },reading,rows,actions::open)
+            comments.Over(state)
+        }
     } else {
         pagesContent()
     }
@@ -96,12 +107,12 @@ private data class Layer(
 )
 
 @Composable
-private fun WorkspaceDesk.Page(page: DeskPage) {
+private fun WorkspaceDesk.Page(page: DeskPage,comments: PullCommentActions) {
     val around = around ?: return
     when (page) {
         DeskPage.Sessions -> SessionsPage(around)
         DeskPage.Changes -> Changes(around)
-        DeskPage.PullRequest -> PullRequest(around)
+        DeskPage.PullRequest -> PullRequest(around,comments)
     }
 }
 
@@ -165,8 +176,7 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
     }
     val changes by around.changes.state.collectAsState()
     if (review != null && changes.wakefulness == Wakefulness.Asleep &&
-        changes.comparison == Comparison.WholeBranch && changes.file == null &&
-        (DeskPage.PullRequest in opened.pages || changes.files == null)
+        changes.comparison == Comparison.WholeBranch && changes.file == null
     ) {
         val state by review.state.collectAsState()
         if (state.pull != null && !state.isViewOnly) {
@@ -206,7 +216,7 @@ private fun WorkspaceDesk.FollowChanges(
 }
 
 @Composable
-private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
+private fun WorkspaceDesk.PullRequest(around: OpenWorkspace,comments: PullCommentActions) {
     val pages by around.pullRequests.collectAsState()
     if (pages.size > 1 && (visit.repository == null || visit.fromOverview)) {
         val back = {
@@ -218,10 +228,10 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
             behind = false.takeIf { visit.fromOverview },
             onBack = back,
         ) { detail ->
-            if (detail) Review(around, pages) else Repositories(around, pages)
+            if (detail) Review(around, pages,comments) else Repositories(around, pages)
         }
     } else {
-        Review(around, pages)
+        Review(around, pages,comments)
     }
 }
 
@@ -229,6 +239,7 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
 private fun WorkspaceDesk.Review(
     around: OpenWorkspace,
     pages: Map<String, CorePullRequestPage>,
+    comments: PullCommentActions,
 ) {
     val repository = visit.repository
     val page = if (repository == null) pages.values.firstOrNull() else pages[repository.lowercase()]
@@ -269,7 +280,6 @@ private fun WorkspaceDesk.Review(
         }
     val revision = state.pull?.takeIf { it.hasConflicts }?.revision
     var preview by remember(page, revision) { mutableStateOf<ConflictFiles?>(null) }
-    val comments = remember(page, this) { PullCommentActions(this) }
     WhileStarted(page) { page.stayCurrent { comments.hasRead = true } }
     DisposableEffect(page) {
         // The page is also gone from the screen for a moment when the phone is turned.
@@ -308,7 +318,6 @@ private fun WorkspaceDesk.Review(
         // A job for a workspace that can't work, such as an archived one, would wait where nobody sees it.
         isFixHidden = requests.send == null || rights?.mayWrite != true,
     )
-    comments.Over(state)
 }
 
 private class PageActions(

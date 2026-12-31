@@ -15,6 +15,7 @@
     <string name="status_fix">Fix checks</string>
     <string name="status_mark_ready">Ready for review</string>
     <string name="status_ready_failed">Couldn’t mark ready for review</string>
+    <string name="status_open">Open</string>
     <string name="status_queue">In merge queue</string>
     <string name="status_position">In merge queue, #%1$d</string>
     <string name="status_auto">Auto-merge on</string>
