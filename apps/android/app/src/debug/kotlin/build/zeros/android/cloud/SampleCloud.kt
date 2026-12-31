@@ -923,6 +923,30 @@ internal class SampleCloud(
         onTurn(chat)
     }
 
+    private fun publicOutcome(
+        request: JsonObject?,
+        outcome: JsonObject,
+    ): JsonObject {
+        val questions = request?.get("questions") as? JsonArray ?: return outcome
+        val answers = outcome["answers"] as? JsonArray ?: return outcome
+        val secrets = questions.map { it.jsonObject }.filter { it.text("secret") == "true" }.map { it.text("id") }
+        if (secrets.isEmpty()) return outcome
+        val visible =
+            answers.map { answer ->
+                val id = answer.jsonObject.text("questionId")
+                if (id !in secrets) {
+                    answer
+                } else {
+                    buildJsonObject {
+                        put("questionId", id)
+                        putJsonArray("selectedOptionIds") {}
+                        put("freeText", "(secret answer hidden)")
+                    }
+                }
+            }
+        return JsonObject(outcome + ("answers" to JsonArray(visible)))
+    }
+
     /** It is over, which every phone hears. */
     private fun settle(
         chat: SampleChat,
@@ -934,7 +958,8 @@ internal class SampleCloud(
         val isQuestion = "questionId" in ask
         val key = if (isQuestion) "questionId" else "permissionId"
         val request = ask["request"]?.jsonObject
-        request?.let { SampleMessages.settled(it, outcome.jsonObject) }?.let { say(chat, it) }
+        val visible = publicOutcome(request, outcome.jsonObject)
+        request?.let { SampleMessages.settled(it, visible) }?.let { say(chat, it) }
         links(workspace(chat)).forEach { link ->
             link.tell(if (isQuestion) "AGENT_QUESTION_SETTLED" else "AGENT_PERMISSION_SETTLED") {
                 put("agentId", chat.agentId)
@@ -947,7 +972,7 @@ internal class SampleCloud(
                     }
                 }
                 if (isQuestion) {
-                    put("outcome", outcome)
+                    put("outcome", visible)
                 } else {
                     put("sessionId", request?.text("sessionId") ?: "session-${chat.id}")
                     put("executionId", request?.text("executionId") ?: "execution-${chat.id}")
