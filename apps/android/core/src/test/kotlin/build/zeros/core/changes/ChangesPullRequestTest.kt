@@ -130,6 +130,101 @@ class ChangesPullRequestTest {
         }
 
     @Test
+    fun publishedDiffReadsQuotedPathsWithoutDroppingOtherFiles() {
+        val patch =
+            """
+            diff --git a/App.kt b/App.kt
+            --- a/App.kt
+            +++ b/App.kt
+            @@ -1 +1 @@
+            -old
+            +new
+            diff --git "a/a\tb" "b/a\tb"
+            --- "a/a\tb"
+            +++ "b/a\tb"
+            @@ -1 +1 @@
+            -old
+            +new
+            """.trimIndent()
+        val files = assertNotNull(reviewFiles(patch))
+        assertNotNull(files.open("App.kt"))
+        assertNotNull(files.open("a\tb"))
+    }
+
+    @Test
+    fun twoSubscribersShareAReaderUntilTheRepositoryGoesAway() =
+        runTest {
+            val phone = phone()
+            val other = "example/tools"
+            val tools = WorkspaceRepository(other, pullRequest(9))
+            phone.change { copy(repositories = listOf(WorkspaceRepository(repository, pullRequest(7)), tools)) }
+            val changes = phone.changes()
+            val first = changes.forRepository(other)
+            val second = changes.forRepository(other)
+            first.open(repository = other)
+            second.open(repository = other)
+            runCurrent()
+            first.close()
+            phone.answer("git.diff worktree-vs-base", ChangesPhone.diff("new.kt +8 -1"))
+            changes.changed()
+            advanceTimeBy(501)
+            runCurrent()
+            assertEquals(8, second.state.value.files?.additions)
+            phone.change { copy(repositories = repositories?.take(1)) }
+            assertNull(second.state.value.files)
+            assertNull(second.state.value.checkout)
+            assertFalse(second.state.value.opensFiles)
+            phone.change { copy(repositories = repositories.orEmpty() + tools) }
+            assertTrue(changes.forRepository(other) !== second)
+        }
+
+    @Test
+    fun fixChecksTheCheckoutAndPermissionsAfterInstructionsAndRefusesDoubleTaps() =
+        runTest {
+            for (reason in listOf("checkout", "permission", "busy", "unchanged")) {
+                val phone = phone()
+                val changes = phone.opened()
+                val checkout = assertNotNull(changes.state.value.checkout)
+                val held = CompletableDeferred<Unit>()
+                var attempts = 0
+                var sent = 0
+                suspend fun ask() {
+                    changes.giveFix(checkout, ChangesPhone.ME, {
+                        attempts++
+                        held.await()
+                        AgentJob("Resolve conflicts")
+                    }) {
+                        sent++
+                        true
+                    }
+                }
+                val pending = async { ask() }
+                runCurrent()
+                ask()
+                when (reason) {
+                    "checkout" -> phone.change { copy(branch = "replacement", github = null) }
+                    "permission" -> phone.change { copy(readOnly = true) }
+                    "busy" -> phone.isWorking.value = true
+                }
+                held.complete(Unit)
+                pending.await()
+                assertEquals(1, attempts)
+                assertEquals(if (reason == "unchanged") 1 else 0, sent, reason)
+            }
+        }
+
+    @Test
+    fun accessLossClearsTheCachedComparison() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            assertNotNull(changes.state.value.files)
+            phone.change { copy(readOnly = true) }
+            assertNull(changes.state.value.files)
+            assertFalse(changes.state.value.opensFiles)
+        }
+
+    @Test
     fun aSecondCheckoutKeepsItsOwnBranchAcrossChangesToTheFirst() =
         runTest {
             val phone = phone()
@@ -235,6 +330,12 @@ class ChangesPullRequestTest {
             assertTrue(state.hasNewWork)
             assertEquals(1, state.files?.additions)
             assertEquals(3, state.newWorkFiles?.additions)
+            changes.open(fromReview = true)
+            runCurrent()
+            assertEquals(state.newWorkFiles, changes.state.value.files)
+            changes.compare(Comparison.WholeBranch)
+            runCurrent()
+            assertEquals(state.files, changes.state.value.files)
             assertEquals(
                 "later.kt",
                 state.newWorkFiles
@@ -392,7 +493,8 @@ class ChangesPullRequestTest {
             changes.forgetOutcome()
             assertNull(changes.outcome.value)
 
-            changes.giveJob { false }
+            val checkout = assertNotNull(changes.state.value.checkout)
+            changes.giveFix(checkout, ChangesPhone.ME, { sent.single() }) { false }
             assertEquals(JobOutcome(isGiven = false, createsPullRequest = false), changes.outcome.value)
         }
 
