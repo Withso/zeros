@@ -17,7 +17,6 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -80,6 +79,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import build.zeros.core.changes.TurnChanges
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Group
 import build.zeros.core.turns.Helpers
@@ -144,8 +144,7 @@ public fun ChatContent(
     answer: @Composable (Said, SelectionState?) -> Unit,
     helpers: @Composable (Helpers) -> Unit,
     modifier: Modifier = Modifier,
-    /** What a turn changed, between its answer and the buttons. */
-    changes: @Composable (TurnEnd) -> Unit = {},
+    changes: @Composable (String) -> TurnChanges? = { null },
     /** The message that the person wants to see. */
     goal: Goal? = null,
     /** Above the first line and below the last one. The sides belong to the lines. */
@@ -173,7 +172,7 @@ private class ChatParts(
     val pictures: Pictures,
     val answer: @Composable (Said, SelectionState?) -> Unit,
     val helpers: @Composable (Helpers) -> Unit,
-    val changes: @Composable (TurnEnd) -> Unit,
+    val changes: @Composable (String) -> TurnChanges?,
     val canChange: Boolean,
     val clock: () -> Long,
 )
@@ -409,13 +408,13 @@ private fun Line(
         }
 
         is TurnEnd -> {
-            Column {
-                if (item.hasChanges) {
-                    Box(
-                        Modifier.padding(start = 16.dp, end = 16.dp, bottom = gap(Gap.BeforeEnd)),
-                    ) { parts.changes(item) }
-                }
-                if (item.answer.isNotBlank()) TurnFooter(item.answer, { actions.share(item.answer) })
+            TurnFooter(item.answer, { actions.share(item.answer) })
+        }
+
+        is Group -> {
+            val turn = item.changedTurn?.let { parts.changes(it) }
+            if (turn != null || item.steps.isNotEmpty() || item.counts.isNotEmpty()) {
+                WorkLine(item, parts.clock, actions::openGroup, files = turn?.files)
             }
         }
 

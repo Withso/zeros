@@ -8,9 +8,11 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties.Selected
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
@@ -89,6 +91,14 @@ class ChangesAppTest {
     /** All of the bar's title is one element for a screen reader. */
     private fun waitForSession(place: String = "zeros · Working rows") =
         app.waitUntil { compose.onNodeWithText(place).isDisplayed() }
+
+    private fun openReview() {
+        button("More").performClick()
+        waitFor("Workspace details")
+        tap("Workspace details")
+        waitFor("#412 · Open")
+        tap("#412 · Open")
+    }
 
     private fun openChanges(row: String = "Changes, 5") {
         button("More").performClick()
@@ -272,7 +282,7 @@ class ChangesAppTest {
     @Test
     fun sessionExtrasShowsTheLatestTurnFromMoreAndFromTheReview() {
         open()
-        waitForLine("Working rows use the run stream")
+        waitFor("Edited 5 files")
         openChanges()
         waitFor(LEAD)
         text("Whole branch").assertIsSelected()
@@ -282,7 +292,7 @@ class ChangesAppTest {
         text("This turn").assertIsSelected()
         compose.pressBack()
         waitForSession()
-        line("#412 Working rows").performClick()
+        openReview()
         waitFor("Workspace status")
         button("Show more").performSemanticsAction(SemanticsActions.Expand)
         tap("Files changed")
@@ -444,8 +454,8 @@ class ChangesAppTest {
             .hasConflicts = true
         app.cloud.operations["git.status"] = { _, _ -> conflicts(inConflict) }
         open()
-        waitForLine("#412")
-        line("#412").performClick()
+        openReview()
+        waitFor("Workspace status")
         button("Show more").performSemanticsAction(SemanticsActions.Expand)
         waitForLine("first.ts and second.ts were changed on both sides.")
         tap("Files changed")
@@ -747,13 +757,18 @@ class ChangesAppTest {
     // The end of a turn.
 
     @Test
-    fun theBoxOfATurnLeadsToItsOwnChanges() {
+    fun theStepsOfATurnLeadToItsOwnChanges() {
         val chat = running.chats.first()
         open()
-        waitForLine("5 files changed")
-        line("#412").assertIsDisplayed()
+        waitFor("Edited 5 files")
+        compose.onNode(hasText("Edited 5 files") and hasText("+149 −105")).assertIsDisplayed()
+        line("#412").assertDoesNotExist()
         save("turn-in-chat")
-        line("5 files changed").performClick()
+        tap("Edited 5 files")
+        waitFor("OldEasingTests.swift")
+        tap("OldEasingTests.swift")
+        waitForLine("final class OldEasingTests")
+        compose.pressBack()
         waitFor(BRANCH)
         text("This turn").assertIsSelected()
         save("turn")
@@ -766,17 +781,17 @@ class ChangesAppTest {
             SampleMessages.agent("One was missing."),
         )
         app.cloud.git.endTurn(chat, listOf(SampleChanges.redesign.last()))
-        waitForLine("1 file changed")
-        // Only below the last one, because it is about the whole branch.
-        line("#412").assertIsDisplayed()
+        waitFor("Edited 1 file")
         save("turns-in-chat")
-        line("1 file changed").performClick()
-        waitFor("1 file · +0 −3")
-        text("This turn").assertIsSelected()
+        tap("Edited 1 file")
+        waitFor("OldEasingTests.swift")
+        text(LEAD).assertDoesNotExist()
         tap("OldEasingTests.swift")
         waitForLine("final class OldEasingTests")
         assertTrue(app.cloud.frames.any { "turns.diff" in "$it" })
         compose.pressBack()
+        waitFor("1 file · +0 −3")
+        text("This turn").assertIsSelected()
         tap("Whole branch")
         waitFor(BRANCH)
         compose.pressBack()
@@ -790,29 +805,98 @@ class ChangesAppTest {
     }
 
     @Test
-    fun theRowBelowTheBoxOpensThePullRequest() {
+    fun turnFilesWithTheSameNameKeepTheirProjectAndTurnAfterReload() {
+        val chat = running.chats.first()
+        val paths = listOf("mobile", "tools")
+        val files = paths.map { SampleChange("$it/Item.kt", "modified", listOf("@@ -1 +1 @@", "-old", "+$it edit")) }
+        app.cloud.git.endTurn(chat, files)
+        app.cloud.say(chat, SampleMessages.person("Another edit"), SampleMessages.agent("Ready."))
+        app.cloud.git.endTurn(
+            chat,
+            listOf(SampleChange("tools/Item.kt", "modified", listOf("@@ -1 +1 @@", "-old", "+later"))),
+        )
         open()
-        waitForLine("#412")
-        line("#412").performClick()
+        repeat(2) { attempt ->
+            if (attempt > 0) {
+                app.resetPhone()
+                waitForHome()
+                tap(running.name)
+                waitForSession()
+            }
+            waitFor("Edited 2 files")
+            tap("Edited 2 files")
+            waitFor("tools")
+            compose.onAllNodes(hasText("Item.kt"))[1].performClick()
+            waitForLine("tools edit")
+            line("mobile edit").assertDoesNotExist()
+            text("later").assertDoesNotExist()
+            compose.pressBack()
+            waitFor("This turn")
+            compose.pressBack()
+            waitForSession()
+        }
+    }
+
+    @Test
+    fun workspaceDetailsStillOpensTheReview() {
+        open()
+        openReview()
         waitFor("Workspace status")
         text("zeros · Working rows").assertDoesNotExist()
         compose.pressBack()
         waitForSession()
-        line("#412").assertIsDisplayed()
+        text("Edited 5 files").assertIsDisplayed()
     }
 
     @Test
-    fun aTurnWithThousandsOfFilesHasItsBoxAsWell() {
+    fun aTurnWithThousandsOfFilesOpensAtTheFirstFolder() {
         val files =
             List(
                 3_000,
             ) { SampleChange("web/part-${it % 50}/file-$it.ts", "modified", listOf("@@ -1 +1 @@", "-a", "+b")) }
         app.cloud.git.endTurn(running.chats.first(), files)
         open()
-        waitForLine("3000 files changed")
-        line("3000 files changed").performClick()
-        waitForLine("3000 files · +3000")
-        text("This turn").assertIsSelected()
+        waitFor("Edited 3000 files")
+        compose.onNode(hasText("Edited 3000 files") and hasText("+3000 −3000")).performClick()
+        waitFor("web/part-0")
+        text("file-0.ts").assertIsDisplayed()
+    }
+
+    @Test
+    fun turnFilesFollowAccessWhileTheSheetIsOpen() {
+        open()
+        waitFor("Edited 5 files")
+        tap("Edited 5 files")
+        val file = hasText(LEAD)
+        app.waitUntil { compose.onNode(file and hasClickAction()).isDisplayed() }
+        compose.runOnIdle {
+            running.canWrite = false
+            app.cloud.change(running)
+        }
+        app.waitUntil { compose.onNode(file and !hasClickAction()).isDisplayed() }
+        compose.runOnIdle {
+            running.canWrite = true
+            app.cloud.change(running)
+        }
+        app.waitUntil { compose.onNode(file and hasClickAction()).isDisplayed() }
+        tap(LEAD)
+        waitForLine("easing: .desktop,")
+    }
+
+    @Test
+    fun aTurnFileWaitsForStartWhenTheWorkspaceSleeps() {
+        app.cloud.sleep(running)
+        open(place = "zeros · Asleep")
+        waitFor("Edited 5 files")
+        tap("Edited 5 files")
+        waitFor(LEAD)
+        tap(LEAD)
+        waitFor("The workspace is asleep")
+        assertFalse(isStartAsked())
+        tap("Start")
+        waitFor("Starting workspace…")
+        waitForLine("easing: .desktop,")
+        assertTrue(app.cloud.frames.any { "turns.diff" in "$it" })
     }
 
     @Test
@@ -823,10 +907,10 @@ class ChangesAppTest {
             SampleChanges.redesign,
         )
         open(app.cloud.viewOnly)
-        waitForLine("5 files changed")
-        line("5 files changed").performClick()
-        waitFor(BRANCH)
-        text("This turn").assertIsSelected()
+        waitFor("Edited 5 files")
+        tap("Edited 5 files")
+        waitFor(LEAD)
+        text(LEAD).assertHasNoClickAction()
         text("Whole branch").assertDoesNotExist()
         save("view-only-turn")
         compose.pressBack()

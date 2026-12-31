@@ -49,6 +49,8 @@ public data class Group(
     /** What the line says, in the order in which it happened first. */
     val counts: List<Count>,
     val failed: Int = 0,
+    /** Opening message of the turn whose files lead these steps. */
+    val changedTurn: String? = null,
 ) : ChatItem {
     /** Whether a step came from the message with this [id]. One message can have several. */
     public fun has(id: String): Boolean = steps.any { it.id == id || it.id.startsWith("$id/") }

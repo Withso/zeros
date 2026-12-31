@@ -73,7 +73,6 @@ import build.zeros.core.trouble.Stopped
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Author
 import build.zeros.core.turns.Said
-import build.zeros.core.turns.TurnEnd
 import build.zeros.session.above.AboveMenuLayer
 import build.zeros.session.above.QueueCard
 import build.zeros.session.above.QueueNames
@@ -377,16 +376,31 @@ private fun WorkspaceSession(
         val missing = live.state as? ChatContentState.Nothing
         val isMaking = workspace?.state?.known == WorkspaceState.Creating
         val deskNotice = around.notice()
-        val lastChanges = live.page?.items?.lastOrNull { it is TurnEnd && it.hasChanges }
         val name = room.title.orEmpty()
-        ChatScreens(live, name, draftFile = { id, close ->
-            DraftFile(field?.composer, id, live, close)
-        }, ask = {
-            id,
-            onClose,
-            ->
-            field?.Ask(id, name, onClose)
-        }, asleep = { around.Asleep() }, asleepLine = title.place) {
+        val canReadFiles =
+            around.around
+                ?.changes
+                ?.state
+                ?.collectAsState()
+                ?.value
+                ?.opensFiles == true
+        ChatScreens(
+            live,
+            name,
+            changes = { around.changesOf(it) },
+            onFile = if (canReadFiles) around::openTurnFile else null,
+            draftFile = { id, close ->
+                DraftFile(field?.composer, id, live, close)
+            },
+            ask = {
+                id,
+                onClose,
+                ->
+                field?.Ask(id, name, onClose)
+            },
+            asleep = { around.Asleep() },
+            asleepLine = title.place,
+        ) {
             Dropping(field?.composer) {
                 SessionFrame(
                     title =
@@ -443,9 +457,7 @@ private fun WorkspaceSession(
                     if (isMaking && live.state == ChatContentState.Empty) {
                         CreatingWorkspace(workspace?.madeAt?.toEpochMilli(), padding)
                     } else {
-                        ChatMessages(live, padding, changes = { end ->
-                            end.turn?.let { around.TurnEnd(it, end == lastChanges) }
-                        })
+                        ChatMessages(live, padding, changes = { around.changesOf(it) })
                     }
                 }
             }
