@@ -26,6 +26,7 @@ private class ReturnToFile(
 internal fun WorkspaceDesk.restoringTurnFile(
     changes: WorkspaceChanges,
     workspace: Workspace,
+    repository: String?,
 ): Boolean {
     val address = workspace.address ?: return false
     val owner = listOf(address.placement.wireName, address.organizationId, address.workspaceId)
@@ -44,7 +45,7 @@ internal fun WorkspaceDesk.restoringTurnFile(
     val saved = visit.pending
     if (saved.isEmpty() || opened.pages.lastOrNull() != DeskPage.Changes) return false
     val current = chat
-    LaunchedEffect(saved, current) {
+    LaunchedEffect(saved, current, repository) {
         val (chatId, turnId, path) = saved.drop(owner.size)
         if (current == null || current.address.chatId != chatId || current.address.workspace != address ||
             saved.take(owner.size) != owner
@@ -58,7 +59,7 @@ internal fun WorkspaceDesk.restoringTurnFile(
             closePage()
             return@LaunchedEffect
         }
-        changes.open(turn)
+        changes.open(turn, repository = repository)
         turn.files.files
             .find { it.path == path }
             ?.let(changes::openFile)

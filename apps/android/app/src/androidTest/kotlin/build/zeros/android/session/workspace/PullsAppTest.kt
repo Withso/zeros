@@ -230,7 +230,19 @@ class PullsAppTest {
         app.restorePhone(restoration)
         waitFor("ActivityLead.swift")
         assertEquals(other, request?.text("repository"))
-        text("This turn").assertIsDisplayed()
+        assertEquals("release", request?.text("base"))
+        tap("This turn")
+        tap("ActivityLead.swift")
+        waitForPart("easing: .desktop,")
+        app.restorePhone(restoration)
+        waitForPart("easing: .desktop,")
+        compose.pressBack()
+        waitFor("This turn")
+        request = null
+        tap("Whole branch")
+        app.waitUntil { request != null }
+        assertEquals(other, request?.text("repository"))
+        assertEquals("release", request?.text("base"))
         compose.pressBack()
         waitFor("run-stream into release")
         compose.pressBack()
@@ -496,7 +508,7 @@ class PullsAppTest {
                     addJsonObject {
                         put("repository", running.repository)
                         put("number", 411)
-                        put("mergedAt", checkNotNull(pull.mergedAt).toEpochMilli())
+                        put("mergedAt", checkNotNull(pull.mergedAt).minusMillis(1).toEpochMilli())
                         put("headSha", pull.head)
                     }
                 }
@@ -506,7 +518,7 @@ class PullsAppTest {
         open()
         waitFor(TURN)
         letTimePass()
-        compose.onNodeWithText("Pull request #411 merged", substring = true).assertIsDisplayed()
+        text("Pull request #411 merged, $LINE").assertIsDisplayed()
     }
 
     // Looking.
