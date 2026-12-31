@@ -48,6 +48,16 @@ struct SessionPageGrowthTests {
         #expect(Self.make(rows[...], .init(showsNotes: true), &memory).items.map(\.id) == ["m0", "work-m1", "m2", "work-m3", "m4"])
     }
 
+    @Test func loadingAnEarlierSwitchKeepsTheVisibleLinesIdentity() {
+        let rows = Script.rows([.init(id: "mode", kind: "mode_switch", fields: ["to": "bypass"]),
+                                .tool("Switched to Sonnet 5.6", "model_switch", id: "model")])
+        var memory = SessionPageMemory()
+        #expect(Self.make(rows[1...], .init(), &memory).items.map(\.id) == ["model"])
+        let full = Self.make(rows[...], .init(), &memory)
+        #expect(full.items.map(\.id) == ["model"])
+        #expect(Self.rows(full.items, nil) == ["mode", "model"])
+    }
+
     // MARK: Any order
 
     /// The same numbers in every run.
@@ -91,6 +101,7 @@ struct SessionPageGrowthTests {
         return (items + atWork).flatMap { item -> [String] in
             switch item {
             case .work(let work): work.steps.map(\.id)
+            case .line(let line): line.sourceIDs ?? [line.id]
             case .helpers(let card): card.helpers.flatMap { [$0.id] + rows($0.items, $0.live) }
             default: item.id.hasSuffix("-report") ? [] : [item.id]
             }

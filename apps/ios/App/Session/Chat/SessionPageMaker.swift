@@ -23,10 +23,11 @@ actor SessionPageMaker {
     private(set) var parses = 0
 
     func make(_ snapshot: TranscriptSnapshot, _ inputs: SessionPageInputs) -> SessionPage {
-        let rows = read(snapshot)
+        var inputs = inputs
+        let rows = read(snapshot, partial: &inputs.partialTurns)
         let before = parsed
         var after: [String: Parsed] = [:], count = 0
-        var page = SessionPage.make(rows, inputs, startsHere: snapshot.messageCount == 0 || snapshot.rows[0] != nil, memory: &memory) { id, text in
+        let page = SessionPage.make(rows, inputs, startsHere: snapshot.messageCount == 0 || snapshot.rows[0] != nil, memory: &memory) { id, text in
             var held = before[id]
             if held?.text != text {
                 held = Parsed(text: text, blocks: SessionBlock.parse(text))
@@ -34,10 +35,6 @@ actor SessionPageMaker {
             }
             after[id] = held
             return held?.blocks ?? []
-        }
-        if let last = page.items.last(where: { if case .words = $0 { true } else { false } }),
-           case .words(let words) = last, words.isAnswer, let turn = words.turn {
-            page.changes = TurnChangeReader.changes(rows, for: turn)
         }
         // Words that aren't on the page now can be again, when the messages in between are shown.
         parsed.merge(after) { $1 }
@@ -47,7 +44,7 @@ actor SessionPageMaker {
 
     /// The loaded rows in their order. A page of older rows can begin in the middle of a turn: the message that opened it
     /// comes with it, without a place of its own.
-    private func read(_ snapshot: TranscriptSnapshot) -> [SessionRow] {
+    private func read(_ snapshot: TranscriptSnapshot, partial: inout Set<String>) -> [SessionRow] {
         let ids = Set(snapshot.rows.values.map(\.msgId))
         var next: [String: Held] = [:], all: [SessionRow] = []
         next.reserveCapacity(ids.count)
@@ -67,6 +64,7 @@ actor SessionPageMaker {
         for index in snapshot.rows.keys.sorted() {
             guard let row = snapshot.rows[index] else { continue }
             if let opening = snapshot.turnOpenings[index], !ids.contains(opening.msgId) {
+                partial.insert(opening.msgId)
                 add(opening.msgId, opening.kind, opening.payload, opening.createdAt)
             }
             add(row.msgId, row.kind, row.payload, row.createdAt, permission: row.permission?.state)

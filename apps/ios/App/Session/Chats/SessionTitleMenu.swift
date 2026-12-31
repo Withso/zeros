@@ -33,7 +33,8 @@ struct SessionTitleMenu: View {
             }
         } label: {
             let words = Self.words(model)
-            SessionTitleLabel(title: words.title, repository: words.place, detail: words.detail, status: model.status(of: model.key.chatID))
+            SessionTitleLabel(title: words.title, repository: words.place, detail: words.detail,
+                              status: model.status(of: model.key.chatID), liveVisible: model.liveVisible)
         }
         .menuOrder(.fixed)
         .accessibilityIdentifier("session-title")
@@ -78,6 +79,12 @@ struct SessionTitleLabel: View {
     let repository: String
     let detail: String
     let status: WorkspaceChatStatus
+    var liveVisible = false
+
+    static func mark(_ status: WorkspaceChatStatus, liveVisible: Bool) -> WorkspaceChatStatus {
+        status == .working && liveVisible ? .idle : status
+    }
+
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// At iOS' largest text sizes the name stands alone. Asked of the app: a bar keeps those sizes from its own parts.
@@ -88,7 +95,7 @@ struct SessionTitleLabel: View {
     var body: some View {
         VStack(spacing: 1) {
             HStack(spacing: 6) {
-                SessionTitleMark(status: status, seed: title)
+                SessionTitleMark(status: Self.mark(status, liveVisible: liveVisible), seed: title)
                 Text(verbatim: title).font(.headline).foregroundStyle(ZerosColor.ink)
                 Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.secondary)
             }
