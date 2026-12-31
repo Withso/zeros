@@ -227,10 +227,17 @@ class PeopleFlowTest : AboveFlow() {
         open()
     }
 
+    private fun checkSavedPlan() {
+        waitFor(hasText("Plan ready for review"))
+        val words = "Check both screens first."
+        compose.onAllNodesWithText(words).assertCountEquals(1)
+        compose.onNodeWithText(words).assertIsDisplayed()
+    }
+
     @Test
     fun mySavedPlanCanBeAnswered() {
         savedPlan(SampleAccount.ID)
-        waitFor(hasText("Plan ready for review"))
+        checkSavedPlan()
         compose.onNodeWithText("Approve").assertIsDisplayed()
     }
 
@@ -238,6 +245,7 @@ class PeopleFlowTest : AboveFlow() {
     fun anotherPersonsSavedPlanCannotBeAnswered() {
         savedPlan(SampleAccount.COLLEAGUE)
         waitFor(hasText("Maya"))
+        checkSavedPlan()
         compose.onNodeWithText("Approve").assertDoesNotExist()
     }
 
