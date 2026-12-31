@@ -164,7 +164,7 @@ d("public project creation replies", () => {
 
   const repositories = [{ repository: "example/project", repositoryId: "42", fetchSubmodules: true },
     { repository: "example/snapshot", repositoryId: "43" }];
-  async function prepare() {
+  async function prepare(libResponse?: () => Response) {
     f = await executionFixture(pool, { readyCopies: true });
     const { creator, organizationId } = f;
     const fetch = f.fetcher.getMockImplementation()!;
@@ -176,6 +176,7 @@ d("public project creation replies", () => {
         return Response.json({ type: "file", size: file.length, encoding: "base64", content: Buffer.from(file).toString("base64") });
       }
       if (path === "/repositories/42/contents/lib") return Response.json({ type: "submodule", sha: sha("50"), path: "lib" });
+      if (path === "/repos/example/lib" && libResponse) return libResponse();
       if (path.includes("/branches/") || path === "/repos/example/lib") return Response.json({ message: "Not found" }, { status: 404 });
       return fetch(value, init);
     });
@@ -198,6 +199,23 @@ d("public project creation replies", () => {
     const denied = await f.call("/v1/cloud-v2/workspaces", "POST", body, f.viewer);
     expect(denied.status).toBe(404);
     expect((await denied.json()).error.details).toEqual({ repository: "example/snapshot" });
+  });
+
+  it.each([
+    ["archived public repository", () => Response.json({ id: 50, name: "lib", owner: { login: "example" },
+      default_branch: "main", private: false, archived: true, permissions: { pull: true } })],
+    ["SSO required", () => Response.json({}, { status: 403, headers: { "x-github-sso": "required" } })],
+    ["rate limit", () => Response.json({}, { status: 403, headers: { "x-ratelimit-remaining": "0" } })],
+  ] as const)("keeps the notice without a count for a lookup by name with %s", async (_, response) => {
+    const { organizationId, projectId } = await prepare(response);
+    const post = () => f.call("/v1/cloud-v2/workspaces", "POST", { organizationId, projectId },
+      f.creator, { "Idempotency-Key": "unverified" });
+    const first = await post();
+    expect(first.status).toBe(201);
+    const original = await first.json();
+    expect(original.submoduleNotice).toBe("Some submodules weren't fetched: lib (no access), other (no url in .gitmodules).");
+    expect(await (await post()).json()).toEqual(original);
+    expect(original).not.toHaveProperty("unreadableSubmoduleCount");
   });
 
   it("replays the saved skip count after project settings change and accepts older receipts without it", async () => {

@@ -1,4 +1,6 @@
 // A create's submodules (C4 change 5): what each repository's rows say, within the bound, and what it costs.
+import type pg from "pg";
+import { CloudV2SourceAuthority } from "./source-authority.js";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
@@ -111,6 +113,38 @@ describe("a create's submodules, per repository", () => {
     // A previous build's skip isn't a check of this creator.
     expect(unreadableSubmoduleCount(await resolveWorkspaceSubmodules({ ...ROOT, baseCommit: sha(1), copy }, denied.deps))).toBe(2);
   });
+
+  it("counts only the denied copy repository when its denial invalidates a parallel successful read", async () => {
+    const reading = Promise.withResolvers<void>(), denied = Promise.withResolvers<void>();
+    const source = new CloudV2SourceAuthority({} as pg.Pool, {
+      fingerprintFor: async () => "current",
+      check: async request => {
+        if (request.repositoryIds?.[0] === "501") {
+          await reading.promise;
+          throw new HttpError(404, "github_repository_unavailable", "Not found");
+        }
+        reading.resolve();
+        await denied.promise;
+        return "current";
+      },
+    });
+    const rows = await resolveWorkspaceSubmodules({ ...ROOT, baseCommit: sha(1), copy }, {
+      ...github(tree, ids).deps,
+      readable: target => source.targets("org", "creator", [target], false, { parallel: true }).finally(() => denied.resolve()),
+    });
+    expect(workspaceSubmoduleNotice(rows)).toBe("Some submodules weren't fetched: lib (no access), secret (no access), gone (no access).");
+    expect(unreadableSubmoduleCount(rows)).toBe(1);
+  });
+
+  it.each([[403, "github_repository_unavailable", 0], [403, "github_sso_required", 0], [429, "github_rate_limited", 0],
+    [403, "github_cloud_access_denied", 1], [404, "github_repository_unavailable", 1]] as const)(
+    "counts a copied repository only for a confirmed denial (%i %s)", async (status, code, count) => {
+      const rows = await resolveWorkspaceSubmodules({ ...ROOT, baseCommit: sha(1), copy }, {
+        ...github(tree, ids).deps,
+        readable: async target => { if (target.repositoryId === "501") throw new HttpError(status, code, "Unavailable"); },
+      });
+      expect(unreadableSubmoduleCount(rows)).toBe(count);
+    });
 
   it("on a GitHub failure keeps the copy's commits and names it; with no copy there is nothing to keep", async () => {
     const gh = github(tree, ids);

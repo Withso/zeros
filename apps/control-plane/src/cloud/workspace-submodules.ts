@@ -10,7 +10,7 @@
 import type pg from "pg";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
-import { cloudGithubUnavailableReason } from "./github-failure.js";
+import { isRepositoryAccessDenied } from "./source-authority.js";
 import { heldGithubDeadline, type createSelectedCloudGithubTokens } from "./github-selected-tokens.js";
 import type { CloudV2Workspace } from "./store.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
@@ -82,7 +82,7 @@ export async function resolveWorkspaceSubmodules(entry: WorkspaceSubmoduleReposi
       pending = (async (): Promise<"public" | "readable" | false> => {
         if (wasPublic.has(repositoryId) && await deps.visibility(target).catch(() => "private") === "public") return "public";
         return deps.readable(target).then(() => "readable" as const, error => {
-          if (cloudGithubUnavailableReason(error) !== "access-denied") unverified.add(repositoryId);
+          if (!isRepositoryAccessDenied(error, repositoryId)) unverified.add(repositoryId);
           return false as const;
         });
       })();
