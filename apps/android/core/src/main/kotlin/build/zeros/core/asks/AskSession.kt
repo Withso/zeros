@@ -81,6 +81,9 @@ public class AskSession(
     private val mutableState = MutableStateFlow(AsksState(hiddenPlans = hiddenPlans))
     public val state: StateFlow<AsksState> = mutableState.asStateFlow()
 
+    /** The desk checks its current queue by follow-up id, even when a public ask id has been reused. */
+    internal var queuedDecision: (String) -> Boolean = { false }
+
     private val givenOut = Channel<FollowUp>(Channel.UNLIMITED)
 
     /** What the caller has to send, each once. */
@@ -276,10 +279,14 @@ public class AskSession(
 
     /** The caller couldn't send a [FollowUp]. The plan it decides can be answered again. */
     public fun undelivered(followUpId: String) {
-        scope.launch {
-            val entry = entries.values.find { it.followUp?.id == followUpId && it.isBusy } ?: return@launch
-            keepUndelivered(entry)
-        }
+        scope.launch { keepForRetry(followUpId) }
+    }
+
+    /** Called on the desk thread. If the card disappeared during the save, the caller must return the words. */
+    internal fun keepForRetry(followUpId: String): Boolean {
+        val entry = entries.values.find { it.followUp?.id == followUpId } ?: return false
+        if (entry.isBusy) keepUndelivered(entry)
+        return true
     }
 
     /**
@@ -441,7 +448,10 @@ public class AskSession(
     }
 
     private fun recover(entry: Entry) {
-        if (entry.followUp == null) entry.answer?.let { giveBack(entry.ask, it) }
+        // A save in progress will either reach the queue or report its own failure to the desk.
+        val handoff = entry.followUp
+        if (handoff != null && (entry.isBusy || queuedDecision(handoff.id))) return
+        entry.answer?.let { giveBack(entry.ask, it) }
     }
 
     // A replay may explain the same action or supply the files of a patch that weren't known yet.
@@ -726,7 +736,7 @@ public class AskSession(
         val isAnswered = ending == Ending.Answered
         // An answer that someone gave can be the one from here, whose receipt was lost.
         val mayHaveCounted = entry.won != false && isAnswered && entry.unsure != null && entry.unsure == entry.response
-        if (!mayHaveCounted) entry.answer?.let { giveBack(entry.ask, it) }
+        if (!mayHaveCounted) recover(entry)
         val isSilent =
             when {
                 !entry.wasInFront || entry.ask is OnlyOnMac -> true

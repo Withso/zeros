@@ -6,6 +6,7 @@ import build.zeros.core.above.DeskPhone.Companion.codexPlan
 import build.zeros.core.above.DeskPhone.Companion.parkedPlan
 import build.zeros.core.asks.Answer
 import build.zeros.core.asks.Delivery
+import build.zeros.core.asks.Frames
 import build.zeros.core.asks.words
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
@@ -39,6 +40,64 @@ class PlanDecisionTest {
             parkedPlan()
         }
     }
+
+    @Test
+    fun aRefusedDecisionKeepsItsNoteOnlyInTheQueueWhenAnotherTurnStarts() =
+        desk { phone ->
+            phone.parks()
+            val screen = phone.opens()
+            phone.chat.prompts.faults += FakePrompts.Fault.Answer(400)
+            screen.desk.answer(PLAN, Answer.Approve("Keep the tests"))
+            phone.pass()
+            assertIs<Delivery.NotDelivered>(screen.front.delivery)
+            phone.shows {
+                prompt("u1")
+                parkedPlan()
+                prompt("another")
+            }
+            phone.pass()
+            assertTrue(screen.asks.isEmpty())
+            val queued = screen.desk.sender.state.value.decisions.single()
+            assertEquals("Keep the tests", queued.decision.words)
+            assertTrue(screen.events.filterIsInstance<DeskEvent.Returned>().isEmpty())
+        }
+
+    @Test
+    fun aFailedSaveAfterReplacementStillReturnsTheNote() =
+        desk { phone ->
+            phone.parks()
+            val screen = phone.opens()
+            phone.connects()
+            phone.savedSends.time = { 4.seconds }
+            phone.savedSends.isFull = true
+            screen.desk.answer(PLAN, Answer.Approve("Keep the tests"))
+            phone.pass()
+            assertIs<Delivery.Answering>(screen.front.delivery)
+            phone.says(Frames.plan())
+            phone.pass()
+            assertEquals("exec-1", screen.front.ask.executionId)
+            assertTrue(screen.events.isEmpty())
+            phone.pass(10.seconds)
+            assertTrue(screen.desk.sender.state.value.decisions.isEmpty())
+            assertEquals(listOf<DeskEvent>(DeskEvent.Returned("Keep the tests", hadFiles = false)), screen.events)
+        }
+
+    @Test
+    fun aFailedSaveReturnsTheNoteWhenTheRequestIsReplaced() =
+        desk { phone ->
+            phone.parks()
+            val screen = phone.opens()
+            phone.connects()
+            phone.savedSends.isFull = true
+            screen.desk.answer(PLAN, Answer.Approve("Keep the tests"))
+            phone.pass()
+            assertIs<Delivery.NotDelivered>(screen.front.delivery)
+            assertTrue(screen.desk.sender.state.value.decisions.isEmpty())
+            phone.says(Frames.plan())
+            phone.pass()
+            assertEquals("exec-1", screen.front.ask.executionId)
+            assertEquals(listOf<DeskEvent>(DeskEvent.Returned("Keep the tests", hadFiles = false)), screen.events)
+        }
 
     private val DeskPhone.sent: List<FakePrompts.Item> get() = chat.prompts.items
     private val FakePrompts.Item.mode get() = request.text("mode")
