@@ -139,13 +139,13 @@ internal fun ReviewPill(
 ) {
     val status = summary.status
     val tone =
-        when (status) {
-            PullStatus.Merged -> ZerosColors.violetText
-            PullStatus.Ready -> ZerosColors.greenText
-            PullStatus.Closed, PullStatus.Failed, PullStatus.Conflicts, PullStatus.CannotMerge -> ZerosColors.redText
+        when {
+            summary.isDanger -> ZerosColors.redText
+            status == PullStatus.Merged -> ZerosColors.violetText
+            status == PullStatus.Ready -> ZerosColors.greenText
             else -> null
         }
-    val showLines = status != PullStatus.Approval && tone != ZerosColors.redText
+    val showLines = status != PullStatus.Approval && !summary.isDanger
     val label = summary.label()
     Pill(onOpen) {
         if (summary.number != null) {

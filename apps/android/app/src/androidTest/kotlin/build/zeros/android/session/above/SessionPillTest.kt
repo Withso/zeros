@@ -292,6 +292,14 @@ class SessionPillTest {
     }
 
     @Test
+    fun automaticMergeWithFailedChecksKeepsItsNameAndDropsCounts() {
+        details("blocked", buildJsonObject { put("autoMerge", buildJsonObject { put("method", "squash") }) })
+        pull.failOnSimulator()
+        review("Auto-merge on", "automatic-failed")
+        text("+149").assertDoesNotExist()
+    }
+
+    @Test
     fun inQueue() {
         details("blocked", buildJsonObject { put("mergeQueue", buildJsonObject { put("position", 2) }) })
         review("In merge queue", "merge-queue")

@@ -2,6 +2,9 @@ package build.zeros.core.changes
 
 import build.zeros.core.WorkspacePullRequest
 import build.zeros.core.WorkspaceRepository
+import build.zeros.core.pulls.CheckOutcome
+import build.zeros.core.pulls.PullRequestCheck
+import build.zeros.core.pulls.PullRequestChecks
 import build.zeros.core.pulls.PullRequestDetails
 import build.zeros.core.pulls.PullRequestStanding
 import build.zeros.core.pulls.PullStatus
@@ -13,6 +16,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ReviewSummaryTest {
     private val report = WorkspacePullRequest(null, 412, "open", null, null, branch = "next", baseBranch = "release")
@@ -138,6 +142,27 @@ class ReviewSummaryTest {
             workspace.checkout,
             workspace.copy(repositories = emptyList()).reviewCheckout(workspace.repository),
         )
+    }
+
+    @Test
+    fun aFailingAutomaticMergeAndAClosedReviewBothPrecedeReady() {
+        val failed = PullRequestChecks(listOf(PullRequestCheck("Build", CheckOutcome.Failed)))
+
+        fun summary(state: PullRequestStanding, automatic: Boolean = false) =
+            checkNotNull(
+                workspace.reviewSummary(
+                    workspace.repository,
+                    read(merged.copy(standing = state, checks = failed.takeIf { automatic }, autoMerge = automatic)),
+                    null,
+                ),
+            )
+
+        val automatic = summary(PullRequestStanding.NeedsAttention, true)
+        val closed = summary(PullRequestStanding.Closed)
+        val ready = summary(PullRequestStanding.ReadyToMerge)
+        assertEquals(PullStatus.Automatic, automatic.status)
+        assertTrue(automatic.priority < closed.priority)
+        assertTrue(closed.priority < ready.priority)
     }
 
     @Test
