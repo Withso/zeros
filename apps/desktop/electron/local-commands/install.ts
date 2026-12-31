@@ -2,7 +2,7 @@ import { app, BrowserWindow, Notification, safeStorage, type IpcMainInvokeEvent 
 import { cloudWorkspaceDesktopCapabilityEnabled } from "../../src/engine/cloud-workspace-capability";
 import { controlPlaneFetch } from "../control-plane-fetch";
 import { getAppSetting, setAppSetting } from "../ipc/commands/app";
-import { getSessionUserForMain, getValidAccessTokenForMain, onBeforeMainSignOut, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
+import { getSessionUserForMain, getValidAccessTokenForMain, onBeforeMainSignOut, initialMainAuthIdentity, onMainAuthIdentityChanged, type SessionIdentity } from "../ipc/commands/auth-session";
 import { emitEvent, getMainWindow } from "../ipc/events";
 import { setCommand } from "../ipc/router";
 import { agentNotificationsEnabled, onAgentNotificationsDisabled } from "../notify-user/preference";
@@ -96,18 +96,18 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
   });
 
   let current: string | null = null, changing = Promise.resolve();
-  const sync = () => {
+  const sync = (user: SessionIdentity | undefined) => {
+    const next = enabled && user ? `${user.accountId}:${user.sessionId}` : null;
     changing = changing.then(async () => {
-      const user = enabled ? getSessionUserForMain() : null, next = user ? `${user.accountId}:${user.sessionId}` : null;
       if (next === current) return;
       await service.stop(); machines.clear();
       current = next;
       if (next) await service.start();
     }).catch(() => {});
   };
-  const stopSessionWatch = onMainAuthSessionChanged(sync);
+  const stopSessionWatch = onMainAuthIdentityChanged(sync);
   const stopSignOut = onBeforeMainSignOut(() => service.beforeSignOut());
-  sync();
+  sync(initialMainAuthIdentity());
 
   const requireMainFrame = (event: IpcMainInvokeEvent) => {
     const window = getMainWindow();

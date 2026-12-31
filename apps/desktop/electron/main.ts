@@ -81,6 +81,7 @@ import { openLinkElsewhere, registerIframePickerCommands } from "./ipc/iframe-pi
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
 import { cameFromHere } from "./elsewhere-frames";
+import { installExitBound } from "./exit-bound";
 import { installIframeHeaderStripping } from "./iframe-headers";
 import { installLocalClones } from "./ipc/commands/local-clones";
 import { registerAllCommands } from "./ipc/commands";
@@ -122,7 +123,6 @@ import {
   spawnEngine,
   startEngineCodeWatcher,
   startWatchdog,
-  pushGithubCredentialToEngine,
   resolveClaudeCliPaths,
   resolveCodexCliPaths,
   resolveCursorSdkVersion,
@@ -144,7 +144,7 @@ import {
   pushAgentControlAvailabilityToEngine,
   pushProviderCredentialsToEngine,
 } from "./sidecar";
-import { SecretStoreReadError, watchSecrets } from "./secret-store";
+import { watchSecrets } from "./secret-store";
 import { migrateLocalProviderSecrets } from "./local-provider-secrets";
 import { setTokenStore as setGithubTokenStore } from "../src/engine/git/github";
 import {
@@ -155,17 +155,15 @@ import {
 import {
   handleSharedGithubCredentialChange,
   initializeGithubAppFlow,
-  scheduleGithubAppRefresh,
-  selectGithubAppConnectionForActiveAccount,
-  syncGithubAccountConnection,
 } from "./github-app-flow";
 import {
   clearWorkOSSessionAfterServerRevocation,
   getAccessTokenReplacingForMain,
   getProductAccountIdForMain,
   getSessionUserForMain,
+  initialMainAuthIdentity,
+  onMainAuthIdentityChanged,
   getValidSessionForMain,
-  onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
 import { askForRemoteDownloads, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices, sweepRemotePages, tidyMessageFiles } from "./ipc/commands/remote-hosts";
 import { namePagesByPort } from "./remote-hosts/page-warnings";
@@ -173,8 +171,9 @@ import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
 import { guardWindowKeys } from "./window-keys";
-import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, accountStreamTopic, installAccountStream } from "./cloud-account-stream/install";
+import { accountStreamOffer, accountStreamResumed, accountStreamTopic, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
+import { handleSharedAuthChange, installAuthSessionSync } from "./auth-session-sync";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
 import { controlPlaneFetch } from "./control-plane-fetch";
 import {
@@ -672,7 +671,7 @@ console.log(
 //   tail -f ~/Library/Logs/com.zeros/main.log       # stable
 //   tail -f ~/Library/Logs/com.zeros.alpha/main.log # alpha
 //   tail -f ~/Library/Logs/com.zeros.dev/main.log   # primary dev
-function setupLogFile(): void {
+function setupLogFile(): string {
   // Logs under the same id as userData/cache. macOS → ~/Library/Logs/<id>;
   // other platforms keep logs beside the data dir.
   const logDir =
@@ -684,7 +683,7 @@ function setupLogFile(): void {
     fs.mkdirSync(logDir, { recursive: true });
   } catch {
     /* can't make the log dir — nothing to do */
-    return;
+    return "";
   }
   // Structured sibling of main.log — every line below is ALSO appended to
   // <logDir>/app.jsonl as a structured JSON record (see log-store.ts).
@@ -854,9 +853,10 @@ function setupLogFile(): void {
   console.log(
     `[${APP_LABEL}] main log: ${logPath} | packaged=${IS_PACKAGED} cwd=${process.cwd()}`,
   );
+  return logPath;
 }
 
-setupLogFile();
+installExitBound(app, setupLogFile());
 installSystemCertificates();
 for (const line of rendererProfileDiagnostics.splice(0)) console.warn(`[Zeros] ${line}`);
 
@@ -1239,16 +1239,10 @@ app.whenReady().then(async () => {
   // Install the native app menu (File > Open Folder, Edit, View, etc).
   // Safe to call before the window exists — macOS associates the
   // menu with the app, not a specific window.
-  function syncAppMenuSession(): void {
-    if (IS_LOCAL_DEVELOPMENT) return;
-    try {
-      setAppMenuSignedIn(getSessionUserForMain() !== null);
-    } catch (error) {
-      if (!(error instanceof SecretStoreReadError)) throw error;
-      setAppMenuSignedIn(false);
-    }
+  if (!IS_LOCAL_DEVELOPMENT) {
+    setAppMenuSignedIn(!!initialMainAuthIdentity());
+    app.once("will-quit", onMainAuthIdentityChanged(user => setAppMenuSignedIn(!!user)));
   }
-  syncAppMenuSession();
   installAppMenu();
 
   // macOS "About Zeros" panel — drop the legacy copyright line, which carried
@@ -2041,23 +2035,7 @@ app.whenReady().then(async () => {
     powerMonitor.on("lock-screen", onLock);
     powerMonitor.on("unlock-screen", onUnlock);
 
-    const disposeGithubSessionSync = onMainAuthSessionChanged(async () => {
-      syncAppMenuSession();
-      signInNotices.sessionChanged();
-      accountStreamSessionChanged();
-      emitEvent("auth-store-changed", {});
-      void authSecurityMonitor.revalidate("session_changed", true);
-      // Withdraw the previous account's App token at once; the swap below can
-      // wait behind a GitHub refresh before this account's connection is ready.
-      await pushGithubCredentialToEngine();
-      await selectGithubAppConnectionForActiveAccount().catch((error) => {
-        console.warn(`[github] account connection unavailable: ${(error as Error).message}`);
-      });
-      await pushGithubCredentialToEngine();
-      await scheduleGithubAppRefresh();
-      emitEvent("github-credential-store-changed", {});
-      void syncGithubAccountConnection();
-    });
+    const disposeGithubSessionSync = installAuthSessionSync(signInNotices, authSecurityMonitor);
     startAuthSecurityMonitor = () => authSecurityMonitor.start();
     // Dev channel and preview control plane only; inert without an assignment.
     void importDevFixtureSession(devSessionAssignment);
@@ -2151,10 +2129,7 @@ app.whenReady().then(async () => {
         void pushProviderCredentialsToEngine().catch(() => {});
       }
       if (changedAccounts.includes("auth-session:tokens")) {
-        syncAppMenuSession();
-        emitEvent("auth-store-changed", {});
-        void pushGithubCredentialToEngine();
-        void scheduleGithubAppRefresh();
+        handleSharedAuthChange();
       }
       if (changedAccounts.some(isGithubCredentialAccount)) {
         void handleSharedGithubCredentialChange();

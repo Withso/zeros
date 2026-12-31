@@ -1,4 +1,5 @@
 import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { triggerGitRefresh } from "@/renderer/shell/use-git-refresh-key";
 import { turnUndoReset } from "@/renderer/platform/turns";
 import { invalidateTurnRows } from "@/renderer/state/read-caches";
 import { useSessionsStore } from "./sessions-store";
@@ -36,6 +37,9 @@ export function offerEditUndo(chatId: string, folder: string | null | undefined,
     try {
       const result = await turnUndoReset({ resetId, ...(sequence && { sequence }) });
       if (!action.isCurrent()) return;
+      if (folder && result.restored.some(file => file.result !== "skipped" && file.result !== "conflict")) {
+        triggerGitRefresh(folder);
+      }
       if (!result.transcriptRestored) {
         toast.error("Couldn’t undo the reset");
         return;

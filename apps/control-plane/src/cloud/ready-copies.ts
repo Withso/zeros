@@ -1348,7 +1348,7 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
   }
 
   /** `forking` is called once this create has its fork, before the wait for the provider. */
-  async prepare(workspace: ReadyCopyWorkspace, forking?: () => void): Promise<ReadyCopyForkOutcome> {
+  async prepare(workspace: ReadyCopyWorkspace, forking?: () => void, missingBase = false): Promise<ReadyCopyForkOutcome> {
     const { copies } = this.deps, now = this.now();
     const existing = await copies.forkOf(workspace.id);
     if (existing) {
@@ -1363,6 +1363,8 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
     if (workspace.boatSandboxId || !workspace.projectId) return null;
     const ready = await copies.forkable(workspace.organizationId, workspace.projectId, now);
     if (!ready) {
+      // A copy cannot be made from a lost base. Let this create wait on its replacement directly.
+      if (missingBase) return null;
       const building = await copies.building(workspace.organizationId, workspace.projectId);
       if (!building) await this.deps.queueFirst?.(workspace.organizationId, workspace.projectId).catch(() => undefined);
       if (building && now.getTime() - Date.parse(workspace.createdAt) < READY_COPY_FORK_WAIT_MS) return { waitMs: FORK_WAIT_POLL_MS };

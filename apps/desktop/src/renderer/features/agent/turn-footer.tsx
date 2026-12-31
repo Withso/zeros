@@ -1,4 +1,5 @@
 import { warnResetFiles } from "./edit-undo";
+import { triggerGitRefresh } from "@/renderer/shell/use-git-refresh-key";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { TurnUsageCard } from "./turn-usage-card";
 import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
@@ -698,6 +699,7 @@ export const TurnFooter = memo(function TurnFooter({
             o.result === "deleted" ||
             o.result === "merged",
         ).length;
+        if (folder && n) triggerGitRefresh(folder);
         // Divergence-guarded undo: a file edited after the reset that couldn't
         // be merged is left as-is, never overwritten — say so, minimally.
         const kept = res.restored.filter(
@@ -765,6 +767,7 @@ export const TurnFooter = memo(function TurnFooter({
         toast.error("Couldn’t reset — engine unavailable.");
         return;
       }
+      if (resetFiles && folder && res.applied.length) triggerGitRefresh(folder);
       // This turn's row and every later one just changed (truncated / restored
       // files), so no cached row survives the reset.
       invalidateTurnRows();

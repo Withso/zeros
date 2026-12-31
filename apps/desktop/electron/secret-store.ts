@@ -137,7 +137,9 @@ function readAll(file = filePath()): EncryptedAccounts {
   const data = readFile(file);
   if (typeof data !== "string") return data;
   try {
-    return withSecretsLock(() => readLocked(file), file);
+    // Several launch services read in sequence. Leave repair to the writer
+    // holding the lock instead of blocking main for each reader.
+    return withSecretsLock(() => readLocked(file), file, false);
   } catch (err) {
     if (err instanceof SecretStoreReadError) throw err;
     console.warn(`[secret-store] could not lock the damaged file (${failureCode(err)})`);
@@ -204,7 +206,7 @@ function writeAll(data: EncryptedAccounts, file = filePath()): void {
  *  mutations with an O_EXCL lockfile; steal a stale lock after a bound so a
  *  crashed writer can't wedge every instance. Synchronous — mutations are rare
  *  (login only) and brief. */
-function withSecretsLock<T>(fn: () => T, file = filePath()): T {
+function withSecretsLock<T>(fn: () => T, file = filePath(), wait = true): T {
   const lock = `${file}.lock`;
   fs.mkdirSync(path.dirname(lock), { recursive: true });
   const waiter = new Int32Array(new SharedArrayBuffer(4));
@@ -240,6 +242,7 @@ function withSecretsLock<T>(fn: () => T, file = filePath()): T {
         // Another copy is deleting it, or it can't be looked at or deleted:
         // wait like for a held one.
       }
+      if (!wait) throw err;
       if (Date.now() - start > STALE_MS) {
         // Never perform a whole-file read/modify/write without the lock. With
         // shared dev worktrees, "best effort" here means silently deleting a

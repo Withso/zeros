@@ -178,6 +178,11 @@ interface Client extends AppClient { cutRevision?: boolean; setupRerun?: boolean
   link?: { id: string; role: FileLinkRole; paths: ReadonlySet<string>; folders: ReadonlySet<string>; each: boolean; repository?: SyncRepositoryClaim; reads: number; writes: number } }
 
 const TERMINAL_CLIENT_TYPES: ReadonlySet<string> = new Set(TERMINAL_CLIENT_FRAME_TYPES);
+/** How long a person's last input on a direct terminal counts as activity; the relay marks its own once a minute too. */
+const TYPING_MS = 60_000;
+/** The relay's rule for a terminal frame (`personInput`): a key or a command a person runs, never a terminal's own answer. */
+const typedByPerson = (frame: BridgeMessage): boolean => frame.type === "PTY_WRITE" ? !!frame.data && frame.inputSource !== "auto"
+  : frame.type === "PTY_CREATE" && !!frame.command && "run" in frame.command;
 const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.map(stableJson).join(",")}]`
   : value && typeof value === "object" ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(",")}}`
   : JSON.stringify(value) ?? "null";
@@ -341,6 +346,7 @@ export class CloudWorker {
   private designEngine?: Promise<DesignEngine>;
   private activeMutations = 0;
   private heartbeat?: ReturnType<typeof setInterval>;
+  private typing?: ReturnType<typeof setTimeout>;
   private unsubscribers: Array<() => void> = [];
 
   constructor(private readonly options: WorkerOptions) {
@@ -671,7 +677,7 @@ export class CloudWorker {
     for (const timer of this.resourceWatchers.values()) clearInterval(timer);
     this.resourceWatchers.clear();
     if (this.disposed) return;
-    this.disposed = true; this.runtimeUpdater?.stop(); this.recoveryQuiesce?.stop(); this.watchdog?.stop(); clearInterval(this.heartbeat); this.tokens.dispose(); this.githubCredentials.invalidate();
+    this.disposed = true; this.runtimeUpdater?.stop(); this.recoveryQuiesce?.stop(); this.watchdog?.stop(); clearInterval(this.heartbeat); clearTimeout(this.typing); this.tokens.dispose(); this.githubCredentials.invalidate();
     void this.designEngine?.then(engine => engine.stop(), () => {});
     for (const flight of this.repositoryGithub.values()) { flight.tokens.dispose(); flight.recovery.invalidate(); }
     const workspaceTools = this.workspaceMcp.dispose();
@@ -862,6 +868,7 @@ export class CloudWorker {
       return this.agents!.handle(client, frame);
     }
     if (frame.type.startsWith("PTY_")) {
+      if (client.terminal && typedByPerson(frame)) this.typed();
       if (frame.type !== "PTY_LIST") await this.touchCheckout();
       return this.terminals!.handle(client, frame);
     }
@@ -2060,7 +2067,14 @@ export class CloudWorker {
     return this.setup?.busy ?? null;
   }
   private get busy(): boolean {
-    return Boolean(this.agents?.busy || this.setupBusy || this.workspaceCommands?.busy);
+    return Boolean(this.typing || this.agents?.busy || this.setupBusy || this.workspaceCommands?.busy);
+  }
+  /** The control plane never sees a direct terminal's frames, so only this report keeps the computer awake for them. */
+  private typed(): void {
+    if (this.typing) { this.typing.refresh(); return; }
+    this.typing = setTimeout(() => { this.typing = undefined; void this.reportIdle(); }, TYPING_MS);
+    this.typing.unref?.();
+    void this.reportIdle();
   }
   get runtimeCensus(): RuntimeCensus {
     return {

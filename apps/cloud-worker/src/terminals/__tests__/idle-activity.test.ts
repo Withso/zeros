@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { CloudWorker } from "../../worker";
-import { CLIENT_A, FakeRelay, browserFrame, config } from "../../__tests__/worker-fixtures";
+import { CLIENT_A, CLIENT_B, FakeRelay, browserFrame, config } from "../../__tests__/worker-fixtures";
 import { repositoryFixture } from "../../workspace/__tests__/repository-fixture";
 
 const fixture = vi.hoisted(() => ({
@@ -115,4 +115,66 @@ it("delivers automatic, user, and legacy terminal writes in order", async () => 
   await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: user, inputSource: "user" }));
   await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: legacy }));
   expect(fixture.writes).toEqual([auto, user, legacy]);
+});
+
+/** A Mac's own terminal socket: the control plane never sees these frames, so the worker's report is all it learns. */
+async function directTerminal() {
+  const { scope, state, root } = await repositoryFixture();
+  fixture.root = root;
+  const relay = new FakeRelay();
+  const worker = new CloudWorker({ directory: state, transport: relay, prepareCheckout: async () => {} });
+  workers.push(worker);
+  worker.start();
+  await relay.receive({ ...config, workspace: scope.workspace });
+  await relay.receive({ t: "open", clientId: CLIENT_A, terminal: true });
+  await relay.receive({ t: "open", clientId: CLIENT_B });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const reports = () => relay.frames.flatMap(frame => frame.t === "idle" ? [frame.idle] : []);
+  await vi.waitFor(() => expect(reports()).toEqual([true]));
+  const type = (fields: Record<string, unknown>, client = CLIENT_A) => relay.request(client, browserFrame("PTY_WRITE", { sessionId: "terminal", ...fields }));
+  await relay.request(CLIENT_A, browserFrame("PTY_CREATE", { sessionId: "terminal" }));
+  return { relay, reports, type };
+}
+
+it.each([["a key", { data: "l", inputSource: "user" }], ["a key from an older app", { data: "l" }]])("counts %s on a direct terminal at once, and until one minute after the last", async (_name, fields) => {
+  const f = await directTerminal();
+  await f.type(fields);
+  await vi.waitFor(() => expect(f.reports()).toEqual([true, false]));
+  await vi.advanceTimersByTimeAsync(59_000);
+  await f.type(fields);
+  await vi.advanceTimersByTimeAsync(59_000);
+  expect(f.reports()).toEqual([true, false]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.waitFor(() => expect(f.reports()).toEqual([true, false, true]));
+  await f.type(fields);
+  await vi.waitFor(() => expect(f.reports()).toEqual([true, false, true, false]));
+});
+
+it("counts a command a person runs on a direct terminal", async () => {
+  const f = await directTerminal();
+  await f.relay.request(CLIENT_A, browserFrame("PTY_CREATE", { sessionId: "command", command: { run: "npm test" } }));
+  await vi.waitFor(() => expect(f.reports()).toEqual([true, false]));
+});
+
+it("does not count a prompt that only stands there, a terminal's own answers, or what an app does to show it", async () => {
+  const f = await directTerminal();
+  fixture.output("$ ");
+  await f.type({ data: "\x1b[1;1R", inputSource: "auto" });
+  const cleared = f.type({ data: "", clear: true });
+  await vi.advanceTimersByTimeAsync(5_000);
+  await cleared;
+  for (const command of [{ attach: true }, { show: true }]) await f.relay.request(CLIENT_A, browserFrame("PTY_CREATE", { sessionId: "terminal", command }));
+  await f.relay.request(CLIENT_A, browserFrame("PTY_RESIZE", { sessionId: "terminal", cols: 90, rows: 30 }));
+  await f.relay.request(CLIENT_A, browserFrame("PTY_LIST", {}));
+  await vi.waitFor(() => expect(f.relay.bridge("PTY_DATA").map(entry => entry.frame)).toContainEqual(expect.objectContaining({ data: "$ " })));
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(f.reports()).toEqual([true]);
+});
+
+it("leaves typing over the relay to the relay's own mark", async () => {
+  const f = await directTerminal();
+  await f.type({ data: "l", inputSource: "user" }, CLIENT_B);
+  expect(fixture.writes).toContain("l");
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(f.reports()).toEqual([true]);
 });
