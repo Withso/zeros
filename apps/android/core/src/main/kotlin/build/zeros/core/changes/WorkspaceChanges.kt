@@ -60,6 +60,8 @@ public data class OpenFile(
     /** Null while nothing is known. */
     val content: FileContent? = null,
     val failure: CloudFailure? = null,
+    /** The original turn, even after the list behind it moves on. */
+    val turn: TurnChanges? = null,
 )
 
 /**
@@ -684,6 +686,7 @@ public class WorkspaceChanges(
             next = files.getOrNull(index + 1).takeIf { index >= 0 },
             content = if (file.tooLarge) FileContent.TooLarge(null) else contents[key(file)]?.content,
             failure = fileFailure,
+            turn = fileTurn,
         )
     }
 

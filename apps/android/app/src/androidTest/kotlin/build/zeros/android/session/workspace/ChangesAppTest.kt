@@ -17,6 +17,7 @@ import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -796,6 +797,39 @@ class ChangesAppTest {
         text("Whole branch").assertIsSelected()
         tap("This turn")
         waitFor("1 file · +0 −3")
+    }
+
+    @Test
+    fun aRestoredTurnFileKeepsItsOwnPatchAndBackStack() {
+        val restore = StateRestorationTester(compose)
+        val chat = running.chats.first()
+
+        fun edit(
+            name: String,
+            text: String,
+        ) = SampleChange(name, "modified", listOf("@@ -1 +1 @@", "-before", "+$text"))
+        app.cloud.say(chat, SampleMessages.person("Fix the label"), SampleMessages.agent("Fixed."))
+        app.cloud.git.endTurn(chat, listOf(edit("mobile/Label.kt", "first label")))
+        app.cloud.say(chat, SampleMessages.person("Update both"), SampleMessages.agent("Done."))
+        app.cloud.git.endTurn(chat, listOf(edit("mobile/Label.kt", "second label"), edit("tools/Label.kt", "other")))
+        app.start(restore)
+        waitForHome()
+        tap(running.name)
+        waitFor("Edited 1 file")
+        tap("Edited 1 file")
+        waitFor("Label.kt")
+        tap("Label.kt")
+        waitForLine("first label")
+        app.restorePhone(restore)
+        app.waitUntil { isThere("first label", true) || isThere("Whole branch") }
+        line("first label").assertIsDisplayed()
+        line("second label").assertDoesNotExist()
+        save("restored-turn-file")
+        compose.pressBack()
+        waitFor("1 file · +1 −1")
+        text("This turn").assertIsSelected()
+        compose.pressBack()
+        waitForSession()
     }
 
     @Test
