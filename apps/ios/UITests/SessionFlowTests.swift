@@ -254,6 +254,20 @@ final class SessionFlowTests: SessionUploadCase {
         try checkWorkingTitle(app, line: line, picture: "compacting-line")
     }
 
+    @MainActor func testStopDuringCompactionShowsOnlyTheStoppingLine() throws {
+        let app = try open("Long session", in: Self.own, "-fixture-compacting")
+        let compact = element(app, "chat-line"), live = element(app, "session-live")
+        XCTAssertTrue(compact.waitForExistence(timeout: 10))
+        XCTAssertTrue(compact.label.contains("Compacting the chat"))
+        XCTAssertFalse(live.exists)
+        press(app.buttons["stop"])
+        XCTAssertTrue(eventually { live.exists && live.label.contains("Stopping…") && !compact.exists })
+        XCTAssertFalse(app.buttons["stop"].isEnabled)
+        try checkWorkingTitle(app, line: live, picture: "stopping-compaction")
+        XCTAssertTrue(live.label.contains("Stopping…"))
+        XCTAssertFalse(compact.exists)
+    }
+
     @MainActor private func checkWorkingTitle(_ app: XCUIApplication, line: XCUIElement, picture: String) throws {
         let timeline = element(app, "session-timeline")
         XCTAssertTrue(line.waitForExistence(timeout: 10))

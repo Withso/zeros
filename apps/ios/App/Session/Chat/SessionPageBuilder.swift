@@ -153,7 +153,9 @@ nonisolated struct SessionPageBuilder {
         }
         if row.kind == "mode_switch" || row.toolKind == "harness_switch" { return }
         if SessionLineReader.isCompaction(row) {
-            if let line = SessionLineReader.compaction(row, working: place.isWorking) { feed.add(.line(line)) }
+            // Stop owns the main chat’s running line until the worker settles.
+            let working = place.isWorking && (scope.isHelper || !inputs.stopping)
+            if let line = SessionLineReader.compaction(row, working: working) { feed.add(.line(line)) }
             return
         }
         switch row.kind {

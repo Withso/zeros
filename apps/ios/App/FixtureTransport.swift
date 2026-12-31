@@ -803,7 +803,7 @@ actor FixtureTransport: ShellTransport {
             return try decode(["epoch": "1", "items": [item], "nextAfter": NSNull(), "queueRevision": 2])
         }
         if mine.isEmpty && epoch == 0 {
-            guard key.chatID == "chat-1" || (Self.workingAfterSend && key.chatID == "chat-2"),
+            guard key.chatID == "chat-1" || ((Self.workingAfterSend || Self.compacting) && key.chatID == "chat-2"),
                   query.after == "0" else { throw ShellError.mismatchedOwner }
             if let count = stopCount ?? (Self.stopDuringUpload ? Self.uploadStopped.withLock({ $0 ? "0.1.0" : "0.0.0" }) : nil) {
                 return try decode(["epoch": "0", "items": [], "nextAfter": NSNull(), "queueRevision": 0, "stopCount": count])

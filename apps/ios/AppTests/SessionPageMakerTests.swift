@@ -257,6 +257,37 @@ struct SessionPageMakerTests {
         return holds()
     }
 
+    @Test func stoppingReplacesOnlyTheRunningCompactionUntilTheWorkerSettles() async {
+        let chat = SessionChat(settings: SessionChatSettings(defaults: Self.defaults())), source = Source()
+        let following = Task { await chat.follow { source.value } }
+        defer { following.cancel() }
+        let earlier = Stored.tool("Compact", "compaction", id: "earlier")
+        let current = Stored.tool("Compact", "compaction", status: "in_progress", id: "current")
+        let rows: [Stored] = [.you("Read"), earlier, .you("Continue"), current]
+        let running = snapshot(rows)
+        func lines() -> [SessionLine] {
+            chat.page?.items.compactMap { if case .line(let line) = $0 { line } else { nil } } ?? []
+        }
+        source.value = SessionPageSource(snapshot: running, inputs: .init(working: true))
+        #expect(await settles { lines().last?.working == true })
+        #expect(chat.page?.live == nil)
+        source.value = SessionPageSource(snapshot: running, inputs: .init(working: true, stopping: true))
+        #expect(await settles { chat.page?.live?.text == "Stopping…" })
+        #expect(chat.page?.live?.waits == true)
+        #expect(lines().map(\.id) == ["earlier"])
+        #expect(lines().map(\.working) == [false])
+
+        // History can finish the compaction before the worker reports idle.
+        let finished = snapshot(Array(rows.dropLast()) + [.tool("Compact", "compaction", id: "current")], revision: 2)
+        source.value = SessionPageSource(snapshot: finished, inputs: .init(working: true, stopping: true))
+        #expect(await settles { lines().last?.text == "Context compacted" && lines().count == 2 })
+        #expect(chat.page?.live?.text == "Stopping…")
+        source.value = SessionPageSource(snapshot: finished, inputs: .init())
+        #expect(await settles { chat.page?.live == nil })
+        #expect(lines().map(\.id) == ["earlier", "current"])
+        #expect(lines().map(\.working) == [false, false])
+    }
+
     @Test func theChatFollowsItsStoreAndEndsWithTheNewest() async {
         let chat = SessionChat(settings: SessionChatSettings(defaults: Self.defaults())), source = Source()
         let following = Task { await chat.follow { source.value } }
