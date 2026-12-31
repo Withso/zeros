@@ -29,6 +29,7 @@ import build.zeros.android.cloud.SampleChange
 import build.zeros.android.cloud.SampleChanges
 import build.zeros.android.cloud.SampleChat
 import build.zeros.android.cloud.SampleContent
+import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleWorkspace
 import build.zeros.android.pressBack
@@ -38,6 +39,7 @@ import build.zeros.android.session.noAgents
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -794,6 +796,37 @@ class ChangesAppTest {
         text("Whole branch").assertIsSelected()
         tap("This turn")
         waitFor("1 file · +0 −3")
+    }
+
+    @Test
+    fun mixedTurnFilesKeepOnlyTheCountsWeKnow() {
+        val chat = running.chats.first()
+        val question = SampleMessages.person("Update the assets", turn = "completed")
+        val files =
+            listOf(
+                SampleChange("notes.txt", "modified", listOf("@@ -1 +1 @@", "-old", "+new")).summary(),
+                SampleChange("image.png", "added", emptyList()).summary().minus("binary").let(::JsonObject),
+                JsonObject(SampleChange("large", "added", emptyList()).summary() + ("tooLarge" to JsonPrimitive(true))),
+            )
+        val opening =
+            SampleMessage(question.id, question.kind) { at ->
+                val payload = question.payload(at)
+                val summary = payload.getValue("turnSummary").jsonObject + ("files" to JsonArray(files))
+                JsonObject(payload + ("turnSummary" to JsonObject(summary)))
+            }
+        app.cloud.say(chat, opening, SampleMessages.agent("Updated."))
+        open()
+        waitFor("Edited 3 files")
+        compose.onNode(hasText("Edited 3 files") and hasText("+1 −1")).assertDoesNotExist()
+        tap("Edited 3 files")
+        waitFor("large")
+        text("+0 −0").assertDoesNotExist()
+        text("+1 −1").assertIsDisplayed()
+        save("turn-file-counts")
+        tap("large")
+        waitFor("File too large to preview")
+        text("No textual changes").assertDoesNotExist()
+        assertFalse(app.cloud.frames.any { "turns.diff" in "$it" })
     }
 
     @Test

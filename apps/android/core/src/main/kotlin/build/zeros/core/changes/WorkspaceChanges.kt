@@ -128,6 +128,7 @@ public class WorkspaceChanges(
 
     /** Goes up whenever something may have changed. */
     private var revision = 0
+    private var lastRefresh = 0
 
     /** The open file as the list named it last. */
     private var file: ChangedFile? = null
@@ -321,7 +322,11 @@ public class WorkspaceChanges(
     public fun openFile(file: ChangedFile): Unit =
         here {
             if (!hasGit) return@here
-            if (this.file == null) fileTurn = turn.takeIf { comparison == Comparison.ThisTurn }
+            if (this.file == null) {
+                fileTurn = turn.takeIf { comparison == Comparison.ThisTurn }
+                // A later observation can change the patch without changing the summary or its counts.
+                if (fileTurn != null) contents.keys.removeAll { it.comparison == Comparison.ThisTurn }
+            }
             this.file = file
             fileFailure = null
             readFile()
@@ -344,6 +349,7 @@ public class WorkspaceChanges(
     public suspend fun refresh(): Unit =
         withContext(scope.coroutineContext.minusKey(Job)) {
             revision++
+            lastRefresh = revision
             fileFailure = null
             read(restarts = true)
             awaitEnd { reading }
@@ -591,10 +597,11 @@ public class WorkspaceChanges(
         if (key != null && key == askedFile && readingFile?.isActive == true) return
         readingFile?.cancel()
         val file = file ?: return
-        if (key == null) return
+        if (key == null || file.tooLarge) return
         val known = contents[key]
-        // A turn that ended stays as it is.
-        val isNew = known != null && (known.revision == revision || key.comparison == Comparison.ThisTurn)
+        // Ordinary checkout changes do not invalidate a historical patch while it is open.
+        val since = if (key.comparison == Comparison.ThisTurn) lastRefresh else revision
+        val isNew = known != null && known.revision >= since
         if (!isAwake || isNew) return
         askedFile = key
         val began = revision
@@ -675,7 +682,7 @@ public class WorkspaceChanges(
             count = files.size,
             before = files.getOrNull(index - 1),
             next = files.getOrNull(index + 1).takeIf { index >= 0 },
-            content = contents[key(file)]?.content,
+            content = if (file.tooLarge) FileContent.TooLarge(null) else contents[key(file)]?.content,
             failure = fileFailure,
         )
     }

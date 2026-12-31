@@ -490,6 +490,56 @@ class ChangesWorkspaceTest {
         }
 
     @Test
+    fun `reopening a turn reads a later patch even with identical line counts`() =
+        runTest {
+            val phone = phone()
+            val changes = phone.changes()
+            for (text in listOf("first", "second")) {
+                phone.answer("turns.diff turn.kt", ChangesPhone.patch("@@ -1 +1 @@", "-old", "+$text"))
+                changes.open(TURN)
+                changes.openFile(changes.file("turn.kt"))
+                runCurrent()
+                assertEquals(text, changes.lastLine())
+                changes.closeFile()
+            }
+        }
+
+    @Test
+    fun `refresh rereads the same historical path even when counts did not change`() =
+        runTest {
+            val phone = phone()
+            val changes = phone.changes()
+            phone.answer("turns.diff turn.kt", ChangesPhone.patch("@@ -1 +1 @@", "-old", "+first"))
+            changes.open(TURN)
+            changes.openFile(changes.file("turn.kt"))
+            runCurrent()
+            assertEquals("first", changes.lastLine())
+            phone.answer("turns.diff turn.kt", ChangesPhone.patch("@@ -1 +1 @@", "-old", "+later"))
+            changes.refresh()
+            assertEquals("later", changes.lastLine())
+        }
+
+    @Test
+    fun `a skipped file says why its lines are missing without asking for an empty patch`() =
+        runTest {
+            val phone = phone()
+            phone.answer("turns.diff", """{"patch":""}""")
+            val changes = phone.changes()
+            val file = """{"path":"big","status":"added","additions":0,"deletions":0,"tooLarge":true}"""
+            val summary = """{"turnSummary":{"status":"completed","files":[$file]}}"""
+            val turn = requireNotNull(turnChanges("chat", "message", summary))
+            changes.open(turn)
+            changes.openFile(changes.file("big"))
+            runCurrent()
+            assertEquals(
+                FileContent.TooLarge(null),
+                changes.state.value.file
+                    ?.content,
+            )
+            assertFalse("turns.diff big" in phone.asked)
+        }
+
+    @Test
     fun `a new file in a past turn is read from the patch and never from the checkout`() =
         runTest {
             val phone = phone()
