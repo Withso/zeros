@@ -6,6 +6,7 @@ import { cursorProjectSlug } from "../../../cloud-worker/src/drivers/cursor/suba
 import { ProgramActivity } from "../../../cloud-worker/src/resources/program-activity.js";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { withSystemTx } from "../db.js";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
 import { cloudV2LifecycleDue } from "./lifecycle.js";
 import { CloudV2Store } from "./store.js";
@@ -21,10 +22,10 @@ database("program activity while a cloud workspace is unattended", () => {
     await pool.query(`UPDATE cloud_v2_workspaces SET running_at=now()-$2::interval,
       active_at=now()-$2::interval,machine_person_activity_at=NULL WHERE id=$1`, [f.workspace.id, elapsed]);
   }
-  async function running(enabled = true, agentProgress = false) {
-    f = await executionFixture(pool, { programActivity: enabled, agentProgress });
+  async function running(enabled = true, agentProgress = false, personal = false) {
+    f = await executionFixture(pool, { programActivity: enabled, agentProgress, ...(personal ? { personal } : {}) });
     await f.login();
-    await f.activate();
+    if (!personal) await f.activate();
     expect((await (await f.hello()).json()).programActivity).toBe(enabled ? true : undefined);
     // The fixture just booted. Let setup expire as it would during the idle period.
     await pool.query("UPDATE cloud_v2_execution_contexts SET expires_at=now() WHERE workspace_id=$1 AND kind='bootstrap'", [f.workspace.id]);
@@ -34,7 +35,7 @@ database("program activity while a cloud workspace is unattended", () => {
     const before = new Date(Date.now() - 900_000), id = f.workspace.id;
     const store = enabled ? f.cp.store : new CloudV2Store(pool);
     const probe = cloudV2LifecycleDue(new Date(), progress, false, enabled);
-    expect((await pool.query(`SELECT ${probe.text} AS due`)).rows[0].due).toBe(due);
+    expect((await withSystemTx(pool, tx => tx.query(`SELECT ${probe.text} AS due`))).rows[0].due).toBe(due);
     expect((await store.idleSince(before)).some(w => w.id === id)).toBe(due);
     await store.stopIdle(id, before);
     expect((await pool.query("SELECT state, machine_person_activity_at FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0])
@@ -81,8 +82,8 @@ database("program activity while a cloud workspace is unattended", () => {
     }
   });
 
-  it("protects a silent build after 20 minutes and 13 hours, never at 24 hours", async () => {
-    await running();
+  it.each([false, true])("protects a silent build after 20 minutes and 13 hours, never at 24 hours (personal=%s)", async personal => {
+    await running(true, false, personal);
     expect((await report()).status).toBe(200);
     const marks = await rows();
     expect(marks).toHaveLength(1);
@@ -158,8 +159,8 @@ database("program activity while a cloud workspace is unattended", () => {
     await pool.query("UPDATE cloud_v2_machine_activity SET program_boot_id=gen_random_uuid()");
     await checkStop(true);
   });
-  it("sleeps with a waiting server or an older worker", async () => {
-    await running();
+  it.each([false, true])("sleeps with a waiting server or an older worker (personal=%s)", async personal => {
+    await running(true, false, personal);
     await checkStop(true);
   });
   it("makes no write when disabled", async () => {
