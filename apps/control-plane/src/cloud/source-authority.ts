@@ -40,7 +40,7 @@ export function isRepositoryAccessDenied(error: unknown, repositoryId?: string):
     (error.status === 403 && error.code === "github_cloud_access_denied");
 }
 
-type SourceRevision = { id: number; invalidated?: HttpError };
+type SourceRevision = { id: number; invalidated?: HttpError; pendingRevocations?: Map<string, HttpError> };
 type SourceObservation = { scope: RepositoryRequest; fingerprint: string; revision: SourceRevision; until: number; recheckAt: number; refresh?: Promise<void> };
 export type CloudSourceProof = { accessEpoch: string; loginRevision: string };
 /** graceUntil is the earliest original verification time plus the grace across
@@ -103,8 +103,10 @@ export class CloudV2SourceAuthority {
   }
 
   private assertRevision(scope: { organizationId?: string; userId: string }, revision: SourceRevision): void {
-    if (this.revisions.get(JSON.stringify([scope.organizationId, scope.userId])) !== revision)
-      throw revision.invalidated ?? new HttpError(409, "github_authorization_changed", "GitHub authorization changed. Try again.");
+    if (this.revisions.get(JSON.stringify([scope.organizationId, scope.userId])) !== revision) {
+      revision.invalidated ??= new HttpError(409, "github_authorization_changed", "GitHub authorization changed. Try again.");
+      throw revision.invalidated;
+    }
   }
 
   async repository(organizationId: string, userId: string, repository: string): Promise<void> {
@@ -170,9 +172,14 @@ export class CloudV2SourceAuthority {
     if (parallel || nameDenied) observations.push(...await mapBounded(sources.data, parallel ? CLOUD_SOURCE_PARALLEL : 1, (repository, index) =>
       this.observeRepository(organizationId, userId, repository, ids?.[index], continuation, deadline, before, renew, minimumRemainingMs, requireFresh)
         .catch(error => {
-          if (nameDenied && error instanceof HttpError && [403, 404].includes(error.status))
-            throw new HttpError(error.status, error.code, `You can't read ${repository} on GitHub, so this workspace can't be created. Ask for access or remove it from the project.`,
-              { repository });
+          if (nameDenied && error instanceof HttpError && [403, 404].includes(error.status)) {
+            // A parallel check may observe the denial before the denied repository's own check returns.
+            const deniedId = revocationSources.get(error);
+            const denied = deniedId === undefined ? repository : deniedId && ids && sources.data[ids.indexOf(deniedId)];
+            if (!denied) throw new HttpError(409, "github_authorization_changed", "GitHub authorization changed. Try again.");
+            throw new HttpError(error.status, error.code, `You can't read ${denied} on GitHub, so this workspace can't be created. Ask for access or remove it from the project.`,
+              { repository: denied });
+          }
           throw error;
         })));
     else for (const [index, repository] of sources.data.entries()) observations.push(await this.observeRepository(organizationId, userId, repository, ids?.[index], continuation, deadline, before, renew, minimumRemainingMs,requireFresh));
@@ -311,7 +318,8 @@ export class CloudV2SourceAuthority {
         const failure = currentError instanceof HttpError ? currentError : new HttpError(503, "github_verification_failed", "Repository verification could not complete. Try again.");
         // A credential renewal still in progress says nothing about this repository: recorded, its backoff would refuse
         // every workspace of this person on this repository for a minute or more after the renewal finished.
-        if (refreshPending(failure)) {
+        // A sibling's invalidation is not a failure of this repository either.
+        if (refreshPending(failure) || failure === revision.invalidated) {
           if (persistent && claim?.claimId) await this.verificationStore!.release(persistent, claim.claimId).catch(() => {});
           this.assertRevision(scope, revision);
           this.rememberBackoff(actor, { until: this.now() + GITHUB_PENDING_BACKOFF_MS, error: failure });
@@ -321,14 +329,20 @@ export class CloudV2SourceAuthority {
         const prior = claim ?? previous;
         const backoff = Math.min(15 * 60_000, 60_000 * 2 ** Math.min(prior?.failures ?? 0, 4));
         const retryAfterMs = Math.max(backoff, currentError instanceof GithubTemporaryError ? currentError.retryAfterMs : 0) + Math.floor(backoff * 0.2 * this.random());
-        const value = persistent ? await this.verificationStore!.finish(persistent, claim!.claimId!, { allowed: false, temporary, error: failure, retryAfterMs }) : {
+        // LISTEN may deliver this claim's committed denial before finish resolves.
+        // Only that exact claim can supply a local reason for the invalidation.
+        if (isGithubAccessRevoked(failure)) {
+          revocationSources.set(failure, scope.repositoryIds?.[0] ?? null);
+          if (claim?.claimId) (revision.pendingRevocations ??= new Map()).set(claim.claimId, failure);
+        }
+        const value = persistent ? await this.verificationStore!.finish(persistent, claim!.claimId!, { allowed: false, temporary, error: failure, retryAfterMs })
+          .finally(() => revision.pendingRevocations?.delete(claim!.claimId!)) : {
           verifiedAt: temporary ? prior?.verifiedAt ?? null : null,
           failure, failures: Math.min((prior?.failures ?? 0) + 1, 16), retryAt: this.now() + retryAfterMs,
           claimId: null, claimUntil: 0, claimStartedAt: started,
         };
         this.assertRevision(scope, revision);
         if (value && isGithubAccessRevoked(failure)) {
-          revocationSources.set(failure, scope.repositoryIds?.[0] ?? null);
           this.invalidate({ ...(scope.organizationId ? { organizationId: scope.organizationId } : {}), userId: scope.userId }, failure);
         }
         if (value) this.remember(key, value);
@@ -521,7 +535,9 @@ export class CloudV2SourceAuthority {
 
   /** Notifications are hints: dropping local observations makes the next use
    * re-read the durable exact-generation result, never trust a payload grant. */
-  invalidate(scope?: { organizationId?: string; userId?: string }, reason?: HttpError): void {
+  invalidate(scope?: { organizationId?: string; userId?: string; claimId?: string }, reason?: HttpError): void {
+    if (scope?.claimId && scope.organizationId && scope.userId)
+      reason ??= this.revisions.get(JSON.stringify([scope.organizationId, scope.userId]))?.pendingRevocations?.get(scope.claimId);
     if (reason) for (const [key, revision] of this.revisions) {
       const [organizationId, userId] = JSON.parse(key) as string[];
       if ((!scope?.organizationId || organizationId === scope.organizationId) && (!scope?.userId || userId === scope.userId)) revision.invalidated = reason;
