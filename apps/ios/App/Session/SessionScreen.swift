@@ -7,6 +7,7 @@ struct SessionScreen: View {
     @State private var model: SessionModel
     /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
     @State private var safeBottom = BottomGap.ofWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     init(store: ChatStore, scope: OrganizationStores, showStatus: @escaping () -> Void,
@@ -109,6 +110,7 @@ struct SessionScreen: View {
 
     private var bottom: some View {
         let showsField = model.canWrite && !model.desk.blocksWriting
+        let gap = showsField && !model.field.voice.active ? model.field.gap(safeBottom) : BottomGap.of(safeBottom)
         return VStack(spacing: SessionMetrics.dockGap) {
             // The field takes the whole height while it is large.
             if !showsField || !model.field.isFull { SessionDock(model: model) }
@@ -116,9 +118,9 @@ struct SessionScreen: View {
         }
         .padding(.horizontal, model.fieldIsOpen ? SessionMetrics.dockMarginWriting : SessionMetrics.dockMargin)
         .padding(.top, model.field.isFull ? SessionField.edge : SessionMetrics.dockGap)
-        .padding(.bottom, model.field.gap(safeBottom))
-        .animation(.snappy(duration: 0.25), value: model.fieldIsOpen)
-        .animation(.snappy(duration: 0.3), value: model.field.gap(safeBottom))
+        .padding(.bottom, gap)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: model.fieldIsOpen)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: gap)
     }
 
     /// The chat fades out behind the message field and what stands above it, from a little higher, so no line of it shows

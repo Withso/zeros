@@ -28,7 +28,7 @@ extension FixtureTransport {
         switch call.op {
         case .get, .sync:
             let merged = scenario == "later"
-            return ["number": 12, "state": merged ? "merged" : "ready", "baseBranch": "main", "headSha": Self.head,
+            return ["number": 12, "state": merged ? "merged" : scenario == "draft" ? "draft" : "ready", "baseBranch": "main", "headSha": Self.head,
                       "baseSha": "2222222222222222222222222222222222222222", "title": "Update the list",
                       "url": "https://example.invalid/project/pull/12", "canMerge": true, "allowedMergeMethods": ["squash"],
                       "mergeableState": merged ? "unknown" : scenario == "conflicts" ? "dirty" : "unstable",
