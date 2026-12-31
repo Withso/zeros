@@ -11,6 +11,7 @@ public class CreateLink internal constructor(
 )
 
 private val repositoryName = Regex("""[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.\.?$)[A-Za-z0-9._-]{1,100}""")
+
 // An empty username, password or port disappears when the Mac normalizes the URL.
 private val createHost = Regex("""(?::?@)?create:?""")
 private val parameters = setOf("repo", "branch", "prompt")

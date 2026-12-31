@@ -18,10 +18,12 @@ import build.zeros.core.composer.lastChats
 import build.zeros.core.home.AccountHome
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.home.OrganizationHome
+import build.zeros.core.rooms.SessionRights
+import build.zeros.home.create.NewSessions
+import build.zeros.home.create.receiveSession
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -31,14 +33,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
+import java.util.WeakHashMap
 import kotlin.time.Duration.Companion.seconds
+import build.zeros.core.auth.Channel as AppChannel
 
 /**
  * What another app shares with this one, until it is in the field of a chat. It outlives the screen, which Android
@@ -48,6 +50,9 @@ class ShareIn(
     context: Context,
     scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val channel: AppChannel,
+    private val enabled: Boolean,
+    private val account: () -> AccountHome?,
 ) {
     val sharing = Sharing(context, scope)
     private val window = ShareTargets(context)
@@ -58,6 +63,11 @@ class ShareIn(
     val named: StateFlow<ChatAddress?> = mutableNamed.asStateFlow()
 
     private var last: Intent? = null
+    internal val arrival = MutableStateFlow<SessionArrival?>(null)
+    private val queue = mutableListOf<SessionArrival>()
+    private var acceptsSessions = true
+    private var delivering: SessionArrival? = null
+    private val seen = WeakHashMap<Intent, Unit>()
 
     /**
      * What waits for a chat, for the day after Android ended the app. It would start again with the intent of its first
@@ -65,6 +75,38 @@ class ShareIn(
      */
     val waiting: Intent?
         get() = last?.takeIf { (sharing.look.value != null || named.value != null) && it.size <= MOST_KEPT }
+
+    internal fun pending(): ArrayList<Intent> {
+        val saved = arrayListOf<Intent>()
+        var bytes = 0
+        for (item in queue) {
+            val intent = item.save()
+            bytes += intent.size
+            if (bytes > MOST_KEPT) break
+            saved.add(intent)
+        }
+        return saved
+    }
+
+    internal fun restore(items: List<Intent>) {
+        if (!enabled) return
+        items.mapNotNull { SessionArrival.read(it, channel, restored = true) }.forEach(::enqueue)
+    }
+
+    private fun enqueue(request: SessionArrival) {
+        if (!acceptsSessions || !request.bind(account()) || queue.any { it.id == request.id }) {
+            request.received?.close()
+            return
+        }
+        queue.add(request)
+        arrival.value = queue.first()
+    }
+
+    private fun finish(request: SessionArrival) {
+        queue.remove(request)
+        if (delivering === request) delivering = null
+        arrival.value = queue.firstOrNull()
+    }
 
     /** Workspaces to open, because the person picked one of their chats. */
     val visits: Flow<WorkspaceAddress> = opened.receiveAsFlow()
@@ -74,17 +116,61 @@ class ShareIn(
      * list of the last apps isn't: the person only wants to see the app again.
      */
     fun take(intent: Intent) {
-        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) takeAgain(intent)
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0 || seen.put(intent, Unit) != null) return
+        accept(intent)
     }
 
     /** Android ended the app before the person chose a chat for what this [intent] brought. */
-    fun takeAgain(intent: Intent) {
+    fun takeAgain(intent: Intent) = accept(intent)
+
+    private fun accept(intent: Intent) {
+        val request =
+            if (enabled) {
+                try {
+                    SessionArrival.read(intent, channel, restored = false)
+                } catch (_: RuntimeException) {
+                    return
+                }
+            } else {
+                null
+            }
+        if (request != null) {
+            enqueue(request)
+            return
+        }
         val shared = shared(intent)
         val chat = if (shared == null) chosenChat(intent) else shared.address
         if (shared == null && chat == null) return
+        close()
         last = intent
         if (shared != null) sharing.take(shared.received)
         mutableNamed.value = chat
+    }
+
+    internal fun chooseSession(home: AccountHome) {
+        if (home !== account() || sharing.look.value == null) return
+        val intent = last ?: return
+        val received = sharing.release() ?: return
+        last = null
+        enqueue(SessionArrival(intent, null, received))
+    }
+
+    internal fun deliver(
+        request: SessionArrival,
+        home: AccountHome,
+        sessions: NewSessions,
+    ) {
+        if (request !== arrival.value || delivering === request || home !== account()) return
+        val inside = home.place.value as? AccountPlace.Inside ?: return
+        if (!request.bind(home) || !inside.eligible) {
+            request.received?.close()
+            finish(request)
+            return
+        }
+        delivering = request
+        sessions.receiveSession(home, inside.home, request.id, request.link, request.received) {
+            finish(request)
+        }
     }
 
     /** Goes to the chat that is [named] already. If the person can't write in it, they choose another one. */
@@ -94,6 +180,7 @@ class ShareIn(
         composers: Composers,
     ) {
         val organization = home.homeOf(chat)
+        if (named.value != chat) return
         if (organization != null) give(chat, organization, composers)
         mutableNamed.value = null
     }
@@ -104,14 +191,20 @@ class ShareIn(
         home: OrganizationHome,
         composers: Composers,
     ) {
+        val inside = account()?.place?.value as? AccountPlace.Inside ?: return
+        if (inside.home !== home || !inside.eligible || chat.workspace.organizationId != home.organizationId) return
+        val workspace = home.currentWorkspace(chat.workspace.workspaceId) ?: return
+        if (workspace.address != chat.workspace || !SessionRights.of(workspace, home.viewerId).mayWrite) return
         sharing.give(chat, composers)
+        last = null
         home.rooms.open(chat.workspace.workspaceId).arriveAt(chat.chatId) {
-            opened.trySend(chat.workspace)
+            if (account()?.place?.value == inside) opened.trySend(chat.workspace)
         }
         window.sent(chat.shareTarget("").chat)
     }
 
     fun close() {
+        last = null
         mutableNamed.value = null
         sharing.close()
     }
@@ -124,35 +217,53 @@ class ShareIn(
         state: Flow<SignInState>,
         homes: Flow<AccountHome?>,
     ) {
+        var active = false
         state.map { it.keepsChats }.distinctUntilChanged().collectLatest { keeps ->
+            acceptsSessions = keeps != false
             when (keeps) {
-                true -> homes.collectLatest { home -> home?.let { keepWindow(it) } }
-                false -> withContext(io) { window.show(emptyList()) }
-                null -> Unit
+                true -> {
+                    active = true
+                    homes.collectLatest { home -> home?.let { keepWindow(it) } }
+                }
+
+                false -> {
+                    if (active) close()
+                    active = false
+                    queue.toList().forEach {
+                        if (it !== delivering) it.received?.close()
+                        finish(it)
+                    }
+                    withContext(io) { window.show(emptyList()) }
+                }
+
+                null -> {
+                    return@collectLatest
+                }
             }
         }
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun keepWindow(home: AccountHome) {
         home.place
-            .flatMapLatest { place ->
-                when (place) {
-                    is AccountPlace.Inside -> place.home.lastChats()
-
-                    // The names go with the access.
-                    is AccountPlace.AccessEnded, AccountPlace.NoOrganization -> flowOf(emptyList())
-
-                    AccountPlace.Opening -> emptyFlow()
+            .onEach {
+                queue.toList().filter { !it.bind(home) }.forEach { request ->
+                    if (request !== delivering) request.received?.close()
+                    finish(request)
                 }
-            }
-            // Nothing is known at the start, and then the ones of the last time stay.
-            .filterNotNull()
-            .distinctUntilChanged()
-            .conflate()
-            .collect { chats ->
-                withContext(io) { window.show(chats.map { it.address.shareTarget(it.name) }) }
-                delay(PAUSE)
+            }.collectLatest { place ->
+                if (place == AccountPlace.Opening) return@collectLatest
+                if (place !is AccountPlace.Inside || !place.eligible) {
+                    withContext(io) { window.show(emptyList()) }
+                    return@collectLatest
+                }
+                place.home
+                    .lastChats(byWorkspace = enabled)
+                    .filterNotNull()
+                    .conflate()
+                    .collect { chats ->
+                        withContext(io) { window.show(chats.map { it.address.shareTarget(it.name) }, enabled) }
+                        delay(PAUSE)
+                    }
             }
     }
 
@@ -177,6 +288,9 @@ private val SignInState.keepsChats: Boolean?
     get() =
         when (this) {
             is SignInState.SignedIn -> true
-            is SignInState.SignedOut, is SignInState.DeletionScheduled -> false
-            SignInState.Starting, is SignInState.Closed -> null
+            is SignInState.SignedOut, is SignInState.DeletionScheduled, is SignInState.Closed -> false
+            SignInState.Starting -> null
         }
+
+internal val AccountPlace.Inside.eligible: Boolean
+    get() = !organization.isViewOnly && organization.workspaceCapabilities.cloud

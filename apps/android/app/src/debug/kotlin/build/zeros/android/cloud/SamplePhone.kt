@@ -70,7 +70,7 @@ internal class SamplePhone(
             scope = scope,
         )
 
-    val share = ShareIn(context, scope, io)
+    val share = ShareIn(context, scope, io, config.channel, cloud.creation != null) { home }
 
     private val composers =
         Composers(
@@ -102,7 +102,7 @@ internal class SamplePhone(
     fun Screen(onLeave: () -> Unit = {}) {
         val state by session.state.collectAsState()
         val signedIn = state as? SignInState.SignedIn ?: return
-        ShareOver(share, home, { fields.composers }, onLeave) {
+        ShareOver(share, home, { fields.composers }, onLeave, sessions = sessions) {
             AccountScreen(
                 home = home,
                 person = signedIn.me.user,

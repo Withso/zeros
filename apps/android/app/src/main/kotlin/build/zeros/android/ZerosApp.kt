@@ -130,7 +130,7 @@ class ZerosApp : Application() {
     /** What other apps share with this one. Made on the main thread, once a build opens sessions. */
     val share: ShareIn by lazy(LazyThreadSafetyMode.NONE) {
         val main = scope + Dispatchers.Main.immediate
-        ShareIn(this, main).also {
+        ShareIn(this, main, channel = config.channel, enabled = BuildConfig.NEW_SESSION) { account.value?.home }.also {
             main.launch { it.keepWindow(session.state, account.map { open -> open?.home }) }
         }
     }
