@@ -3,7 +3,7 @@ import { searchBranches, searchPullRequests } from "../dispatcher-source";
 
 const names = (rows: readonly { name: string }[]) => rows.map(row => row.name);
 const branch = (name: string) => ({ name });
-const pr = (number: number, title: string, headBranch = `topic-${number}`) => ({ number, title, headBranch });
+const pr = (number: number, title: string, headBranch = `topic-${number}`) => ({ number, title, headBranch, url: `https://github.com/acme/widgets/pull/${number}` });
 
 describe("Create's branch search", () => {
   it("lists the exact name, then prefixes, then other matches", () => {
@@ -28,6 +28,16 @@ describe("Create's branch search", () => {
 });
 
 describe("Create's pull request search", () => {
+  it("matches only the exact open pull request by link or shorthand across placements", () => {
+    const url = "https://github.com/acme/widgets/pull/42";
+    const match = pr(42, "Login");
+    const rows = [match, { ...match, url: url.replace("widgets", "other") }, pr(420, url)];
+    for (const query of [url, url + "/files", url + "#issuecomment-1", "Acme/WIDGETS#42"])
+      expect(searchPullRequests(rows, query)).toEqual([match]);
+    expect(searchPullRequests(rows.slice(1), url)).toEqual([]);
+    expect(searchPullRequests(rows, "old/widgets#42")).toEqual([]);
+  });
+
   it("lists a pull request number match first", () => {
     const rows = [pr(7, "Bump to 58 workers"), pr(12, "Fix 58"), pr(58, "Add dark mode"), pr(581, "Unrelated")];
     expect(searchPullRequests(rows, "58").map(row => row.number)).toEqual([58, 581, 7, 12]);

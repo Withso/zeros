@@ -9,7 +9,7 @@ type StatusRow = SenderRow & { state: PromptStatus["state"]; turn_id: string | n
 type QueueRow = StatusRow & {
   workspace_id: string; binding_generation: number; repository_id: string; native_workspace_id: string; chat_id: string;
   grant_epoch: number; mode_id: string | null; model_id: string | null; effort: string | null; speed: HostModelSettings["speed"] | null; prompt: string; active_turn: string | null;
-  reason: "stopped" | "away" | null; ended: number; paused_account: string | null; paused_controller: string; pause_id: string | null;
+  reason: "stopped" | "away" | null; stopped: number; ended: number; paused_account: string | null; paused_controller: string; pause_id: string | null;
 };
 const senderOf = (row: SenderRow): HostSender => ({
   accountId: row.sender_account, controllerId: row.sender_controller, operationId: row.operation_id,
@@ -56,11 +56,18 @@ export class SqlitePromptStore implements HostPromptStore {
     return row && { sender: senderOf(row), ...(row.joined_turn ? { state: "running", turnId: row.joined_turn } : { state: row.state, turnId: row.turn_id }) };
   }
 
+  // A later send can lift the chat pause before cancellation finishes.
+  markStopped(turnId: string): void {
+    this.db.prepare(`INSERT OR IGNORE INTO host_turn_interruptions (turn_id, reason)
+      SELECT turn_id, 'stopped' FROM host_prompt_queue WHERE turn_id = ?`).run(turnId);
+  }
+
   load(): QueueState[] {
     const chats = new Map<string, QueueState>();
     const rows = this.db.prepare<[], QueueRow>(`
       SELECT q.*, s.sender_account, s.sender_controller, s.state, s.turn_id AS active_turn,
              p.reason, p.paused_account, p.paused_controller, p.operation_id AS pause_id,
+             EXISTS (SELECT 1 FROM host_turn_interruptions WHERE turn_id = q.turn_id AND reason = 'stopped') AS stopped,
              q.turn_id IS NOT NULL AND EXISTS (
                SELECT 1 FROM host_transcript t WHERE t.workspace_id = q.workspace_id AND t.chat_id = q.chat_id
                  AND t.binding_generation = q.binding_generation AND t.turn_id = q.turn_id AND t.kind = 'done'
@@ -95,7 +102,7 @@ export class SqlitePromptStore implements HostPromptStore {
         ...identity, sender: senderOf(row), prompt: row.prompt, grantEpoch: row.grant_epoch,
         choice: { modeId: row.mode_id, modelId: row.model_id, ...(row.effort !== null && { effort: row.effort }), ...(row.speed !== null && { speed: row.speed }) },
       };
-      if (row.turn_id) chat.active = { ...message, turnId: row.turn_id };
+      if (row.turn_id) chat.active = { ...message, turnId: row.turn_id, ...(row.stopped && { stopped: true }) };
       else chat.waiting.push(message);
     }
     return [...chats.values()];
@@ -113,8 +120,10 @@ export class SqlitePromptStore implements HostPromptStore {
       const waiting = state?.waiting ?? [];
       const kept = new Set(waiting.map(message => message.sender.operationId));
       for (const row of previous) {
-        if (!kept.has(row.operation_id) && row.operation_id !== active?.sender.operationId)
+        if (!kept.has(row.operation_id) && row.operation_id !== active?.sender.operationId) {
           this.db.prepare("DELETE FROM host_prompt_queue WHERE operation_id = ?").run(row.operation_id);
+          if (row.turn_id) this.db.prepare("DELETE FROM host_turn_interruptions WHERE turn_id = ? AND reason = 'stopped'").run(row.turn_id);
+        }
       }
       for (const { sender, state, turnId, joined } of changes) {
         const { operationId, accountId, controllerId } = sender;

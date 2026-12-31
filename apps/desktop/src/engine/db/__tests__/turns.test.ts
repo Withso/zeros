@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { openZerosDb, closeZerosDb, setZerosDbPathForTesting } from "../index";
 import {
   startTurn,
+  attachTurnSnapshot,
   finishTurn,
   updateTurnUsage,
   getTurn,
@@ -30,6 +31,30 @@ function tmpDbFile(): string {
 }
 
 describe("turns table", () => {
+  it("does not expose stale file changes or a stop while the retry has no pre-snapshot", () => {
+    setZerosDbPathForTesting(tmpDbFile());
+    const input = { chatId: "chat", turnId: "a", agentId: "claude", workspaceId: null, folder: "/repo", summary: null };
+    startTurn({ ...input, startedAt: 1, preSnapshot: "old" });
+    finishTurn("chat", "a", { endedAt: 2, status: "cancelled", stopReason: "cancelled", postSnapshot: "post",
+      files: [{ path: "old.txt", status: "added", additions: 1, deletions: 0 }] });
+    startTurn({ ...input, startedAt: 3, preSnapshot: null });
+    expect(listRunningTurns()).toMatchObject([{ ord: 1, endedAt: null, stopReason: null, postSnapshot: null, files: [] }]);
+  });
+
+  it("only attaches a late pre-snapshot to its own running attempt", () => {
+    setZerosDbPathForTesting(tmpDbFile());
+    const input = { chatId: "chat", turnId: "a", agentId: "claude", workspaceId: null, folder: "/repo/sub", summary: null };
+    const snapshot = { ...input, startedAt: 1, folder: "/repo", preSnapshot: "old", skippedFiles: [] };
+    startTurn({ ...input, startedAt: 1, preSnapshot: null });
+    deleteTurnsFrom("chat", "a");
+    expect(attachTurnSnapshot(snapshot)).toBe(false);
+    expect(getTurn("chat", "a")).toBeNull();
+    startTurn({ ...input, startedAt: 2, preSnapshot: null });
+    expect(attachTurnSnapshot(snapshot)).toBe(false);
+    expect(attachTurnSnapshot({ ...snapshot, startedAt: 2, preSnapshot: "new" })).toBe(true);
+    expect(getTurn("chat", "a")).toMatchObject({ folder: "/repo", preSnapshot: "new" });
+  });
+
   it("combines retry executions without replaying either execution's cumulative usage", () => {
     setZerosDbPathForTesting(tmpDbFile());
     startTurn({ chatId: "chat", turnId: "a", agentId: "claude", workspaceId: null, folder: null, summary: null, startedAt: 1, preSnapshot: null });

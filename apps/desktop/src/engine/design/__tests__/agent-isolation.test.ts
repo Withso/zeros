@@ -7,6 +7,12 @@ const root = resolve(import.meta.dirname, "../../../../../..");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 
 describe("design workspace agent isolation", () => {
+  it("keeps additional Local Design agent tools unavailable regardless of environment", () => {
+    const engine = read("apps/desktop/src/engine/zeros-engine.ts");
+    expect(engine.includes("ZEROS_DESIGN_AGENT_TOOLS")).toBe(false);
+    expect(engine.includes("agents: this.workspace.designAgents")).toBe(false);
+  });
+
   it("keeps design credentials and MCP registration out of coding-agent adapters", () => {
     const providerAdapters = [
       "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",

@@ -55,7 +55,7 @@ export function matchesSlashTab(item: AvailableCommand, tab: SlashTab): boolean 
  *  "Loading…" / "Couldn't load…" message instead of silently not appearing
  *  (or conflating "fetch failed" with "genuinely empty"). The "/" trigger is
  *  synchronous, so it is always "ready". */
-export type SuggestionStatus = "loading" | "ready" | "error";
+export type SuggestionStatus = "loading" | "ready" | "error" | "loading-files" | "remote-ready" | "truncated" | "unavailable";
 
 export interface SuggestionAnchor {
   element: HTMLElement;
@@ -91,6 +91,8 @@ const EMPTY_STATE: SuggestionState = {
 /** Per-editor external store the popup subscribes to via useSyncExternalStore. */
 export class SuggestionStore {
   private unmatchedMentionQuery: string | null = null;
+  private mentionStart?: number;
+  private from = 0;
   private placed: object | null = null;
   private placing = false;
   private state: SuggestionState = EMPTY_STATE;
@@ -113,6 +115,7 @@ export class SuggestionStore {
   open(
     trigger: SuggestionTrigger,
     props: {
+      from?: number;
       query: string;
       items: SuggestionItem[];
       status: SuggestionStatus;
@@ -121,6 +124,8 @@ export class SuggestionStore {
     },
   ): void {
     this.unmatchedMentionQuery = null;
+    this.mentionStart = trigger === "@" ? props.from : undefined;
+    this.from = props.from ?? 0;
     this.set({
       open: true,
       trigger,
@@ -136,12 +141,24 @@ export class SuggestionStore {
   }
 
   update(props: {
+    from?: number;
     query: string;
     items: SuggestionItem[];
     status: SuggestionStatus;
     command: (item: SuggestionItem) => void;
     anchor?: SuggestionAnchor;
+    /** Its items are still to come. */
+    loading?: boolean;
   }): void {
+    const { from = this.from } = props, moved = from - this.from;
+    this.from = from;
+    // The box changed around it, and the person's choice is the same.
+    if (this.state.open && props.query === this.state.query) {
+      if (this.mentionStart !== undefined) this.mentionStart += moved;
+      this.set({ command: props.command, ...(props.anchor ? { anchor: props.anchor } : {}) });
+      if (!props.loading) this.setData(props);
+      return;
+    }
     this.set({
       query: props.query,
       items: props.items,
@@ -241,7 +258,18 @@ export class SuggestionStore {
     return !this.placing && doc !== this.placed;
   }
 
+  /** A second " @" moves the plugin's range while the same menu stays open.
+   * Only paths containing that separator can consume the earlier trigger. */
+  mentionRange(range: Range, item: MentionItem): Range {
+    const from = this.mentionStart;
+    this.mentionStart = undefined;
+    return from !== undefined && from < range.from &&
+      (item.kind === "file" || item.kind === "folder") && /\s@/.test(item.query)
+      ? { from, to: range.to } : range;
+  }
+
   close(): void {
+    this.mentionStart = undefined;
     if (this.state.open) this.set({ open: false, command: null, items: [], anchor: null });
   }
 
@@ -255,7 +283,8 @@ export class SuggestionStore {
 
   dismissUnmatchedMention({ items, status }: Pick<SuggestionState, "items" | "status">): boolean {
     const { trigger, query, anchor } = this.state;
-    if (trigger !== "@" || !/\s/.test(query) || items.length > 0 || status === "loading") return false;
+    if (trigger !== "@") return false;
+    if (status !== "unavailable" && (!/\s/.test(query) || items.length > 0 || status === "loading" || status === "loading-files")) return false;
     this.unmatchedMentionQuery = query;
     anchor?.dismiss();
     this.close();
@@ -295,6 +324,7 @@ function makeRender(
       onOpen?.();
       const status = getStatus(trigger);
       store.open(trigger, {
+        from: props.range.from,
         query: props.query,
         items: props.items,
         status,
@@ -306,6 +336,8 @@ function makeRender(
     onUpdate: (props: SuggestionProps<SuggestionItem, SuggestionItem>) => {
       const status = getStatus(trigger);
       store.update({
+        from: props.range.from,
+        loading: props.loading,
         query: props.query,
         items: props.items,
         status,
@@ -324,7 +356,10 @@ function makeRender(
           return true;
         case "Enter":
         case "Tab":
-          if (trigger === "@" && store.getSnapshot().items.length === 0) return false;
+          if (trigger === "@" && store.getSnapshot().items.length === 0) {
+            const { status } = store.getSnapshot();
+            return status === "loading-files" || status === "truncated";
+          }
           store.choose();
           return true;
         case "ArrowLeft":
@@ -417,7 +452,7 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
         allow: ({ state }) => o.store.opensIn(state.doc) && o.mentionsEnabled(),
         items: ({ query }) => o.getMentionItems(query),
         command: ({ editor, range, props }) =>
-          o.onPickMention(editor, range, props),
+          o.onPickMention(editor, o.store.mentionRange(range, props), props),
         render: makeRender(o.store, "@", mentionKey, o.getStatus, o.onMentionOpen) as never,
       }),
       Suggestion<AvailableCommand, AvailableCommand>({

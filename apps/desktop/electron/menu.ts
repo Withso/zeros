@@ -1,6 +1,7 @@
 
-import { app, BrowserWindow, dialog, Menu, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, dialog, Menu, shell, type MenuItemConstructorOptions } from "electron";
 import { setAppZoom, stepAppZoom } from "./app-zoom";
+import { CHANGELOG_URL } from "../shared/changelog-url";
 import { parseShortcut, shortcutAccelerator } from "../shared/shortcut-keys";
 import type { ShortcutId } from "../shared/shortcut-table";
 import { channel } from "../src/engine/runtime";
@@ -8,7 +9,7 @@ import { fixtureWorkflowTarget, runDevWorkOSFixtureWorkflow } from "./dev-workos
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { devToolsAccelerator, toggleDevTools } from "./devtools";
 import { editHistoryItem } from "./edit-history";
-import { emitEvent, getMainWindow } from "./ipc/events";
+import { getMainWindow, tellWindow } from "./ipc/events";
 import { IS_DEV, IS_LOCAL_DEVELOPMENT } from "./runtime-mode";
 import { shortcutStates } from "./shortcuts-store";
 import {
@@ -46,6 +47,7 @@ function appCommandItem(
 ): MenuItemConstructorOptions {
   return {
     label,
+    enabled: appCommandsEnabled,
     ...menuKeys(shortcut, options.windowOwnsKey),
     click: () => runWindowCommand(command),
   };
@@ -67,6 +69,7 @@ function menuKeys(id: ShortcutId, windowOwnsKey = false): Pick<MenuItemConstruct
 }
 
 let menuInstalled = false;
+let appCommandsEnabled = IS_LOCAL_DEVELOPMENT;
 let keysPaused = false;
 let rebuild = () => {};
 let fixtureWorkflowRunning = false;
@@ -103,6 +106,13 @@ function currentFixtureTarget() {
   } catch {
     return null;
   }
+}
+
+export function setAppMenuSignedIn(signedIn: boolean): void {
+  const enabled = IS_LOCAL_DEVELOPMENT || signedIn;
+  if (appCommandsEnabled === enabled) return;
+  appCommandsEnabled = enabled;
+  rebuild();
 }
 
 /** Shows the keys the commands have now. */
@@ -146,13 +156,12 @@ export function installAppMenu(): void {
     const fileSubmenu: MenuItemConstructorOptions[] = [
       {
         label: "Open Folder…",
+        enabled: appCommandsEnabled,
         // macOS menu accelerators run before webContents: leave plain Cmd+O for
         // the renderer's open-in-default-app shortcut.
         ...menuKeys("open-folder"),
         // The renderer's shared flow registers the folder as a project, not just an engine root.
-        click: () => {
-          emitEvent("menu-open-project", {});
-        },
+        click: () => tellWindow("menu-open-project", {}),
       },
     ];
 
@@ -210,7 +219,7 @@ export function installAppMenu(): void {
                 return;
               }
               // Share the renderer's manual/background update feedback path.
-              emitEvent("menu-check-for-updates", {});
+              tellWindow("menu-check-for-updates", {});
             },
           },
           { type: "separator" },
@@ -243,7 +252,7 @@ export function installAppMenu(): void {
           { role: "selectAll" },
           { type: "separator" },
           // Without its key: macOS would run a key of the menu bar before the window has seen it.
-          { label: "Search Text in Files…", click: () => runWindowCommand("search-text") },
+          { label: "Search Text in Files…", enabled: appCommandsEnabled, click: () => runWindowCommand("search-text") },
         ],
       },
 
@@ -291,15 +300,19 @@ export function installAppMenu(): void {
         submenu: [
           {
             label: "Keyboard Shortcuts",
-            click: () => emitEvent("menu-help", { item: "shortcuts" }),
+            enabled: appCommandsEnabled,
+            click: () => tellWindow("menu-help", { item: "shortcuts" }),
           },
           {
             label: "Send Feedback…",
-            click: () => emitEvent("menu-help", { item: "feedback" }),
+            enabled: appCommandsEnabled,
+            click: () => tellWindow("menu-help", { item: "feedback" }),
           },
           {
             label: "What's New",
-            click: () => emitEvent("menu-help", { item: "whats-new" }),
+            enabled: appCommandsEnabled,
+            // A web page, so it needs no window.
+            click: () => { void shell.openExternal(CHANGELOG_URL).catch(() => {}); },
           },
         ],
       },

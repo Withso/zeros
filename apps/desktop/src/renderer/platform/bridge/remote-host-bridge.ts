@@ -12,7 +12,7 @@ import {
   type RemoteActivity, type RemoteHostContent, type RemoteTranscriptEntry,
 } from "./remote-host-stream";
 import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
-import { ATTACHMENT_READS, type AttachmentProgress, type MessageFile } from "../../../../shared/remote-attachment-contract";
+import { ATTACHMENT_READS, type DeviceFileAction, type MessageFile } from "../../../../shared/remote-attachment-contract";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
 import { REMOTE_CHAT_AGENT_READ, RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
 import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
@@ -30,6 +30,7 @@ import {
 import type { LocalWorkspaceStatus } from "@zeros/protocol/local-orchestration";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
+import { PREVIEW_SERVER_READS, type PreviewServer } from "@zeros/protocol/remote-previews";
 import { HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
 import type { RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS, type HostApproval } from "@zeros/protocol/remote-host-approvals";
@@ -48,7 +49,8 @@ import { RemoteChatAgents, withCompaction } from "./remote-chat-agents";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
 import { withoutSettings, type RemoteMenus } from "./remote-menus";
 import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
-import { RemoteAttachments } from "./remote-attachments";
+import { RemoteAttachments, type FileMoved } from "./remote-attachments";
+import { recallSources } from "../../features/remote-hosts/remote-file-sources";
 import { RemoteMessageFiles } from "./remote-message-files";
 import { RemoteStoredHistory, storesHistory } from "./remote-stored-history";
 import { RemoteTranscripts, chatPrefix, transcriptPrefix, type RemoteChatEvent } from "./remote-transcripts";
@@ -85,6 +87,8 @@ export interface RemoteHostView {
   repositoryLabels: Record<string, string>;
   connected: boolean;
   state: string | null;
+  cause?: string;
+  recovering?: true;
   /** With `relay-allowance-used`: when a Connect dials again. */
   retryAt?: number;
   grant: { repositories: Record<string, string[]>; expiresAt?: number };
@@ -125,6 +129,8 @@ export type RemoteHostsMessage =
   | { kind: "access-back"; hostId: string }
   /** What this device keeps for one chat, for {@link RemoteChatQueues}. */
   | { kind: "prompts"; hostId: string; workspaceId: string; chatId: string; prompts: readonly unknown[]; failed: readonly unknown[]; problem?: string; deviceId: string }
+  /** How far a file of a message box is on its way, for {@link RemoteAttachments}. */
+  | { kind: "file" } & FileMoved
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
   | { kind: "pairing"; pairingId: string; progress: unknown };
 
@@ -183,6 +189,8 @@ export interface RemoteHostCommands {
   operate(hostId: string, operation: string, destination: RemoteDestination, params: Record<string, unknown>): Promise<CallResult>;
   /** This device's own messages for a chat. Connected or not. */
   prompts(chat: { hostId: string; workspaceId: string; chatId: string }, action: RemotePromptAction | RemoteDraftAction): Promise<CallResult>;
+  /** The files of the message boxes, which main keeps and sends. Connected or not. */
+  files(place: RemoteWorkspaceTarget, action: DeviceFileAction): Promise<CallResult>;
   history(action: RemoteHistoryAction): Promise<CallResult>;
   answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult>;
   handout(askId: string, yes: boolean, always?: boolean): Promise<CallResult>;
@@ -198,8 +206,9 @@ export interface RemoteHostCommands {
 export interface RemoteHostBridgeDeps {
   commands: RemoteHostCommands;
   hostsChanged?(hosts: Iterable<RemoteHostView>): void;
+  chatStarted?(chatKey: string): void;
   /** An agent there ended its turn by itself, not by a Stop. */
-  chatFinished?(chatKey: string): void;
+  chatFinished?(chatKey: string, ending: "failed" | "done"): void;
   /** What the menus of the computers had last. */
   menus?: RemoteMenus;
   /** The effective internal gate, read at every dispatch. */
@@ -281,6 +290,7 @@ const READ_RESULTS = {
   ...checkoutReadResults,
   PTY_LIST: terminalView,
   "agents.list": RemoteAgentsListResultSchema,
+  "previews.servers": PREVIEW_SERVER_READS["previews.servers"].result,
   "hostApprovals.list": HOST_APPROVAL_READS["hostApprovals.list"].result,
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
@@ -316,7 +326,7 @@ type RemoteRead = keyof typeof READ_RESULTS;
  * A workspace on a host, named by its qualified identity. It has no native
  * path: nothing here can be handed to Local or Cloud as a folder.
  */
-export type RemoteChange = "workspace.rename" | "workspace.setStatus" | "workspace.archive" | "workspace.restore" | "chats.rename";
+export type RemoteChange = "workspace.rename" | "workspace.setStatus" | "workspace.archive" | "workspace.restore" | "chats.rename" | "PTY_CREATE";
 
 export interface RemoteWorkspaceView {
   /** `remote://<host>/<workspace>`. */
@@ -448,7 +458,8 @@ export class RemoteHostBridge implements RemoteRouter {
   private epoch = 0;
   private closed = false;
   /** Computers whose connection dropped and that the app connects again by itself: what is shown of them stays. */
-  private readonly kept = new Set<string>();
+  private readonly kept = new Map<string, number>();
+  private readonly listingOwner = crypto.randomUUID();
   /** Moved on by every report: a host list asked for before a newer report is older than it. */
   private reports = 0;
   /** Each host's connection and grant revision, moved on whenever main reports either changed, or the host gone. */
@@ -534,17 +545,16 @@ export class RemoteHostBridge implements RemoteRouter {
   readonly terminals = new RemoteTerminals(this);
   /** Which files a message came with. */
   private readonly messageFiles = new RemoteMessageFiles();
-  /** The files that go to a computer before the message that names them. */
+  /** The files of the message boxes. */
   readonly attachments = new RemoteAttachments({
     connected: hostId => this.connectedHost(hostId),
-    attach: async (target, piece) => {
-      const answer = await this.operate({ kind: "workspace", ...target }, "chats.attach", piece);
-      if (!answer.ok) throw refusedBy(answer);
-      // Access changed meanwhile: what it returned was dropped.
-      if (answer.result === undefined) throw new RemoteRefusedError("host-changed");
-      return answer.result as AttachmentProgress;
+    name: hostId => this.hosts.get(hostId)?.name,
+    // A box's folder says more than its workspace, and main takes nothing else.
+    files: async ({ hostId, workspaceId }, action) => {
+      const { epoch } = this, answer = await this.deps.commands.files({ hostId, workspaceId }, action);
+      if (!answer.ok || !this.live() || this.epoch !== epoch) throw new RemoteRefusedError(answer.ok ? "feature-off" : answer.reason ?? "refused");
+      return answer.result;
     },
-    detach: (target, attachmentId) => this.operate({ kind: "workspace", ...target }, "chats.detach", { attachmentId }),
     has: async (target, attachmentId) => {
       try {
         (await this.prepareRead("chats.attachment", target.hostId, { kind: "workspace", ...target }, { attachmentId, offset: 0, maxBytes: 1 }))();
@@ -560,7 +570,7 @@ export class RemoteHostBridge implements RemoteRouter {
     hidden: (hostId, key) => this.focused.get(hostId)?.has(key) === false,
     now: () => this.deps.now?.() ?? Date.now(), files: this.messageFiles,
   });
-  private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId) });
+  private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId), files: this.messageFiles });
   /** What was taken back here, by the number that undoes it. */
   private readonly rewound = new Map<string, { chatKey: string; messages: number }>();
   private readonly saved = new RemoteSavedChats(async (chatKey, page) => {
@@ -577,8 +587,9 @@ export class RemoteHostBridge implements RemoteRouter {
     connected: hostId => this.connectedHost(hostId),
     list: (hostId, archived) => this.listed(hostId, archived),
     offers: async hostId => {
-      const listed = await this.deps.commands.operations(hostId);
-      return { operations: hostOffers(listed), archiveDetails: takesRevision(listed, "workspace.archive", 2) };
+      const listed = await this.deps.commands.operations(hostId), operations = hostOffers(listed), pairing = this.hosts.get(hostId)?.pairing;
+      if (pairing !== undefined && this.deps.menus?.keepPages(pairing, operations.has("previews.open"))) notifyRemoteRouter();
+      return { operations, archiveDetails: takesRevision(listed, "workspace.archive", 2), runsCommands: takesRevision(listed, "PTY_CREATE", 2) };
     },
     source: row => this.sourceOf(row.key),
     updatedAt: (hostId, workspaceId) => Math.max(0, ...(this.content(hostId)?.workspaces[workspaceId]?.chats ?? []).map(chat => chat.updatedAt)),
@@ -598,10 +609,25 @@ export class RemoteHostBridge implements RemoteRouter {
     last: hostId => this.deps.menus?.agents(this.hosts.get(hostId)?.pairing ?? ""),
     keep: (hostId, list) => { const host = this.hosts.get(hostId); if (host) this.deps.menus?.keepAgents(host.pairing, list); },
   });
+  /** Whether pages that run there open here, as that computer said last. It says so each time it connects. Undefined: no such computer is known yet. */
+  opensPages(value: unknown): boolean | undefined {
+    let target: RemoteWorkspaceTarget | null = null;
+    try { target = remoteTargetForValue(value); } catch { /* Malformed: no host. */ }
+    if (!target) return false;
+    const host = this.hosts.get(target.hostId);
+    return host && !!this.deps.menus?.pages(host.pairing);
+  }
+  /** What runs in a workspace there and answers as a page does. */
+  async previewServers(folder: string): Promise<readonly PreviewServer[]> {
+    const target = workspaceTarget(folder);
+    return (await this.prepareRead("previews.servers", target.hostId, { kind: "workspace", ...target }))().servers;
+  }
   /** Whether that computer takes files with a message, as it said last. */
   takesFiles(hostId: string): boolean { return !!this.deps.menus?.files(this.hosts.get(hostId)?.pairing ?? ""); }
+  /** As it says now. Throws where it gave no answer, which isn't a no. */
   async readTakesFiles(hostId: string): Promise<boolean> {
     const pairing = this.hosts.get(hostId)?.pairing, listed = await this.deps.commands.operations(hostId);
+    if (!listed.ok && listed.reason !== "not-available") throw new RemoteRefusedError(listed.reason ?? "refused");
     if (pairing === undefined || !listed.ok) return this.takesFiles(hostId);
     const files = takesRevision(listed, "chats.attach", 1);
     this.deps.menus?.keepFiles(pairing, files);
@@ -618,6 +644,7 @@ export class RemoteHostBridge implements RemoteRouter {
       if (!answer.ok || !this.live() || this.epoch !== epoch) throw new RemoteRefusedError(answer.ok ? "feature-off" : answer.reason ?? "refused");
       return answer.result;
     },
+    lookUp: (chatKey, files) => recallSources(this.attachments, chatTarget(chatKey).target, files),
     files: async (chatKey, operationIds) => {
       const { target } = chatTarget(chatKey);
       return this.messageFiles.of(this.panelHost(remoteWorkspaceKey(target)), operationIds);
@@ -865,9 +892,12 @@ export class RemoteHostBridge implements RemoteRouter {
       const turnId = message.kind === "event" ? (message.event as RemoteChatEvent).turnId : undefined;
       // Not for each word an agent writes.
       if (!turnId || before?.live[turnId]?.done !== content.live[turnId]?.done) activityMoved();
-      const ended = turnId ? content.live[turnId] : undefined;
-      if (ended?.done && ended.done !== "cancelled" && !before?.live[turnId!]?.done)
-        this.deps.chatFinished?.(remoteScopedId({ hostId, workspaceId: ended.workspaceId }, ended.chatId));
+      const turn = turnId ? content.live[turnId] : undefined;
+      if (turn && turnId && !before?.live[turnId]?.done && before?.live[turnId]?.done !== turn.done) {
+        const key = remoteScopedId({ hostId, workspaceId: turn.workspaceId }, turn.chatId);
+        if (!turn.done) this.deps.chatStarted?.(key);
+        else if (turn.done !== "cancelled") this.deps.chatFinished?.(key, turn.done === "end_turn" ? "done" : "failed");
+      }
       if (outcome.kind !== "applied") return;
       // The host sends a snapshot instead of what this window missed.
       if (message.kind === "sync") {
@@ -893,6 +923,9 @@ export class RemoteHostBridge implements RemoteRouter {
         if (event.kind === "done" || event.kind === "message") this.rows.worked(hostId, event.workspaceId);
         this.transcripts.receive(hostId, event);
         const chatKey = remoteScopedId({ hostId, workspaceId: event.workspaceId }, event.chatId);
+        // A Mac records the reason outside Local's change cursor. Reread the
+        // opening prompt even if none of its stored text changed.
+        if (event.kind === "done" && event.interruption) this.stored.forgetChat(chatKey);
         this.queues.event(chatKey, event);
         this.chatAgents.event(chatKey, event.kind);
         this.changed(hostId, event);
@@ -1070,6 +1103,7 @@ export class RemoteHostBridge implements RemoteRouter {
     }
     this.watchBackgroundFiles();
     this.rows.access(hostId, removed);
+    if (changed.length || removed.length) notifyRemoteRouter();
     promptsMoved();
   }
 
@@ -1088,6 +1122,10 @@ export class RemoteHostBridge implements RemoteRouter {
     if (message.kind === "prompts") {
       const { kind: _, hostId, workspaceId, chatId, ...device } = message;
       if (this.live() && this.hosts.has(hostId)) this.queues.device(remoteScopedId({ hostId, workspaceId }, chatId), device);
+      return;
+    }
+    if (message.kind === "file") {
+      if (this.live() && this.hosts.has(message.hostId)) this.attachments.told(message);
       return;
     }
     if (message.kind === "focus") {
@@ -1143,7 +1181,8 @@ export class RemoteHostBridge implements RemoteRouter {
         if (after?.savesHistory && !before?.savesHistory && after.connected) back.push(hostId);
         continue;
       }
-      this.revisions.set(hostId, (this.revisions.get(hostId) ?? 0) + 1);
+      const previousRevision = this.revisions.get(hostId) ?? 0;
+      this.revisions.set(hostId, previousRevision + 1);
       changed.push(hostId);
       if (after?.connected) back.push(hostId);
       for (const held of this.connections.values()) if (held.hostId === hostId) held.connection.close();
@@ -1158,7 +1197,7 @@ export class RemoteHostBridge implements RemoteRouter {
         continue;
       }
       if (before?.connected && after?.reconnects && !after.unconfirmed && this.streams.has(hostId) && sameAccess({ ...before, connected: after.connected }, after)) {
-        this.kept.add(hostId);
+        this.kept.set(hostId, previousRevision);
         continue;
       }
       this.unfollow(hostId);
@@ -1183,7 +1222,10 @@ export class RemoteHostBridge implements RemoteRouter {
       else { this.agentLists.forget(hostId); this.chatAgents.forget(hostId); }
     }
     this.watchBackgroundFiles();
-    for (const hostId of back) this.reread(hostId);
+    for (const hostId of back) {
+      this.reread(hostId);
+      this.attachments.connected(hostId);
+    }
     if (changed.length || rowsMoved) this.rows.hostsChanged(changed);
   }
 
@@ -1278,6 +1320,17 @@ export class RemoteHostBridge implements RemoteRouter {
     } catch {
       return false;
     }
+  }
+
+  /** Only a temporary disconnect with the very same grant can retain the old names. */
+  fileListKey(folder: string): string | undefined {
+    let hostId: string;
+    try { hostId = workspaceTarget(folder).hostId; } catch { return; }
+    const host = this.hosts.get(hostId);
+    if (!host || host.noAccess || host.takenOff || host.unconfirmed || host.state === "access-revoked") return;
+    const held = this.kept.get(hostId);
+    if (!this.connected(folder) && (held === undefined || !this.content(hostId))) return;
+    return JSON.stringify([this.listingOwner, this.epoch, folder, held ?? this.revisions.get(hostId), this.workspaceRevisions.get(folder)]);
   }
 
   accessKey(value: unknown): string {
@@ -1397,6 +1450,7 @@ export class RemoteHostBridge implements RemoteRouter {
       },
       withFiles: messages => this.messageFiles.on(panel, messages),
       sentFile: attachmentId => this.attachments.source(attachmentId),
+      keptFile: (attachmentId, offset, maxBytes) => this.attachments.read(target, attachmentId, offset, maxBytes),
       supports: async (operation, revision) => {
         current();
         const answer = await connection.supports(operation, revision);
@@ -1563,6 +1617,8 @@ export class RemoteHostBridge implements RemoteRouter {
     const target = targetOf(destination), host = target && this.hosts.get(target.hostId);
     if (!this.live() || !host || host.expired) return null;
     const { hostId, workspaceId } = target;
+    // An older host would open an ordinary terminal and leave the command out.
+    if (operation === "PTY_CREATE" && !this.rows.runsCommands(hostId)) return null;
     const repositoryId = this.rows.offered(hostId, workspaceId, operation), needed = remoteOperationCapability(operation);
     if (!repositoryId || !needed || !host.grant.repositories[repositoryId]?.includes(needed)) return null;
     return this.connectedHost(hostId) ? "yes" : "not-connected";
@@ -1601,7 +1657,9 @@ export class RemoteHostBridge implements RemoteRouter {
 
   async restoreWorkspace(key: string): Promise<RemoteWorkspaceRestoreResult> {
     const target = workspaceTarget(key);
-    const result = await this.followed(target, "workspace.restore", {}, RemoteWorkspaceRestoreResultSchema);
+    const listed = await this.deps.commands.operations(target.hostId).catch(() => ({ ok: false }));
+    const includeSetup = ["workspace.restore", "workspace.setupInfo", "workspace.rerunSetup"].every(op => takesRevision(listed, op, 2));
+    const result = await this.followed(target, "workspace.restore", includeSetup ? { includeSetup: true } : {}, RemoteWorkspaceRestoreResultSchema);
     this.rows.restored(target.hostId, target.workspaceId, result.branch);
     return result;
   }

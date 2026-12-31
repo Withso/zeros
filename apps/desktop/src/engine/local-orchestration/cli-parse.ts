@@ -1,3 +1,4 @@
+import { localDriveEnabled } from "../drive/availability";
 import {
   LOCAL_CALL_COMMANDS,
   LOCAL_WORKSPACE_STATUSES,
@@ -113,10 +114,6 @@ const commands: Record<LocalCallCommand, CommandHelp> = {
   "card.answer": { usage: "card answer <card> (--option ID | --answers JSON | --text TEXT | --deny)", description: "Answer a pending card. Permission approvals obey the mode guard; first answer wins.", flags: ["--option", "--answers", "--text", "--deny"], operand: "card" },
   link: { usage: "link <chat|workspace>", description: "Get a navigation-only link for a visible chat or workspace.", flags: [], operand: "target" },
 };
-
-export function localDriveEnabled(env: Readonly<Record<string, string | undefined>> = process.env) {
-  return env.ZEROS_DRIVE_ENABLED === "1" && env.ZEROS_HOST_PROFILE === undefined;
-}
 
 export function localCliHelp(topic?: LocalCallCommand | Group, drive = localDriveEnabled()): string {
   const lines = ["Zeros Local CLI — coordinate agents in Personal Local workspaces.", ""];

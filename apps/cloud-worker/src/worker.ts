@@ -39,7 +39,7 @@ import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
 import { checkoutFailureOf, cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
 import { fetchPlannedSubmodules } from "./workspace/submodules";
-import { setupNotice, setupOutput } from "./workspace/setup-notices";
+import { setupNotice, setupOutput, setupDetails } from "./workspace/setup-notices";
 import { WorkspaceSetup, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
 import { SyncService } from "./workspace/sync-service";
@@ -59,6 +59,7 @@ import { configureGitIdentity } from "./credentials/git-identity";
 import { commandRunner } from "./workspace/commands";
 import { Terminals, type TerminalPeople, withoutApi } from "./terminals/service";
 import { TERMINAL_CLIENT_FRAME_TYPES } from "@zeros/protocol/cloud-v2-terminal";
+import { TERMINAL_COMMANDS_CAPABILITY } from "@zeros/protocol/terminal-command";
 import { DIRECT_GITHUB_CAPABILITY, DIRECT_READ_REFUSED_CODE, DirectGithubPrReadParamsSchema, isDirectGithubFrame, isDirectReadFrame } from "@zeros/protocol/cloud-v2-reads";
 import { readDirectGithubPr } from "./github/direct-pr-read.js";
 import { ClosedFailure, classOf, closedFailure, errorCode, failureLine, tagged } from "./sharing/closed-failure";
@@ -1146,7 +1147,7 @@ export class CloudWorker {
           }
         }
         return reply;
-      }, (chatId, version) => this.history?.acknowledgeChatEdit(chatId, version));
+      }, (chatId, version) => this.history?.acknowledgeChatEdit(chatId, version), config.botParent?.chatId);
       const inbox = this.promptInbox;
       if (config.botParent) inbox.resume("parent-configuration");
       // The negotiated cadence applies from the inbox's first poll, not from the next configuration.
@@ -1357,7 +1358,9 @@ export class CloudWorker {
               return terminals!.output({ ...request, ...(source === "auto" ? {} : { kind: source }), ...(userId ? { userId } : {}) });
             }
             const output = await setupOutput(setups(), request.maxLines, scope.several);
-            return output && { terminalId: "setup", ...output, lines: output.lines.map(line => application.text(line)) };
+            const details = await setupDetails(setups(), scope.several);
+            return { terminalId: "setup", lines: output?.lines.map(line => application.text(line)) ?? [],
+              truncated: output?.truncated ?? false, setup: details };
           }, diff: request => workspace!.git.agentDiff(request),
           ...(this.localCommandsEnabled && this.options.transport.localCommand ? { localCommands: { checkout: scope.root, reason: this.localCommandReason,
             run: (command, signal) => {
@@ -1384,7 +1387,7 @@ export class CloudWorker {
         this.options.transport.reportFirstWords?.(deliveryId);
       };
       agents.reportPlanUsage = reading => this.options.transport.reportPlanUsage?.(reading);
-      if (!config.botParent) agents.setupNotice = previous => setupNotice(setups(), previous, scope.several);
+      if (!config.botParent) agents.setupNotice = (previous, first) => setupNotice(setups(), previous, scope.several, first);
       agents.instructions = () => workspaceAgentInstructions(scope, entry => (entry.checkoutPath === scope.workspace.checkoutPath ? workspace
         : repositories.get(entry.repository.toLowerCase())?.service)?.agentInstructionContext());
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),
@@ -1483,6 +1486,7 @@ export class CloudWorker {
       void setup?.reportCurrent();
       for (const entry of repositories.values()) void entry.setup?.reportCurrent();
       if (!config.botParent && !this.options.runtimeResume) {
+        for (const entry of repositories.values()) entry.setup?.planStart(entry.createdBranch || restored);
         asStarter(() => setup!.start(this.initialSetupNeeded || restored));
       }
       // Each other repository's setup runs in its own folder after the first's, one at a time.
@@ -2000,7 +2004,7 @@ export class CloudWorker {
     return createMessage({ type: "ENGINE_READY", source: "engine", version: "0.0.0", root: "", framework: "cloud", port: 0,
       protocolVersion: PROTOCOL_VERSION, minProtocolVersion: MIN_SUPPORTED_PROTOCOL, instanceId: this.instanceId,
       capabilities: [...(this.reviews?.enabled ? ["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY] : []), CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, SYNC_CAPABILITY, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY,
-        MCP_SERVER_OUTPUT_CAPABILITY, ...(this.directGithubEnabled ? [DIRECT_GITHUB_CAPABILITY] : [])] });
+        MCP_SERVER_OUTPUT_CAPABILITY, TERMINAL_COMMANDS_CAPABILITY, ...(this.directGithubEnabled ? [DIRECT_GITHUB_CAPABILITY] : [])] });
   }
   private async touchCheckout(): Promise<void> {
     await this.checkoutRefresh?.touch();

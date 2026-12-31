@@ -3,6 +3,7 @@ import { chmod, copyFile, mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { AgentInstallError, agentExecutable, digestOf, installAgent, installedReleases, type InstallFailure } from "./agent-install";
 import { githubCliReleases, type AgentRelease } from "./agent-releases";
+import { noSpaceLeft } from "./file-problem";
 
 /** When it is fetched by itself: soon after the start, and after a download that failed, each time after twice as long. */
 const FIRST_MS = 60_000, AGAIN_MS = 60 * 60_000, LONGEST_MS = 24 * 60 * 60_000;
@@ -56,7 +57,7 @@ export class HostGithubCli {
       this.failed = null;
       return null;
     } catch (error) {
-      const failure = error instanceof AgentInstallError ? error.failure : (error as NodeJS.ErrnoException).code === "ENOSPC" ? "no-space" : "failed";
+      const failure = error instanceof AgentInstallError ? error.failure : noSpaceLeft(error) ? "no-space" : "failed";
       if (failure !== "cancelled") (this.options.log ?? console.error)(`GitHub's gh was not installed: ${failure}`);
       this.failed = { failure, at: Date.now(), times: (this.failed?.times ?? 0) + 1 };
       return failure;

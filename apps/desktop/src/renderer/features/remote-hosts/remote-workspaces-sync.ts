@@ -1,11 +1,9 @@
-// Installs remote workspace routing only while the internal feature is
-// effectively on (staff role AND the flag), and asks Electron main to turn it
-// on for this window. Main decides: it admits only the app window's current
+// Install routing only when the server grants this account access. Electron
+// independently admits only the app window’s current
 // document for an account it entitles, and refuses every remote_hosts_* call
 // and closes every session otherwise. Turning it off uninstalls the router first, so a
 // remote id falls back to the gate 0 refusal and never to Local or Cloud.
 import { createElement, useEffect, useSyncExternalStore } from "react";
-import { isInternalFeatureActive } from "../settings/internal-features";
 import { visibleRemoteChats } from "./remote-chat-focus";
 import { MachinePermissionPrompt } from "../settings/machine-permission-prompt";
 import { toast } from "../../shared/ui/primitives/elements";
@@ -25,7 +23,7 @@ import { useWorkspaceStore } from "../../state/workspace-store";
 import { forgetTyped, retainCreates } from "./remote-create-here";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
-import { noteChatsFinished } from "../agent/chat-unread";
+import { chatUnreadState, forgetChatUnread, noteChatsFinished } from "../agent/chat-unread";
 import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats, nameSavedRemoteWorkspaces } from "./open-remote-workspace";
 import { computersActive, useComputersActive, useComputersRefused } from "./computers-gate";
 
@@ -43,6 +41,7 @@ export const nativeRemoteHostCommands: RemoteHostCommands = {
   operate: (hostId, operation, destination, params) =>
     nativeInvoke<CallResult>("remote_hosts_operate", { hostId, operation, destination, params }),
   prompts: (chat, action) => nativeInvoke<CallResult>("remote_hosts_prompts", { ...chat, action }),
+  files: (place, action) => nativeInvoke<CallResult>("remote_hosts_files", { ...place, action }),
   history: action => nativeInvoke<CallResult>("remote_hosts_history", { ...action }),
   answer: (hostId, answer, response) => nativeInvoke<CallResult>("remote_hosts_answer", { hostId, answer, response }),
   handout: (askId, yes, always) => nativeInvoke<CallResult>("remote_hosts_handout", { askId, yes, ...(always && { always }) }),
@@ -69,7 +68,7 @@ export const nativeRemotePairingCommands: RemotePairingCommands = {
 
 
 export function reportRemoteWorkspacesGate(enabled: boolean): Promise<{ enabled: boolean }> {
-  const focus = enabled && isInternalFeatureActive("remoteChatFocus") ? visibleRemoteChats() : undefined;
+  const focus = enabled ? visibleRemoteChats() : undefined;
   return nativeInvoke<{ enabled: boolean }>("remote_hosts_feature", {
     enabled, ...(focus && { focus, hidden: document.visibilityState === "hidden" }),
   });
@@ -96,7 +95,8 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
 };
 
 /** `local`: a separate host on this Mac itself, which the app attaches without asking. */
-export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "paused" | "historyProhibited" | "organizationId" | "noAccess" | "takenOff"> & { local?: true };
+export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "paused" | "historyProhibited" | "organizationId" | "noAccess" | "takenOff"> &
+  Partial<Pick<RemoteHostView, "cause" | "state" | "recovering" | "lastSeen" | "retryAt" | "expired">> & { local?: true };
 const empty: readonly RemoteMachine[] = [];
 let machines = empty;
 const machineListeners = new Set<() => void>();
@@ -138,14 +138,18 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     commands: runtime.commands,
     menus: new RemoteMenus(savedHere()),
     active: () => live && runtime.active(),
-    chatFinished: chatKey => noteChatsFinished([chatKey]),
+    chatStarted: chatKey => {
+      if (chatUnreadState(chatKey) === "failed") forgetChatUnread([chatKey]);
+    },
+    chatFinished: (chatKey, ending) => noteChatsFinished([chatKey], new Set(ending === "failed" ? [chatKey] : [])),
     hostsChanged(listed) {
       const hosts = [...listed];
       if (activeRemoteHostBridge() !== bridge) return;
       retainCreates(new Set(hosts.map(host => host.hostId)));
-      machines = hosts.map(({ hostId, pairing, name, connected, reconnects, paused, historyProhibited, organizationId, noAccess, takenOff, carrier }) =>
+      machines = hosts.map(({ hostId, pairing, name, connected, reconnects, paused, historyProhibited, organizationId, noAccess, takenOff, carrier, cause, state, recovering, lastSeen, retryAt, expired }) =>
         ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(paused && { paused }), ...(historyProhibited && { historyProhibited }), ...(noAccess && { noAccess }), ...(takenOff && { takenOff }),
-          ...(carrier === "local" && { local: true as const }) }));
+          ...(state && { state }), ...(cause && { cause }), ...(recovering && { recovering }), ...(retryAt !== undefined && { retryAt }),
+          ...(lastSeen !== null && { lastSeen }), ...(expired && { expired }), ...(carrier === "local" && { local: true as const }) }));
       for (const listener of machineListeners) listener();
     },
   });

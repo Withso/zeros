@@ -8,11 +8,8 @@ import { portFree } from "../dev-ports.mjs";
 export async function databaseCommand(workspace, ports, repositoryRoot, action, details = {}) {
   const input = { ...details, action, owner: workspace.state.owner, instanceId: workspace.state.instanceId, port: ports.database,
     migrationUrl: databaseUrl(workspace, ports.database, "migration"), runtimeUrl: databaseUrl(workspace, ports.database) };
-  // The seed changes a staff role, and what that does to access depends on this switch: as the running stack has it.
-  const plans = workspace.state.cloudSwitches?.ORGANIZATION_PLANS_ENABLED;
-  const env = { ...systemEnvironment(), ...(plans === undefined ? {} : { ORGANIZATION_PLANS_ENABLED: plans }) };
   const output = await run(process.execPath, [path.join(repositoryRoot, "scripts/dev-environment/database.mjs")], {
-    cwd: repositoryRoot, env, input: JSON.stringify(input), timeout: 180_000, label: `Development database ${action}`,
+    cwd: repositoryRoot, env: systemEnvironment(), input: JSON.stringify(input), timeout: 180_000, label: `Development database ${action}`,
   });
   try { return JSON.parse(output.split("\n").at(-1)); }
   catch { throw new Error("Invalid development database result"); }

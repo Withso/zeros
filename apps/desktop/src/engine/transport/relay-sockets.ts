@@ -6,7 +6,7 @@ import type { Pass } from "@zeros/protocol/relay/passes";
 import type { RelayChildLink } from "./relay-child";
 import { preparePrivateSocket, assertPrivateSocket } from "./remote-host";
 import {
-  connectorReply, controlHello, dataHello, relayChannels, relayStreams, keyOf, localFrames, packetRoute, records, RelayRestoreRefused, RelayPassLimit, type HeldPair,
+  connectorReply, controlHello, dataHello, relayChannels, relayRequestLimit, relayStreams, keyOf, localFrames, packetRoute, records, RelayRestoreRefused, RelayPassLimit, type HeldPair,
   sendLocal, sendPacket, streamInfo, type StreamInfo,
 } from "./relay-link";
 import { type HostRelayEnvironment } from "@zeros/protocol/relay/environments";
@@ -15,6 +15,8 @@ export interface EngineStream {
   readonly info: Readonly<StreamInfo>;
   readonly closed: boolean;
   readonly bufferedAmount?: number;
+  /** Bytes that were sent and haven't left this computer yet, as far as its connector knows. */
+  readonly onTheWay?: number;
   send(packet: Uint8Array): void;
   /** After verifying the device or invitation. Only pairing in a larger room also returns its live pass count. */
   promote(stage: "pairing-verified" | "admitted"): Promise<number | void>;
@@ -46,7 +48,6 @@ type Question = {
   reject(error: Error): void;
   timer: NodeJS.Timeout;
 };
-const MAX_QUESTIONS = 32;
 const offline = () => new Error("relay-connector-offline");
 const matches = (a: string, b: string) => timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
@@ -54,7 +55,7 @@ const matches = (a: string, b: string) => timingSafeEqual(Buffer.from(a), Buffer
 export class HostRelaySockets {
   private readonly listeners: Server[] = [];
   private readonly sockets = new Set<Duplex>();
-  private readonly streams = new Map<string, { socket: Duplex; info: StreamInfo }>();
+  private readonly streams = new Map<string, { socket: Duplex; info: StreamInfo; arrived(records: number): void }>();
   private readonly questions = new Map<string, Question>();
   private control?: { socket: Duplex; dataToken: string; epoch: number; recovery: boolean; many: boolean; manyPasses: boolean };
   private running = false;
@@ -129,6 +130,7 @@ export class HostRelaySockets {
       }
       const reply = connectorReply.parse(value);
       if (reply.kind === "pace") return this.options.slow?.(reply.slow);
+      if (reply.kind === "arrived") return this.streams.get(keyOf(reply))?.arrived(reply.records);
       const question = this.questions.get(reply.id);
       if (!question) throw offline();
       this.questions.delete(reply.id);
@@ -167,19 +169,26 @@ export class HostRelaySockets {
         clearTimeout(deadline);
         const route = Object.freeze(streamInfo.parse(metadata));
         info = route;
-        this.streams.set(key, { socket, info: route });
+        const sent: number[] = [];
+        let onTheWay = 0;
+        this.streams.set(key, { socket, info: route, arrived: count => { for (const bytes of sent.splice(0, count)) onTheWay -= bytes; } });
         let promoted = false;
         handler = this.options.accept({
           info: route,
           get bufferedAmount() { return socket.writableLength; },
+          get onTheWay() { return onTheWay; },
           get closed() { return socket.destroyed || socket.writableEnded; },
           // Budget spans all sockets, including writes smaller than each
           // socket's high-water mark. Wake the pump on every completion.
-          send: bytes => sendPacket(socket, route, bytes, () => handler?.drain?.()),
+          send: bytes => {
+            sendPacket(socket, route, bytes, () => handler?.drain?.());
+            sent.push(bytes.byteLength);
+            onTheWay += bytes.byteLength;
+          },
           promote: async stage => {
             if (socket.destroyed || socket.writableEnded || this.control !== control || promoted ||
               (stage === "pairing-verified" ? route.scope !== "pairing" : route.scope !== "session")) throw offline();
-            if (this.questions.size >= MAX_QUESTIONS) throw offline();
+            if (this.questions.size >= relayRequestLimit(control.manyPasses, false)) throw offline();
             promoted = true;
             const answer = await this.ask({ kind: stage, stream: route.stream, generation: route.generation });
             if (socket.destroyed || socket.writableEnded || this.control !== control) throw offline();
@@ -197,8 +206,7 @@ export class HostRelaySockets {
 
   private async ask(command: { kind: string; [key: string]: unknown }) {
     const c = this.control;
-    const limit = c?.manyPasses && command.kind !== "revoke" ? MAX_QUESTIONS - 1 : MAX_QUESTIONS;
-    if (!c || c.socket.destroyed || this.questions.size >= limit) throw offline();
+    if (!c || c.socket.destroyed || this.questions.size >= relayRequestLimit(c.manyPasses, command.kind === "revoke")) throw offline();
     const id = randomUUID();
     return new Promise<Answer>((resolve, reject) => {
       const timer = setTimeout(() => {

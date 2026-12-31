@@ -13,6 +13,7 @@
 //   • Restore adapts the path/branch (occupied / checked-out-elsewhere / deleted)
 //     and can leave checkpoint conflicts — both are surfaced.
 
+import { forgetSetupFailureAcknowledgement } from "./setup-failure-acknowledgements";
 import { projectGroupLookup } from "./project-identity";
 import { Button } from "../shared/ui/primitives/button";
 import { createElement, Fragment, useCallback, type ReactNode } from "react";
@@ -27,6 +28,8 @@ import {
   workspaceGet,
   workspaceLifecycleStatus,
   workspaceRestore,
+  workspaceRerunSetup,
+  workspaceSetupInfo,
   workspaceRecover,
   type RestoreResult,
   type Workspace,
@@ -37,6 +40,7 @@ import { forgetChangesSnapshots } from "../shell/workbench/tabs/changes-snapshot
 import { forgetFileSearches } from "../shell/file-search/file-search-memory";
 import { forgetPrCachesForWorkspace } from "../shell/pr/pr-cache-forget";
 import { forgetReviewCachesForFolders } from "../features/code-review/review-cache-forget";
+import { leaveWorkspaceDownloads } from "../features/browser/tab-downloads";
 import { clearTerminalFolders } from "../shell/terminal/terminal-store";
 import { useTerminalPanelLayoutStore } from "../shell/terminal/terminal-panel-layout";
 import { useSessionsStore } from "../features/agent/sessions-store";
@@ -576,6 +580,7 @@ function commitConfirmedArchive(
   repoint = true,
 ): void {
   trackGitOp({ op: "workspace_archive", outcome: "ok" });
+  const projects = loadProjects();
   // Cascade an explicit archive. Each child needs its own eligibility check for automatic archive.
   for (const child of peekLiveWorkspaceUnion()) {
     if (!opts?.mergedPullRequest && child.parentWorkspaceId === original.id && !child.archivedAt) {
@@ -591,6 +596,7 @@ function commitConfirmedArchive(
     // decision; the whole renderer transition remains one React batch.
     detachWorkspaceRuntimeState(original, dispatch);
     commitWorkspaceArchived(archived);
+    leaveWorkspaceDownloads((folder) => workspaceOwnsFolder(original, folder, projects));
     archivedRowsForUndo.set(original.id, archived);
     clearWorkspaceArchiving(original.id);
     opts?.onArchived?.(archived);
@@ -1083,14 +1089,7 @@ async function restoreUndoneArchive(
       commitConfirmedRestore(archived, confirmed);
       clearWorkspaceArchiving(original.id);
     });
-    if (confirmed.conflicts.length || confirmed.adaptations.length) {
-      toast.warning(`Unarchived "${label}" with changes`, {
-        description: [
-          confirmed.conflicts.length ? `${confirmed.conflicts.length} file(s) have conflict markers.` : "",
-          ...confirmed.adaptations,
-        ].filter(Boolean).join(" "),
-      });
-    }
+    showRestoreFeedback(label, confirmed, true);
   } catch (err) {
     // A lost reply is not a failed restore: follow the engine's exact row,
     // as restoreWorkspaceWithFeedback does, until it is live or settled.
@@ -1098,7 +1097,7 @@ async function restoreUndoneArchive(
     // navigate again; a restore that stops short leaves the archive standing,
     // published (child workspaces too) as if the Unarchive never happened.
     if (isWorkspaceOpStillRunning(err)) {
-      watchTimedOutWorkspaceRestore(archived, label, undefined, (latest) => {
+      watchTimedOutWorkspaceRestore(archived, label, { undoInFlight: true }, (latest) => {
         // The watch hands over the row it settled on, so a renewed Archive
         // never depends on one more read succeeding.
         if (latest && latest.archivedAt != null) {
@@ -1181,7 +1180,7 @@ export function undoArchiveInFlight(
   if (!flight) return false;
   if (isRemoteDestinationValue(workspace.path)) {
     if (flight.desired === "live") opts?.onSettled?.();
-    else Object.assign(flight, { desired: "live", restoreOpts: opts, putBack: undefined });
+    else Object.assign(flight, { desired: "live", restoreOpts: { ...opts, undoInFlight: true }, putBack: undefined });
     return true;
   }
   if (flight.desired === "archived") {
@@ -1273,6 +1272,7 @@ type ConfirmedRestoreResult = Omit<RestoreResult, "workspace"> & {
 };
 
 interface RestoreFeedbackOptions {
+  undoInFlight?: boolean;
   label?: string;
   onSettled?: () => void;
   onRestored?: (res: ConfirmedRestoreResult) => void;
@@ -1316,17 +1316,41 @@ export function commitConfirmedRestoreWithFeedback(
   const label = opts?.label ?? original.branch;
   trackGitOp({ op: "workspace_restore", outcome: "ok" });
   commitConfirmedRestore(original, result, opts);
-  if (result.conflicts.length > 0) {
-    toast.warning(`Restored "${label}" with conflicts`, {
-      description: `${result.conflicts.length} file(s) have conflict markers — resolve them in the worktree.${result.adaptations.length ? " " + result.adaptations.join(" ") : ""}`,
-    });
-  } else if (result.adaptations.length > 0) {
-    toast.success(`Restored "${label}"`, {
-      description: result.adaptations.join(" "),
-    });
-  } else {
-    toast.success(`Restored "${label}"`);
-  }
+  showRestoreFeedback(label, result, opts?.undoInFlight);
+}
+
+function showRestoreFeedback(label: string, result: ConfirmedRestoreResult, undoInFlight = false): void {
+  const { conflicts, adaptations, setupRestoreId, workspace } = result;
+  const changed = !!(conflicts.length || adaptations.length);
+  if (undoInFlight && !changed && !setupRestoreId) return;
+  if (setupRestoreId) forgetSetupFailureAcknowledgement(workspace.id);
+  const description = [
+    conflicts.length && (undoInFlight ? `${conflicts.length} file(s) have conflict markers.`
+      : `${conflicts.length} file(s) have conflict markers — resolve them in the worktree.`),
+    ...adaptations,
+    setupRestoreId && "Files made by the setup script, such as installed packages, weren't kept.",
+  ].filter(Boolean).join(" ");
+  let used = false;
+  const options = {
+    description,
+    ...(setupRestoreId && {
+      id: `restore-setup-${workspace.id}`,
+      action: {
+        label: "Run setup again",
+        onClick: () => {
+          if (used || isWorkspaceArchiving(workspace.id)) return;
+          used = true;
+          void workspaceRerunSetup({ workspaceId: workspace.id, setupRestoreId }).catch(() => {
+            // Setup reports the result. An archived or retired workspace has no tab to update.
+          });
+        },
+      },
+    }),
+  };
+  if (undoInFlight && changed) toast.warning(`Unarchived "${label}" with changes`, options);
+  else if (conflicts.length) toast.warning(`Restored "${label}" with conflicts`, options);
+  else if (description) toast.success(`Restored "${label}"`, options);
+  else toast.success(`Restored "${label}"`);
 }
 
 function inferredRestoreResult(
@@ -1412,9 +1436,16 @@ function watchTimedOutWorkspaceRestore(
       });
     } else {
       commitConfirmedRestore(workspace, result, opts);
-      toast.success(`Restored "${label}"`, {
-        description: result.adaptations.join(" ") || undefined,
-      });
+      if (archiveFlights.get(current.id)?.desired === "archived") {
+        finish(current);
+        return true;
+      }
+      if (workspace.archivedAt != null && current.placement !== "cloud" && current.setupState == null) {
+        void workspaceSetupInfo({ workspaceId: current.id, omitLog: true }).then(info => {
+          if (!isWorkspaceArchiving(current.id))
+            showRestoreFeedback(label, { ...result, setupRestoreId: info.setupRestoreId }, opts?.undoInFlight);
+        }).catch(() => showRestoreFeedback(label, result, opts?.undoInFlight));
+      } else showRestoreFeedback(label, result, opts?.undoInFlight);
     }
     finish(current);
     return true;

@@ -19,11 +19,11 @@ import {
   type BotSummary,
 } from "../../platform/cloud-bots";
 import { getCloudProjects, type CloudProjects } from "../../platform/cloud-github-levels";
-import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
+import { isFeatureEnabled } from "../../config/release-channel";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { cloudOrganizationConnectionsCache, readCloudOrganizationConnections } from "../settings/cloud-provider-connection";
-import { useInternalFeatureActive, useIsInternalUser } from "../settings/internal-features";
+import { useInternalFeatureActive } from "../settings/internal-features";
 import { settingsOwnerKey } from "../settings/settings-scope";
 import { ControlPlaneError } from "../team/control-plane";
 import { cloudOrganizationFor } from "../team/cloud-owner";
@@ -32,7 +32,7 @@ import { forgetBotEdits } from "./bot-edits";
 import { forgetRefusedFiles } from "./bot-files";
 import { discardPendingSend, forgetPendingSends } from "./bot-send";
 import { forgetStops } from "./bot-stop";
-import { botsOffered, fitChoice, isDisconnected, isRefused, missingBotAgent, modelsDiffer, type ModelChoice } from "./bots-model";
+import { fitChoice, isDisconnected, isRefused, missingBotAgent, modelsDiffer, type ModelChoice } from "./bots-model";
 import { forgetBotsScope } from "./bots-nav";
 
 export interface BotsScope {
@@ -41,7 +41,7 @@ export interface BotsScope {
 }
 
 export function useBotsOffered(): boolean {
-  return botsOffered(CHANNEL, useIsInternalUser(), useInternalFeatureActive("bots"));
+  return useInternalFeatureActive("bots");
 }
 
 /** A Personal Cloud owner keeps their history when Pro ends. */

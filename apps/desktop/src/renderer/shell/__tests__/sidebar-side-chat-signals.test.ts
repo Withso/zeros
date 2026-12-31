@@ -29,7 +29,7 @@ const inputs = rowAttributes.properties.flatMap((attribute) =>
   ts.isJsxAttribute(attribute) && inputNames.has(attribute.name.getText(sidebar))
     ? [attribute.getText(sidebar).replace(/=\{([\s\S]*)\}$/, ": ($1)")]
     : []);
-const signalNames = new Set(["liveTurn", "remoteTurn", "compacting", "activity", "working", "awaitingKind", "unread", "remoteUnread", "rowStatus"]);
+const signalNames = new Set(["liveTurn", "remoteTurn", "compacting", "activity", "ownWorking", "working", "awaitingKind", "unread", "remoteUnread", "rowStatus"]);
 const statements = rowFunction.body!.statements.filter((statement) =>
   ts.isVariableStatement(statement) &&
   statement.declarationList.declarations.some((declaration) => signalNames.has(declaration.name.getText(row))));

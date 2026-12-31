@@ -1,9 +1,10 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import type { IPty } from "node-pty";
-import type { IsolatedPty } from "./terminals";
+import type { IsolatedPty, ShellCommand } from "./terminals";
 import type { WorkspaceCommand } from "./text-turns";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { commandShellLaunch, shellQuote } from "@zeros/protocol/terminal-command-shell";
 
 // Only for private, disposable checkouts. Deny sockets and special
 // files, hard links and nested filesystems before exposing a writable mount.
@@ -30,6 +31,13 @@ export function checkout(root: string) {
 /** What a limited terminal says first. windows-terminal.cs has the same words. */
 export const LIMITED_TERMINAL = "This terminal is limited to this workspace, without Git and the network.";
 
+/** Bash as a limited terminal starts it, for a line that a shell reads. */
+export function limitedBash(command?: ShellCommand, stopKey = false): string {
+  const args = ["--noprofile", "--norc", "-i"];
+  const { file, args: all } = command ? commandShellLaunch("/bin/bash", args, command.text, command.token, { stopKey })! : { file: "/bin/bash", args };
+  return [file, ...all].map(shellQuote).join(" ");
+}
+
 export function readyShell(pty: IPty): IsolatedPty {
   const marker = "ZEROS_READY";
   let acknowledge!: () => void;
@@ -38,7 +46,7 @@ export function readyShell(pty: IPty): IsolatedPty {
     ready,
     pause: () => pty.pause(), resume: () => pty.resume(),
     write: data => pty.write(data), resize: (x, y) => pty.resize(x, y),
-    kill: signal => pty.kill(signal), onExit: cb => pty.onExit(cb),
+    kill: signal => pty.kill(signal), onExit: cb => pty.onExit(({ exitCode, signal }) => cb(signal ? null : exitCode)),
     onData(cb) {
       // Suppress sandbox diagnostics before startup, including host paths.
       let pending: string | null = "";

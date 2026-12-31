@@ -34,9 +34,9 @@ export function RequiredUpdateScreen({
 }: {
   required: ClientUpgradeRequired;
   status: UpdaterStatus;
-  install: (options?: { requireReady: boolean }) => Promise<void>;
+  install: (options?: { requireReady: boolean; whenIdle?: true }) => Promise<void>;
 }) {
-  const anyAgentRunning = useSessionsStore(anyAgentHasActiveWork);
+  const anyAgentRunning = useSessionsStore(anyAgentHasActiveWork) || (status.kind === "ready" && !!status.agentsWorking);
   const publishOverlay = useNativeSurfaceOverlayIntent();
   useLayoutEffect(() => {
     const releaseKeyboard = claimShortcutPriority();
@@ -80,7 +80,7 @@ export function RequiredUpdateScreen({
     return scheduleRequiredUpdateRestart(
       () => !anyAgentHasActiveWork(useSessionsStore.getState()),
       () => {
-        void install({ requireReady: true });
+        void install({ requireReady: true, whenIdle: true });
       },
     );
   }, [ready, anyAgentRunning, install]);

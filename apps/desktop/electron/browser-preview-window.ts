@@ -14,15 +14,21 @@
 // cloud preview capability header is only attached to requests whose frame
 // ancestry contains the admitted Browser iframe — which this window never does.
 //
-// Cloud previews are not opened here. A cloud tab's logical
-// `http://localhost:<port>` would hit the Mac's own server, and its volatile
-// preview origin is admitted per iframe with renewal tied to the tab. Volatile
-// origins (cloud and contained agent previews) are refused at every navigation
-// so an existing admission can never be widened to a second window.
+// Previews of a workspace elsewhere (cloud or another computer) are not opened
+// here. `http://localhost:<port>` there would hit this Mac's own server, so a
+// window of such a workspace neither opens nor goes to one, and hands none to
+// the outside browser, also when it goes by another name. A cloud tab's volatile preview origin is admitted per
+// iframe with renewal tied to the tab. Volatile origins (cloud and contained
+// agent previews) are refused at every navigation so an existing admission can
+// never be widened to a second window.
 
 import { onWindowClosed } from "./window-closed";
 import { BrowserWindow, screen, shell, type WebContents } from "electron";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { leadsToThisComputer } from "../shared/loopback-url";
+import { keepFramesAway } from "./elsewhere-frames";
+import { leadsHere } from "./this-computer";
 import { setCommand } from "./ipc/router";
 import { isOwnedMainRendererFrame } from "./preview-frame-ipc-authority";
 import { previewFrameAuthorizations } from "./preview-frame-authorizations";
@@ -52,13 +58,8 @@ interface ParsedRequest {
   key: string;
   url: string;
   title: string | null;
-}
-
-function isLoopbackHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if (host === "0.0.0.0" || host === "::1") return true;
-  return /^127(?:\.\d{1,3}){3}$/.test(host);
+  /** Its workspace runs elsewhere, so localhost never means this computer. */
+  elsewhere: boolean;
 }
 
 function sanitizeTitle(value: unknown): string | null {
@@ -80,6 +81,8 @@ export function previewWindowTitle(pageTitle: string | null, url: string): strin
 
 let mainWindowRef: BrowserWindow | null = null;
 let isAppUrl: (url: string) => boolean = () => false;
+let onOpened: (contents: WebContents) => void = () => undefined;
+let onSend: (contents: WebContents) => void = () => undefined;
 const windows = new Map<string, BrowserWindow>();
 
 /** A top-level preview page must be an ordinary web page: never the app's own
@@ -87,10 +90,11 @@ const windows = new Map<string, BrowserWindow>();
  * volatile preview origin (whose cookie/capability belongs to its iframe). */
 function topLevelUrlRejection(
   raw: unknown,
+  elsewhere: boolean,
 ): "unsupported-url" | "cloud-preview-unsupported" | null {
   const url = normalizeExternalHttpUrl(raw);
   if (!url || isAppUrl(url)) return "unsupported-url";
-  if (previewFrameAuthorizations.allowsOrigin(url)) {
+  if (previewFrameAuthorizations.allowsOrigin(url) || (elsewhere && leadsToThisComputer(url))) {
     return "cloud-preview-unsupported";
   }
   return null;
@@ -98,7 +102,7 @@ function topLevelUrlRejection(
 
 const SUBFRAME_SCHEMES = new Set(["http:", "https:", "about:", "data:", "blob:"]);
 
-function subframeUrlAllowed(raw: string): boolean {
+function subframeUrlAllowed(raw: string, elsewhere: boolean): boolean {
   let url: URL;
   try {
     url = new URL(raw);
@@ -107,7 +111,7 @@ function subframeUrlAllowed(raw: string): boolean {
   }
   if (!SUBFRAME_SCHEMES.has(url.protocol)) return false;
   if (url.protocol !== "http:" && url.protocol !== "https:") return true;
-  return !isAppUrl(raw) && !previewFrameAuthorizations.allowsOrigin(raw);
+  return !isAppUrl(raw) && !previewFrameAuthorizations.allowsOrigin(raw) && !(elsewhere && leadsToThisComputer(raw));
 }
 
 export function parseBrowserPreviewWindowRequest(
@@ -122,20 +126,15 @@ export function parseBrowserPreviewWindowRequest(
   ) {
     return "invalid-request";
   }
-  const rejection = topLevelUrlRejection(args.url);
+  const elsewhere = isRemoteDestinationValue(args.scope) ||
+    (typeof args.scope === "string" && /^cloud:\/\//i.test(args.scope));
+  const rejection = topLevelUrlRejection(args.url, elsewhere);
   if (rejection) return rejection;
-  const url = normalizeExternalHttpUrl(args.url) as string;
-  if (
-    typeof args.scope === "string" &&
-    /^cloud:\/\//i.test(args.scope) &&
-    isLoopbackHostname(new URL(url).hostname)
-  ) {
-    return "cloud-preview-unsupported";
-  }
   return {
     key: args.key,
-    url,
+    url: normalizeExternalHttpUrl(args.url) as string,
     title: sanitizeTitle(args.title),
+    elsewhere,
   };
 }
 
@@ -158,24 +157,25 @@ function defaultBounds(): { width: number; height: number; x?: number; y?: numbe
   };
 }
 
-function hardenContents(contents: WebContents): void {
+function hardenContents(contents: WebContents, elsewhere: () => boolean): void {
   // Same policy as the app window: no in-app popups; a vetted http(s) target
   // opens in the user's real browser.
   contents.setWindowOpenHandler(({ url }) => {
     const externalUrl = normalizeExternalHttpUrl(url);
-    if (externalUrl) void shell.openExternal(externalUrl);
+    if (externalUrl && !elsewhere()) void shell.openExternal(externalUrl);
+    else if (externalUrl) void leadsHere(contents.session, externalUrl).then(here => { if (!here) void shell.openExternal(externalUrl); });
     return { action: "deny" };
   });
   contents.on("will-frame-navigate", (details) => {
     const allowed = details.isMainFrame
-      ? topLevelUrlRejection(details.url) === null
-      : subframeUrlAllowed(details.url);
+      ? topLevelUrlRejection(details.url, elsewhere()) === null
+      : subframeUrlAllowed(details.url, elsewhere());
     if (!allowed) details.preventDefault();
   });
   contents.on("will-redirect", (details) => {
     const allowed = details.isMainFrame
-      ? topLevelUrlRejection(details.url) === null
-      : subframeUrlAllowed(details.url);
+      ? topLevelUrlRejection(details.url, elsewhere()) === null
+      : subframeUrlAllowed(details.url, elsewhere());
     if (!allowed) details.preventDefault();
   });
   // A site's beforeunload handler must never keep this window (and with it,
@@ -185,10 +185,9 @@ function hardenContents(contents: WebContents): void {
 
 // Reuse compares against the last URL Zeros asked for, not the live URL, so a
 // redirect or in-window navigation is not undone by a repeat request.
-const requestedUrls = new WeakMap<BrowserWindow, string>();
+const requests = new WeakMap<BrowserWindow, ParsedRequest>();
 
-function loadInto(win: BrowserWindow, url: string): void {
-  requestedUrls.set(win, url);
+function loadInto(win: BrowserWindow, { url }: ParsedRequest): void {
   // Load failures render Chromium's own error page; nothing to surface here.
   void win.loadURL(url).catch(() => undefined);
 }
@@ -216,7 +215,10 @@ function createPreviewWindow(request: ParsedRequest): BrowserWindow {
     },
   });
   rendererProcessOwners.track(win.webContents, "Browser preview");
-  hardenContents(win.webContents);
+  requests.set(win, request);
+  const elsewhere = () => requests.get(win)?.elsewhere !== false;
+  hardenContents(win.webContents, elsewhere);
+  keepFramesAway(win.webContents, () => elsewhere() ? () => {} : null);
   win.webContents.on("page-title-updated", (event, title) => {
     event.preventDefault();
     if (!win.isDestroyed()) win.setTitle(previewWindowTitle(title, win.webContents.getURL()));
@@ -234,22 +236,35 @@ function createPreviewWindow(request: ParsedRequest): BrowserWindow {
     if (windows.get(request.key) === win) windows.delete(request.key);
   });
   windows.set(request.key, win);
-  loadInto(win, request.url);
+  onOpened(win.webContents);
+  loadInto(win, request);
   return win;
 }
 
 export function openBrowserPreviewWindow(
   args: Record<string, unknown>,
-): BrowserPreviewWindowResult {
+): BrowserPreviewWindowResult | Promise<BrowserPreviewWindowResult> {
   if (!mainWindowRef || mainWindowRef.isDestroyed()) {
     return { ok: false, reason: "unavailable" };
   }
   const request = parseBrowserPreviewWindowRequest(args);
   if (typeof request === "string") return { ok: false, reason: request };
+  if (!request.elsewhere) return show(request);
+  // Asked before there is a window, so none opens only to stay blank.
+  return leadsHere(mainWindowRef.webContents.session, request.url)
+    .then(here => here ? { ok: false, reason: "cloud-preview-unsupported" } : show(request));
+}
 
+function show(request: ParsedRequest): BrowserPreviewWindowResult {
+  if (!mainWindowRef || mainWindowRef.isDestroyed()) return { ok: false, reason: "unavailable" };
   const existing = windows.get(request.key);
   if (existing && !existing.isDestroyed()) {
-    if (requestedUrls.get(existing) !== request.url) loadInto(existing, request.url);
+    const shown = requests.get(existing)?.url;
+    requests.set(existing, request);
+    if (shown !== request.url) {
+      onSend(existing.webContents);
+      loadInto(existing, request);
+    }
     if (existing.isMinimized()) existing.restore();
     existing.show();
     existing.focus();
@@ -261,6 +276,14 @@ export function openBrowserPreviewWindow(
   }
   createPreviewWindow(request);
   return { ok: true, reused: false };
+}
+
+/** The preview window that shows `contents`, and the tab it came from. */
+export function previewWindowOf(contents: WebContents): { win: BrowserWindow; frameName: string } | null {
+  for (const [frameName, win] of windows) {
+    if (!win.isDestroyed() && win.webContents === contents) return { win, frameName };
+  }
+  return null;
 }
 
 /** Close every preview window. Previews never outlive the app window: on macOS
@@ -276,9 +299,15 @@ export function closeBrowserPreviewWindows(): void {
 export function registerBrowserPreviewWindowCommands(opts: {
   mainWindow: BrowserWindow;
   isAppUrl: (url: string) => boolean;
+  /** Called before the page loads. */
+  onOpened?: (contents: WebContents) => void;
+  /** Called before the person's next address loads in it. */
+  onSend?: (contents: WebContents) => void;
 }): void {
   mainWindowRef = opts.mainWindow;
   isAppUrl = opts.isAppUrl;
+  onOpened = opts.onOpened ?? (() => undefined);
+  onSend = opts.onSend ?? (() => undefined);
   setCommand("browser:open-window", (args, event) => {
     const main = mainWindowRef;
     if (

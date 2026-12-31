@@ -32,10 +32,13 @@ export async function runDesignHiddenDocumentsSmoke({ page, check, label = "fall
     const bounds = viewport.getBoundingClientRect();
     viewport.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, metaKey: true,
       clientX: bounds.left + 200, clientY: bounds.top + 160, deltaY: -80 }));
-    const painted = new DOMMatrixReadOnly(getComputedStyle(world).transform);
+    // Serialized matrices round a four-digit pan to hundredths. Read the
+    // computed transform directly to keep the 0.001px check below.
+    const camera = () => world.computedStyleMap().get("transform").toMatrix();
+    const painted = camera();
     flushSync(() => c.active(false));
     flushSync(() => c.active(true));
-    const returned = new DOMMatrixReadOnly(getComputedStyle(world).transform);
+    const returned = camera();
     const state = c.ui.getState().byWorkspace.ws_design_harness;
     return { painted: [painted.a, painted.e, painted.f], returned: [returned.a, returned.e, returned.f],
       stored: [state.zoom, state.panX, state.panY], gesture: world.hasAttribute('data-design-camera-gesture') };
@@ -85,8 +88,10 @@ export async function runDesignHiddenEditorSmoke({ page, check, documentHidden =
   }, { active, documentHidden });
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   await overlay.waitFor();
-  const box = await overlay.boundingBox();
-  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height * 0.4);
+  // The preceding wheel test can leave the heading beyond the viewport.
+  await page.getByLabel("Design canvas", { exact: true }).focus();
+  await page.keyboard.press("Shift+Digit1");
+  await overlay.dblclick();
   const editor = page.locator('[data-design-inline-text-editor]');
   await editor.waitFor();
   const draft = "A protected IME draft 構";

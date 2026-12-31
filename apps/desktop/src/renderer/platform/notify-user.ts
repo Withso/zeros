@@ -1,10 +1,10 @@
+import { localAgentAlertDelay } from "../../../shared/local-agent-alerts";
 import { isAttentionUpdate } from "@zeros/protocol/agent-events";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
-import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserViewKey,
-  type AgentNotificationKind, type NotifyUserChat } from "../../../shared/notify-user";
-import { chatInView, finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
-import { chatAgentActivity } from "../features/agent/agent-activity";
-import { cloudTurnEnding } from "../features/agent/cloud-turn-presentation";
+import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, NOTIFY_USER_TOAST_EVENT, notifyUserViewKey,
+  type AgentNotificationKind, type NotifyUserChat, type NotifyUserTarget } from "../../../shared/notify-user";
+import { chatInView, chatsInView, finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
+import { chatTurnFailed, chatAgentActivity } from "../features/agent/agent-activity";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import type { AgentSessionState } from "../features/agent/use-agent-session";
 import { toast } from "../shared/ui/primitives/elements";
@@ -20,6 +20,7 @@ import { useWorkspaceStore } from "../state/workspace-store";
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "./bridge/cloud-workspace-key";
 import { openLocalLink, resolveLocalLinkScheme, type NavigationLink } from "./local-links";
 import { isElectron, nativeInvoke, nativeListen } from "./runtime";
+import { isMacPlatform } from "./mac";
 import { myUserId } from "./team-sharing-state";
 
 interface TurnAlert {
@@ -92,9 +93,13 @@ async function documentFor(workspaceId: string) {
   return cloudWorkspaceDocumentById(workspaceId);
 }
 
-/** A clicked notification opens its chat through the app's own link route,
+/** A clicked notification opens its chat or workspace through the app's own link route,
  * with that route's access checks and organization switch. */
-export async function openNotifiedChat(target: NotifyUserChat, open: (link: NavigationLink) => void = openLocalLink): Promise<void> {
+export async function openNotifiedChat(target: NotifyUserTarget, open: (link: NavigationLink) => void = openLocalLink): Promise<void> {
+  if ("localWorkspaceId" in target) {
+    open({ scheme: await resolveLocalLinkScheme(), kind: "workspace", id: target.localWorkspaceId, source: "notification" });
+    return;
+  }
   if (isRemoteDestinationValue(target.chatId)) { open({ kind: "remote", destination: target.chatId }); return; }
   const scheme = await resolveLocalLinkScheme();
   if (!target.workspaceId) {
@@ -161,7 +166,10 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
     ? cloudNotificationWorkspaceLabel(target.workspaceId)
     : localNotificationWorkspaceLabel(cwd);
   const { sessions, pendingLocalTurns } = useSessionsStore.getState();
-  const turnId = target.workspaceId ? pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId : undefined;
+  const followedQuestion = !target.workspaceId && kind === "answer" &&
+    sessions[chatId]?.pendingQuestions.find(q => q.request.blocking)?.request.localAlertAt !== undefined;
+  const agentStarted = followedQuestion || (!target.workspaceId && sessions[chatId]?.agentStarted);
+  const turnId = pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId;
   const settle = (shown: boolean) => {
     if (alertedTurns.get(chatId) !== claim) return;
     claim.pending = undefined;
@@ -177,6 +185,8 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
     notifyAgent(chatId, slot.cwd, next);
   };
   void nativeInvoke<boolean>("notify_user_agent", {
+    ...(agentStarted ? { agentStarted: true } : {}),
+    ...(followedQuestion ? { followedQuestion: true } : {}),
     ...target, workspaceName: workspaceName?.slice(0, 120) ?? "", ...optionalChatTitle(chatId), kind,
     ...(turnId ? { turnId } : {}),
   }).then(settle, () => settle(false));
@@ -190,7 +200,20 @@ export function notifyHandoutAsked(chatId: string, askId: string): void {
 }
 
 function subscribeAgentNotifications(): () => void {
-  return useSessionsStore.subscribe((next, previous) => {
+  const questions = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearQuestion = (id: string) => {
+    clearTimeout(questions.get(id));
+    questions.delete(id);
+  };
+  const unsubscribe = useSessionsStore.subscribe((next, previous) => {
+    for (const id of questions.keys()) {
+      const slot = next.sessions[id];
+      const before = previous.sessions[id];
+      if (!slot || next.cancellingChats.has(id) || slot.lastStopReason === "cancelled" ||
+          slot.pendingQuestions !== before?.pendingQuestions || slot.executionId !== before.executionId ||
+          (before.foregroundTurnId && slot.foregroundTurnId !== before.foregroundTurnId) ||
+          chatAgentActivity(slot, next.pendingLocalTurns[id]) === null) clearQuestion(id);
+    }
     if (next.sessions !== previous.sessions || next.pendingLocalTurns !== previous.pendingLocalTurns) {
       for (const id of alertedTurns.keys()) if (!next.sessions[id]) alertedTurns.delete(id);
       for (const [id, slot] of Object.entries(next.sessions)) {
@@ -210,23 +233,63 @@ function subscribeAgentNotifications(): () => void {
             next.cancellingChats.has(id) || slot.lastStopReason === "cancelled") continue;
         const wasAwaitingOwner = isAwaitingCloudTurnOwner(before, previousPending);
         if (slot.pendingPermission && (!before.pendingPermission || wasAwaitingOwner)) notifyAgent(id, slot.cwd, "approval");
-        else if (slot.pendingQuestions.some(question => question.request.blocking) &&
-            (wasAwaitingOwner || !before.pendingQuestions.some(question => question.request.blocking))) notifyAgent(id, slot.cwd, "answer");
+        else if (wasAwaitingOwner || slot.pendingQuestions !== before.pendingQuestions) {
+          const question = slot.pendingQuestions.find(q => q.request.blocking);
+          if (!question) continue;
+          const delay = isCloudWorkspace(slot.cwd) ? 0 : localAgentAlertDelay("answer", question.request);
+          if (delay) {
+            questions.set(id, setTimeout(() => {
+              questions.delete(id);
+              const state = useSessionsStore.getState(), current = state.sessions[id];
+              if (current?.pendingQuestions.includes(question) && current.lastStopReason !== "cancelled" &&
+                  !state.cancellingChats.has(id) && isOwnTurn(current.actingUserId)) notifyAgent(id, current.cwd, "answer");
+            }, delay));
+          } else if (wasAwaitingOwner || question.request.localAlertAt !== undefined ||
+              !before.pendingQuestions.some(q => q.request.blocking)) notifyAgent(id, slot.cwd, "answer");
+        }
       }
       for (const id of finishedChats(previous, next)) {
         const slot = next.sessions[id];
         if (!isOwnTurn(slot.actingUserId ?? previous.sessions[id]?.actingUserId) ||
             isAwaitingCloudTurnOwner(previous.sessions[id], previous.pendingLocalTurns[id])) continue;
         if (!slot.pendingPermission && !slot.pendingQuestions.some(question => question.request.blocking)) {
-          const failed = slot.status === "failed" || slot.turnFailed || cloudTurnEnding(slot)?.status === "failed";
-          notifyAgent(id, slot.cwd, failed ? "failed" : "finished");
+          const kind = chatTurnFailed(slot) ? "failed" : "finished";
+          if (isCloudWorkspace(slot.cwd) || localAgentAlertDelay(kind, slot) !== null) notifyAgent(id, slot.cwd, kind);
         }
       }
     }
   });
+  return () => {
+    unsubscribe();
+    for (const id of questions.keys()) clearQuestion(id);
+  };
 }
 
-export function startNotifyUser(): () => void {
+let workspaceInView: string | null = null;
+const workspaceViewListeners = new Set<() => void>();
+/** The Local workspace on screen: news about all of it needs no notification there. */
+export function setWorkspaceInView(workspaceId: string | null): void {
+  if (workspaceId === workspaceInView) return;
+  workspaceInView = workspaceId;
+  for (const listener of workspaceViewListeners) listener();
+}
+
+// A selected chat suppresses banners immediately, even before its transcript mounts.
+const readableChats = new Map<symbol, string>();
+const readableListeners = new Set<() => void>();
+
+export function registerReadableChat(chatId: string): () => void {
+  if (!isMacPlatform()) return () => {};
+  const view = Symbol();
+  readableChats.set(view, chatId);
+  for (const listener of readableListeners) listener();
+  return () => {
+    readableChats.delete(view);
+    for (const listener of readableListeners) listener();
+  };
+}
+
+export function startNotifyUser(accountId: string | null = null): () => void {
   if (!isElectron()) return () => {};
   let stopped = false, lastView = "", clickRevision = 0;
   const stops: Array<() => void> = [];
@@ -239,28 +302,54 @@ export function startNotifyUser(): () => void {
     noteChatsFinished([id]);
   };
   const takeOpen = () => {
-    void nativeInvoke<NotifyUserChat | null>("notify_user_take_open").then(target => {
+    void nativeInvoke<NotifyUserTarget | null>("notify_user_take_open").then(target => {
       if (!target || stopped) return;
       const revision = ++clickRevision;
       void openNotifiedChat(target, link => { if (!stopped && revision === clickRevision) openLocalLink(link); });
     }, () => {});
   };
-  stops.push(subscribeChatsInView(chats => {
-    const keys = [...chats].slice(0, 64).map(id => notifyUserViewKey(notificationTarget(id)));
-    const view = JSON.stringify(keys);
+  // Main hands each one out once, whichever window or page asks.
+  const takeToasts = () => {
+    void nativeInvoke<string[]>("notify_user_take_toasts").then(texts => { for (const text of texts) toast(text); }).catch(() => {});
+  };
+  const mac = isMacPlatform() && typeof document !== "undefined";
+  const publishView = (chats: ReadonlySet<string>) => {
+    const nothing = stopped || (mac && document.visibilityState === "hidden");
+    const workspace = nothing || !workspaceInView ? [] : [notifyUserViewKey({ localWorkspaceId: workspaceInView })];
+    const ids = nothing ? [] : [...chats].slice(0, 64 - workspace.length);
+    const keys = ids.map(id => notifyUserViewKey(notificationTarget(id)));
+    const readable = mac ? new Set(readableChats.values()) : null;
+    const args = { chats: [...workspace, ...keys], ...(readable ? { accountId, ready: keys.filter((_, i) => readable.has(ids[i]!)) } : {}) };
+    const view = JSON.stringify(args);
     if (view === lastView) return;
     lastView = view;
-    void nativeInvoke("notify_user_view", { chats: keys }).catch(() => {});
-  }));
+    void nativeInvoke("notify_user_view", args).catch(() => {});
+  };
+  stops.push(subscribeChatsInView(publishView));
+  const onWorkspace = () => publishView(chatsInView());
+  workspaceViewListeners.add(onWorkspace);
+  stops.push(() => { workspaceViewListeners.delete(onWorkspace); });
+  if (mac) {
+    const onVisibility = () => publishView(chatsInView());
+    readableListeners.add(onVisibility);
+    document.addEventListener("visibilitychange", onVisibility);
+    stops.push(() => {
+      readableListeners.delete(onVisibility);
+      document.removeEventListener("visibilitychange", onVisibility);
+      publishView(new Set());
+    });
+  }
   stops.push(subscribeAgentNotifications());
   void Promise.all([
     nativeListen<NotifyUserChat>(NOTIFY_USER_ATTENTION_EVENT, target => { void markUnread(target); }),
     nativeListen(NOTIFY_USER_OPEN_EVENT, takeOpen),
+    nativeListen(NOTIFY_USER_TOAST_EVENT, takeToasts),
   ]).then(offs => {
     if (stopped) { for (const off of offs) off(); return; }
     stops.push(...offs);
     // Consume any notification click saved while no window existed, after subscribing to live clicks.
     takeOpen();
+    takeToasts();
   }, () => {});
   return () => { stopped = true; for (const stop of stops.splice(0)) stop(); alertedTurns.clear(); };
 }

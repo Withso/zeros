@@ -82,24 +82,25 @@ database("owner-only execution activation plans", () => {
     expect((await row()).execution_transition_id).toBeNull();
   });
 
-  it("judges the initiator and the organization's Cloud by its plan where the switch is on", async () => {
+  it("judges the initiator and the organization's Cloud by its plan on an independent pool", async () => {
     // Five earlier members take the free seats, so without a plan the initiator waits.
     await pool.query("DELETE FROM account_entitlements WHERE user_id=$1", [f.viewer.id]);
     await pool.query("UPDATE organization_members SET created_at=now() WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.viewer.id]);
     await pool.query(`WITH extra AS (INSERT INTO users(email) SELECT gen_random_uuid()::text||'@example.test' FROM generate_series(1,5) RETURNING id)
       INSERT INTO organization_members(org_id,user_id,role,created_at) SELECT $1,id,'member',now()-interval '1 day' FROM extra`, [f.organizationId]);
     // The command opens its own pool, which no server has configured.
-    const plan = async (enabled: string) => {
+    const plan = async (enabled?: string) => {
       vi.stubEnv("ORGANIZATION_PLANS_ENABLED", enabled);
       const own = new pg.Pool({ connectionString: url, max: 1 });
       try { return await manageCloudExecution(own, input, options()).then(result => result.state, error => error.code); } finally { await own.end(); }
     };
-    expect(await plan("true")).toBe("member_access_revoked");
+    expect(await plan()).toBe("member_access_revoked");
     await withPlanOperator(pool, f.admin.id, client => client.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'pro')", [f.organizationId]));
-    expect(await plan("true")).toBe("planned");
-    expect(await plan("false")).toBe("member_access_revoked");
+    expect(await plan()).toBe("planned");
+    expect(await plan("false")).toBe("planned");
+    expect(await plan("obsolete")).toBe("planned");
     await withPlanOperator(pool, f.admin.id, client => client.query("UPDATE organization_plans SET plan='free' WHERE org_id=$1", [f.organizationId]));
-    expect(await plan("true")).toBe("member_access_revoked");
+    expect(await plan()).toBe("member_access_revoked");
   });
 
   it("can replace an obsolete prepared plan without draining or losing its replay receipt", async () => {

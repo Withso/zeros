@@ -214,19 +214,21 @@ export const CheckpointRail = memo(function CheckpointRail({
 
   /** The scrollTop a click on checkpoint id lands at, or null when its turn isn't
    *  in the DOM. -12px mirrors the transcript's pt-3. */
+  const turnOf = useCallback(
+    (id: string) => scrollEl?.querySelector<HTMLElement>(`[data-checkpoint-id="${CSS.escape(id)}"]`) ?? undefined,
+    [scrollEl],
+  );
+
   const targetTopFor = useCallback(
     (id: string): number | null => {
-      if (!scrollEl) return null;
-      const el = scrollEl.querySelector<HTMLElement>(
-        `[data-checkpoint-id="${CSS.escape(id)}"]`,
-      );
-      if (!el) return null;
+      const el = turnOf(id);
+      if (!scrollEl || !el) return null;
       const containerTop = scrollEl.getBoundingClientRect().top + contentGlideOf(scrollEl);
       const raw =
         el.getBoundingClientRect().top - containerTop + scrollEl.scrollTop;
       return Math.max(0, Math.round(raw - 12));
     },
-    [scrollEl],
+    [scrollEl, turnOf],
   );
 
   const recompute = useCallback(() => {
@@ -412,7 +414,7 @@ export const CheckpointRail = memo(function CheckpointRail({
 
       const target = targetTopFor(id);
       if (target === null) return;
-      beginChatScrollNavigation(scrollEl, { target });
+      beginChatScrollNavigation(scrollEl, { target, to: turnOf(id) });
 
       // Pin before the jump: the clicked checkpoint stays selected even
       // when another checkpoint also fits in the destination viewport.
@@ -429,63 +431,35 @@ export const CheckpointRail = memo(function CheckpointRail({
       // history must not pass through the viewport on the way to the target.
       scrollEl.scrollTo({ top: target, behavior: "auto" });
 
-      // Re-measure once layout replaces estimates and correct without animation;
-      // two passes converge, and user input cancels the chain.
-      let passes = 0;
-      const arm = () => {
-        let finished = false;
-        const cleanup = () => {
-          scrollEl.removeEventListener(CHAT_SCROLL_NAVIGATION_EVENT, onUserInput);
-          scrollEl.removeEventListener("scrollend", onEnd);
-          scrollEl.removeEventListener("wheel", onUserInput);
-          scrollEl.removeEventListener("pointerdown", onUserInput);
-          window.clearTimeout(timer);
-        };
-        const finish = () => {
-          if (finished) return;
-          finished = true;
-          cleanup();
-          const t = targetTopFor(id);
-          if (t === null || Math.abs(scrollEl.scrollTop - t) <= 6) {
-            navigatingRef.current = false;
-            // A final spy pass lets the suspended upkeep rules see the resting position.
-            recompute();
-            return;
-          }
-          passes += 1;
-          // Real layout may have shrunk the estimates the spacer was
-          // computed from — re-assert reachability before the nudge.
-          ensureReachable(t);
-          scrollEl.scrollTo({
-            top: t,
-            behavior: "auto",
-          });
-          if (passes < 2) arm();
-          else {
-            navigatingRef.current = false;
-            recompute();
-          }
-        };
-        const onEnd = () => finish();
-        const onUserInput = () => {
-          finished = true;
-          navigatingRef.current = false;
-          cleanup();
-        };
-        scrollEl.addEventListener(CHAT_SCROLL_NAVIGATION_EVENT, onUserInput, { once: true });
-        scrollEl.addEventListener("scrollend", onEnd, { once: true });
-        scrollEl.addEventListener("wheel", onUserInput, {
-          once: true,
-          passive: true,
-        });
-        scrollEl.addEventListener("pointerdown", onUserInput, { once: true });
-        // Bound the settle pass in environments without scrollend.
-        const timer = window.setTimeout(finish, 700);
-        cancelSettleRef.current = onUserInput;
+      // Turns open only once they are close, and those above the target push it
+      // away as they grow. Keep it in place meanwhile; user input ends that.
+      const settle = () => {
+        const t = targetTopFor(id);
+        if (t === null || Math.abs(scrollEl.scrollTop - t) <= 6) return;
+        ensureReachable(t);
+        scrollEl.scrollTo({ top: t, behavior: "auto" });
       };
-      arm();
+      const opening = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(settle);
+      if (scrollEl.firstElementChild) opening?.observe(scrollEl.firstElementChild);
+      const inputs = [CHAT_SCROLL_NAVIGATION_EVENT, "wheel", "touchstart", "pointerdown", "keydown"];
+      const stop = () => {
+        navigatingRef.current = false;
+        opening?.disconnect();
+        window.clearTimeout(timer);
+        scrollEl.removeEventListener("scrollend", settle);
+        for (const input of inputs) scrollEl.removeEventListener(input, stop);
+      };
+      const timer = window.setTimeout(() => {
+        settle();
+        stop();
+        // A final spy pass lets the suspended upkeep rules see the resting position.
+        recompute();
+      }, 1_000);
+      scrollEl.addEventListener("scrollend", settle);
+      for (const input of inputs) scrollEl.addEventListener(input, stop, { passive: true });
+      cancelSettleRef.current = stop;
     },
-    [scrollEl, targetTopFor, onBottomSpacerChange, recompute],
+    [scrollEl, turnOf, targetTopFor, onBottomSpacerChange, recompute],
   );
 
   const selectCheckpoint = useCallback(

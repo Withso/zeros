@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): an arrow key on a layer
+// The new Design tab: an arrow key on a layer
 // in a row, a column or a grid changes its place in that order.
 // DESIGN_ORDER_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";

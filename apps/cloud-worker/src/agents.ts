@@ -1,4 +1,5 @@
 import { isConversationReplayPreamble, synthesizeReplayPrompt } from "@zeros/protocol/conversation-replay";
+import { isNativeCommand } from "@zeros/protocol/workspace-read-tools";
 import { BotParentTools, validBotPrompt, type BotParent } from "./bot-parent";
 import { WorkspaceToolError } from "@zeros/protocol/workspace-tools";
 import { expandVisualize } from "@zeros/protocol/visualize-tools";
@@ -65,6 +66,7 @@ interface Runtime {
   /** Cursor's commit credit (ZEROS_CURSOR_COMMIT_CREDIT), as the app last sent it. */
   commitCredit?: boolean;
   driver?: Driver; unsubscribe?: () => void; login?: string; opening?: Promise<void>;
+  commands?: readonly { name: string }[];
   commandOutput?: CommandOutput;
   configRevision?: number;
   deferredConfig?: boolean;
@@ -169,13 +171,17 @@ export class Agents {
   instructions?: () => Promise<string | undefined>;
   firstWords?: (deliveryId: string) => void;
   reportAgentProgress?: (deliveryId: string) => void;
-  setupNotice?: (previous: readonly string[]) => Promise<import("./workspace/setup-notices").SetupNotice | undefined>;
+  setupNotice?: (previous: readonly string[], first: boolean) => Promise<import("./workspace/setup-notices").SetupNotice | undefined>;
   reportPlanUsage?: (reading: import("@zeros/protocol/cloud-v2-relay").CloudPlanObservation) => void;
   private outboxDispatch?: OutboxDispatch;
   private contexts?: ExecutionContexts;
   private personal?: PersonalEnvironments;
   private outboxStop?: OutboxStop;
   private commitCutStop?: OutboxStop;
+  private outboxDeclined?: (chatId: string, entry: InboxEntry) => Promise<void>;
+  /** Declined steers that the control plane has not answered for yet, by message. Only such a message waits for its answer:
+   * it is not claimed before, so neither the turn's end nor another message ever does. */
+  private readonly outboxDeclining = new Set<string>();
   private readonly chatMutations = new Map<string, Promise<unknown>>();
   private readonly mutationEpochs = new Map<string, number>();
   private readonly outboxOpenings = new Map<string, Promise<void>>();
@@ -381,8 +387,8 @@ export class Agents {
   /** Between an activated chat's turns no driver exists; selections apply at the next open. */
   private idle(route: Runtime): boolean { return this.acting && !route.context; }
 
-  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: OutboxStop, commitCutStop?: OutboxStop): void {
-    this.outboxDispatch = dispatch; this.outboxStop = stop; this.commitCutStop = commitCutStop;
+  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: OutboxStop, commitCutStop?: OutboxStop, declined?: (chatId: string, entry: InboxEntry) => Promise<void>): void {
+    this.outboxDispatch = dispatch; this.outboxStop = stop; this.commitCutStop = commitCutStop; this.outboxDeclined = declined;
   }
 
   private assertAdmission(signal?: AbortSignal): void {
@@ -597,6 +603,10 @@ export class Agents {
           else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)), { sendNow: true });
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
+        if (outcome === "queued" && this.acting && this.outboxDeclined) {
+          this.outboxDeclining.add(entry.userMessageId);
+          void this.outboxDeclined(chatId, entry).finally(() => { this.outboxDeclining.delete(entry.userMessageId); this.resumeOutbox(chatId); });
+        }
         if (outcome === "delivered") await this.update(route, { sessionId: route.id,
           update: { sessionUpdate: "user_message_recorded", message: userMessage(entry, active.userMessageId) } });
       })().catch(async () => {
@@ -1096,6 +1106,7 @@ export class Agents {
       this.assertCurrent(route);
       const driver = factory();
       route.driver = driver; route.login = key; route.pendingNative = undefined;
+      route.commands = undefined;
       route.tools = new Map();
       route.interactions = this.config.agentInteractions === 1 ? new AgentInteractions(this.store, {
         chatId: route.chatId, executionId: route.id, agentId: route.agentId,
@@ -1118,6 +1129,7 @@ export class Agents {
       route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set(); route.mcpServers = undefined; route.mcpConnections = new Map(); route.mcpCalls = new Map();
       route.unsubscribe = driver.onEvent((event) => {
         if (route.closed || route.driver !== driver) return;
+        if (event.update.sessionUpdate === "available_commands_update") route.commands = event.update.availableCommands;
         if (event.update.sessionUpdate === "current_mode_update" && this.provisionalPlanModes.has(route)) return;
         if (event.update.sessionUpdate === "current_mode_update" &&
             cloudPermissionMode(route.agentId, event.update.currentModeId) !== route.activePermissionMode) route.activePermissionMode = undefined;
@@ -1657,7 +1669,7 @@ export class Agents {
 
   private pump(route: Runtime): void {
     if (route.pumping || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering || route.contextRetirement || route.compacting || this.backgroundBlocksPrompt(route)) return;
-    const canClaim = (entry: InboxEntry) => !this.backgroundBlocksPrompt(route, entry);
+    const canClaim = (entry: InboxEntry) => !this.outboxDeclining.has(entry.userMessageId) && !this.backgroundBlocksPrompt(route, entry);
     route.pumping = (async () => {
       while (!route.closed && !route.cancelling && !route.stopInFlight && !this.backgroundBlocksPrompt(route)) {
         await route.events;
@@ -1773,12 +1785,18 @@ export class Agents {
                 route.observeBackgroundChanges = undefined;
                 route.backgroundRefresh = undefined;
               });
-              const notice = await this.setupNotice?.(this.store.setupNotices(route.chatId));
+              const readNotice = () => this.setupNotice?.(this.store.setupNotices(route.chatId),
+                !review && this.store.firstPrompt(route.chatId, turnId));
+              let notice = review ? await readNotice() : undefined;
               // Only the driver's input gets the note. History, replay and handovers use the original entry.
-              const forDriver = <T extends { type: string }>(content: T[]) => {
-                if (!notice) return content;
-                void this.store.update(route.chatId, draft => { draft.setupNotices = notice.keys; }).catch(() => {});
-                return notice.text ? [{ type: "text" as const, text: notice.text }, ...content] : content;
+              const forDriver = <T extends { type: string }>(blocks: T[]) => {
+                if (!notice) return blocks;
+                const command = isNativeCommand(content, route.agentId, route.commands);
+                // An opening command records pending runs across driver changes, but
+                // never acknowledges an outcome the agent hasn't received.
+                const keys = command ? notice.waiting : notice.keys;
+                if (keys) void this.store.update(route.chatId, draft => { draft.setupNotices = keys; }).catch(() => {});
+                return !command && notice.text ? [{ type: "text" as const, text: notice.text }, ...blocks] : blocks;
               };
               // Stop can arrive while the pre-turn snapshot is being captured.
               if (route.closed || stopping !== route.stopping) response = { stopReason: "cancelled" };
@@ -1840,6 +1858,7 @@ export class Agents {
                       return { completion };
                     }
                   }
+                  if (!review) notice = await readNotice();
                   if (route.closed || stopping !== route.stopping || reusedContext && (route.context !== reusedContext ||
                       route.driver !== reusedDriver || route.modeRevision !== modeRevision || !this.canReuseTurnContext(route, admittedEntry)))
                     return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };

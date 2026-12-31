@@ -14,7 +14,7 @@ export type LoadReport = { version: 1; profile: string; wallClock: boolean; wall
   backgroundBudgets?: ReturnType<typeof backgroundBudgetTable>; census?: typeof CENSUS_CAPTURE; scenarios: unknown[] };
 type Comparison = BudgetDefinition & { before: number; after: number; delta: number; targetObserved: number; ratchet: "PASS" | "FAIL"; target: "PASS" | "FAIL" };
 export const LOAD_BUDGET_SOURCE = "apps/control-plane/src/test-support/load-budget.ts";
-export const LOAD_HARNESS_FILES = [LOAD_BUDGET_SOURCE, "apps/control-plane/src/test-support/load-budget-fixture.ts",
+export const LOAD_HARNESS_FILES = [LOAD_BUDGET_SOURCE, "apps/control-plane/src/organization-limit-query.ts", "apps/control-plane/src/test-support/load-budget-fixture.ts",
   "apps/control-plane/src/test-support/load-budget-census.ts", "apps/control-plane/src/load-budget.integration.test.ts"] as const;
 const key = (row: Pick<BudgetDefinition, "scenario" | "metric">) => `${row.scenario}:${row.metric}`;
 const integer = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;

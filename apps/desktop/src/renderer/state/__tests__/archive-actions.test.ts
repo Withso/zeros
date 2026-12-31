@@ -7,6 +7,7 @@ import {
   unarchiveWorkspaceForFolder,
   undoArchiveInFlight,
   useArchiveWorkspace,
+  workspaceOwnsFolder,
 } from "../archive-actions";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -31,12 +32,15 @@ import { useTerminalStore } from "../../shell/terminal/terminal-store";
 import { useTerminalPanelLayoutStore } from "../../shell/terminal/terminal-panel-layout";
 import { registerShellTabsActions } from "../../shell/shell-tabs-actions";
 import { useSessionsStore } from "../../features/agent/sessions-store";
+import { leaveWorkspaceDownloads } from "../../features/browser/tab-downloads";
 import {
   workspaceArchive, workspaceArchiveCheck,
   workspaceDelete,
   workspaceGet,
   workspaceLifecycleStatus,
   workspaceRestore,
+  workspaceRerunSetup,
+  workspaceSetupInfo,
   type ArchiveResult,
   type RestoreResult,
   type WorkspaceLifecycleStatus,
@@ -59,6 +63,10 @@ vi.mock("../cloud-workspace-catalog", async (importOriginal) => ({
   manageCloudWorkspace: vi.fn(),
   cloudWorkspaceLifecycleTask: vi.fn(() => undefined),
 }));
+vi.mock("../../features/browser/tab-downloads", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../features/browser/tab-downloads")>()),
+  leaveWorkspaceDownloads: vi.fn(),
+}));
 vi.mock("../../platform/observability/analytics/agent-events", () => ({
   trackGitOp: vi.fn(),
 }));
@@ -69,6 +77,8 @@ vi.mock("../../platform/git", async (importOriginal) => ({
   workspaceGet: vi.fn(),
   workspaceLifecycleStatus: vi.fn(),
   workspaceRestore: vi.fn(),
+  workspaceRerunSetup: vi.fn(),
+  workspaceSetupInfo: vi.fn(),
 }));
 vi.mock("../use-projects", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../use-projects")>()),
@@ -140,6 +150,9 @@ beforeEach(() => {
   setSidebarRepositoryIds("local", []);
   setSidebarWorkspaceSort("updated");
   vi.clearAllMocks();
+  vi.mocked(workspaceSetupInfo).mockResolvedValue({
+    hasCommand: false, command: null, state: null, log: "", truncated: false,
+  });
   codeReviewCache.clear();
   vi.mocked(loadProjects).mockReturnValue([
     {
@@ -589,6 +602,28 @@ describe("confirmed workspace deletion review caches", () => {
   });
 });
 
+describe("downloads of an archived workspace", () => {
+  it("lose their tabs, and those of a repository inside its folder don't", async () => {
+    const project = loadProjects()[0]!;
+    vi.mocked(loadProjects).mockReturnValue([
+      project,
+      { ...project, id: "nested-project", repoSlug: "nested-project", repoRoot: `${target.path}/nested` },
+    ]);
+    const leave = vi.mocked(leaveWorkspaceDownloads).mockClear();
+    vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    expect(leave).toHaveBeenCalledTimes(1);
+    const owns = leave.mock.calls[0]![0];
+    expect([target.path, `${target.path}/packages/app`, `${target.path}/nested`, right.path].map(owns)).toEqual([true, true, false, false]);
+  });
+
+  it("are those of a workspace on another computer too, and of no other there", () => {
+    const [key, other] = ["2", "3"].map((nth) => `remote://11111111-1111-4111-8111-111111111111/${nth.repeat(8)}-2222-4222-8222-222222222222`) as [string, string];
+    const there = { ...target, placement: "remote" as const, path: key, repoRoot: key, repoSlug: key };
+    expect([key, other, target.path].map((folder) => workspaceOwnsFolder(there, folder))).toEqual([true, false, false]);
+  });
+});
+
 describe("missing workspace deletion", () => {
   it("sends the missing-only intent and retains Viewed state if the checkout returned", async () => {
     const file = "pending.txt";
@@ -771,6 +806,28 @@ describe("an archive the user undoes before it finishes", () => {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
   const pending = () => usePendingWorkspacesStore.getState();
 
+  it("offers setup separately for two restores, after conflicts and adaptations", async () => {
+    vi.mocked(workspaceRerunSetup).mockResolvedValue({ ok: true, hasCommand: true });
+    vi.mocked(workspaceRestore)
+      .mockResolvedValueOnce({ ...restored(), conflicts: ["one"], adaptations: ["Branch changed."], setupRestoreId: "one" })
+      .mockResolvedValueOnce({ ...restored(left), setupRestoreId: "two" });
+    await Promise.all([target, left].map(row => restoreWorkspaceWithFeedback({ ...row, archivedAt: 10 })));
+    const sentence = "Files made by the setup script, such as installed packages, weren't kept.";
+    const warning = vi.mocked(toast.warning).mock.calls[0]![1]!;
+    const success = vi.mocked(toast.success).mock.calls[0]![1]!;
+    expect(warning.description).toEqual(expect.stringContaining("Branch changed. " + sentence));
+    expect(success.description).toBe(sentence);
+    expect(success.action?.label).toBe("Run setup again");
+    expect(workspaceRerunSetup).not.toHaveBeenCalled();
+    success.action!.onClick();
+    warning.action!.onClick();
+    warning.action!.onClick();
+    await settle();
+    expect(vi.mocked(workspaceRerunSetup).mock.calls).toEqual([
+      [{ workspaceId: left.id, setupRestoreId: "two" }], [{ workspaceId: target.id, setupRestoreId: "one" }],
+    ]);
+  });
+
   it("lists the workspace as archived from the click, before the archive settles", async () => {
     const flight = deferred<ArchiveResult>();
     vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
@@ -787,7 +844,7 @@ describe("an archive the user undoes before it finishes", () => {
 
   // Local: the engine refuses a restore while it archives, so the renderer
   // shows the row live at once and restores when the archive lands.
-  it("shows a Local row live at once and restores it once the engine has archived it", async () => {
+  it.each([false, true])("shows a Local row live at once and restores it once the engine has archived it (setup offer %s)", async offer => {
     const flight = deferred<ArchiveResult>();
     const restore = deferred<RestoreResult>();
     vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
@@ -812,10 +869,13 @@ describe("an archive the user undoes before it finishes", () => {
     // The live row never left while the restore ran.
     expect(peekWorkspacesFor(target.repoSlug)?.map((row) => row.id)).toEqual(["left", "target", "right"]);
 
-    restore.resolve(restored());
+    restore.resolve(offer ? { ...restored(), setupRestoreId: "undo" } : restored());
     await settle();
     expect(pending().archivingIds).toEqual({});
     expect(pending().archiveReverts).toEqual({});
+    if (offer) expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("target"),
+      expect.objectContaining({ action: expect.objectContaining({ label: "Run setup again" }) }));
+    else expect(toast.success).not.toHaveBeenCalled();
     expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target" && row.archivedAt == null)).toBe(true);
     expect(toast.error).not.toHaveBeenCalled();
   });
@@ -919,11 +979,14 @@ describe("an archive the user undoes before it finishes", () => {
 
   // A lost restore reply is followed through the engine's exact row, not
   // reported as a failed Unarchive.
-  it("follows a timed-out restore after an undone archive until the row is live", async () => {
+  it.each([false, true])("follows a timed-out restore after an undone archive until the row is live (setup offer %s)", async offer => {
     const flight = deferred<ArchiveResult>();
     vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
     vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
     vi.mocked(workspaceGet).mockResolvedValue({ ...target, lastActiveAt: 300 });
+    if (offer) vi.mocked(workspaceSetupInfo).mockResolvedValueOnce({
+      state: null, log: "", command: "install", hasCommand: true, truncated: false, setupRestoreId: "delayed",
+    });
     const onRestored = vi.fn();
     const archive = archiveWorkspaceWithFeedback(target, dispatch);
     await restoreWorkspaceWithFeedback(pending().archivingRows.target!, { onRestored });
@@ -934,6 +997,9 @@ describe("an archive the user undoes before it finishes", () => {
     expect(workspaceGet).toHaveBeenCalledWith(target.id);
     expect(toast.error).not.toHaveBeenCalled();
     expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target" && row.archivedAt == null)).toBe(true);
+    if (offer) expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("target"),
+      expect.objectContaining({ action: expect.objectContaining({ label: "Run setup again" }) }));
+    else expect(toast.success).not.toHaveBeenCalled();
     // The Unarchive opened it once; the late success does not open it again.
     expect(onRestored).toHaveBeenCalledOnce();
   });
@@ -1070,6 +1136,32 @@ describe("the Archived toast", () => {
     // The archived row restores; the live one would only be recovered.
     expect(workspaceRestore).toHaveBeenCalledWith({ workspaceId: target.id });
     expect(reopenTabs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: target.id, archivedAt: null }));
+  });
+
+  it.each([
+    { lostReply: false, offer: false }, { lostReply: false, offer: true },
+    { lostReply: true, offer: false }, { lostReply: true, offer: true },
+  ])("confirms Undo after a finished archive (lost reply $lostReply, setup offer $offer)", async ({ lostReply, offer }) => {
+    const setupRestoreId = offer ? "restore" : undefined;
+    vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
+    if (lostReply) {
+      vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+      vi.mocked(workspaceGet).mockResolvedValueOnce(target);
+      vi.mocked(workspaceSetupInfo).mockResolvedValueOnce({
+        state: null, log: "", command: "install", hasCommand: true, truncated: false, setupRestoreId,
+      });
+    } else vi.mocked(workspaceRestore).mockResolvedValueOnce({ ...restored(), setupRestoreId });
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    (archivedToast()![1] as { action: ToastAction }).action.onClick();
+    await settle();
+    expect(toast.success).toHaveBeenCalledOnce();
+    const [title, options] = vi.mocked(toast.success).mock.calls[0]!;
+    expect(title).toBe('Restored "target"');
+    if (offer) {
+      expect(options?.description).toBe("Files made by the setup script, such as installed packages, weren't kept.");
+      expect(options?.action?.label).toBe("Run setup again");
+    } else expect(options).toBeUndefined();
+    expect(workspaceRerunSetup).not.toHaveBeenCalled();
   });
 
   it("offers Undo without a tab and leaves the view where it is for a workspace that was not open", async () => {

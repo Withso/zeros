@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import { constants } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -226,6 +227,12 @@ describe("clones an earlier run never finished", () => {
 });
 
 describe("what a failed clone is called", () => {
+  it.each([{ code: "ENOSPC" }, { code: "EDQUOT" }, { code: `Unknown system error -${constants.errno.EDQUOT}`, errno: -constants.errno.EDQUOT }])("no space, when the disk or this account's share of it is full: %o", async says => {
+    const w = world();
+    vi.spyOn(w.suffixes, "shift").mockImplementation(() => { throw Object.assign(new Error("full"), says); });
+    await expect(w.prepare()).rejects.toMatchObject({ code: "repository-not-enough-space" });
+  });
+
   it.each([
     ["fatal: could not read Username for 'https://git.example': terminal prompts disabled", "repository-credentials-required"],
     ["fatal: Authentication failed for 'https://git.example/org/web/'", "repository-credentials-required"],

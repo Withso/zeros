@@ -1,9 +1,8 @@
 import { DesignCornerPoints } from "./design-corner-points";
 import { DesignPointedSpaces } from "./design-pointed-spaces";
-import { DesignRadiusDot } from "./design-radius-dot";
 import { measureDesignCanvasInsets, measureDesignFitInsets } from "./design-canvas-insets";
 import { DesignCanvasRoom } from "./design-canvas-room";
-import { DesignCanvasTools, DesignDrawingTools, DesignFramePresets } from "./design-canvas-controls";
+import { DesignFramePresets } from "./design-canvas-controls";
 import { DesignCanvasBar } from "./design-canvas-bar";
 import { DESIGN_CARD_SHOWN } from "./design-card-frame";
 import { LocalDesignOpening } from "./design-opening-frame";
@@ -31,7 +30,7 @@ import {
 
 // --- IMPORTS ---
 
-import { Frame, Image as ImageIcon, SwatchBook, Type } from "./design-icons";
+import { Frame, SwatchBook } from "./design-icons";
 import React, {
   useCallback,
   useContext,
@@ -45,8 +44,7 @@ import React, {
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import { useActiveChatId } from "../../state/workspace-store";
-import { useInternalFeatureActive } from "../settings/internal-features";
-import { DesignPageTools, useDesignCanvasAsk } from "./design-page-tools";
+import { useDesignCanvasAsk } from "./design-page-tools";
 import { DESIGN_CLICKED_CONTROL, designFocusedControlKeepsKey } from "./design-focused-control-keys";
 import { DESIGN_PRESSED, DesignSelectionTools, designSelectionPanelShortcut, toggleDesignSelectionPanel } from "./design-selection-tools";
 
@@ -91,13 +89,6 @@ import type { DesignLiveCapture } from "./design-canvas-live-page";
 const LIVE_FRAME_MIN_SIZE = 40;
 const LIVE_FRAME_MAX_SIZE = 4096;
 import { createMenuAnchor, type MenuAnchor } from "../../shared/ui/menu-anchor";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuLabel,
-  ContextMenuSeparator,
-} from "../../shared/ui/primitives/context-menu";
 import {
   IconButton,
   Tooltip,
@@ -235,14 +226,6 @@ import {
   designSizeBadgeText,
   type DesignGapProperty,
   type DesignSizeBadgeMode,
-  designRadiusBase,
-  designRadiusCornerDelta,
-  designRadiusDragStyles,
-  designRadiusDragValue,
-  DESIGN_RADIUS_CORNERS,
-  type DesignRadiusCorner,
-  designRadiusHandleFits,
-  designRadiusHandleInset,
 } from "./design-layout-tools";
 import {
   designCanvasFrameAt,
@@ -404,7 +387,6 @@ import { createDesignGestureEnd } from "./design-gesture-end";
 import { createDesignGestureFrameClock } from "./design-gesture-frame-clock";
 import { useDesignSavedEditing } from "./design-saved-editing";
 import {
-  DesignAgentActivityChip,
   DesignAgentDraftGhosts,
   designAgentGhostLayout,
   useDesignAgentDraftFrameFiles,
@@ -1129,8 +1111,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const selectedItemId = itemsHistoryPreview ? historySelection.selectedItemId ?? null : confirmedSelectedItemId;
   // The theme matrix is a persistent non-modal tool window launched from the
   // Design toolbar, so it may coexist with canvas and inspector work.
-  const newDesignTab = useInternalFeatureActive("newDesignTab");
-  const onlyCanvas = useDesignOnlyCanvas(newDesignTab ? workspaceId : null);
+  const onlyCanvas = useDesignOnlyCanvas(workspaceId);
   const [themeEditorOpen, setThemeEditorOpen] = useState(false);
   const themeEditorTriggerRef = useRef<HTMLButtonElement | null>(null);
   // The editor opens from the corner, which only the canvas leaves out.
@@ -1279,7 +1260,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const [inlineTextEdit, setInlineTextEdit] = useState<InlineTextEdit | null>(
     null,
   );
-  const typing = newDesignTab && !!inlineTextEdit;
+  const typing = !!inlineTextEdit;
   const workspaceDrafts = useDesignAgentDrafts(workspaceId);
   const blankPage = Boolean(snapshot) && frameViews.length === 0 && pageItems.length === 0 &&
     !itemsPage?.itemsNotShown && !inlineTextEdit;
@@ -1464,13 +1445,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (workspaceId && intentFile && view.selectedTargets.some((target) => target.frame === intentFile))
       clearDesignFrameIntent(workspaceId);
   }, [intentFile, view.selectedTargets, workspaceId]);
-  const layersCard = useDesignCard(newDesignTab ? workspaceId : null, "layers");
-  const layersShown = newDesignTab ? layersCard !== null : view.propertiesOpen && view.layersDrawerOpen;
+  const layersCard = useDesignCard(workspaceId, "layers");
+  const layersShown = layersCard !== null;
   const layersFrame = layersCard?.frame ?? null;
   const framesToRead = useDesignFramesToRead(active ? workspaceId : null);
   // One card reads and changes the layers of all these frames together.
-  const acrossFiles = useMemo(() => newDesignTab && designSelectionSpansFrames(view.selectedTargets)
-    ? [...new Set(view.selectedTargets.map(({ frame }) => frame))].slice(0, MAX_ACROSS_FILES) : [], [newDesignTab, view.selectedTargets]);
+  const acrossFiles = useMemo(() => designSelectionSpansFrames(view.selectedTargets)
+    ? [...new Set(view.selectedTargets.map(({ frame }) => frame))].slice(0, MAX_ACROSS_FILES) : [], [view.selectedTargets]);
   const layersOpenFiles = useMemo(
     () => [
       ...framesToRead,
@@ -1756,7 +1737,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const focusCanvas = useCallback(() => viewportRef.current?.focus({ preventScroll: true }), []);
 
   const activeChatId = useActiveChatId();
-  const instanceTarget = newDesignTab && paintedSelectedTargets.length === 1 ? paintedSelectedTargets[0] : undefined;
+  const instanceTarget = paintedSelectedTargets.length === 1 ? paintedSelectedTargets[0] : undefined;
   // The generation on show: a frame that is read again keeps its instances.
   const instanceFrame = instanceTarget && designPresentedFrame(frameViews.find((frame) => frame.file === instanceTarget.frame));
   const instanceId = instanceTarget?.nodeId ??
@@ -1777,12 +1758,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   }, [focusCanvas, folder, workspaceId, zoomActionsRef]);
   const mainAction = selectedMain ? selectedMain.onCanvas ? "Go to main component" : "Move main to canvas" : null;
   const showCode = useContext(DesignShowCodeContext);
-  useDesignPalette(active && newDesignTab, { workspaceId, folder, viewport: viewportRef, zoomActions: zoomActionsRef,
+  useDesignPalette(active, { workspaceId, folder, viewport: viewportRef, zoomActions: zoomActionsRef,
     main: mainAction ? { label: mainAction, open: openSelectedMain } : null, showCode,
     askAgent: onAskAgent ?? null, openDesignSystem: onOpenDesignSystem ?? null });
 
-  const { askHostAvailable, askRequested, toggleAsk, setAskSlot, liveAskAgent } =
-    useDesignCanvasAsk(workspaceId, active, focusCanvas, activeChatId, newDesignTab);
+  const { askRequested, toggleAsk, setAskSlot, liveAskAgent } =
+    useDesignCanvasAsk(workspaceId, active, focusCanvas, activeChatId, true);
 
   /** With an item tool, a press places that item at the pointer. */
   const startCanvasItemPlacement = useCallback((event: React.PointerEvent<HTMLElement>) => {
@@ -2619,7 +2600,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }
       }
       // Words of any text can get a style while it is typed in.
-      marked ??= newDesignTab && (details.text?.length ?? 0) <= DESIGN_MARKED_TEXT_MAX_LENGTH
+      marked ??= (details.text?.length ?? 0) <= DESIGN_MARKED_TEXT_MAX_LENGTH
         ? designPlainTextEdit(details, designCanvasStyleToolsBlocked(frame, [details.oid])) : undefined;
       const initialText = !marked ? details.text ?? ""
         : marked.plain ? designMarkedTextLetters(marked.text.runs, marked.text.keeps) : designMarkedTextHtml(marked.text);
@@ -2641,7 +2622,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         ...(marked ? { marked } : {}),
       });
     },
-    [activateTool, newDesignTab, returnToUnsavedText, workspaceId],
+    [activateTool, returnToUnsavedText, workspaceId],
   );
 
   /** Undo and redo pressed while a text is on its way come after its words. */
@@ -2693,7 +2674,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
    * the layer is no such text; `otherwise` runs when only its file shows that
    * it can't be edited as a whole. */
   const editMarkedText = useLatestCallback((frame: DesignCanvasFrameWire, nodeId: string, otherwise: () => void, whole?: boolean): boolean => {
-    if (!newDesignTab || !workspaceId || !folder) return false;
+    if (!workspaceId || !folder) return false;
     const tree = designRuntimeFrameState(workspaceId, frame.file)?.snapshot?.tree ?? [];
     const around = designMarkedTextAround(tree, nodeId);
     // An instance's part is read only.
@@ -2740,7 +2721,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }
         // Its words got styles of their own by then.
         const tree = designRuntimeFrameState(workspaceId, frame.file)?.snapshot?.tree ?? [];
-        return newDesignTab && designMarkedTextAround(tree, nodeId) === nodeId && !isDesignComponentPartNodeId(nodeId) &&
+        return designMarkedTextAround(tree, nodeId) === nodeId && !isDesignComponentPartNodeId(nodeId) &&
           openMarkedText(workspaceId, current, runtime, nodeId, { nodeId, tool, whole: false }, () => {});
       }
       return false;
@@ -3167,7 +3148,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   /** ⌘D for several frames, or layers of several: one change, one Undo. */
   const duplicateAcrossFrames = useCallback((): boolean => {
-    const selection = newDesignTab && workspaceId && folder ? designAcrossSelection(workspaceId) : null;
+    const selection = workspaceId && folder ? designAcrossSelection(workspaceId) : null;
     if (!selection) return false;
     const id = workspaceId!, { partly } = selection, owner = captureDesignPageOwner(id);
     // From left to right, so that without a place of their own they keep their order too.
@@ -3215,7 +3196,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     void selecting.finally(() => { if (acrossCopyRef.current === copying) acrossCopyRef.current = null; });
     followCopies(selecting);
     return true;
-  }, [workspaceId, folder, newDesignTab, duplicateSelectedFrame, followCopies, revealAgentRects, savedEditingSession]);
+  }, [workspaceId, folder, duplicateSelectedFrame, followCopies, revealAgentRects, savedEditingSession]);
 
   const deleteSelectedFrame = useCallback(async (frame: DesignCanvasFrameWire) => {
     const pending = pendingFrameCopyRef.current;
@@ -3272,7 +3253,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   /** What is selected in several frames goes together, or all of it stays.
    * False when one frame has it all. */
   const deleteAcrossFrames = useCallback((confirmed?: DesignPendingDeletion): boolean => {
-    const selection = newDesignTab && workspaceId && folder ? designAcrossSelection(workspaceId) : null;
+    const selection = workspaceId && folder ? designAcrossSelection(workspaceId) : null;
     if (!selection || !workspaceId || !folder) return false;
     const { selectedFrame, selectionEvent, selectedTargets: deleted } = designWorkspaceView(workspaceId), copying = acrossCopyRef.current;
     if (copying && copying.selectionEvent === selectionEvent && isCurrentDesignPageOwner(copying.owner)) {
@@ -3315,7 +3296,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     savedEditingSession?.retain(save);
     void save.catch((error: unknown) => toast.error("Couldn’t delete everything", { description: errorMessage(error) }));
     return true;
-  }, [workspaceId, folder, newDesignTab, askBoundDelete, onDeleteFrame, savedEditingSession]);
+  }, [workspaceId, folder, askBoundDelete, onDeleteFrame, savedEditingSession]);
   deleteAcrossFramesRef.current = deleteAcrossFrames;
 
   const navigateToNode = useCallback(
@@ -3525,7 +3506,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const stacked = keys.some(isDesignStackKey), details = nodes.map((node) => node.details);
       // A layer in a row or a column has its place from its parent.
       if (stacked && !designLayersStandFree(details, selectedRuntimeTree)) return false;
-      if (stacked || (newDesignTab && designLayersAreOrdered(details, selectedRuntimeTree))) {
+      if (stacked || designLayersAreOrdered(details, selectedRuntimeTree)) {
         type Ordering = Extract<NonNullable<typeof nudgeGestureRef.current>, { mode: "order" }>;
         let ordering = current?.mode === "order" && current.selectionKey === selectionKey ? current : null;
         if (!ordering) {
@@ -3597,7 +3578,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       selectedNodeDetailsList,
       selectedRuntimeTree,
       nudgeSelectedFrames,
-      newDesignTab,
       pendingEdits,
       workspaceId,
     ],
@@ -3933,7 +3913,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         gestureCancelRef.current = null;
         if (!ownerIsCurrent() || !moved || (offset.x === 0 && offset.y === 0)) {
           restore();
-          if (newDesignTab && !moved && ownerIsCurrent()) publishSelection(pressed, { selected: true });
+          if (!moved && ownerIsCurrent()) publishSelection(pressed, { selected: true });
           return;
         }
         completed = true;
@@ -3985,7 +3965,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       workspaceId,
       refreshFrameResidency,
       frameNudgeChrome,
-      newDesignTab,
       publishSelection,
     ],
   );
@@ -5513,73 +5492,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const radiusControl = (frame: DesignCanvasFrameWire, details: DesignRuntimeNodeDetails, wholeFrame = false) => {
     const box = designSelectionBox(details);
     const overlay = designSelectionOverlayFrame(box);
-    if (newDesignTab) {
-      if (!workspaceId || activeTool !== "select" || designRuntimeLayerLabel(details) === "Text" && !designTextHasGround(details) || designCanvasStyleToolsBlocked(frame, [details.oid])) return null;
-      return <DesignCornerPoints workspaceId={workspaceId} frame={frame.file} sourceVersion={frame.sourceVersion} nodeId={details.oid} wholeFrame={wholeFrame}
-        box={box} overlay={overlay} styles={details.styles} zoom={view.zoom} active={active} liveZoom={liveDesignZoom} gestureCancelRef={gestureCancelRef}
-        canPull={() => !spacePressedRef.current && !handToolRef.current} onCommit={styles => commitInlineSpacing(frame, details, styles)} />;
-    }
-    if (!workspaceId || activeTool !== "select" || !designRadiusHandleFits(overlay.width, overlay.height, view.zoom) ||
-      designRuntimeLayerLabel(details) === "Text" || designCanvasStyleToolsBlocked(frame, [details.oid])) return null;
-    const computed: Record<DesignRadiusCorner, string | undefined> = {
-      "top-left": details.styles.borderTopLeftRadius, "top-right": details.styles.borderTopRightRadius,
-      "bottom-right": details.styles.borderBottomRightRadius, "bottom-left": details.styles.borderBottomLeftRadius,
-    };
-    const bases = Object.fromEntries(DESIGN_RADIUS_CORNERS.map(corner =>
-      [corner, designRadiusBase(computed[corner], box.width, box.height)])) as Record<DesignRadiusCorner, number>;
-    const max = Math.floor(Math.min(box.width, box.height) / 2);
-    // The dots sit in the overlay, which carries the layer's scale.
-    const scale = Math.min(overlay.width / Math.max(box.width, 1), overlay.height / Math.max(box.height, 1));
-    const inset = (radius: number, zoom: number) =>
-      designRadiusHandleInset(radius * scale, overlay.width, overlay.height, zoom);
-    // As in Figma: a corner's handle sets every corner, Option-drag only its own.
-    return DESIGN_RADIUS_CORNERS.map(corner => {
-      const base = bases[corner];
-      const commit = (value: number, single: boolean) => commitInlineSpacing(frame, details, designRadiusDragStyles(corner, value, single));
-      const cursor = corner === "top-left" || corner === "bottom-right" ? DESIGN_RADIUS_CURSOR : DESIGN_RADIUS_NESW_CURSOR;
-      return <DesignRadiusDot key={corner} active={active} inset={inset(base, view.zoom)} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
-        corner === "top-right" ? "Top right" : corner === "bottom-right" ? "Bottom right" : "Bottom left"} corner radius`}
-        aria-valuenow={base} aria-valuemin={0} aria-valuemax={Math.max(base, max)}
-        data-design-controls="" data-design-radius-handle={corner} className="zd-design-radius-handle"
-        onKeyDown={event => {
-          if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
-          event.preventDefault(); event.stopPropagation();
-          const step = (event.shiftKey ? 10 : 1) * (["ArrowLeft", "ArrowDown"].includes(event.key) ? -1 : 1);
-          void commit(designRadiusDragValue(base, { x: step, y: step }, box.width, box.height), event.altKey);
-        }}
-        onPointerDown={event => {
-          if (!event.isPrimary || event.button !== 0 || spacePressedRef.current || handToolRef.current) return;
-          event.preventDefault(); event.stopPropagation();
-          gestureCancelRef.current?.();
-          const target = event.currentTarget, sx = event.clientX, sy = event.clientY;
-          const args = { workspaceId, frame: frame.file, sourceVersion: frame.sourceVersion, nodeId: details.oid };
-          const loop = createDesignGestureLoop({ request: styles => previewDesignNodeStylesTransient({ ...args, styles }) });
-          // Option at press decides the drag, so its preview and save name the same corners.
-          const single = event.altKey;
-          let latest = base;
-          const clean = () => { delete target.dataset.value; gestureCancelRef.current = null; };
-          gestureCancelRef.current = beginDesignPointerGesture({ target, pointerId: event.pointerId, cursor,
-            onMove: e => {
-              const z = liveDesignZoom();
-              const delta = designSelectionLocalDelta({ x: (e.clientX - sx) / z, y: (e.clientY - sy) / z }, box);
-              const value = designRadiusDragValue(base, designRadiusCornerDelta(corner, delta), box.width, box.height);
-              if (latest === value) return;
-              releaseDesignNodeStateOn(workspaceId, frame.file, details.oid);
-              latest = value;
-              target.dataset.value = String(value);
-              target.style.setProperty("--design-radius-inset", `${inset(value, z)}px`);
-              const preview = designRadiusDragStyles(corner, value, single);
-              publishDesignGestureLivePreview(workspaceId, frame.file, details.oid, preview);
-              loop.author(preview);
-            },
-            onFinish: () => { loop.finish(); clean(); if (latest !== base) void commit(latest, single);
-              else { clearDesignLivePreview(workspaceId, frame.file, details.oid); void clearDesignNodeStylePreviewTransient(args).catch(() => {}); } },
-            onCancel: () => { loop.stop(); clean(); target.style.setProperty("--design-radius-inset", `${inset(base, liveDesignZoom())}px`);
-              clearDesignLivePreview(workspaceId, frame.file, details.oid);
-              void clearDesignNodeStylePreviewTransient(args).catch(() => {}); },
-          });
-        }} />;
-    });
+    if (!workspaceId || activeTool !== "select" || designRuntimeLayerLabel(details) === "Text" && !designTextHasGround(details) || designCanvasStyleToolsBlocked(frame, [details.oid])) return null;
+    return <DesignCornerPoints workspaceId={workspaceId} frame={frame.file} sourceVersion={frame.sourceVersion} nodeId={details.oid} wholeFrame={wholeFrame}
+      box={box} overlay={overlay} styles={details.styles} zoom={view.zoom} active={active} liveZoom={liveDesignZoom} gestureCancelRef={gestureCancelRef}
+      canPull={() => !spacePressedRef.current && !handToolRef.current} onCommit={styles => commitInlineSpacing(frame, details, styles)} />;
   };
 
   const snapPeersRef = useRef({ peers: peerGeometryDetails, parent: parentOutlineDetails });
@@ -6578,7 +6494,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               return { x: world.x - frame.x, y: world.y - frame.y };
             } : undefined,
             isCurrent: () => nudgeLifetimeRef.current === lifetime,
-            makeRoom: newDesignTab,
+            makeRoom: true,
             paint: (geometry, parent) => {
               const overlay = currentOverlay();
               if (!overlay) return;
@@ -7087,7 +7003,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       folder,
       holdNudgesFor,
       liveDesignZoom,
-      newDesignTab,
       parentOutlineDetails,
       peerGeometryDetails,
       savedEditingSession,
@@ -7214,7 +7129,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const focused = document.activeElement;
       const inAsk = focused instanceof Element && Boolean(focused.closest("[data-design-canvas-ask]"));
       // Escape turns the chat box back into the bar, once nothing in it needs the key.
-      if (newDesignTab && inAsk && event.key === "Escape") {
+      if (inAsk && event.key === "Escape") {
         event.preventDefault();
         toggleAsk();
         return;
@@ -7232,7 +7147,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     };
     window.addEventListener("keydown", keyDown);
     return () => window.removeEventListener("keydown", keyDown);
-  }, [active, activeChatId, askRequested, newDesignTab, toggleAsk, workspaceId]);
+  }, [active, activeChatId, askRequested, toggleAsk, workspaceId]);
   useEffect(() => {
     if (!active) return;
     const pointerDown = (event: PointerEvent) => {
@@ -7510,16 +7425,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     owns: ({ target }) => !gestureCancelRef.current && !isEditableHotkeyTarget(target) && (target === document.body ? designFocusOwnerRef.current
       : target instanceof Node && !!viewportRef.current?.contains(target) && !(target instanceof Element && target.closest("[data-design-canvas-ask]"))),
     command: (event) => {
-      if (!/^\p{L}$/u.test(event.key)) return designCameraShortcut(event) || (newDesignTab && (designStackShortcut(event) || "+=-".includes(event.key))) ? "changes" : null;
+      if (!/^\p{L}$/u.test(event.key)) return designCameraShortcut(event) || designStackShortcut(event) || "+=-".includes(event.key) ? "changes" : null;
       const one = (letters: string) => letters.split("").some((letter) => matchesShortcutLetter(event, letter));
-      if (event.shiftKey) return one(newDesignTab ? "ahn" : "an") ? "saves" : newDesignTab && one("s") ? "changes" : null;
-      return one("v") ? "back" : one(newDesignTab ? "htfarsl" : "htfar") ? "changes" : null;
+      if (event.shiftKey) return one("ahn") ? "saves" : one("s") ? "changes" : null;
+      return one("v") ? "back" : one("htfarsl") ? "changes" : null;
     },
     remember: () => {
       const tool = activeToolRef.current, panels = rememberDesignPanels(workspaceId);
       return () => { panels(); if (activeToolRef.current !== tool) activateTool(tool); };
     },
-  }) : undefined, [active, activateTool, newDesignTab, workspaceId]);
+  }) : undefined, [active, activateTool, workspaceId]);
 
   // Canvas shortcuts are focus-scoped and attach only while the visible design
   // surface is active, protecting other inputs and retained Home shells.
@@ -7758,7 +7673,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           return;
         }
         event.preventDefault();
-        if (newDesignTab && workspaceId && selectionShortcut !== "cut" && shortcutView.selectedTargets.length > 1) {
+        if (workspaceId && selectionShortcut !== "cut" && shortcutView.selectedTargets.length > 1) {
           const across = designAcrossSelection(workspaceId);
           const checking = across && waitForDesignNodeFrames(workspaceId, across.partly.map(({ frame }) => frame), nodeCommands.current.signal);
           if (checking) {
@@ -7814,10 +7729,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       // canvas-owned tool and nudge keys still act without a click back.
       // Keyboard-focused Layers rows keep every tree arrow, including edges
       // the tree itself cannot move past.
-      const selectionPanel = newDesignTab ? designSelectionPanelShortcut(event) : null;
-      const stackKey = newDesignTab ? designStackShortcut(event) : null;
+      const selectionPanel = designSelectionPanelShortcut(event);
+      const stackKey = designStackShortcut(event);
       // A row of Layers that has the keyboard hides its own layer.
-      const hideKey = newDesignTab && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && matchesShortcutLetter(event, "h");
+      const hideKey = event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && matchesShortcutLetter(event, "h");
       // A card opened by pointer has the keyboard itself, none of its controls.
       const panFromCard = event.code === "Space" && activeElement?.matches('[data-design-card="beside"]') === true;
       const panelShortcutFocus =
@@ -7849,11 +7764,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         activateTool("select");
         return;
       }
-      if (newDesignTab && event.key === "Escape" && workspaceId && bringDesignPanelsBack(workspaceId)) {
+      if (event.key === "Escape" && workspaceId && bringDesignPanelsBack(workspaceId)) {
         event.preventDefault();
         return;
       }
-      if (newDesignTab && event.key === "Escape" && askRequested) {
+      if (event.key === "Escape" && askRequested) {
         event.preventDefault();
         toggleAsk();
         return;
@@ -8074,7 +7989,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         activateTool("note");
         return;
       }
-      if (newDesignTab && !event.metaKey && !event.ctrlKey && !event.altKey && (event.key === "+" || event.key === "=" || event.key === "-")) {
+      if (!event.metaKey && !event.ctrlKey && !event.altKey && (event.key === "+" || event.key === "=" || event.key === "-")) {
         event.preventDefault();
         if (event.key === "-") zoomActionsRef.current?.zoomOut();
         else zoomActionsRef.current?.zoomIn();
@@ -8093,7 +8008,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         finishNodeNudge();
         return;
       }
-      if (newDesignTab && event.key === "F2" && !event.repeat && view.frameSelected && view.selectedTargets.length === 1) {
+      if (event.key === "F2" && !event.repeat && view.frameSelected && view.selectedTargets.length === 1) {
         const frame = frameViews.find((candidate) => candidate.file === view.selectedFrame);
         if (!frame || !isPreparedDesignFrame(frame)) return;
         event.preventDefault();
@@ -8185,7 +8100,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     fitSelection,
     hitStackMenu,
     itemsWritable,
-    newDesignTab,
     stopFramePlayback,
     nudgeSelectedNode,
     navigateToNode,
@@ -8528,7 +8442,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       void whileDesignFrameOpen(workspaceId, frame.file, () => hitStackGenerationRef.current === generation, () => inspectDesignNodeAtLocation({ workspaceId, frame, x, y })
         .then(async (details) => {
           if (hitStackGenerationRef.current !== generation) return;
-          const pointedPart = newDesignTab && details ? await inspectDesignPartAtLocation({ workspaceId, frame, host: details.oid, x, y }).catch(() => null) : null;
+          const pointedPart = details ? await inspectDesignPartAtLocation({ workspaceId, frame, host: details.oid, x, y }).catch(() => null) : null;
           if (hitStackGenerationRef.current !== generation) return;
           const frameState = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file];
           const runtimeSnapshot = frameState?.snapshot;
@@ -8547,25 +8461,23 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           const layers = [...path].reverse().flatMap((oid) => {
             const node = byId.get(oid);
             return node ? [{ oid, tag: node.tag, kind: designRuntimeLayerLabel(node), instance: Object.hasOwn(frame.instances?.hosts ?? {}, oid),
-              name: newDesignTab ? designLayerDisplayName(frame, node, (file) => frameViews.find((view) => view.file === file)?.title) : node.name }] : [];
+              name: designLayerDisplayName(frame, node, (file) => frameViews.find((view) => view.file === file)?.title) }] : [];
           });
-          if (newDesignTab) {
-            const selection = designWorkspaceView(workspaceId), inFrame = selection.selectedTargets.filter((target) => target.frame === frame.file);
-            const selected = inFrame.flatMap(({ nodeId }) => nodeId ? [nodeId] : []);
-            // The page's layers end at an instance; what a person selected
-            // inside it, and the part pointed at, lie above it here.
-            const inside = selected.flatMap((nodeId) => {
-              const part = designComponentPartHost(nodeId) !== nodeId ? frameState?.detailsByNode[nodeId] : null;
-              return part && x >= part.rect.x && x <= part.rect.x + part.rect.width && y >= part.rect.y && y <= part.rect.y + part.rect.height ? [part] : [];
-            });
-            for (const part of [...inside, ...(pointedPart && !inside.some(({ oid }) => oid === pointedPart.oid) ? [pointedPart] : [])]) {
-              const host = layers.findIndex(({ oid }) => oid === designComponentPartHost(part.oid));
-              if (host >= 0) layers.unshift({ oid: part.oid, tag: part.tag, kind: designRuntimeLayerLabel(part), instance: false,
-                name: designLayerDisplayName({}, part) });
-            }
-            const target = designMenuTarget({ layers, deepest, hostOf: designComponentPartHost, selected, frameSelected: inFrame.some(({ nodeId }) => !nodeId) });
-            if (!target.keep) void selectMenuLayer(frame, target.layer);
+          const selection = designWorkspaceView(workspaceId), inFrame = selection.selectedTargets.filter((target) => target.frame === frame.file);
+          const selected = inFrame.flatMap(({ nodeId }) => nodeId ? [nodeId] : []);
+          // The page's layers end at an instance; what a person selected
+          // inside it, and the part pointed at, lie above it here.
+          const inside = selected.flatMap((nodeId) => {
+            const part = designComponentPartHost(nodeId) !== nodeId ? frameState?.detailsByNode[nodeId] : null;
+            return part && x >= part.rect.x && x <= part.rect.x + part.rect.width && y >= part.rect.y && y <= part.rect.y + part.rect.height ? [part] : [];
+          });
+          for (const part of [...inside, ...(pointedPart && !inside.some(({ oid }) => oid === pointedPart.oid) ? [pointedPart] : [])]) {
+            const host = layers.findIndex(({ oid }) => oid === designComponentPartHost(part.oid));
+            if (host >= 0) layers.unshift({ oid: part.oid, tag: part.tag, kind: designRuntimeLayerLabel(part), instance: false,
+              name: designLayerDisplayName({}, part) });
           }
+          const target = designMenuTarget({ layers, deepest, hostOf: designComponentPartHost, selected, frameSelected: inFrame.some(({ nodeId }) => !nodeId) });
+          if (!target.keep) void selectMenuLayer(frame, target.layer);
           setHitStackMenu({
             frame,
             workspaceId,
@@ -8577,7 +8489,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           // A source reload can invalidate a speculative context hit.
         });
     },
-    [active, frameViews, newDesignTab, selectMenuLayer, workspaceId],
+    [active, frameViews, selectMenuLayer, workspaceId],
   );
 
   const paintCreationDraft = useCallback(
@@ -10170,12 +10082,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const reload = useLatestCallback(refresh);
   const startFrameRename = useLatestCallback((frame: DesignCanvasFrameWire) => {
     renameSettledRef.current = false;
-    if (newDesignTab) {
-      // The field stands where the name is, which may be out of view.
-      const zoom = liveDesignZoom();
-      zoomActionsRef.current?.revealFrames?.({ files: [], rects: [
-        { x: frame.x, y: frame.y - 24 / zoom, width: Math.min(frame.width, 240 / zoom), height: 24 / zoom }] });
-    }
+    // The field stands where the name is, which may be out of view.
+    const zoom = liveDesignZoom();
+    zoomActionsRef.current?.revealFrames?.({ files: [], rects: [
+      { x: frame.x, y: frame.y - 24 / zoom, width: Math.min(frame.width, 240 / zoom), height: 24 / zoom }] });
     setRenameDraft(frame.title);
     setRenamingFrame(frame.file);
   });
@@ -10185,8 +10095,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   useEffect(() => {
     const ended = renamedRef.current && !renamingFrame;
     renamedRef.current = !!renamingFrame;
-    if (ended && newDesignTab && document.activeElement === document.body) focusCanvas();
-  }, [focusCanvas, newDesignTab, renamingFrame]);
+    if (ended && document.activeElement === document.body) focusCanvas();
+  }, [focusCanvas, renamingFrame]);
   const frameActions = useMemo<DesignCanvasFrameActions>(() => ({
     press: pressFrame,
     selectUnprepared: selectUnpreparedFrame,
@@ -10212,9 +10122,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const structureFrame = useDesignRuntimeStore((state) =>
     structurePressed && workspaceId ? state.byWorkspace[workspaceId]?.hoveredFrame ?? null : null);
 
-  useOfferedDesignCommands(newDesignTab && active && !itemsUnavailable, () =>
+  useOfferedDesignCommands(active && !itemsUnavailable, () =>
     [{ id: "live-page", label: "Add a live page", keywords: ["tool", "browser", "website", "url", "new"], run: () => activateTool("live") }]);
-  const menuCandidate = hitStackMenu && newDesignTab && workspaceId ? designComponentCandidate(workspaceId) : null;
+  const menuCandidate = hitStackMenu && workspaceId ? designComponentCandidate(workspaceId) : null;
 
   const framePresets = activeTool === "frame" ? (
     <DesignFramePresets disabled={creatingFrame} create={(name, w, h) => {
@@ -10235,7 +10145,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       <div
         ref={viewportRef}
         data-design-canvas-viewport=""
-        data-design-new-tab={newDesignTab ? "" : undefined}
+        data-design-new-tab=""
         data-design-active-tool={activeTool}
         tabIndex={0}
         className={cn(
@@ -10337,7 +10247,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             const frameSelectedOnly =
               paintedSelectedTargets.some(target => target.frame === file && !target.nodeId);
             // Padding, gap and corners belong to one frame, not to several.
-            const frameToolsShown = frameSelectedOnly && (!newDesignTab || paintedSelectedTargets.length === 1);
+            const frameToolsShown = frameSelectedOnly && paintedSelectedTargets.length === 1;
             // The frame itself or a layer in it. `selected` also covers the
             // active frame an empty selection leaves for Layers and the inspector.
             const frameHasSelection = frameSelectedOnly ||
@@ -10388,7 +10298,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                 stackProtected={framePlaying || renaming || editingText || frameHasSelection}
                 rootSelected={frameSelectedOnly && frameComponentPresentation !== null && paintedSelectedTargets.length === 1}
                 renameDraft={renaming ? renameDraft : null}
-                agentMarks={newDesignTab}
+                agentMarks
                 chromeBelowHover={chromeBelowHover}
                 chromeAboveHover={chromeAboveHover}
               />
@@ -10580,7 +10490,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                   />
                 ) : null}
 
-                {newDesignTab && workspaceId && active && selectedElement && selectedParentId ? (
+                {workspaceId && active && selectedElement && selectedParentId ? (
                   <DesignPointedSpaces workspaceId={workspaceId} frame={frame} nodeId={selectedParentId} zoom={view.zoom} />
                 ) : null}
 
@@ -10764,7 +10674,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                             sizeWidth={overlayFrame.width}
                             sizeHeight={overlayFrame.height}
                             // In the new tab the tools carry the sign of an instance.
-                            component={newDesignTab ? null : selectedComponentIdentity}
+                            component={null}
                             componentKind={mainComponentRoot ? "main" : "instance"}
                             onSpacingPointerDown={
                               selectedElements.length === 1 &&
@@ -11026,7 +10936,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               frames={frameViews}
               active={active}
               theme={frameTheme}
-              mark={newDesignTab ? agentGhostMark : undefined}
+              mark={agentGhostMark}
             />
           ) : null}
           {inlineTextEdit?.kind === "new" &&
@@ -11094,7 +11004,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           </div>
         ) : null}
 
-        {hitStackMenu && newDesignTab ? (
+        {hitStackMenu ? (
           <DesignCanvasMenu open={active && hitStackMenu.workspaceId === workspaceId} anchor={hitStackMenu.anchor}
             frame={hitStackMenu.frame} layers={hitStackMenu.layers} canvas={viewportRef}
             selected={view.selectedTargets.flatMap(({ frame, nodeId }) => nodeId && frame === hitStackMenu.frame.file ? [nodeId] : [])}
@@ -11110,106 +11020,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                 toast.error("Couldn’t duplicate the frame independently", { description: errorMessage(error) });
               });
             } : null} />
-        ) : hitStackMenu ? (
-          <ContextMenu
-            open={active && hitStackMenu.workspaceId === workspaceId}
-            anchor={hitStackMenu.anchor}
-            modal={false}
-            onOpenChange={(open) => {
-              if (!open) setHitStackMenu(null);
-            }}
-          >
-            <ContextMenuContent
-              data-design-controls
-              aria-label="Layers under pointer"
-              className="w-60"
-              onPointerDown={(event) => event.stopPropagation()}
-              onEntryFocus={(event) => {
-                // This pointer-driven picker has always focused its deepest
-                // layer first. Keep that origin for subsequent arrow keys.
-                event.preventDefault();
-                if (event.target instanceof HTMLElement) {
-                  event.target
-                    .querySelector<HTMLElement>('[role="menuitem"]')
-                    ?.focus({ preventScroll: true });
-                }
-              }}
-              loop
-            >
-              <ContextMenuLabel className="text-fg3 text-3xxs">
-                Select layer
-              </ContextMenuLabel>
-              {hitStackMenu.layers.map((layer, index) => {
-                const kind = designRuntimeLayerLabel({ tag: layer.tag });
-                const Glyph =
-                  kind === "Text" ? Type : kind === "Image" ? ImageIcon : Frame;
-                return (
-                  <ContextMenuItem
-                    key={layer.oid}
-                    className={cn(
-                      "min-w-0",
-                      view.selectedNodeId === layer.oid && "text-fg1",
-                    )}
-                    onSelect={() => {
-                      setHitStackMenu(null);
-                      if (!workspaceId || !folder) return;
-                      void selectDesignNode({
-                        workspaceId,
-                        folder,
-                        frame: hitStackMenu.frame,
-                        nodeId: layer.oid,
-                      }).catch((selectionError) => {
-                        toast.error("Couldn’t select that design layer", {
-                          description: errorMessage(selectionError),
-                        });
-                      });
-                    }}
-                  >
-                    <Glyph />
-                    <span className="min-w-0 flex-1 truncate">
-                      {layer.name}
-                    </span>
-                    {index > 0 ? (
-                      <span className="text-fg3 text-3xxs tabular-nums">
-                        ↑{index}
-                      </span>
-                    ) : null}
-                  </ContextMenuItem>
-                );
-              })}
-              <ContextMenuSeparator />
-              <ContextMenuItem
-                onSelect={() => {
-                  setHitStackMenu(null);
-                  void selectDesignFrame(workspaceId!, hitStackMenu.frame, {
-                    selected: true,
-                    reveal: true,
-                  });
-                }}
-              >
-                <Frame />
-                <span className="min-w-0 flex-1 truncate">
-                  {hitStackMenu.frame.title}
-                </span>
-              </ContextMenuItem>
-              <ContextMenuItem
-                onSelect={() => {
-                  const owner = captureDesignPageOwner(workspaceId!);
-                  const frame = hitStackMenu.frame;
-                  setHitStackMenu(null);
-                  void duplicateSelectedFrame("independent", { frame, owner }).catch((error) => {
-                    toast.error("Couldn’t duplicate the frame independently", { description: errorMessage(error) });
-                  });
-                }}
-              >
-                <Frame />
-                <span className="min-w-0 flex-1 truncate">Duplicate as independent frame</span>
-              </ContextMenuItem>
-            </ContextMenuContent>
-          </ContextMenu>
         ) : null}
 
-        {newDesignTab && active && workspaceId ? (
+        {active && workspaceId ? (
           <DesignSelectionTools workspaceId={workspaceId} world={worldRef} frames={frameViews}
             frameElement={frameElementOf}
             targets={selectionToolsQuiet ? NO_SELECTED_TARGETS : paintedSelectedTargets} quiet={selectionToolsQuiet}
@@ -11217,25 +11030,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} askOpen={askRequested} onAsk={toggleAsk}
             mainAction={mainAction} mainName={selectedMainName} onOpenMain={openSelectedMain} />
         ) : null}
-        {newDesignTab ? (
-          <DesignCanvasBar activeTool={activeTool} activateTool={activateTool} disabled={!workspaceId} creatingFrame={creatingFrame}
-            itemsUnavailable={itemsUnavailable} presets={framePresets} focusCanvas={focusCanvas}
-            asking={askRequested} askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} onAsk={toggleAsk} setAskSlot={setAskSlot} />
-        ) : (
-          <>
-            {askRequested ? (
-              // The chat's composer renders in here; the canvas treats it as chrome.
-              <div ref={setAskSlot} data-design-controls="" data-design-canvas-ask="" className="zd-design-ask-slot pointer-events-auto absolute" />
-            ) : null}
-            <DesignCanvasTools activeTool={activeTool} activateTool={activateTool} disabled={!workspaceId} presets={framePresets}>
-              <DesignDrawingTools activeTool={activeTool} activateTool={activateTool}
-                disabled={!workspaceId} creatingFrame={creatingFrame} />
-              <DesignPageTools activeTool={activeTool} activateTool={activateTool} itemsUnavailable={itemsUnavailable}
-                workspaceId={workspaceId} activeChatId={activeChatId} askHostAvailable={askHostAvailable}
-                askRequested={askRequested} toggleAsk={toggleAsk} />
-            </DesignCanvasTools>
-          </>
-        )}
+        <DesignCanvasBar activeTool={activeTool} activateTool={activateTool} disabled={!workspaceId} creatingFrame={creatingFrame}
+          itemsUnavailable={itemsUnavailable} presets={framePresets} focusCanvas={focusCanvas}
+          asking={askRequested} askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} onAsk={toggleAsk} setAskSlot={setAskSlot} />
         {headerActions ? createPortal(
           <Tooltip label={`Themes · ${themeView.label(view.activeTheme)}`} shortcut="⌥T" side="bottom" disabled={themeEditorOpen}>
             <IconButton
@@ -11254,18 +11051,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             </IconButton>
           </Tooltip>,
           headerActions,
-        ) : null}
-
-        {workspaceId && snapshot && !newDesignTab ? (
-          <DesignAgentActivityChip
-            workspaceId={workspaceId}
-            directory={snapshot.directory}
-            pages={snapshot.pages}
-            activePageId={view.activePageId}
-            frames={frameViews}
-            active={active}
-            onReveal={revealAgentTarget}
-          />
         ) : null}
 
         <DesignThemeEditor

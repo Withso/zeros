@@ -930,6 +930,32 @@ describe("cloud v2 relay", () => {
     }
   });
 
+  it("counts a command that a person runs, not the apps that open, follow or stop it", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const frames: unknown[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const item = JSON.parse(String(raw));
+      if (item.t === "frame") frames.push(item.frame);
+    }));
+    const client = await app();
+    for (const [fields, count] of [
+      [{ type: "PTY_CREATE", id: "open" }, 0],
+      [{ type: "PTY_CREATE", id: "run", command: { run: "npm test" } }, 1],
+      [{ type: "PTY_CREATE", id: "attach", command: { attach: true } }, 1],
+      [{ type: "PTY_CREATE", id: "show", command: { show: true } }, 1],
+      [{ type: "PTY_KILL", id: "stop", stop: true }, 1],
+    ] as const) {
+      now += 60_000;
+      const frame = { source: "browser", timestamp: 1, sessionId: "terminal", ...fields };
+      client.send(JSON.stringify(frame));
+      await vi.waitFor(() => expect(frames.at(-1)).toEqual(frame));
+      expect(mark).toHaveBeenCalledTimes(count);
+    }
+  });
+
   it("forwards typing and legacy prompts while sharing one activity mark per room per minute", async () => {
     let now = Date.now();
     deps.now = () => now;
@@ -3060,6 +3086,25 @@ describe("cloud v2 relay", () => {
     state = "running";
     await vi.waitFor(() => expect(frames.map(frame => frame.t)).toEqual(["config", "open", "frame"]));
     expect(frames[2].frame).toEqual(prompt);
+  });
+
+  it("turns down a command while no machine can run it, instead of running it once one can", async () => {
+    const forwarded: any[][] = [];
+    workerServer.on("connection", ws => { const frames: any[] = []; forwarded.push(frames); ws.on("message", raw => frames.push(JSON.parse(String(raw)))); });
+    const a = await app(), replies: any[] = []; a.on("message", raw => replies.push(JSON.parse(String(raw))));
+    await vi.waitFor(() => expect(forwarded[0]?.some(frame => frame.t === "open")).toBe(true));
+    state = "stopped"; connectedWorkers[0]!.terminate();
+    await vi.waitFor(() => expect(connectedWorkers[0]!.readyState).toBe(WebSocket.CLOSED));
+    vi.mocked(deps.wake).mockClear();
+    a.send(JSON.stringify({ type: "PTY_CREATE", id: "run-1", sessionId: "pty-1", cwd: "/w", cols: 80, rows: 18, command: { run: "rm -rf build" } }));
+    await vi.waitFor(() => expect(replies.at(-1)).toMatchObject({ type: "PTY_EXIT", source: "engine", sessionId: "pty-1", requestId: "run-1", exitCode: null, signal: null }));
+    expect(deps.wake).not.toHaveBeenCalled();
+    // A terminal that somebody opens still waits for the machine.
+    a.send(JSON.stringify({ type: "PTY_CREATE", id: "open-1", sessionId: "pty-2", cwd: "/w", cols: 80, rows: 18 }));
+    await vi.waitFor(() => expect(deps.wake).toHaveBeenCalled());
+    state = "running";
+    await vi.waitFor(() => expect(forwarded[1]?.some(frame => frame.frame?.id === "open-1")).toBe(true));
+    expect(forwarded[1]!.some(frame => frame.frame?.id === "run-1")).toBe(false);
   });
 
   it("redials while apps remain, and closes the connection after the final app leaves", async () => {

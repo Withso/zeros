@@ -27,8 +27,8 @@ const wants = name => !values.only || values.only.split(",").includes(name);
 const identity = async () => {
   const archived = await readFile(resolve(sourceRoot, ".baseline-source.json"), "utf8").then(JSON.parse).catch(() => null);
   const files = (Array.isArray(archived?.files) ? archived.files : archived
-    ? execFileSync("git", ["ls-tree", "-r", "--name-only", archived.revision], { encoding: "utf8" }).split("\n")
-    : execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { cwd: sourceRoot, encoding: "utf8" }).split("\0"))
+    ? execFileSync("git", ["ls-tree", "-r", "--name-only", archived.revision], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n")
+    : execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { cwd: sourceRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0"))
     .filter(file => /^(apps\/desktop\/src\/|packages\/|styles\/)/.test(file) || ["vite.config.ts", "package.json", "pnpm-lock.yaml"].includes(file)).sort();
   if (files.some(file => typeof file !== "string" || file.split("/").some(part => part === ".." || part === ".")))
     throw new Error("The archived source manifest contains an invalid path.");

@@ -22,6 +22,7 @@ import { useReviewMentions } from "./review-composer-mentions";
 export function ReviewComposer({
   store,
   draftKey,
+  originalBody,
   label,
   showLabel = true,
   submitLabel = "Comment",
@@ -37,6 +38,7 @@ export function ReviewComposer({
 }: {
   store: ReviewDraftStore;
   draftKey: string;
+  originalBody?: string;
   label: string;
   /** A reply keeps its label as the box's name without printing it. */
   showLabel?: boolean;
@@ -106,7 +108,7 @@ export function ReviewComposer({
       if (result === "submitted") onSubmitted?.();
     });
   }, [active, readOnly, store, draftKey, onSubmit, onSubmitted]);
-  const cancel = () => {
+  const discardAndClose = () => {
     store.discard(draftKey);
     onCancel();
   };
@@ -131,7 +133,9 @@ export function ReviewComposer({
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          if (!draft.busy) cancel();
+          if (draft.busy) return;
+          if (!draft.body.trim() || draft.body === originalBody) discardAndClose();
+          else onCancel();
         } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
           event.preventDefault();
           event.stopPropagation();
@@ -204,7 +208,7 @@ export function ReviewComposer({
           type="button"
           variant="ghost"
           disabled={draft.busy || !active}
-          onClick={cancel}
+          onClick={discardAndClose}
         >
           Cancel
         </Button>

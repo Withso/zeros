@@ -4240,6 +4240,48 @@ printf ran > '${sentinel}'
     expect(getWorkspace(restorable.workspaceId).present).toBe(true);
   });
 
+  it("keeps the setup reset through a crash before recording worktree creation", async () => {
+    const { workspaceId } = await createWorkspace({ repoRoot });
+    updateWorkspace(workspaceId, { setupState: "passed" });
+    await archiveWorkspace({ workspaceId, stashUncommitted: true });
+    openZerosDb().exec(`CREATE TEMP TRIGGER interrupt BEFORE UPDATE OF phase ON workspace_lifecycle_journal
+      WHEN NEW.phase = 'worktree-created' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+    try {
+      await expect(restoreWorkspace(workspaceId)).rejects.toThrow("interrupted");
+    } finally {
+      openZerosDb().exec("DROP TRIGGER interrupt");
+    }
+    const pending = getWorkspaceLifecycle(workspaceId)!;
+    expect(pending.payload.setupRestoreId).toEqual(expect.any(String));
+    expect(getWorkspace(workspaceId).archivedAt).not.toBeNull();
+    expect((await restoreWorkspace(workspaceId)).workspace?.setupState).toBeNull();
+    expect(getWorkspaceMeta(workspaceId, "setup.restore.v1")).toBe(pending.payload.setupRestoreId);
+  });
+
+  it("clears a Design workspace's creation setup on restore", async () => {
+    opSettingsWrite("repo", { scripts: { setup: "make deps" } }, repoRoot);
+    const { workspaceId, setupCommand } = await createWorkspace({ repoRoot, kind: "design" });
+    expect(setupCommand).toContain("make deps");
+    updateWorkspace(workspaceId, { setupState: "passed" });
+    await archiveWorkspace({ workspaceId, stashUncommitted: true });
+    const result = await restoreWorkspace(workspaceId);
+    expect(result.workspace?.setupState).toBeNull();
+    expect(result.setupRestoreId).toEqual(expect.any(String));
+  });
+
+  it("leaves setup alone when a prepared restore still has its original checkout", async () => {
+    const { workspaceId } = await createWorkspace({ repoRoot });
+    const row = getWorkspace(workspaceId);
+    updateWorkspace(workspaceId, { setupState: "passed", archivedAt: Date.now() });
+    beginWorkspaceLifecycle({
+      workspaceId, operation: "restore", phase: "prepared", sourcePath: row.path, targetPath: row.path,
+      sourceBranch: row.branch, targetBranch: row.branch, createFrom: null, archiveSnapshot: null,
+      archivedHead: null, adaptations: [], payload: {}, includeBranch: false, startedAt: Date.now(),
+    });
+    expect((await restoreWorkspace(workspaceId)).workspace?.setupState).toBe("passed");
+    expect(getWorkspaceMeta(workspaceId, "setup.restore.v1")).toBeNull();
+  });
+
   it("finishes a restore interrupted after work was applied but before the DB commit", async () => {
     const created = await createWorkspace({ repoRoot });
     await writeFile(path.join(created.path, "resume.txt"), "recovered\n");

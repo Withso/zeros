@@ -2,7 +2,9 @@ import { afterEach, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({ generation: 1 }));
 vi.mock("../../features/auth/auth-store", () => ({ getSession: async () => ({ access_token: "synthetic-session" }) }));
 vi.mock("../../features/team/team-store", () => ({ getOrganizationStoreGeneration: () => state.generation }));
-vi.mock("../../features/team/control-plane", () => ({ CONTROL_PLANE_URL: "https://api.example.test", ControlPlaneError: class extends Error {} }));
+vi.mock("../../features/team/control-plane", async importOriginal => ({
+  ...await importOriginal<typeof import("../../features/team/control-plane")>(), CONTROL_PLANE_URL: "https://api.example.test",
+}));
 import { cloudPromptApi } from "../cloud-prompt-api";
 import { cloudAccountRequest } from "../cloud-workspaces";
 import { z } from "zod";
@@ -15,6 +17,10 @@ it("sends the frozen id over HTTPS and never calls connect or wake", async () =>
   const api = cloudPromptApi(target, "chat"); await api.enqueue(payload); await api.enqueue(payload);
   expect(fetch.mock.calls.map(call => call[0])).toEqual(Array(2).fill(`https://api.example.test/v1/cloud-v2/workspaces/${target.workspaceId}/prompts`));
   expect(fetch.mock.calls[0]![1]).toMatchObject({ method: "POST", body: JSON.stringify(payload), cache: "no-store" });
+});
+it.each(["Payload Too Large", null, '{"error":{"code":"payload_too_large"}}'])("keeps a 413 with body %s", async body => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 413 })));
+  await expect(cloudPromptApi(target, "chat").enqueue(payload)).rejects.toMatchObject({ status: 413 });
 });
 it("names the last Stop that a message sent by the app itself knew of", async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ receipt })); vi.stubGlobal("fetch", fetch);
@@ -35,4 +41,13 @@ it("rejects a foreign receipt and any reply from a retired account", async () =>
   await expect(cloudPromptApi(target, "chat").enqueue(payload)).rejects.toThrow(/identity|conversation/i);
   vi.stubGlobal("fetch", vi.fn(async () => { state.generation++; return Response.json({ receipt }); }));
   await expect(cloudPromptApi(target, "chat").enqueue(payload)).rejects.toThrow(/account changed/i);
+});
+
+it("takes back only the named message without a Stop, connect or wake", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ takenBack: true }));
+  vi.stubGlobal("fetch", fetch);
+  expect(await cloudPromptApi(target, "chat").takeBack("one")).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls[0]?.[0]).toBe(`https://api.example.test/v1/cloud-v2/workspaces/${target.workspaceId}/prompts/take-back`);
+  expect(fetch.mock.calls[0]?.[1]).toMatchObject({ method: "POST", body: JSON.stringify({ chatId: "chat", userMessageId: "one" }) });
 });

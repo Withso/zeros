@@ -1,4 +1,5 @@
 import { HandoverLine } from "../local-orchestration/handover-line";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -17,7 +18,7 @@ const maintenance = vi.hoisted(() => ({
 
 vi.mock("../pty/node-pty-spawn", () => ({ createNodePtyShell: vi.fn(), createTerminalMirror: vi.fn(), disposePtyHost: vi.fn() }));
 vi.mock("../agents/adapters/cursor-sdk/host/host-client", () => ({ disposeCursorHost: vi.fn() }));
-vi.mock("../git/credential-broker", () => ({ agentGitCredentialsMode: () => "zeros", closeGitCredentialBroker: vi.fn(), prepareGitCredentialShellEnvironment: vi.fn(), setAgentGitCredentials: vi.fn(), setGitCredentialSource: vi.fn(), terminalGitCredentialEnvironment: vi.fn(), withoutAgentGitCredentialBroker: (env: Record<string, string>) => env }));
+vi.mock("../git/credential-broker", async original => ({ ...await original<object>(), agentGitCredentialsMode: () => "zeros", closeGitCredentialBroker: vi.fn(), prepareGitCredentialShellEnvironment: vi.fn(), setAgentGitCredentials: vi.fn(), setGitCredentialSource: vi.fn(), terminalGitCredentialEnvironment: vi.fn(), withoutAgentGitCredentialBroker: (env: Record<string, string>) => env }));
 vi.mock("../settings/files", async original => ({ ...await original<object>(), seedUserSettingsFromLegacyRoot: vi.fn() }));
 vi.mock("../settings/watch", () => ({ startSettingsWatcher: () => ({ stop: vi.fn() }) }));
 vi.mock("../git/watch", () => ({ startGitWatcher: () => ({ stop: vi.fn() }), onWorktreeContentChange: () => () => {} }));
@@ -46,6 +47,9 @@ vi.mock("../git/design-mode", async original => ({ ...await original<object>(), 
 vi.mock("../design/workspace-lock", async original => ({ ...await original<object>(), cleanupLegacyDesignFilesystemGuards: maintenance.cleanup,
   legacyDesignAclCleanupDue: maintenance.cleanupDue }));
 
+import { WorkspaceService } from "../workspace/service";
+import { loginShellEnv } from "../env/login-shell-env";
+import { configureLoginShellPathRunner, getLoginShellPath, pendingLoginShellRefresh, resetLoginShellPathForTests } from "../agents/adapters/shared/login-shell-path";
 import { ZerosEngine } from "../zeros-engine";
 import { McpVaultConfirmation } from "../agents/gateway/vault-confirmation";
 import { engineGithubTokenStore, seedGithubCredential } from "../git/engine-token-store";
@@ -73,10 +77,59 @@ function fixture() {
     pendingPermissionRequests: new Map(),
     agents: { revokeSessionTools: vi.fn(), dispose: vi.fn() },
     workspace: { stopDesignPreviews: vi.fn() },
-    pty: { killAll: vi.fn() }, terminals: { clear: vi.fn() }, watcher: { stop: vi.fn() },
+    commands: { dispose: vi.fn() }, pty: { killAll: vi.fn() }, terminals: { clear: vi.fn() }, watcher: { stop: vi.fn() },
     removePortFile: vi.fn(), clearBusy: vi.fn(),
   });
 }
+
+it("keeps the confirmed desktop PATH through the delayed shell warmup", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "zeros-shell-warm-"));
+  vi.stubEnv("PATH", process.env.PATH);
+  vi.stubEnv("ZEROS_LOGIN_SHELL_PENDING", "1");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const engine = new ZerosEngine({ root, port: 29886 }) as unknown as { handleHostControlLine(line: string): void };
+    const run = vi.fn(async () => ({ stdout: "/second-probe" }));
+    configureLoginShellPathRunner({ cacheKey: "warmup", run });
+    const data = { path: "/fresh:/usr/bin", variables: {}, confirmed: true };
+    engine.handleHostControlLine(JSON.stringify({ type: "host.loginShell", data }));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(run).not.toHaveBeenCalled();
+    expect(await getLoginShellPath()).toBe(data.path);
+  } finally {
+    vi.useRealTimers();
+    resetLoginShellPathForTests();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("serves local Files and Git while agent launches await the desktop shell message", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "zeros-shell-start-"));
+  vi.stubEnv("PATH", process.env.PATH);
+  try {
+    execFileSync("git", ["init", "-q", root]);
+    maintenance.workspaces = [storedWorkspace(root)];
+    await writeFile(path.join(root, "README.md"), "ready");
+    vi.stubEnv("ZEROS_LOGIN_SHELL_PENDING", "1");
+    const engine = new ZerosEngine({ root, port: 29886 }) as unknown as { handleHostControlLine(line: string): void };
+    expect(process.env.ZEROS_LOGIN_SHELL_PENDING).toBeUndefined();
+    expect(pendingLoginShellRefresh()).toBeDefined();
+    const launch = getLoginShellPath();
+    const workspace = new WorkspaceService(root);
+    expect(await workspace.handle("file.tree", { workspaceId: "local-main" })).toMatchObject({ files: ["README.md"] });
+    expect(await workspace.handle("git.status", { workspaceId: "ws_local", includeTracking: false }))
+      .toMatchObject({ untracked: ["README.md"] });
+    const data = { path: "/updated:/usr/bin", variables: { TOOL_REGION: "fresh" }, confirmed: true };
+    engine.handleHostControlLine(JSON.stringify({ type: "host.loginShell", data }));
+    expect(await launch).toBe(data.path);
+    expect(loginShellEnv().TOOL_REGION).toBe("fresh");
+  } finally {
+    resetLoginShellPathForTests();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 function storedWorkspace(root: string, options: Partial<Workspace> = {}): Workspace {
   return {
@@ -101,6 +154,34 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("engine startup readiness", () => {
+  it("discards a detached desktop's pending shell read and accepts its replacement", async () => {
+    const engine = fixture();
+    Object.assign(engine, { independent: true, running: true, mcpHost: { reset: vi.fn(), accept: () => false },
+      vaultConfirmation: { accept: () => false, close: vi.fn() } });
+    engine.local.replaceDesktopAuthority = vi.fn();
+    vi.stubEnv("PATH", process.env.PATH);
+    const desktop = engine.desktopEndpoint();
+    const pending = JSON.stringify({ type: "host.loginShellPending" });
+    const update = (path: string) => JSON.stringify({ type: "host.loginShell", data: { path, variables: {}, confirmed: true } });
+    try {
+      const first = desktop.attach(vi.fn(), {});
+      first.accept(pending);
+      const abandoned = getLoginShellPath();
+      first.detach();
+      const next = desktop.attach(vi.fn(), {});
+      next.accept(pending);
+      first.accept(update("/stale"));
+      const active = getLoginShellPath();
+      next.accept(update("/current"));
+      await expect(abandoned).rejects.toMatchObject({ code: "LOGIN_SHELL_PATH_TIMEOUT" });
+      expect(await active).toBe("/current");
+      next.detach();
+    } finally {
+      resetLoginShellPathForTests();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("leaves the Mac host unloaded until the attached desktop explicitly asks, and ignores a detached window", () => {
     const engine = fixture(), remote = vi.fn(), write = vi.fn(), ports = {};
     Object.assign(engine, { independent: true, running: true, localOrchestration: { ports },

@@ -78,6 +78,24 @@ describe("PreviewFrameAuthorizations", () => {
     ).toBe(false);
   });
 
+  it("still knows an address and its account when the grant is over", () => {
+    const grants = new PreviewFrameAuthorizations();
+    const now = 1_800_000_000_000;
+    const origin = "https://41000-signed.preview.example";
+    const request = { frameName: "zeros-browser-tab-1", origin, expiresAt: now + 60_000 };
+    expect(grants.grantOf(`${origin}/app`)).toBeNull();
+    expect(grants.authorize({ ...request, expiresAt: now - 1 }, now, null, "account-1")).toBe(false);
+    expect(grants.grantOf(`${origin}/app`)).toBeNull();
+    expect(grants.authorize(request, now, null, "account-1")).toBe(true);
+    grants.revoke("zeros-browser-tab-1");
+    expect(grants.allowsOrigin(origin, now + 1)).toBe(false);
+    expect(grants.grantOf(`${origin}/app`)).toEqual({ account: "account-1" });
+    grants.clear();
+    expect(grants.grantOf(`blob:${origin}/1`)).toEqual({ account: "account-1" });
+    expect(grants.grantOf("https://external.example/")).toBeNull();
+    expect(grants.grantOf("about:blank")).toBeNull();
+  });
+
   it("atomically replaces a frame's prior signed origin during renewal", () => {
     const grants = new PreviewFrameAuthorizations();
     const now = 1_800_000_000_000;

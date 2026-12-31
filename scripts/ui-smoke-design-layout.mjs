@@ -9,7 +9,7 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
   );
   await openLayersDrawer(page);
   const layers = page.locator("[data-design-sidebar-panel]");
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   const position = page.locator("[data-design-position-section]");
   await page
     .locator('[data-design-frame="home.html"] [data-design-frame-label]')
@@ -17,9 +17,8 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
   await showPropertiesTab(page);
   check(
     "a canvas auto layout frame exposes child alignment",
-    (await layout
-      .getByRole("group", { name: "Align children", exact: true })
-      .count()) === 1,
+    (await layout.getByRole("group", { name: "Align children across" }).count()) === 1 &&
+      (await layout.getByRole("group", { name: "Align children down" }).count()) === 1,
   );
   await editLayer(page, layers.locator('[data-design-layer-id="home-heading"]'));
   await layout.getByRole("button", { name: "More layout actions" }).click();
@@ -30,7 +29,7 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
   check(
     "an empty layer its parent's auto layout places offers no child actions and no constraints",
     childActions === 0 &&
-      (await position.locator("[data-design-position-placed]").count()) === 1 &&
+      (await position.locator('[data-design-position-absolute="off"]').count()) === 1 &&
       (await position.locator("[data-design-layout-constraints]").count()) === 0,
   );
   const runtime = page.frameLocator(
@@ -38,11 +37,10 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
   );
   const heading = runtime.locator('[data-oid="home-heading"]');
   check(
-    "the design inspector omits raw flex factors and margins",
+    "Size omits raw flex factors and offers paired margin controls",
     (await layout.getByLabel("Grow", { exact: true }).count()) === 0 &&
-      (await layout
-        .locator('[data-design-style-property="margin-top"]')
-        .count()) === 0,
+      (await layout.getByLabel("Horizontal margin", { exact: true }).count()) === 1 &&
+      (await layout.getByLabel("Vertical margin", { exact: true }).count()) === 1,
   );
   await heading.evaluate((element) => {
     element.parentElement.style.cssText =
@@ -80,17 +78,17 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
     "layout-rounded-readback",
   );
   check(
-    "Position and Layout have fixed plain headers and compact geometry rows",
+    "Position and Size have fixed plain headers and compact geometry rows",
     (await position.locator("h3").textContent()) === "Position" &&
-      (await layout.locator("h3").textContent()) === "Layout" &&
+      (await layout.getByRole("heading", { name: "Size", exact: true }).count()) === 1 &&
       (await page
         .getByRole("button", {
-          name: /Collapse (Layout|Position)|Expand (Layout|Position)/,
+          name: /Collapse (Size|Position)|Expand (Size|Position)/,
         })
         .count()) === 0 &&
       (await layout.getByText("Position & size", { exact: true }).count()) ===
         0 &&
-      (await position.locator("[data-design-layout-geometry] input").count()) ===
+      (await position.getByRole("textbox", { name: /^(X|Y|Rotation)$/ }).count()) ===
         3 &&
       (await layout.locator("[data-design-size-axis] input").count()) === 2,
   );
@@ -265,7 +263,7 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
     ),
   );
   await editLayer(page, layers.locator('[data-design-layer-id="home-hero"]'));
-  await layout.getByText("Clip content", { exact: true }).click();
+  await layout.getByRole("switch", { name: "Clip content", exact: true }).click();
   check(
     "Clip content clips both axes",
     await waitFor(
@@ -280,7 +278,7 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
       "layout-clip",
     ),
   );
-  await layout.getByText("Clip content", { exact: true }).click();
+  await layout.getByRole("switch", { name: "Clip content", exact: true }).click();
   check(
     "unchecking Clip content reveals overflow",
     await waitFor(
@@ -378,63 +376,59 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
     throw new Error("Style panel did not follow the single selection within the wait bound");
   // The rotation and flip buttons must still fit the narrowest supported panel.
   const widths = [];
+  const turns = [];
   for (const width of [220, 280, 420]) {
     await page
       .locator("[data-design-canvas-area]")
       .evaluate((element, value) => {
         element.style.setProperty("--zeros-design-style-width", `${value}px`);
       }, width);
-    widths.push(
-      await position
-        .locator("[data-design-layout-geometry]")
-        .evaluate((element) => {
-          const children = [...element.children];
-          return children.map((child) => child.getBoundingClientRect().width);
-        }),
-    );
+    turns.push(await position.getByRole("group", { name: "Rotate and flip" }).evaluate((group) => {
+      const bounds = group.getBoundingClientRect();
+      const buttons = Array.from(group.querySelectorAll("button"), button => button.getBoundingClientRect());
+      return buttons.length === 3 && buttons.every((button, i) =>
+        button.width > 0 && button.left >= (buttons[i - 1]?.right ?? bounds.left) && button.right <= bounds.right);
+    }));
+    widths.push(await position.locator(
+      ':is([data-design-card-row="Place"], [data-design-card-row="Turn"]) .zd-card-values > *',
+    ).evaluateAll((fields) => fields.map((field) => field.getBoundingClientRect().width)));
   }
-  // X | Y over Rotation | rotate and flip: two equal columns at every width.
   check(
-    "geometry keeps two equal columns that grow with the panel",
-    widths[2][0] > widths[1][0] &&
-      widths.every(
-        (row) =>
-          row.every((width) => Math.abs(width - row[0]) < 1) && row[3] >= 72,
-      ),
+    "X and Y keep equal columns and leave room for the turn buttons at each width",
+    widths.every((row) => row.length === 4 && Math.abs(row[0] - row[1]) < 1 &&
+      row[2] > 0 && row[3] > 0) && turns.every(Boolean) && widths[2][0] >= widths[1][0],
     JSON.stringify(widths),
   );
   await page.locator("[data-design-canvas-area]").evaluate((element) => {
     element.style.setProperty("--zeros-design-style-width", "220px");
   });
-  const rows = await position
-    .locator("[data-design-layout-geometry]")
-    .evaluate((element) => ({
-      width: element.clientWidth,
-      scrollWidth: element.scrollWidth,
-    }));
+  const rows = await position.locator('[data-design-card-row="Place"], [data-design-card-row="Turn"]')
+    .evaluateAll((elements) => elements.map((row) => ({ width: row.clientWidth, scrollWidth: row.scrollWidth })));
   check(
     "Layout geometry fits its panel without horizontal overflow",
-    rows.scrollWidth <= rows.width,
+    rows.length === 2 && rows.every((row) => row.scrollWidth <= row.width),
+    JSON.stringify(rows),
   );
+  // Center uses read-only calc() expressions. Pick editable pixel offsets.
+  await constrain("x", "Left");
+  await constrain("y", "Top");
+  // These fields size to their contents. Measure the typed value, then
+  // cancel each edit so none of the following geometry depends on this test.
+  const fields = page.locator(
+    '[data-design-position-section] :is([data-design-card-row="Place"], [data-design-card-row="Turn"]) input, [data-design-size-section] [data-design-size-axis] input',
+  );
+  const readings = [];
+  for (const field of await fields.all()) {
+    await field.fill("1395");
+    readings.push(await field.evaluate((input) => ({
+      value: input.value, width: input.clientWidth, required: input.scrollWidth,
+    })));
+    await field.press("Escape");
+  }
   check(
     "four-digit Layout values remain readable at the narrowest panel width",
-    await page
-      .locator(
-        "[data-design-position-section] [data-design-layout-geometry] input, [data-design-layout-section] [data-design-size-axis] input",
-      )
-      .evaluateAll((inputs) => {
-        const context = document.createElement("canvas").getContext("2d");
-        return inputs.every((input) => {
-          const style = getComputedStyle(input);
-          context.font = `${style.fontSize} ${style.fontFamily}`;
-          return (
-            context.measureText("1395").width <=
-            input.clientWidth -
-              parseFloat(style.paddingLeft) -
-              parseFloat(style.paddingRight)
-          );
-        });
-      }),
+    readings.length === 5 && readings.every(({ value, width, required }) => value === "1395" && width > 0 && required <= width),
+    JSON.stringify(readings),
   );
 
   // Exercise the flip buttons together with the real canvas gesture, using a

@@ -1,7 +1,7 @@
 import { REMOTE_ARCHIVE_FAILURES, type RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import type { RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
-import { noSpaceOn } from "../../platform/bridge/remote-unavailable";
+import { FILE_PROBLEMS, noSpaceOn } from "../../platform/bridge/remote-unavailable";
 
 /** Every word a chat on another computer adds to the composer's own. */
 
@@ -17,6 +17,8 @@ export const senderLabel = ({ sender }: Pick<RemoteQueuedMessage, "sender">) => 
 export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | "problem" | "waitsForOthers">, host: string, connected: boolean, machine?: { reconnects?: true; paused?: true; local?: true; takenOff?: true }): string | undefined {
   if (connected && view.messages.some(message => message.joins)) return "The agent reads it after this step.";
   if (!view.messages.some(message => message.state !== "waiting" && message.state !== "starting")) return view.waitsForOthers && `Starts when other agents on ${host} are done.`;
+  // Without its file it can't go by itself.
+  if (view.problem === "file-gone") return refusalText(view.problem);
   // There is nothing to press, and somebody who waits looks for a button.
   if (!connected && machine?.takenOff) return `${host} isn’t added on this Mac any more.`;
   if (!connected) return !machine?.reconnects && !machine?.local ? `Sends when you connect ${host} again` : machine.paused ? "Sends by itself after the pause" : `Sends by itself when ${host} is back`;
@@ -39,8 +41,8 @@ export const refusalText = (reason: string | undefined, computer?: string) =>
     : REFUSALS[reason ?? ""] ?? "That didn’t work. Try again.";
 
 const REFUSALS: Record<string, string> = {
+  ...FILE_PROBLEMS,
   "capability-not-granted": "This device may not run agents there.",
-  "storage-locked": "Unlock this Mac’s keychain, then try again.",
   full: "Too many messages are saved on this device. Remove one, then try again.",
   "not-connected": NOT_CONNECTED,
   superseded: "That message was already sent.",

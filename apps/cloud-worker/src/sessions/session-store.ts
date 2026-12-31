@@ -118,7 +118,7 @@ export interface SessionData {
   steers: SteerReceipt[];
   /** Worker-owned Git authority; imported transcript rows cannot replace it. */
   turns?: StoredTurn[];
-  /** Latest setup phase sent to this chat's driver, without any log or prompt content. */
+  /** Setup phases reported to this chat or pending when it opened with a command. */
   setupNotices?: string[];
   pendingInteractions?: SavedInteraction[];
   /** Owned by the resolver. Never copied from provider output or exposed through legacy worker reads. */
@@ -633,6 +633,11 @@ export class SessionStore {
   interactionResult(chatId: string, msgId: string): InteractionRecord | undefined {
     return this.sessions.get(chatId)?.interactionResults?.["msg:" + msgId];
   }
+  firstPrompt(chatId: string, turnId: string): boolean {
+    return this.sessions.get(chatId)?.messages.find(message => isUserTurnMessage(message) &&
+      (message.kind !== "text" || (!message.localNote && !message.resumeBoundary)))?.id === turnId;
+  }
+
   setupNotices(chatId: string): readonly string[] { return this.sessions.get(chatId)?.setupNotices ?? []; }
   history(chatId: string): readonly CloudV2MessageRow[] { return this.sessions.get(chatId)?.rows ?? []; }
   /** Whether a turn is running in this chat (R3: the history mirror keeps holding its streaming row only then). */
@@ -1426,6 +1431,10 @@ export class SessionStore {
             existing.senderUserId !== undefined && input.senderUserId !== undefined && existing.senderUserId !== input.senderUserId)
           throw new Error("That message was already submitted with different content.");
         if (!input.planReview && input.outbox) this.numbered(draft, input.outbox.epoch);
+        // Offered again after a restart ended it here: the control plane had taken this declined steer back, so no agent has it.
+        if (input.outbox && existing.state === "interrupted" && existing.outbox?.steerDeclined) {
+          existing.state = "queued"; existing.error = undefined; existing.outbox.dispatchId = undefined;
+        }
         if (input.outbox) existing.outbox = { ...input.outbox, ...existing.outbox, deliveryId: input.outbox.deliveryId,
           acknowledged: false, reported: undefined };
         if (input.senderUserId) existing.senderUserId ??= input.senderUserId;
@@ -1546,6 +1555,15 @@ export class SessionStore {
       else if (outcome === "queued") { entry.state = "queued"; entry.outbox.steerDeclined = true; }
       else if (outcome === "delivered") { entry.state = "completed"; entry.outbox.accepted = true; recordUser(draft, entry, turnId); }
       else entry.state = "interrupted";
+    });
+  }
+
+  /** The control plane took this declined message back. Its delivery is named after the declined dispatch from now on, so
+   * that a late begin under the old one is refused, and its next begin gets a new dispatch. */
+  async releaseOutboxDispatch(chatId: string, requestId: string, dispatchId: string): Promise<void> {
+    await this.update(chatId, draft => {
+      const entry = draft.inbox.find(value => value.requestId === requestId);
+      if (entry?.outbox?.dispatchId === dispatchId) { entry.outbox.deliveryId = dispatchId; entry.outbox.dispatchId = undefined; }
     });
   }
 

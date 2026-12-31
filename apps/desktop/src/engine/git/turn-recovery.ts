@@ -20,6 +20,8 @@
 // ──────────────────────────────────────────────────────────
 
 import { observedFiles } from "@zeros/protocol/turns";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
+import { LOCAL_INTERRUPTION_PREFIX } from "../../../shared/turn-failure";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import {
   finishTurn,
@@ -31,7 +33,7 @@ import {
   type TurnRow,
   type UnattributedTurn,
 } from "../db/turns";
-import { getChatMessagesFrom } from "../db/messages";
+import { getChatMessagesFrom, upsertChatMessage } from "../db/messages";
 import { getChatLocation } from "../db/chats";
 import {
   TURN_ATTRIBUTION_REPAIR_CURSOR,
@@ -81,18 +83,65 @@ function persistedTurnMessages(
   return out;
 }
 
+function recordInterruption(row: TurnRow, messages: AgentMessage[], createdAt: number): void {
+  // A newer prompt can already be durable while its pre-snapshot has no turn row yet.
+  const opening = messages[0];
+  if (opening?.kind !== "text" || opening.role !== "user" || opening.id !== row.turnId) return;
+  let failed = false;
+  for (const message of messages) {
+    if (message.kind === "text" && message.role === "user" && !message.steeredTurnId && message !== opening) return;
+    if (message.turnId && message.turnId !== row.turnId) continue;
+    if (!failed && message.kind !== "error_notice") continue;
+    if (("parentToolId" in message && message.parentToolId) || isQuietTranscriptNotice(message)) continue;
+    if (message.kind === "error_notice" && message.severity === "error" && !message.recoverable &&
+        (!message.turnFailure || message.turnFailure.turnId === row.turnId)) {
+      failed = true;
+    } else if (message.kind === "text" && message.role === "agent" && typeof message.text === "string" && message.text.trim()) {
+      failed = false;
+    } else if (message.kind === "tool" &&
+        (message.rawInput != null || message.status === "pending" || message.status === "in_progress")) {
+      // A late tool result alone doesn't establish that the agent resumed.
+      failed = false;
+    }
+  }
+  if (failed) return;
+
+  const notice: AgentMessage = {
+    id: LOCAL_INTERRUPTION_PREFIX + row.turnId + "-" + createdAt,
+    kind: "error_notice",
+    message: "Zeros closed before this turn finished.",
+    severity: "error",
+    recoverable: false,
+    turnId: row.turnId,
+    turnFailure: { turnId: row.turnId, kind: "transport-closed" },
+    createdAt,
+  };
+  upsertChatMessage(row.chatId, {
+    msgId: notice.id, kind: notice.kind, payload: JSON.stringify(notice), createdAt,
+  });
+}
+
 /** Settle every crash-orphaned `running` turn row: finish attribution where a
  *  pre snapshot + git folder allow it, then mark the row `failed`. Returns the
  *  number of rows settled. Best-effort per row — a git failure on one turn
  *  must not strand the others (they'd stay phantom "live" turns forever). */
 export async function settleOrphanRunningTurns(
   endedAt: number,
+  interrupted?: (turn: { chatId: string; turnId: string }) => void,
 ): Promise<number> {
   const rows = listRunningTurns();
   for (const row of rows) {
     let post: string | null = null;
     let files: TurnFile[] = [];
     const skippedFiles = row.skippedFiles ?? [];
+    let messages: AgentMessage[] = [];
+    try {
+      const siblings = listTurnsForChat(row.chatId);
+      messages = persistedTurnMessages(row, siblings);
+      if (siblings.at(-1)?.turnId === row.turnId) recordInterruption(row, messages, endedAt);
+    } catch {
+      /* A transcript failure must not strand the running row or prevent a post snapshot. */
+    }
     try {
       if (row.folder && row.preSnapshot && (await isGitWorkTree(row.folder))) {
         post = await snapshotWorkingTree(
@@ -106,7 +155,7 @@ export async function settleOrphanRunningTurns(
           // the chat's current folder when it still resolves, like finishTurn.
           const fromDir = getChatLocation(row.chatId)?.folder || row.folder;
           const authored = authoredPathsFromMessages(
-            persistedTurnMessages(row),
+            messages,
             fromDir,
             row.folder,
           );
@@ -125,6 +174,7 @@ export async function settleOrphanRunningTurns(
       /* attribution is best-effort; the settle below must still happen */
     }
     if (row.preSnapshot && !post) skippedFiles.push({ path: "" });
+    interrupted?.({ chatId: row.chatId, turnId: row.turnId });
     finishTurn(row.chatId, row.turnId, {
       endedAt,
       stopReason: null,

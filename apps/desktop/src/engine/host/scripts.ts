@@ -10,10 +10,11 @@ import { HostExecutionBoundary } from "../agents/containment/host-boundary";
 import { resolveMcpServers } from "../agents/mcp-registry";
 import { buildRepositoryScriptLaunch } from "../pty/shell-setup";
 import { repositoryScriptEnv, resolveSetupCommand } from "../git/setup-hooks";
-import { getWorkspaceMeta, setWorkspaceMeta } from "../git/state";
+import { getWorkspaceMeta, recordSetupStart, SETUP_RESTORE_KEY, setWorkspaceMeta } from "../git/state";
 import { resolveRepoScript, resolveRunActions } from "../settings/repo-scripts";
 import type { HostSessionTripwire } from "./agent-sessions";
 import type { HostGithubCommands } from "./github-commands";
+import { WORKLOAD_OOM_SCORE, workloadGroup } from "./linux-groups";
 import { ScriptLog } from "./script-log";
 import { hostSupervisorScript } from "./supervisor-path";
 
@@ -61,7 +62,8 @@ export class HostScripts {
   private readonly running = new Map<string, Run>();
   private readonly logs = new Map<string, ScriptLog>();
   private readonly timer = setInterval(() => this.recheck(), 1000);
-  private readonly boundary = new HostExecutionBoundary({ supervisorScript: hostSupervisorScript(), supervisorRuntime: process.execPath });
+  private readonly boundary = new HostExecutionBoundary({ supervisorScript: hostSupervisorScript(), supervisorRuntime: process.execPath,
+    linuxOomScoreAdj: WORKLOAD_OOM_SCORE, linuxGroup: () => workloadGroup("script") });
   private closed = false;
   /** `git` and `gh` on a person's own computer, for what runs outside a space. */
   github: Pick<HostGithubCommands, "script"> | null = null;
@@ -88,9 +90,15 @@ export class HostScripts {
     return this.running.get(JSON.stringify([scope.native, meta(scope, actionId)]));
   }
 
+  offersSetup(scope: ScriptScope, id: string) {
+    return getWorkspaceMeta(scope.native, SETUP_RESTORE_KEY) === id &&
+      !!resolveRepoScript(scope.cwd, "setup") && scope.current() && scope.launch();
+  }
+
   private latest(scope: ScriptScope, actionId?: string) {
     const active = this.active(scope, actionId);
     if (active) return { operationId: active.operationId, state: "running", mayStop: !active.stopping && canStop(scope, active) };
+    if (!actionId && getWorkspaceMeta(scope.native, SETUP_RESTORE_KEY)) return null;
     const value = getWorkspaceMeta(scope.native, meta(scope, actionId));
     if (!value) return null;
     const { operationId, state } = saved.parse(JSON.parse(value));
@@ -99,7 +107,7 @@ export class HostScripts {
   }
 
   async read(scope: ScriptScope, operation: keyof typeof REMOTE_SCRIPT_READS,
-    params: { operationId?: string; cursor?: number; actionId?: string; statusOnly?: boolean; omitLog?: boolean }) {
+    params: { includeRestore?: true; operationId?: string; cursor?: number; actionId?: string; statusOnly?: boolean; omitLog?: boolean }) {
     const { cwd } = scope;
     if (!scope.current()) return null;
     if (operation === "mcp.gateway.status") return { running: false, servers: [] };
@@ -119,7 +127,9 @@ export class HostScripts {
     const output = log && log.operationId === latest?.operationId && scope.launch() ? log.page(params.cursor ?? 0) : null;
     if (operation === "workspace.runLog") return output;
     if (params.operationId && !output) return null;
-    return { hasCommand, latest, ...(!params.statusOnly && !params.omitLog && output && { output }) };
+    const setupRestoreId = params.includeRestore && !latest && hasCommand && resolveRepoScript(cwd, "setup") &&
+      getWorkspaceMeta(scope.native, SETUP_RESTORE_KEY);
+    return { hasCommand, latest, ...(setupRestoreId && { setupRestoreId }), ...(!params.statusOnly && !params.omitLog && output && { output }) };
   }
 
   private available(scope: ScriptScope) {
@@ -154,17 +164,30 @@ export class HostScripts {
   /** Nothing here waits for an archive script when the host stops. */
   endArchives(): void { for (const run of this.running.values()) if (run.actionId === ARCHIVE) void this.end(run).catch(() => {}); }
 
+  async startRestored(scope: ScriptScope, operationId: string, id: string) {
+    try {
+      return await this.start(scope, operationId, undefined, undefined, id);
+    } catch (error) {
+      // Admission can fail before a run exists to save its own outcome.
+      if (!this.closed && this.offersSetup(scope, id) && !this.active(scope))
+        recordSetupStart(scope.native, () => setWorkspaceMeta(scope.native, meta(scope), JSON.stringify({ operationId, state: "failed" })));
+      throw error;
+    }
+  }
+
   /** `given`: a command that is neither the setup nor an action. */
-  async start(scope: ScriptScope, operationId: string, actionId?: string, given?: string) {
+  async start(scope: ScriptScope, operationId: string, actionId?: string, given?: string, setupRestoreId?: string) {
     const { native, cwd } = scope;
     const valid = () => !this.closed && scope.current() && scope.launch();
     if (!valid()) throw new ScriptFailure("access-changed");
-    if (this.active(scope, actionId)) return { alreadyRunning: true };
+    const stale = () => setupRestoreId && !this.offersSetup(scope, setupRestoreId);
+    if (this.active(scope, actionId) || stale()) return { alreadyRunning: true };
     const now = async () => given ?? (actionId ? actions(cwd).find(row => row.id === actionId)?.command : await setup(cwd));
     const command = await now();
     if (!command) throw new ScriptFailure("script-not-configured");
 
     if (!valid()) throw new ScriptFailure("access-changed");
+    if (stale()) return { alreadyRunning: true };
     if (scope.space) return this.startInSpace(scope, operationId, command, valid, actionId, given !== undefined);
     this.detector.refresh(true);
     await this.detector.settled?.();
@@ -184,7 +207,7 @@ export class HostScripts {
       const listed = given === undefined && actionId, label = listed ? this.available(scope).find(item => item.actionId === actionId) : undefined;
       if (listed && (!label || await now() !== command)) throw new ScriptFailure("script-not-configured");
       if (await now() !== command || !valid()) throw new ScriptFailure("access-changed");
-      if (this.running.has(key)) return { alreadyRunning: true };
+      if (this.running.has(key) || stale()) return { alreadyRunning: true };
       const log = new ScriptLog(operationId, this.detector);
       const run: Run = { scope, operationId, actionId, label, log, finish: () => boundary.stopAndProve(), stopping: false, done: Promise.resolve() };
       // Claim synchronously through spawn. Another controller preparing the same action must check again here.
@@ -234,8 +257,8 @@ export class HostScripts {
     let stop: (() => void) | undefined;
     const run: Run = { scope, operationId, actionId, label, log, stopping: false, done: Promise.resolve(), finish: async () => { stop?.(); } };
     this.running.set(key, run);
-    this.save(run, "running");
     try {
+      this.save(run, "running");
       const job = await this.spaces.command(native, account, cwd, command, text => log.push(text), () => valid() && !run.stopping);
       stop = job.stop;
       if (run.stopping) stop();
@@ -251,7 +274,9 @@ export class HostScripts {
   }
 
   private save(run: Run, state: State) {
-    setWorkspaceMeta(run.scope.native, meta(run.scope, run.actionId), JSON.stringify({ operationId: run.operationId, state }));
+    const write = () => setWorkspaceMeta(run.scope.native, meta(run.scope, run.actionId), JSON.stringify({ operationId: run.operationId, state }));
+    if (!run.actionId && state === "running") recordSetupStart(run.scope.native, write);
+    else write();
   }
 
   private async end(run: Run) {

@@ -25,9 +25,12 @@
 import type { PtyService } from "../pty/service";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { getWorkspaceById, updateWorkspace, listWorkspaces } from "./state";
+import { getWorkspaceById, getWorkspaceMeta, updateWorkspace, listWorkspaces, recordSetupStart, SETUP_RESTORE_KEY } from "./state";
 import type { SetupState } from "./types";
-import { buildSetupCommandEnv } from "./setup-hooks";
+import { buildSetupCommandEnv, GIT_LFS_SETUP_STEP } from "./setup-hooks";
+import { resolveRepoScript } from "../settings/repo-scripts";
+import { existsSync } from "node:fs";
+import type { PromptSetup } from "@zeros/protocol/workspace-read-tools";
 import type {
   BoundaryAuthoritySnapshot,
   BoundaryTerritoryContributionSnapshot,
@@ -79,7 +82,18 @@ export interface SetupTarget {
   baseBranch: string;
 }
 
+/** Runs of one workspace that haven't started yet, whoever asked for them. */
+export interface PendingSetup {
+  /** The run that follows creation. A branch checkout looks up its command later, so it is null until then. */
+  automatic?: { command: string | null };
+  /** Requests by hand, and the checkout they take their command from. */
+  requests: number;
+  cwd?: string;
+}
+
 interface SetupEntry {
+  cwd: string;
+  exitCode?: number;
   workspaceId: string;
   /** The CURRENT run's session id. appendData/handleExit ignore any event whose
    *  session id doesn't match this — that's a superseded (killed) run. */
@@ -124,7 +138,7 @@ export class SetupManager {
    *  handle to prevent a setup shell from appearing after shutdown. */
   private readonly starting = new Map<
     string,
-    { cancelled: boolean; authority?: BoundaryAuthoritySnapshot }
+    { cancelled: boolean; command: string; authority?: BoundaryAuthoritySnapshot }
   >();
   /** Monotonic run counter → a unique session id per run (rerun-race guard). */
   private gen = 0;
@@ -397,11 +411,12 @@ export class SetupManager {
    *  ROWLESS trunk run has) and persisted on the workspace row when one exists.
    *  Nudges clients either way — the trunk's state changes matter to the Setup
    *  tab too, and DB_CHANGED is the tab's refresh signal. */
-  private setState(id: string, state: SetupState): void {
+  private setState(id: string, state: SetupState, resetRestore = false): void {
     const entry = this.entries.get(id);
     if (entry) entry.state = state;
     const workspace = getWorkspaceById(id);
-    if (workspace) updateWorkspace(id, { setupState: state });
+    if (workspace && resetRestore) recordSetupStart(id, () => updateWorkspace(id, { setupState: state }));
+    else if (workspace) updateWorkspace(id, { setupState: state });
     this.onChange(workspace ? id : null);
     if (state !== "running") {
       const waiters = this.settledWaiters.get(id);
@@ -451,11 +466,16 @@ export class SetupManager {
     workspaceId: string;
     command: string;
     target?: SetupTarget;
+    setupRestoreId?: string;
     /** Called once if this run PASSES (see SetupEntry.onPassed). */
     onPassed?: () => void;
   }): Promise<void> {
     const ws = getWorkspaceById(args.workspaceId);
     if (!ws && !args.target) return;
+    const pending = ws && ws.setupState == null && getWorkspaceMeta(ws.id, SETUP_RESTORE_KEY);
+    if (args.setupRestoreId && (!ws || ws.archivedAt != null || pending !== args.setupRestoreId ||
+        this.starting.has(ws.id) || this.entries.get(ws.id)?.state === "running")) return;
+    if (pending) this.notes.delete(args.workspaceId);
     const cwd = ws?.path ?? args.target!.cwd;
     const repoRoot = ws?.repoRoot ?? args.target!.repoRoot;
     const baseBranch = ws?.baseBranch ?? args.target!.baseBranch;
@@ -465,8 +485,9 @@ export class SetupManager {
     if (priorFlight) priorFlight.cancelled = true;
     const flight: {
       cancelled: boolean;
+      command: string;
       authority?: BoundaryAuthoritySnapshot;
-    } = { cancelled: false };
+    } = { cancelled: false, command: args.command };
     this.starting.set(args.workspaceId, flight);
     // Orphan the previous run BEFORE killing it, then kill.
     //
@@ -520,6 +541,7 @@ export class SetupManager {
       }
       const sessionId = setupSessionId(args.workspaceId, ++this.gen);
       this.entries.set(args.workspaceId, {
+        cwd,
         workspaceId: args.workspaceId,
         sessionId,
         command: args.command,
@@ -531,8 +553,8 @@ export class SetupManager {
         boundary,
         boundaryFinalized: false,
       });
-      this.setState(args.workspaceId, "running");
       try {
+        this.setState(args.workspaceId, "running", !!pending);
         this.pty.create({
           sessionId,
           resolvedCwd: cwd,
@@ -557,19 +579,25 @@ export class SetupManager {
           },
         });
       } catch (error) {
-        this.setState(args.workspaceId, "failed");
         const entry = this.entries.get(args.workspaceId)!;
         this.beginBoundaryRevocation(entry);
         try {
-          await this.finalizeBoundary(entry);
-        } catch (teardownError) {
-          throw new AggregateError(
-            [error, teardownError],
-            "setup spawn failed and containment teardown was not proven",
-          );
+          this.setState(args.workspaceId, "failed", !!pending);
+        } finally {
+          await this.finalizeBoundary(entry).catch((teardownError: unknown) => {
+            throw new AggregateError([error, teardownError], "setup spawn failed and containment teardown was not proven");
+          });
         }
         throw error;
       }
+    } catch (error) {
+      // Environment and boundary admission can fail before there is a PTY to report an exit.
+      if (pending && !flight.cancelled && getWorkspaceMeta(args.workspaceId, SETUP_RESTORE_KEY) === pending) {
+        this.setState(args.workspaceId, "failed", true);
+      } else if (!flight.cancelled && ws && !this.entries.has(ws.id) && !getWorkspaceMeta(ws.id, SETUP_RESTORE_KEY)) {
+        this.setState(ws.id, "failed");
+      }
+      throw error;
     } finally {
       if (this.starting.get(args.workspaceId) === flight) {
         this.starting.delete(args.workspaceId);
@@ -666,6 +694,7 @@ export class SetupManager {
       : exitCode === 0 && !killed
         ? "passed"
         : "failed";
+    if (state === "failed" && !killed && exitCode != null) entry.exitCode = exitCode;
     this.setState(workspaceId, state);
     void this.finalizeBoundary(entry);
     if (state === "passed" && entry.onPassed) {
@@ -679,12 +708,45 @@ export class SetupManager {
     }
   }
 
+  /** During seeding an ordinary checkout already says running on disk, while
+   * a branch checkout has no result until its first process starts. */
+  agentSetup(id: string, pending?: PendingSetup): PromptSetup | undefined {
+    const ws = getWorkspaceById(id);
+    if (ws && (ws.archivedAt != null || ws.placement === "cloud")) return;
+    const flight = this.starting.get(id), entry = this.entries.get(id);
+    const state = ws ? ws.setupState : entry?.state;
+    const restored = ws && !state && getWorkspaceMeta(id, SETUP_RESTORE_KEY);
+    // The run after creation is skipped once the workspace was archived and brought back.
+    const automatic = restored || ws?.archivedHead ? undefined : pending?.automatic;
+    const starting = !!flight || !!pending?.requests || (!!automatic && !(state === "running" && entry));
+    if (state === "passed" && !starting) return { state };
+    if (!state && !starting && !restored) return;
+    // A completed run's command may since have been removed from the checkout.
+    let command = flight?.command ?? (pending?.requests || restored ? null : (state === "running" && entry?.command) || automatic?.command);
+    const cwd = pending?.requests ? pending.cwd : ws?.path ?? entry?.cwd;
+    if (!command && cwd) {
+      command = resolveRepoScript(cwd, "setup");
+      if (!command && process.env.ZEROS_AUTORUN_SETUP_SH === "1" && existsSync(path.join(ws?.repoRoot ?? cwd, ".zeros/setup.sh")))
+        command = ".zeros/setup.sh";
+    }
+    if (!command || command === GIT_LFS_SETUP_STEP) return;
+    if (command.startsWith(GIT_LFS_SETUP_STEP + "\n")) command = command.slice(GIT_LFS_SETUP_STEP.length + 1);
+    if (starting || (state === "running" && !entry))
+      return { state: "starting", command };
+    if (state === "running") return { state, command };
+    if (state === "failed" && entry?.exitCode != null) return { state, exitCode: entry.exitCode };
+    return { state: state ?? "not_run" };
+  }
+
   /** Snapshot for the Setup tab. `state` prefers the durable row (a real
    *  workspace) and falls back to the in-memory entry (a rowless trunk run);
    *  `log`/`command` come from the in-memory buffer either way (empty after an
    *  engine restart — the user can Rerun to repopulate). */
   info(workspaceId: string): SetupInfo {
     const ws = getWorkspaceById(workspaceId);
+    if (ws && ws.setupState == null && getWorkspaceMeta(ws.id, SETUP_RESTORE_KEY)) {
+      return { state: null, command: null, log: "", truncated: false };
+    }
     const entry = this.entries.get(workspaceId);
     return {
       state: ws ? (ws.setupState ?? null) : (entry?.state ?? null),

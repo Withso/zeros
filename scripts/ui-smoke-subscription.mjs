@@ -1,3 +1,4 @@
+/* global document, getComputedStyle, navigator, window, Event, requestAnimationFrame, sessionStorage */
 import { expect } from "@playwright/test";
 import { runProviderUsageObservationSmoke } from "./ui-smoke-provider-usage-observation.mjs";
 import { runProviderIdentitySmoke } from "./ui-smoke-provider-identity.mjs";
@@ -802,7 +803,12 @@ export async function runQueueSmoke({ page, check }) {
   await page.evaluate(() => window.__cloudQueueWait("waiting"));
   await expect(page.getByRole("button", { name: "Waiting for agent", exact: true }).first()).toBeVisible();
   const rows = page.locator("[data-queued-id]");
+  // This reopens the same Codex chat. The confirmed follow-up must stay
+  // delivered, and Stop keeps just the two messages behind the running turn.
+  await expect(page.locator("#queue-prompts")).toHaveText('["Running"]');
   await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText("Waiting message");
+  await expect(rows.last()).toContainText("Remove this message");
   await rows.first().hover(); await rows.first().getByRole("button", { name: "Edit", exact: true }).click();
   await prompt.fill("Edited while waiting"); await page.getByRole("button", { name: "Save message", exact: true }).click();
   await expect(rows.first()).toContainText("Edited while waiting");

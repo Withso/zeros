@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 
 // The four corners of a radius: a card of their own in the new Design tab, from
-// the full panel and from the small card. In today's tab they open in the panel.
+// the full panel and from the small card.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
 const ID = "ws_design_harness";
 
@@ -81,6 +81,6 @@ export async function runDesignRadiusCardSmoke({ page, check }) {
   await open("");
   await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setPanels(id, { propertiesOpen: true }), ID);
   await page.getByRole("button", { name: "Independent corners" }).click();
-  await expect(page.locator('[data-design-inspector] [data-design-style-property="border-top-left-radius"]')).toBeVisible();
-  check("today's tab: the corners open in the panel, as before", await page.locator('[data-design-card="beside"]').count() === 0);
+  await expect(page.locator('[data-design-card="beside"]')).toBeVisible();
+  check("Independent corners open beside the panel without an opt-in", true);
 }

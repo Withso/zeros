@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { beginDesignSourceRefresh } from "./ui-smoke-design-helpers.mjs";
 
-// The new Design tab (a staff switch, off by default): a layer dragged inside a
+// The new Design tab: a layer dragged inside a
 // row, a column or a grid stays in the hand, and the others make room.
 // DESIGN_ROOM_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
@@ -348,8 +348,8 @@ export async function runDesignDragRoomSmoke({ page, check }) {
   {
     const { from } = await press("heading");
     await page.mouse.move(from.x + 60, from.y, { steps: 6 });
-    await expect(page.locator("[data-design-layout-insertion]")).toBeVisible();
-    check("today's tab keeps its line", await page.locator("[data-design-drag-room]").count() === 0);
+    await expect(page.locator("[data-design-drag-room]").first()).toBeVisible();
+    check("The drag makes room without an opt-in", await page.locator("[data-design-layout-insertion]").count() === 0);
     await page.keyboard.press("Escape");
     await page.mouse.up();
   }

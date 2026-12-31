@@ -198,3 +198,28 @@ describe("a first message waiting for its workspace", () => {
     expect(card).toContain("notSent: parkedTurnNotSent ||");
   });
 });
+
+it("allows only the author to edit and delete a Cloud wait, with no move or Send now", () => {
+  for (const queuedEditable of [true, false]) {
+    const html = render({ streaming: true, onMove: vi.fn(), messages: [
+      { ...props.messages[0], cloudWaiting: true, queuedDelivery: "sending", queuedEditable }, { ...props.messages[0], id: "other" },
+    ] });
+    for (const label of ["Edit", "Delete"]) {
+      const button = html.match(new RegExp('aria-label="' + label + '"[^>]*'))![0];
+      expect(button.includes("disabled")).toBe(!queuedEditable);
+    }
+    expect(html).toMatch(/aria-label="Send now"[^>]*disabled/);
+    expect(html).not.toMatch(/> (move|send now)</);
+  }
+  expect(render({ streaming: true })).toMatch(/aria-label="Send now"(?![^>]*disabled)/);
+  const steer = render({ messages: [{ ...props.messages[0], queuedDelivery: "sending", queuedEditable: false }] });
+  expect(steer).toMatch(/aria-label="Edit"[^>]*disabled/);
+  expect(steer).toMatch(/aria-label="Delete"[^>]*disabled/);
+});
+
+it("keeps the agent heading and startup time on the server queue", () => {
+  const html = render({ waitingForWorkspace: true, waiting: true, statusStartedAt: Date.now(),
+    messages: [{ ...props.messages[0], cloudWaiting: true, queuedDelivery: "sending", queuedEditable: true }] });
+  expect(header(html)).toBe("Waiting for agent");
+  expect(html).toContain("Starting workspace…");
+});

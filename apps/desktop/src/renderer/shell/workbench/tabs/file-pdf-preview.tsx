@@ -22,11 +22,10 @@ import {
   Input,
   Tooltip,
 } from "@/renderer/shared/ui/primitives";
-import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { useDocumentActive } from "@/renderer/state/use-document-active";
 import { WorkbenchEmptyState } from "../tab-status";
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
-import { openWorkspaceMedia } from "@/renderer/platform/file-media";
+import { saveWorkspaceMedia } from "../file-download";
 import { WORKBENCH_TITLE_ACTION_CLS } from "../tab-chrome";
 import type { PdfSource } from "./file-pdf-runtime";
 import "pdfjs-dist/web/pdf_viewer.css";
@@ -119,19 +118,8 @@ export function FilePdfPreview({
     const next = Math.min(document.numPages, Math.max(1, Math.floor(number)));
     setPage(next);
   };
-  const download = async () => {
-    if (!cwd || !source.media) return;
-    const lease = await openWorkspaceMedia({
-      cwd,
-      path,
-      bytes,
-      media: source.media,
-    });
-    try {
-      await lease.download(path.split("/").pop() ?? path);
-    } finally {
-      lease.release();
-    }
+  const download = () => {
+    if (cwd && source.media) void saveWorkspaceMedia({ cwd, path, bytes, media: source.media });
   };
   return (
     <div
@@ -171,11 +159,7 @@ export function FilePdfPreview({
                   label="Download PDF"
                   size="standard"
                   className={WORKBENCH_TITLE_ACTION_CLS}
-                  onClick={() =>
-                    void download().catch(() =>
-                      toast.error("Couldn't download this file."),
-                    )
-                  }
+                  onClick={download}
                 >
                   <Download className="size-3.5" />
                 </IconButton>

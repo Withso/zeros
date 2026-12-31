@@ -84,6 +84,18 @@ describe("promptActionBubble", () => {
 });
 
 describe("buildFixCheckPrompt", () => {
+  it("keeps its exact words", () => {
+    expect(buildFixCheckPrompt({ checkName: "test", prNumber: 42, branch: "fix-login",
+      detailsUrl: "https://github.com/o/r/actions/runs/1/job/2", instructions: "Run lint." })).toBe(
+      "The CI check `test` is failing on PR #42 (branch `fix-login`). Details: https://github.com/o/r/actions/runs/1/job/2 " +
+      "Read the failed job’s log with `gh api repos/o/r/actions/jobs/2/logs`. This works while other jobs are still running. " +
+      "Fix the root cause, verify the fix locally (build/tests), and commit and push so the check re-runs.\n\n" +
+      "This repository's instructions for this action:\nRun lint.");
+    expect(buildFixCheckPrompt({ checkName: "lint", prNumber: 1, branch: "b", detailsUrl: null })).toBe(
+      "The CI check `lint` is failing on PR #1 (branch `b`). " +
+      "Open the failing check’s own log from its details page. Run `gh pr checks 1` to find the check if needed. " +
+      "Fix the root cause, verify the fix locally (build/tests), and commit and push so the check re-runs.");
+  });
   it("appends the repository's Fix errors prompt after the brief", () => {
     const base = { checkName: "lint", prNumber: 7, branch: "b", detailsUrl: null };
     const plain = buildFixCheckPrompt(base);

@@ -80,6 +80,7 @@ function commands(change: Partial<RemoteHostCommands> = {}) {
     retry: vi.fn(async () => ({ ok: true })),
     dismiss: vi.fn(async () => ({ ok: true })),
     prompts: vi.fn(async () => ({ ok: true, result: { prompts: [], failed: [] } })),
+    files: vi.fn(async (): Promise<Awaited<ReturnType<RemoteHostCommands["files"]>>> => ({ ok: true, result: { here: false } })),
     history: async () => ({ ok: true }),
     ...change,
   };
@@ -94,6 +95,18 @@ function bridge<C extends RemoteHostCommands = ReturnType<typeof commands>>(
   instance.apply({ kind: "hosts", enabled: options.enabled ?? true, hosts: [...(options.hosts ?? [hostView()])] });
   return { instance, fake };
 }
+
+it("hands what main says of a file to its box, and asks a computer that is back whether it has one", async () => {
+  const { instance } = bridge({ hosts: [hostView({ connected: false })] });
+  const file = { attachmentId: CHAT, name: "notes.md", mimeType: "text/markdown", size: 3 }, shown: object[] = [], at = { hostId: HOST_A, workspaceId: WS, attachmentId: CHAT };
+  await expect(instance.attachments.send({ hostId: HOST_A, workspaceId: WS }, file, undefined, standing => { shown.push(standing); })).rejects.toThrow("Connect to that computer first.");
+  instance.apply({ kind: "file", ...at, percent: 40 });
+  instance.apply({ kind: "file", ...at, hostId: HOST_B, percent: 60 });
+  expect(shown).toEqual([{ percent: 40 }]);
+  instance.apply({ kind: "hosts", enabled: true, hosts: [hostView()] });
+  await vi.waitFor(() => expect(shown).toHaveLength(2));
+  expect(shown[1]).toHaveProperty("problem");
+});
 
 it.each([1, 2])("asks before sending an archive to an older computer (revision %i)", async revision => {
   const operate = vi.fn(async () => ({ ok: true, result: { workspaceId: WS, archivedAt: 1 } }));
@@ -992,6 +1005,8 @@ describe("routing follows the effective gate", () => {
       rt.emit({ kind: "hosts", enabled: true, hosts: [offline, hostView({ hostId: HOST_B, name: "studio", carrier: "local" })] });
       expect(remoteMachines()).toEqual([{ hostId: HOST_A, name: offline.name, pairing: offline.pairing, connected: false },
         { hostId: HOST_B, name: "studio", pairing: PAIRING, connected: true, local: true }]);
+      rt.emit({ kind: "hosts", enabled: true, hosts: [{ ...offline, expired: true }] });
+      expect(remoteMachines()[0]?.expired).toBe(true);
       const first = remoteMachines()[0]!;
       rt.emit({ kind: "hosts", enabled: true, hosts: [{ ...offline, pairing: "different" }] });
       await connectMachine(first);

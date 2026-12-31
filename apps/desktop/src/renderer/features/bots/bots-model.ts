@@ -14,16 +14,12 @@ import type {
   BotResult,
   BotSummary,
 } from "../../platform/cloud-bots";
+import { cloudFailureMessage, type CloudProviderFailure } from "@zeros/protocol/cloud-v2-relay";
 import { ControlPlaneError, type Me } from "../team/control-plane";
+import type { TurnFailure } from "../agent/turn-failure";
 import { formatCompactAge } from "../agent/format-age";
 import type { ChatEffort } from "../../state/store";
 import { displayModelLabel, effortLabel, resolveModelOption } from "../agent/model-catalog";
-import type { Channel } from "../../config/release-channel";
-
-/** Alpha and Production offer Bots to engineers who keep the Internal switch on.
- * Dev builds also follow their control plane, whose preview owners hold no staff role. */
-export const botsOffered = (channel: Channel, internalUser: boolean, internalActive: boolean) =>
-  internalActive || (channel === "dev" && !internalUser);
 
 export type BotsTab = "personal" | "archived";
 
@@ -157,9 +153,9 @@ export function dockKind(state: {
   return null;
 }
 
-/** The newest request ended without an answer on a healthy machine and
- * nothing else is waiting: the owner may send it again, as a new send. Older
- * unsuccessful requests keep only their outcome note. */
+/** With a service that names no message to retry: the newest request ended
+ * without an answer on a healthy machine and nothing else is waiting. The
+ * owner may send it again, as a new send. */
 export function retryableTurn(
   messages: readonly BotMessage[],
   state: { lifecycle: BotLifecycle; activity: BotActivity; queueLength: number; recovery: BotRecovery | null; pending: boolean },
@@ -512,11 +508,26 @@ function dayStamp(at: Date, now: number): string {
   return `${at.toLocaleDateString(undefined, { month: "short", day: "numeric" })} at ${time}`;
 }
 
-/** A request's outcome when it got no answer, shown with the request. History
- * puts the status on the user's request; a bot message may carry one too. */
+/** History puts the status on the user's request; a bot message may carry one too. */
+const gotNoAnswer = (message: BotMessage) => message.status === "failed" && (message.role === "user" || !message.text.trim());
+/** The request never began: the card above the composer says why, where there is something to do. */
+const neverStarted = (message: BotMessage) => message.failureReason === "wake_failed" || message.failureReason === "start_failed";
+
+/** What isn't an error stays a small line with the request. */
 export function turnOutcome(message: BotMessage): string | null {
-  if (message.status === "interrupted") return "Interrupted";
   if (message.status === "cancelled") return "Stopped";
-  if (message.status === "failed" && (message.role === "user" || !message.text.trim())) return "No answer";
-  return null;
+  return gotNoAnswer(message) && neverStarted(message) ? "No answer" : null;
+}
+
+/** An error after a request, for the card and in the words a session has for it. `own` is the Bot's
+ * agent, for a message that doesn't name the one it went to. */
+export function turnFailure(message: BotMessage, own: ModelChoice["agent"] = "claude"): TurnFailure | null {
+  if (message.status === "interrupted")
+    return { kind: "transport-closed", message: "The worker restarted before this turn finished.", newChatAllowed: false };
+  if (!gotNoAnswer(message) || neverStarted(message)) return null;
+  if (message.failureReason !== "auth-required")
+    return { kind: "protocol-error", message: "The agent could not complete this request.", newChatAllowed: false };
+  const provider = message.choice?.agent ?? own;
+  const cloud: CloudProviderFailure = { source: "provider", provider, reason: "auth-required" };
+  return { kind: "auth-required", message: cloudFailureMessage(cloud), newChatAllowed: false, remedy: "sign-in", provider, cloud };
 }

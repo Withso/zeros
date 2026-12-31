@@ -43,6 +43,20 @@ describe("Mac idle sleep assertion", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("keeps engine work through renderer loss and releases on the last idle report", async () => {
+    const { controller, start, stop } = setup();
+    controller.reportEngineActivity(true);
+    controller.clearActivity();
+    await settle();
+    expect(start).toHaveBeenCalledOnce();
+    controller.reportEngineActivity(false);
+    expect(stop).toHaveBeenCalledExactlyOnceWith(0);
+    controller.reportEngineActivity(true);
+    await settle();
+    await vi.advanceTimersByTimeAsync(KEEP_AWAKE_ACTIVITY_LEASE_MS);
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
   it("shares one assertion across repeated activity and releases ID zero on idle", async () => {
     const { controller, start, stop, readPower } = setup();
     controller.reportActivity(true);

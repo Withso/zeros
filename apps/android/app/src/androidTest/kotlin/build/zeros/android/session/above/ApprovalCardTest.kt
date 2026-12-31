@@ -140,13 +140,13 @@ class ApprovalCardTest {
     fun moreWaysToAllow() {
         show(merge)
         stage.icon("More choices").performClick()
-        assertShows("Allow for this chat", "Allow for this project")
+        assertShows("Allow for this chat", "Allow for this workspace: pnpm agent:merge *")
         stage.screenshot("session-053")
 
-        stage.press("Allow for this project")
+        stage.press("Allow for this workspace: pnpm agent:merge *")
         assertEquals("it is asked once more", emptyList<Answer>(), answers)
         val meaning = "The agent won’t ask about this again in this project. You can’t undo that on the phone."
-        assertShows("Allow for this project?", "$ pnpm agent:merge 1598", meaning)
+        assertShows("Allow for this workspace: pnpm agent:merge *?", "$ pnpm agent:merge 1598", meaning)
         stage.screenshot("session-053-sure")
         stage.press("Allow")
         assertEquals("the button just came under the finger", emptyList<Answer>(), answers)
@@ -165,17 +165,18 @@ class ApprovalCardTest {
 
     @Test
     fun theServersOwnWordsForAChoice() {
-        val rule = choice("acceptWithExecpolicyAmendment:1", "Approve and remember command rule", Kind.Always)
+        val ruleName = "Approve and remember command rule: pnpm agent:merge"
+        val rule = choice("acceptWithExecpolicyAmendment:1", ruleName, Kind.Always)
         val block = choice("applyNetworkPolicyAmendment:2", "Deny and block example.com", Kind.DenyAlways)
         val new = Choice("later", "Ask me tomorrow", ServerValue.Unknown("allow_later"), lasts = false)
         val cancel = choice("cancel", "Cancel", Kind.DenyAlways, lasts = false)
         val claudes = choice("allow_always", "Allow for this chat", Kind.Always, lasts = false)
         show(merge.copy(choices = listOf(ONCE, rule, block, new, cancel, claudes)))
         stage.icon("More choices").performClick()
-        assertShows("Always allow this command", "Deny and block example.com", "Ask me tomorrow")
+        assertShows(ruleName, "Deny and block example.com", "Ask me tomorrow")
         for (word in listOf("Cancel", "Allow for this chat")) compose.onNodeWithText(word).assertDoesNotExist()
         stage.screenshot("approval-own-words")
-        stage.press("Always allow this command")
+        stage.press(ruleName)
         assertShows(
             "Every command that begins the same way then runs without asking. You can’t undo that on the phone.",
         )
@@ -195,7 +196,7 @@ class ApprovalCardTest {
         stage.press("Yes")
         assertAnswered(new)
         show(merge.copy(choices = listOf(PROJECT, SESSION)))
-        stage.press("Allow for this project")
+        stage.press("Allow for this workspace: pnpm agent:merge *")
         assertEquals("a lasting one is never the first tap", emptyList<Answer>(), answers)
         show(merge.copy(choices = emptyList()))
         stage.buttons().assertCountEquals(1)
@@ -430,7 +431,7 @@ class ApprovalCardTest {
         stage.press("Deny")
         assertEquals(emptyList<Answer>(), answers)
         show(merge, Delivery.Answering(Answer.Choose(PROJECT)))
-        assertShows("Allow for this project?")
+        assertShows("Allow for this workspace: pnpm agent:merge *?")
     }
 
     @Test
@@ -453,7 +454,7 @@ class ApprovalCardTest {
         assertAnswered(ONCE)
 
         show(merge, Delivery.NotDelivered(Answer.Choose(PROJECT)))
-        assertShows("Allow for this project?", "Your answer didn’t arrive.")
+        assertShows("Allow for this workspace: pnpm agent:merge *?", "Your answer didn’t arrive.")
         stage.press("Try again")
         assertEquals(1, retries)
         assertEquals(emptyList<Answer>(), answers)
@@ -468,8 +469,8 @@ class ApprovalCardTest {
         }
         val chooses = {
             stage.icon("More choices").performClick()
-            stage.press("Allow for this project")
-            assertShows("Allow for this project?")
+            stage.press("Allow for this workspace: pnpm agent:merge *")
+            assertShows("Allow for this workspace: pnpm agent:merge *?")
             stage.letStand()
         }
         chooses()
@@ -649,7 +650,7 @@ class ApprovalCardTest {
 
         val ONCE = choice("allow_once", "Allow once", Kind.Once, lasts = false)
         val SESSION = choice("allow_always", "Allow for this chat", Kind.Always).copy(rememberedHere = true)
-        val PROJECT = choice("allow_project", "Allow for this workspace", Kind.Workspace)
+        val PROJECT = choice("allow_project", "Allow for this workspace: pnpm agent:merge *", Kind.Workspace)
         val DENY = choice("reject_once", "Deny", Kind.Deny, lasts = false)
 
         fun approval(

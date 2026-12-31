@@ -128,11 +128,25 @@ describe("adding a project folder", () => {
     expect(mocks.toast).not.toHaveBeenCalled();
   });
 
+  it("waits for Create before offering to publish an empty Git repository", async () => {
+    mocks.inspect.mockResolvedValue(inspected({ hasCommits: false }));
+    await act(async () => actions.openProject({ path: "/code/app", onSelect: vi.fn() }));
+    await flush();
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.toast).not.toHaveBeenCalled();
+    await act(async () => actions.openProject({ path: "/code/app" }));
+    await flush();
+    expect(document.querySelector('[data-confirm="local"]')).not.toBeNull();
+    expect(mocks.prepare).not.toHaveBeenCalled();
+  });
+
   it("offers Publish to GitHub when a newly added Git folder has no remote", async () => {
     mocks.inspect.mockResolvedValue(inspected({}));
     await act(async () => actions.openProject({ path: "/code/app" }));
     await flush();
     expect(mocks.toast).toHaveBeenCalledWith("app has no remote", expect.objectContaining({
+      duration: 15_000,
+      aboveComposer: true,
       action: expect.objectContaining({ label: "Publish to GitHub" }),
     }));
     expect(publishing()).toBeNull();

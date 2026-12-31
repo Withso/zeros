@@ -1,6 +1,7 @@
 // Both native and relay clients use the engine as terminal authority.
 import type { RuntimeClient } from "./bridge/ws-client";
 import type { PtyExitReason, PtyWriteMessage } from "@zeros/protocol/messages";
+import type { TerminalCommandEnd, TerminalCommandState } from "@zeros/protocol/terminal-command";
 import {
   getActiveBridge,
   onActiveBridgeChange,
@@ -11,6 +12,8 @@ import {
   bridgePtyClear,
   bridgePtyResize,
   bridgePtyKill,
+  bridgePtyCommand,
+  bridgePtyStopCommand,
   bridgePtyList,
   bridgePtyProcessCensus,
   type PtyProcessCensus,
@@ -64,7 +67,14 @@ export interface PtySessionInfo {
   outputOffset?: number;
   /** Cloud: `replay` is only the output after the create's `resumeFrom`, to append to the kept view. */
   resumed?: boolean;
+  /** Answers `show`: that terminal is gone, and nothing was opened in its place. */
+  missing?: true;
 }
+
+/** `message`: why, in words for the person. */
+export type PtyCommandReply =
+  | { sessionId: string; state: TerminalCommandState; refused?: undefined }
+  | { refused: "not-found" | "failed" | "unanswered"; message?: string };
 
 /** The last output a view applied, from which a reattach on the direct socket may resume. */
 export interface PtyOutputPosition {
@@ -77,8 +87,14 @@ export interface PtyDataEvent {
   data: string;
   /** Cloud: the shell's output offset at the end of `data`. */
   outputOffset?: number;
-  /** Someone cleared the terminal here; `data` is empty. */
+  /** Someone cleared the terminal here; `data` is empty. With `command`: `data` is all that is left of the command's output. */
   clear?: true;
+  /** Printed by the command that the terminal started with. */
+  command?: true;
+  /** That command is over; `data` is empty. */
+  commandEnd?: TerminalCommandEnd;
+  /** Only about the command. A view of the terminal gets the same output by itself. */
+  aside?: true;
 }
 
 export interface PtyExitEvent {
@@ -88,6 +104,8 @@ export interface PtyExitEvent {
   signal: number | null;
   /** Infrastructure failure. Absent means a real shell process exited. */
   reason?: PtyExitReason;
+  /** Only the command's output can't be read any more; a view of the terminal finds out by itself. */
+  aside?: true;
 }
 
 export async function ptyCreate(args: {
@@ -104,10 +122,27 @@ export async function ptyCreate(args: {
   resumeFrom?: PtyOutputPosition;
   /** Scrollback size per terminal; the engine or worker mirror keeps as much. */
   scrollbackBytes?: number;
+  /** One that started with a command (`ptyCommand`) becomes a terminal like any other. Never opens a new one. */
+  show?: true;
 }): Promise<PtySessionInfo | null> {
   // Pass cwd unchanged; the engine resolves either a workspace ID or a path.
   const bridge = await getBridgeReady();
   return bridge ? bridgePtyCreate(bridge, args) : null;
+}
+
+/** Starts a terminal with a command, which no list shows, or finds the one that has `sessionId` again. Another computer
+ * names its terminals itself, so the answer's `sessionId` is the one to keep. */
+export async function ptyCommand(args: {
+  sessionId: string; cwd: string; cols: number; rows: number; command: { run: string } | { attach: true }; signal?: AbortSignal;
+}): Promise<PtyCommandReply> {
+  const bridge = getActiveBridge();
+  return bridge ? bridgePtyCommand(bridge, args) : { refused: "unanswered" };
+}
+
+/** Ends that command, for good if Ctrl+C doesn't do it. The terminal stays. */
+export async function ptyStopCommand(args: { sessionId: string }): Promise<void> {
+  const bridge = getActiveBridge();
+  if (bridge) await bridgePtyStopCommand(bridge, args);
 }
 
 /** Use the engine-selected agent binary; without the bridge, let the shell resolve the bare name. */
@@ -151,7 +186,7 @@ export async function ptyResize(args: {
 
 export async function ptyKill(args: { sessionId: string }): Promise<void> {
   const bridge = getActiveBridge();
-  if (bridge) bridgePtyKill(bridge, args);
+  if (bridge) await bridgePtyKill(bridge, args);
 }
 
 export async function ptyList(): Promise<PtySessionInfo[]> {

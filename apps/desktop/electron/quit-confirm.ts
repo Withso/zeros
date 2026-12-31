@@ -26,7 +26,7 @@ export interface QuitEngineHost {
 
 export interface QuitConfirmHost {
   engine?: QuitEngineHost;
-  /** How many agents the engine has at work, for when the window can't say. */
+  /** How many agents the engine has at work, including chats the window has not seen. */
   engineAgents?(): number;
   /** Shows the confirm for this many working agents; stopFailed after the engine refused to stop. */
   ask(working: number, stopFailed?: boolean): Promise<QuitConfirmAnswer>;
@@ -72,7 +72,7 @@ export function forgetWorkingAgents(): void {
   working = null;
 }
 
-const workingAgents = () => working ?? host?.engineAgents?.() ?? 0;
+const workingAgents = () => Math.max(working ?? 0, host?.engineAgents?.() ?? 0);
 
 /** Past the question: the app is closing, or its engine is stopping first. False again if that is given up. */
 export function quitUnderway(): boolean {

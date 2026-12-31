@@ -4,6 +4,8 @@ export interface EngineActivityFrame {
   sequence: number;
   activeRequests: number;
   activeTurns: number;
+  workingAgents?: number;
+  needsKeepAwake?: boolean;
 }
 
 /** Private host evidence that this exact engine is progressing through work.
@@ -20,6 +22,8 @@ export class EngineActivityHeartbeat {
       instance: string;
       publish: (frame: EngineActivityFrame) => void;
       activeTurns: () => number;
+      workingAgents?: () => number;
+      needsKeepAwake?: () => boolean;
       /** Local host lifecycle calls refresh on every activity transition. */
       stopWhenIdle?: boolean;
     },
@@ -45,7 +49,8 @@ export class EngineActivityHeartbeat {
     if (!this.started) return;
     try {
       const activeTurns = this.options.activeTurns();
-      if (this.options.stopWhenIdle && this.activeRequests === 0 && activeTurns === 0) {
+      const workingAgents = this.options.workingAgents?.();
+      if (this.options.stopWhenIdle && this.activeRequests === 0 && activeTurns === 0 && !workingAgents) {
         if (this.timer) clearInterval(this.timer);
         this.timer = null;
       } else if (!this.timer) {
@@ -58,6 +63,8 @@ export class EngineActivityHeartbeat {
         sequence: ++this.sequence,
         activeRequests: this.activeRequests,
         activeTurns,
+        ...(workingAgents !== undefined && { workingAgents }),
+        ...(this.options.needsKeepAwake && { needsKeepAwake: this.options.needsKeepAwake() }),
       });
     } catch {
       // Diagnostics never fail a request or interrupt an accepted agent turn.

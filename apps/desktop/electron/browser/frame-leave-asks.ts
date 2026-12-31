@@ -271,6 +271,8 @@ export function frameLeaveWatchScript(again: string): string {
       url: event.destination && event.destination.url,
       type: event.navigationType,
       data: event.formData || null,
+      // A page that isn't inside another one has used up the person's press by the time it is asked.
+      pressed: event.userInitiated === true,
       enctype: event.formData && source
         ? source.getAttribute("formenctype") || (source.form || source).getAttribute("enctype") || ""
         : "",
@@ -305,7 +307,7 @@ export function frameLeaveWatchScript(again: string): string {
   };
   const onBeforeUnload = (event) => {
     const held = going;
-    const active = Boolean(navigator.userActivation && navigator.userActivation.isActive);
+    const active = Boolean((held && held.pressed) || (navigator.userActivation && navigator.userActivation.isActive));
     later(() => {
       if (!event.defaultPrevented && !event.returnValue) return;
       window.removeEventListener("beforeunload", onBeforeUnload);

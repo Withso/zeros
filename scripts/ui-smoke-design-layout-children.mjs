@@ -13,7 +13,7 @@ export async function runDesignLayoutChildrenSmoke({ page, waitFor, check }) {
   );
   await openLayersDrawer(page);
   const layers = page.locator("[data-design-sidebar-panel]");
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   const runtime = page.frameLocator(
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
   );

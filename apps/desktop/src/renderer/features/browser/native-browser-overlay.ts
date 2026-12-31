@@ -27,11 +27,13 @@ export const NATIVE_BROWSER_OVERLAY_COVER_MARGIN_PX = 8;
 /** The page freezes only while an overlay may cross it. A menu, tooltip or
  * toast elsewhere in the window leaves the live page attached. An overlay
  * with no box yet, or one placed outside the viewport while its popper
- * measures, counts as covering until it settles. */
+ * measures, counts as covering until it settles. One that nobody sees, such
+ * as the open note of a tab that isn't in front, covers nothing. */
 export function nativeBrowserOverlayCoversSurface(
   root: {
     querySelectorAll(selector: string): ArrayLike<{
       getBoundingClientRect(): NativeBrowserOverlayRect;
+      checkVisibility?(options: { visibilityProperty: boolean }): boolean;
     }>;
   },
   /** A getter measures the page only once an overlay is open, so the
@@ -45,7 +47,9 @@ export function nativeBrowserOverlayCoversSurface(
   if (overlays.length === 0) return false;
   const page = typeof surface === "function" ? surface() : surface;
   for (let index = 0; index < overlays.length; index += 1) {
-    const rect = overlays[index]!.getBoundingClientRect();
+    const overlay = overlays[index]!;
+    if (overlay.checkVisibility?.({ visibilityProperty: true }) === false) continue;
+    const rect = overlay.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return true;
     if (
       rect.right <= 0 ||

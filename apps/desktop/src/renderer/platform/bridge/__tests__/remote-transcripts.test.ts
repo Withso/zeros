@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 /** A host that records each entry in the step that publishes it, as the real one does, and pages its history the same way. `files`: what each message came with, on one that takes files. */
-function setup({ goesBack = false, files, agentId = "claude" }: { agentId?: string; goesBack?: boolean; files?: Record<string, MessageFile[]> } = {}) {
+function setup({ goesBack = false, files, agentId = "claude", splitBefore }: { splitBefore?: number; agentId?: string; goesBack?: boolean; files?: Record<string, MessageFile[]> } = {}) {
   const chats = new Map<string, Entry[]>();
   /** What somebody took back, in order. */
   const taken = new Map<string, { from: number; to: number; by?: object }[]>();
@@ -49,7 +49,7 @@ function setup({ goesBack = false, files, agentId = "claude" }: { agentId?: stri
     let bytes = 0;
     for (const entry of older.slice(-limit).reverse()) {
       bytes += JSON.stringify(entry).length;
-      if (picked.length && bytes > PAGE_BYTES) break;
+      if (picked.length && (bytes > PAGE_BYTES || entry.seq + 1 === splitBefore)) break;
       picked.unshift(entry);
     }
     const hasOlder = older.length > picked.length, ranges = left.filter(({ from, to }) => to > (hasOlder ? picked[0]!.seq : 0) && from < before);
@@ -782,6 +782,25 @@ it("shows messages without their files while nobody answers for them, and with t
   expect((await host.show())[0]).toMatchObject({ text: "Look", attachments: [{ name: "plan.png" }] });
 });
 
+it("shows the files of a message that came while it asked for another one's", async () => {
+  const plan: MessageFile = { attachmentId: id(9, 1), name: "plan.png", mimeType: "image/png", size: 3 }, host = setup({ files: { [id(7, 1)]: [plan], [id(7, 2)]: [plan] } });
+  host.record(1, sentBy(1, "One"));
+  const answer = host.read.getMockImplementation()!;
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  host.read.mockImplementation(async (...asked) => { if (asked[1] === "chats.attachments") await slow; return answer(...asked); });
+  const early = host.show(), asked = () => host.read.mock.calls.map(call => call[1]);
+  await vi.waitFor(() => expect(asked()).toContain("chats.attachments"));
+  host.record(2, sentBy(2, "Two"));
+  host.say(2, chunk("m", "Working"));
+  const late = host.show();
+  await vi.waitFor(() => expect(asked().filter(operation => operation === "messages.window")).toHaveLength(2));
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  await early;
+  expect((await late).filter(row => row.role === "user")).toMatchObject([{ text: "One", attachments: [{ name: "plan.png" }] }, { text: "Two", attachments: [{ name: "plan.png" }] }]);
+});
+
 it("asks a computer from before files for none", async () => {
   const host = setup();
   host.record(1, sentBy(1, "Look"));
@@ -905,4 +924,73 @@ it("shows a Claude command interrupted while hidden as stopped on return", async
   const back = await host.show();
   expect(back[1]).toMatchObject({ status: "completed", rawOutput: { _zerosToolCompletion: "stopped" } });
   expect(back[1]).toEqual((await host.afresh())[1]);
+});
+
+it.each(["claude", "codex"])("keeps the interruption on the opening prompt for %s, live and after reload", async agentId => {
+  const host = setup({ agentId });
+  host.record(1, prompt("go"));
+  host.say(1, text("I saved this part."));
+  await host.show();
+  host.say(1, { kind: "done", stopReason: "interrupted", interruption: "restart" });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows[0]).toMatchObject({ turnSummary: { remoteInterruption: "restart-saved" } });
+    expect(rows).toHaveLength(2);
+  }
+});
+
+it.each([["restart", "restart"], ["recovered", "restart"], ["unknown", "unknown"], ["future", "unknown"]])(
+  "does not promise saved work without output for %s", async (interruption, expected) => {
+    const host = setup();
+    host.record(1, prompt("go"));
+    host.record(1, { kind: "done", stopReason: "interrupted", interruption });
+    expect((await host.show())[0]).toMatchObject({ turnSummary: { remoteInterruption: expected } });
+  });
+
+it("combines a gap and its ending across pages, including earlier history, without hiding other gaps", async () => {
+  const host = setup({ splitBefore: 7 });
+  host.record(1, prompt("earlier"));
+  host.record(1, { kind: "gap", missing: 1 });
+  host.record(1, done);
+  host.record(2, prompt("go"));
+  host.record(2, text("Partial answer"));
+  host.record(2, { kind: "gap", missing: 1 });
+  host.record(2, { kind: "done", stopReason: "interrupted", interruption: "restart" });
+  const check = (rows: { text?: string }[]) => {
+    expect(rows.filter(row => row.text?.includes("wasn't recorded"))).toHaveLength(1);
+    expect(rows.find(row => row.text === "go")).toMatchObject({ turnSummary: { remoteInterruption: "restart" } });
+  };
+  check(await host.show());
+  expect(host.read).toHaveBeenCalledTimes(2);
+  check(await host.afresh());
+  // The ending is the oldest of 200 entries, leaving its gap on the page before it.
+  host.record(3, prompt("next"));
+  for (let n = 0; n < 197; n++) host.record(3, text("x"));
+  host.record(3, done);
+  const rows = await host.afresh();
+  expect(rows[0]?.text).toBe("next");
+  const earlier = await bridgeMessageWindowOlder(host.client, chatKey(CHAT), 200, rows[0]!.msgId);
+  check(earlier.map(row => JSON.parse(row.payload)));
+});
+
+it("keeps actual text next to a gap, even when it says exactly what the old gap said", async () => {
+  const host = setup();
+  const line = "Part of this turn wasn't recorded on the other computer.";
+  host.record(1, prompt("go"));
+  host.record(1, { kind: "gap", missing: 1 });
+  host.record(1, text(line));
+  host.record(1, { kind: "done", stopReason: "interrupted", interruption: "recovered" });
+  const rows = await host.show();
+  expect(rows.map(row => row.text)).toEqual(["go", line]);
+  expect(rows[0]).toMatchObject({ turnSummary: { remoteInterruption: "restart" } });
+});
+
+it("keeps the previous gap and Claude ending without a reason", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  host.record(1, { kind: "gap", missing: 1 });
+  host.record(1, { kind: "done", stopReason: "interrupted" });
+  const rows = await host.show();
+  expect(rows[0]).toMatchObject({ turnSummary: { status: "cancelled" } });
+  expect(rows[0]).not.toHaveProperty("turnSummary.remoteInterruption");
+  expect(rows[1]?.text).toBe("Part of this turn wasn't recorded on the other computer.");
 });

@@ -10,7 +10,7 @@ const h = vi.hoisted(() => {
   return { bridge: null as unknown, asked, ask: (name: string) => async (...args: unknown[]) => { asked.push(`${name} ${JSON.stringify(args)}`); return []; } };
 });
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
-vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: () => () => {} }));
+vi.mock("../../../platform/bridge/remote-router", () => ({ remoteRouter: () => null, onRemoteRouterChange: () => () => {} }));
 vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useAskedPlan: () => null, useRemoteAsk: () => ({ prompt: null }) }));
 vi.mock("../handout-approval", () => ({ useHandoutAsks: () => false }));
 vi.mock("../../../platform/skill-catalog", async original => ({ ...await original<object>(), fetchSkillCatalog: h.ask("skills"), loadSkillCatalog: h.ask("skills") }));

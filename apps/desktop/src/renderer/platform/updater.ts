@@ -22,7 +22,7 @@ export type UpdaterStatus = RevisionedStatus &
       }
     /** `installing`: main is installing after Restart; the toast stays in its restarting state.
      * `onlyByHand`: macOS wanted an administrator and none was there, so nothing restarts by itself any more. */
-    | { kind: "ready"; version: string; installing?: true; onlyByHand?: true }
+    | { kind: "ready"; version: string; installing?: true; onlyByHand?: true; agentsWorking?: true }
     | { kind: "error"; message: string }
   );
 
@@ -76,7 +76,7 @@ function parseUpdaterState(payload: unknown): UpdaterStatus | null {
       };
     case "ready":
       return typeof raw.version === "string"
-        ? { kind: "ready", revision, version: raw.version, ...(raw.installing === true ? { installing: true } : {}), ...(raw.onlyByHand === true ? { onlyByHand: true } : {}) }
+        ? { kind: "ready", revision, version: raw.version, ...(raw.agentsWorking === true ? { agentsWorking: true } : {}), ...(raw.installing === true ? { installing: true } : {}), ...(raw.onlyByHand === true ? { onlyByHand: true } : {}) }
         : null;
     case "error":
       return typeof raw.message === "string"
@@ -97,7 +97,7 @@ export function parseUpdaterStatus(payload: unknown): UpdaterStatus | null {
 export function useUpdater(): {
   status: UpdaterStatus;
   checkNow: () => Promise<void>;
-  install: (options?: { requireReady: boolean }) => Promise<void>;
+  install: (options?: { requireReady: boolean; whenIdle?: true }) => Promise<void>;
 } {
   const [status, setStatus] = useState<UpdaterStatus>({
     kind: "idle",
@@ -119,7 +119,7 @@ export function useUpdater(): {
     }
   }, []);
 
-  const install = useCallback(async (options?: { requireReady: boolean }) => {
+  const install = useCallback(async (options?: { requireReady: boolean; whenIdle?: true }) => {
     if (!isElectron()) return;
     try {
       // Older callers can arm install-on-ready; requireReady refuses an unstaged restart.

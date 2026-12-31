@@ -7,8 +7,8 @@ per flow, so you can size the database before real users arrive.
 ## What runs
 
 - **Control plane.** `apps/control-plane/src/index.ts` runs as a child process
-  in role `combined`, on loopback, with Alpha's documented flags
-  (`ALPHA_FLAGS` in `lib/server.ts`; values with no record are marked inferred).
+  in role `combined`, on loopback, with the server’s Alpha defaults and
+  synthetic credentials. The egress guard keeps provider calls local.
 - **Workers.** One `HybridTransport` from `apps/cloud-worker` per running
   workspace. It performs the worker's boot sequence, prompt inbox, history
   batches and activity pulses at the shipped cadences (`lib/worker-sim.ts`).

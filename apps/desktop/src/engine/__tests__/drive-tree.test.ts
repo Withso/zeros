@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "./drive-platform";
 import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
@@ -41,7 +42,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "drive-tree-"));
   setStateRootForTesting(join(root, "data"));
   mkdirSync(join(root, "data/.appdata"), { recursive: true });
-  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  setDrivePlatform("darwin");
   vi.stubEnv("HOME", root);
   a = project("one", "https://github.com/org/one");
   b = project("two", "git@github.com:org/one.git");
@@ -72,7 +73,7 @@ it("lists empty projects once per repository and opens them without registering 
     available: false,
   });
   expect(await fail("folder", { id: "cloud://test", folder: "" })).toMatchObject({ available: false });
-  vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+  setDrivePlatform("linux");
   expect(await fail("drives", {})).toMatchObject({ reason: "off" });
 });
 it("preserves empty Finder folders, downloads under a free name, and removes a tree including empty children", async () => {

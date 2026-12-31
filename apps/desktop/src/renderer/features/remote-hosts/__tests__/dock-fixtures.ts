@@ -5,6 +5,7 @@ import { vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { RemoteQueueView } from "../../../platform/bridge/remote-chat-queues";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
+import { mainFiles } from "../../../harnesses/main-files";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { useSessionsStore } from "../../agent/sessions-store";
 import { RemoteChatDock } from "../remote-chat-dock";
@@ -25,8 +26,10 @@ export async function openDock({ agentId = "claude", commands = {}, queue = {} }
   for (const kind of [Element, Range, Text]) Object.assign(kind.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
   const none = async () => ({ ok: false, reason: "not-available" }), sent = vi.fn(async (_chat: string, _action: object) => {});
   let seq = 0, shown = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null, ...queue } as RemoteQueueView;
-  const bridge = new RemoteHostBridge({ active: () => true, commands: { read: none, open: async () => ({ ok: true, result: { scope: SCOPE } }), operations: none, operate: none, prompts: async () => ({ ok: true, result: { prompts: [], failed: [], deviceId: "me" } }), ...commands } as unknown as RemoteHostCommands });
+  const bridge = new RemoteHostBridge({ active: () => true, commands: { read: none, open: async () => ({ ok: true, result: { scope: SCOPE } }), operations: none, operate: none, prompts: async () => ({ ok: true, result: { prompts: [], failed: [], deviceId: "me" } }), files: (...args: Parameters<RemoteHostCommands["files"]>) => main.files(...args), ...commands } as unknown as RemoteHostCommands });
   setRemoteRouter(bridge);
+  // Main's part with the box's files, over the same computer.
+  const main = mainFiles({ connected: () => bridge.connected(DOCK_CHAT), operate: (_place, operation, params) => (commands.operate as RemoteHostCommands["operate"] | undefined ?? none)(HOST, operation, { kind: "workspace", ...target }, params), tell: moved => bridge.apply(moved) });
   vi.spyOn(bridge.queues, "view").mockImplementation(() => shown);
   vi.spyOn(bridge.queues, "act").mockImplementation(async (chat, action) => { if (action.do !== "list") await sent(chat, action); });
   const host = { hostId: HOST, name: "studio", hostKeyFingerprint: "", sshKeyFingerprint: null, lastSeen: 0, repositoryLabels: {}, connected: true, state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "p" } as RemoteHostView;

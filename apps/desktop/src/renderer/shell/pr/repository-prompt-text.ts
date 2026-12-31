@@ -4,6 +4,9 @@
 // decide where the agent pushes.
 
 import { getBuiltinCommands } from "@zeros/protocol/builtin-commands";
+import { withRepositoryInstructions } from "../../../../shared/fix-check-prompt";
+
+export { withRepositoryInstructions };
 
 export type RepositoryPromptKey = "code_review" | "create_pr" | "fix_errors" | "resolve_merge_conflicts";
 export type RepositoryPrompts = Partial<Record<RepositoryPromptKey, string>>;
@@ -20,11 +23,6 @@ export function repositoryPromptsFrom(effective: Record<string, unknown> | undef
     if (typeof value === "string" && value.trim()) found[key] = value.trim();
   }
   return Object.keys(found).length ? found : NO_REPOSITORY_PROMPTS;
-}
-
-export function withRepositoryInstructions(brief: string, instructions: string | undefined): string {
-  const extra = instructions?.trim();
-  return extra ? `${brief}\n\nThis repository's instructions for this action:\n${extra}` : brief;
 }
 
 const REVIEW_BRIEF = "including uncommitted ones. Look for bugs, regressions and missing tests. List findings by severity with file and line. Don't change any files.";

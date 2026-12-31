@@ -3,11 +3,14 @@ import { isRunSessionId, runActionOneShot, runSessionId, type RunAction } from "
 import { mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { createMessage, type BridgeMessage, type PtyCreateMessage, type PtySpawnFailure, type PtyTerminalInfo } from "@zeros/protocol/messages";
+import { dueCommandTerminals, stopTerminalCommand, TerminalCommand, type HiddenCommandTerminal, type TerminalCommandPart } from "@zeros/protocol/terminal-command";
+import { commandShellLaunch, endCommandPrograms, TERMINAL_COMMAND_STOP_SIGNAL } from "@zeros/protocol/terminal-command-shell";
 import type { AppClient } from "../agents";
 import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/agent-environment";
 import { CheckedFiles, descriptorPath } from "../workspace/checked-files";
 import type { WorkspaceScope } from "../workspace/scope";
 import { TerminalMirror } from "./mirror";
+import { endTerminalProcesses } from "./processes";
 import { ClosedFailure, closedFailure, failingAs, failureLine } from "../sharing/closed-failure";
 
 export interface TerminalProcess {
@@ -60,16 +63,25 @@ interface Options {
   /** The shell's live working directory; Linux exposes it under /proc. */
   workingDirectory?: (pid: number) => Promise<string>;
   people?: TerminalPeople;
+  /** Asks a shell to end its command. */
+  terminate?(pid: number): void;
+  /** Ends what a command left, for a shell that said the command's end without that. */
+  rest?(pid: number, before: number | undefined): void;
+  /** Ends a shell and everything that runs in its terminal. */
+  end?(pid: number): void;
   /** Worker journal: closed classes and codes only. */
   log?(line: string): void;
 }
+/** The command a shell started with. `hidden`: in no list and never restored, only its own viewers know it. */
+interface StartedCommand extends HiddenCommandTerminal { session: Session; hidden: boolean }
 interface Session extends PtyTerminalInfo {
+  started?: StartedCommand;
   action?: RunAction; endedAt?: number;
   native: TerminalProcess; mirror: TerminalMirror; descriptor?: FileHandle;
   cols: number; rows: number; owner?: AppClient;
   subscribers: Set<AppClient>; disposers: Array<{ dispose(): void }>;
   tail: Promise<void>; pendingBytes: number; paused: boolean; removed: boolean;
-  attachments: number; hasOutput: boolean; exitPublished: boolean; lastActivityAt: number;
+  attachments: number; hasOutput: boolean; exitPublished: boolean; emptied?: true; lastActivityAt: number;
   exit?: { exitCode: number; signal?: number }; retirement?: Promise<void>;
   /** Asked for restore and shared, so its screen and directory are kept. */
   restorable: boolean; restored: boolean; recordTimer?: ReturnType<typeof setTimeout>;
@@ -85,6 +97,7 @@ export const withoutApi = (values: Readonly<Record<string, string>> = {}): Recor
   const { ZEROS_API_URL: _url, ZEROS_API_TOKEN: _token, ...rest } = values;
   return rest;
 };
+const COMMAND_SWEEP_MS = 5 * 60_000;
 const RECORD_DELAY_MS = 2_000, RECORD_MAX_AGE_MS = 7 * 24 * 60 * 60_000, RECORD_LIMIT = 64, RECORD_MAX_BYTES = 1024 * 1024;
 // A kept screen stays well inside RECORD_MAX_BYTES whatever scrollback size the client chose.
 const RECORD_SCREEN_BYTES = 256 * 1024;
@@ -98,7 +111,9 @@ const isRecord = (value: unknown): value is TerminalRecord => {
   return record.version === 1 && typeof record.sessionId === "string" && typeof record.cwd === "string" && typeof record.screen === "string"
     && [record.cols, record.rows, record.savedAt].every(number => typeof number === "number" && Number.isFinite(number));
 };
-interface Pending { owner?: AppClient; userId?: string; cancelled: boolean; promise: Promise<Session> }
+interface Pending { owner?: AppClient; userId?: string; cancelled: boolean; stopped?: true; promise: Promise<Session> }
+/** The command was stopped before a shell opened for it. */
+class StoppedCommand extends Error {}
 
 /** The workspace computer's name in its shells, as the owner chose it:
  * zeros@<number>-<the workspace's own repository names>. The number is stable
@@ -136,22 +151,37 @@ export class Terminals {
   private readonly retiring = new Set<Promise<void>>();
   private readonly files: CheckedFiles;
   private disposed = false;
+  private commandSweep?: ReturnType<typeof setInterval>;
   constructor(private readonly scope: WorkspaceScope, private readonly options: Options = {}) {
     this.files = new CheckedFiles(scope);
     if (options.records) void this.pruneRecords(options.records);
   }
 
-  get runtimeBusy(): boolean { return this.pending.size > 0 || this.retiring.size > 0 || [...this.sessions.values()].some(session => !session.exit || session.pendingBytes > 0 || session.attachments > 0); }
+  get runtimeBusy(): boolean { return this.pending.size > 0 || this.retiring.size > 0 || [...this.sessions.values()].some(session => !this.over(session) && (!session.exit || session.pendingBytes > 0 || session.attachments > 0)); }
+
+  /** Its command ended and no list shows it: nothing waits for its shell. */
+  private over(session: Session): boolean { return !!session.started?.hidden && !!session.started.command.end && !session.pendingBytes; }
 
   async handle(client: AppClient, frame: BridgeMessage): Promise<void> {
     if (this.disposed || this.retiredClients.has(client)) return;
     switch (frame.type) {
       case "PTY_CREATE": {
-        try { await this.create(client, frame); }
+        try {
+          if (frame.command && !("run" in frame.command) && !await this.commandSession(client, frame.sessionId)) {
+            await client.send(createMessage({ type: "PTY_EXIT", source: "engine", sessionId: frame.sessionId, exitCode: null, signal: null, reason: "not-found", requestId: frame.id }));
+            return;
+          }
+          await this.create(client, frame);
+        }
         catch (error) {
+          if (error instanceof StoppedCommand) {
+            if (!this.retiredClients.has(client)) await client.send(createMessage({ type: "PTY_CREATED", source: "engine", requestId: frame.id, sessionId: frame.sessionId,
+              pid: 0, cwd: this.scope.root, cols: dim(frame.cols, 80), rows: dim(frame.rows, 24), reattached: false, replay: "", command: { output: "", end: { exitCode: null, stopped: true } } }));
+            return;
+          }
           const failure = closedFailure<PtySpawnFailure>("io_error", error);
           this.options.log?.(failureLine("terminal spawn", failure));
-          if (!this.retiredClients.has(client)) await client.send(createMessage({ type: "PTY_EXIT", source: "engine", sessionId: frame.sessionId, exitCode: 1, signal: null, reason: "spawn-failed", failure: failure.failure }));
+          if (!this.retiredClients.has(client)) await client.send(createMessage({ type: "PTY_EXIT", source: "engine", sessionId: frame.sessionId, exitCode: 1, signal: null, reason: "spawn-failed", failure: failure.failure, ...(frame.command ? { requestId: frame.id } : {}) }));
         }
         return;
       }
@@ -160,16 +190,23 @@ export class Terminals {
         try {
           this.scope.assertId(frame.workspaceId);
           const person = this.options.people?.of(client);
-          terminals = [...this.sessions.values()].filter(session => !session.owner && !session.removed && (!this.options.people || session.userId === person)).map(({ sessionId, workspaceId, cwd, createdAt, exit }) => ({ sessionId, workspaceId, cwd, createdAt, ...(exit ? { exited: true } : {}) }));
+          terminals = [...this.sessions.values()].filter(session => !session.owner && !session.removed && !session.started?.hidden && (!this.options.people || session.userId === person)).map(({ sessionId, workspaceId, cwd, createdAt, exit }) => ({ sessionId, workspaceId, cwd, createdAt, ...(exit ? { exited: true } : {}) }));
         } catch { /* A foreign workspace has no terminals here. */ }
         await client.send(createMessage({ type: "PTY_LIST_RESULT", source: "engine", requestId: frame.id, terminals })); return;
       }
       case "PTY_KILL": {
-        const pending = this.pending.get(frame.sessionId);
-        if (pending && (!pending.owner || pending.owner === client) && (!this.options.people || pending.userId === this.options.people.of(client))) {
+        const pending = this.pending.get(frame.sessionId), opens = !!pending && (!pending.owner || pending.owner === client) && (!this.options.people || pending.userId === this.options.people.of(client));
+        if (frame.stop) {
+          if (opens) pending.stopped = true;
+          const session = await this.commandSession(client, frame.sessionId);
+          if (session) this.stop(session);
+          return;
+        }
+        if (opens) {
           pending.cancelled = true; await pending.promise.catch(() => {});
         }
         const session = this.access(client, frame.sessionId);
+        if (session?.started?.hidden) this.end(session);
         if (session) await this.retire(session, true);
         return;
       }
@@ -195,7 +232,7 @@ export class Terminals {
   async output(input: { terminalId?: string; maxLines: number; kind?: "terminal" | "run_script"; userId?: string }): Promise<{ terminalId: string; lines: string[]; truncated: boolean } | undefined> {
     // Run scripts are ordinary shared PTYs; the desktop names them by run session id.
     // Activated: an agent sees only its own turn's person's shells.
-    const shared = [...this.sessions.values()].filter(session => !session.owner && !session.removed && (!this.options.people || (!!input.userId && session.userId === input.userId)) &&
+    const shared = [...this.sessions.values()].filter(session => !session.owner && !session.removed && !session.started?.hidden && (!this.options.people || (!!input.userId && session.userId === input.userId)) &&
       (input.kind === undefined || (input.kind === "run_script") === isRunSessionId(session.sessionId)));
     const session = input.terminalId === undefined ? shared.sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0]
       : shared.find(candidate => candidate.sessionId === input.terminalId);
@@ -234,15 +271,54 @@ export class Terminals {
     const session = this.sessions.get(sessionId);
     if (!session || session.removed) return;
     await this.enqueue(session, async () => {
-      await this.emit(session, text);
+      if (session.started) for (const part of session.started.command.note(text)) await this.part(session, part);
+      else await this.emit(session, text);
     });
+  }
+
+  /** One that started with a command, also when its shell is still opening. */
+  private async commandSession(client: AppClient, id: string): Promise<Session | undefined> {
+    await this.pending.get(id)?.promise.catch(() => {});
+    const session = this.access(client, id);
+    return session?.started && session;
+  }
+
+  private stop(session: Session, why: true | "unattended" = true): void {
+    if (session.started) stopTerminalCommand(session.started.command, {
+      signal: () => { try { (this.options.terminate ?? (pid => process.kill(pid, TERMINAL_COMMAND_STOP_SIGNAL)))(session.native.pid); } catch { /* It is over. */ } },
+      write: data => { try { session.native.write(data); } catch { /* It is over. */ } },
+      read: () => session.tail,
+      rest: before => (this.options.rest ?? endCommandPrograms)(session.native.pid, before),
+      kill: () => this.end(session),
+    }, why);
+  }
+
+  /** The shell with everything in its terminal. What it printed stays. */
+  private end(session: Session): void {
+    if (session.exit) return;
+    this.endPrograms(session);
+    try { session.native.kill(); } catch { /* Exit may have won the race. */ }
+  }
+
+  private endPrograms(session: Session): void {
+    if (!session.emptied) (this.options.end ?? endTerminalProcesses)(session.native.pid);
+    session.emptied = true;
+  }
+
+  private sweepCommands(): void {
+    const started = [...this.sessions.values()].flatMap(session => session.started ?? []), now = Date.now();
+    const hidden = dueCommandTerminals(started.filter(entry => entry.hidden), now);
+    for (const { session } of hidden.stop) this.stop(session, "unattended");
+    for (const { session } of hidden.close) this.end(session);
+    for (const { session } of hidden.forget) { this.end(session); void this.retire(session, true); }
+    if (!started.length) { clearInterval(this.commandSweep); this.commandSweep = undefined; }
   }
 
   detach(client: AppClient): void {
     this.retiredClients.add(client);
     for (const pending of this.pending.values()) if (pending.owner === client) pending.cancelled = true;
     for (const session of this.sessions.values()) {
-      session.subscribers.delete(client);
+      if (session.subscribers.delete(client) && session.started && !session.subscribers.size) session.started.unattendedSince = Date.now();
       if (session.owner === client) void this.retire(session, true);
     }
   }
@@ -256,6 +332,7 @@ export class Terminals {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    clearInterval(this.commandSweep);
     for (const pending of this.pending.values()) pending.cancelled = true;
     // A stopping VM takes its shells with it. Keep each restorable one's last
     // screen and directory first; the kills below then leave the records alone.
@@ -295,7 +372,8 @@ export class Terminals {
     let session = this.sessions.get(message.sessionId);
     if (session?.owner && session.owner !== client) throw new TerminalSpawnError("private");
     if (session && people && session.userId !== userId) throw new TerminalSpawnError("private");
-    if (session?.exit && (action || !session.action)) { await this.retire(session, false); session = undefined; }
+    if (message.command && (session ? !session.started : !this.pending.has(message.sessionId) && !("run" in message.command))) throw new TerminalSpawnError("invalid_request");
+    if (session?.exit && (action || !session.action) && !message.command && !session.started?.hidden) { await this.retire(session, false); session = undefined; }
     if (!session) {
       let pending = this.pending.get(message.sessionId);
       if (pending?.owner && pending.owner !== client) throw new TerminalSpawnError("private");
@@ -323,27 +401,43 @@ export class Terminals {
 
   private async create(client: AppClient, message: PtyCreateMessage): Promise<void> {
     const current = await this.open(client, message);
+    const { started } = current;
+    // It shows only what the command printed, and leaves the terminal as it is.
+    const only = !!message.command && !("show" in message.command);
     await this.enqueue(current, async () => {
       if (current.removed || this.retiredClients.has(client)) return;
-      if (message.scrollbackBytes !== undefined) current.mirror.setScrollbackBytes(message.scrollbackBytes);
-      this.resize(current, message.cols, message.rows);
+      if (!only) {
+        if (message.scrollbackBytes !== undefined) current.mirror.setScrollbackBytes(message.scrollbackBytes);
+        this.resize(current, message.cols, message.rows);
+        if (started?.hidden) this.show(current, message.restore === true);
+      }
       // A restored shell is new, but its first client gets the saved screen
       // as a reattach, so the desktop repaints it and never relaunches a command.
       const reattached = !!current.action || current.attachments > 0 || current.restored;
       // Runs in the session queue, so the output since the client's offset and the live output after it neither
       // overlap nor leave a gap.
-      const since = message.outputStream === current.stream && message.outputOffset !== undefined ? this.since(current, message.outputOffset) : undefined;
+      const since = !only && message.outputStream === current.stream && message.outputOffset !== undefined ? this.since(current, message.outputOffset) : undefined;
       const replay = since !== undefined ? { data: since, bytes: Buffer.byteLength(since), truncated: false }
-        : reattached || current.hasOutput ? await current.mirror.snapshot() : { data: "", bytes: 0, truncated: false };
+        : !only && (reattached || current.hasOutput) ? await current.mirror.snapshot() : { data: "", bytes: 0, truncated: false };
       if (current.removed || this.retiredClients.has(client)) return;
       await client.send(createMessage({ type: "PTY_CREATED", source: "engine", requestId: message.id, sessionId: current.sessionId,
         pid: current.native.pid, cwd: current.cwd, cols: current.cols, rows: current.rows, reattached: reattached || since !== undefined,
         replay: replay.data, replayBytes: replay.bytes, replayTruncated: replay.truncated,
-        outputStream: current.stream, outputOffset: current.outputEnd, ...(since !== undefined ? { resumed: true as const } : {}) }));
+        outputStream: current.stream, outputOffset: current.outputEnd, ...(since !== undefined ? { resumed: true as const } : {}),
+        ...(started && message.command ? { command: started.command.state } : {}) }));
       if (this.retiredClients.has(client)) return;
       current.attachments++; current.subscribers.add(client);
+      if (started) started.unattendedSince = undefined;
       if (current.exitPublished && current.exit) await client.send(this.exitFrame(current));
     });
+  }
+
+  /** From here on it is a terminal like any other. */
+  private show(session: Session, restore: boolean): void {
+    session.started!.hidden = false;
+    session.restorable = restore && !!this.options.records && !session.contextId;
+    this.scheduleRecord(session);
+    this.changed();
   }
 
   private async spawn(message: PtyCreateMessage, pending: Pending, opener?: AppClient, action?: RunAction): Promise<Session> {
@@ -355,7 +449,8 @@ export class Terminals {
   }
 
   private async start(message: PtyCreateMessage, pending: Pending, lease?: Awaited<ReturnType<TerminalPeople["lease"]>>, action?: RunAction): Promise<Session> {
-    const restorable = message.restore === true && !pending.owner && !!this.options.records && !lease;
+    const run = message.command && "run" in message.command ? message.command.run : undefined;
+    const restorable = message.restore === true && !run && !pending.owner && !!this.options.records && !lease;
     const record = restorable ? await this.readRecord(message.sessionId) : undefined;
     // A client that didn't ask (an older desktop) starts this id over; an
     // earlier sleep's record must not come back after its next one.
@@ -372,13 +467,17 @@ export class Terminals {
         ? workerChildEnvironment(this.options.environment, mergeGitEnvironment(git, lease.git), { ...application, ...lease.application },
           { ...withoutApi(this.options.zerosEnvironment?.()), ...lease.zeros })
         : workerChildEnvironment(this.options.environment, git, application, this.options.zerosEnvironment?.()));
-      native = await as("pty_unavailable", () => (this.options.spawn ?? nativeSpawn)({ shell: "/bin/bash", args: action ? ["-lc", action.command] : this.options.shellArgs ?? ["-l"],
+      const token = randomUUID().replaceAll("-", ""), prompt = setupPrompt(terminalName(this.scope.workspace.id, [this.scope.workspace.repository]));
+      const args = this.options.shellArgs ?? ["-l"];
+      if (run && pending.stopped) throw new StoppedCommand();
+      const launch = run ? commandShellLaunch("/bin/bash", args, run, token)! : { file: "/bin/bash", args: action ? ["-lc", action.command] : args };
+      native = await as("pty_unavailable", () => (this.options.spawn ?? nativeSpawn)({ shell: launch.file, args: launch.args,
         // Keep the descriptor owned by the worker while the native fork chdirs.
         cwd: `/proc/${process.pid}/fd/${descriptor.fd}`, cols, rows,
         // bash keeps an inherited PWD that names its working directory, so the
         // prompt shows the checkout instead of the held descriptor's /proc path.
         env: { ...environment, TERM: "xterm-256color", PWD: cwd,
-          PROMPT_COMMAND: setupPrompt(terminalName(this.scope.workspace.id, [this.scope.workspace.repository])) },
+          PROMPT_COMMAND: prompt },
       }));
       await as("cwd_unavailable", () => this.files.assertDescriptor(descriptor));
       const mirror = await this.mirror(cols, rows, message.scrollbackBytes, record);
@@ -388,6 +487,11 @@ export class Terminals {
         attachments: 0, hasOutput: !!record, exitPublished: false, lastActivityAt: Date.now(), restorable, restored: !!record,
         stream: randomUUID(), outputEnd: 0, history: [], historyLength: 0,
         ...(lease ? { userId: lease.userId, contextId: lease.contextId } : {}) };
+      if (run) {
+        session.started = { session, command: new TerminalCommand(token), hidden: true, unattendedSince: Date.now(), get open() { return !session.exit; } };
+        this.commandSweep ??= setInterval(() => this.sweepCommands(), COMMAND_SWEEP_MS);
+        this.commandSweep.unref?.();
+      }
       session.disposers.push(native.onData(data => this.data(session, data)), native.onExit(exit => this.exited(session, exit)));
       if (lease) {
         const stop = this.options.people!.ended(lease.contextId, () => { void this.retire(session, true); });
@@ -395,7 +499,7 @@ export class Terminals {
       }
       this.sessions.set(session.sessionId, session);
       if (pending.cancelled || this.disposed) { await this.retire(session, true); return session; }
-      if (!session.owner) this.changed(!!session.action);
+      if (!session.owner && !run) this.changed(!!session.action);
       this.options.activity?.();
       this.scheduleRecord(session);
       return session;
@@ -414,7 +518,8 @@ export class Terminals {
       try {
         // Bytes accepted before exit still belong before PTY_EXIT, including
         // one-shot shells whose registry row is already being retired.
-        await this.emit(session, data);
+        if (session.started) for (const part of session.started.command.read(data)) await this.part(session, part);
+        else await this.emit(session, data);
       } finally {
         session.pendingBytes -= bytes;
         if (session.paused && session.pendingBytes < 128 * 1024 && !session.exit && !session.removed) { session.paused = false; try { session.native.resume(); } catch { /* Exit may have won. */ } }
@@ -428,6 +533,8 @@ export class Terminals {
     if (session.exit) return;
     session.exit = exit;
     session.endedAt = Date.now();
+    // Nobody could see or stop what it left running. One that was shown is its person's once the command is over.
+    if (session.started && (session.started.hidden || !session.started.command.end)) this.endPrograms(session);
     this.options.activity?.();
     // The shell is gone, so is its person's authority here.
     if (session.contextId) void this.options.people?.retire(session.contextId).catch(() => {});
@@ -435,9 +542,12 @@ export class Terminals {
     // A shell that ended or was closed is not coming back. Only a stopping
     // worker's kills keep their records.
     if (session.restorable && !this.disposed) void this.enqueue(session, () => this.forgetRecord(session));
+    if (session.started) void this.enqueue(session, async () => {
+      for (const part of session.started!.command.closed(exit.signal ? null : exit.exitCode)) await this.part(session, part);
+    });
     void this.enqueue(session, async () => { session.exitPublished = true; await this.publish(session, this.exitFrame(session)); await this.closeDescriptor(session); });
     if (session.owner) void this.retire(session, false);
-    else this.changed(!!session.action);
+    else if (!session.started?.hidden) this.changed(!!session.action);
   }
 
   private exitFrame(session: Session): BridgeMessage {
@@ -450,12 +560,20 @@ export class Terminals {
     session.cols = width; session.rows = height; session.mirror.resize(width, height);
   }
   /** Always in the session queue. */
-  private async emit(session: Session, data: string): Promise<void> {
+  private async part(session: Session, part: TerminalCommandPart): Promise<void> {
+    if (part.end === undefined) { await this.emit(session, part.data, part.command); return; }
+    session.started!.endedAt = Date.now();
+    await this.publish(session, createMessage({ type: "PTY_DATA", source: "engine", sessionId: session.sessionId, data: "", commandEnd: part.end, outputOffset: session.outputEnd }));
+    this.sweepCommands();
+  }
+
+  /** Always in the session queue. */
+  private async emit(session: Session, data: string, command?: true): Promise<void> {
     session.hasOutput = true; session.mirror.write(data); await session.mirror.flush();
     session.outputEnd += data.length;
     session.history.push({ end: session.outputEnd, data }); session.historyLength += data.length;
     while (session.history.length > 1 && session.historyLength > TERMINAL_RESUME_WINDOW) session.historyLength -= session.history.shift()!.data.length;
-    await this.publish(session, createMessage({ type: "PTY_DATA", source: "engine", sessionId: session.sessionId, data, outputOffset: session.outputEnd }));
+    await this.publish(session, createMessage({ type: "PTY_DATA", source: "engine", sessionId: session.sessionId, data, outputOffset: session.outputEnd, ...(command ? { command } : {}) }));
   }
 
   /** Always in the session queue. The new stream makes a view that missed this repaint instead of resuming, and the
@@ -497,7 +615,7 @@ export class Terminals {
       for (const disposable of session.disposers) disposable.dispose();
       session.subscribers.clear(); session.mirror.dispose(); await this.closeDescriptor(session);
     }).catch(() => {}).finally(() => { this.retiring.delete(retirement); finished(); });
-    if (!session.owner) this.changed(!!session.action);
+    if (!session.owner && !session.started?.hidden) this.changed(!!session.action);
     return retirement;
   }
   private async mirror(cols: number, rows: number, scrollbackBytes?: number, record?: TerminalRecord): Promise<TerminalMirror> {
@@ -571,7 +689,7 @@ export class Terminals {
     } catch { /* No records yet. */ }
   }
   private async closeDescriptor(session: Session): Promise<void> { const descriptor = session.descriptor; session.descriptor = undefined; await descriptor?.close(); }
-  private busyCount(): number { return this.pending.size + [...this.sessions.values()].filter(session => !session.exit).length; }
+  private busyCount(): number { return this.pending.size + [...this.sessions.values()].filter(session => !session.exit && !this.over(session)).length; }
   private changed(run = false): void {
     void Promise.resolve(this.options.broadcast?.(createMessage({ type: "PTY_TERMINALS_CHANGED", source: "engine" }))).catch(() => {});
     if (run) void Promise.resolve(this.options.broadcast?.(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["workspaces"] }))).catch(() => {});

@@ -6,6 +6,7 @@
 // in save order; the page draws a numbered pin on each saved note.
 
 import { ANNOTATE_PICK_COLOR_COUNT } from "../../../../shared/annotate-colors";
+import { isLoopbackHost } from "../../../../shared/loopback-url";
 import type { PickerRegionElement } from "./picker-message-guard";
 import type { AnnotatePinSpec, SelectedElement } from "./use-iframe-webview";
 
@@ -28,6 +29,8 @@ export interface AnnotateElementItem {
   componentName: string | null;
   /** Leading text, used to find the element again. */
   text: string;
+  /** What tells it from parts that read the same. For the picker only. */
+  around?: string;
   styles?: Record<string, string>;
   hasShadowRoot: boolean;
   href: string;
@@ -35,6 +38,8 @@ export interface AnnotateElementItem {
   rect: AnnotateRect;
   /** The page no longer had it when last seen. */
   missing?: boolean;
+  /** Only in what is sent: its page isn't open to be asked where it stands now. */
+  unchecked?: boolean;
 }
 
 /** A captured area of the page. Its screenshot and the user's drawings stay
@@ -122,6 +127,28 @@ export function annotatePageLabel(url: string, currentUrl?: string): string {
   return current && current.origin === parsed.origin ? path : `${parsed.host}${path}`;
 }
 
+/** Whether something in a note was picked on the note's own page. A note can hold what was picked after its page went on to another.
+ * A preview has an origin of its own, which changes, while its notes say `localhost`. */
+export function ofItsPage(item: AnnotateItem, pageUrl: string): boolean {
+  const at = parsedPage(item.href), page = parsedPage(pageUrl);
+  if (!at || !page) return true;
+  for (const url of [at, page]) url.searchParams.delete("__zsr_cap");
+  return at.pathname === page.pathname && at.search === page.search && (at.origin === page.origin || isLoopbackHost(page.hostname));
+}
+
+/** What Annotate asks whoever shows it a page. */
+export interface AnnotatePages {
+  /** The same words for the same page, which its notes keep and which open it again. Null: there is nothing to annotate. */
+  key: (page: string) => string | null;
+  /** How the list of notes names a page, seen from `current`. */
+  label: (page: string, current?: string) => string;
+  /** Where these pages are, for the agent that reads their notes. */
+  from: string;
+}
+
+/** The Browser's. */
+export const WEB_PAGES: AnnotatePages = { key: annotatePageKey, label: annotatePageLabel, from: "the Browser" };
+
 export function annotateItemLabel(item: AnnotateItem): string {
   if (item.kind === "region") {
     return `Region ${Math.round(item.rect.width)} × ${Math.round(item.rect.height)}`;
@@ -160,6 +187,7 @@ export function elementItemFromPick(
     tag: pick.tag,
     componentName: pick.componentName ?? null,
     text: pick.text ?? "",
+    ...(pick.around !== undefined ? { around: pick.around } : {}),
     ...(pick.styles ? { styles: pick.styles } : {}),
     hasShadowRoot: pick.hasShadowRoot,
     href: pick.href,
@@ -183,20 +211,32 @@ export function elementItemAsSelection(
     altKey: false,
     hasShadowRoot: item.hasShadowRoot,
     href: item.href,
+    ...(item.text ? { text: item.text } : {}),
     ...(screenshot ? { screenshot } : {}),
     ...(item.missing ? { missing: true } : {}),
+    ...(item.unchecked ? { unchecked: true } : {}),
   };
 }
 
 interface PickIdentity {
   selector: string;
   colorIndex?: number;
+  mark?: number;
+  missing?: boolean;
+  href?: string;
 }
 
-/** Give each page pick a stable id across a pick-list change. A pick moved
- * to its parent or child, or found again after a re-render, keeps its id in
- * place; otherwise picks match by colour and selector and the rest are new,
- * so a plain click starts over except for an element that is picked again. */
+/** The picker numbers its marks. One without a number can be any. */
+export function maybeSameMark(a: Pick<PickIdentity, "mark">, b: Pick<PickIdentity, "mark">): boolean {
+  return a.mark === undefined || b.mark === undefined || a.mark === b.mark;
+}
+
+/** Give each page pick a stable id across a pick-list change. A pick keeps
+ * its id with its number. Without numbers, one moved to its parent or child,
+ * or found again after a re-render, keeps its id in place. Otherwise picks
+ * match by page, colour and selector and the rest are new, so a plain click
+ * starts over except for an element that is picked again.
+ * What stands where a gone element was is another one. */
 export function reconcilePickIds(
   previousIds: readonly string[],
   previous: readonly PickIdentity[],
@@ -205,19 +245,23 @@ export function reconcilePickIds(
   newId: () => string,
 ): string[] {
   if (
-    (reason === "move" || reason === "resolved") &&
+    (reason === "move" || reason === "resolved" || reason === "sought") &&
     previous.length === next.length &&
-    previousIds.length === previous.length
+    previousIds.length === previous.length &&
+    next.every((pick, index) => maybeSameMark(previous[index], pick))
   ) {
     return [...previousIds];
   }
-  const used = new Set<number>();
+  const used = new Set<number>(), numbers = new Set(next.map(({ mark }) => mark));
+  const first = (is: (prior: PickIdentity) => boolean) => previous.findIndex((prior, i) => !used.has(i) && i < previousIds.length && is(prior));
   return next.map((pick) => {
-    const index = previous.findIndex(
-      (prior, i) =>
-        !used.has(i) &&
-        i < previousIds.length &&
+    const marked = pick.mark === undefined ? -1 : first((prior) => prior.mark === pick.mark);
+    const index = marked !== -1 ? marked : first(
+      (prior) =>
+        (prior.mark === undefined || !numbers.has(prior.mark)) &&
+        (!prior.missing || pick.missing === true) &&
         prior.selector === pick.selector &&
+        annotatePageKey(prior.href ?? "") === annotatePageKey(pick.href ?? "") &&
         annotateColorIndex(prior.colorIndex) === annotateColorIndex(pick.colorIndex),
     );
     if (index === -1) return newId();
@@ -303,14 +347,41 @@ export function annotatePromptText(
     .trim();
 }
 
+/** Where the page says that elements stand now, by item id. Null: gone. */
+export type AnnotatePlaces = ReadonlyMap<string, string | null>;
+
+/** The items at those places. One that is gone keeps what was clicked. The same list when nothing moved. */
+export function annotateItemsAt<T extends readonly AnnotateItem[]>(items: T, places: AnnotatePlaces): T {
+  let moved = false;
+  const next = items.map((item) => {
+    const place = item.kind === "element" ? places.get(item.id) : undefined;
+    if (item.kind !== "element" || place === undefined) return item;
+    if (place === null ? item.missing : !item.missing && place === item.selector) return item;
+    moved = true;
+    const { missing: _was, ...rest } = item;
+    return place === null ? { ...rest, missing: true } : { ...rest, selector: place };
+  });
+  return moved ? (next as unknown as T) : items;
+}
+
+export function annotateElementsOf(items: readonly AnnotateItem[]): AnnotateElementItem[] {
+  return items.filter((item): item is AnnotateElementItem => item.kind === "element");
+}
+
+/** Those that the note's own page can be asked about. Another page would answer about parts of its own. */
+export function annotateElementsOfPage(items: readonly AnnotateItem[], pageUrl: string): AnnotateElementItem[] {
+  return annotateElementsOf(items).filter((item) => ofItsPage(item, pageUrl));
+}
+
+export function annotatePinTargets(elements: readonly AnnotateElementItem[]): AnnotatePinSpec["targets"] {
+  return elements.map(({ selector, tag, text, around }) => ({ selector, tag, text, ...(around !== undefined ? { around } : {}) }));
+}
+
 /** What the page draws for a saved note: a pin on its elements, or for a
  * region note on the region. */
 export function annotatePinSpec(note: AnnotateNote): AnnotatePinSpec | null {
   const items = noteItemsInOrder(note.segments, note.items);
-  const targets = items
-    .filter((item): item is AnnotateElementItem => item.kind === "element")
-    .slice(0, 16)
-    .map((item) => ({ selector: item.selector, tag: item.tag, text: item.text }));
+  const targets = annotatePinTargets(annotateElementsOfPage(items, note.pageUrl));
   if (targets.length > 0) return { id: note.id, number: note.number, targets };
   const region = items.find((item): item is AnnotateRegionItem => item.kind === "region");
   return region

@@ -33,7 +33,7 @@ export function liveChatDraftEntries(): IterableIterator<[string, ComposerDraft]
 /** Mounted composer owners, keyed exactly by chat. A failed queued send must
  * restore through this owner so the TipTap document and its unmount-persisted
  * live ref change atomically with the module snapshot. */
-type LiveChatDraftRestorer = (draft: ComposerDraft) => boolean;
+type LiveChatDraftRestorer = (draft: ComposerDraft, takeBackId?: string) => boolean;
 const liveChatDraftRestorers = new Map<string, LiveChatDraftRestorer>();
 
 /** Keystroke observers. Deliberately NOT a store subscription: these fire on
@@ -92,6 +92,34 @@ export function registerLiveChatDraftRestorer(
       liveChatDraftRestorers.delete(chatId);
     }
   };
+}
+
+// Until the send is durable the editor still contains its text. Take-back must
+// set aside only what is left once the send has released the editor.
+const cloudComposerSends = new Map<string, Promise<void>>();
+
+export function beginCloudComposerSend(chatId: string): () => void {
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  cloudComposerSends.set(chatId, pending);
+  return () => {
+    if (cloudComposerSends.get(chatId) === pending) cloudComposerSends.delete(chatId);
+    finish();
+  };
+}
+
+export function pendingCloudComposerSend(chatId: string): Promise<void> | undefined {
+  return cloudComposerSends.get(chatId);
+}
+
+/** A taken-back message replaces the box, keeping any newer typing for after Send or Escape. */
+export function editTakenBackMessage(chatId: string, messageId: string, message: ComposerDraft, saved?: ComposerDraft): ComposerDraft | undefined {
+  const current = getLiveChatDraft(chatId) ?? saved;
+  const beforeTakeBack = composerDraftHasPayload(current) ? current : current?.beforeTakeBack;
+  const draft = beforeTakeBack ? { ...message, beforeTakeBack } : message;
+  if (!liveChatDraftRestorers.get(chatId)?.(draft, messageId)) return draft;
+  setLiveChatDraft(chatId, draft);
+  return undefined;
 }
 
 /** Restore a dropped send only when no newer live edit exists. A mounted

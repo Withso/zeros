@@ -713,7 +713,7 @@ describe("design workspace interaction wiring", () => {
     expect(gapZ).toBeGreaterThan(0);
     expect(radiusZ).toBeGreaterThan(gapZ);
     expect(uiSource).toMatch(/\.zd-design-radius-handle:is\(\[data-near\], \[data-value\], :focus-visible\) \{[^}]*pointer-events: auto/);
-    expect(source).toContain("target.dataset.value = String(value)");
+    expect(source).toContain("<DesignCornerPoints");
     // Cmd/Ctrl-drag from a corner marquees inside the layer instead of grabbing the hidden dot.
     expect(source).toContain("const near = !event.metaKey && !event.ctrlKey && Math.hypot(");
     // Releasing Cmd/Ctrl over a corner shows the dot again without a pointer move.

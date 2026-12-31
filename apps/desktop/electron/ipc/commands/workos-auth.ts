@@ -14,7 +14,7 @@ import {
 import { WorkOSDesktopAuthorizationFlow } from "../../workos-desktop-flow";
 import { workOSDesktopClientForMain } from "../../workos-desktop-runtime";
 import { requestWorkOSDesktopRevocation } from "../../workos-desktop-revocation";
-import { emitEvent } from "../events";
+import { emitEvent, showMainWindow, tellWindow } from "../events";
 import type { CommandHandler } from "../router";
 import { getSessionUserForMain, persistWorkOSSession } from "./auth-session";
 import { importDevWorkOSDesktopSession } from "../../dev-workos-desktop-session";
@@ -69,18 +69,24 @@ function workOSFlow(): WorkOSDesktopAuthorizationFlow {
     resolveAccountId: (accessToken) => resolveWorkOSDesktopAccountId(accessToken, controlPlaneFetch),
     persistSession: persistWorkOSSession,
     registerCallback: (state, expiresAt, accept) =>
-      sharedDevCallbackRelay()?.register(state, expiresAt, accept) ??
+      sharedDevCallbackRelay()?.register(state, expiresAt, (callback) => backFromBrowser(accept(callback))) ??
       (() => undefined),
     revokeSession: async (accessToken) => {
       if (!(await requestWorkOSDesktopRevocation("current", accessToken, controlPlaneFetch))) {
         throw new Error("The abandoned WorkOS session could not be revoked");
       }
     },
-    onComplete: () => emitEvent("auth-signin-complete", {}),
+    onComplete: () => tellWindow("auth-signin-complete", {}, { open: false }),
     onError: (reason, context) =>
-      emitEvent("auth-signin-error", { reason, ...context }),
+      tellWindow("auth-signin-error", { reason, ...context }, { open: false }),
   });
   return flow;
+}
+
+/** The person comes back from the browser to the window, which may be closed by now. */
+function backFromBrowser(accepted: boolean): boolean {
+  if (accepted) showMainWindow();
+  return accepted;
 }
 
 /** Route an OS callback through the shared Dev store or the local release flow;
@@ -96,7 +102,7 @@ export function acceptWorkOSDesktopCallback(input: {
   } catch {
     // An unusable mailbox must not stop this process finishing its own attempt.
   }
-  return relay?.deliver(input) || (flow?.acceptCallback(input) ?? false);
+  return relay?.deliver(input) || backFromBrowser(flow?.acceptCallback(input) ?? false);
 }
 
 /** Start the hosted WorkOS sign-in. PKCE and the callback stay in Electron

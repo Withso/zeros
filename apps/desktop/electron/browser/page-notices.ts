@@ -257,7 +257,3 @@ export function popupNoticeUrl(value: string): string | null {
     return null;
   }
 }
-
-export function downloadNoticeId(): string {
-  return `download-${randomBytes(12).toString("hex")}`;
-}

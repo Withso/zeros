@@ -13,10 +13,12 @@ vi.mock("../git/submodules", () => ({
   fetchCreatedWorkspaceSubmodules: submoduleStep.fetch,
 }));
 
+import * as gitState from "../git/state";
 import { ZerosEngine } from "../index";
 
 interface Internals {
   workspace: {
+    pendingSetup: Map<string, import("../git/setup-runner").PendingSetup>;
     submoduleFetcher: ((workspaceId: string) => Promise<void>) | null;
     isWriteOp(op: string): boolean;
     lifecycleMutationWorkspaceId(op: string, params: Record<string, unknown>): string | null;
@@ -100,14 +102,40 @@ describe("workspace.create post-create chain", () => {
     // Archive/delete drains this start like any other workspace process start.
     expect(state.workspaceProcessStarts.get("ws_sub")?.size).toBe(1);
     expect(order).toEqual([]);
+    expect(state.workspace.pendingSetup.get("ws_sub")).toEqual({ automatic: { command: "pnpm install" }, requests: 0 });
 
     finish("Submodules: 1 fetched, 0 skipped, 0 failed.\r\n\r\n");
     await vi.waitFor(() => expect(order).toHaveLength(3));
+    expect(state.workspace.pendingSetup.has("ws_sub")).toBe(false);
     expect(order).toEqual([
       "note:Submodules: 1 fetched, 0 skipped, 0 failed.\r\n\r\n",
       "setup",
       "run-on-create",
     ]);
+  });
+
+  it.each(["pnpm install", null])("drops delayed creation work after restore (setup %s)", async command => {
+    let release!: () => void;
+    submoduleStep.fetch.mockImplementation(() => new Promise(resolve => { release = () => resolve(null); }));
+    const { state, order } = engine(command);
+    await create(state);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    vi.spyOn(gitState, "getWorkspaceMeta").mockReturnValue("restored");
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(order).toEqual([]);
+  });
+
+  it("drops a late run-on-create callback even after somebody used the restore offer", async () => {
+    const { state, order } = engine("make deps");
+    submoduleStep.fetch.mockResolvedValue(null);
+    let passed: (() => void) | undefined;
+    vi.mocked(state.setup.start).mockImplementation(async args => { passed = args.onPassed; });
+    await create(state);
+    await vi.waitFor(() => expect(passed).toBeDefined());
+    vi.spyOn(gitState, "getWorkspaceById").mockReturnValue({ archivedHead: "saved" } as import("../git/types").Workspace);
+    passed!();
+    expect(order).toEqual([]);
   });
 
   it("still runs setup when the submodule step fails", async () => {
@@ -117,6 +145,17 @@ describe("workspace.create post-create chain", () => {
     await create(state);
     await vi.waitFor(() => expect(order).toEqual(["setup", "run-on-create"]));
     expect(error).toHaveBeenCalled();
+  });
+
+  it("stops counting creation's setup as pending when it can't start", async () => {
+    submoduleStep.fetch.mockResolvedValue(null);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { state } = engine("pnpm install");
+    vi.mocked(state.setup.start).mockRejectedValue(new Error("No shell"));
+    await create(state);
+    expect(state.workspace.pendingSetup.has("ws_sub")).toBe(true);
+    await vi.waitFor(() => expect(error).toHaveBeenCalled());
+    expect(state.workspace.pendingSetup.has("ws_sub")).toBe(false);
   });
 
   it("starts run-on-create directly when there is no setup command and nothing to report", async () => {

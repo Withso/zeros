@@ -1,3 +1,5 @@
+import { expectOpenedDesignSource } from "./ui-smoke-design-helpers.mjs";
+import { withDeclarationEditor } from "./ui-smoke-design-declarations.mjs";
 // The inspector names the tokens a frame's styles read and where they are
 // declared: an imported style source ("App styles") or tokens.css ("Manual").
 // A token shows as a pill; the panel's hover card says where it comes from.
@@ -20,7 +22,7 @@ export async function runDesignStyleTokensSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(
-    `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?designTokens`,
+    `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?designTokens&newDesignTab`,
     { waitUntil: "networkidle" },
   );
   await page
@@ -79,23 +81,26 @@ export async function runDesignStyleTokensSmoke({ page, check }) {
   await fill.press("Escape");
   await fillPill.waitFor({ timeout: 5_000 });
 
-  await page.getByRole("tab", { name: "Code", exact: true }).click();
-  const editor = page.locator('.cm-content[aria-label="Computed CSS declarations"]');
-  await editor.waitFor({ timeout: 5_000 });
-  const declarations = await editor.innerText();
-  const hint = await page
-    .locator(".cm-line[data-design-css-hint]")
-    .filter({ hasText: "background-color" })
-    .first()
-    .getAttribute("data-design-css-hint");
-  check(
-    "the CSS panel shows the declaration as written, with computed value and source as detail",
-    declarations.includes("background-color: var(--primary-button-bg);") &&
-      hint === "rgb(47, 79, 79) · App styles" &&
-      !declarations.includes("App styles"),
-    `${declarations} | ${hint}`,
-  );
-  await page.locator("[data-design-inspector]").getByRole("tab", { name: "Design", exact: true }).click();
+  await fillPill.hover();
+  await page.locator('[data-design-card-action="code"]').click();
+  await expectOpenedDesignSource(page, /src\/styles\/tokens\.css background-color: var\(--primary-button-bg\)/);
+  check("Show the code points to the authored token, before detaching it", true);
+
+  await withDeclarationEditor(page, "home-cta", async (editor) => {
+    const declarations = await editor.innerText();
+    const hint = await page
+      .locator(".cm-line[data-design-css-hint]")
+      .filter({ hasText: "background-color" })
+      .first()
+      .getAttribute("data-design-css-hint");
+    check(
+      "the CSS panel shows the declaration as written, with computed value and source as detail",
+      declarations.includes("background-color: var(--primary-button-bg);") &&
+        hint === "rgb(47, 79, 79) · App styles" &&
+        !declarations.includes("App styles"),
+      `${declarations} | ${hint}`,
+    );
+  });
 
   // A field holding a token offers Detach token on hover, which writes the
   // value the token resolves to as a plain value.
