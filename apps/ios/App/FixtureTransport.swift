@@ -24,6 +24,7 @@ actor FixtureTransport: ShellTransport {
 
     var listScenario = FixtureTransport.listExample
     var listsAfterSend = 0
+    var markedReady = false
     var listNames: [String: String] = [:]
     static let account = ChatCacheKey.Account(environment: openingCache ?? countEnvironment, accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
@@ -127,7 +128,12 @@ actor FixtureTransport: ShellTransport {
         revisited["name"] = "Recently revisited"
         revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
-        if Self.changeCount { revisited["github"] = nil }
+        if Self.changeCount || Self.pullCase != nil { revisited["github"] = nil }
+        if Self.pullCase == "several" {
+            revisited["repositories"] = ["project", "web"].map { name in
+                ["repository": "example/\(name)", "checkoutPath": "/workspace/\(name)", "branch": "zeros/shared", "baseBranch": "main"]
+            }
+        }
         listWorkspace(&revisited)
         if listScenario == "waiting-error" {
             revisited["lostWork"] = ["restored": "backup", "stoppedAt": "2026-12-24T10:00:00.000Z"]

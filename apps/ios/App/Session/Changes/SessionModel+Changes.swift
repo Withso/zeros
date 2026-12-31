@@ -5,7 +5,7 @@ extension SessionModel {
     // MARK: What opens
 
     /// Every file the workspace changed.
-    func showChanges() { present("changes") { SessionChangesSheet(model: self) } }
+    func showChanges() { present("changes") { SessionPullRequestSheet(model: self, files: true) } }
 
     /// The lines of one file. `path`: as a tool of the agent names it, in the repository or on the whole computer.
     func showChanges(file path: String) { present("changes-file") { SessionFileSheet(model: self, path: path) } }
@@ -46,7 +46,6 @@ extension SessionModel {
 
     // MARK: The next step
 
-    /// The step beside the line. With changes in several repositories the sheet has a button for each.
     func takeNextStep() {
         guard let step = pullRequestFace?.step else { return }
         if step == .create {
@@ -70,17 +69,21 @@ extension SessionModel {
 
     /// Merging and archiving ask first. The others give the agent a task.
     func take(_ step: SessionPullRequestFace.Step, of pull: PullRequestWork) {
-        guard allows(step) else { return }
+        guard allows(step), work.pulls.contains(where: { $0 === pull }) else { return }
         switch step {
-        case .merge: work.question = .merge(repository: pull.repository)
+        case .merge: work.question = .merge(repository: pull.repository, revision: pull.reviewRevision)
         case .archive: work.question = .archive
         case .create, .fix, .resolve:
             guard !pull.giving, step != .create || pull.stage == nil || pull.newWork else { return }
+            let chat = key, revision = pull.reviewRevision, checks = pull.checks
             pull.giving = true
             Task {
                 defer { pull.giving = false }
-                guard let task = await task(step, of: pull), allows(step) else { return }
-                give(task)
+                guard let task = await task(step, of: pull), key == chat, allows(step), revision == pull.reviewRevision,
+                      work.pulls.contains(where: { $0 === pull }), !pull.missed else { return }
+                if step == .fix { guard case .failed = pull.stage, checks == pull.checks else { return } }
+                if step == .resolve, pull.stage != .conflicts { return }
+                guard await hand(over: task) else { return }
                 // The button takes no second tap until the agent has begun, or didn't after a while.
                 var rounds = 0
                 while !isWorking, work.problem == nil, rounds < 40 {
@@ -96,6 +99,7 @@ extension SessionModel {
         let own = repository(of: pull, row), name = pull.repository ?? row.repository
         let current = step == .create && pull.newWork ? pull.recorded.branch : nil
         let counted = step == .create && current == nil ? work.changes.counts?.comparison.checkout(of: pull.repository) : nil
+        guard pull.repository == nil || own != nil else { return nil }
         let folder = own?.checkoutPath.split(separator: "/").last.map(String.init)
         let number = pull.number, failed = pull.checks?.checks.filter { $0.outcome == .failed } ?? []
         async let read = workspaces.prompts(for: name)

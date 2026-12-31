@@ -448,6 +448,7 @@ final class OrganizationStores {
             SharedMessages(owner: key, inbox: $0, files: cache.attachments, workspaces: workspaces, chats: chats)
         }
         let bridges = chats.bridges
+        workspaces.mayReadGit = { [weak self] key in self?.mayWrite(in: key) == true }
         workspaces.ask = { try await bridges[$0].request($1, $2, timeout: .seconds(20)) }
         chats.savedQueue = { [weak workspaces] in workspaces?.savedQueue($0) }
         chats.machineStopped = { [weak workspaces] in workspaces?.stoppedSince($0) ?? false }

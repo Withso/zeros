@@ -1,28 +1,18 @@
 import SwiftUI
 import ZerosCore
 
-/// One line about the workspace's changes and their pull request, with its next step beside it. The line opens the
-/// pull request, or the changed files while there is none. While the agent works they still change, so the line waits for
-/// the end of the turn; the "…" menu opens both at any time.
 struct SessionPullRequestPill: SessionDockCard {
     let model: SessionModel
-    @Environment(\.dynamicTypeSize) private var typeSize
-
     static func isShown(_ model: SessionModel) -> Bool { !model.isWorking && model.pullRequestFace != nil }
 
     var body: some View {
         if let face = model.pullRequestFace {
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: SessionMetrics.dockGap))
-                : AnyLayout(HStackLayout(spacing: SessionMetrics.dockGap))
-            layout {
-                line(face)
-                if let step = face.step { button(step) }
-            }
+            line(face)
         }
     }
 
     private func line(_ face: SessionPullRequestFace) -> some View {
-        Button { model.work.pull?.stage == nil ? model.showChanges() : model.showPullRequest() } label: {
+        Button { model.showPullRequest() } label: {
             HStack(spacing: 9) {
                 Image(face.icon).boardFont(17, relativeTo: .callout).foregroundStyle(face.tone.color).accessibilityHidden(true)
                 SessionPullRequestWords(face: face)
@@ -32,21 +22,8 @@ struct SessionPullRequestPill: SessionDockCard {
         }
         .buttonStyle(SessionPillStyle())
         .accessibilityLabel(face.number.map { Text("\(face.words), number \(String($0))") } ?? Text(verbatim: face.words))
-        .accessibilityHint(model.work.pull?.stage == nil ? "Shows the changed files" : "Shows the pull request")
+        .accessibilityHint("Shows workspace status")
         .accessibilityIdentifier("session-pull-request")
-    }
-
-    private func button(_ step: SessionPullRequestFace.Step) -> some View {
-        Button { model.takeNextStep() } label: {
-            Text(verbatim: step.title).font(.callout.weight(.semibold))
-                .foregroundStyle(step == .merge ? ZerosColor.canvas : ZerosColor.ink)
-                .fixedSize()
-                .padding(.horizontal, 18).padding(.vertical, 6)
-        }
-        .buttonStyle(SessionPillStyle(bright: step == .merge))
-        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
-        .disabled(model.work.pulls.contains(where: \.giving))
-        .accessibilityIdentifier("session-pull-request-step")
     }
 }
 
@@ -55,7 +32,7 @@ private struct SessionPullRequestWords: View {
     let face: SessionPullRequestFace
 
     var body: some View {
-        if let number = face.number, face.shortWords == nil {
+        if let number = face.number {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
                     words
@@ -69,7 +46,7 @@ private struct SessionPullRequestWords: View {
     }
 
     private var words: some View {
-        Text(verbatim: face.shortWords ?? face.words).font(.callout).foregroundStyle(ZerosColor.ink).lineLimit(1)
+        Text(verbatim: face.words).font(.callout).foregroundStyle(ZerosColor.ink).lineLimit(1)
     }
 }
 

@@ -62,11 +62,37 @@ import ZerosCore
         #expect(!reviews.canAdd(held, to: pull))
         let next = ReviewScript(head: head, base: base)
         for _ in 0..<2 { await reviews.read(pull, transport: next, ifChanged: true) }
-        #expect(await next.calls.count == 2)
+        #expect(await next.calls.count == 3)
         let fresh = try #require(reviews.page(pull)?.rows.first)
         #expect(fresh.id == held.id)
         #expect(reviews.canAdd(fresh, to: pull))
         #expect(!reviews.canAdd(held, to: pull))
+    }
+
+    @Test func aTimedOutTimelineNeverMovesOldTextOntoAnotherRevision() async throws {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let key = OrganizationKey(account: account, organizationID: Self.org).workspace(Self.workspace)
+        let pull = PullRequestWork(workspace: key, transport: transport, now: Date.init) { nil }
+        wire.pull(head: "a", base: "b")
+        await pull.read()
+        let reviews = ReviewWork()
+        await reviews.read(pull, transport: ReviewScript())
+        let old = try #require(reviews.page(pull)?.rows.first { $0.id == "review:2" })
+        #expect(reviews.canAdd(old, to: pull))
+        wire.pull(head: "new", base: "b")
+        await pull.read()
+        let unavailable = ReviewScript(head: "new", base: "b")
+        await unavailable.resolve()
+        await reviews.read(pull, transport: unavailable)
+        #expect(!reviews.canAdd(old, to: pull))
+        let page = try #require(reviews.page(pull))
+        #expect(page.timeline == nil)
+        #expect(page.rows.allSatisfy { !reviews.canAdd($0, to: pull) })
+        await reviews.read(pull, transport: ReviewScript(head: "new", base: "b"))
+        let fresh = try #require(reviews.page(pull)?.rows.first { $0.id == "review:2" })
+        #expect(reviews.canAdd(fresh, to: pull))
+        #expect(!reviews.canAdd(old, to: pull))
     }
 
     @Test func agentOptionsAndPromptsAskForOptionalFieldFeatures() async throws {
@@ -192,6 +218,35 @@ import ZerosCore
                 _ = try await transport.repositoryPrompts(owner, repository: "example/project")
             },
             entry("organization.members", CloudMembers.self) { _ = try await transport.members(owner) },
+            entry("gh.prGet", CloudGithubReply<CloudPullRequest>.self) {
+                let _: CloudGithubReply<CloudPullRequest> = try await transport.github(key, .get(7, repository: "example/project"))
+            },
+            entry("gh.prChecks", CloudGithubReply<CloudPullRequestChecks>.self) {
+                let _: CloudGithubReply<CloudPullRequestChecks> = try await transport.github(key, .checks(7, repository: "example/project"))
+            },
+            entry("gh.prCommits", CloudGithubReply<[CloudPullCommit]>.self) {
+                let _: CloudGithubReply<[CloudPullCommit]> = try await transport.github(key, .commits(7, repository: "example/project"))
+            },
+            entry("gh.prCheckAnnotations", CloudGithubReply<CloudCheckAnnotations>.self) {
+                let _: CloudGithubReply<CloudCheckAnnotations> = try await transport.github(key, .annotations(7, job: 9, repository: "example/project"))
+            },
+            entry("gh.prCheckLog", CloudGithubReply<CloudCheckLog>.self) {
+                let _: CloudGithubReply<CloudCheckLog> = try await transport.github(key, .log(7, job: 9, repository: "example/project"))
+            },
+            entry("gh.prMarkReady", CloudGithubReply<CloudPullRequest>.self) {
+                let example = try sample("gh.prGet")
+                guard case .object(let fields) = example, case .object(var draft) = fields["result"] else {
+                    throw URLError(.badServerResponse)
+                }
+                draft["mergedAt"] = nil
+                draft["mergeQueue"] = nil
+                draft["autoMerge"] = nil
+                let read = try read(CloudGithubReply<CloudPullRequest>.self, .object([
+                    "authority": try #require(fields["authority"]), "result": .object(draft),
+                ]))
+                let call = try #require(CloudGithubCall.markReady(read.result, expected: read.authority, repository: "example/project"))
+                let _: CloudGithubReply<CloudPullRequest> = try await transport.github(key, call)
+            },
             entry("gh.prInlineReview", CloudGithubReply<CloudReviewThreads>.self) {
                 let _: CloudGithubReply<CloudReviewThreads> = try await transport.github(key, .inlineReview(7, repository: "example/project"))
             },
