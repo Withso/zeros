@@ -29,7 +29,6 @@ import build.zeros.design.ZerosMenuRole
 import build.zeros.design.ZerosSmallButton
 import build.zeros.design.ZerosType
 
-/** Everything about the model in one menu: the agent on top, its models, the effort and Fast. */
 @Composable
 internal fun AgentMenu(
     look: AgentLook,
@@ -45,6 +44,7 @@ internal fun AgentMenu(
             AgentPage.Models to stringResource(R.string.composer_model),
             AgentPage.Agents to stringResource(R.string.composer_agent),
             AgentPage.Efforts to stringResource(R.string.composer_effort),
+            AgentPage.Mode to stringResource(R.string.composer_mode),
         )
     val back = stringResource(R.string.composer_back)
     val onPage: (AgentPage?) -> Unit = { state.over = it?.let { next -> menu?.copy(page = next) } }
@@ -77,6 +77,10 @@ internal fun AgentMenu(
 
             AgentPage.Efforts -> {
                 EffortPage(look, ::choose)
+            }
+
+            AgentPage.Mode -> {
+                ModeRows(look, state, actions)
             }
         }
     }
@@ -115,8 +119,7 @@ private fun ModelPage(
         )
     }
     val effort = choice?.effort
-    val hasFast = look.isFast != null
-    if (effort != null || hasFast) ZerosMenuLine()
+    if (choice != null) ZerosMenuLine()
     if (effort != null) {
         ZerosMenuItem(
             stringResource(R.string.composer_effort),
@@ -124,6 +127,14 @@ private fun ModelPage(
             icon = R.drawable.ic_composer_effort,
             role = ZerosMenuRole.Opens,
             value = if (look.showsEffortValue) AgentNames.effort(effort, choice.agent) else null,
+        )
+    }
+    if (choice != null) {
+        ZerosMenuItem(
+            stringResource(if (choice.isPlan) R.string.composer_plan else R.string.composer_full_access),
+            { onPage(AgentPage.Mode) },
+            icon = if (choice.isPlan) R.drawable.ic_composer_plan else R.drawable.ic_composer_full_access,
+            role = ZerosMenuRole.Opens,
         )
     }
     look.isFast?.let { isFast ->
@@ -242,7 +253,7 @@ internal fun ModeMenu(
 }
 
 @Composable
-internal fun ModeRows(
+private fun ModeRows(
     look: AgentLook,
     state: ComposerState,
     actions: ComposerActions,

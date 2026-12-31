@@ -55,9 +55,6 @@ public class ComposerState(
     /** The field has the whole height above the keyboard. */
     internal var isTall by mutableStateOf(false)
 
-    /** The row of buttons has no room for the mode, so the + menu has it. */
-    internal var isModeInMenu by mutableStateOf(false)
-
     internal val focus = FocusRequester()
     internal val plusMenu = ZerosMenuAnchor()
     internal val modeMenu = ZerosMenuAnchor(MENU_GAP, offsetX = (-4).dp)
@@ -132,6 +129,6 @@ internal sealed interface Over {
     ) : Over
 }
 
-internal enum class AgentPage { Models, Agents, Efforts }
+internal enum class AgentPage { Models, Agents, Efforts, Mode }
 
 private val MENU_GAP = 32.dp
