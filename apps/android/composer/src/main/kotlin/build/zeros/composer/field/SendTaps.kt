@@ -1,54 +1,51 @@
 package build.zeros.composer.field
 
-import android.content.Context
-import android.view.GestureDetector
-import android.view.MotionEvent
+import android.view.View
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import build.zeros.composer.R
 
-/** Stop can move under the finger that just tapped Send, even with the keyboard closed. */
+/** Stop can move under the finger that just tapped Send, even when the chat replaces the field. */
 internal class SendTaps(
-    context: Context,
-) : GestureDetector.SimpleOnGestureListener() {
-    private val detector = GestureDetector(context, this).apply { setIsLongpressEnabled(false) }
-    private var releasing = false
-    private var sent = false
-    private var repeated = false
-
-    override fun onDoubleTap(e: MotionEvent): Boolean {
-        repeated = sent
-        return false
-    }
-
-    fun recordSend() {
-        sent = releasing
-    }
+    private val view: View,
+) {
+    private var release: Long? = null
 
     val observe =
         Modifier.pointerInput(this) {
-            awaitPointerEventScope {
-                while (true) {
-                    val touch = awaitPointerEvent(PointerEventPass.Initial).motionEvent ?: continue
-                    if (touch.actionMasked == MotionEvent.ACTION_DOWN) repeated = false
-                    detector.onTouchEvent(touch)
-                    if (touch.actionMasked == MotionEvent.ACTION_DOWN) sent = false
-                    if (touch.actionMasked == MotionEvent.ACTION_UP) {
-                        releasing = true
-                        awaitPointerEvent(PointerEventPass.Final)
-                        releasing = false
-                    }
+            awaitEachGesture {
+                val down = awaitFirstDown(pass = PointerEventPass.Initial)
+                if (down.type != PointerType.Touch) return@awaitEachGesture
+                val up = waitForUpOrCancellation(PointerEventPass.Initial) ?: return@awaitEachGesture
+                // Only a click dispatched during this release counts as a touch on Send.
+                release = up.uptimeMillis
+                try {
+                    awaitPointerEvent(PointerEventPass.Final)
+                } finally {
+                    release = null
                 }
             }
         }
 
-    val displacedStop =
+    fun recordSend() {
+        release?.let { view.setTag(R.id.composer_send_release, it) }
+    }
+
+    val stop =
         Modifier.pointerInput(this) {
             awaitEachGesture {
                 val down = awaitFirstDown(pass = PointerEventPass.Initial)
-                if (repeated) down.consume()
+                val sent = view.getTag(R.id.composer_send_release) as? Long ?: return@awaitEachGesture
+                if (down.type == PointerType.Touch && down.uptimeMillis - sent in 0 until STILL) down.consume()
             }
         }
+
+    private companion object {
+        const val STILL = 500L
+    }
 }

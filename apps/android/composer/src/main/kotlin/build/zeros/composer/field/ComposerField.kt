@@ -47,10 +47,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -159,8 +159,8 @@ private fun Field(
     val isSendAtRest =
         state.words.field.text
             .isNotBlank()
-    val context = LocalContext.current
-    val taps = remember(context) { SendTaps(context) }
+    val view = LocalView.current
+    val taps = remember(view) { SendTaps(view) }
     val hasDraft = isSendAtRest || look.tiles.isNotEmpty() || look.send == SendLook.Waits
     val showMicrophone = look.stop == null || !hasDraft
     val showSend = look.stop == null || hasDraft
@@ -221,13 +221,14 @@ private fun Field(
         },
         stop = {
             look.stop?.let {
-                StopButton(it, actions::stopAgent, if (showSend) Modifier else taps.displacedStop)
+                StopButton(it, actions::stopAgent, taps.stop)
             }
         },
         send = {
             if (showSend && (hasRow || isSendAtRest)) {
-                SendButton(look.send, look.isChanging && !look.isSentAgain) {
-                    taps.recordSend()
+                val saving = look.isChanging && !look.isSentAgain
+                SendButton(look.send, saving) {
+                    if (look.send == SendLook.On && !saving) taps.recordSend()
                     actions.send()
                 }
             }
