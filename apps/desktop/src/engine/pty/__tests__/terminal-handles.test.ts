@@ -58,10 +58,12 @@ function checkHandles(before: Counts, after: Counts, launches: number, phase: st
 
 type Host = "app" | "remote";
 
-const waitForInput = 'read line && printf "done-%s" "$line"';
+const outputWait = { timeout: 5_000, interval: 10 };
 
-function shell(host: Host, finish = "printf done", program = "/bin/sh", cwd = process.cwd()) {
-  const args = ["-c", `printf '%s:' "$PPID"; ${finish}`];
+// node-pty can stop draining output 200 ms after exit. Hold successful shells
+// at the last read until the test has received their reply.
+function shell(host: Host, command: string, program = "/bin/sh", cwd = process.cwd()) {
+  const args = ["-c", `printf '%s:' "$PPID"; ${command}`];
   const options = { cwd, cols: 80, rows: 24, env: { PATH: "/usr/bin:/bin" } };
   const terminal = host === "app"
     ? spawnPtyViaHost({ shell: program, args, ...options })
@@ -98,20 +100,23 @@ it.runIf(process.platform === "darwin")("measures the Mac scan with 200 open fil
 });
 
 async function overlap(host: Host, pid: number) {
-  const shells = Array.from({ length: 10 }, () => shell(host, waitForInput));
+  const shells = Array.from({ length: 10 }, () => shell(host, 'read line && printf "done-%s" "$line" && read end'));
   const live = new Set(shells);
   try {
-    await expect.poll(() => shells.map(item => item.output()), { timeout: 5_000 })
+    await expect.poll(() => shells.map(item => item.output()), outputWait)
       .toEqual(Array(10).fill(`${pid}:`));
     for (const index of [4, 0, 8, 2, 6, 9, 5, 1, 7, 3]) {
       const item = shells[index]!;
       item.terminal.write(`answer-${index}\r`);
-      expect(await item.exit).toBe(0);
+      await expect.poll(item.output, outputWait).toContain(`done-answer-${index}`);
+      item.terminal.write("\r");
+      const code = await item.exit;
       live.delete(item);
-      expect(item.output()).toContain(`done-answer-${index}`);
+      expect(code).toBe(0);
     }
   } finally {
-    for (const item of live) item.terminal.write("\r");
+    // A shell may still need both the answer and the final acknowledgement.
+    for (const item of live) item.terminal.write("\r\r");
     await Promise.all(shells.map(item => item.exit));
   }
 }
@@ -123,10 +128,12 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")
     vi.stubEnv("ZEROS_PTY_NODE_PTY", undefined);
     try {
       // Check both device names against a live pair before trusting a zero count.
-      const probe = shell(host, process.platform === "darwin" ? "read line && ulimit -n" : waitForInput);
+      const mac = process.platform === "darwin";
+      const probe = shell(host, mac ? "ulimit -n && read end" : "read end");
       let pid: number;
       try {
-        await expect.poll(probe.output, { timeout: 5_000 }).toMatch(/^\d+:$/);
+        await expect.poll(probe.output, outputWait).toMatch(mac ? /^\d+:(?:\d+|unlimited)\r?\n$/ : /^\d+:$/);
+        if (mac) console.log(host, "inherited open-file limit", probe.output().split(":")[1]?.trim());
         pid = Number.parseInt(probe.output(), 10);
         expect(terminalHandles(pid).masters).toBeGreaterThan(0);
         expect(terminalHandles(probe.terminal.pid).slaves).toBeGreaterThan(0);
@@ -135,17 +142,15 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")
         expect(await probe.exit).toBe(0);
       }
 
-      if (process.platform === "darwin") {
-        const limit = probe.output().split(":")[1]?.trim();
-        expect(limit).toMatch(/^(?:\d+|unlimited)$/);
-        console.log(host, "inherited open-file limit", limit);
-      }
-
       const before = terminalHandles(pid);
       for (let i = 0; i < 30; i++) {
-        const next = shell(host);
-        expect(await next.exit).toBe(0);
-        expect(next.output()).toBe(`${pid}:done`);
+        const next = shell(host, "printf done && read end");
+        try {
+          await expect.poll(next.output, outputWait).toBe(`${pid}:done`);
+        } finally {
+          next.terminal.write("\r");
+          expect(await next.exit).toBe(0);
+        }
       }
       const after = terminalHandles(pid);
       expect("nonKqueues" in before ? before.nonKqueues : before.total).toBeGreaterThan(0);
@@ -153,16 +158,15 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")
 
       const missing = "/dev/null/missing";
       for (const [program, cwd] of [[missing, process.cwd()], ["/bin/sh", missing]] as const) {
-        const failed = shell(host, undefined, program, cwd);
+        const failed = shell(host, "exit 0", program, cwd);
         expect(await failed.exit).not.toBe(0);
-        expect(failed.output()).not.toContain("done");
       }
       const failedLaunches = terminalHandles(pid);
       checkHandles(after, failedLaunches, 2, "missing program and folder");
 
       await overlap(host, pid);
       const final = terminalHandles(pid);
-      if (process.platform === "darwin") console.log(host, { before, after, failedLaunches, final });
+      if (mac) console.log(host, { before, after, failedLaunches, final });
       checkHandles(failedLaunches, final, 10, "ten overlapping shells");
     } finally {
       disposePtyHost();
