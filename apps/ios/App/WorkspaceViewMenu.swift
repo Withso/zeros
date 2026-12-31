@@ -2,9 +2,6 @@ import SwiftUI
 import UIKit
 import ZerosCore
 
-/// The Mac's View menu as Apple's own menu: the order of Home's rows, which it shows, their groups and what they say, compact
-/// rows and archived workspaces, each with a Reset at its end. A choice leaves the menu open, so the list changes behind it
-/// while you try several. Saved for the account.
 struct WorkspaceViewMenu: View {
     typealias Page = WorkspaceView.Menu
     let store: WorkspaceStore
@@ -21,7 +18,8 @@ struct WorkspaceViewMenu: View {
         StayingMenu(title: String(localized: "View options"), image: "lucide-list-filter",
                     choices: Choices(view: store.homeView, repositories: store.filterableRepositories, sharesTeam: store.sharesTeam),
                     menu: menu)
-            .frame(width: 36, height: 36)
+            .tint(ZerosColor.ink)
+            .frame(width: 44, height: 44)
     }
 
     private func menu(_ shown: Choices) -> UIMenu {
@@ -30,8 +28,9 @@ struct WorkspaceViewMenu: View {
         let archived = view.grouping == .status ? action("Show archived", "lucide-archive", enabled: false) {}
             : toggle("Show archived", "lucide-archive", \.showArchived, view)
         return menu(.all, view, [
-            [sort(view), filter(shown), group(shown), show(view)],
-            [toggle("Compact view", "lucide-rows-2", \.compact, view), archived],
+            [sort(view), filter(shown), group(shown)],
+            [toggle("Project name", "lucide-folder", \.showProjectName, view, enabled: !view.compact),
+             toggle("Compact view", "lucide-rows-2", \.compact, view), archived],
         ])
     }
 
@@ -79,26 +78,16 @@ struct WorkspaceViewMenu: View {
         return menu(.group, view, [groupings.map { choice($0.title, $0.icon, \.grouping, $0, view) }, more])
     }
 
-    private func show(_ view: WorkspaceView) -> UIMenu {
-        menu(.show, view, title: "Always shown", [
-            [action("Status", "lucide-circle-dot", enabled: false) {},
-             action("Pull requests", "lucide-git-pull-request", enabled: false) {},
-             action("Last updated", "lucide-clock-4", enabled: false) {}],
-            // A compact row has no line for it.
-            [toggle("Project name", "lucide-folder-git-2", \.showProjectName, view, enabled: !view.compact)],
-        ])
-    }
-
-    /// Its sections, `title` over the first, and what puts its choices back.
-    private func menu(_ page: Page, _ view: WorkspaceView, title: String.LocalizationValue? = nil,
-                      _ sections: [[UIMenuElement]]) -> UIMenu {
+    private func menu(_ page: Page, _ view: WorkspaceView, _ sections: [[UIMenuElement]]) -> UIMenu {
         let organization = store.owner.organizationID
-        let reset = action("Reset", "lucide-rotate-ccw", enabled: view.changed(page, in: organization)) {
-            store.change { $0.reset(page, in: organization) }
+        var groups = sections
+        if view.changed(page, in: organization) {
+            groups.append([action("Reset", "lucide-rotate-ccw") {
+                store.change { $0.reset(page, in: organization) }
+            }])
         }
-        let children = (sections + [[reset]]).enumerated().map { index, rows in
-            UIMenu(title: index == 0 ? title.map { String(localized: $0) } ?? "" : "", identifier: .init("\(page)-\(index)"),
-                   options: .displayInline, children: rows)
+        let children = groups.enumerated().map { index, rows in
+            UIMenu(title: "", identifier: .init("\(page)-\(index)"), options: .displayInline, children: rows)
         }
         return UIMenu(title: page == .all ? "" : String(localized: page.title), image: page == .all ? nil : UIImage(named: page.icon),
                       identifier: .init("\(page)"), children: children)

@@ -147,8 +147,8 @@ nonisolated struct SessionSideChat: Equatable, Sendable {
                 step += work.steps.count
                 return shown
             case .helpers(let helpers): return helpers.helpers.map(section)
-            case .answered(let row):
-                let answers = SessionAnsweredQuestion.all(in: row.fields).map { "- \(cut($0.prompt)) → \(cut($0.answer))" }
+            case .answered(_, let items):
+                let answers = items.map { "- \(cut($0.prompt)) → \(cut($0.answer))" }
                 return answers.isEmpty ? [] : ["### Question\n\n" + answers.joined(separator: "\n")]
             case .plan(let row) where row.isAgentText: return ["## Assistant\n\n" + cut(row.words)]
             case .plan, .line, .note, .unknown: return []

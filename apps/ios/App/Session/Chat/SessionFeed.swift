@@ -18,7 +18,20 @@ nonisolated struct SessionFeed {
     /// What stands in the chat ends the group before it.
     mutating func add(_ item: SessionItem) {
         close()
-        items.append(item)
+        if case .line(let next) = item, let name = next.switchName,
+           case .line(let last)? = items.last, let previous = last.switchName {
+            let joined = String(localized: "\(previous), \(name)")
+            let id = known.contains(next.id) && !known.contains(last.id) ? next.id : last.id
+            let ids = (last.sourceIDs ?? [last.id]) + [next.id]
+            items[items.count - 1] = .line(SessionLine(id: id, text: joined, switchName: joined, sourceIDs: ids))
+        } else {
+            items.append(item)
+        }
+    }
+
+    func afterApproval(_ approved: Set<String>) -> Bool {
+        guard pending.isEmpty, case .plan(let plan)? = items.last else { return false }
+        return plan.isAgentText ? approved.contains(plan.id) : plan.planApproval == true
     }
 
     /// What the agent shows belongs to its words right before it, so that an answer ends below its last chart.
@@ -33,6 +46,20 @@ nonisolated struct SessionFeed {
         guard let work = work() else { return }
         items.append(.work(work))
         pending = []
+    }
+
+    mutating func lastGroup(for turn: String, since start: Int, files: SessionTurnFiles) -> String {
+        for index in items[start...].indices.reversed() {
+            guard case .work(let work) = items[index] else { continue }
+            // The sheet may already be open on the summary when an earlier page supplies its steps.
+            guard known.contains(turn) else { return work.id }
+            items[index] = .work(SessionWork(id: turn, steps: work.steps, title: work.title))
+            return turn
+        }
+        // A range can include the summary and answer without any of the steps.
+        let answer = items[start...].lastIndex { if case .words(let words) = $0 { words.isAnswer } else { false } }
+        items.insert(.work(SessionWork(id: turn, steps: [], title: files.title)), at: answer ?? items.endIndex)
+        return turn
     }
 
     /// The steps that wait for your answer stand above the field, so they aren't in the chat yet.
@@ -71,6 +98,7 @@ nonisolated struct SessionFeed {
             switch item {
             case .work(let work): ids.insert(work.id)
             case .helpers(let card): ids.insert(card.id)
+            case .line(let line) where line.switchName != nil: ids.insert(line.id)
             default: break
             }
         }
