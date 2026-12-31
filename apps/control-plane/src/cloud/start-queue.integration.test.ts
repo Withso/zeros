@@ -298,9 +298,29 @@ d("starts that wait for a place at Boat", () => {
     boat.places = 0;
     const ids = await creating(await owner(), 6);
     await refused();
-    await later(61 * MINUTE);
-    for (let round = 0; round < 4; round++) await lifecycle.tick();
+    // Near the end Boat names five minutes, so nobody may ask when the hour is over.
+    await later(59 * MINUTE); boat.placeWaitMs = 5 * MINUTE;
+    await refused();
+    // A younger one of another organization stands before them.
+    const [young] = await creating(await owner());
+    await later(2 * MINUTE);
+    const asked = boat.refusedStarts;
+    for (let round = 0; round < 3; round++) await lifecycle.tick();
+    expect(boat.refusedStarts).toBe(asked);
     for (const id of ids) expect(await row(id)).toMatchObject({ state: "failed", error_code: "provider_rate_limited" });
+    expect((await row(young!)).state).toBe("creating");
+  });
+
+  it("still ends a start that failed for its own reason after ten minutes, also while others wait", async () => {
+    const who = await owner(), [own] = await creating(who);
+    vi.spyOn(boat, "create").mockRejectedValueOnce(new CloudProviderError("provider_request_failed", "down", true, { httpStatus: 502 }));
+    await lifecycle.tick();
+    boat.places = 0;
+    const [waits] = await creating(who);
+    await refused();
+    await later(11 * MINUTE); await lifecycle.tick();
+    expect(await row(own!)).toMatchObject({ state: "failed", error_code: "worker_boot_timeout" });
+    expect((await row(waits!)).state).toBe("creating");
   });
 
   it("counts the hour from the first refusal, not from a failure of its own before it", async () => {
@@ -382,6 +402,8 @@ d("starts that wait for a place at Boat", () => {
     lifecycle = new CloudV2Lifecycle({ store, compute: boat, runtime, publicKeys, startQueue: queue, sealPortToken: () => ({ encrypted: true }),
       stopWorker: async () => true, bootEnv: () => ({}), sandboxName: workspace => `zeros-fixture-${workspace.id}`, sleep: async () => {} }, 20);
     boat.placeWaitMs = 1_000;
+    let done = () => {};
+    const busy = new Promise<void>(resolve => { done = resolve; });
     const claims = vi.spyOn(store, "claimPending"), stop = lifecycle.start();
     try {
       await vi.waitFor(() => expect(boat.refusedStarts).toBeGreaterThan(0), { timeout: 5_000 });
@@ -389,8 +411,12 @@ d("starts that wait for a place at Boat", () => {
       const before = claims.mock.calls.length;
       await new Promise(resolve => setTimeout(resolve, 500));
       expect(claims.mock.calls.length - before).toBeLessThanOrEqual(4);
+      // The one that gets the first place is still busy with its machine when the others go on.
+      const record = store.recordInitialSandbox.bind(store), create = boat.create.bind(boat);
+      vi.spyOn(boat, "create").mockImplementationOnce(async input => { await new Promise(resolve => setTimeout(resolve, 300)); return create(input); });
+      vi.spyOn(store, "recordInitialSandbox").mockImplementationOnce(async (...args) => { const recorded = await record(...args); await busy; return recorded; });
       boat.places = 100;
       await vi.waitFor(async () => expect(await placed()).toHaveLength(6), { timeout: 2_500 });
-    } finally { await stop(); }
+    } finally { done(); await stop(); }
   });
 });
