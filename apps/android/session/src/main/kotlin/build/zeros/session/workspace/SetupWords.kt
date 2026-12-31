@@ -51,6 +51,15 @@ internal fun SetupNote(
     color: Color,
     style: TextStyle,
 ) {
+    SetupCaption(run, run.caption(command, clock), color, style)
+}
+
+@Composable
+internal fun SetupRun.caption(
+    command: String?,
+    clock: Clock,
+): String? {
+    val run = this
     val name =
         command
             ?.lineSequence()
@@ -60,16 +69,14 @@ internal fun SetupNote(
     val time = run.startedAt?.takeIf { run.state == SetupRun.State.Running }?.let { counting(it, clock) }
     val code = run.exitCode
     val isTimedOut = run.reason == SetupRun.Reason.TimedOut
-    val words =
-        when {
-            name.isNullOrEmpty() -> time ?: run.why()
-            time != null -> stringResource(R.string.chat_task_for, name, time)
-            isTimedOut -> stringResource(R.string.workspace_setup_timed_out_command, name)
-            run.reason != null -> run.why()
-            code == null || run.state != SetupRun.State.Failed -> name
-            else -> stringResource(R.string.workspace_setup_exit_command, name, code)
-        }
-    SetupCaption(run, words, color, style)
+    return when {
+        name.isNullOrEmpty() -> time ?: run.why()
+        time != null -> stringResource(R.string.chat_task_for, name, time)
+        isTimedOut -> stringResource(R.string.workspace_setup_timed_out_command, name)
+        run.reason != null -> run.why()
+        code == null || run.state != SetupRun.State.Failed -> name
+        else -> stringResource(R.string.workspace_setup_exit_command, name, code)
+    }
 }
 
 /** The exit code must not take the place of a distinguishing repository suffix. */

@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -184,18 +185,27 @@ private fun FailedCard(
 ) {
     val words: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
-            OneLine(stringResource(run.state.title), color = ZerosColors.redText, style = FailedTitle)
             val failure =
                 when (state.retry) {
                     SetupState.Retry.Asleep -> R.string.workspace_setup_not_awake
                     SetupState.Retry.Failed -> R.string.workspace_setup_retry_failed
                     else -> state.repairFailure
                 }
+            val compact =
+                mayAct && run.repository == null && run.state == SetupRun.State.Failed &&
+                    run.reason == null && content == null && failure == null
+            val detail = if (compact) run.caption(state.command, clock) else null
+            OneLine(
+                stringResource(run.state.title),
+                Modifier.semantics { if (detail != null) stateDescription = detail },
+                ZerosColors.redText,
+                FailedTitle,
+            )
             if (content != null) {
                 content()
             } else if (failure != null) {
                 SetupCaption(run, stringResource(failure), ZerosColors.fg3, CardNote)
-            } else {
+            } else if (!compact) {
                 SetupNote(run, state.command, clock, ZerosColors.fg3, CardNote)
             }
         }

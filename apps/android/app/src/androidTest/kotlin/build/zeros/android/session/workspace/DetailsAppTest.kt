@@ -21,6 +21,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
@@ -528,6 +529,11 @@ class DetailsAppTest {
         enter()
     }
 
+    private fun waitForFailedSetup() {
+        val card = hasText("The setup failed") and hasStateDescription(OUR_CARD)
+        app.waitUntil { compose.onNode(card).isDisplayed() }
+    }
+
     private fun failSetup() {
         setup.begin(running)
         // In red, as the computer has it.
@@ -541,7 +547,7 @@ class DetailsAppTest {
         failSetup()
         open()
         waitFor("The setup failed")
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         save("session-136-failed")
 
         setup.readRefusal = SampleRefusal(500, "INTERNAL_ERROR")
@@ -591,7 +597,7 @@ class DetailsAppTest {
         app.cloud.status(chat, LiveState.Working)
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         tap("Try again")
         waitFor("1 message waits")
         app.cloud.routes["POST /v1/cloud-v2/workspaces/{id}/prompts"] = {
@@ -611,7 +617,7 @@ class DetailsAppTest {
     fun remoteClose() {
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         compose.runOnIdle { chat.isArchived = true }
         tap("Try again")
         compose.mainClock.advanceTimeBy(A_NOTICE)
@@ -626,7 +632,7 @@ class DetailsAppTest {
     fun reviewDeletedChatGetsNoRepair() {
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         // Let the chat list finish resting so deletion is known while the log is still pending.
         compose.mainClock.advanceTimeBy(20_000)
         val operate = app.cloud.answers.getValue("WORKSPACE_REQUEST")
@@ -651,7 +657,7 @@ class DetailsAppTest {
     fun reviewRepairChecksForDeletionBeforeTheNextScheduledRefresh() {
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         app.cloud.chats.delete(chat)
         tap("Try again")
         compose.mainClock.advanceTimeBy(A_NOTICE)
@@ -665,7 +671,7 @@ class DetailsAppTest {
         app.cloud.status(chat, LiveState.Working)
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         tap("Try again")
         waitFor("1 message waits")
         reopen()
@@ -696,7 +702,7 @@ class DetailsAppTest {
         app.cloud.status(chat, LiveState.Working)
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         tap("Try again")
         waitFor("1 message waits")
         compose.mainClock.advanceTimeBy(600)
@@ -711,7 +717,7 @@ class DetailsAppTest {
         compose.mainClock.advanceTimeBy(A_NOTICE)
         compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
         reopen()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         assertEquals(0, prompts.size)
         text("Try again").assertIsEnabled()
         tap("Try again")
@@ -723,7 +729,7 @@ class DetailsAppTest {
     fun reviewRecoveryReleasesTheChat() {
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         tap("Show")
         waitFor(ERROR)
         compose.runOnIdle {
@@ -793,7 +799,7 @@ class DetailsAppTest {
     fun reviewRepairWaitsForTheEarlierUpload() {
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         val write = app.cloud.operations.getValue("attachment.write")
         app.cloud.operations["attachment.write"] = { _, _ -> throw SampleRefusal(503, "BUSY") }
         val copy = compose.activity.noBackupFilesDir.resolve("accounts/sample/one/notes.md")
@@ -847,7 +853,7 @@ class DetailsAppTest {
         setup.supportsRerun = true
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         tap("Show")
         waitFor(ERROR)
         text("Let the agent fix it").assertIsDisplayed()
@@ -878,7 +884,7 @@ class DetailsAppTest {
         setup.supportsRerun = false
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         tap("Try again")
         app.waitUntil { prompts.isNotEmpty() }
         compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
@@ -888,7 +894,7 @@ class DetailsAppTest {
         assertEquals(1, prompts.size)
         setup.supportsRerun = true
         reopen()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         text("Try again").assertIsEnabled()
         tap("Try again")
         waitFor("Setup")
@@ -901,7 +907,7 @@ class DetailsAppTest {
         setup.supportsRerun = false
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         tap("Try again")
         app.waitUntil { prompts.isNotEmpty() }
         text("The setup failed").assertIsDisplayed()
@@ -915,7 +921,7 @@ class DetailsAppTest {
         setup.supportsRerun = true
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         app.cloud.operations["workspace.rerunSetup"] = { _, _ -> throw SampleRefusal(409, "SETUP_BUSY") }
         tap("Try again")
         compose.mainClock.advanceTimeBy(A_NOTICE)
@@ -934,7 +940,7 @@ class DetailsAppTest {
     fun closingTheOutputKeepsTheFailure() {
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         tap("Show")
         waitFor(ERROR)
         text("Hide setup").assertDoesNotExist()
@@ -942,7 +948,7 @@ class DetailsAppTest {
         waitForSession()
         text("The setup failed").assertIsDisplayed()
         reopen()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         text("The setup failed").assertIsDisplayed()
         openDetails()
         tap("Setup failed")
@@ -973,7 +979,7 @@ class DetailsAppTest {
         compose.mainClock.advanceTimeBy(A_NOTICE)
         text("The setup failed").assertIsDisplayed()
         reopen()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         text("Try again").assertIsEnabled()
         assertEquals(1, prompts.size)
 
@@ -1011,7 +1017,7 @@ class DetailsAppTest {
     fun theSessionOnScreenAtTheTapGetsTheFailedSetup() {
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         // The computer doesn't answer any more, so the job goes a while after the tap.
         val operate = app.cloud.answers.getValue("WORKSPACE_REQUEST")
         app.cloud.answers["WORKSPACE_REQUEST"] = { if (it.text("op") != "workspace.setupInfo") operate(it) }
@@ -1053,10 +1059,10 @@ class DetailsAppTest {
     fun aQuestionTakesPrecedenceOverAFailedSetup() {
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         ask()
         save("cards")
-        text(OUR_CARD).assertDoesNotExist()
+        compose.onNode(hasStateDescription(OUR_CARD)).assertDoesNotExist()
         text(ASKED).assertIsDisplayed()
         text("Send answer").assertIsDisplayed()
         compose.onNode(hasSetTextAction()).assertIsDisplayed()
@@ -1093,7 +1099,7 @@ class DetailsAppTest {
         app.cloud.status(chat, LiveState.Working)
         failSetup()
         open()
-        waitFor(OUR_CARD)
+        waitForFailedSetup()
         compose.onNode(hasSetTextAction()).performTextInput(WAITING)
         waitForButton("Send")
         button("Send").performClick()
