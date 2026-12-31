@@ -138,7 +138,7 @@ public class LocalField internal constructor(
     }
 
     public val isCovered: Boolean
-        get() = state.isCovered || (state.over as? Over.Photos)?.isWhole == true
+        get() = state.isCovered
 
     public val ready: Boolean
         get() =

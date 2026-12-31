@@ -35,9 +35,14 @@ public class ComposerState(
 
     /** A menu, a sheet or an opened picture is there, so nothing below it can be reached. */
     public val isCovered: Boolean
-        get() = over != null && over !is Over.Photos
+        get() =
+            when (val shown = over) {
+                null -> false
+                is Over.Photos -> shown.isWhole
+                else -> true
+            }
 
-    /** The photos of the phone stand where the keyboard was, and the field stays in reach above them. */
+    /** The photo picker is open, either docked above the keyboard inset or expanded. */
     public val hasPhotos: Boolean
         get() = over is Over.Photos
 
