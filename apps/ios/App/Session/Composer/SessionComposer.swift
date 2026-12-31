@@ -21,6 +21,7 @@ struct SessionComposer: View {
                 .transition(.opacity)
             main
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { field.frame = $0 }
+                .padding(.horizontal, model.fieldIsOpen || voice.active ? 0 : ComposerSize.fieldMargin - SessionMetrics.dockMargin)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !field.isFull { field.small = $0 } }
         .modifier(Growing(grown: field.isFull ? 1 : 0, field: field))
@@ -120,10 +121,9 @@ struct SessionComposer: View {
                 Group {
                     if model.fieldIsOpen { open } else { closed }
                 }
-                .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.1))))
+                .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.1))))
             }
-            .glassEffect(.board, in: .rect(cornerRadius: model.fieldIsOpen ? ComposerSize.openCorner : ComposerSize.closedHeight / 2,
-                                             style: .continuous))
+            .modifier(ComposerGlass(open: model.fieldIsOpen))
             // Without this iOS 27 takes the last round button's place for the whole field's, and a finger on the words
             // finds nothing with VoiceOver.
             .contentShape(.accessibility, .rect)
@@ -133,27 +133,24 @@ struct SessionComposer: View {
     }
 
     private var closed: some View {
-        HStack(spacing: 10) {
-            addMenu(ComposerSize.closedButton)
+        HStack(spacing: ComposerSize.buttonGap) {
+            addMenu
             Button {
                 model.useField()
                 model.fieldFocused = true
             } label: {
                 // At the largest text sizes the hint gets smaller rather than lose its end.
                 closedWords.lineLimit(1).minimumScaleFactor(composer.text.isBlank ? 0.5 : 1)
-                    .frame(maxWidth: .infinity, minHeight: ComposerSize.closedHeight, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: ComposerSize.fieldHeight, alignment: .leading)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Message")
             .accessibilityValue(composer.text.isBlank ? placeholder : composer.text.spoken)
             .accessibilityIdentifier("composer-field")
-            if composer.text.isBlank { microphone(ComposerSize.closedButton, filled: true) }
-            if SessionStopButton.isShown(model) { SessionStopButton(model: model, side: ComposerSize.closedButton) }
-            if !composer.text.isBlank { sendButton(ComposerSize.closedButton) }
+            actions(open: false, working: SessionStopButton.isShown(model))
         }
-        .padding(.horizontal, 10)
-        .frame(minHeight: ComposerSize.closedHeight)
+        .composerClosedRow()
     }
 
     private var closedWords: Text {
@@ -182,9 +179,9 @@ struct SessionComposer: View {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { place in
                     field.words = CGRect(x: place.minX, y: place.minY, width: field.frame.width, height: place.height)
                 }
-                .padding(.top, composer.items.isEmpty ? 14 : 0)
-            if model.changesSent { SessionFilesSwitch(model: model).padding(.top, SessionField.barGap).padding(.horizontal, 16) }
-            buttons.padding(.top, SessionField.barGap).padding([.horizontal, .bottom], SessionField.barEdge)
+                .padding(.top, composer.items.isEmpty ? ComposerSize.wordsTop : 0)
+            if model.changesSent { SessionFilesSwitch(model: model).padding(.top, ComposerSize.filesSwitchGap).padding(.horizontal, 16) }
+            buttons
         }
         .overlay(alignment: .top) {
             if field.isFull {
@@ -207,7 +204,7 @@ struct SessionComposer: View {
                 .padding(10)
             }
         }
-        .clipShape(.rect(cornerRadius: ComposerSize.openCorner, style: .continuous))
+        .clipShape(.rect(cornerRadius: ComposerSize.fieldCorner, style: .continuous))
     }
 
     private var showsArrow: Bool { field.isFull || field.overflows }
@@ -248,18 +245,17 @@ struct SessionComposer: View {
     // MARK: The buttons
 
     private var buttons: some View {
-        HStack(spacing: 10) {
-            addMenu(ComposerSize.button)
+        let working = SessionStopButton.isShown(model)
+        return HStack(spacing: ComposerSize.buttonGap) {
+            addMenu
             if let menu = model.agentMenu {
                 ComposerModelMenu(menu: menu, openings: field.menuOpenings) { model.choose($0) }
                 if menu.isPlan { ComposerPlanChip { model.choose(ComposerAgentMenu.planOff) } }
             }
             Spacer(minLength: 0)
-            // While you change a waiting message its place is taken. A sent one leaves again like a new one.
-            if !savesTheChange { microphone(ComposerSize.button, filled: false) }
-            if SessionStopButton.isShown(model) { SessionStopButton(model: model, side: ComposerSize.button) }
-            sendButton(ComposerSize.button)
+            actions(open: true, working: working)
         }
+        .composerButtonBar(working: working)
         // A button that fades after your tap would take its new place just as slowly, and leave the field for that long
         // when a sent message makes it lower.
         .geometryGroup()
@@ -267,8 +263,25 @@ struct SessionComposer: View {
 
     private var savesTheChange: Bool { model.editing != nil && !model.changesSent }
 
-    private func addMenu(_ side: CGFloat) -> some View {
-        ComposerAddMenu(side: side, photos: {
+    private func actions(open: Bool, working: Bool) -> some View {
+        let hasDraft = composer.hasMessageContent || composer.isLeaving || savesTheChange
+        let side = open && working && hasDraft ? ComposerSize.workingButton : ComposerSize.fieldButton
+        // Reserve the full hit areas even when Stop and Send have smaller faces.
+        return HStack(spacing: 0) {
+            if !savesTheChange && !(working && hasDraft) {
+                microphone(ComposerSize.fieldButton, filled: !open)
+                    .frame(width: ComposerSize.touch)
+            }
+            if working { SessionStopButton(model: model, side: side) }
+            if hasDraft || (open && !working) {
+                sendButton(side).frame(width: ComposerSize.touch)
+            }
+        }
+        .padding(.horizontal, (side - ComposerSize.touch) / 2)
+    }
+
+    private var addMenu: some View {
+        ComposerAddMenu(photos: {
             #if DEBUG
             if FixtureTransport.pickedPhoto { return composer.pickLocalPhoto() }
             if FixtureTransport.fullPhoto { return composer.add(camera: Data([1, 2, 3, 4])) }

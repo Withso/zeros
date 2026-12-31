@@ -174,9 +174,8 @@ struct SessionOpener: View {
 
     private var field: some View {
         SessionFieldPlace(draft: draft, focused: $focused, workspace: key.workspaceID)
-            .padding(.horizontal, focused ? ComposerSize.openMargin : SessionMetrics.dockMargin)
             .padding(.top, SessionMetrics.dockGap)
-            .padding(.bottom, BottomGap.of(safeBottom))
+            .padding(.bottom, ComposerSize.bottomGap(safeBottom))
     }
 }
 
@@ -186,51 +185,69 @@ private struct SessionFieldPlace: View {
     @Binding var focused: Bool
     let workspace: String
 
+    private var isOpen: Bool { focused || !draft.items.isEmpty }
+
     var body: some View {
-        if focused || !draft.items.isEmpty {
+        field
+            .modifier(ComposerGlass(open: isOpen))
+            .contentShape(.accessibility, .rect)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("opening-composer")
+            .padding(.horizontal, isOpen ? ComposerSize.openMargin : ComposerSize.fieldMargin)
+    }
+
+    @ViewBuilder private var field: some View {
+        if isOpen {
             VStack(spacing: 0) {
                 if !draft.items.isEmpty {
                     ComposerTiles(items: draft.items, waits: [:], thumbnails: draft.thumbnails, flying: [],
                                   actions: ComposerTileActions(open: { _ in }, remove: draft.remove, retry: { _ in },
                                                                move: draft.reorder, usePictures: { _ in }))
-                        .padding(.top, ComposerTiles.gap)
+                        .padding(.vertical, ComposerTiles.gap)
                 }
                 ComposerTextView(text: $draft.text, selection: $draft.selection, isEditing: $focused,
                                  placeholder: String(localized: "Send follow up"), workspace: workspace,
                                  pillMenu: { _, _ in nil }, key: { _ in false }, pastes: { _ in },
                                  pastesLong: draft.paste, overflows: { _ in })
-                    .padding(.top, 14)
-                HStack(spacing: 10) {
-                    ComposerRoundFace(image: "lucide-plus").composerTouch(ComposerSize.button).accessibilityHidden(true)
+                    .padding(.top, draft.items.isEmpty ? ComposerSize.wordsTop : 0)
+                HStack(spacing: ComposerSize.buttonGap) {
+                    plus
                     Spacer(minLength: 0)
-                    ComposerRoundFace(image: "lucide-mic", filled: false).composerTouch(ComposerSize.button).accessibilityHidden(true)
-                    ComposerSendButton(face: .send, isOn: false, side: ComposerSize.button) {}
+                    microphone
+                    send
                 }
-                .padding(.top, SessionField.barGap).padding([.horizontal, .bottom], SessionField.barEdge)
+                .composerButtonBar()
             }
-            .glassEffect(.board, in: .rect(cornerRadius: ComposerSize.openCorner, style: .continuous))
         } else {
-            HStack(spacing: 10) {
-                ComposerRoundFace(image: "lucide-plus", side: ComposerSize.closedButton)
-                    .composerTouch(ComposerSize.closedButton).accessibilityHidden(true)
+            HStack(spacing: ComposerSize.buttonGap) {
+                plus
                 Button { focused = true } label: {
                     Text(verbatim: draft.text.isBlank ? String(localized: "Send follow up") : draft.text.copied)
                         .font(.body).foregroundStyle(draft.text.isBlank ? ZerosColor.secondary : ZerosColor.ink)
-                        .lineLimit(1).frame(maxWidth: .infinity, minHeight: ComposerSize.closedHeight, alignment: .leading)
+                        .lineLimit(1).minimumScaleFactor(draft.text.isBlank ? 0.5 : 1)
+                        .frame(maxWidth: .infinity, minHeight: ComposerSize.fieldHeight, alignment: .leading)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Message")
                 .accessibilityIdentifier("composer-field")
-                if draft.text.isBlank {
-                    ComposerRoundFace(image: "lucide-mic", side: ComposerSize.closedButton)
-                        .composerTouch(ComposerSize.closedButton).accessibilityHidden(true)
-                } else {
-                    ComposerSendButton(face: .send, isOn: false, side: ComposerSize.closedButton) {}
-                }
+                microphone
+                if !draft.text.isBlank { send }
             }
-            .padding(.horizontal, 10)
-            .glassEffect(.board, in: .capsule)
+            .composerClosedRow()
         }
+    }
+
+    private var plus: some View {
+        ComposerPlus().composerTouch(ComposerSize.fieldButton).accessibilityHidden(true)
+    }
+
+    private var microphone: some View {
+        ComposerRoundFace(image: "lucide-mic", side: ComposerSize.fieldButton, filled: !isOpen)
+            .composerTouch(ComposerSize.fieldButton).accessibilityHidden(true)
+    }
+
+    private var send: some View {
+        ComposerSendButton(face: .send, isOn: false, side: ComposerSize.fieldButton) {}
     }
 }

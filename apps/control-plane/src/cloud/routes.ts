@@ -149,7 +149,8 @@ export type CloudV2RouteDeps = {
    * repository lists and the old recipe are answered from projects. */
   projects?: Pick<CloudProjects, "get" | "forRepository" | "oneRepositoryProjects" | "syncRecipe" | "sources">;
   /** Projects on: a project create's GitHub checks as its creator (github-composition projectAccess). */
-  projectAccess?(organizationId: string, userId: string, repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null }[]):
+  projectAccess?(organizationId: string, userId: string, repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null }[],
+    includeBranchDetails?: boolean):
     Promise<{ repository: string; repositoryId: string; baseBranch: string; baseCommit: string | null }[]>;
   /** Projects on, a repository with "fetch submodules": its submodules as the creator can read them (workspace-submodules.ts). */
   projectSubmodules?(organizationId: string, userId: string, projectId: string, repositories: readonly WorkspaceSubmoduleRepositoryInput[]):
@@ -389,12 +390,22 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
   app.post("/v1/cloud-v2/workspaces", json, async c => {
     const parsed = CloudWorkspaceCreateSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud workspace request");
-    const result = await createWorkspace(c.get("user").id, parsed.data, {
+    const user = c.get("user");
+    const kind = user.authentication?.clientKind;
+    // Released desktops treat any 404 with details.repository as a project access denial.
+    const phoneCreate = kind === "ios" || kind === "android";
+    const result = await createWorkspace(user.id, parsed.data, {
+      phoneCreate,
       key: c.req.header("Idempotency-Key"), canary: c.req.header(RUNTIME_CANARY_HEADER), authorization: c.req.header("Authorization"),
       // Nobody can have pinned it yet, and an app reads no `pinned` as a server without pins.
       receiptDocument: workspace => ({ workspace: toWorkspaceDocument(c, { ...workspace, pinned: false }) }),
       document: async workspace => ({ workspace: await document(c, workspace) }),
     });
+    // Receipts are shared across the creator's clients. Keep the stored phone response intact.
+    if (!phoneCreate && "unreadableSubmoduleCount" in result.response) {
+      const { unreadableSubmoduleCount: _count, ...legacy } = result.response;
+      return c.json(legacy, result.status);
+    }
     return c.json(result.response, result.status);
   });
 
