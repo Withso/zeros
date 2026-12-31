@@ -596,7 +596,7 @@ it("ignores an older control plane that rejects a newer timing phase", async () 
 });
 it("advertises outbox support without changing the strict hello body, and rereads credentials on pull", async () => {
   const f = await fixture();
-  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("small-backup-v2,cut-revision-v1,attachment-resume-v1,file-sizes-v1,interaction-result-v1,merge-preview-v1,setup-rerun-v1,mcp-form-fields-v1,context-compact-v1,repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,prompt-speed-v1,dev-fixture-git-v1,live-waiting-v1,plan-usage-v1,mcp-keep-running-v1,mcp-off-here-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-always-allow-v1,mcp-tool-account-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2,prompt-sender-name-v1,review-effort-v1,repository-run-actions-v1,bot-parent-v1,bot-projects-v1,bot-claude-56-v1,bot-claude-reply-v1,sync-repositories-v1,file-link-v1,file-link-v2,device-commands-v1,workspace-commands-v1,agent-handovers-v1");
+  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("quiet-report-v1,small-backup-v2,cut-revision-v1,attachment-resume-v1,file-sizes-v1,interaction-result-v1,merge-preview-v1,setup-rerun-v1,mcp-form-fields-v1,context-compact-v1,repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,prompt-speed-v1,dev-fixture-git-v1,live-waiting-v1,plan-usage-v1,mcp-keep-running-v1,mcp-off-here-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-always-allow-v1,mcp-tool-account-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2,prompt-sender-name-v1,review-effort-v1,repository-run-actions-v1,bot-parent-v1,bot-projects-v1,bot-claude-56-v1,bot-claude-reply-v1,sync-repositories-v1,file-link-v1,file-link-v2,device-commands-v1,workspace-commands-v1,agent-handovers-v1");
   expect(Object.keys(f.requests[0]!.body).sort()).toEqual(["bootId", "protocol", "runtimeSha256"]);
   await f.rotate();
   vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {
@@ -1104,6 +1104,57 @@ it.each([false, true])("refreshes the sleep clock once after work ends (push sig
   await vi.advanceTimersByTimeAsync(10 * 60_000);
   expect(reports().at(-1)).toBe(true);
   expect(reports().filter(idle => !idle)).toHaveLength(2);
+});
+// After "nothing is going on" the server counts five minutes instead of fifteen, so new work may not wait for the busy repeat.
+it("tells new work at once when the last word was that nothing is going on", async () => {
+  // The pulse that says so comes 100 seconds from now.
+  const f = await fixture({ heartbeatPhase: Date.now() - 200_000 });
+  f.transport.setPushSignals(true);
+  vi.spyOn(workerToken, "readWorkerToken").mockResolvedValue("synthetic-worker-token");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const reports = () => f.requests.filter(request => request.path === "activity").map(request => request.body.idle);
+  await f.transport.send({ t: "idle", idle: false });
+  await expect.poll(reports).toEqual([false]);
+  await f.transport.send({ t: "idle", idle: true });
+  await expect.poll(reports).toEqual([false, false]);
+  // Nothing was said yet: work that goes on is repeated after five minutes as before.
+  await f.transport.send({ t: "idle", idle: false });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(reports()).toEqual([false, false]);
+  await f.transport.send({ t: "idle", idle: true });
+  await expect.poll(reports).toEqual([false, false, false]);
+  await vi.advanceTimersByTimeAsync(101_000);
+  await expect.poll(reports).toEqual([false, false, false, true]);
+  await f.transport.send({ t: "idle", idle: false });
+  await expect.poll(reports).toEqual([false, false, false, true, false]);
+  await f.transport.send({ t: "idle", idle: false });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(reports()).toHaveLength(5);
+});
+it.each(["answered", "lost"])("tells work that starts while that word is still on its way (%s)", async outcome => {
+  const f = await fixture(), socket = await connectRelay(f), reports: boolean[] = [];
+  let word: { id: string } | undefined;
+  const answer = (id: string) => socket.send(JSON.stringify({ t: "activity-reply", id, loginRevision: "0", state: "running", prompts: false }));
+  socket.on("message", raw => {
+    const frame = JSON.parse(String(raw));
+    if (frame.t !== "activity") return;
+    reports.push(frame.idle);
+    if (frame.idle && !word) word = frame; else answer(frame.id);
+  });
+  socket.send(JSON.stringify({ t: "push", prompts: true })); await socketBoundary(socket);
+  f.transport.setPushSignals(true);
+  await f.transport.send({ t: "idle", idle: false });
+  await expect.poll(() => reports).toEqual([false]);
+  await f.transport.send({ t: "idle", idle: true });
+  await expect.poll(() => reports).toEqual([false, false]);
+  await socketBoundary(socket);
+  void f.transport["activity"]();
+  await expect.poll(() => word).toBeDefined();
+  await f.transport.send({ t: "idle", idle: false });
+  if (outcome === "answered") answer(word!.id); else socket.terminate();
+  const told = () => [...reports, ...f.requests.filter(request => request.path === "activity").map(request => request.body.idle)];
+  await expect.poll(() => told().at(-1), { timeout: 8_000 }).toBe(false);
+  expect(told().filter(idle => !idle)).toHaveLength(3);
 });
 it("requires HTTPS away from loopback and rejects credentials or query parameters in API URLs", () => {
   for (const apiUrl of ["http://elsewhere.test", "https://user:password@api.test", "https://api.test?token=synthetic", "https://api.test/p/zd-1/#fragment"])

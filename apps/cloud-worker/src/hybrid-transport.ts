@@ -98,6 +98,8 @@ export class HybridTransport implements Transport {
   private idle = true;
   private pendingCompletionAt?: number;
   private lastBusy = -Infinity;
+  /** The server may have heard "nothing is going on" and no work since. It then counts five minutes, not fifteen. */
+  private toldIdle = false;
   private applied?: ConfigFrame;
   /** The configuration being applied now: an activity reply naming its revision needs no second read. */
   private pendingConfig?: ConfigFrame;
@@ -271,7 +273,7 @@ export class HybridTransport implements Transport {
         this.busyTimer = undefined;
       }
       this.idle = frame.idle;
-      if (!frame.idle && Date.now() - this.lastBusy < this.busyRepeatMs && !this.waitingNew()) {
+      if (!frame.idle && !this.toldIdle && Date.now() - this.lastBusy < this.busyRepeatMs && !this.waitingNew()) {
         this.busyTimer ??= setTimeout(() => { this.busyTimer = undefined; if (!this.idle) void this.activity(); }, this.busyRepeatMs - (Date.now() - this.lastBusy));
         this.busyTimer.unref?.(); return true;
       }
@@ -842,7 +844,7 @@ export class HybridTransport implements Transport {
         const idle = this.idle && completedAt === undefined;
         // A busy report that fails does not count: the next one is not held back behind it.
         const reported = this.lastBusy;
-        if (!idle) this.lastBusy = Date.now();
+        if (idle) this.toldIdle = true; else this.lastBusy = Date.now();
         const waiting = this.waitingDue() ? { seq: this.waitingSeq, chats: this.waiting } : undefined;
         if (waiting) this.waitingSent = waiting.seq;
         const reply = await (async () => {
@@ -864,6 +866,9 @@ export class HybridTransport implements Transport {
           for (const [key, reading] of pending) if (this.planUsage.get(key) === reading) this.planUsage.delete(key);
           return reply;
         })().catch(error => { if (!idle) this.lastBusy = reported; throw error; });
+        if (!idle) this.toldIdle = false;
+        // Work began while that word was on its way: it must not stand until the next repeat.
+        else if (!this.idle) this.activityRequested = true;
         if (waiting && reply.waiting === waiting.seq) this.waitingConfirmed = waiting.seq;
         if (this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
         if (reply.prompts) await this.handlers!.frame({ t: "prompts" });

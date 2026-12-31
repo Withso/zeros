@@ -348,6 +348,9 @@ export class CloudWorker {
   private designEngine?: Promise<DesignEngine>;
   private activeMutations = 0;
   private heartbeat?: ReturnType<typeof setInterval>;
+  /** Finds within a minute what began or ended without a word, and a step (a push, a pull) that runs longer than that. */
+  private minuteCheck?: ReturnType<typeof setInterval>;
+  private longStep = false;
   private typing?: ReturnType<typeof setTimeout>;
   private unsubscribers: Array<() => void> = [];
 
@@ -679,7 +682,7 @@ export class CloudWorker {
     for (const timer of this.resourceWatchers.values()) clearInterval(timer);
     this.resourceWatchers.clear();
     if (this.disposed) return;
-    this.disposed = true; this.runtimeUpdater?.stop(); this.recoveryQuiesce?.stop(); this.watchdog?.stop(); this.programs?.stop(); clearInterval(this.heartbeat); clearTimeout(this.typing); this.tokens.dispose(); this.githubCredentials.invalidate();
+    this.disposed = true; this.runtimeUpdater?.stop(); this.recoveryQuiesce?.stop(); this.watchdog?.stop(); this.programs?.stop(); clearInterval(this.heartbeat); clearInterval(this.minuteCheck); clearTimeout(this.typing); this.tokens.dispose(); this.githubCredentials.invalidate();
     void this.designEngine?.then(engine => engine.stop(), () => {});
     for (const flight of this.repositoryGithub.values()) { flight.tokens.dispose(); flight.recovery.invalidate(); }
     const workspaceTools = this.workspaceMcp.dispose();
@@ -1957,8 +1960,10 @@ export class CloudWorker {
     this.armIdleHeartbeat();
   }
   private armIdleHeartbeat(): void {
-    clearInterval(this.heartbeat);
+    clearInterval(this.heartbeat); clearInterval(this.minuteCheck);
     if (!this.started || this.disposed) return;
+    this.minuteCheck = setInterval(() => { this.longStep = this.activeMutations > 0; void this.reportIdle(); }, 60_000);
+    this.minuteCheck.unref?.();
     this.heartbeat = setInterval(() => { void this.reportIdle(this.busy); }, this.pushSignals ? PUSH_SIGNALS_REPORT_MS : 55_000);
     this.heartbeat.unref?.();
   }
@@ -2043,7 +2048,7 @@ export class CloudWorker {
     await Promise.allSettled(others);
   }
   private async prepareStop(archive = false): Promise<void> {
-    clearInterval(this.heartbeat); this.watchdog?.stop(); this.programs?.stop();
+    clearInterval(this.heartbeat); clearInterval(this.minuteCheck); this.watchdog?.stop(); this.programs?.stop();
     const workspaceTools = this.workspaceMcp.dispose();
     // A delivery waiting behind a mutation can hold inbox/configuration drain.
     // Retire native inputs before either wait permits a late approval.
@@ -2079,7 +2084,7 @@ export class CloudWorker {
     return this.setup?.busy ?? null;
   }
   private get busy(): boolean {
-    return Boolean(this.typing || this.agents?.busy || this.setupBusy || this.workspaceCommands?.busy);
+    return Boolean(this.typing || this.longStep || this.agents?.busy || this.setupBusy || this.workspaceCommands?.busy);
   }
   /** The control plane never sees a direct terminal's frames, so only this report keeps the computer awake for them. */
   private typed(): void {
