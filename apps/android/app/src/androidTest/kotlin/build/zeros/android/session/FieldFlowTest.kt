@@ -196,9 +196,9 @@ class FieldFlowTest {
         compose.onNodeWithText("New chat", substring = true).performClick()
         waitFor(hasText("All chats"))
         compose.onNodeWithText("All chats").performClick()
-        val waits = hasText("Match this layout, and keep our colours")
+        val waits = hasStateDescription("Unsent draft")
         waitFor(waits)
-        compose.onNode(waits).assert(hasStateDescription("Unsent draft")).performClick()
+        compose.onNode(waits).assert(!hasText("Match this layout, and keep our colours")).performClick()
         waitFor(hasText("Match this layout, and keep our colours") and hasSetTextAction())
     }
 

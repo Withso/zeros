@@ -140,9 +140,8 @@ class HomeFramesTest {
         home.view = HomeView()
         compose.pressBack()
         compose.pressBack()
-        tap("Show")
-        save("26")
-        compose.pressBack()
+        tap("Project name")
+        save("project-name")
         home.view =
             HomeView(
                 statuses = setOf(AgentStatus.NeedsYou, AgentStatus.Working),

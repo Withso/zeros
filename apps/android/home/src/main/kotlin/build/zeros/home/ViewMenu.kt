@@ -14,7 +14,6 @@ import build.zeros.core.home.PullRequestState
 import build.zeros.core.home.WorkspaceOwner
 import build.zeros.design.ZerosMenuBack
 import build.zeros.design.ZerosMenuItem
-import build.zeros.design.ZerosMenuLabel
 import build.zeros.design.ZerosMenuLine
 import build.zeros.design.ZerosMenuRole
 
@@ -22,8 +21,8 @@ import build.zeros.design.ZerosMenuRole
 internal val HomeMenu.parent: HomeMenu?
     get() =
         when (this) {
-            HomeMenu.All -> null
-            HomeMenu.Sort, HomeMenu.Filter, HomeMenu.Group, HomeMenu.Show -> HomeMenu.All
+            HomeMenu.All, HomeMenu.Show -> null
+            HomeMenu.Sort, HomeMenu.Filter, HomeMenu.Group -> HomeMenu.All
             HomeMenu.Statuses, HomeMenu.Repositories, HomeMenu.PullRequests, HomeMenu.Owners -> HomeMenu.Filter
             HomeMenu.SubGroup -> HomeMenu.Group
         }
@@ -43,7 +42,7 @@ internal fun ViewMenu(
     }
     with(ViewMenuScope(state, onMenu, onChange)) {
         when (menu) {
-            HomeMenu.All -> All()
+            HomeMenu.All, HomeMenu.Show -> All()
             HomeMenu.Sort -> Sort()
             HomeMenu.Filter -> Filter()
             HomeMenu.Statuses -> Statuses()
@@ -52,15 +51,16 @@ internal fun ViewMenu(
             HomeMenu.Owners -> Owners()
             HomeMenu.Group -> Group(onReorder)
             HomeMenu.SubGroup -> SubGroup()
-            HomeMenu.Show -> Show()
         }
-        ZerosMenuLine()
-        ZerosMenuItem(
-            text = stringResource(R.string.home_view_reset),
-            onClick = { onChange { it.reset(menu, state.organizationId) } },
-            icon = R.drawable.ic_reset,
-            isEnabled = state.view.isChanged(menu, state.organizationId),
-        )
+        val page = if (menu == HomeMenu.Show) HomeMenu.All else menu
+        if (state.view.isChanged(page, state.organizationId)) {
+            ZerosMenuLine()
+            ZerosMenuItem(
+                text = stringResource(R.string.home_view_reset),
+                onClick = { onChange { it.reset(page, state.organizationId) } },
+                icon = R.drawable.ic_reset,
+            )
+        }
     }
 }
 
@@ -77,8 +77,14 @@ private class ViewMenuScope(
         Opens(HomeMenu.Sort)
         Opens(HomeMenu.Filter)
         Opens(HomeMenu.Group)
-        Opens(HomeMenu.Show)
         ZerosMenuLine()
+        // A compact row has no line for it.
+        Switch(
+            R.string.home_view_project_name,
+            R.drawable.ic_project,
+            isOn = view.showsProjectName,
+            isEnabled = !view.isCompact,
+        ) { copy(showsProjectName = it) }
         Switch(R.string.home_view_compact, R.drawable.ic_compact, view.isCompact) { copy(isCompact = it) }
         // Grouped by status, the archived workspaces are a group of their own.
         val hasGroup = view.grouping == HomeGrouping.Status
@@ -179,22 +185,6 @@ private class ViewMenuScope(
     }
 
     @Composable
-    fun Show() {
-        ZerosMenuLabel(stringResource(R.string.home_view_always))
-        Switch(R.string.home_view_status, R.drawable.ic_status, isOn = true, isEnabled = false) { this }
-        Switch(R.string.home_view_pull_requests, R.drawable.ic_pull_request, isOn = true, isEnabled = false) { this }
-        Switch(R.string.home_view_last_updated, R.drawable.ic_clock, isOn = true, isEnabled = false) { this }
-        ZerosMenuLine()
-        // A compact row has no line for it.
-        Switch(
-            R.string.home_view_project_name,
-            R.drawable.ic_project,
-            isOn = view.showsProjectName,
-            isEnabled = !view.isCompact,
-        ) { copy(showsProjectName = it) }
-    }
-
-    @Composable
     private fun Opens(menu: HomeMenu) {
         ZerosMenuItem(
             text = stringResource(menu.title),
@@ -251,7 +241,7 @@ private fun <T> Set<T>.with(
 internal val HomeMenu.title: Int
     get() =
         when (this) {
-            HomeMenu.All -> R.string.home_view
+            HomeMenu.All, HomeMenu.Show -> R.string.home_view
             HomeMenu.Sort -> R.string.home_view_sort
             HomeMenu.Filter -> R.string.home_view_filter
             HomeMenu.Statuses -> R.string.home_view_status
@@ -260,14 +250,13 @@ internal val HomeMenu.title: Int
             HomeMenu.Owners -> R.string.home_view_owner
             HomeMenu.Group -> R.string.home_view_group
             HomeMenu.SubGroup -> R.string.home_view_sub_group
-            HomeMenu.Show -> R.string.home_view_show
         }
 
 @get:DrawableRes
 private val HomeMenu.icon: Int
     get() =
         when (this) {
-            HomeMenu.All, HomeMenu.Filter -> R.drawable.ic_filter
+            HomeMenu.All, HomeMenu.Show, HomeMenu.Filter -> R.drawable.ic_filter
             HomeMenu.Sort -> R.drawable.ic_sort
             HomeMenu.Statuses -> R.drawable.ic_status
             HomeMenu.Repositories -> R.drawable.ic_repository
@@ -275,7 +264,6 @@ private val HomeMenu.icon: Int
             HomeMenu.Owners -> R.drawable.ic_owner
             HomeMenu.Group -> R.drawable.ic_group
             HomeMenu.SubGroup -> R.drawable.ic_layers
-            HomeMenu.Show -> R.drawable.ic_eye
         }
 
 @get:StringRes
