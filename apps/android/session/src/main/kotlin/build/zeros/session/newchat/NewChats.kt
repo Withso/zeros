@@ -131,7 +131,7 @@ internal class NewChats(
     fun editing(room: Room): Boolean = room.isNew && room.id == visit?.first && desk.sessions.rights.canStart
 
     @Composable
-    fun Page(
+    fun showPage(
         room: Room,
         field: SessionField?,
         send: SendState,

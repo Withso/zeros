@@ -345,7 +345,7 @@ private fun WorkspaceSession(
         }
         if (field != null) ShowOpened(field, live, around) { onChat(room.id, it, live) }
         front.Follow(live, field?.composer)
-        if (newChats.Page(room, field, sending)) return@SessionContent
+        if (newChats.showPage(room, field, sending)) return@SessionContent
         val missing = live.state as? ChatContentState.Nothing
         val isMaking = workspace?.state?.known == WorkspaceState.Creating
         val deskNotice = around.notice()

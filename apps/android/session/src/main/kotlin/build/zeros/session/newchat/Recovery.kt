@@ -15,7 +15,7 @@ import build.zeros.session.above.WaitingCard
 import build.zeros.session.above.cards
 
 @Composable
-internal fun DeskState.WithRecovery(
+internal fun DeskState.withRecovery(
     actions: SessionCards,
     hidden: Boolean,
     wake: Boolean,

@@ -64,7 +64,7 @@ import build.zeros.session.chat.OpenedChat
 import build.zeros.session.chat.WideCode
 import build.zeros.session.chat.WideTable
 import build.zeros.session.newchat.LocalNewChats
-import build.zeros.session.newchat.WithRecovery
+import build.zeros.session.newchat.withRecovery
 import build.zeros.session.workspace.startFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -418,7 +418,7 @@ internal fun SessionCards.Show(
     val asked = state.trouble?.messageId?.let { id -> chat.page?.asked(id)?.text }
     val failure = startFailure()
     AboveCards(
-        state = state.WithRecovery(this, isHidden, hasWakeRow),
+        state = state.withRecovery(this, isHidden, hasWakeRow),
         above = above,
         actions = this,
         isWriting = composer.state.isFocused,

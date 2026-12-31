@@ -60,7 +60,7 @@ public fun NewChatPage(
     title: String,
     composer: Composer,
     onClose: () -> Unit,
-    above: @Composable () -> Unit,
+    content: @Composable () -> Unit,
 ) {
     val field = remember(composer) { FirstMessage(composer) }
     val look by composer.look.collectAsState()
@@ -76,7 +76,7 @@ public fun NewChatPage(
         look.copy(send = if (options == null) SendLook.Off else look.send),
         onClose,
         covered = false,
-        above = above,
+        above = content,
         controls = {
             SessionSettings(field.anchor, AnnotatedString(name.withShortWords()), ZerosColors.fg2, true) {
                 field.state.over = if (agent.unavailable == null) Over.Agent() else Over.Agent(AgentPage.Agents)
