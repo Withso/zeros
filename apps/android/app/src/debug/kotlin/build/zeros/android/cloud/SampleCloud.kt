@@ -431,7 +431,8 @@ internal class SampleCloud(
             val body = route(received)
             // It may have been held back until the network was gone.
             if (!isOnline) throw IOException(NO_NETWORK)
-            val response = reply(if (isFirst) CREATED else OK, body)
+            val creates = received.route == "POST /v1/cloud-v2/workspaces"
+            val response = reply(if (isFirst || creates) CREATED else OK, body)
             val time = serverTime ?: return response
             val date =
                 java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(
