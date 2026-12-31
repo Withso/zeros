@@ -1,5 +1,6 @@
 package build.zeros.session.workspace
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,7 +26,13 @@ import build.zeros.core.pulls.PullRequestPage
 import build.zeros.core.pulls.PullRequestPageState
 import build.zeros.core.pulls.PullStatus
 import build.zeros.core.pulls.status
+import build.zeros.core.pulls.details
+import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsChange
+import build.zeros.design.ZerosMenu
+import build.zeros.design.ZerosMenuAnchor
+import build.zeros.design.ZerosMenuItem
+import build.zeros.core.pulls.MergeMethod
 import build.zeros.session.R
 import build.zeros.session.WhileStarted
 
@@ -34,6 +41,13 @@ private data class Repository(
     val page: PullRequestPage,
     val state: PullRequestPageState,
     val reader: WorkspaceChanges,
+)
+
+private class MergeOptions(
+    val page: PullRequestPage,
+    val ways: MergeOffer.Ways,
+    val anchor: ZerosMenuAnchor,
+    val choose: (MergeMethod) -> Unit,
 )
 
 @Composable
@@ -47,7 +61,13 @@ internal fun WorkspaceDesk.Repositories(
             .mapNotNull { name ->
                 val page = pages[name.lowercase()] ?: return@mapNotNull null
                 key(page) {
-                    val state by page.state.collectAsState()
+                    val snapshot by page.state.collectAsState()
+                    val state =
+                        if (snapshot.isViewOnly) {
+                            snapshot.copy(pull = workspace?.pullRequestPlace(name)?.details())
+                        } else {
+                            snapshot
+                        }
                     WhileStarted(page) { page.stayCurrent() }
                     val reader = remember(around, name) { around.changes.forRepository(name) }
                     DisposableEffect(reader, state.isViewOnly) {
@@ -61,13 +81,37 @@ internal fun WorkspaceDesk.Repositories(
                     ?.status
                     ?.priority ?: PullStatus.Open.priority
             }
-    Column(Modifier.fillMaxSize()) {
-        StatusTitle(stringResource(R.string.workspace_status), ::closeAll, close = true)
-        if (connection == Connection.Offline) StatusNote(stringResource(R.string.chat_offline))
-        LazyColumn {
-            items(rows, key = { it.name }) { row ->
-                if (row != rows.first()) StatusLine()
-                RepositoryRows(row, around)
+    var menu by remember { mutableStateOf<MergeOptions?>(null) }
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            StatusTitle(stringResource(R.string.workspace_status), ::closeAll, close = true)
+            if (connection == Connection.Offline) StatusNote(stringResource(R.string.chat_offline))
+            LazyColumn {
+                items(rows, key = { it.name }) { row ->
+                    if (row != rows.first()) StatusLine()
+                    RepositoryRows(row, around) { menu = it }
+                }
+            }
+        }
+        menu?.let { options ->
+            val row = rows.find { it.page === options.page }
+            if (row?.state?.pull?.merge != options.ways || isAgentWorking || connection == Connection.Offline) {
+                LaunchedEffect(options) { menu = null }
+            } else {
+                ZerosMenu(
+                    page = Unit,
+                    name = { stringResource(R.string.workspace_pull_merge_more) },
+                    onPage = { menu = null },
+                    anchor = options.anchor,
+                    hasChecks = { false },
+                ) {
+                    for (method in options.ways.others) {
+                        ZerosMenuItem(stringResource(method.words), {
+                            menu = null
+                            options.choose(method)
+                        })
+                    }
+                }
             }
         }
     }
@@ -77,6 +121,7 @@ internal fun WorkspaceDesk.Repositories(
 private fun WorkspaceDesk.RepositoryRows(
     row: Repository,
     around: OpenWorkspace,
+    showMenu: (MergeOptions) -> Unit,
 ) {
     val state = row.state
     val pull = state.pull
@@ -98,15 +143,24 @@ private fun WorkspaceDesk.RepositoryRows(
         StatusNote(stringResource(R.string.workspace_pull_missed))
     }
     if (pull != null) StatusRow(stringResource(R.string.workspace_pull), "#${pull.number}", onClick = detail)
-    if (state.isViewOnly) return
+    val details by around.details.state.collectAsState()
+    val archive =
+        (pull?.status == PullStatus.Merged || pull?.status == PullStatus.Closed) &&
+            rights?.mayArchive == true && details.running == null && !isAgentWorking && connection != Connection.Offline
+    val restricted = state.isViewOnly || (state.failure != null && state.failure != PullRequestFailure.NotFound)
+    if (restricted) {
+        if (archive) Archive(around)
+        return
+    }
     FileRows(pull, current, {
         visit.repository = row.name
         visit.filesFromOverview = true
         openChanges()
     }, true)
-    if (connection == Connection.Offline || isAgentWorking || state.isMerging || state.markingReady ||
-        (state.failure != null && state.failure != PullRequestFailure.NotFound)
-    ) {
+    if (connection == Connection.Offline || isAgentWorking || state.isMerging || state.markingReady) return
+    if (state.isMissed) {
+        StatusNote(stringResource(R.string.workspace_not_up_to_date))
+        if (archive) Archive(around)
         return
     }
     if (state.readyFailed) StatusNote(stringResource(R.string.status_ready_failed))
@@ -117,32 +171,38 @@ private fun WorkspaceDesk.RepositoryRows(
     val create = createFor(row.reader)
     when {
         pull?.canMarkReady == true && revision != null -> {
-            StatusButton(stringResource(R.string.status_mark_ready), { row.page.markReady(revision) }, quiet = true)
+            StatusButton(
+                stringResource(R.string.status_mark_ready),
+                { row.page.markReady(revision) },
+                quiet = true,
+                enabled = !state.isLoading,
+            )
         }
 
-        fix != null && !pull.inMergeQueue && requests.send != null && rights?.mayWrite == true -> {
+        fix != null && !pull.inMergeQueue && canFix -> {
             StatusButton(stringResource(if (pull.hasConflicts) R.string.status_resolve else R.string.status_fix), {
-                give {
-                    val instructions = around.instructions.forRepository(row.name)
-                    val job = fix.job(instructions.resolveConflicts(), instructions.fixErrors())
-                    job.copy(text = "Repository: ${row.name}\n\n${job.text}")
-                }
-            }, quiet = true)
+                this@RepositoryRows.fix(row.page, fix)
+            }, quiet = true, enabled = !state.isLoading)
         }
 
         ways != null && pull.gap == null -> {
-            var question by rememberSaveable(stateSaver = MergeQuestion.Saver) { mutableStateOf(null) }
-            StatusButton(stringResource(R.string.workspace_pull_merge), {
-                question = MergeQuestion(pull, ways.usual, ways.revision)
-            }, quiet = true)
+            var question by rememberSaveable(ways.revision, stateSaver = MergeQuestion.Saver) { mutableStateOf(null) }
+            val anchor = remember { ZerosMenuAnchor() }
+            MergeButton(ways, pull, false, !state.isLoading, anchor, {
+                question = MergeQuestion(pull, it, ways.revision)
+            }) {
+                showMenu(MergeOptions(row.page, ways, anchor) {
+                    question = MergeQuestion(pull, it, ways.revision, isNamed = true)
+                })
+            }
             question?.let { shown ->
                 MergeDialog(shown, {
-                    if (question === shown) {
+                    if (question === shown && shown.revision == ways.revision) {
                         question = null
                         asked = true
                         row.page.merge(shown.method, shown.revision)
                     }
-                }, { question = null })
+                }, { question = null }, canConfirm = !state.isLoading)
             }
         }
 
@@ -153,15 +213,19 @@ private fun WorkspaceDesk.RepositoryRows(
                 create,
                 quiet = true,
                 busy = changes.isAskingForPullRequest,
+                enabled = !state.isLoading,
             )
         }
 
-        (pull?.status == PullStatus.Merged || pull?.status == PullStatus.Closed) && rights?.mayArchive == true -> {
-            StatusButton(stringResource(R.string.workspace_details_archive), {
-                workspace?.let { around.details.ask(DetailsChange.Archive, it) }
-                closeAll()
-            }, quiet = true)
-        }
+        archive -> Archive(around)
     }
     current?.refusal?.let { StatusNote(it.words) }
+}
+
+@Composable
+private fun WorkspaceDesk.Archive(around: OpenWorkspace) {
+    StatusButton(stringResource(R.string.workspace_details_archive), {
+        workspace?.let { around.details.ask(DetailsChange.Archive, it) }
+        closeAll()
+    }, quiet = true)
 }

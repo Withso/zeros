@@ -327,6 +327,21 @@ class PullsTest {
     }
 
     @Test
+    fun revalidationDisablesMergeAndAnOpenConfirmation() {
+        val ready = PullRequestPageState(PullsSamples.ready)
+        show(ready.copy(isLoading = true))
+        text("Merge").assertIsNotEnabled()
+        button("More ways to merge").assertIsNotEnabled()
+        pulls.state = ready
+        text("Merge").assertIsEnabled().performClick()
+        pulls.state = ready.copy(isLoading = true)
+        inDialog("Merge").assertIsNotEnabled()
+        pulls.state = ready
+        inDialog("Merge").assertIsEnabled().performClick()
+        assertEquals(listOf("merge Squash head"), takeCalls())
+    }
+
+    @Test
     fun twoTapsOnTheAnswerAreOneMerge() {
         show(PullRequestPageState(PullsSamples.ready))
         text("Merge").performClick()

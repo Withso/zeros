@@ -4,6 +4,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -29,6 +30,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -98,6 +101,19 @@ internal fun CheckList(
                         .clickable(
                             role = Role.Button,
                         ) { expanded.value = !expanded.value }
+                        .semantics {
+                            if (expanded.value) {
+                                collapse {
+                                    expanded.value = false
+                                    true
+                                }
+                            } else {
+                                expand {
+                                    expanded.value = true
+                                    true
+                                }
+                            }
+                        }
                         .heightIn(min = 48.dp)
                         .padding(horizontal = 16.dp),
                     Arrangement.spacedBy(8.dp),
@@ -214,7 +230,22 @@ private fun Check(
                 } else {
                     Modifier
                 },
-            ).semantics(mergeDescendants = true) { stateDescription = state }
+            ).semantics(mergeDescendants = true) {
+                stateDescription = state
+                if (inline) {
+                    if (showing) {
+                        collapse {
+                            onClick()
+                            true
+                        }
+                    } else {
+                        expand {
+                            onClick()
+                            true
+                        }
+                    }
+                }
+            }
             .heightIn(min = 48.dp)
             .padding(horizontal = 16.dp),
         Arrangement.spacedBy(12.dp),
@@ -250,7 +281,12 @@ private fun Check(
                 }
             }
         }
-        Text(check.name.withShortWords(), Modifier.weight(1f), style = ZerosType.body)
+        Column(Modifier.weight(1f)) {
+            Text(check.name.withShortWords(), style = ZerosType.body)
+            if (check.isOptional && check.outcome == CheckOutcome.Failed) {
+                Text(stringResource(R.string.status_optional), color = ZerosColors.fg3, style = ZerosType.small)
+            }
+        }
         val timeLabel =
             when (check.outcome) {
                 CheckOutcome.Expected, CheckOutcome.Waiting -> words

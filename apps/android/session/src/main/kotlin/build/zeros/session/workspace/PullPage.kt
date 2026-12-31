@@ -128,7 +128,8 @@ public fun PullRequestPage(
     var isAsked by rememberSaveable { mutableStateOf(false) }
     val initial = if (comments?.opensComment == true) StatusSection.Activity else StatusSection.Overview
     var section by rememberSaveable { mutableStateOf(initial) }
-    val canMerge = !offline && !state.hasReason && ways != null && !isAgentWorking && pull.gap == null
+    val canMerge =
+        !offline && state.failure == null && !state.isMissed && ways != null && !isAgentWorking && pull.gap == null
     val isMenuShown = isMenuOpen && canMerge
 
     val isMerged = isAsked && pull?.standing == PullRequestStanding.Merged
@@ -136,9 +137,9 @@ public fun PullRequestPage(
         if (isMerged) actions.merged()
         if (isMerged || state.mergeFailure != null) isAsked = false
     }
-    LaunchedEffect(canMerge) {
+    LaunchedEffect(canMerge, ways?.revision, question) {
         // Nothing that was asked before comes back when it is ready again.
-        if (!canMerge) {
+        if (!canMerge || (question != null && question?.revision != ways?.revision)) {
             isMenuOpen = false
             question = null
         }
@@ -146,7 +147,9 @@ public fun PullRequestPage(
     Box(modifier.fillMaxWidth()) {
         val back = { section = StatusSection.Overview }
         val known = pull != null && !state.isViewOnly && !state.hasReason
-        val available = !offline && !state.isViewOnly && !state.hasReason
+        val available =
+            !offline && !state.isViewOnly && !state.isMissed &&
+                (state.failure == null || state.failure == PullRequestFailure.NotFound)
         val overview = StatusSection.Overview
         val current = if (known) section else overview
         val scope = rememberCoroutineScope()
@@ -198,7 +201,13 @@ public fun PullRequestPage(
                     if (page == StatusSection.Activity && items.isNotEmpty() && comments?.canAdd == true) {
                         ZerosIconButton(
                             R.drawable.ic_status_comment,
-                            stringResource(R.string.status_add_all),
+                            stringResource(
+                                if (pull?.comments?.threadsTruncated == true || pull?.comments?.inlineKnown == false) {
+                                    R.string.status_add_loaded
+                                } else {
+                                    R.string.status_add_all
+                                },
+                            ),
                             { comments.addAll(items) },
                         )
                     }
@@ -212,7 +221,7 @@ public fun PullRequestPage(
                     StatusSection.Overview -> {
                         val create =
                             onCreate?.takeIf {
-                                available && !isAgentWorking &&
+                                available && !state.isLoading && !isAgentWorking &&
                                     (
                                         (pull == null && shown.failure == PullRequestFailure.NotFound) ||
                                             pull?.standing == PullRequestStanding.Merged
@@ -236,6 +245,15 @@ public fun PullRequestPage(
                         ) {
                             PullRequestAction(changes, create)
                         }
+                        if (onArchive != null && !offline && !isAgentWorking &&
+                            (pull?.standing == PullRequestStanding.Merged || pull?.standing == PullRequestStanding.Closed)
+                        ) {
+                            StatusButton(
+                                stringResource(R.string.workspace_details_archive),
+                                onArchive,
+                                quiet = offer || changes?.isAskingForPullRequest == true,
+                            )
+                        }
                         if (available && pull != null) {
                             if (shown.readyFailed) StatusNote(stringResource(R.string.status_ready_failed))
                             val revision = pull.revision
@@ -244,18 +262,7 @@ public fun PullRequestPage(
                                     stringResource(R.string.status_mark_ready),
                                     { onReady(revision) },
                                     busy = shown.markingReady,
-                                )
-                            }
-                            if (onArchive != null && !isAgentWorking &&
-                                (
-                                    pull.standing == PullRequestStanding.Merged ||
-                                        pull.standing == PullRequestStanding.Closed
-                                )
-                            ) {
-                                StatusButton(
-                                    stringResource(R.string.workspace_details_archive),
-                                    onArchive,
-                                    quiet = offer || changes?.isAskingForPullRequest == true,
+                                    enabled = !state.isLoading,
                                 )
                             }
                             if (pull.standing != PullRequestStanding.Draft) {
@@ -264,6 +271,7 @@ public fun PullRequestPage(
                                     state.isMerging,
                                     state.mergeFailure,
                                     isAgentWorking,
+                                    state.isLoading,
                                     anchor,
                                     if (isFixHidden || pull.inMergeQueue) null else actions::fix,
                                     { method ->
@@ -278,6 +286,9 @@ public fun PullRequestPage(
                     }
 
                     StatusSection.Activity -> {
+                        if (pull?.comments?.threadsTruncated == true || pull?.comments?.inlineKnown == false) {
+                            StatusNote(stringResource(R.string.status_comments_partial))
+                        }
                         if (pull != null) ActivityRows(pull, commentRows, now)
                     }
 
@@ -314,9 +325,10 @@ public fun PullRequestPage(
     question?.let { asks ->
         MergeDialog(
             question = asks,
+            canConfirm = canMerge && !state.isLoading && ways?.revision == asks.revision,
             onMerge = {
                 // A second tap can come before the question is gone from the screen.
-                if (question === asks) {
+                if (question === asks && canMerge) {
                     question = null
                     isAsked = true
                     actions.merge(asks.method, asks.revision)
@@ -342,6 +354,7 @@ internal fun StatusButton(
     onClick: () -> Unit,
     quiet: Boolean = false,
     busy: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
     if (quiet) {
@@ -350,10 +363,11 @@ internal fun StatusButton(
             onClick,
             modifier,
             busy = busy,
+            isEnabled = enabled,
             height = 40.dp,
         )
     } else {
-        ZerosButton(text, onClick, modifier, height = 40.dp, busy = busy)
+        ZerosButton(text, onClick, modifier, height = 40.dp, busy = busy, isEnabled = enabled)
     }
 }
 
