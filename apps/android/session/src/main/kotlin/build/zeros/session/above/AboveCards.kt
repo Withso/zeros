@@ -31,15 +31,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import java.time.Instant
 
-/** What a person can do with the cards. Each ask is named by its ID. */
+/** What a person can do with the cards. Each action belongs to the request that was shown. */
 public interface AboveActions : QueueActions {
     public fun answer(
-        askId: String,
+        waiting: WaitingAsk,
         answer: Answer,
     )
 
     /** Sends the answer that didn't arrive once more. */
-    public fun answerAgain(askId: String)
+    public fun answerAgain(waiting: WaitingAsk)
 
     public fun act(
         trouble: Trouble,
@@ -123,20 +123,20 @@ internal fun SelectedCard(
                 it.mayAnswer &&
                 card == AboveCard.Asks
         }
-    DisposableEffect(above, front?.ask?.id, front?.shownAt) {
+    DisposableEffect(above, front) {
         onDispose { above.seen = null }
     }
     if (front != null) {
-        LaunchedEffect(above, front.ask.id, front.shownAt) {
+        LaunchedEffect(above, front) {
             delay(STILL)
-            above.seen = front.ask.id
+            above.seen = front
         }
     }
     Column(modifier) {
         when (card) {
             AboveCard.Asks -> {
                 val first = waiting.first()
-                key(first.ask.id) {
+                key(first.ask, first.shownAt) {
                     AskedCard(first, waiting.size, above, actions, isWriting, words, names.root, clock)
                 }
             }
@@ -204,8 +204,8 @@ private fun AskedCard(
         return
     }
     val id = waiting.ask.id
-    val onAnswer: (Answer) -> Unit = { actions.answer(id, it) }
-    val onRetry = { actions.answerAgain(id) }
+    val onAnswer: (Answer) -> Unit = { actions.answer(waiting, it) }
+    val onRetry = { actions.answerAgain(waiting) }
     when (val ask = waiting.ask) {
         is Question -> {
             if (ask.opensPage) {

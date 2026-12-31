@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import build.zeros.core.above.DeskState
 import build.zeros.core.asks.Answer
+import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Form
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.Question
@@ -43,7 +44,7 @@ public class AboveState(
     public var changing: String? by mutableStateOf(null)
 
     /** The ask whose card stood long enough to be seen. Before that nobody writes an answer to it. */
-    internal var seen: String? by mutableStateOf(null)
+    internal var seen: WaitingAsk? by mutableStateOf(null)
 
     /** Something short that was just tried and didn't go as the person wanted. */
     internal var said: Said? by mutableStateOf(null)
@@ -59,7 +60,7 @@ public class AboveState(
     public fun asksForWords(front: WaitingAsk?): Flow<Boolean> {
         val draft = drafts.of(front?.ask as? Question ?: return flowOf(false))
         return snapshotFlow {
-            seen == front.ask.id && draft.takesFieldWords &&
+            front == seen && draft.takesFieldWords &&
                 (draft.isWriting || draft.item.options.isEmpty())
         }
     }
@@ -68,43 +69,48 @@ public class AboveState(
     internal fun isTypingSecret(front: WaitingAsk?): Boolean =
         (front?.ask as? Question)?.let { drafts.of(it).isTypingSecret } == true
 
-    /**
-     * Takes [words] from the message field as what the person says to [front]. [onAnswer] gets the whole answer, once
-     * there is one. False for words that are a message, as all are that were sent just when the card came.
-     */
+    /** The field at Send. A menu or rotation may hide it while an earlier save finishes. */
+    internal fun answerAtTap(id: String?): FieldAnswer? {
+        val waiting =
+            seen?.takeIf { it.ask.id == id && it.mayAnswer && it.delivery !is Delivery.Answering }
+                ?: return null
+        return when (val ask = waiting.ask) {
+            is Plan -> FieldAnswer(waiting, null)
+            is Question -> drafts.of(ask).takeIf { it.takesFieldWords }?.let { FieldAnswer(waiting, it) }
+            else -> null
+        }
+    }
+
+    /** Takes words from the field immediately, while [front] is still visible. */
     public fun take(
         words: String,
         front: WaitingAsk?,
         onAnswer: (Answer) -> Unit,
-    ): Boolean = front != null && front.ask.id == seen && answer(words, front, onAnswer)
+    ): Boolean = answerAtTap(front?.ask?.id)?.take(words, front, onAnswer) == true
+}
 
-    /** The caller has checked that this is still the question seen when Send was tapped. */
-    internal fun answer(
+/** The intended recipient of a field answer, including its page in a multi-part question. */
+internal class FieldAnswer(
+    private val waiting: WaitingAsk,
+    private val draft: QuestionDraft?,
+) {
+    private val page = draft?.page
+
+    fun take(
         words: String,
-        front: WaitingAsk,
+        front: WaitingAsk?,
         onAnswer: (Answer) -> Unit,
-    ): Boolean =
-        when (val ask = front.ask) {
-            is Question -> {
-                val draft = drafts.of(ask)
-                val page = draft.page
-                val answer = draft.write(words)
-                if (answer != null) {
-                    draft.submitted()
-                    onAnswer(answer)
-                }
-                answer != null || draft.page != page
-            }
-
-            // A no with words: the agent goes on planning with them.
-            is Plan -> {
-                words.isNotBlank().also { if (it) onAnswer(Answer.Reject(words.trim())) }
-            }
-
-            else -> {
-                false
-            }
+    ): Boolean {
+        if (front != waiting || draft?.page != page) return false
+        // A no with words: the agent goes on planning with them.
+        if (draft == null) return words.isNotBlank().also { if (it) onAnswer(Answer.Reject(words.trim())) }
+        val answer = draft.write(words)
+        if (answer != null) {
+            draft.submitted()
+            onAnswer(answer)
         }
+        return answer != null || draft.page != page
+    }
 }
 
 /** Saying the same twice says it twice. */

@@ -11,9 +11,7 @@ import build.zeros.core.WorkspaceState
 import build.zeros.core.above.ChatDesk
 import build.zeros.core.above.DeskEvent
 import build.zeros.core.above.DeskState
-import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Plan
-import build.zeros.core.asks.Question
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Draft
@@ -234,44 +232,32 @@ internal class OpenSession(
                 .speedSoFar(room?.recordedSpeed, room?.recordedAt)
         }
 
-    override val asked: String? get() = above.seen
+    override val asked: String? get() = above.seen?.ask?.id
 
     override fun delivery(
         choice: AgentChoice?,
         asked: String?,
         unavailable: Boolean,
     ): suspend (Draft, String?) -> Boolean {
+        val expected = above.answerAtTap(asked)
         val stopNumber = desk.sender.state.value.stopNumber
         val reopen =
             rooms.state.value
                 .room(chat.chatId)
                 ?.isClosed == true
         val target = if (unavailable) choice?.options else options(choice)
-        // A previous draft save can finish after the card has left the screen.
-        val ask =
-            desk.state.value.asks.waiting
-                .firstOrNull()
-                ?.ask
-                ?.takeIf { it.id == asked }
-        val question = (ask as? Question)?.let { above.drafts.of(it) }
-        val unchanged = question?.unchanged()
-        val answering = ask is Plan || question?.takesFieldWords == true
         return { message, rest ->
             var answered = false
             val accepted =
                 unlessLeft(false) {
                     val content = message.message(checkoutPath())
                     val answer = content.answer
-                    if (answering && answer != null) {
+                    if (expected != null && answer != null) {
                         val front =
                             desk.state.value.asks.waiting
                                 .firstOrNull() ?: return@unlessLeft false
-                        if (front.ask != ask || !front.mayAnswer || front.delivery is Delivery.Answering ||
-                            (ask is Question && above.drafts.of(ask) !== question) || unchanged?.invoke() == false
-                        ) {
-                            return@unlessLeft false
-                        }
-                        if (!above.answer(answer, front) { desk.answer(front.ask.id, it) }) return@unlessLeft false
+                        val taken = expected.take(answer, front) { desk.answer(front.ask.id, it, front) }
+                        if (!taken) return@unlessLeft false
                         answered = true
                         composers.letGo(message)
                         return@unlessLeft true

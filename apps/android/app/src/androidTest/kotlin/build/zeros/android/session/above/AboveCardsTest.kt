@@ -94,6 +94,25 @@ class AboveCardsTest {
     }
 
     @Test
+    fun aReplacementPlanCannotTakeWordsForAnEarlierExecution() {
+        val ask = Plan("plan", "chat", CLAUDE, "run", "Change the menu", Plan.Source.Live, true, true)
+        show(DeskState(asks = asks(ask)))
+        compose.mainClock.advanceTimeBy(600)
+        compose.runOnIdle {
+            val next = asks(ask.copy(executionId = "another"))
+            check(!above.take("Keep this draft", next.waiting.single()) { error("An unseen plan took the draft") })
+            state = DeskState(asks = next)
+        }
+        compose.runOnIdle {
+            check(!above.take("Still too early", state.asks.waiting.single()) { error("Too early") })
+        }
+        compose.mainClock.advanceTimeBy(600)
+        compose.runOnIdle {
+            check(above.take("Now", state.asks.waiting.single()) { check(it == Answer.Reject("Now")) })
+        }
+    }
+
+    @Test
     fun aLongAskReplacesTheOpenListAndLeavesRoomForTheField() {
         above.isQueueOpen = true
         show(DeskState(asks = asks(LONG), send = waiting(8)))
@@ -134,11 +153,11 @@ class AboveCardsTest {
 
     private object Nothing : AboveActions {
         override fun answer(
-            askId: String,
+            waiting: WaitingAsk,
             answer: Answer,
         ) = Unit
 
-        override fun answerAgain(askId: String) = Unit
+        override fun answerAgain(waiting: WaitingAsk) = Unit
 
         override fun act(
             trouble: Trouble,
