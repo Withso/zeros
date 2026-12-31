@@ -60,8 +60,9 @@ const BASE_WAIT_POLL_MS = 5_000;
 const BASE_WAIT_DEADLINE_MS = 6 * 60 * 60_000;
 /** A restore also creates a VM and applies a checkpoint of up to 4 GiB. */
 const RESTORE_DEADLINE_MS = 25 * 60_000;
-/** Holds the step's claim while the VM runs a checkpoint command. */
+/** Holds the step's claim while the small save comes back, 90 seconds at most, and the worker gets its sign-in. */
 const SMALL_RESTORE_LEASE_MS = 4 * 60_000;
+/** Holds the step's claim while the VM runs a checkpoint command. */
 const CHECKPOINT_LEASE_MS = (CLOUD_V2_CHECKPOINT_SECONDS + 120) * 1000;
 /** GitHub answers while Boat boots the VM; never longer than this. */
 const BASE_COMMIT_MS = 3_000;
