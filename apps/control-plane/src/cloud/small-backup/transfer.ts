@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { openArchive, openList, sealArchive } from "./archive.js";
 import { captureBefore } from "./capture.js";
-import { withinBudget } from "./deadline.js";
+import { withinBudget, type Budget } from "./deadline.js";
 import type { SmallBackup, Source } from "./format.js";
 import { check } from "./git.js";
 import { bestPrior, expiresAfterUse, hasGaps, type Saves } from "./retention.js";
@@ -62,48 +62,53 @@ export async function readSmallBackup(service: BackupService, access: Access): P
 
 export async function writeSmallBackup(service: BackupService, options: Options) {
   if (!options.enabled || !options.supported) return "skipped";
-  return withinBudget(options.wake, async budget => {
-    const session = service(options.access, budget, options.stop);
-    const snapshot = await session.snapshot();
-    const save = await captureBefore(options.sources, options.projectRoot, budget);
-    const compareUntil = performance.now() + COMPARISON_LIMIT;
-    async function compare(object: string) {
-      const remaining = Math.ceil(compareUntil - performance.now());
-      if (remaining <= 0) return undefined;
-      try {
-        return await withinBudget(budget.signal, read =>
-          download(service(options.access, read, options.stop), object, "list"), remaining);
-      } catch {
-        // A missing object or retired key must not poison later stops.
-        // The time limit, access and stop claim still apply to this write.
-        await session.recheck(snapshot);
-        return undefined;
-      }
-    }
-    let keep: string | undefined;
-    if (snapshot.latest) {
-      const latest = await compare(snapshot.latest);
-      if (latest?.fingerprint === save.fingerprint) {
-        await session.finish(snapshot);
-        return "unchanged";
-      }
-      if (hasGaps(save)) {
-        const older = snapshot.older ? await compare(snapshot.older) : undefined;
-        const selected = bestPrior(save, latest, older);
-        if (selected) keep = selected === latest ? snapshot.latest : snapshot.older;
-        else if (!latest) keep = snapshot.latest;
-      }
-    }
-    const ticket = await session.begin(snapshot);
+  return withinBudget(options.wake, budget => writeOnMachine(
+    read => service(options.access, read, options.stop), options, budget));
+}
+
+export async function writeOnMachine(connect: (read: Budget) => Session, options: Pick<Options, "sources" | "projectRoot">,
+  budget: Budget, measured?: (omitted: number) => void) {
+  const session = connect(budget);
+  const snapshot = await session.snapshot();
+  const save = await captureBefore(options.sources, options.projectRoot, budget);
+  measured?.(save.omitted.length);
+  const compareUntil = performance.now() + COMPARISON_LIMIT;
+  async function compare(object: string) {
+    const remaining = Math.ceil(compareUntil - performance.now());
+    if (remaining <= 0) return undefined;
     try {
-      const bytes = sealArchive(save, ticket.address, ticket.key);
-      // Verify the exact representation before the service confirms the
-      // stored ciphertext. A writer/reader mismatch cannot displace a save.
-      check((await openArchive(bytes, ticket.address, ticket.key)).fingerprint === save.fingerprint);
-      const upload = ticket.prepare({ size: bytes.length, listBytes: bytes.readUInt32BE(), digest: digest(bytes) }, keep);
-      await upload.put(bytes);
-      await upload.confirm();
-    } finally { ticket.key.fill(0); }
-    return "saved";
-  });
+      return await withinBudget(budget.signal, read =>
+        download(connect(read), object, "list"), remaining);
+    } catch {
+      // A missing object or retired key must not poison later stops.
+      // The time limit, access and stop claim still apply to this write.
+      await session.recheck(snapshot);
+      return undefined;
+    }
+  }
+  let keep: string | undefined;
+  if (snapshot.latest) {
+    const latest = await compare(snapshot.latest);
+    if (latest?.fingerprint === save.fingerprint) {
+      await session.finish(snapshot);
+      return "unchanged";
+    }
+    if (hasGaps(save)) {
+      const older = snapshot.older ? await compare(snapshot.older) : undefined;
+      const selected = bestPrior(save, latest, older);
+      if (selected) keep = selected === latest ? snapshot.latest : snapshot.older;
+      else if (!latest) keep = snapshot.latest;
+    }
+  }
+  const ticket = await session.begin(snapshot);
+  try {
+    const bytes = sealArchive(save, ticket.address, ticket.key);
+    // Verify the exact representation before the service confirms the
+    // stored ciphertext. A writer/reader mismatch cannot displace a save.
+    check((await openArchive(bytes, ticket.address, ticket.key)).fingerprint === save.fingerprint);
+    const upload = ticket.prepare({ size: bytes.length, listBytes: bytes.readUInt32BE(), digest: digest(bytes) }, keep);
+    await upload.put(bytes);
+    await upload.confirm();
+  } finally { ticket.key.fill(0); }
+  return "saved";
 }

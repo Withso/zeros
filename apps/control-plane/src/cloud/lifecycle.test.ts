@@ -58,7 +58,7 @@ const vmCommand = (f: { compute: CloudV2Compute }, marker: string) => vi.mocked(
 
 function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], options: { fastWake?: boolean; starts?: CloudV2LifecycleDeps["starts"]; portKeyVersion?: number; assertExecution?: CloudV2LifecycleDeps["assertExecution"]; sleep?: (ms: number) => Promise<void>; snapshot?: string | null; prune?: string[]; stock?: true; checkout?: true; idle?: CloudV2Workspace[]; stopIdle?: CloudV2LifecycleDeps["stopIdle"]; timing?: CloudV2LifecycleDeps["timing"]; now?: () => number;
   checkpoints?: ReturnType<typeof checkpointsFake>; remoteHead?: CloudV2LifecycleDeps["remoteHead"]; githubToken?: CloudV2LifecycleDeps["githubToken"]; uploadHorizon?: string;
-  retention?: boolean; checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
+  smallBackup?: CloudV2LifecycleDeps["smallBackup"]; smallRestore?: CloudV2LifecycleDeps["smallRestore"]; retention?: boolean; checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
   installedRuntime?: CloudV2LifecycleDeps["installedRuntime"];
   runtimeForWorkspace?: CloudV2LifecycleDeps["runtimeForWorkspace"]; bootEnv?: CloudV2LifecycleDeps["bootEnv"]; builds?: CloudV2LifecycleDeps["builds"]; recovery?: CloudV2LifecycleDeps["recovery"];
   authorizeWorkspace?: CloudV2LifecycleDeps["authorizeWorkspace"]; resolvePendingSource?: CloudV2LifecycleDeps["resolvePendingSource"]; previousRuntimeSha256?: string; commandWaits?: CloudV2LifecycleDeps["commandWaits"]; logs?: true;
@@ -154,6 +154,8 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
     ...(options.starts ? { starts: options.starts } : {}),
     ...(options.portKeyVersion ? { portKeyVersion: options.portKeyVersion } : {}), ...(options.assertExecution ? { assertExecution: options.assertExecution } : {}),
     ...(options.retention ? { retention: true } : {}),
+    ...(options.smallBackup ? { smallBackup: options.smallBackup } : {}),
+    ...(options.smallRestore ? { smallRestore: options.smallRestore } : {}),
     ...(options.checkpointRetry ? { checkpointRetry: true } : {}),
     ...(options.checkpointRetry || options.logs ? { logger: { warn: (line: string) => logs.warn.push(line), error: (line: string) => logs.error.push(line) } } : {}),
     ...(options.timing ? { timing: options.timing } : {}),
@@ -448,6 +450,70 @@ describe("cloud v2 lifecycle", () => {
     await f.lifecycle.tick();
     expect(f.store.workspaceImage).toHaveBeenCalledWith(w.id);
     expect(f.compute.create).toHaveBeenCalledWith(expect.objectContaining({ from: "cv2-alpha-org-1" }));
+  });
+
+  it("keeps the checkpoint authoritative when the optional save fails between it and the stop fence", async () => {
+    const smallBackup = vi.fn(async () => { throw new Error("unavailable"); });
+    const f = setup([workspace("stopping", { boatSandboxId: "bx_abc1" })], { checkpoints: checkpointsFake(), smallBackup });
+    vmCommands(f);
+    await f.lifecycle.tick();
+    expect(smallBackup).toHaveBeenCalledOnce();
+    expect(f.store.saveCheckpoint).toHaveBeenCalledBefore(smallBackup);
+    expect(smallBackup).toHaveBeenCalledBefore(vi.mocked(f.store.stopCurrent));
+    expect(f.compute.stop).toHaveBeenCalledOnce();
+    expect(f.store.transition).toHaveBeenCalledWith(WS, ["stopping"], "stopped", expect.objectContaining({ revoke: true }));
+  });
+
+  describe("a small save after the machine is gone", () => {
+    function lost(way: "an earlier backup" | "GitHub", smallRestore: CloudV2LifecycleDeps["smallRestore"]) {
+      const f = setup([workspace("starting", { boatSandboxId: "bx_gone", ...(way === "GitHub" ? {} : { checkpoint: SAVED }) })],
+        { retention: true, checkpoints: checkpointsFake(), prepareRepository: async () => {}, smallRestore } as never);
+      Object.assign(f.store, { pinRestoreImage: vi.fn(async () => ({ from: "bx_image", prune: [], checkout: false })), workspaceBranches: vi.fn(async () => []), replaceLostSandbox: vi.fn(async () => true) });
+      vi.mocked(f.compute.resume).mockRejectedValue(new BoatSnapshotExpiredError());
+      vi.mocked(f.compute.inspect).mockResolvedValue({ name: null, state: "archived", snapshotAvailable: false });
+      vmCommands(f);
+      return f;
+    }
+    const signIn = (f: ReturnType<typeof setup>) => vi.mocked(f.compute.exec).mock.calls.findIndex(([, command]) => command.includes(Buffer.from(token).toString("base64")));
+    it.each(["an earlier backup", "GitHub"] as const)("comes back after %s and before the worker's sign-in", async way => {
+      let before = -1;
+      const smallRestore = vi.fn(async () => { before = vi.mocked(f.compute.exec).mock.calls.length; expect(signIn(f)).toBe(-1); });
+      const f = lost(way, smallRestore);
+      await f.lifecycle.tick();
+      expect(smallRestore).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: WS }), "bx_new1", expect.stringMatching(/^[0-9a-f]{64}$/));
+      expect(signIn(f)).toBeGreaterThanOrEqual(before);
+      const replaced = way === "GitHub" ? (f.store as unknown as { replaceLostSandbox: ReturnType<typeof vi.fn> }).replaceLostSandbox : vi.mocked(f.store.finishRestore);
+      expect(replaced).toHaveBeenCalledBefore(smallRestore);
+    });
+    it.each(["an earlier backup", "GitHub"] as const)("never stops the wake with %s when it can't come back", async way => {
+      const f = lost(way, async () => { throw new Error("unavailable"); });
+      await f.lifecycle.tick();
+      expect(signIn(f)).toBeGreaterThan(-1);
+      expect(f.store.transition).not.toHaveBeenCalled();
+    });
+    it("is asked for again on a machine that is still waiting for it, and never on an ordinary wake", async () => {
+      const smallRestore = vi.fn(async () => {});
+      const waiting = setup([workspace("starting", { boatSandboxId: "bx_same", smallRestoreDue: true })], { retention: true, smallRestore });
+      vmCommands(waiting);
+      await waiting.lifecycle.tick();
+      expect(smallRestore).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: WS }), "bx_same", expect.any(String));
+      const ordinary = setup([workspace("starting", { boatSandboxId: "bx_same", checkpoint: SAVED })], { retention: true, checkpoints: checkpointsFake(), smallRestore });
+      vmCommands(ordinary);
+      await ordinary.lifecycle.tick();
+      expect(signIn(ordinary)).toBeGreaterThan(-1);
+      expect(smallRestore).toHaveBeenCalledOnce();
+    });
+  });
+
+  it.each([true, false])("only adds a retention save after verified shutdown (%s)", async off => {
+    const smallBackup = vi.fn(async () => {});
+    const f = setup([workspace("stopping", { boatSandboxId: "bx_abc1" })], { retention: true, smallBackup, checkpoints: checkpointsFake() });
+    vi.mocked(f.compute.exec).mockImplementation(async () => ({ exitCode: 0, timedOut: false,
+      stdout: "zeros-worker-unit enabled=disabled active=" + (off ? "inactive" : "active") }));
+    await f.lifecycle.tick();
+    expect(smallBackup).toHaveBeenCalledTimes(off ? 1 : 0);
+    expect(f.store.saveCheckpoint).not.toHaveBeenCalled();
+    expect(f.compute.stop).toHaveBeenCalledOnce();
   });
 
   it("saves a checkpoint after the worker stops and before Boat stops the VM, then retires older ones", async () => {
@@ -1477,6 +1543,7 @@ describe("cloud v2 lifecycle", () => {
       ["a restore is under way", { ...on, checkpoints: true }, { restorePending: true, restoreAttempt: PENDING, restoreCreate: RECORDED, checkpoint: SAVED }],
       ["it moves to another way of working", on, { executionTransitionId: "77777777-7777-4777-8777-777777777777" }],
       ["a recovery owns the start", on, { recoveryAttemptId: "88888888-8888-4888-8888-888888888888" }],
+      ["a small save still has to come back", on, { smallRestoreDue: true }],
       ["an earlier try of this start failed", on, { attempts: 2 }],
     ] as [string, Record<string, unknown>, Record<string, unknown>][])("keeps the two commands and the question for the address when %s", async (_name, options, extra) => {
       const f = setup([workspace("starting", { ...woken, ...extra } as never)], { ...options, ...(options.checkpoints ? { checkpoints: checkpointsFake() } : {}),

@@ -328,6 +328,8 @@ export type CloudV2LifecycleWorkspace = CloudV2Workspace & {
   /** Retention S3: this stop's machine was scrubbed at its archived wake; 'backup' means an open restores the
    * checkout's environment files from the backup before the worker starts. */
   archiveScrub?: "backup" | "clean" | "partial";
+  /** This machine took a lost one's place, and the small save has not come back to it yet. */
+  smallRestoreDue?: true;
 };
 /** `from` is null for Boat's stock image; `prune` lists the other recipe
  * checkouts a v3 image starts with. */
@@ -416,7 +418,14 @@ type LifecycleRow = Row & {
   worker_off_verified_generation?: string | null;
   maintenance_attempt?: string | null; maintenance_phase?: "waking" | "adopting" | "stopping" | null; maintenance_started_at?: Date | null;
   archive_scrub?: "backup" | "clean" | "partial" | null; archive_scrubbed_generation?: string | null;
+  small_restore_tries?: number | null;
 };
+/** After these the save stays where it is until it expires, but wakes stop waiting for it. */
+export const SMALL_RESTORE_TRIES = 3;
+/** Written with every new machine that takes a lost one's place: a small save that is still there has to come back to it
+ * (small-backup/wake.ts). $1 is the workspace. */
+const SMALL_RESTORE_DUE = `small_restore_tries=CASE WHEN EXISTS (SELECT 1 FROM cloud_v2_small_backups s
+  WHERE s.live_workspace_id=$1 AND s.state='latest' AND s.expires_at>clock_timestamp()) THEN 0 END`;
 /** C4: how many submodules a workspace fetched, read inside the statement that loads it for the lifecycle, so its stop,
  * backup and restore read their checkouts only when there are some: a workspace without any costs no query for them.
  * `table` names the workspace row in that statement. */
@@ -427,7 +436,7 @@ const LIFECYCLE_COLUMNS = `${COLUMNS}, start_requested_at, lease_renewed_at, bas
   stop_generation, checkpoint_stop_generation,
   checkpoint_object, checkpoint_key, checkpoint_sha256, checkpoint_bytes, checkpoint_reuse, checkpoint_retry_fork,
   backup_probe, backup_probe_generation, worker_off_unverified_at, worker_off_verified_generation,
-  maintenance_attempt, maintenance_phase, maintenance_started_at, archive_scrub, archive_scrubbed_generation, base_ready_at`;
+  maintenance_attempt, maintenance_phase, maintenance_started_at, archive_scrub, archive_scrubbed_generation, base_ready_at, small_restore_tries`;
 type RetryRow = LifecycleRow & { retry_stopped_at: Date; checkpoint_retry_generation: string; checkpoint_retry_attempts: number; checkpoint_retry_exhausted_at: Date | null };
 
 function uploadHorizon(uploads: Record<string, string>): string | null {
@@ -488,7 +497,8 @@ export function cloudV2LifecycleWorkspaceFromRow(row: LifecycleRow): CloudV2Life
       ? { workerOffUnverified: true as const } : {}),
     ...(row.maintenance_attempt && row.maintenance_phase && row.maintenance_started_at
       ? { maintenance: { attempt: row.maintenance_attempt, phase: row.maintenance_phase, startedAt: row.maintenance_started_at.toISOString() } } : {}),
-    ...(row.archive_scrub && row.archive_scrubbed_generation === row.stop_generation ? { archiveScrub: row.archive_scrub } : {}) };
+    ...(row.archive_scrub && row.archive_scrubbed_generation === row.stop_generation ? { archiveScrub: row.archive_scrub } : {}),
+    ...(typeof row.small_restore_tries === "number" && row.small_restore_tries < SMALL_RESTORE_TRIES ? { smallRestoreDue: true as const } : {}) };
 }
 const lifecycleWorkspace = cloudV2LifecycleWorkspaceFromRow;
 
@@ -2628,7 +2638,7 @@ export class CloudV2Store {
   async replaceSandbox(id: string, attempt: string, sandboxId: string, renewedAt: Date): Promise<CloudV2WorkspaceState | null> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ state: CloudV2WorkspaceState }>(
       `UPDATE cloud_v2_workspaces SET boat_sandbox_id=$3, lease_renewed_at=$4, worker_route_url=NULL, worker_port_token=NULL,
-         ready_copy_restore_sandbox_id=NULL, ready_copy_restore_empty_repository_ids=NULL
+         ready_copy_restore_sandbox_id=NULL, ready_copy_restore_empty_repository_ids=NULL, ${SMALL_RESTORE_DUE}
        WHERE id=$1 AND restore_attempt=$2 AND restore_pending AND boat_sandbox_id IS NULL AND state<>'deleted'
          AND NOT EXISTS (SELECT 1 FROM cloud_v2_kept_machines WHERE workspace_id=$1 AND sandbox_id=$3) RETURNING state`,
       [id, attempt, sandboxId, renewedAt]));
@@ -3077,7 +3087,7 @@ export class CloudV2Store {
         `UPDATE cloud_v2_workspaces SET boat_sandbox_id=$2, lease_renewed_at=$3,
            worker_route_url=NULL, worker_port_token=NULL, worker_token_hash=NULL, worker_boot_id=NULL,
            ready_copy_restore_sandbox_id=CASE WHEN $4::text[] IS NOT NULL THEN $2 ELSE NULL END,
-           ready_copy_restore_empty_repository_ids=$4::text[],
+           ready_copy_restore_empty_repository_ids=$4::text[], ${SMALL_RESTORE_DUE},
            lost_work_restored=CASE WHEN $5 THEN lost_work_restored ELSE 'none' END,
            lost_work_since=CASE WHEN $5 THEN lost_work_since ELSE coalesce(stopped_at, updated_at) END
          WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM cloud_v2_kept_machines WHERE workspace_id=$1 AND sandbox_id=$2)`,

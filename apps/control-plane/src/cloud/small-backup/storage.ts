@@ -9,10 +9,10 @@ import { expiresAfterUse } from "./retention.js";
 
 export type Access = { workspace: string; accessEpoch: string };
 export type Stop = { machine: string; generation: string; attempt: string };
-type Receipt = { size: number; listBytes: number; digest: string };
-type Pointer = Address & Receipt & { envelope: Envelope };
+export type Receipt = { size: number; listBytes: number; digest: string };
+export type Pointer = Address & Receipt & { envelope: Envelope };
 type UploadHeaders = { IfNoneMatch: "*"; ChecksumSHA256?: string };
-type Snapshot = { latest: string | undefined; older: string | undefined; lastUse: number };
+export type Snapshot = { latest: string | undefined; older: string | undefined; lastUse: number };
 export type Row = Access & {
   authorized: boolean; deleted?: boolean; wakeWaiting?: boolean; lastUse: number; stop?: Stop;
   pending?: Address; publishedAttempt?: string;
@@ -33,7 +33,7 @@ export interface Storage {
   remove(object: string): Promise<void>;
 }
 
-function validate({ size, listBytes, digest }: Receipt) {
+export function validate({ size, listBytes, digest }: Receipt) {
   check(Number.isInteger(size) && size > FRAME_BYTES && size <= WORKSPACE_LIMIT);
   check(Number.isInteger(listBytes) && listBytes > 72 && listBytes < size - 28);
   check(/^[a-f0-9]{64}$/.test(digest));

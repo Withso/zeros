@@ -74,7 +74,7 @@ it.each(["alpha", "production"])("ignores all retired settings in %s, including 
     authEventsTopic: true, authEventsTopicQuietRenewal: true, securityEventScopedWakes: true,
     remoteMachines: { manyDevices: true, everyone: true, countUsage: true, slowUsage: true },
     cloudV2: {
-      retention: true, ageRemoval: false, smallBackup: false, fastWake: true, sleepRules: true, installedRuntimes: true,
+      retention: true, ageRemoval: false, smallBackup: true, fastWake: true, sleepRules: true, installedRuntimes: true,
       cleanMachines: true, largeMachines: "plan", botsEnabled: true, readyCopies: true, sharedBaseOverride: null,
       readyCopyVerifyFork: false, executionAuthCache: "off", providerStopRecovery: "observe", runtimeLiveUpdates: false,
       teamOwnership: true, actingUserDefault: false, agentProgress: true, agentHandovers: true, agentHandoverResults: true,

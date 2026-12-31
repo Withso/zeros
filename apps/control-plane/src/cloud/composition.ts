@@ -96,6 +96,10 @@ import { CLOUD_V2_LIFECYCLE_NEXT_DUE_MS, CloudV2Store, cloudV2SandboxUnclaimed, 
 import { CloudV2WorkerSigner } from "./worker-auth.js";
 import { openPortToken, sealPortToken } from "./worker-port-token.js";
 import { workerReroute, workerRouteQuestion } from "./worker-reroute.js";
+import { SmallBackupStops } from "./small-backup/stop-store.js";
+import { smallBackupRequests, signedObjects } from "./small-backup/requests.js";
+import { BACKUP_WAKE_CHANNEL, StopBackups } from "./small-backup/stop.js";
+import { SmallBackupWakes, WakeRestores } from "./small-backup/wake.js";
 import type { CloudV2WorkerRouteDeps } from "./worker-routes.js";
 import { cloudV2PreviewResourceScope, cloudV2ResourceOwner, cloudV2SandboxName } from "./resource-names.js";
 import { CloudV2PromptSignals } from "./prompt-signals.js";
@@ -261,6 +265,15 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(largeMachines ? { largeMachines: largeMachines === "plan" ? machineSizeByPlan(pool) : largeMachines } : {}),
     ...(deletions ? { recordDeletion: (op, machine) => deletions.record(op, machine) } : {}),
     unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
+  // Preview storage is scoped to v1 checkpoints. It cannot grant this separate namespace.
+  const backups = v2.smallBackup === true && !preview && !("credentialProvider" in v2.runtime.store)
+    ? { store: new SmallBackupStops(pool), objects: signedObjects(v2.runtime.store) } : undefined;
+  const savesSmall = async (pin: string, signal?: AbortSignal) => (await readInstalledRuntimeCapabilities(pin, v2.runtime.store, undefined, signal))
+    ?.features.includes("small-backup-v2") === true;
+  const stopBackups = roles.lifecycle && backups ? new StopBackups(backups.store, compute.exec.bind(compute), v2.apiUrl,
+    savesSmall, line => console.info(line)) : undefined;
+  const wakeRestores = roles.lifecycle && backups ? new WakeRestores(new SmallBackupWakes(pool), backups.objects, keys, compute.execLong.bind(compute),
+    savesSmall, line => console.info(line)) : undefined;
   const machineSizes = roles.lifecycle && largeMachines ? new CloudMachineSizes(pool, compute, largeMachines) : undefined;
   const apiCredentials = new CloudApiCredentials(pool), apiTokens = new CloudWorkspaceApiTokens(pool, keys);
   const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool, { signIn: v2.deviceEventsPush === true,
@@ -896,7 +909,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Every instance answers worker pulls from its own barrier; its scans run only while workers pull it (at most one per 5 s).
   const authorityBarrier = new AuthorityBarrier(pool, undefined, console);
   const authorityPull = new AuthorityPull(pool, authorityBarrier, v2.agentProgress);
-  const workers: CloudV2WorkerRouteDeps = { compute, ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, githubWorkerToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
+  const workers: CloudV2WorkerRouteDeps = {
+    ...(backups ? { smallBackup: smallBackupRequests(backups.store, backups.objects, keys) } : {}),
+    compute, ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, githubWorkerToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
     ...(routes.bots?.conversations && v2.promptOutbox ? { botConversations: routes.bots.conversations } : {}),
     starts,
     helloTransaction: work => withSystemTx(pool, work),
@@ -1337,6 +1352,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       ...(readyCopies ? { restoreSource: readyCopyRestoreSource(readyCopies) } : {}) } : {}),
     publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true, sealPortToken: (token, id) => sealPortToken(token, id, keys),
     stopWorker: workspace => connections!.stopWorkspace(workspace),
+    ...(stopBackups ? { smallBackup: async (workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void> => {
+      if (lifecycleChanges?.healthy()) await stopBackups.run(workspace, sandboxId);
+    }, reportSmallBackups: () => stopBackups.report() } : {}),
+    ...(wakeRestores ? { smallRestore: (workspace: CloudV2LifecycleWorkspace, sandboxId: string, pin: string) => wakeRestores.run(workspace, sandboxId, pin) } : {}),
     bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl,
       CLOUD_V2_RUNTIME_SHA256: (selected ?? await runtimeForWorkspace(workspace)).sha256, ZEROS_WORKSPACE_ID: workspace.id,
       CLOUD_V2_LINK_SCHEME: workerLinkScheme(config.deploymentChannel) }),
@@ -1369,13 +1388,15 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Lifecycle rows notify on change; a notice's sweep probes which categories are due. Reconnecting sweeps every
   // category once, covering any notice lost meanwhile; the shared LISTEN session carries the channel.
   const lifecycleChanges = lifecycle ? postgresNotificationSubscription(listenerPool, {
-    channels: [CLOUD_V2_LIFECYCLE_CHANNEL, RECOVERY_CHANNEL, START_CHANNEL],
+    channels: [CLOUD_V2_LIFECYCLE_CHANNEL, RECOVERY_CHANNEL, START_CHANNEL, ...(stopBackups ? [BACKUP_WAKE_CHANNEL] : [])],
     onReady: () => { lifecycle.wake(); recovery?.wake(); void starts.reconnect(); },
     // Event scheduling: recovery's scan at rest trusts this session, so it must be proven to hear (deliveryProof); losing
     // proof or the session returns that scan to each minute, and proof returning replays through onReady.
-    ...(config.workerEventScheduling ? { deliveryProof: { pool }, onDisconnect: () => recovery?.wake() } : {}),
+    ...(config.workerEventScheduling ? { deliveryProof: { pool } } : {}),
+    onDisconnect: () => { if (config.workerEventScheduling) recovery?.wake(); stopBackups?.disconnect(); },
     onNotification: notice => {
-      if (notice.channel === START_CHANNEL) starts.notice(notice.payload);
+      if (notice.channel === BACKUP_WAKE_CHANNEL) stopBackups?.wake(notice.payload ?? "");
+      else if (notice.channel === START_CHANNEL) starts.notice(notice.payload);
       else if (notice.channel === RECOVERY_CHANNEL) recovery?.wake();
       else lifecycle.notice();
     },
