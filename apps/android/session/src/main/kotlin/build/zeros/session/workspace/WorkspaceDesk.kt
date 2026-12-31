@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import build.zeros.core.Workspace
+import build.zeros.core.changes.Checkout
 import build.zeros.core.changes.TurnChanges
 import build.zeros.core.changes.TurnChangesReader
 import build.zeros.core.changes.checkoutFor
@@ -46,6 +47,7 @@ import build.zeros.core.home.hasOpenTurn
 import build.zeros.core.live.LiveState
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
+import build.zeros.core.pulls.PullRequestDetails
 import build.zeros.core.pulls.PullRequestFix
 import build.zeros.core.pulls.PullRequestPageState
 import build.zeros.core.pulls.pullRequestPlace
@@ -475,12 +477,14 @@ public class WorkspaceDesk internal constructor(
         }
     }
 
-    internal val canFix: Boolean
-        get() {
-            val room = sessions.current ?: return false
-            return !room.isClosed && (!room.isNew || room.last != null || room.agent != null) &&
-                requests.send != null && rights?.mayWrite == true
+    internal fun fixCheckout(pull: PullRequestDetails?): Checkout? {
+        if (pull?.fix == null || pull.inMergeQueue || requests.send == null || rights?.mayWrite != true) return null
+        val room = sessions.current ?: return null
+        if (room.isClosed || (room.isNew && room.last == null && room.agent == null)) return null
+        return workspace?.checkoutFor(pull.repository)?.takeIf {
+            it.branch == pull.branch && it.baseBranch == pull.base
         }
+    }
 
     internal fun fix(
         page: ReviewPage,
@@ -492,20 +496,19 @@ public class WorkspaceDesk internal constructor(
             rooms.state.value.current
                 ?.takeUnless { it.isClosed } ?: return
         val seen = page.state.value.pull ?: return
-        if (seen.fix !== fix || !canFix || isAgentWorking || page.state.value.isLoading) return
+        if (seen.fix !== fix || isAgentWorking || page.state.value.isLoading) return
         val repository = seen.repository
-        val checkout = workspace?.checkoutFor(repository) ?: return
-        if (checkout.branch != seen.branch || checkout.baseBranch != seen.base) return
+        val checkout = fixCheckout(seen) ?: return
         val several = workspace?.repositories.orEmpty().size > 1
 
         fun current(): Boolean {
             val state = page.state.value
+            val latest = state.pull ?: return false
             val session = rooms.state.value.current
             return around.pullRequests.value[repository.lowercase()] === page &&
-                !state.isViewOnly && !state.isMissed && state.failure == null &&
-                state.pull?.revision == seen.revision && state.pull?.fix == fix &&
-                state.pull?.inMergeQueue == false && session?.id == room.id && !session.isClosed &&
-                !session.isAtWork && rights?.mayWrite == true && !isAgentWorking && requests.send != null
+                !state.isViewOnly && !state.isMissed && !state.isLoading && state.failure == null &&
+                latest.revision == seen.revision && latest.fix == fix && fixCheckout(latest) == checkout &&
+                session?.id == room.id && !session.isClosed && !session.isAtWork && !isAgentWorking
         }
 
         closeAll()

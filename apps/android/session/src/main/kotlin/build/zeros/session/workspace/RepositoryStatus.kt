@@ -181,7 +181,7 @@ private fun WorkspaceDesk.RepositoryRows(
             )
         }
 
-        fix != null && !pull.inMergeQueue && canFix -> {
+        fix != null && fixCheckout(pull) != null -> {
             StatusButton(stringResource(if (pull.hasConflicts) R.string.status_resolve else R.string.status_fix), {
                 this@RepositoryRows.fix(row.page, fix)
             }, quiet = true, enabled = !state.isLoading)
