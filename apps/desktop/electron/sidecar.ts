@@ -1,4 +1,5 @@
 import { DATA_PROBLEM_MESSAGE, parseDataProblem, type DataProblem } from "../shared/data-problem";
+import { isLocalAgentNotice, type LocalAgentNotice } from "../shared/notify-user";
 import { ENGINE_DEBUG_MESSAGE, FAILED_CHECKS_MESSAGE } from "../shared/failed-checks";
 import { appendLogRecord } from "./log-store";
 import { isMacMessage } from "../shared/mac-access";
@@ -137,6 +138,12 @@ let macControl: ((message: unknown) => void) | undefined;
 let macAttached: (() => void) | undefined;
 let handoverRequest: ((message: unknown) => void) | undefined;
 let handoverWrite: ((line: string) => boolean) | undefined;
+let agentNotice: ((notice: LocalAgentNotice) => void) | undefined;
+export function onLocalAgentNotice(receive: (notice: LocalAgentNotice) => void): void { agentNotice = receive; }
+
+let engineActivity: ((agents: EngineAgents | null) => void) | undefined;
+export function onEngineActivity(receive: (agents: EngineAgents | null) => void): void { engineActivity = receive; }
+
 let failedChecks: ((message: unknown) => void) | undefined;
 /** The engine reads pull requests also with no window; main tells the person. */
 export function onFailedChecks(receive: (message: unknown) => void): void { failedChecks = receive; }
@@ -745,6 +752,7 @@ async function killCurrentChild(): Promise<void> {
   state.instance = null;
   state.localToken = null;
   state.healthActivity = null;
+  engineActivity?.(null);
   if (!current || current.killed) return;
   const pid = current.pid;
 
@@ -1529,6 +1537,10 @@ async function doSpawnEngine(
         if (currentMcpChild()) handoverRequest?.(controlValue);
         return;
       }
+      if (isLocalAgentNotice(controlValue)) {
+        if (currentMcpChild()) agentNotice?.(controlValue);
+        return;
+      }
       if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === FAILED_CHECKS_MESSAGE) {
         failedChecks?.(controlValue);
         return;
@@ -1542,6 +1554,7 @@ async function doSpawnEngine(
         state.instance !== null &&
         healthActivity.recordHeartbeat(controlValue, state.instance)
       ) {
+        engineActivity?.(healthActivity.agents());
         return;
       }
       if (
@@ -1668,6 +1681,7 @@ async function doSpawnEngine(
     if (state.child === child) {
       retireStoppedProfile(state, independentEngine, code);
       state.child = null;
+      engineActivity?.(null);
     }
     console.log(`[Zeros] engine exited code=${code} signal=${signal ?? ""}`);
     // Report genuine engine crashes to the renderer for PostHog error
@@ -1782,6 +1796,7 @@ export function shutdown(): void {
   state.instance = null;
   state.localToken = null;
   state.healthActivity = null;
+  engineActivity?.(null);
   state.root = null;
 }
 

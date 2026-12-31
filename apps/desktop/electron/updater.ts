@@ -76,7 +76,7 @@ type UpdaterStatusState =
       total?: number;
     }
   /** `installing`: the person chose Restart and the install is under way. */
-  | { kind: "ready"; version: string; installing?: true; onlyByHand?: true }
+  | { kind: "ready"; version: string; installing?: true; onlyByHand?: true; agentsWorking?: true }
   | { kind: "error"; message: string };
 
 export type UpdaterStatusSnapshot = UpdaterStatusState & { revision: number; required?: ClientUpgradeRequired };
@@ -222,7 +222,16 @@ export function parseFeedVersion(metadata: string): string | null {
   return (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").trim() || null;
 }
 
+let agentsWorking = false;
+export function setUpdateAgentsWorking(working: boolean): void {
+  if (agentsWorking === working) return;
+  agentsWorking = working;
+  if (currentStatus.kind === "ready" && !currentStatus.installing)
+    publish({ kind: "ready", version: currentStatus.version });
+}
+
 function publish(status: UpdaterStatusState): void {
+  if (status.kind === "ready" && agentsWorking) status = { ...status, agentsWorking };
   if (status.kind === "ready" && onlyByHand) status = { ...status, onlyByHand };
   currentStatus = { ...status, revision: ++statusRevision, ...(requiredUpgrade ? { required: requiredUpgrade } : {}) };
   emitEvent("updater-status", currentStatus);
@@ -801,6 +810,7 @@ export const updaterCheck: CommandHandler = async () => {
 export const updaterInstall: CommandHandler = async (args) => {
   if (args.requireReady !== undefined && typeof args.requireReady !== "boolean") throw new Error("Invalid update restart request");
   if (!updaterEnabled()) return;
+  if (args.whenIdle === true && agentsWorking) return;
   logRestartChosen();
   if (!updateDownloaded && (requiredUpgrade || args.requireReady === true)) throw new Error("The update must be staged before restarting");
   if (updateDownloaded && requiredUpgrade?.minimumVersion && isVersionNewer(requiredUpgrade.minimumVersion, stagedVersion)) throw new Error("A compatible update must be staged before restarting");

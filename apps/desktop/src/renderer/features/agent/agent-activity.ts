@@ -1,3 +1,4 @@
+import { isFailedTurnStop } from "../../../../shared/local-agent-alerts";
 import type { AgentMessage, AgentSessionState } from "./use-agent-session";
 import { agentFamily } from "./model-catalog";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
@@ -40,7 +41,7 @@ export function coldClaudeOutcome(
 /** A continuation can supersede the foreground result without changing the session status. */
 export function chatTurnOutcome(slot: AgentSessionState): "failed" | "recovered" | undefined {
   const stop = slot.lastStopReason ?? cloudTurnEnding(slot)?.stopReason;
-  if (stop === "blocking_limit" || stop === "prompt_too_long") return "failed";
+  if (isFailedTurnStop(stop)) return "failed";
   const cold = slot.coldTurnOutcome;
   if (slot.transcriptState !== "resident" && cold && cold.turnId === slot.foregroundTurnId &&
       cold.executionId === (slot.executionId ?? slot.sessionId)) return cold.outcome;

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isLocalAgentNotice, type LocalAgentNotice } from "../../shared/notify-user";
 import { NOTIFY_USER_KINDS, type NotifyUserEvent } from "@zeros/protocol/notify-user";
 import type { LocalCommandApprovalView } from "../local-commands/service";
 
@@ -55,7 +56,7 @@ vi.mock("../notify-user/mac-permission", () => ({ macNotificationPermission: h.p
 vi.mock("../ipc/events", () => ({ emitEvent: vi.fn(), getMainWindow: () => h.window, showMainWindow: vi.fn() }));
 vi.mock("../ipc/router", () => ({ setCommand: (name: string, run: (args: Record<string, unknown>, event: unknown) => unknown) => { h.commands.set(name, run); } }));
 vi.mock("../ipc/commands/auth-session", () => ({
-  getSessionUserForMain: vi.fn(() => h.account ? { accountId: h.account, sessionId: `${h.account}-session` } : null),
+  getSessionUserForMain: vi.fn(() => h.account ? { accountId: h.account, sub: "subject-" + h.account, sessionId: `${h.account}-session` } : null),
   getValidAccessTokenForMain: vi.fn(),
   onBeforeMainSignOut: () => () => {},
   onMainAuthSessionChanged: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); },
@@ -339,6 +340,109 @@ it("drops an alert if the app switch is turned off during the permission request
   authorize("authorized");
   await Promise.resolve();
   await Promise.resolve();
+  expect(h.open).toEqual([]);
+  notify.dispose();
+});
+
+const local: LocalAgentNotice = { type: "agent.notice", subject: "subject-account-a", chatId: "chat", workspaceName: "Worktree",
+  chatTitle: "Fix login", turnId: "first", kind: "finished" };
+
+it("accepts only bounded Local notices with a known kind and a turn", () => {
+  expect(isLocalAgentNotice(local)).toBe(true);
+  for (const change of [{ type: "other" }, { kind: "other" }, { chatId: "" }, { turnId: 1 }, { subject: undefined }, { chatTitle: "x".repeat(4097) }])
+    expect(isLocalAgentNotice({ ...local, ...change })).toBe(false);
+});
+
+it("shows separate closed-window alerts for personal chats finishing together", async () => {
+  const notify = installNotifyUser();
+  try {
+    notify.localAgent(local);
+    notify.localAgent({ ...local, chatId: "other", turnId: "two" });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.open.map(n => n.id)).toEqual(["local:chat", "local:other"]);
+  } finally { notify.dispose(); }
+});
+
+it("groups closed-window helper finishes, keeps the first click and remembers the other turn after reopen", async () => {
+  const notify = installNotifyUser();
+  try {
+    const other = { ...local, chatId: "other", turnId: "two", agentStarted: true } as const;
+    notify.localAgent({ ...local, agentStarted: true });
+    notify.localAgent(other);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.open.map(n => n.id)).toEqual(["local:chat"]);
+    h.open[0]!.click!();
+    expect(takeOpen()).toEqual({ chatId: "chat" });
+    expect(await invoke("notify_user_agent", other)).toBe(false);
+  } finally { notify.dispose(); }
+});
+
+it("groups closed-window followed questions without hiding other questions or approvals", async () => {
+  const notify = installNotifyUser();
+  try {
+    for (const chatId of ["one", "two"]) {
+      notify.localAgent({ ...local, chatId, kind: "answer", agentStarted: true, followedQuestion: true });
+      notify.localAgent({ ...local, chatId: "ask-" + chatId, kind: "answer" });
+      notify.localAgent({ ...local, chatId: "approve-" + chatId, kind: "approval" });
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.open.map(n => n.id)).toEqual(["local:one", "local:ask-one", "local:approve-one", "local:ask-two", "local:approve-two"]);
+  } finally { notify.dispose(); }
+});
+
+it("names a closed-window failure once, even if the window reopens during the permission check", async () => {
+  const notify = installNotifyUser();
+  try {
+    const failed = { ...local, kind: "failed" } as const;
+    notify.localAgent(failed);
+    await invoke("notify_user_agent", failed);
+    expect(h.open.map(n => n.body)).toEqual(["Fix login · Agent failed"]);
+    h.window = null;
+    notify.localAgent(failed);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.open).toHaveLength(1);
+  } finally { notify.dispose(); }
+});
+
+it("hands a closed-window click back once and shares Local turns in both directions", async () => {
+  const notify = installNotifyUser();
+  notify.localAgent(local);
+  await vi.waitFor(() => expect(h.open).toHaveLength(1));
+  expect(h.open[0]).toMatchObject({ title: "Zeros · Worktree", body: "Fix login · Agent finished" });
+  h.open[0]!.click!();
+  expect(takeOpen()).toEqual({ chatId: "chat" });
+  expect(takeOpen()).toBeNull();
+  expect(await invoke("notify_user_agent", { ...local })).toBe(false);
+  const next = { ...local, turnId: "second", kind: "approval" } as const;
+  notify.localAgent(next);
+  expect(h.permission).toHaveBeenCalledOnce();
+  expect(await invoke("notify_user_agent", next)).toBe(true);
+  h.window = null;
+  notify.localAgent({ ...next, kind: "finished" });
+  notify.localAgent({ ...next, chatId: "other", kind: "answer" });
+  await vi.waitFor(() => expect(h.open).toHaveLength(3));
+  expect(h.open.map(item => item.body)).toEqual(["Fix login · Agent finished", "Fix login · Needs your approval", "Fix login · Has a question"]);
+  notify.dispose();
+});
+
+it("keeps Local notices private across account changes, permission checks and disabled alerts", async () => {
+  const notify = installNotifyUser();
+  notify.localAgent(local);
+  sessionChanged("account-b");
+  notify.localAgent(local);
+  sessionChanged(null);
+  notify.localAgent(local);
+  sessionChanged("account-a");
+  invoke("notify_user_enabled", { enabled: false });
+  h.window = null;
+  notify.localAgent(local);
+  expect(h.permission).toHaveBeenCalledOnce();
+  invoke("notify_user_enabled", { enabled: true });
+  h.window = null;
+  h.permission.mockResolvedValueOnce("denied");
+  notify.localAgent(local);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(h.permission).toHaveBeenCalledTimes(2);
   expect(h.open).toEqual([]);
   notify.dispose();
 });

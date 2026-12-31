@@ -1,6 +1,8 @@
 import { ArchiveLossSchema } from "@zeros/protocol/remote-archive";
 import { LOCAL_QUEUE_CAPABILITY } from "@zeros/protocol/messages";
 import { TERMINAL_COMMANDS_CAPABILITY, type TerminalCommandPart } from "@zeros/protocol/terminal-command";
+import { localAgentNotice } from "./local-agent-notice";
+import type { LocalAgentNotice } from "../../shared/notify-user";
 import { LocalRuntimeClocks } from "./agents/local-runtime-idle";
 import { pendingLocalNotifications } from "./db/local-orchestration";
 import { catalogModelName } from "./host/catalog-models";
@@ -18,7 +20,7 @@ import os from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
-import { localQuestionAlertAt } from "../../shared/local-agent-alerts";
+import { isFailedTurnStop, localQuestionAlertAt } from "../../shared/local-agent-alerts";
 import { handoverQuestion } from "../../shared/agent-handover";
 import { ENGINE_DEBUG_MESSAGE, FAILED_CHECKS_MESSAGE } from "../../shared/failed-checks";
 import { withFiles } from "../../shared/remote-attachment-contract";
@@ -452,6 +454,8 @@ interface PendingLocalPermission {
 
 /** Local renderer reloads preserve agent work; re-adoption uses this engine-owned record. */
 interface ActivePromptContext {
+  /** Captured on admission. A later desktop attachment can belong to someone else. */
+  noticeSubject?: string | null;
   waitedForSetup?: boolean;
   ownerSettled?: OwnerClaim["settled"];
   sessionId: string;
@@ -1849,9 +1853,11 @@ export class ZerosEngine {
       stopWhenIdle: true,
       publish: (frame) => {
         this.publishPrivateHostControl(`${JSON.stringify(frame)}\n`);
-        this.reportState();
+        this.reportState(frame.needsKeepAwake);
       },
       activeTurns: () => this.activeAgentExecutionCount(),
+      workingAgents: () => this.workingChatCount(),
+      needsKeepAwake: () => this.agentsNeedKeepAwake(),
     });
 
 
@@ -2775,14 +2781,22 @@ export class ZerosEngine {
     };
   }
 
-  private reportState(): void {
-    this.stateChanged?.({ attached: !!this.desktopWrite, working: this.agentsWorking() });
+  private reportState(working?: boolean): void {
+    this.stateChanged?.({ attached: !!this.desktopWrite, working: working ?? this.agentsNeedKeepAwake() });
   }
 
-  /** Unlike a turn that waits for its person and has nothing running in the background. */
-  private agentsWorking(): boolean {
-    return [...this.activeAgentExecutions()].some(id => !this.hasPendingAgentInteraction(id) ||
-      !!this.sessionLoadResponses.get(id)?.backgroundTasks?.tasks.length);
+  /** A parked turn still needs quit protection, but only independent work needs power. */
+  private agentsNeedKeepAwake(): boolean {
+    const running = this.promptedExecutions();
+    for (const [id, { backgroundTasks }] of this.sessionLoadResponses) {
+      if (!backgroundTasks || !this.sessionAgent.has(id)) continue;
+      if (backgroundTasks.tasks.length) return true;
+      if (backgroundTasks.activity?.state === "running") running.add(id);
+      // Claude can hold the parent turn open after its last visible task ends.
+      if (backgroundTasks.activity?.state === "idle" && this.sessionAgent.get(id) === "claude") running.delete(id);
+    }
+    for (const id of running) if (!this.hasPendingAgentInteraction(id)) return true;
+    return false;
   }
 
   /** No turn, request, terminal, setup or build would be lost by stopping now. */
@@ -5793,6 +5807,7 @@ export class ZerosEngine {
           // Leave interrupted rows for startup recovery unless the user already stopped them.
           const interruptedByExit = () => this.parentDeathExiting && !activePrompt.cancelledByUser;
           if (owner) activePrompt.ownerSettled = owner.claim.settled;
+          else if (client.kind === "local") activePrompt.noticeSubject = this.ownerAccountSub;
           this.activePromptContexts.set(msg.sessionId, activePrompt);
           // Snapshotting and prompt preparation are already accepted work.
           // Protect them before the first await, not only provider dispatch.
@@ -8607,10 +8622,7 @@ export class ZerosEngine {
   private canObserveBackgroundFiles(ctx: TurnSnapshotContext): boolean {
     return ![...this.sessionChat].some(([executionId, chatId]) => {
       if (executionId === ctx.sessionId) return false;
-      const background = this.sessionLoadResponses.get(executionId)?.backgroundTasks;
-      if (!this.activePromptContexts.has(executionId) && !background?.tasks.length &&
-          !background?.waiting && background?.activity?.state !== "running" &&
-          background?.activity?.state !== "requires_action") return false;
+      if (!this.activePromptContexts.has(executionId) && !this.hasBackgroundWork(executionId)) return false;
       const folder = getChatLocation(chatId)?.folder;
       if (!folder) return false;
       const relative = path.relative(ctx.root, folder);
@@ -9440,7 +9452,13 @@ export class ZerosEngine {
     if (state !== "running") this.designAgentActivity?.endExecution(prompt.sessionId);
     // Agents also change what no watcher reports (installed packages, ignored folders).
     if (state !== "running") void this.designFrameChanges?.verifyAll();
-    this.routeSessionScoped(prompt.sessionId, this.turnStateMessage(prompt, state, stopReason));
+    const message = this.turnStateMessage(prompt, state, stopReason);
+    this.routeSessionScoped(prompt.sessionId, message);
+    const { update } = message.notification;
+    if (update.sessionUpdate === "turn_state" && (state === "completed" || state === "failed")) {
+      const failed = state === "failed" || isFailedTurnStop(stopReason);
+      localAgentNotice(prompt, failed ? "failed" : "finished", this.publishAgentNotice, update);
+    }
     this.localTurnState(prompt, state);
     if (state === "running" || !this.pullRequests) return;
     if (prompt.chatId) this.pullRequests.autoFix.turnEnded({ chatId: prompt.chatId, turnId: prompt.turnId, failureKind: prompt.failureKind ?? null });
@@ -9707,6 +9725,10 @@ export class ZerosEngine {
     if (chatId) this.localOrchestration?.service.onChatChanged(chatId);
   }
 
+  private readonly publishAgentNotice = (notice: LocalAgentNotice) => {
+    this.publishPrivateHostControl(`${JSON.stringify(notice)}\n`);
+  };
+
   private localCardOpened(card: {
     id: string;
     type: "permission" | "question";
@@ -9715,6 +9737,16 @@ export class ZerosEngine {
     permission?: RequestPermissionRequest;
     question?: QuestionRequest;
   }): void {
+    const prompt = this.activePromptContexts.get(card.executionId);
+    if (card.type === "permission") localAgentNotice(prompt, "approval", this.publishAgentNotice);
+    else if (card.question?.blocking) {
+      const pending = this.pendingQuestionRequests.get(card.id);
+      localAgentNotice(prompt, "answer", this.publishAgentNotice, {
+        localAlertAt: card.question.localAlertAt,
+        stillOpen: () => !!pending && this.pendingQuestionRequests.get(card.id) === pending &&
+          this.activePromptContexts.get(card.executionId) === prompt,
+      });
+    }
     const local = this.localOrchestration;
     if (!local) return;
     local.ports.ownerActivity?.();
@@ -10795,6 +10827,25 @@ export class ZerosEngine {
 
   private promptedExecutions(): Set<string> {
     return new Set([...this.promptSessions, ...[...this.activePrompts].map(prompt => prompt.sessionId)]);
+  }
+
+  private hasBackgroundWork(id: string): boolean {
+    const background = this.sessionLoadResponses.get(id)?.backgroundTasks;
+    return !!background?.tasks.length || !!background?.waiting ||
+      background?.activity?.state === "running" || background?.activity?.state === "requires_action";
+  }
+
+  /** A retained provider's idle activity still protects it from watchdog restart. */
+  private workingChatCount(): number {
+    const executions = this.promptedExecutions();
+    for (const id of this.sessionLoadResponses.keys()) {
+      if (this.sessionAgent.has(id) && this.hasBackgroundWork(id)) executions.add(id);
+    }
+    for (const { request } of this.pendingPermissionRequests.values()) executions.add(request.sessionId);
+    for (const { request } of this.pendingQuestionRequests.values()) if (request.blocking) executions.add(request.sessionId);
+    const chats = new Set<string>();
+    for (const id of executions) chats.add(this.sessionChat.get(id) ?? id);
+    return chats.size;
   }
 
   private activeAgentExecutions(): Set<string> {

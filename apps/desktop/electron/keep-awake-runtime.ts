@@ -54,7 +54,7 @@ export function installKeepAwake() {
   });
 
   const powerChanged = () => controller.powerChanged();
-  const suspend = () => controller.clearActivity();
+  const suspend = () => { controller.reportEngineActivity(false); controller.clearActivity(); };
   const resume = () => controller.requestActivity();
   if (supported) {
     powerMonitor.on("on-battery", powerChanged);
@@ -64,6 +64,7 @@ export function installKeepAwake() {
   }
 
   const runtime = {
+    engineActivity: (active: boolean) => controller.reportEngineActivity(active),
     attachWindow(next: BrowserWindow): void {
       detachWindow();
       controller.clearActivity();

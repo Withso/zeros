@@ -27,10 +27,18 @@ import { channel, schemeForChannel } from "../runtime";
 import type { TransportClient } from "../transport/types";
 
 interface Internals {
+  ownerAccountSub: string;
+  workingChatCount(): number;
+  publishPrivateHostControl(line: string): void;
+  pendingQuestionRequests: Map<string, unknown>;
   router: { register(client: TransportClient): void };
   sessionWorkspace: Map<string, string>;
   workspace: { pendingSetup: Map<string, import("../git/setup-runner").PendingSetup> };
   agents: {
+    events: {
+      onQuestionRequest(agent: string, id: string, request: { sessionId: string; blocking: boolean; questions: [] }): void;
+      onPermissionRequest(agent: string, id: string, request: { sessionId: string; toolCall: object; options: [] }): void;
+    };
     setupNotice(sessionId: string, turnId: string): string;
     ensureAgent: (...args: unknown[]) => Promise<unknown>;
     newSession: (...args: unknown[]) => Promise<unknown>;
@@ -406,6 +414,72 @@ describe("Zeros Local CLI in the engine", () => {
     );
     expect(isHumanStopped("warming")).toBe(true);
     expect(queue).toHaveBeenCalledExactlyOnceWith("warming", "stop");
+  });
+
+  it.each(["finished", "failed", "blocking_limit", "prompt_too_long", "cancelled", "reporting", "stopped", "archived", "remote"] as const)("publishes Local alerts for %s turns", async outcome => {
+    const { state, repo } = setup(31_101);
+    const chatId = "notice-" + outcome;
+    upsertChat(chatRow(chatId, repo));
+    state.ownerAccountSub = "original";
+    const notices: unknown[] = [];
+    vi.spyOn(state, "publishPrivateHostControl").mockImplementation(line => {
+      const frame = JSON.parse(line);
+      if (frame.type === "agent.notice") notices.push(frame);
+    });
+    if (outcome === "reporting" || outcome === "stopped" || outcome === "archived") {
+      const { insertLocalLink, upsertLocalFollow } = await import("../db/local-orchestration");
+      upsertChat({ ...chatRow("parent", repo), archived: outcome === "archived" });
+      if (outcome === "stopped") recordHumanStop("parent");
+      insertLocalLink({ chatId, parentChatId: "parent", requestId: "start" });
+      upsertLocalFollow({ followerChatId: "parent", targetChatId: chatId, events: ["done", "question"], turnId: "turn" });
+    }
+    const sessionId = "exec-" + chatId;
+    vi.spyOn(state.agents, "newSession").mockResolvedValue({ executionId: sessionId, sessionId });
+    let finish!: () => void;
+    vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      if (outcome === "failed") throw new Error("failed");
+      return { stopReason: outcome === "cancelled" || outcome === "blocking_limit" || outcome === "prompt_too_long" ? outcome : "end_turn" };
+    });
+    const terminal = vi.spyOn(state.localOrchestration!.service, "onTurnTerminal").mockImplementation(() => {});
+    await state.localOrchestration!.ports.startTurn({
+      chatId, agentId: "claude", folder: repo, env: {}, text: "work", turnId: "turn",
+    }, outcome === "remote" ? { current: () => true, dispatch: () => true } : undefined);
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    state.ownerAccountSub = "next";
+    expect(state.workingChatCount()).toBe(1);
+    const notice = { type: "agent.notice", chatId, chatTitle: chatId, turnId: "turn", subject: "original", workspaceName: path.basename(repo) };
+    if (outcome === "reporting") {
+      vi.useFakeTimers();
+      try {
+        const ask = (id: string) => state.agents.events.onQuestionRequest("claude", id, { sessionId, blocking: true, questions: [] });
+        ask("answered");
+        state.pendingQuestionRequests.delete("answered");
+        ask("open");
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(notices).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(notices).toEqual([{ ...notice, kind: "answer", agentStarted: true, followedQuestion: true }]);
+        state.pendingQuestionRequests.clear();
+      } finally { vi.useRealTimers(); }
+    }
+    if (outcome === "stopped" || outcome === "archived") {
+      state.agents.events.onQuestionRequest("claude", "q", { sessionId, blocking: true, questions: [] });
+      expect.soft(notices).toEqual([{ ...notice, kind: "answer" }]);
+      state.pendingQuestionRequests.clear();
+    }
+    if (outcome === "finished") {
+      state.agents.events.onPermissionRequest("claude", "p", { sessionId, toolCall: {}, options: [] });
+      expect(notices).toEqual([{ ...notice, kind: "approval" }]);
+    }
+    notices.length = 0;
+    finish();
+    await vi.waitFor(() => expect(terminal).toHaveBeenCalled());
+    const silent = outcome === "cancelled" || outcome === "remote" || outcome === "reporting";
+    const helper = outcome === "stopped" || outcome === "archived";
+    const failed = ["failed", "blocking_limit", "prompt_too_long"].includes(outcome);
+    expect(notices).toEqual(silent ? [] : [{ ...notice, kind: failed ? "failed" : "finished",
+      ...(helper && { agentStarted: true }) }]);
   });
 
   it("tells every renderer which agent answered a card, once", () => {

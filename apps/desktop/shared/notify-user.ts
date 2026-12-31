@@ -36,3 +36,28 @@ export function notifyUserBody(message: string, chatTitle?: string | null): stri
   const shown = title.length > NOTIFY_USER_CHAT_TITLE_CHARS ? `${title.slice(0, NOTIFY_USER_CHAT_TITLE_CHARS - 1).trimEnd()}…` : title;
   return `${shown} · ${message}`;
 }
+
+export const LOCAL_AGENT_NOTICE = "agent.notice";
+
+export interface LocalAgentNotice {
+  type: typeof LOCAL_AGENT_NOTICE;
+  subject: string | null;
+  chatId: string;
+  turnId: string;
+  chatTitle: string;
+  workspaceName: string;
+  kind: AgentNotificationKind;
+  agentStarted?: true;
+  followedQuestion?: true;
+}
+
+export function isLocalAgentNotice(value: unknown): value is LocalAgentNotice {
+  if (!value || typeof value !== "object") return false;
+  const { type, subject, chatId, turnId, chatTitle, workspaceName, kind, agentStarted, followedQuestion } = value as Record<string, unknown>;
+  const id = (v: unknown) => typeof v === "string" && v.length <= 256 && !!v.trim();
+  return type === LOCAL_AGENT_NOTICE && (subject === null || id(subject)) && id(chatId) && id(turnId) &&
+    typeof chatTitle === "string" && chatTitle.length <= 4096 && typeof workspaceName === "string" && workspaceName.length <= 120 &&
+    (agentStarted === undefined || agentStarted === true) &&
+    (followedQuestion === undefined || (kind === "answer" && followedQuestion === true)) &&
+    (kind === "answer" || kind === "approval" || kind === "finished" || kind === "failed");
+}

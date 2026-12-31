@@ -8,7 +8,7 @@ import { emitEvent, getMainWindow, showMainWindow } from "../ipc/events";
 import { setCommand } from "../ipc/router";
 import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { NotifyUserCenter } from "./center";
-import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, NOTIFY_USER_TOAST_EVENT, notifyUserBody, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat, type NotifyUserTarget } from "../../shared/notify-user";
+import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, NOTIFY_USER_TOAST_EVENT, notifyUserBody, notifyUserViewKey, type AgentNotificationKind, type LocalAgentNotice, type NotifyUserChat, type NotifyUserTarget } from "../../shared/notify-user";
 import { AUTO_FIX_WORDS } from "../../shared/auto-fix";
 import { failedChecksText, parseFailedChecks } from "../../shared/failed-checks";
 import type { RemoteNoticeSink } from "../remote-hosts/notices";
@@ -34,6 +34,7 @@ export function installNotifyUser(): {
   receiveDevice(event: NotifyUserEvent): void;
   /** The engine's own word that a pull request's checks failed. */
   failedChecks(message: unknown): void;
+  localAgent(message: LocalAgentNotice): void;
   remote: RemoteNoticeSink;
   dispose(): void;
 } {
@@ -341,6 +342,19 @@ export function installNotifyUser(): {
       const createdAt = Date.parse(event.createdAt);
       center.receive("device", { notificationId: event.notificationId, workspaceId: event.workspace.id, chatId: event.chat.id,
         workspaceName: cloudWorkspaceDocumentTitle(event.workspace), chatTitle: event.chat.title, kind: event.kind, turnKey: event.turnKey, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
+    },
+    localAgent: notice => {
+      if (getMainWindow()) return;
+      const current = () => {
+        try {
+          const user = getSessionUserForMain();
+          return user ? user.accountId === account && user.sub === notice.subject
+            : !app.isPackaged && account === null && notice.subject === null;
+        } catch { return false; }
+      };
+      const burst = localAlertBurstKind(notice.kind, notice.agentStarted === true, notice.followedQuestion === true);
+      void show({ chatId: notice.chatId }, notice.workspaceName, notifyUserBody(agentMessages[notice.kind], notice.chatTitle),
+        hash(notice.turnId), () => !current(), burst).catch(() => {});
     },
     failedChecks: message => {
       const failed = parseFailedChecks(message);

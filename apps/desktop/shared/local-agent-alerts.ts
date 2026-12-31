@@ -3,6 +3,11 @@ import type { AgentNotificationKind } from "./notify-user";
 const QUESTION_GRACE_MS = 60_000;
 const BURST_MS = 3_000;
 
+/** Providers can complete the request while a limit prevented the reply. */
+export function isFailedTurnStop(reason: string | null | undefined): boolean {
+  return reason === "blocking_limit" || reason === "prompt_too_long";
+}
+
 /** Stamp the request once so a replacement window inherits the original deadline. */
 export function localQuestionAlertAt(openedAt: number): number {
   return openedAt + QUESTION_GRACE_MS;

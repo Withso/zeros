@@ -30,7 +30,7 @@ import { createStoppedPage } from "./main-window-stopped-page";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
 import { DESIGN_CAPTURE_RENDERER } from "./design-capture-batch";
 import { createDesignRecorder, designRecorderEnabled, designRecorderIdentity } from "./design-recorder";
-import { onFailedChecks, setDesignCaptureEnvironment } from "./sidecar";
+import { onEngineActivity, onFailedChecks, onLocalAgentNotice, setDesignCaptureEnvironment } from "./sidecar";
 import type { DesignCaptureService } from "../src/engine/design/capture-service";
 
 import {
@@ -139,7 +139,7 @@ import { setupDeepLink } from "./deep-link";
 import { installSystemCertificates } from "./system-certificates";
 import { holdSingleInstanceLock } from "./single-instance-lock";
 import { chooseRendererProfile } from "./renderer-profile-location";
-import { setupUpdater } from "./updater";
+import { setUpdateAgentsWorking, setupUpdater } from "./updater";
 import {
   pushAgentControlAvailabilityToEngine,
   pushProviderCredentialsToEngine,
@@ -1265,10 +1265,15 @@ app.whenReady().then(async () => {
   installLocalClones(path.join(app.getPath("userData"), "clone-staging"), powerMonitor);
   registerAllCommands();
   const keepAwake = installKeepAwake();
+  onEngineActivity(agents => {
+    keepAwake.engineActivity(agents?.needsKeepAwake ?? false);
+    setUpdateAgentsWorking((agents?.count ?? 0) > 0);
+  });
   installQuitConfirm(profileOwnerStop(), () => engineAgents()?.count ?? 0);
   const notifyUser = installNotifyUser();
   showRemoteNotices(notifyUser.remote);
   onFailedChecks(notifyUser.failedChecks);
+  onLocalAgentNotice(notifyUser.localAgent);
   tidyMessageFiles();
   const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event), approvals: remoteQuestionsHeard });
   // Running commands end with their process groups; the journal reports them as interrupted next start.

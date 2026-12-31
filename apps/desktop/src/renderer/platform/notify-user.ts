@@ -169,7 +169,7 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
   const followedQuestion = !target.workspaceId && kind === "answer" &&
     sessions[chatId]?.pendingQuestions.find(q => q.request.blocking)?.request.localAlertAt !== undefined;
   const agentStarted = followedQuestion || (!target.workspaceId && sessions[chatId]?.agentStarted);
-  const turnId = target.workspaceId || followedQuestion ? pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId : undefined;
+  const turnId = pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId;
   const settle = (shown: boolean) => {
     if (alertedTurns.get(chatId) !== claim) return;
     claim.pending = undefined;
