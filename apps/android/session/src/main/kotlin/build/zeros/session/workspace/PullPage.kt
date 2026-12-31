@@ -246,7 +246,10 @@ public fun PullRequestPage(
                             PullRequestAction(changes, create)
                         }
                         if (onArchive != null && !offline && !isAgentWorking &&
-                            (pull?.standing == PullRequestStanding.Merged || pull?.standing == PullRequestStanding.Closed)
+                            (
+                                pull?.standing == PullRequestStanding.Merged ||
+                                    pull?.standing == PullRequestStanding.Closed
+                            )
                         ) {
                             StatusButton(
                                 stringResource(R.string.workspace_details_archive),

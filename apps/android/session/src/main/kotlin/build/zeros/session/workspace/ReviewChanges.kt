@@ -7,12 +7,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -22,12 +22,12 @@ import build.zeros.core.changes.ReviewFiles
 import build.zeros.core.changes.Wakefulness
 import build.zeros.core.pulls.PullRequestPage
 import build.zeros.core.pulls.PullRequestPageState
-import build.zeros.session.WhileStarted
-import androidx.compose.runtime.LaunchedEffect
 import build.zeros.design.ZerosBack
 import build.zeros.design.ZerosSmallButton
 import build.zeros.session.R
+import build.zeros.session.WhileStarted
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable

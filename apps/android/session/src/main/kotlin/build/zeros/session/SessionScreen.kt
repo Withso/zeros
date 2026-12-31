@@ -137,7 +137,10 @@ public fun SessionScreen(
         kept.SaveableStateProvider(current) {
             val sourceId = current
             val visitDraft: (ChatAddress) -> Unit = visit@{ destination ->
-                val room = home.rooms.open(sourceId).state.value.current ?: return@visit
+                val room =
+                    home.rooms
+                        .open(sourceId)
+                        .state.value.current ?: return@visit
                 val id = destination.workspace.workspaceId
                 if (current != sourceId || id in home.ended.value ||
                     destination.workspace.organizationId != home.organizationId
@@ -146,7 +149,9 @@ public fun SessionScreen(
                 }
                 val target = home.rooms.open(id)
                 if (target.address != destination.workspace ||
-                    target.state.value.room(destination.chatId)?.isClosed != false
+                    target.state.value
+                        .room(destination.chatId)
+                        ?.isClosed != false
                 ) {
                     return@visit
                 }
@@ -154,7 +159,8 @@ public fun SessionScreen(
                 pending = null
                 target.arriveAt(destination.chatId) {
                     if (current == sourceId && id !in home.ended.value &&
-                        target.state.value.current?.id == destination.chatId
+                        target.state.value.current
+                            ?.id == destination.chatId
                     ) {
                         visits = visits + (sourceId to room.bookmark())
                         current = id
