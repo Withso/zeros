@@ -217,7 +217,7 @@ struct SessionComposer: View {
             fillsHeight: field.isFull, workspace: model.workspace.workspaceID, isListOpen: field.picking?.isOpen == true,
             pillMenu: pillMenu, key: press,
             pastes: paste, pastesLong: { composer.addPasted($0) }, overflows: { field.overflows = $0 },
-            typed: { model.typed($0, $1) })
+            typed: { model.typed($0, $1) }, shouldBeginEditing: model.shouldBeginEditing)
             .id(model.key)
     }
 

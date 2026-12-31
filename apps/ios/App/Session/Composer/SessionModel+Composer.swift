@@ -157,8 +157,17 @@ extension SessionModel {
 
     // MARK: Tools and context
 
+    func shouldBeginEditing(_ editor: UITextView) -> Bool {
+        // UIKit can try to restore focus as the menu goes away.
+        guard sheet?.id != "tools" else { return false }
+        field.editor = editor
+        return true
+    }
+
     func showTools() {
+        // Resign before presenting. The outgoing text view may never get another SwiftUI update.
         fieldFocused = false
+        field.editor?.resignFirstResponder()
         let tools = work.tools
         present("tools") { SessionToolsSheet(model: self, tools: tools) }
     }

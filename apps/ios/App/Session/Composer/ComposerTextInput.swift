@@ -126,6 +126,8 @@ final class ComposerTextInput: UITextView {
         report()
     }
 
+    func shouldBeginEditing() -> Bool { field.shouldBeginEditing(self) }
+
     func editingChanged(_ isEditing: Bool) {
         if field.isEditing != isEditing { field.isEditing = isEditing }
         setNeedsLayout()
