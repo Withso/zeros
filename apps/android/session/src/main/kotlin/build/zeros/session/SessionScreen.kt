@@ -39,7 +39,6 @@ import build.zeros.core.CloudFailure
 import build.zeros.core.ServerValue
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
-import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.ViewerAsk
 import build.zeros.core.asks.viewerAsk
@@ -282,9 +281,8 @@ private fun WorkspaceSession(
         val shared = workspace?.let { it.following != null } ?: true
         val unknown = if (shared) Author(stringResource(R.string.session_unknown_writer)) else null
         val reading = rights?.isViewOnly == true && !room.isClosed
-        val otherPlan = known.asks.cards.any { !it.mayAnswer && it.ask is Plan }
         val viewerAsk =
-            if (reading || otherPlan) {
+            if (reading) {
                 val asks =
                     remember(chat, desk) {
                         val history = chat.state.map { it.transcript }.distinctUntilChanged()
@@ -325,12 +323,8 @@ private fun WorkspaceSession(
                         reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
                         planResults = known.planResults,
                         viewerPlan = viewerAsk as? ViewerAsk.Review,
-                        inCards =
-                            if (reading) {
-                                setOfNotNull(viewerAsk?.id)
-                            } else {
-                                remember(known.asks) { known.asks.messageIds }
-                            },
+                        pendingPlan = if (reading) null else known.asks.cards.firstOrNull { it.ask is Plan },
+                        inCards = setOfNotNull(viewerAsk?.takeUnless { it is ViewerAsk.Review }?.id),
                         merges = around.merges(),
                     ),
                 requests = requests,
@@ -824,10 +818,6 @@ private fun noChat(workspace: Workspace?) =
 
 private fun RoomsState.isOnlyOneAtWork(room: Room): Boolean =
     mark == RoomsMark.Working && open.orEmpty().none { it.id != room.id && it.state == RoomState.Working }
-
-/** The messages that a card above the field shows. */
-private val AsksState.messageIds: Set<String>
-    get() = waiting.mapNotNullTo(mutableSetOf()) { (it.ask as? Plan)?.messageId }
 
 @Composable
 private fun title(

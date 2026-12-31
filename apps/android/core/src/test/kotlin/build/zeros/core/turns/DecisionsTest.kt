@@ -1,6 +1,10 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.Delivery
+import build.zeros.core.asks.Frames
+import build.zeros.core.asks.Plan
 import build.zeros.core.asks.PlanResult
+import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.Transcript
 import build.zeros.core.trouble.Stopped
@@ -52,11 +56,10 @@ class DecisionsTest {
         fun codexPlan() =
             row("plan", "text", """"role":"agent","text":"# Run stream\n\n1. Look","codexPlanReady":true""")
 
-        fun sketch(state: LiveState = LiveState()): List<String> =
-            reader
-                .read(Transcript(1, messages.size, messages.toList(), opening = null, historyState = null), state)
-                .items
-                .map { it.sketch() }
+        fun items(state: LiveState): List<ChatItem> =
+            reader.read(Transcript(1, messages.size, messages.toList(), opening = null, historyState = null), state).items
+
+        fun sketch(state: LiveState = LiveState()): List<String> = items(state).map { it.sketch() }
     }
 
     @Test
@@ -139,6 +142,38 @@ class DecisionsTest {
                 assertEquals(1, chat.sketch().count { it.startsWith("[Used 1]") }, "$reason $status")
             }
         }
+    }
+
+    @Test
+    fun `one live plan keeps its place as history catches up before the card closes`() {
+        val request = Frames.asked(Frames.plan("review"))
+        val plan = request.ask as Plan
+        val card = WaitingAsk(plan, Delivery.Waiting, null, planToolCallId = request.toolCallId)
+        val chat = Saved()
+        chat.person("plan it")
+        val pending = LiveState(pendingPlan = card, showsInBetween = false)
+        val expected = listOf("> plan it", plan.text)
+        assertEquals(expected, chat.sketch(pending.copy(pendingPlan = card.copy(planToolCallId = null))))
+        assertEquals(expected, chat.sketch(pending))
+        val key = chat.items(pending).last().id
+        assertEquals("tool-plan-review", key)
+
+        fun call(status: String) =
+            chat.row(
+                "tool-plan-review",
+                "tool",
+                """"toolCallId":"plan-review","toolKind":"switch_mode","title":"ExitPlanMode",
+                    "status":"$status","rawInput":{"plan":"# Add the change"}""",
+            )
+
+        call("pending")
+        assertEquals(key, chat.items(pending).last().id)
+        assertEquals(expected, chat.sketch(pending))
+        call("completed")
+        assertEquals(key, chat.items(pending).last().id)
+        val folded = listOf("> plan it", "plan Add the change: Yes")
+        assertEquals(folded, chat.sketch(pending))
+        assertEquals(folded, chat.sketch())
     }
 
     @Test

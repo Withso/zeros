@@ -110,10 +110,11 @@ internal class FeedReader(
     }
 
     private fun add(row: Row) {
-        // The viewer card only names the pending review. Both tool and text plans belong in the chat.
+        // A decision can reach history before the card disappears.
         val plan = page.state.viewerPlan
-        if (depth == 0 && plan != null && row.id == plan.id) {
-            put(Said(row.id, plan.text, blocksOf(plan.text), row.entry.at, isAnswer = false))
+        if (depth == 0 && plan != null && row.id == plan.id && row.canShowPlan && plan.text.isNotBlank()) {
+            val blocks = if (row.entry is Entry.Words && row.entry.text == plan.text) row.blocks else blocksOf(plan.text)
+            put(Said(row.id, plan.text, blocks, row.entry.at))
             return
         }
         when (val entry = row.entry) {
@@ -162,6 +163,15 @@ internal class FeedReader(
             is Entry.Notice, is Entry.Silent -> {}
         }
     }
+
+    private val Row.canShowPlan: Boolean
+        get() =
+            answered == null && entry.parent == null &&
+                when (entry) {
+                    is Entry.Words -> entry.isShown
+                    is Entry.Call -> entry.status == Status.Running && !entry.isQuiet
+                    else -> false
+                }
 
     private fun addWords(
         row: Row,

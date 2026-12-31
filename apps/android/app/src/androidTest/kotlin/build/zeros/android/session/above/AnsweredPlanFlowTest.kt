@@ -52,7 +52,8 @@ class AnsweredPlanFlowTest : AboveFlow() {
                 .parseToJsonElement(
                     """{"id":"tool-row","kind":"tool","toolKind":"switch_mode","toolCallId":"step",
                 "status":"pending","title":"ExitPlanMode","createdAt":$at,
-                "rawInput":{"plan":"# Build"},"rawOutput":{"zerosPlanReview":"review"}}""",
+                "rawInput":{"plan":${JsonPrimitive(PlanCardTest.PLAN.text)}},
+                "rawOutput":{"zerosPlanReview":"review"}}""",
                 ).jsonObject
         }
 
@@ -62,7 +63,7 @@ class AnsweredPlanFlowTest : AboveFlow() {
     ) {
         app.cloud.say(chat, SampleMessages.person("Plan"), plan)
         open()
-        pending(if (plan.kind == "text") "Match the easing" else "Build")
+        pending("Match the easing")
         app.cloud.holdHistory = true
         press(action)
         app.waitUntil { prompts.size == 1 }
@@ -88,6 +89,7 @@ class AnsweredPlanFlowTest : AboveFlow() {
 
     private fun pending(words: String) {
         waitFor(hasText("Plan ready for review"))
+        waitFor(hasText(words, substring = true))
         val body = compose.onNodeWithText(words, substring = true)
         body.assertIsDisplayed()
         val card = compose.onNodeWithText("Plan ready for review").getUnclippedBoundsInRoot()

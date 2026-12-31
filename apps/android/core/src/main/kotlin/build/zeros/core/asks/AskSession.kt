@@ -843,6 +843,7 @@ public class AskSession(
                         it === first
                     },
                     it.mayAnswer,
+                    planToolCallId = if (it.ask is Plan) it.toolCallId else null,
                 )
             }
         mutableState.update { it.copy(waiting = waiting, unconfirmed = unconfirmed) }
