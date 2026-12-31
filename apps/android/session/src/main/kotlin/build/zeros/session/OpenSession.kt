@@ -144,18 +144,18 @@ internal class OpenSession(
             compacting,
             stop,
             desk.state.flatMapLatest { desk ->
-                above
-                    .asksForWords(
-                        desk.asks.waiting
-                            .firstOrNull()
-                            ?.takeIf { it.mayAnswer },
-                    ).map {
-                        it to
-                            desk.send.isFull
+                val front = desk.asks.waiting.firstOrNull()?.takeIf { it.mayAnswer }
+                above.asksForWords(front).map { takesWords ->
+                    val hint = when {
+                        !takesWords -> null
+                        front?.ask is Plan -> ComposerHint.Plan
+                        else -> ComposerHint.Answer
                     }
+                    hint to desk.send.isFull
+                }
             },
-        ) { state, commands, compact, stop, (asksForWords, isFull) ->
-            news(state.room(chat.chatId), commands, compact, stop, asksForWords, isFull)
+        ) { state, commands, compact, stop, (hint, isFull) ->
+            news(state.room(chat.chatId), commands, compact, stop, hint, isFull)
         }.stateIn(
             scope,
             SharingStarted.WhileSubscribed(),
@@ -164,7 +164,7 @@ internal class OpenSession(
                 emptyList(),
                 compacting.value,
                 stop(desk.state.value, isMaking = false),
-                asksForWords = false,
+                hint = null,
                 isFull = desk.state.value.send.isFull,
             ),
         )
@@ -174,13 +174,13 @@ internal class OpenSession(
         commands: List<SlashCommand>,
         compact: CompactLook,
         stop: StopLook?,
-        asksForWords: Boolean,
+        hint: ComposerHint?,
         isFull: Boolean,
     ) = SessionNews(
         title = room?.title.orEmpty(),
         hint =
             when {
-                asksForWords -> ComposerHint.Answer
+                hint != null -> hint
                 room?.isNew == true -> ComposerHint.NewChat
                 else -> ComposerHint.FollowUp
             },
@@ -196,7 +196,7 @@ internal class OpenSession(
         commands = commands,
         compact = compact.takeIf { room?.agentId != null && !room.isNew },
         // An answer doesn't wait with the messages.
-        isFull = isFull && !asksForWords,
+        isFull = isFull && hint == null,
     )
 
     private fun stop(

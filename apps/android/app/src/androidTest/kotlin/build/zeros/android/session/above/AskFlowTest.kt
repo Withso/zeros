@@ -24,6 +24,7 @@ import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleSetup
 import build.zeros.android.cloud.text
+import build.zeros.android.pressBack
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
 import build.zeros.core.home.AccountPlace
@@ -305,8 +306,18 @@ class AskFlowTest : AboveFlow() {
         play("plan")
         waitFor(hasText("Reject"))
         picture("plan")
+        compose.onNodeWithText("Say what to change").assertIsDisplayed()
+        if (app.fontScale != 2f) {
+            press("More")
+            waitFor(hasText("Close chat"))
+            waitUntilGone(hasText("Say what to change"))
+            compose.pressBack()
+            waitFor(hasText("Say what to change"))
+        }
         press("Reject")
         waitUntilGone(hasText("Reject"))
+        waitFor(hasText("Send follow up"))
+        compose.onNodeWithText("Say what to change").assertDoesNotExist()
         val replies = app.cloud.frames.filter { it.text("type") == "AGENT_PERMISSION_RESPONSE" }
         assertEquals(2, replies.size)
         assertTrue(replies.all { "reject_once" in it.toString() })
