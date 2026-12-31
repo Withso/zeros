@@ -55,7 +55,7 @@ class AskFlowTest : AboveFlow() {
                 assertTrue(area.height >= with(node.layoutInfo.density) { 48.dp.roundToPx() })
                 area
             }
-        bounds.zipWithNext { first, second -> assertTrue(first.bottom <= second.top) }
+        for ((first, second) in bounds.zipWithNext()) assertTrue(first.bottom <= second.top)
     }
 
     @Test
@@ -118,7 +118,8 @@ class AskFlowTest : AboveFlow() {
         ) {
             val frame = """
                 {"type":"AGENT_QUESTION_REQUEST","questionId":"parts","request":{
-                "sessionId":"$execution","executionId":"$execution","questionId":"parts","toolCallId":"parts",
+                "sessionId":"$execution","executionId":"$execution","questionId":"parts",
+                "nativeRequestId":"native-$execution","toolCallId":"parts",
                 "source":"native_dialog","blocking":true,"questions":[
                 {"id":"first","prompt":"$prompt","options":[],"allowOther":true,"multiSelect":false},
                 {"id":"last","prompt":"Publish?","options":[{"id":"yes","label":"Publish"}],
@@ -150,6 +151,30 @@ class AskFlowTest : AboveFlow() {
         compose.waitForIdle()
         assertTrue(app.cloud.frames.none { it.text("type") == "AGENT_QUESTION_RESPONSE" })
         field.assertTextContains("Upcoming")
+        assertTrue(prompts.isEmpty())
+        press("Send")
+        waitFor(hasText("Publish?"))
+        press("Publish")
+        val reply = "AGENT_QUESTION_RESPONSE"
+        val accept = app.cloud.answers.getValue(reply)
+        app.cloud.answers[reply] = { frame ->
+            tell("AGENT_ERROR", to = frame) {
+                put("code", "invalid-params")
+                put("message", "This answer is not one of the requested choices.")
+            }
+        }
+        press("Send answers")
+        waitFor(hasText("Try again"))
+        app.cloud.answers[reply] = accept
+        press("Try again")
+        waitUntilGone(hasText("Publish?"))
+        val attempts = app.cloud.frames.filter { it.text("type") == reply }
+        assertEquals(2, attempts.size)
+        assertTrue(attempts.all { it.text("executionId") == "second" && it.text("nativeRequestId") == "native-second" })
+        assertTrue(attempts.all { "Upcoming" in it.toString() && "yes" in it.toString() })
+        val messages = checkNotNull(home.chats.open(workspace.id, chat.id).displayed).messages
+        assertTrue(messages.any { "Name the report" in it.payload && "Upcoming" in it.payload })
+        field.assertTextContains("")
         assertTrue(prompts.isEmpty())
     }
 
