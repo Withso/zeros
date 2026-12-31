@@ -123,7 +123,7 @@ private fun ModelPage(
             { onPage(AgentPage.Efforts) },
             icon = R.drawable.ic_composer_effort,
             role = ZerosMenuRole.Opens,
-            value = AgentNames.effort(effort, choice.agent),
+            value = if (look.showsEffortValue) AgentNames.effort(effort, choice.agent) else null,
         )
     }
     look.isFast?.let { isFast ->

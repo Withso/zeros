@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.unit.dp
 import build.zeros.composer.intake.DropArea
 import build.zeros.composer.intake.Intake
 import build.zeros.composer.intake.Received
@@ -36,7 +37,7 @@ public class LocalField internal constructor(
     ears: Ears,
     private val onChange: (Draft) -> Unit,
 ) : ComposerActions {
-    public val state: ComposerState = ComposerState(initial.words)
+    public val state: ComposerState = ComposerState(initial.words, ZerosMenuAnchor((-8).dp, offsetX = (-4).dp))
     public val modelAnchor: ZerosMenuAnchor get() = state.agentMenu
     private var saved by mutableStateOf(initial)
     public val current: Draft get() = saved.copy(words = state.words.words)
