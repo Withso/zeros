@@ -6,12 +6,17 @@ import build.zeros.core.ServerValue
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAccess
 import build.zeros.core.composer.AgentOptions
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @Serializable
 public data class CreateBranch(
     val name: String,
     val isDefault: Boolean,
+    val verified: Boolean = true,
 )
 
 @Serializable
@@ -46,6 +51,10 @@ public class CreateCatalog(
     private val client: CloudClient,
     private val organizationId: String,
 ) {
+    private val checked = mutableMapOf<CreateProject, Map<String, CreateProblem>>()
+    private val checking = Mutex()
+    private var connected = false
+
     public suspend fun projects(): CreateProjects {
         val list =
             try {
@@ -81,33 +90,70 @@ public class CreateCatalog(
         repository: String,
         query: String = "",
     ): List<CreateBranch> =
-        client
-            .get(organizationId, path(repository) + "/branches", Branches.serializer())
-            .branches
-            .filter { it.name.contains(query.trim(), true) }
-            .sortedByDescending { it.isDefault }
+        searchBranches(
+            client.get(organizationId, path(repository) + "/branches", Branches.serializer()).branches,
+            query,
+        )
 
     public suspend fun pulls(
         repository: String,
         query: String = "",
     ): List<CreatePull> =
-        client.get(organizationId, path(repository) + "/pulls", Pulls.serializer()).pullRequests.filter {
-            it.title.contains(query.trim(), true) || it.headBranch.contains(query.trim(), true) ||
-                "#${it.number}".contains(query.trim())
+        searchPulls(
+            client.get(organizationId, path(repository) + "/pulls", Pulls.serializer()).pullRequests,
+            query,
+        )
+
+    /** Check likely choices only. A later failed refresh leaves the last confirmed answer available. */
+    public suspend fun access(
+        project: CreateProject,
+        refresh: Boolean = false,
+    ): Map<String, CreateProblem> =
+        checking.withLock {
+            if (project.organizationId != organizationId || project.repositories.isEmpty()) unreadable()
+            if (!refresh) checked[project]?.let { return@withLock it }
+            val answer =
+                try {
+                    if (project.id == null) {
+                        branches(project.repositories.single().repository)
+                    } else {
+                        val reply = client.warm(organizationId, project.id)
+                        if (reply["ok"] != JsonPrimitive(true)) unreadable()
+                    }
+                    connected = true
+                    emptyMap()
+                } catch (failure: CloudFailure) {
+                    if (failure.reason != CloudFailure.Reason.Refused) throw failure
+                    val problem =
+                        when (val reason = createProblem(failure.code)) {
+                            CreateProblem.GitHub -> connectionProblem()
+                            CreateProblem.GitHubExpired, CreateProblem.Sso, CreateProblem.NoAccess -> reason
+                            else -> throw failure
+                        }
+                    val name =
+                        project.repositories.find { it.repository.equals(failure.repository, true) }
+                            ?: project.repositories.singleOrNull()
+                    // Without a name the block applies to the choice as a whole.
+                    mapOf((name?.repository ?: project.key) to problem)
+                }
+            checked[project] = answer
+            answer
         }
 
-    public suspend fun access(project: CreateProject): Map<String, CreateProblem> {
-        if (project.organizationId != organizationId) unreadable()
-        return buildMap {
-            for (repo in project.repositories) {
-                try {
-                    branches(repo.repository)
-                } catch (failure: CloudFailure) {
-                    val problem = createProblem(failure.code)
-                    if (problem != CreateProblem.GitHub && problem != CreateProblem.NoAccess) throw failure
-                    put(repo.repository, problem)
-                }
-            }
+    private suspend fun connectionProblem(): CreateProblem {
+        if (connected) return CreateProblem.GitHubExpired
+        val status = client.githubConnection(organizationId)
+        if ("selectedMethod" !in status) unreadable()
+        val method = status["selectedMethod"] as? JsonPrimitive ?: unreadable()
+        val methods = status["methods"] as? JsonObject ?: unreadable()
+        if (method == kotlinx.serialization.json.JsonNull) return CreateProblem.GitHub
+        val details = methods[method.content] as? JsonObject ?: unreadable()
+        return when ((details["health"] as? JsonPrimitive)?.content) {
+            "expired", "invalid" -> CreateProblem.GitHubExpired
+            "sso-required" -> CreateProblem.Sso
+            "not-connected" -> CreateProblem.GitHub
+            "not-installed" -> CreateProblem.NoAccess
+            else -> throw CloudFailure(CloudFailure.Reason.Unreachable)
         }
     }
 
@@ -138,3 +184,26 @@ public class CreateCatalog(
 
     private fun unreadable(): Nothing = throw CloudFailure(CloudFailure.Reason.Unreadable)
 }
+
+/** The server lists at most a hundred. It checks a typed name at creation. */
+public fun searchBranches(
+    branches: List<CreateBranch>,
+    query: String,
+): List<CreateBranch> {
+    val name = query.trim()
+    val matches = branches.filter { it.name.contains(name, true) }.sortedByDescending { it.isDefault }
+    return if (matches.isEmpty() && branches.size == 100 && name.isNotEmpty()) {
+        listOf(CreateBranch(name, false, verified = false))
+    } else {
+        matches
+    }
+}
+
+public fun searchPulls(
+    pulls: List<CreatePull>,
+    query: String,
+): List<CreatePull> =
+    pulls.filter {
+        it.title.contains(query.trim(), true) || it.headBranch.contains(query.trim(), true) ||
+            "#${it.number}".contains(query.trim())
+    }

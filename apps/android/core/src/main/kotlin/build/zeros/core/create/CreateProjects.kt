@@ -86,8 +86,8 @@ public data class CreateProjects(
         ) {
             return CreateProblem.CloudOff
         }
-        if (organization.seat == "free") return CreateProblem.Pro
         if (organization.seat == "hold") return CreateProblem.Hold
+        if (organization.seat == "free") return CreateProblem.Pro
         if (needsComputer) {
             return if (organization.role in
                 setOf("admin", "owner")
@@ -106,12 +106,20 @@ public data class CreateProjects(
         ) {
             return CreateProblem.ChooseProject
         }
+        access[selected.key]?.let { return it }
         selected.repositories.firstNotNullOfOrNull { access[it.repository] }?.let { return it }
         if (agents != null) {
             if (agents.offered.isEmpty()) return CreateProblem.NoAgents
             val choice = draft.field.choice
             if (choice != null &&
-                agents.offered.none { it.id == choice.agent && it.models.any { model -> model.id == choice.model } }
+                agents.offered.none { agent ->
+                    agent.id == choice.agent &&
+                        agent.models.any { model ->
+                            model.id == choice.model &&
+                                (choice.effort == null || choice.effort in model.effortLevels) &&
+                                (choice.speed == null || model.supportsFast != false)
+                        }
+                }
             ) {
                 return CreateProblem.Agent
             }
@@ -134,6 +142,8 @@ public enum class CreateProblem {
     Building,
     NoAccess,
     GitHub,
+    GitHubExpired,
+    Sso,
     BranchGone,
     Archived,
     Deleted,
@@ -155,11 +165,14 @@ public fun createProblem(code: String?): CreateProblem =
 
         "repository_branch_not_found", "repository_branch_required" -> CreateProblem.BranchGone
 
-        "github_connection_required", "github_authorization_expired", "github_authorization_required",
-        "github_reconnect_required", "github_authorization_changed",
-        -> CreateProblem.GitHub
+        "github_connection_required", "github_authorization_required" -> CreateProblem.GitHub
 
-        "github_cloud_access_denied", "github_repository_unavailable", "github_sso_required",
+        "github_authorization_expired", "github_reconnect_required" -> CreateProblem.GitHubExpired
+
+        "github_sso_required" -> CreateProblem.Sso
+
+        "github_cloud_access_denied", "github_repository_unavailable", "github_access_denied",
+        "cloud_source_access_denied", "github_repository_not_found",
         "github_repository_access_required", "github_access_required", "github_app_access_required",
         -> CreateProblem.NoAccess
 

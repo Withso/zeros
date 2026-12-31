@@ -205,6 +205,7 @@ public data class WorkspaceCapabilities(
 public data class WorkspaceResponse(
     val workspace: Workspace,
     val submoduleNotice: String? = null,
+    val unreadableSubmoduleCount: Int? = null,
 )
 
 internal fun instantOf(text: String?): Instant? =

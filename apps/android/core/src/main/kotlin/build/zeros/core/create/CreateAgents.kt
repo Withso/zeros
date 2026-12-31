@@ -16,7 +16,16 @@ internal class Connections(
                 val id = agent.wireName
                 val allowed = connections.firstOrNull { it.provider == id && it.connected }?.models.orEmpty()
                 // Before the first workspace the organization lists model IDs without efforts or a default.
-                val models = allowed.map { AgentOptions.Model(it, AgentNames.model(it), emptyList(), null) }
+                val models =
+                    allowed.map {
+                        AgentOptions.Model(
+                            it,
+                            AgentNames.model(it),
+                            emptyList(),
+                            null,
+                            supportsFast = false,
+                        )
+                    }
                 AgentOptions.Agent(id, AgentNames.agent(id), models.isNotEmpty(), null, models)
             }
         return AgentOptions("", agents, emptyList(), AgentChoice.FULL)

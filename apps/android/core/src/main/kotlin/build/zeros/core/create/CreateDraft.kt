@@ -46,7 +46,7 @@ public data class CreateDraft(
         require(selected.organizationId == organizationId)
         val first = selected.repositories.first().repository
         val source = starts[first]
-        val several = selected.repositories.size > 1
+        val pull = source?.takeIf { selected.repositories.size == 1 && it.number != null }
         val others =
             selected.repositories.drop(1).mapNotNull { repo ->
                 starts[repo.repository]?.let { RepositoryBase(repo.repository, it.branch) }
@@ -55,8 +55,8 @@ public data class CreateDraft(
             organizationId,
             first,
             selected.id,
-            sourceBranch = source?.branch?.takeUnless { several },
-            baseBranch = if (several) source?.branch else mergeInto ?: source?.baseBranch,
+            sourceBranch = pull?.branch,
+            baseBranch = if (pull == null) source?.branch else mergeInto ?: pull.baseBranch,
             repositories = others.ifEmpty { null },
             name = if (withoutSending) null else openingWords(field.words.written),
         )

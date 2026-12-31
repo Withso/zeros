@@ -125,8 +125,8 @@ class CreateCatalogTest {
                 }
             val project = catalog.projects().projects.single()
             val limited = CreateCatalog(client, "org")
-            assertTrue(limited.branches("owner/project", "other").isEmpty())
-            assertTrue(limited.access(project).isEmpty())
+            assertEquals("other", limited.branches("owner/project", "other").single().name)
+            assertTrue(limited.access(project.copy(id = null, repositories = project.repositories.take(1))).isEmpty())
             assertEquals(CreateProblem.BranchGone, createProblem("repository_branch_not_found"))
         }
 
@@ -137,11 +137,15 @@ class CreateCatalogTest {
             val source =
                 CreateCatalog(
                     CloudClient("https://api.example.com") {
-                        if ("/owner/web/" in it.url) {
+                        assertEquals("POST", it.method)
+                        assertTrue(it.url.endsWith("/organizations/org/cloud-projects/one/warm"))
+                        if (it.method == "POST") {
                             throw HttpResponse(
                                 404,
                                 emptyMap(),
-                                """{"error":{"code":"github_repository_unavailable"}}""".encodeToByteArray(),
+                                """{"error":{"code":"github_repository_unavailable",
+                                    "details":{"repository":"owner/web"}}}"""
+                                    .encodeToByteArray(),
                             ).exception(Instant.EPOCH)
                         }
                         HttpResponse(200, emptyMap(), """{"branches":[]}""".encodeToByteArray())
@@ -165,7 +169,44 @@ class CreateCatalogTest {
                     null,
                 ),
             )
-            assertEquals(CreateProblem.GitHub, createProblem("github_authorization_expired"))
+            assertEquals(CreateProblem.GitHubExpired, createProblem("github_authorization_expired"))
+        }
+
+    @Test fun `connection history separates setup and expiration and an outage does not erase denial`() =
+        runTest {
+            val project = catalog.projects().projects.single()
+            var error: String? = "github_connection_required"
+            val source =
+                CreateCatalog(
+                    CloudClient("https://api.example.com") {
+                        if (it.url.endsWith("connection?organizationId=org")) {
+                            val body = """{"selectedMethod":null,"methods":{}}"""
+                            HttpResponse(200, emptyMap(), body.encodeToByteArray())
+                        } else {
+                            val code = error
+                            if (code != null) {
+                                val status = if (code == "github_unavailable") 503 else 409
+                                throw HttpResponse(
+                                    status,
+                                    emptyMap(),
+                                    """{"error":{"code":"$code"}}""".encodeToByteArray(),
+                                ).exception(Instant.EPOCH)
+                            }
+                            HttpResponse(200, emptyMap(), """{"ok":true}""".encodeToByteArray())
+                        }
+                    },
+                    "org",
+                )
+            assertEquals(CreateProblem.GitHub, source.access(project)[project.key])
+            error = null
+            assertTrue(source.access(project, refresh = true).isEmpty())
+            error = "github_connection_required"
+            assertEquals(CreateProblem.GitHubExpired, source.access(project, refresh = true)[project.key])
+            error = "github_sso_required"
+            assertEquals(CreateProblem.Sso, source.access(project, refresh = true)[project.key])
+            error = "github_unavailable"
+            assertFailsWith<CloudFailure> { source.access(project, refresh = true) }
+            assertEquals(CreateProblem.Sso, source.access(project)[project.key])
         }
 
     @Test fun `an older organization distinguishes no computer from an empty list`() =
@@ -204,6 +245,19 @@ class CreateDraftTest {
         assertEquals("feature", picked.request().sourceBranch)
         assertEquals("next", picked.request().baseBranch)
         assertEquals("release", picked.copy(mergeInto = "release").request().baseBranch)
+    }
+
+    @Test fun `a branch starts fresh and its merge target is independent`() {
+        val branch = picked.start(repo.repository, CreateStart("topic")).copy(mergeInto = "release")
+        assertNull(branch.request().sourceBranch)
+        assertEquals("topic", branch.request().baseBranch)
+        assertNull(
+            CreateDraft("org")
+                .choose(one)
+                .copy(mergeInto = "next")
+                .request()
+                .baseBranch,
+        )
     }
 
     @Test fun `switching project drops the old starts and keeps the writing`() {

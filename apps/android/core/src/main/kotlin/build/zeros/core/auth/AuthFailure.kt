@@ -61,6 +61,8 @@ public class HttpException internal constructor(
     /** The agent that has no login, and whose login that would be. */
     internal val agent: String? = null,
     internal val loginRequiredFrom: String? = null,
+    internal val repository: String? = null,
+    internal val branch: String? = null,
 ) : Exception("$status ${code.orEmpty()}") {
     public val isTransient: Boolean get() = status == 408 || status == 429 || status in 500..599
 
@@ -86,6 +88,8 @@ internal fun HttpResponse.exception(now: Instant): HttpException {
         minimumVersion = error.field("minimumVersion").text,
         agent = error.field("agent").text,
         loginRequiredFrom = error.field("loginRequiredFrom").text,
+        repository = error.field("details").field("repository").text,
+        branch = error.field("details").field("branch").text,
     )
 }
 
