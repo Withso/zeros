@@ -150,9 +150,12 @@ for (const shell of shells) {
     });
 
     it("goes on where the command looks for programs by their name", async ({ expect }) => {
-      expect(await run(shell, "pkill -f 'next dev'; echo restarted")).toMatchObject({ output: "restarted\n", exitCode: 0 });
+      // A Mac's bash 3.2 says this by itself now and then as it starts a program, and the command still works.
+      const said = (output: string) => mac && name === "bash" ? output.replace(/^bash: child setpgid \(\d+ to \d+\): Operation not permitted\n/gm, "") : output;
+      const restarted = await run(shell, "pkill -f 'next dev'; echo restarted");
+      expect({ ...restarted, output: said(restarted.output) }).toMatchObject({ output: "restarted\n", exitCode: 0 });
       const { output } = await run(shell, `ps -A -ww -o args= | grep 'only-[i]n-${name}'; env | grep 'only-[i]n'; echo that was all # only-in-${name}`);
-      expect(output).toBe("that was all\n");
+      expect(said(output)).toBe("that was all\n");
     });
 
     it("leaves a server in the background alone when Ctrl+C is pressed at the prompt, and has it among its jobs", async ({ expect }) => {
