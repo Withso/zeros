@@ -123,11 +123,13 @@ actor LiveTransport: ShellTransport {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
-        request.httpBody = try JSONEncoder().encode(create)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        request.httpBody = try encoder.encode(create)
         let reply: CloudWorkspaceCreateReply
         do { reply = try await read(.create, request, owner.account) }
         catch let error as AuthHTTPError where (400..<500).contains(error.status) {
-            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable")
+            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable", repository: error.repository)
         }
         guard reply.workspace.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
         return reply

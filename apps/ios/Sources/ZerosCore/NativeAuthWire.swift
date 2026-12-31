@@ -137,6 +137,8 @@ public struct AuthHTTPError: Error {
     let clientDisabled: Bool
     /// The agent's login that is missing is the workspace creator's, not yours.
     public let waitsForCreator: Bool
+    public let repository: String?
+    public let unregisteredRoute: Bool
     public let retryAfter: TimeInterval?
     let upgrade: AuthFailure?
     public var isTransient: Bool { status == 408 || status == 429 || (500..<600).contains(status) }
@@ -146,6 +148,10 @@ public struct AuthHTTPError: Error {
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let detail = body?["error"] as? [String: Any]
         code = detail?["code"] as? String ?? body?["error"] as? String
+        repository = (detail?["details"] as? [String: Any])?["repository"] as? String
+        // The router's unmatched route. A registered project list sets no-store, including on membership failures.
+        unregisteredRoute = status == 404 && code == "not_found" && detail?["message"] as? String == "Not found"
+            && detail?["details"] == nil && response.value(forHTTPHeaderField: "Cache-Control")?.contains("no-store") != true
         upgrade = status == 426 ? .upgradeRequired(detail?["minimumVersion"] as? String) : nil
         clientDisabled = status == 401 && code == "unauthorized"
             && (detail?["message"] as? String)?.contains("[AUTH_CLIENT_ID_REJECTED]") == true
