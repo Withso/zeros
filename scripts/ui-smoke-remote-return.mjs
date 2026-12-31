@@ -58,6 +58,19 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
       globalThis.sessionStorage.setItem("test:there", JSON.stringify({ ...there(), [attachmentId]: { name, base64 } }));
       return ok({ attachmentId, state: "attached" });
     };
+    // The files main keeps of a message box, and brings there. Each is one piece here.
+    const held = () => JSON.parse(globalThis.sessionStorage.getItem("test:held") ?? "{}"), hold = files => globalThis.sessionStorage.setItem("test:held", JSON.stringify(files));
+    const files = ({ hostId, workspaceId, action }) => {
+      const attachmentId = action.attachmentId ?? action.file?.attachmentId, one = held()[attachmentId];
+      if (action.do === "begin" && !one) hold({ ...held(), [attachmentId]: { file: action.file } });
+      if (action.do === "write") hold({ ...held(), [attachmentId]: { ...one, base64: action.base64 } });
+      if (action.do === "finish") {
+        operate({ operation: "chats.attach", params: { ...one.file, offset: 0, base64: one.base64 } });
+        globalThis.setTimeout(() => { for (const listener of listeners) listener({ kind: "file", hostId, workspaceId, attachmentId }); });
+      }
+      if (action.do === "remove") { const rest = held(); delete rest[attachmentId]; hold(rest); }
+      return ok(action.do === "read" ? { base64: one?.base64 ?? null, size: one?.file.size ?? 0 } : action.do === "begin" || action.do === "have" ? { here: !!one?.base64 } : {});
+    };
     // What main keeps sealed.
     const sealed = JSON.parse(globalThis.sessionStorage.getItem("test:sealed") ?? "{}");
     const prompts = ({ chatId, action }) => {
@@ -79,7 +92,7 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
         const answer = reads[operation](params);
         return answer ? ok(answer) : { ok: false, reason: "failed" };
       },
-      remote_hosts_operate: operate,
+      remote_hosts_operate: operate, remote_hosts_files: files,
       remote_hosts_history: ({ do: kind }) => kept[kind] && plan.kept ? ok(kept[kind]) : { ok: false, reason: "not-available" },
       remote_hosts_prompts: asked => ok(prompts(asked)), remote_hosts_pairings: () => ok({ pairings: [], pending: [] }), remote_hosts_resync: () => ok(), remote_hosts_pending: () => ok({ requests: [] }), remote_hosts_uncertain: () => ok({ sends: [], unreadable: 0, pairing: "a" }),
       keychain_get: () => null, app_info: () => ({ runtimeMode: "dev", channel: "dev", version: "0.1.0", platform: "darwin", arch: "arm64" }),
@@ -209,7 +222,7 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
   const opened = page.getByRole("img", { name: "plan.png" });
   await expect(opened).toBeVisible();
   await shot("files-open");
-  check("A file in the box opens beside the chat, read from its computer", await opened.evaluate(image => image.naturalWidth) === 48);
+  check("A file in the box opens beside the chat", await opened.evaluate(image => image.naturalWidth) === 48);
   allowed = false;
   await page.reload();
   await expect(tab).not.toHaveText(/Connecting|Offline|Login/, { timeout: 20_000 });

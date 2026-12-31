@@ -15,6 +15,7 @@ import { editChat } from "../../state/cloud-chat-edits";
 import { composerDraftHasPayload } from "../../state/composer-draft-payload";
 import { MAX_PARKED_TURNS, newParkedTurnId } from "../../state/parked-turns";
 import { LocalCommandChatApprovals } from "./local-command-approvals";
+import { commandRuns } from "../command-runs/runs";
 import { HandoutApproval, useHandoutAsks } from "../remote-hosts/handout-approval";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { AGENT_NOTICE_ACTION, AgentNotice } from "./agent-notice";
@@ -46,7 +47,7 @@ import React, {
 import { useOpenChatPreviewInWorkbench } from "@/renderer/shell/workbench/use-open-browser";
 import { handleWorkspaceLoopback } from "../../platform/workspace-links";
 import { WorkspaceLinkFolder, useWorkspaceLinkRef } from "../../platform/workspace-link-origin";
-import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
+import { workspaceOnThisComputer } from "../../platform/cloud-workspace-access";
 import { useOpenChatFileInWorkbench, warmChatFileInWorkbench } from "@/renderer/shell/workbench/use-open-file";
 import { chatFileOpenCwd } from "@/renderer/shell/workbench/direct-file-open";
 import {
@@ -90,8 +91,9 @@ import {
   type ChatEffort,
 } from "../../state/store";
 import { newChatId } from "../../state/chat-id";
+import { askAutoFix } from "../../shell/pr/auto-fix";
 import { compactAndRetryAgentTurn, retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
-import { cloudPromptAccepted, cloudPromptTurnActivity } from "./cloud-prompt-presentation";
+import { type CloudPromptRow, cloudPromptAccepted, cloudPromptTurnActivity } from "./cloud-prompt-presentation";
 import { shouldRenderTranscriptTurnInitially } from "./transcript-content-policy";
 import { promptTerminal } from "./cloud-prompt-channel";
 import { useCloudFailureRecovery } from "./use-cloud-failure-recovery";
@@ -176,6 +178,7 @@ import {
 } from "@/renderer/shared/ui/primitives/elements";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import {
+  beginCloudComposerSend,
   registerLiveChatDraftRestorer,
   setLiveChatDraft,
 } from "./composer-live-drafts";
@@ -184,7 +187,8 @@ import {
   registerLiveChatTextAttachmentStager,
   waitForPendingTextAttachmentDeliveries,
 } from "./composer-text-attachment-delivery";
-import { registerLiveChatFileStager } from "./composer-file-attachment-delivery";
+import { listenForMessageBoxKeys } from "./message-box-keys";
+import { focusLiveChatComposer, registerLiveChatFileStager } from "./composer-file-attachment-delivery";
 import { createForkedChat } from "./fork-chat";
 import { forkIntoNewTab } from "./fork-chat-tab";
 import { markSideChatSeedSent, openSideChat as openSideChatFrom, publishReplacementChat, publishSideChat, sideChatHandoffFor, useSideChatSeed, warmSideChat as warmSideChatFrom, type SideChatSource } from "./side-chat";
@@ -280,6 +284,7 @@ import {
   sendSessionRecoveryMode,
   unreadableTranscriptSendAction,
 } from "./session-reload-lifecycle";
+import { useRemoteBox } from "../remote-hosts/remote-box-deliveries";
 import { RemoteChatOffline } from "../remote-hosts/remote-computer-expired";
 import { useRemoteTurn } from "../remote-hosts/remote-turn";
 import { resendRemoteMessage, useRemoteEditBox, useRemoteRewinds } from "../remote-hosts/remote-rewinds";
@@ -339,7 +344,7 @@ import { tailTurnInFlight } from "./tail-indicators";
 import { cloudPresentationRunning } from "./cloud-turn-presentation";
 import { pickActiveWorkflow } from "./workflow-activity";
 import { stabilizeTurns } from "./stable-turns";
-import { turnFailureForCard } from "./turn-failure";
+import { turnFailureForCard, WORKSPACE_START_FAILED } from "./turn-failure";
 import { watchChatScrollbarReveal } from "./chat-scrollbar-reveal";
 import { JumpToLatestButton } from "./jump-pills";
 import {
@@ -554,6 +559,7 @@ function AgentChatBody({
   // the authoritative read is pending. It is read-only presentation until then.
   const provisionalTranscript = session.transcriptState === "loading" && !!session.transcriptPresentation;
   const transcriptReadOnly = readOnly || provisionalTranscript;
+  useEffect(() => { if (chatId && !provisionalTranscript) commandRuns.prune(chatId, session.messages); }, [chatId, provisionalTranscript, session.messages]);
   const liveTextSource = useLocalLiveTextSource(liveTextUpdates && !transcriptReadOnly, chatId,
     session.cwd, session.executionId ?? session.sessionId);
   // A Local chat known to be empty shows its empty state while the engine
@@ -587,15 +593,7 @@ function AgentChatBody({
   );
   // Latest live-draft snapshot for the sidebar's synchronous read + the
   // unmount persist. Seeded so a remount before any edit keeps the draft.
-  const composerLiveRef = useRef<{
-    text: string;
-    attachments: ComposerAttachment[];
-    json: object | null;
-  }>({
-    text: seededDraft?.text ?? "",
-    attachments: seededDraft?.attachments ?? [],
-    json: seededDraft?.json ?? null,
-  });
+  const composerLiveRef = useRef<ComposerDraft>(seededDraft ?? { text: "", attachments: [], json: null });
   // Indirections so the once-built editor + early keybind handlers reach the
   // current handlers (which are defined below the editor hook).
   const submitRef = useRef<(recordActivity?: boolean) => void>(() => {});
@@ -664,9 +662,10 @@ function AgentChatBody({
       >();
       // Cloud queue acceptance and provider acceptance are different facts.
       // Keep every unaccepted cloud message in the composer queue, including
-      // a dispatched command whose provider turn has not started yet.
-      const cloud = isCloudWorkspace(session.cwd);
-      const queuedMessages: AgentTextMessage[] = [];
+      // a dispatched command whose provider turn has not started yet. One the
+      // outbox sent into its running turn stays in the chat, as in a Local one.
+      const cloud = isCloudWorkspace(session.cwd), runningId = session.cloudOutbox?.activeId;
+      const queuedMessages: CloudPromptRow[] = [];
       // Tool calls present in THIS window. A child is only shadowed when its
       // parent SubagentCard is here to render it — the hydrate window (or a
       // truncation) can cut between a parent and its children, and shadowing
@@ -682,7 +681,7 @@ function AgentChatBody({
       for (const m of session.messages) {
         const awaitingAgent = cloud && session.cloudPromptPending && m.id === session.foregroundTurnId;
         if (m.kind === "text" && (awaitingAgent || m.queued &&
-            (cloud || m.queuedPresentation !== "active-turn" && m.queuedDelivery !== "sending"))) {
+            (cloud ? !runningId || m.steeredTurnId !== runningId : m.queuedPresentation !== "active-turn" && m.queuedDelivery !== "sending"))) {
           // The original message and payload stay owned by the in-flight RPC.
           // This projection cannot edit, remove or resend an ambiguous command.
           queuedMessages.push(awaitingAgent ? { ...m, queued: true, queuedDelivery: "sending", queuedEditable: false } : m);
@@ -709,7 +708,7 @@ function AgentChatBody({
         editBaselines,
         queuedMessages,
       };
-    }, [session.messages, session.cwd, session.cloudPromptPending, session.foregroundTurnId]);
+    }, [session.messages, session.cwd, session.cloudOutbox?.activeId, session.cloudPromptPending, session.foregroundTurnId]);
   // Messages parked before their chat could run them dock as the first queue
   // rows, one per Send and in send order, ahead of anything the session itself
   // queued.
@@ -742,7 +741,7 @@ function AgentChatBody({
     firstCloudMessage && parkedSending && parkedTurnRows.length > 0 ||
     sleepRules && session.cloudSendWait?.state === "waiting" && session.cloudSendWait.phase === "starting-workspace");
   const queueWaits = isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || !!session.cloudPromptPending ||
-    queuedMessages.some(message => message.queuedDelivery === "sending"));
+    queuedMessages.some(message => message.queuedDelivery === "sending" && !message.cloudWaiting));
   // Rebuilt per streamed chunk; the context sees a new list only when a
   // task's subject or state, or the latest task row, changes.
   const taskChecklistKey = useMemo(() => {
@@ -799,7 +798,6 @@ function AgentChatBody({
   ]);
   const remoteTurn = useRemoteTurn(chatId, session.messages, surfaceActive, session.leadingPrompt, chatThread?.agentId);
   const rewindable = useRemoteRewinds(chatId, session.messages, surfaceActive);
-  const remoteEditBox = useRemoteEditBox(chatId, surfaceActive && !!rewindable);
   const isStreaming = remoteTurn.running || (
     !readOnly &&
     !(isCloudWorkspace(session.cwd) && session.cloudPromptPending) &&
@@ -1129,6 +1127,7 @@ function AgentChatBody({
       openFile: openFileThroughRef,
       warmFile: warmFileThroughRef,
       openPrUrl: readOnly ? undefined : openPrUrlThroughRef,
+      runsCommands: opensFiles && !provisionalTranscript,
       openPreviewUrl: openPreviewUrlThroughRef,
       openBrowserSettings: interactive ? openBrowserSettings : undefined,
       openMcpConnection,
@@ -1168,6 +1167,7 @@ function AgentChatBody({
       surfaceActive,
       liveTextSource,
       opensFiles,
+      provisionalTranscript,
       readOnly,
       transcriptReadOnly,
       openFileThroughRef,
@@ -1194,10 +1194,12 @@ function AgentChatBody({
   );
   const retryTurn = useCallback(
     (prompt: AgentTextMessage, events: AgentMessage[], newChat: boolean) => {
-      if (!chatId || !interactive) return Promise.resolve();
+      // A retry already requested can outlast the visible chat while its workspace starts.
+      if (!chatId || readOnly) return Promise.resolve();
       return retryAgentTurn({ chatId, prompt, events, newChat }, {
         sessions: agentSessions,
         getChat: (id) => useWorkspaceStore.getState().chats.find((chat) => chat.id === id),
+        askAutoFix,
         publishChat: (chat) => dispatch({ type: "ADD_CHAT", chat }),
       }).catch((error) => {
         // The source card is hidden after navigation to the fresh chat.
@@ -1205,7 +1207,7 @@ function AgentChatBody({
         throw error;
       });
     },
-    [agentSessions, chatId, dispatch, interactive],
+    [agentSessions, chatId, dispatch, readOnly],
   );
   const compactAndRetryTurn = useCallback(
     (prompt: AgentTextMessage, events: AgentMessage[]) => {
@@ -1213,6 +1215,7 @@ function AgentChatBody({
       return compactAndRetryAgentTurn({ chatId, prompt, events }, {
         sessions: agentSessions,
         getChat: (id) => useWorkspaceStore.getState().chats.find((chat) => chat.id === id),
+        askAutoFix,
         publishChat: (chat) => dispatch({ type: "ADD_CHAT", chat }),
       });
     },
@@ -1368,6 +1371,10 @@ function AgentChatBody({
   // Lifted here so opening one turn's edit composer closes any other; null means
   // none.
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  /** On another computer its own message box takes what is selected here. */
+  const remoteBox = useRemoteBox(chatId ?? null), quotes = interactive || (surfaceActive && !!remoteBox);
+  const addChatText = (kind: "selection" | "reply", text: string, label: string) => remoteBox ? remoteBox.add(kind, text, label) : stageChatText(stageTextAttachment, kind, text, label);
+  const remoteEditBox = useRemoteEditBox(chatId, surfaceActive && !!rewindable && !!editingMessageId, chatThread?.agentId ?? "");
 
   // Cloud modes require the exact session's acknowledgement. Local retains
   // its static vocabulary before binding.
@@ -1984,7 +1991,7 @@ function AgentChatBody({
   const warmBoundaryPreview = useCallback(() => {}, []);
   const openBoundaryPreview = useCallback(
     (port: ExecutionBoundaryPortStatus) => {
-      if (!workspacePreviewAvailable(chatThread?.folder ?? "")) return;
+      if (!workspaceOnThisComputer(chatThread?.folder ?? "")) return;
       if (isCloudWorkspace(chatThread?.folder)) {
         if (!cloudPreviewsActive || !chatId || !session.executionId) return;
         dispatch({ type: "ADD_WORKBENCH_TAB", scope: chatThread?.folder, tab: createBrowserTab({
@@ -2040,8 +2047,7 @@ function AgentChatBody({
 
   // Resolve the chat's repo origin so the #-PR picker can list PRs.
   const { projects } = useProjects();
-  const composerOriginUrl =
-    findProjectForFolder(chatFolder ?? null, projects)?.originUrl ?? null;
+  const composerProject = findProjectForFolder(chatFolder ?? null, projects);
 
   // Composer @-mention, slash and #-PR pickers, shared with the edit composer.
   // /add-dir and "Link workspaces" grant Claude another directory on the next
@@ -2300,13 +2306,22 @@ function AgentChatBody({
     stageIntoContextGraph: !readOnly,
     attachmentImagesActive: interactive,
     previewsActive: surfaceActive && opensFiles,
-    originUrl: composerOriginUrl,
+    originUrl: composerProject?.originUrl ?? null,
+    originRepoRoot: composerProject?.repoRoot,
     availableCommands: session.availableCommands,
     availableSubagents: session.availableSubagents,
     placeholder: resolveComposerPlaceholder(conversationStarted),
     onSubmit: () => submitRef.current(),
     onOpenRow: () => queueKeysRef.current.openRow(),
-    onEscape: () => queueKeysRef.current.escape() || escapeCanvasComposer(chatId),
+    onEscape: () => {
+      if (queueKeysRef.current.escape()) return true;
+      const before = composerLiveRef.current.beforeTakeBack;
+      if (!chatId || !before || !serializeComposerState()?.isEmpty) return escapeCanvasComposer(chatId);
+      setComposerContent(parkedTurnContent(before));
+      composerLiveRef.current = before;
+      setLiveChatDraft(chatId, before);
+      return true;
+    },
     onModEnter: () => queueKeysRef.current.modEnter(),
     onArrowUp: () => queueKeysRef.current.arrowUp() || !!recallRef.current?.older(),
     onArrowDown: () => queueKeysRef.current.arrowDown() || !!recallRef.current?.newer(),
@@ -2352,6 +2367,9 @@ function AgentChatBody({
     removeAttachmentBySourceKey: unstageAttachment,
     stagedSourceKeys,
     clear: clearComposerEditor,
+    followSent,
+    unfollowSent,
+    takeOutSent,
     setContent: setComposerContent,
     appendText: appendComposerText,
     focus: focusComposer,
@@ -2426,7 +2444,20 @@ function AgentChatBody({
     connected: isCloudWorkspace(historyFolder) || historyConnection === "connected",
     retry: session.hydrateChat,
   });
-  const transcriptLoadingVisible = transcriptHistoryStatus === "loading";
+  // A connection can end in the middle of a read. Let the reason take the same row.
+  const loadingHistory = transcriptHistoryStatus === "loading" ? (
+    <div className={TRANSCRIPT_STATUS_ROW_CLS}>
+      <ZerosSpinner size={14} label="Loading conversation" className="shrink-0" />
+      <span aria-hidden="true">Loading conversation…</span>
+    </div>
+  ) : transcriptHistoryStatus === "waiting" ? (
+    <div role="status" aria-label="Waiting for conversation" className={TRANSCRIPT_STATUS_ROW_CLS}>
+      <span aria-hidden="true" className="inline-flex shrink-0">
+        <ZerosSpinner size={14} label="Waiting" />
+      </span>
+      Loading conversation…
+    </div>
+  ) : null;
   const { summaries: transcriptSummaries, loaded: transcriptsLoaded } =
     useChatTranscriptSummaries(
       chatThread?.folder,
@@ -3465,9 +3496,11 @@ function AgentChatBody({
   const updateLiveDraft = useCallback(() => {
     if (!chatId) return;
     const s = serializeComposerState();
+    const before = composerLiveRef.current.beforeTakeBack;
     composerLiveRef.current = !s || s.isEmpty
       ? { text: "", attachments: [], json: null }
       : { text: s.displayText, attachments: s.attachments, json: s.json };
+    if (before) composerLiveRef.current.beforeTakeBack = before;
     // Saved history stores nothing, but a message given back to its composer
     // must still be there when the chat can be used again.
     if (!readOnly) setLiveChatDraft(chatId, { ...composerLiveRef.current });
@@ -3475,20 +3508,25 @@ function AgentChatBody({
   updateLiveDraftRef.current = updateLiveDraft;
   const persistComposerDraft = useCallback(() => {
     if (readOnly || !chatId) return;
-    const { text, attachments: atts, json } = composerLiveRef.current;
-    if (text.trim() === "" && atts.length === 0) {
+    const current = composerLiveRef.current;
+    const draft = composerDraftHasPayload(current) ? current : current.beforeTakeBack;
+    if (!draft) {
       dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
       return;
     }
     dispatch({
       type: "SET_CHAT_DRAFT",
       chatId,
-      draft: { text, attachments: atts, json },
+      draft,
     });
   }, [chatId, dispatch, readOnly]);
+  const takeBackFocus = useRef<{ id: string; mayFocus: () => boolean } | null>(null);
   useEffect(() => {
     if (readOnly || !chatId) return;
-    return registerLiveChatDraftRestorer(chatId, (draft) => {
+    return registerLiveChatDraftRestorer(chatId, (draft, takeBackId) => {
+      const request = takeBackFocus.current;
+      const mayFocus = request && request.id === takeBackId ? request.mayFocus : null;
+      if (mayFocus) takeBackFocus.current = null;
       // Newer typing owns the editor now. The live draft coordinator also
       // checks its keystroke-fresh mirror, while this final editor read covers
       // imperative content that deliberately paused live persistence. Behind a
@@ -3497,17 +3535,17 @@ function AgentChatBody({
         if (!queueKeysRef.current.restoreDraft(parkedTurnContent(draft))) return false;
       } else {
         const current = serializeComposerState();
-        if (current && !current.isEmpty) return false;
+        if (!takeBackId && current && !current.isEmpty) return false;
         setComposerContent(parkedTurnContent(draft));
+        if (mayFocus && surfaceActiveRef.current) {
+          const { activePage, activeChatId } = useWorkspaceStore.getState();
+          if (activePage === "workspace" && activeChatId === chatId && mayFocus()) focusComposer();
+        }
       }
-      composerLiveRef.current = {
-        text: draft.text,
-        attachments: draft.attachments,
-        json: draft.json ?? null,
-      };
+      composerLiveRef.current = draft;
       return true;
     });
-  }, [chatId, editingQueuedRef, queueKeysRef, serializeComposerState, setComposerContent, readOnly]);
+  }, [chatId, editingQueuedRef, queueKeysRef, serializeComposerState, setComposerContent, focusComposer, readOnly]);
   const { sent: resetFrameDismissal, capture: capturePrDesignFrame } = designFrameContext;
   useEffect(() => {
     if (readOnly || !chatId) return;
@@ -3522,13 +3560,15 @@ function AgentChatBody({
       clear: (snapshot) => {
         if (editingQueuedRef.current ||
             !isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json)) return false;
-        clearComposerEditor();
-        composerLiveRef.current = { text: "", attachments: [], json: null };
+        const before = composerLiveRef.current.beforeTakeBack;
+        if (before) setComposerContent(parkedTurnContent(before));
+        else clearComposerEditor();
+        composerLiveRef.current = before ?? { text: "", attachments: [], json: null };
         resetFrameDismissal();
         return true;
       },
     });
-  }, [chatId, editingQueuedRef, capturePrDesignFrame, resetFrameDismissal, clearComposerEditor, composerAttachmentsReading, readOnly, serializeComposerState]);
+  }, [chatId, editingQueuedRef, capturePrDesignFrame, resetFrameDismissal, clearComposerEditor, setComposerContent, composerAttachmentsReading, readOnly, serializeComposerState]);
   useEffect(() => {
     return () => {
       if (readOnly || !chatId) return;
@@ -3864,6 +3904,16 @@ function AgentChatBody({
       dispatch({ type: "SET_ACTIVE_CHAT", id: chatId });
     }
   }, [chatId, dispatch]);
+  const ownsComposerKeys = interactive && !askCollapsed && editingMessageId === null &&
+    composerOwnsFocus({ chatId, activeChatId, composerConcealed, cardHoldsKeyboard });
+  useEffect(() => {
+    if (!ownsComposerKeys || !chatId || !composerEditor || canvasComposerSlot) return;
+    return listenForMessageBoxKeys(composerEditor.view.dom, () => {
+      const state = useWorkspaceStore.getState();
+      return state.activePage === "workspace" && state.activeChatId === chatId;
+    }, () => focusLiveChatComposer(chatId));
+  }, [ownsComposerKeys, chatId, composerEditor, canvasComposerSlot]);
+
   useComposerKeyboard({
     chatId,
     activeChatId,
@@ -3952,7 +4002,11 @@ function AgentChatBody({
     dispatch({ type: "PARK_TURN", chatId: parkChatId, turn: {
       id: newParkedTurnId(), text: snapshot.displayText, attachments: snapshot.attachments, json: snapshot.json,
     } });
-    clearComposerEditor();
+    const before = composerLiveRef.current.beforeTakeBack;
+    if (before) {
+      setComposerContent(parkedTurnContent(before));
+      composerLiveRef.current = before;
+    } else clearComposerEditor();
     updateLiveDraftRef.current();
     return state.pendingAutoSend[parkChatId] === undefined;
   };
@@ -3994,6 +4048,24 @@ function AgentChatBody({
     });
   };
 
+  /** The composer's message is out: only what came in since stays there, and is the chat's draft now. True: nothing did. */
+  const releaseSent = (): boolean => {
+    const before = composerLiveRef.current.beforeTakeBack;
+    const sent = takeOutSent();
+    if (!sent) return false;
+    // An earlier message that only shows there is no draft yet.
+    const left = recallRef.current?.shown() ? null : sent.left, had = composerLiveRef.current.json, open = !composerEditor?.isDestroyed;
+    const draft = left ? { text: left.displayText, attachments: left.attachments, json: left.json, ...(before && { beforeTakeBack: before }) }
+      : before ?? { text: "", attachments: [], json: null };
+    if (open && !left && before) setComposerContent(parkedTurnContent(before));
+    composerLiveRef.current = draft;
+    if (!chatId) return !left;
+    if (open) setLiveChatDraft(chatId, { ...draft });
+    // Once this composer is gone, a newer one may have saved the draft.
+    if ((left || before) && (open || useWorkspaceStore.getState().chatComposerDrafts[chatId]?.json === had)) dispatch({ type: "SET_CHAT_DRAFT", chatId, draft });
+    return !left && !before;
+  };
+
   const runSend = async (
     override?: string,
     extras?: {
@@ -4031,6 +4103,7 @@ function AgentChatBody({
     recordActivity = true,
     submittedDesignFrame: DesignFrameAttachmentSelection | null = null,
     cloudSelection?: () => Promise<ComposerAttachment[]>,
+    onComposerReleased?: () => void,
   ) => {
     const parked = extras?.parked;
     const fromComposer = override === undefined && !parked;
@@ -4094,6 +4167,8 @@ function AgentChatBody({
       transcriptParkedChatRef.current = null;
     }
     const snapshot = parked?.snapshot ?? (override === undefined ? serializeComposerState() : null);
+    // Its files can take a while, and the person writes on meanwhile.
+    if (fromComposer) followSent();
     const localAttachments: ComposerAttachment[] = snapshot?.attachments ?? [];
     const attachmentsToEncode = [
       ...localAttachments,
@@ -4182,12 +4257,10 @@ function AgentChatBody({
         if (parkedPlanReview) setDismissedPlanReview(parkedPlanReview.id);
         extras?.onDurable?.();
         extras?.onCommitted?.();
-        const unchanged = fromComposer && snapshot && isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json);
-        if (unchanged) {
-          clearComposerEditor();
-        }
+        const emptied = fromComposer && releaseSent();
+        onComposerReleased?.();
         if (parked) releaseParked();
-        else if (sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, submittedUnchanged: !!unchanged }))
+        else if (sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, emptied }))
           dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
       };
       await session.sendPrompt(queued.text, queued.displayText, queued.attachments, queued.bubbleAttachments, queued.segments, releaseSubmittedComposer, queued.cloudQueue, wakeIntent,
@@ -4377,16 +4450,12 @@ function AgentChatBody({
       undefined,
       extras?.followUpBehavior ?? getFollowUpBehavior(),
     );
-    const submittedDraftUnchanged = fromComposer && snapshot &&
-      isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json);
-    if (submittedDraftUnchanged) {
-      clearComposerEditor();
-    }
+    const emptied = fromComposer && releaseSent();
     // Drop any stashed draft for this chat —
     // the user just sent it. Defensive against the cleanup-on-unmount
     // path racing the post-send empty state. A parked row leaves once the
     // session accepts it (submit), so a refused one keeps its row and Retry.
-    if (!parked && chatId && sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, submittedUnchanged: !!submittedDraftUnchanged })) {
+    if (!parked && chatId && sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, emptied })) {
       dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
     }
     // Arm the send-jump after every early return, so slash commands and refused
@@ -4435,6 +4504,8 @@ function AgentChatBody({
     const folder = chatThread?.folder ?? session.cwd;
     const attemptId = `send-${crypto.randomUUID()}`;
     sendInFlightRef.current = true;
+    const release = chatId && isCloudWorkspace(folder) && override === undefined && !extras?.parked
+      ? beginCloudComposerSend(chatId) : undefined;
     const generation = chatId ? agentSessions.getSendGeneration(chatId) : undefined;
     try {
       // True once the message is handed to the session; every refusal returns
@@ -4450,6 +4521,7 @@ function AgentChatBody({
         recordActivity,
         hasDesignFrameAttachmentSelection(selection) ? selection : null,
         cloudSelection,
+        release,
       )) === true;
       if (sent && sideChatContext && chatId) markSideChatSeedSent(chatId);
       return sent;
@@ -4477,6 +4549,8 @@ function AgentChatBody({
       return false;
     } finally {
       sendInFlightRef.current = false;
+      unfollowSent();
+      release?.();
     }
   };
 
@@ -4657,6 +4731,14 @@ function AgentChatBody({
     messages: queuedMessages,
     takeBack: (id) => {
       const parkedId = parkedRowTurnId(id);
+      if (queuedMessages.some(row => row.id === id && row.cloudWaiting)) {
+        if (interactive && !editingQueuedRef.current) {
+          // Cloud returns the text after the withdrawal. A later interaction owns the keyboard.
+          takeBackFocus.current = { id, mayFocus: captureDeferredFocus(composerEditor?.view.dom ?? null, { ownSelection: true }) };
+          session.takeBackQueued?.(id, true);
+        }
+        return true;
+      }
       if (parkedId !== null) editParkedTurn(parkedId);
       return parkedId !== null;
     },
@@ -4729,7 +4811,9 @@ function AgentChatBody({
         if (chatId) dispatch({ type: "CLEAR_PARKED_TURN", chatId, id: parkedId });
         return true;
       }
-      if (queuedMessages.find((m) => m.id === id)?.queuedDelivery) return false;
+      const message = queuedMessages.find((m) => m.id === id);
+      if (message?.cloudWaiting && !readOnly) session.takeBackQueued?.(id, false);
+      if (message?.queuedDelivery) return false;
       return session.removeQueued?.(id) !== false;
     },
     move: (id, beforeId) => { session.reorderQueued?.(id, beforeId); },
@@ -4968,8 +5052,7 @@ function AgentChatBody({
   );
   useAttachFilesShortcut(
     composerCardRef,
-    interactive && !askCollapsed && editingMessageId === null &&
-      composerOwnsFocus({ chatId, activeChatId, composerConcealed, cardHoldsKeyboard }),
+    ownsComposerKeys,
     handleAttachFiles,
   );
   const openTranscriptPicker = useCallback(
@@ -5257,25 +5340,11 @@ function AgentChatBody({
             )}
             {/* Older history auto-pages in via the nearTop effect above, with
               no visible affordance: scrolling back should show everything. */}
-            {transcriptLoadingVisible && (
-              <div className={TRANSCRIPT_STATUS_ROW_CLS}>
-                <ZerosSpinner
-                  size={14}
-                  label="Loading conversation"
-                  className="shrink-0"
-                />
-                <span aria-hidden="true">Loading conversation…</span>
-              </div>
-            )}
-            {/* Waiting reads exactly like loading, so the hand-off never jumps. */}
-            {transcriptHistoryStatus === "waiting" && (
-              <div role="status" aria-label="Waiting for conversation" className={TRANSCRIPT_STATUS_ROW_CLS}>
-                <span aria-hidden="true" className="inline-flex shrink-0">
-                  <ZerosSpinner size={14} label="Waiting" />
-                </span>
-                Loading conversation…
-              </div>
-            )}
+            {chatThread && isRemoteDestinationValue(chatThread.folder) && transcriptHistoryStatus !== "unavailable" ? (
+              <RemoteChatOffline chat={chatThread} empty={session.messages.length === 0} active={surfaceActive}>
+                {loadingHistory}
+              </RemoteChatOffline>
+            ) : loadingHistory}
             {transcriptHistoryStatus === "unavailable" && (
               <div role="status" aria-label="Chat history unavailable" className={TRANSCRIPT_STATUS_ROW_CLS}>
                 <span>{session.transcriptReadError ?? "Chat history isn’t available yet."}</span>
@@ -5283,7 +5352,6 @@ function AgentChatBody({
                   retry={() => { void session.hydrateChat({ retry: true }).catch(() => {}); }} />
               </div>
             )}
-            {chatThread && transcriptHistoryStatus === "none" && session.messages.length === 0 && <RemoteChatOffline chat={chatThread} />}
             {/* Describes the workspace, not the session, so it is not gated on status
                 and a respawn cannot make it blink. Hidden on error. */}
             {readOnly &&
@@ -5384,7 +5452,8 @@ function AgentChatBody({
                           availableCommands: session.availableCommands,
                           availableSubagents: session.availableSubagents,
                           cwd: session.cwd ?? chatThread.folder ?? null,
-                          originUrl: composerOriginUrl,
+                          originUrl: composerProject?.originUrl ?? null,
+                          originRepoRoot: composerProject?.repoRoot,
                           ...(remoteEditBox && { box: remoteEditBox }),
                         }
                       : undefined
@@ -5444,11 +5513,11 @@ function AgentChatBody({
           // A quote never crosses chats, even if this body is reused for another.
           key={chatId ?? "new-chat"}
           root={scrollEl}
-          active={interactive}
-          ownsKeyboard={interactive && !!chatId && activeChatId === chatId}
-          onAddSelection={(markdown, label) => stageChatText(stageTextAttachment, "selection", markdown, label)}
-          onAddReply={(quote, reply) => stageChatText(stageTextAttachment, "reply", formatReply(quote, reply), reply)}
-          onSendReply={sendChatReply}
+          active={quotes}
+          ownsKeyboard={quotes && !!chatId && activeChatId === chatId}
+          onAddSelection={(markdown, label) => addChatText("selection", markdown, label)}
+          onAddReply={(quote, reply) => addChatText("reply", formatReply(quote, reply), reply)}
+          onSendReply={remoteBox?.reply ?? sendChatReply}
         />
         {/* A sibling of the scroller so the rail stays pinned; z-2 paints above
             the top mask. */}
@@ -5612,6 +5681,7 @@ function AgentChatBody({
             },
             // A waiting message says it on its own card.
             wake: queueWaits && dockQueue.length > 0 ? null : <CloudWakeRow folder={chatThread?.folder} onWake={focusComposer}
+              startFailureCard={turns.at(-1)?.userPrompt?.recoveryFailure?.kind === WORKSPACE_START_FAILED}
               reasonShown={session.cloudSendWait?.state === "failed" && dockQueue.length > 0} />,
             asks: (
               <>
@@ -5701,7 +5771,7 @@ function AgentChatBody({
               onFiles: (files) => void handleFileInput(files),
             },
             pills: editToolbarPills,
-            ports: workspacePreviewAvailable(chatFolder ?? "") && (!isCloudWorkspace(chatFolder) || cloudPreviewsActive)
+            ports: workspaceOnThisComputer(chatFolder ?? "") && (!isCloudWorkspace(chatFolder) || cloudPreviewsActive)
               ? { snapshot: session.boundaryPorts, onOpenPort: openBoundaryPreview, onIntent: warmBoundaryPreview }
               : undefined,
             tools: {

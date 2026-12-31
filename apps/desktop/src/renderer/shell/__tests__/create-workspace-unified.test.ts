@@ -78,6 +78,7 @@ vi.mock("../../state/spawn-default-chat", () => ({
 vi.mock("../../platform/runtime", () => ({
   isNativeRuntime: () => isNativeRuntime(),
   isExpectedElectron: () => isExpectedElectron(),
+  nativeListen: async () => () => {},
 }));
 
 const { createWorkspaceForProject } =

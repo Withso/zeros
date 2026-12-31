@@ -229,4 +229,24 @@ describe("Toolbar keyboard", () => {
       await browser.close();
     }
   });
+
+  it("keeps its Tab stop when it renders inside a part that is out of reach for a moment", async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.setContent('<div id="app"></div>');
+      await page.addScriptTag({ content: script });
+      await page.evaluate(() => {
+        const app = document.querySelector<HTMLElement>("#app")!;
+        app.inert = true;
+        (window as any).toolbar.render(true);
+        app.inert = false;
+      });
+      await page.focus("#before");
+      await page.keyboard.press("Tab");
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe("frame");
+    } finally {
+      await browser.close();
+    }
+  });
 });

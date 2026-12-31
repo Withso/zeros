@@ -1,6 +1,6 @@
-import { randomBytes, randomUUID } from "node:crypto";
-import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
@@ -24,8 +24,9 @@ import { projectForRoot, upsertRepoByRoot } from "../../../src/engine/db/project
 import { getWorkspaceByPath, insertWorkspace } from "../../../src/engine/git/state";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../src/renderer/platform/bridge/remote-router";
-import { decodeStoredAgentMessage, type AgentMessage } from "@zeros/protocol/agent-messages";
-import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { decodeStoredAgentMessage, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { withFiles, type MessageFile } from "../../../shared/remote-attachment-contract";
 import type { AppDevice } from "../../../shared/local-devices";
 import { isMacMessage, MAC_REFUSALS, type MacRefusal, type MacSelection } from "../../../shared/mac-access";
 import { ListedPairings } from "../reconnect-list";
@@ -616,8 +617,8 @@ it.each(["while connected", "before it is ready"])("brings this Mac and a paired
 });
 
 /** A chat of this Mac's own, with what its agent says in it. */
-function ownChat() {
-  const repoRoot = folder("mrepo-"), path = folder("mspace-"), id = "ws_123abc-notes", chatId = "chat-notes", workspaceId = randomUUID();
+function ownChat(repoRoot = folder("mrepo-"), path = folder("mspace-")) {
+  const id = "ws_123abc-notes", chatId = "chat-notes", workspaceId = randomUUID();
   setChatWorkspaceResolver(at => getWorkspaceByPath(at)?.id ?? null);
   onTestFinished(() => setChatWorkspaceResolver(null));
   upsertRepoByRoot({ repoRoot });
@@ -630,6 +631,94 @@ function ownChat() {
     payload: JSON.stringify({ id: msgId, kind: "text", role: "agent", createdAt: 1, text }) }]) };
 }
 const texts = (messages: AgentMessage[] | null) => messages?.map(message => (message as { text?: string }).text) ?? null;
+
+it.each(["restart", "access off and on", "access off across restart"])("reports a Mac restart through the relay only for a reply still under remote access: %s", { timeout: 90_000 }, async how => {
+  const { workspaceId, say } = ownChat();
+  let complete!: () => void;
+  const { m, device: { service, window }, hostId } = await paired();
+  const target = { hostId, workspaceId }, destination = { kind: "workspace", ...target } as const;
+  const listed = await service.read(caller, hostId, "chats.list", destination, {});
+  const chatId = (listed.result as { chats: { chatId: string }[] }).chats[0]!.chatId;
+  const latest = async () => (await window.panelHost(remoteWorkspaceKey(target)).latest(chatId)).messages;
+  Object.assign(m.state.ports, {
+    agentConnection: () => ({ connected: true }),
+    startTurn: async ({ turnId: id }: { turnId: string }, claim: { dispatch(): boolean; settled(state: "completed"): void }) => {
+      if (!claim.dispatch()) return { kind: "failed" };
+      complete = () => claim.settled("completed");
+      upsertChatMessagesBulk("chat-notes", [{ msgId: id, kind: "text", createdAt: 1,
+        payload: JSON.stringify({ id, kind: "text", role: "user", text: "Go", createdAt: 1 }) }]);
+      return { kind: "accepted", turnId: id, executionId: "session" };
+    },
+  });
+  expect(await service.operate(caller, hostId, "AGENT_PROMPT", destination, { chatId, prompt: "Go" })).toMatchObject({ ok: true });
+  await vi.waitFor(async () => expect(texts(await latest())).toEqual(["Go"]), { timeout: 10_000 });
+  if (how === "restart") await m.quit();
+  else await m.off();
+  await vi.waitFor(() => expect(window.host(hostId)?.connected).toBe(false), { timeout: 20_000 });
+  if (how !== "restart") {
+    say("a1", "Finished");
+    try { complete(); } catch { /* Local tolerates a host that has already closed its ledger. */ }
+    if (how === "access off across restart") {
+      await m.quit();
+      await m.start();
+    }
+    expect(await m.on()).toBeNull();
+    await vi.waitFor(async () => expect(texts(await latest())).toEqual(["Go", "Finished"]), { timeout: 60_000, interval: 500 });
+    expect((await latest())[0]).not.toHaveProperty("turnSummary.remoteInterruption");
+    return;
+  }
+  await m.start();
+  await vi.waitFor(async () => expect(await latest()).toMatchObject([
+    { text: "Go", turnSummary: { remoteInterruption: "restart" } },
+  ]), { timeout: 60_000, interval: 500 });
+});
+
+it("takes a file from the other computer over the relay, also when access was off halfway, and shows it in the chat there", { timeout: 90_000 }, async () => {
+  const repoRoot = folder("mrepo-"), workspaces = folder("mspaces-"), path = join(workspaces, "ws_123abc-notes");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: repoRoot, stdio: "ignore" });
+  git("init", "-b", "main");
+  git("commit", "--allow-empty", "-m", "base");
+  git("worktree", "add", "-b", "work", path);
+  vi.stubEnv("ZEROS_WORKSPACES_DIR", workspaces);
+  const { workspaceId } = ownChat(repoRoot, path);
+  const { m, device: { service, window }, hostId } = await paired();
+  const target = { hostId, workspaceId }, destination = { kind: "workspace", ...target } as const;
+  const listed = await service.read(caller, hostId, "chats.list", destination, {}), { chatId } = (listed.result as { chats: { chatId: string }[] }).chats[0]!;
+  const starts: { text: string; presentation?: { displayText: string; files?: readonly MessageFile[] } }[] = [];
+  Object.assign(m.state.ports, {
+    agentConnection: () => ({ connected: true }),
+    startTurn: async (input: (typeof starts)[number] & { turnId: string }, claim: { dispatch(): boolean }) => {
+      if (!claim.dispatch()) return { kind: "failed" };
+      starts.push(input);
+      const row = withFiles({ id: input.turnId, kind: "text" as const, role: "user" as const, text: input.presentation!.displayText, createdAt: 1 }, input.presentation!.files);
+      upsertChatMessagesBulk("chat-notes", [{ msgId: input.turnId, kind: "text", createdAt: 1, payload: JSON.stringify(row) }]);
+      return { kind: "accepted", turnId: input.turnId, executionId: "session" };
+    },
+  });
+  const bytes = randomBytes(700_000), half = 400_000;
+  const file: MessageFile = { attachmentId: randomUUID(), name: "plan.png", mimeType: "image/png", size: bytes.length }, lies = join(path, ".context/attachments", file.attachmentId, "plan.png");
+  const send = (from: number, to: number) => service.operate(caller, hostId, "chats.attach", destination, { ...file, digest: createHash("sha256").update(bytes).digest("hex"),
+    offset: from, encoding: "base64", base64: bytes.subarray(from, to).toString("base64") });
+  expect(await send(0, half)).toMatchObject({ ok: true, result: { state: "receiving", received: half } });
+  await m.off();
+  await vi.waitFor(() => expect(window.host(hostId)?.connected).toBe(false), { timeout: 20_000 });
+  expect((await send(half, bytes.length)).ok).toBe(false);
+  expect(await m.on()).toBeNull();
+  // What had arrived is gone with the access, so the other computer begins again.
+  await vi.waitFor(async () => expect(await send(half, bytes.length)).toMatchObject({ ok: true, result: { state: "restart" } }), { timeout: 60_000, interval: 500 });
+  expect(await send(0, half)).toMatchObject({ ok: true, result: { state: "receiving" } });
+  expect(existsSync(lies)).toBe(false);
+  expect(await send(half, bytes.length)).toMatchObject({ ok: true, result: { state: "attached" } });
+  expect(readFileSync(lies).equals(bytes)).toBe(true);
+
+  expect(await service.operate(caller, hostId, "AGENT_PROMPT", destination, { chatId, prompt: "What is this?", attachments: [file.attachmentId] })).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(starts).toMatchObject([{ presentation: { displayText: "What is this?", files: [file] } }]), { timeout: 10_000 });
+  expect(starts[0]!.text).toContain(`.context/attachments/${file.attachmentId}/plan.png`);
+  const latest = async () => (await window.panelHost(remoteWorkspaceKey(target)).latest(chatId)).messages as AgentTextMessage[];
+  await vi.waitFor(async () => expect(await latest()).toMatchObject([{ text: "What is this?", attachments: [{ name: "plan.png", attachmentId: file.attachmentId, size: bytes.length }] }]), { timeout: 10_000 });
+  const back = await service.read(caller, hostId, "chats.attachment", destination, { attachmentId: file.attachmentId, offset: half, maxBytes: 1000 });
+  expect((back.result as { base64: string }).base64).toBe(bytes.subarray(half, half + 1000).toString("base64"));
+});
 
 it.each(["the network", "remote access"])("keeps this Mac's open chat on the other computer while %s is off, and then has what was written meanwhile", { timeout: 90_000 }, async what => {
   const notes = ownChat();

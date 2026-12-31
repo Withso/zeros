@@ -17,7 +17,8 @@ import { bridgePtyTerminals } from "../pty-bridge";
 import { setActiveBridge } from "../active-bridge";
 import { readWorkspaceFile, readWorkspaceImageThumbnail, writeWorkspaceFile } from "../../files";
 import { listIgnoredEntries, listWorkspaceFiles } from "../../git";
-import { setRemoteRouter } from "../remote-router";
+import { onRemoteRouterChange, setRemoteRouter } from "../remote-router";
+import { loadWorkspaceFileListing, loadWorkspaceFiles, peekWorkspaceFileListing, primeWorkspaceFiles } from "../../../shell/workspace-files-cache";
 import { diff, readFile, remoteWorkspaceRow, status as gitStatus } from "../remote-panel-requests";
 import type { gitDiff, StatusResult, Workspace } from "../../git";
 import type { ReadFileResult } from "../../files";
@@ -60,8 +61,8 @@ function setup(read: Read, open = vi.fn(async (): Promise<Answer> => ({ ok: true
     read: reads, operations: catalog, operate: refused, answer: refused, pending: refused,
     resync: refused, uncertain: async () => ok({ sends: [], pairing: view().pairing, unreadable: 0 }), checkStatus: refused, retry: refused, dismiss: refused,
   } as unknown as RemoteHostCommands;
-  const chatFinished = vi.fn<(chatKey: string) => void>();
-  const bridge = new RemoteHostBridge({ commands: gated(commands), active: () => true, now: () => 1_000, chatFinished });
+  const chatStarted = vi.fn(), chatFinished = vi.fn();
+  const bridge = new RemoteHostBridge({ commands: gated(commands), active: () => true, now: () => 1_000, chatStarted, chatFinished });
   bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
   setRemoteRouter(bridge);
 
@@ -71,7 +72,7 @@ function setup(read: Read, open = vi.fn(async (): Promise<Answer> => ({ ok: true
   const openPeer = vi.fn(async () => { throw new Error("cloud"); }) as unknown as () => Promise<CloudPeer>;
   runtime = new WorkspaceRuntimeClient({ open: openPeer, workspaces: () => [] });
   elsewhere = () => [nativeInvoke, ...local, openPeer as never];
-  return { bridge, reads, open, catalog, runtime, commands, chatFinished };
+  return { bridge, reads, open, catalog, runtime, commands, chatStarted, chatFinished };
 }
 let runtime: WorkspaceRuntimeClient;
 let elsewhere: () => ReturnType<typeof vi.fn>[];
@@ -98,6 +99,17 @@ it("answers in the shapes the panels already read", () => {
 });
 
 describe("Files", () => {
+  it.each([20_000, 20_001])("preserves whether a listing of %i files was cut", async count => {
+    const files = Array.from({ length: count }, (_, i) => `src/${i}.ts`);
+    setup((_, { offset, limit }) => {
+      const end = Number(offset) + Number(limit);
+      return ok({ paths: files.slice(Number(offset), end), truncated: end < count });
+    });
+    const listing = await bridgeWorkspaceFileListing(runtime, key);
+    expect(listing.files).toHaveLength(20_000);
+    expect(!!listing.truncated).toBe(count > 20_000);
+  });
+
   it("lists every tracked file, page by page, and no ignored ones", async () => {
     const files = Array.from({ length: 450 }, (_, n) => `src/${String(n).padStart(3, "0")}.ts`);
     const { reads } = setup((operation, { offset = 0, limit = 200 }) => {
@@ -122,11 +134,32 @@ describe("Files", () => {
     const NAMES = { "git.status": 3 };
     const files = async (limit?: number) => (await bridgeWorkspaceFileListing(runtime, key, limit)).files;
 
+    it("omits working tree deletions until restored, keeping moved destinations and Changes", async () => {
+      const old = 'session "ä".ts';
+      const paths = [old, "gone.ts", "added.ts", "conflict.ts"];
+      let missing = true;
+      setup(operation => operation === "checkout.list" ? ok({ paths, truncated: false }) : ok({
+        indexFingerprint: digest, truncated: false, untracked: ["new.ts", "recreated.ts"],
+        files: [
+          { path: old, index: " ", worktree: "D" },
+          ...(missing ? [{ path: "gone.ts", index: " ", worktree: "D" }] : []),
+          { path: "added.ts", index: "A", worktree: "D" },
+          { path: "conflict.ts", index: "U", worktree: "D" },
+          { path: "recreated.ts", index: "D", worktree: " " },
+        ],
+      }), undefined, NAMES);
+      expect(await files()).toEqual(["conflict.ts", "new.ts", "recreated.ts"]);
+      expect((await bridgeGitStatus(runtime, key, { includeTracking: false })).unstaged)
+        .toContainEqual({ path: "gone.ts", status: "deleted" });
+      missing = false;
+      expect(await bridgeFileTree(runtime, key)).toEqual(["gone.ts", "conflict.ts", "new.ts", "recreated.ts"]);
+    });
+
     it("lists them with the others, wherever a page ends", async () => {
       const many = Array.from({ length: 450 }, (_, n) => `new/${String(n).padStart(3, "0")}.ts`);
       for (const names of [["hello.txt"], many]) {
         setup(made(names), undefined, NAMES);
-        expect(await files()).toEqual(["a.ts", "staged.ts", ...names]);
+        expect(await bridgeWorkspaceFileListing(runtime, key)).toEqual({ files: ["a.ts", "staged.ts", ...names] });
         expect(await files(3)).toEqual(["a.ts", "staged.ts", names[0]]);
         expect(await files(2)).toEqual(["a.ts", "staged.ts"]);
         runtime.dispose();
@@ -155,8 +188,8 @@ describe("Files", () => {
     });
 
     it("still lists the others when there are too many of them, but never without access", async () => {
-      setup(made(Array.from({ length: 20_001 }, (_, n) => `build/${n}.o`)), undefined, NAMES);
-      expect(await files()).toEqual(["a.ts", "staged.ts"]);
+      setup(made(Array.from({ length: 20_000 }, (_, n) => `build/${n}.o`)), undefined, NAMES);
+      expect(await bridgeWorkspaceFileListing(runtime, key)).toEqual({ files: ["a.ts", "staged.ts"], truncated: true });
       runtime.dispose();
       setRemoteRouter(null);
       setup((operation, params) => operation === "git.status" ? { ok: false, reason: "revoked" } : made([])(operation, params), undefined, NAMES);
@@ -226,25 +259,41 @@ describe("Files", () => {
       expect(await bridgeFileRead(runtime, key, at("notes.md"))).toMatchObject({ kind: "text", content: "there" });
     });
 
-    it("goes there piece by piece before its message, for the folder that the box is in", async () => {
-      const { bridge, commands, reads } = setup((_operation, params) => params.attachmentId === ID ? having(Buffer.from("x"))("chats.attachment", params) : { ok: false, reason: "failed" }, undefined, TAKES);
-      const sent: unknown[] = [], file = { attachmentId: ID, name: "notes.md", mimeType: "text/markdown", size: 5 }, at = parseRemoteWorkspaceKey(key)!;
-      commands.operate = async (_host, operation, destination, { attachmentId, offset, base64 }) => {
-        sent.push([operation, destination, offset, base64]);
-        return ok(operation === "chats.detach" ? { detached: true } : base64 ? { attachmentId, state: "attached" } : { attachmentId, state: "receiving", received: 0 });
-      };
-      bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ grant: { repositories: { web: ["read", "run-agent"] } } })] });
-      await bridge.attachments.send(at, file, new Blob(["notes"]), () => {});
-      const destination = { kind: "workspace", ...target };
-      expect(sent).toEqual([["chats.attach", destination, 0, ""], ["chats.attach", destination, 0, "bm90ZXM="]]);
-      // Without its bytes, as after the app's start: whether it is there.
-      const next = setup((_operation, params) => params.attachmentId === ID ? having(Buffer.from("x"))("chats.attachment", params) : { ok: false, reason: "failed" }, undefined, TAKES);
-      await next.bridge.attachments.send(at, file, undefined, () => {});
-      expect(next.reads.mock.calls.map(call => call.slice(1))).toEqual([["chats.attachment", destination, { attachmentId: ID, offset: 0, maxBytes: 1 }]]);
-      await expect(next.bridge.attachments.send(at, { ...file, attachmentId: TERMINAL }, undefined, () => {})).rejects.toThrow("Attach it again");
+    it("is read from this Mac while it waits here, however large it is", async () => {
+      const { commands, reads } = setup(having(Buffer.from("there")), undefined, TAKES), bytes = Buffer.from("line\n".repeat(300_000));
+      commands.files = vi.fn(async (_place, action) => action.do === "read" && action.attachmentId === ID
+        ? ok({ base64: bytes.subarray(action.offset, action.offset + action.maxBytes).toString("base64"), size: bytes.length }) : { ok: false, reason: "unavailable" });
+      expect(await bridgeFileRead(runtime, key, at("notes.md"))).toMatchObject({ kind: "text", content: bytes.toString() });
+      expect(vi.mocked(commands.files).mock.calls.map(([place, action]) => [place, "offset" in action && action.offset])).toEqual([[target, 0], [target, 1_048_575]]);
+      commands.files = async () => ok({ base64: "eA==", size: 25_000_001 });
+      expect(await bridgeFileRead(runtime, key, at("film.mov"))).toMatchObject({ kind: "too-large", bytes: 25_000_001 });
       expect(reads).not.toHaveBeenCalled();
-      commands.operate = async () => ({ ok: false, reason: "failed", error: { code: "attachments-full", message: "" } });
-      await expect(bridge.attachments.send(at, { ...file, attachmentId: CHAT }, new Blob(["notes"]), () => {})).rejects.toThrow("1 GB");
+      commands.files = async () => ({ ok: false, reason: "storage-locked" });
+      expect(await bridgeFileRead(runtime, key, at("notes.md"))).toMatchObject({ kind: "text", content: "there" });
+    });
+
+    it("is handed to main for the folder that the box is in, whether or not its computer is there, and main says how far it is", async () => {
+      const { bridge, commands, reads } = setup((_operation, params) => params.attachmentId === ID ? having(Buffer.from("x"))("chats.attachment", params) : { ok: false, reason: "failed" }, undefined, TAKES);
+      const file = { attachmentId: ID, name: "notes.md", mimeType: "text/markdown", size: 5 }, at = parseRemoteWorkspaceKey(key)!, shown: object[] = [], hosts = (connected: boolean) =>
+        bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected, grant: { repositories: { web: ["read", "run-agent"] } } })] });
+      const files = commands.files = vi.fn(async () => ok({ here: false }));
+      hosts(false);
+      await bridge.attachments.send(at, file, new Blob(["notes"]), standing => { shown.push(standing); });
+      expect(files.mock.calls).toEqual([{ do: "begin", file }, { do: "write", attachmentId: ID, base64: "bm90ZXM=" }, { do: "finish", attachmentId: ID }].map(action => [target, action]));
+      for (const standing of [{ percent: 40 }, { problem: "attachments-full" }, {}]) bridge.apply({ kind: "file", ...at, attachmentId: ID, ...standing });
+      expect(shown).toEqual([{ percent: 40 }, { problem: "This workspace already holds 1 GB of sent files. Start a new workspace to send more." }, {}]);
+      // Without its bytes, as after the app's start, and not here: whether it is there, as soon as somebody can say.
+      const [other, nowhere] = [{ ...file, attachmentId: TERMINAL }, { ...file, attachmentId: CHAT }], words: object[] = [];
+      for (const each of [other, nowhere]) await expect(bridge.attachments.send(at, each, undefined, standing => { words.push(standing); })).rejects.toThrow("Connect to that computer first.");
+      reads.mockImplementation(async (_host, _operation, _to, params) => params.attachmentId === TERMINAL ? having(Buffer.from("x"))("chats.attachment", { ...params, attachmentId: ID }) : { ok: false, reason: "failed" });
+      hosts(true);
+      await vi.waitFor(() => expect(words).toContainEqual({ problem: "This file isn’t on that computer. Attach it again." }));
+      files.mockResolvedValue({ ok: false, reason: "files-full" } as never);
+      await expect(bridge.attachments.send(at, { ...file, attachmentId: CHAT }, new Blob(["notes"]), () => {})).rejects.toThrow("1 GB of files already waits on this Mac.");
+      // The feature ended: nothing it says counts.
+      bridge.apply({ kind: "hosts", enabled: false, hosts: [] });
+      bridge.apply({ kind: "file", ...at, attachmentId: ID, percent: 1 });
+      expect(shown).toHaveLength(3);
     });
 
     it("is asked for as any other file where its computer knows none by id, or where it only lies in such a folder", async () => {
@@ -655,6 +704,30 @@ describe("one connection to one workspace", () => {
 });
 
 describe("the app's own file calls", () => {
+  it("shares the project and workspace listing from the first connected notification", async () => {
+    const { bridge, reads } = setup(() => ok({ paths: ["favicon.png"], truncated: false }));
+    setActiveBridge(runtime);
+    const { repoRoot, path } = remoteWorkspaceRow(target, row);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+    expect(bridge.fileListKey(repoRoot)).toBeUndefined();
+    let iconFiles: Promise<string[]> | undefined;
+    const stop = onRemoteRouterChange(() => {
+      if (bridge.connected(repoRoot)) iconFiles = loadWorkspaceFiles(repoRoot);
+    });
+    try {
+      bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+    } finally {
+      stop();
+    }
+    expect(await iconFiles).toEqual(["favicon.png"]);
+    expect((await loadWorkspaceFileListing(path)).files).toBe(peekWorkspaceFileListing(repoRoot)?.files);
+    expect(reads.mock.calls.filter(([, operation]) => operation === "checkout.list")).toHaveLength(1);
+    primeWorkspaceFiles(path, ["new.ts"]);
+    expect(peekWorkspaceFileListing(repoRoot)?.files).toEqual(["new.ts"]);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ noAccess: true })] });
+    expect(peekWorkspaceFileListing(repoRoot)).toBeNull();
+  });
+
   it("read a remote folder from its host, and still refuse to write there or to leave the workspace", async () => {
     setup((operation, { path }) => operation === "checkout.list" ? ok({ paths: ["a.ts"], truncated: false })
       : ok({ path, digest, encoding: "base64", base64: Buffer.from("hi").toString("base64") }));
@@ -704,13 +777,21 @@ describe("what the window is told", () => {
     expect(heard).toHaveBeenCalledTimes(2);
   });
 
-  it("says once that a chat's agent ended its turn, and nothing after a Stop", () => {
+  it("passes a failed ending from another computer", () => {
     const { bridge, chatFinished } = setup(() => ok({}));
     bridge.apply(sync);
+    bridge.apply(event(1, { kind: "done", stopReason: "failed" }));
+    expect(chatFinished.mock.calls).toEqual([[chatKey, "failed"]]);
+  });
+
+  it("says once that a chat's agent ended its turn, and nothing after a Stop", () => {
+    const { bridge, chatStarted, chatFinished } = setup(() => ok({}));
+    bridge.apply(sync);
     bridge.apply(event(1, { kind: "text", text: "a" }));
+    expect(chatStarted.mock.calls).toEqual([[chatKey]]);
     expect(chatFinished).not.toHaveBeenCalled();
     bridge.apply(event(2, { kind: "done", stopReason: "end_turn" }));
-    expect(chatFinished.mock.calls).toEqual([[chatKey]]);
+    expect(chatFinished.mock.calls).toEqual([[chatKey, "done"]]);
     bridge.apply(sync);
     bridge.apply(event(1, { kind: "text", text: "a" }));
     bridge.apply(event(2, { kind: "done", stopReason: "cancelled" }));
@@ -1065,6 +1146,38 @@ describe("changes through a paired workspace", () => {
     full = true;
     expect(await show()).toMatchObject({ log: TURN(2) });
     expect(requested).toEqual([undefined, TURN(1), undefined, undefined, undefined]);
+  });
+
+  it("drops a cached setup cursor the restored host no longer has", async () => {
+    const operationId = TURN(1), setupRestoreId = TURN(2);
+    let restored = false;
+    setup((op, params) => {
+      if (op !== "workspace.setupInfo") return read(op);
+      if (restored) return params.operationId ? { ok: false, reason: "not-available" } :
+        ok({ hasCommand: true, latest: null, setupRestoreId });
+      return ok({ hasCommand: true, latest: { operationId, state: "passed", mayStop: false },
+        output: { operationId, cursor: 0, nextCursor: 3, more: false, truncated: false, log: "old" } });
+    }, undefined, { ...scripts, "workspace.setupInfo": 2 });
+    const show = () => workspaceOp(runtime, "workspace.setupInfo", { workspaceId: key });
+    expect(await show()).toMatchObject({ state: "passed", log: "old" });
+    restored = true;
+    expect(await show()).toMatchObject({ setupRestoreId, state: null, log: "" });
+  });
+
+  it.each([1, 2])("negotiates restored setup with a revision %i computer", async revision => {
+    const setupRestoreId = TURN(4);
+    const { commands, reads } = setup(op => op === "workspace.setupInfo"
+      ? ok({ hasCommand: true, latest: null, ...(revision === 2 && { setupRestoreId }) }) : read(op),
+      undefined, { ...scripts, "workspace.setupInfo": revision, "workspace.rerunSetup": revision });
+    const info = await workspaceOp(runtime, "workspace.setupInfo", { workspaceId: key });
+    expect(info).toMatchObject({ state: null, hasCommand: true });
+    expect(reads).toHaveBeenCalledWith(HOST, "workspace.setupInfo", expect.anything(),
+      { statusOnly: false, omitLog: false, ...(revision === 2 && { includeRestore: true }) });
+    if (revision === 1) return;
+    expect(info).toMatchObject({ setupRestoreId });
+    commands.operate = vi.fn(async () => ok({ alreadyRunning: false, operationId: TURN(1) }));
+    await workspaceOp(runtime, "workspace.rerunSetup", { workspaceId: key, setupRestoreId });
+    expect(commands.operate).toHaveBeenCalledExactlyOnceWith(HOST, "workspace.rerunSetup", { kind: "workspace", ...target }, { setupRestoreId });
   });
 
   it("pages only one setup operation and stops the reviewed instance, never its replacement", async () => {

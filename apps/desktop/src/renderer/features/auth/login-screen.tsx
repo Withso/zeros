@@ -22,7 +22,7 @@ import { ArrowRight, UserRound } from "lucide-react";
 import { Button } from "@/renderer/shared/ui";
 import { useAuth } from "./use-auth";
 import { shellOpenUrl } from "../../platform/app";
-import { isElectron } from "../../platform/runtime";
+import { isElectron, nativeListen } from "../../platform/runtime";
 import {
   desktopSignInDeadlineReached,
   desktopSignInExpiryLabel,
@@ -33,6 +33,9 @@ import { CHANNEL } from "../../config/release-channel";
 
 const PRIVACY_URL = "https://zeros.build/privacy";
 const TERMS_URL = "https://zeros.build/terms";
+
+/** Menu items for the app behind this screen. */
+const APP_MENU_EVENTS = ["menu-app-command", "menu-open-project", "menu-help"];
 
 /** Open a URL in the user's real browser (desktop) / a new tab (web). */
 function openExternal(url: string): void {
@@ -66,6 +69,14 @@ export function LoginScreen() {
   // The primary control remains disabled across both the brief browser-open
   // call and the subsequent wait for the deep-link handoff.
   const pending = busy || waiting;
+
+  // Main keeps a menu item until something listens for it, so one chosen here would run right after the sign-in.
+  useEffect(() => {
+    const listening = APP_MENU_EVENTS.map((name) => nativeListen(name, () => {}));
+    return () => {
+      for (const stop of listening) void stop.then((off) => off());
+    };
+  }, []);
 
   // A failed handoff (nonce expired / redeem failed) arrives asynchronously as
   // oauthError — leave the waiting state so the error + a retry are shown.

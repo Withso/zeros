@@ -10,8 +10,6 @@ function immediateNativeFailure(failObservation = false) {
   let nativeFrame = false;
   let response: Promise<void> | undefined;
   let evaluations = 0;
-  // The Layers helper opens the properties panel, then selects its Layers
-  // tab and waits for the tree.
   const locator = {
     first: () => locator,
     locator: () => locator,
@@ -21,6 +19,8 @@ function immediateNativeFailure(failObservation = false) {
     evaluate: async () => {},
     dispatchEvent: async () => {},
   };
+  // The page's Layers card is already open, so its helper evaluates nothing.
+  const layersCard = { ...locator, count: async () => 1 };
   const page = {
     url: () => "http://127.0.0.1:4100/harness.html",
     route: async (
@@ -35,7 +35,8 @@ function immediateNativeFailure(failObservation = false) {
     },
     setViewportSize: async () => {},
     goto: async () => {},
-    locator: () => locator,
+    locator: (selector: string) =>
+      selector.startsWith('[data-design-card="layers"]') ? layersCard : locator,
     getByRole: () => locator,
     evaluate: async () => {
       const observation = evaluations++;

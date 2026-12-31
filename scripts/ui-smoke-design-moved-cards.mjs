@@ -1,7 +1,7 @@
 /* global document, window */
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): the head of the Layers
+// The new Design tab: the head of the Layers
 // card and of the style card moves it anywhere on the canvas, and it stays
 // there until it is closed. DESIGN_MOVED_CARDS_SHOTS=<dir> saves pictures.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";

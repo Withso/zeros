@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -7,6 +7,8 @@ import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { isUsableTerminalDimensions } from "./terminal-dimensions";
 import { createTerminalResizeScheduler } from "./terminal-resize-scheduler";
 import { terminalFontFamily, useTerminalFont, loadTerminalFonts, remeasureTerminalGlyphs } from "./terminal-glyphs";
+import { TerminalAddToChat } from "./terminal-add-to-chat";
+import { trackTerminalOutput } from "./terminal-chat-output";
 import { useTerminalFind } from "./terminal-find";
 
 /** Resolve a CSS token to a concrete color (xterm can't read CSS vars). Returns
@@ -28,10 +30,11 @@ export interface LogTerminalHandle {
   reset(): void;
 }
 
-/** The read-only terminal of a script's log: Setup, and a run on another computer. */
-export const LogTerminal = forwardRef<LogTerminalHandle, { visible: boolean; shown: boolean }>(function LogTerminal({ visible, shown }, ref) {
+/** The read-only terminal of a script's log: Setup, and a run on another computer. `sessionId`: the run whose output a chat can take. */
+export const LogTerminal = forwardRef<LogTerminalHandle, { visible: boolean; shown: boolean; sessionId?: string }>(function LogTerminal({ visible, shown, sessionId }, ref) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const xtermRef = useRef<XTerm | null>(null);
+  const [term, setTerm] = useState<XTerm | null>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const find = useTerminalFind(xtermRef, visible, !shown);
@@ -91,6 +94,7 @@ export const LogTerminal = forwardRef<LogTerminalHandle, { visible: boolean; sho
     term.loadAddon(fit);
     term.open(host);
     xtermRef.current = term;
+    setTerm(term);
     const doFit = () => {
       if (!visibleRef.current) return;
       const proposed = fit.proposeDimensions();
@@ -133,6 +137,7 @@ export const LogTerminal = forwardRef<LogTerminalHandle, { visible: boolean; sho
     };
   }, []);
 
+  useEffect(() => sessionId && term ? trackTerminalOutput(sessionId, term) : undefined, [sessionId, term]);
   useTerminalFont(xtermRef, resizeSchedulerRef, visible);
 
   // Marks the scheduler dirty when a collapsed panel is dragged open, so there
@@ -169,6 +174,7 @@ export const LogTerminal = forwardRef<LogTerminalHandle, { visible: boolean; sho
           <div ref={hostRef} className="size-full min-h-0 min-w-0 overflow-hidden" />
         </div>
         {find.bar}
+        {sessionId && <TerminalAddToChat term={term} sessionId={sessionId} active={visible} finding={find.open} />}
       </div>
     </div>
   );

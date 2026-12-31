@@ -13,7 +13,7 @@ import { cloudPrCheckAnnotations, cloudPrCheckLog, cloudPrDiscover, cloudPrRevie
 import { setCommand } from "../router";
 import { editHistory } from "./edit-history";
 import {
-  remoteHostsAnswer, remoteHostsConnect, remoteHostsConsentAnswer, remoteHostsLocalDevices, remoteHostsDisconnect, remoteHostsFeature, remoteHostsForget, remoteHostsHandout, remoteHostsHistory, remoteHostsList, remoteHostsMacAccess, remoteHostsOpenWorkspace, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, remoteHostsRemoveMachine, remoteHostsGithub, remoteHostsSshIdentity, remoteHostsSshScan,
+  remoteHostsAnswer, remoteHostsConnect, remoteHostsConsentAnswer, remoteHostsLocalDevices, remoteHostsDisconnect, remoteHostsFeature, remoteHostsFiles, remoteHostsForget, remoteHostsHandout, remoteHostsHistory, remoteHostsList, remoteHostsMacAccess, remoteHostsOpenWorkspace, remoteHostsPage, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, remoteHostsRemoveMachine, remoteHostsGithub, remoteHostsSshIdentity, remoteHostsSshScan,
   remoteHostsResync, remoteHostsUncertain, remoteHostsUncertainDismiss, remoteHostsUncertainRetry, remoteHostsUncertainStatus, remoteHostsWatch,
 } from "./remote-hosts";
 import { cursorSubscription } from "./cursor-subscription";
@@ -93,7 +93,6 @@ import {
   updaterInstall,
   updaterStatus,
   updaterRequire,
-  updaterReleaseCandidates,
 } from "../../updater";
 // Single-writer migration: the DB-touching git/workspace IPC handlers were
 // MOVED onto the engine bridge (apps/desktop/src/renderer/platform/git.ts now routes them through the
@@ -275,7 +274,6 @@ export function registerAllCommands(): void {
   setCommand("updater_install", updaterInstall);
   setCommand("updater_status", updaterStatus);
   setCommand("updater_require", updaterRequire);
-  setCommand("updater_release_candidates", updaterReleaseCandidates);
 
   // Remote workspaces (internal feature, enforced in main)
   setCommand("remote_hosts_feature", remoteHostsFeature);
@@ -287,7 +285,9 @@ export function registerAllCommands(): void {
   setCommand("remote_hosts_operate", remoteHostsOperate);
   setCommand("remote_hosts_read", remoteHostsRead);
   setCommand("remote_hosts_open_workspace", remoteHostsOpenWorkspace);
+  setCommand("remote_hosts_page", remoteHostsPage);
   setCommand("remote_hosts_prompts", remoteHostsPrompts);
+  setCommand("remote_hosts_files", remoteHostsFiles);
   setCommand("remote_hosts_handout", remoteHostsHandout);
   setCommand("remote_hosts_history", remoteHostsHistory);
   setCommand("remote_hosts_answer", remoteHostsAnswer);

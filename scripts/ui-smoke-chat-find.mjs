@@ -1,3 +1,4 @@
+/* global CSS, document, window */
 import { expect } from "@playwright/test";
 
 /** What find lights up, and where the chat stands. */
@@ -49,6 +50,21 @@ export async function runChatFindSmoke({ page, check, harnessBase }) {
     const name = query.includes("cloud") ? "Cloud" : "Local";
     await open(query);
     check(`${name}: the page has the theme it is named after`, query.includes(await page.evaluate(() => `theme=${document.documentElement.dataset.theme}`)));
+    const answer = page.getByText(/Some companies block every cookie/);
+    await answer.dblclick();
+    await expect(page.locator('[data-chat-selection-popup="actions"]')).toBeVisible();
+    await page.keyboard.type("Also explain this in the sign-in guide.");
+    await expect(composer).toHaveText("Also explain this in the sign-in guide.");
+    await expect(page.locator("[data-chat-selection-popup]")).toHaveCount(0);
+    // Clear it as a person does. fill("") deletes a selection that the editor
+    // may take back in between, and then the words stay.
+    await composer.press("ControlOrMeta+a");
+    await composer.press("Backspace");
+    await expect(composer).toHaveText("");
+    await page.getByLabel("File", { exact: true }).click();
+    await page.keyboard.press("Meta+l");
+    await expect(composer).toBeFocused();
+    check(`${name}: typing replaces an answer selection from the first letter and ⌘L returns from a file`, true);
     await composer.click();
     const before = await painted(page);
     await find("cookie");

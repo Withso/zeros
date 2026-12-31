@@ -379,6 +379,8 @@ export interface ArchiveOptions {
   confirmedUnpushedHead?: string;
   /** Submodules whose unsaved work the person agreed to lose. */
   confirmedSubmodules?: string[];
+  /** The host receives question hashes before it reconstructs the loss details on this checkout. */
+  remoteAnswer?: { workspaceId: string; confirmed: readonly string[] };
   confirmedLoss?: import("@zeros/protocol/remote-archive").ArchiveLoss;
   mergedPullRequest?: { number: number; head: string; branch?: string };
   /** On a host: how the archive script runs for the person who archives. Null: they may not run scripts, so it is left out,
@@ -411,6 +413,7 @@ export interface ArchiveResult {
 }
 
 export interface RestoreResult {
+  setupRestoreId?: string;
   restoredAt: number;
   /** List of paths with conflicts during stash-apply. Empty when clean. */
   conflicts: string[];

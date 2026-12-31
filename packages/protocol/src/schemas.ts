@@ -1,6 +1,7 @@
 
 import { z } from "zod";
 import type { BridgeMessage } from "./messages";
+import { isTerminalCommandRequest } from "./terminal-command";
 
 /** Runtime discriminator allowlist for the BridgeMessage union. */
 export const KNOWN_MESSAGE_TYPES = [
@@ -55,6 +56,7 @@ export const KNOWN_MESSAGE_TYPES = [
   "AGENT_AGENT_INITIALIZED",
   "AGENT_AUTH_COMPLETED",
   "AGENT_SESSION_UPDATE",
+  "AGENT_INSTALL_PROGRESS",
   "AGENT_BOUNDARY_STATUS_CHANGED",
   "AGENT_BOUNDARY_PORTS_CHANGED",
   "AGENT_BOUNDARY_PORT_OPENED",
@@ -153,7 +155,7 @@ const MAX_GITHUB_TOKEN_CODE_UNITS = 64 * 1024;
 const MAX_INTERACTION_ID_CODE_UNITS = 4 * 1024;
 const MAX_QUESTION_ANSWERS = 256;
 const MAX_SELECTED_OPTIONS_PER_ANSWER = 256;
-const MAX_QUESTION_FREE_TEXT_CODE_UNITS = 1024 * 1024;
+export const MAX_QUESTION_FREE_TEXT_CODE_UNITS = 1024 * 1024;
 const PORTABLE_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const AGENT_ID_REQUIRED_CLIENT_TYPES = new Set([
   "AGENT_NEW_SESSION",
@@ -344,6 +346,12 @@ function assertInboundPayload(env: Record<string, unknown>): void {
     bad("executionId/sessionId mismatch");
   }
   switch (env.type) {
+    case "AGENT_INSTALL_PROGRESS":
+      if (env.source !== "engine" || !isNonEmptyStr(env.agentId)) bad("agentId");
+      if (env.progress !== null && env.progress !== "downloading" && env.progress !== "installing" &&
+          !(typeof env.progress === "number" && Number.isInteger(env.progress) && env.progress >= 0 && env.progress <= 100))
+        bad("progress");
+      break;
     case "CONNECTED":
       if (
         !Array.isArray(env.capabilities) ||
@@ -573,6 +581,7 @@ function assertInboundPayload(env: Record<string, unknown>): void {
       if (env.outputOffset !== undefined && (!isUint(env.outputOffset) || !Number.isSafeInteger(env.outputOffset))) bad("outputOffset");
       if ((env.outputStream === undefined) !== (env.outputOffset === undefined)) bad("outputOffset");
       if (env.scrollbackBytes !== undefined && (!isUint(env.scrollbackBytes) || !Number.isSafeInteger(env.scrollbackBytes))) bad("scrollbackBytes");
+      if (env.command !== undefined && (!isTerminalCommandRequest(env.command) || env.ephemeral !== undefined || env.loginProvider !== undefined)) bad("command");
       break;
     case "PTY_WRITE":
       if (!isNonEmptyStr(env.sessionId)) bad("sessionId");
@@ -587,6 +596,7 @@ function assertInboundPayload(env: Record<string, unknown>): void {
       break;
     case "PTY_KILL":
       if (!isNonEmptyStr(env.sessionId)) bad("sessionId");
+      if (env.stop !== undefined && env.stop !== true) bad("stop");
       break;
     case "PTY_LIST":
       if (env.workspaceId !== undefined && !isStr(env.workspaceId))

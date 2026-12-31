@@ -205,6 +205,24 @@ export function useIframeBrowserTabNotices(input: {
   }, [active, electron, host, origin, reload]);
 }
 
+/** The same two for a page of another computer, whose own answer says which site asks. */
+export function useRemoteBrowserTabNotices(input: {
+  loadFailure: BrowserLoadFailureCopy | null;
+  /** The site that wants a name and a password. */
+  asks: string | null;
+  signIn: (origin: string, username: string, password: string) => Promise<boolean>;
+  trust: () => void;
+}): void {
+  const host = useBrowserTabNoticeHost();
+  const { loadFailure, asks, signIn, trust } = input;
+  useBrowserNotice(host, localCertificateNotice(loadFailure, trust));
+  useEffect(() => {
+    if (!host || !asks) return;
+    showBrowserSignInNotice(host, asks, (username, password) => signIn(asks, username, password));
+    return () => dismissBrowserNotice(host, browserSignInNoticeId(asks));
+  }, [asks, host, signIn]);
+}
+
 /** Going offline over a loaded page says so; a load that failed offline
  * reloads when the Mac is back. */
 export function useBrowserOfflineNotice(input: {

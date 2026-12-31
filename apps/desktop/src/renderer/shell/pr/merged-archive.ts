@@ -8,6 +8,7 @@ import { unarchiveAndOpenWorkspace, useArchiveWorkspace } from "../../state/arch
 import { useLiveWorkspaces } from "../../state/use-projects";
 import { loadResolvedSettings } from "../../features/settings/use-settings";
 import {
+  type CheckedMerges,
   isExternalMergeCandidate,
   mergedArchiveTarget,
   reconcileExternalMerges,
@@ -49,7 +50,7 @@ export interface MergedArchiveDeps {
 export function createMergedArchiveCoordinator(deps: MergedArchiveDeps) {
   const now = deps.now ?? Date.now;
   const setTimer = deps.setTimer ?? ((run, ms) => { const id = setTimeout(run, ms); return () => clearTimeout(id); });
-  const synced = new Set<string>();
+  const synced: CheckedMerges = new Map();
   const checkedAt = new Map<string, number>();
   const attempted = new Set<string>();
   const timers = new Set<() => void>();
@@ -64,7 +65,8 @@ export function createMergedArchiveCoordinator(deps: MergedArchiveDeps) {
 
   const attempt = (workspace: Workspace, target: { number: number; head: string }) => {
     const key = JSON.stringify([workspace.id, target.number, target.head]);
-    if (disposed || attempted.has(key)) return;
+    // The open workspace's own PR bar can have archived it since.
+    if (disposed || attempted.has(key) || !latest.some((row) => row.id === workspace.id)) return;
     attempted.add(key);
     void deps.archive(workspace, {
       mergedPullRequest: target,

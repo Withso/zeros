@@ -5,72 +5,35 @@ import {
 } from "../../platform/personal-preferences";
 
 import { useCallback, useSyncExternalStore } from "react";
-import { isLocalDevelopment } from "../../platform/runtime";
-import {
-  AGENT_CONTROL_FEATURES,
-  type AgentControlFeature,
-} from "@zeros/protocol/agent-control-rollout";
-
 import { getTeamStoreState, useTeams } from "../team/team-store";
 
 // Use the database-backed /v1/me role, not a JWT claim; unresolved accounts fail closed.
 // support_admin is a serialized legacy role, not engineering access.
-export function isInternalUser(): boolean {
-  if (isLocalDevelopment()) return true;
-  const role = getTeamStoreState().me?.user.staffRole;
+// me is populated only by a confirmed response and cleared at the account boundary.
+// A refresh keeps that same snapshot through loading and transient errors.
+function currentStaff({ me }: Pick<ReturnType<typeof getTeamStoreState>, "me">): boolean {
+  const role = me?.user.staffRole;
   return role === "developer" || role === "platform_owner";
 }
 
-export function useIsInternalUser(): boolean {
-  const { me } = useTeams();
-  return (
-    isLocalDevelopment() ||
-    me?.user.staffRole === "developer" ||
-    me?.user.staffRole === "platform_owner"
-  );
+export function isInternalUser(): boolean {
+  return currentStaff(getTeamStoreState());
 }
 
-export type InternalFeature =
-  | "copyLogs"
-  | "resourceSummary"
-  | "designGpuCanvas"
-  | "newDesignTab"
-  | "releaseCandidates"
-  | "remoteWorkspaces"
-  | "remoteChatFocus"
-  | "remoteUpdateDetails"
-  | "drive"
-  | "bots"
-  | AgentControlFeature;
+export function useIsInternalUser(): boolean {
+  return currentStaff(useTeams());
+}
+
+export type InternalFeature = "bots";
 
 // This persisted key also identifies the preference in the shared cache.
 const STORAGE_KEY = "zeros.internalFeatures";
 
 // A stored retired key must never read as on.
-const KNOWN: ReadonlySet<string> = new Set<InternalFeature>([
-  "copyLogs",
-  "resourceSummary",
-  "designGpuCanvas",
-  "newDesignTab",
-  "releaseCandidates",
-  "remoteWorkspaces",
-  "remoteChatFocus",
-  "remoteUpdateDetails",
-  "drive",
-  "bots",
-  ...AGENT_CONTROL_FEATURES,
-]);
-const ON_BY_DEFAULT: ReadonlySet<string> = new Set<InternalFeature>([
-  "copyLogs",
-  "resourceSummary",
-  "bots",
-  ...AGENT_CONTROL_FEATURES,
-]);
-
 function flagOn(persisted: PersistedShape, feature: InternalFeature): boolean {
-  if (!KNOWN.has(feature)) return false;
+  if (feature !== "bots") return false;
   const value = persisted[feature];
-  return value === true || (value === undefined && ON_BY_DEFAULT.has(feature));
+  return value === true || value === undefined;
 }
 
 // Read the retired key for serialized compatibility; it grants no access.

@@ -155,7 +155,7 @@ final class SessionChatsTests: SessionCase {
         field.typeText("Loaders")
         XCTAssertEqual(field.value as? String, "Loaders")
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7))
-        XCTAssertFalse(alert.buttons["Save"].isEnabled, "An empty name could be saved")
+        XCTAssertTrue(alert.buttons["Save"].wait(for: \.isEnabled, toEqual: false, timeout: 3), "An empty name could be saved")
         field.typeText("Loaders")
         alert.buttons["Save"].tap()
         // The first touch can bring the keyboard back, and the question moves up from under it.

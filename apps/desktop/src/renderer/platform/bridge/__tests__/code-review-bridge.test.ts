@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY } from "@zeros/protocol/code-review";
+import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { setActiveBridge } from "../active-bridge";
 import { createCodeReviewThread, deleteCodeReviewComment, editCodeReviewComment, listCodeReviewThreads, replyCodeReviewThread, setCodeReviewThreadResolved } from "../code-review-bridge";
 import type { RuntimeClient } from "../ws-client";
@@ -71,6 +73,15 @@ describe("review bridge exact-workspace contract", () => {
     expect(codeReviewAvailable({ cwd: key, workspaceId: other })).toBe(false);
     expect(codeReviewAvailable({ cwd: key, workspaceId: "Local-owner" })).toBe(false);
     expect(codeReviewAvailable({ cwd: "/Local", workspaceId: key })).toBe(false);
+  });
+
+  it("has no private comments for a workspace on another computer, which keeps none", () => {
+    const target = { hostId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" }, key = remoteWorkspaceKey(target);
+    setActiveBridge({ supportsEngineCapability: () => true } as unknown as RuntimeClient);
+    for (const capability of [undefined, CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY])
+      for (const context of [{ cwd: key, workspaceId: key }, { cwd: key }, { workspaceId: key }, { cwd: `${key}/src` }])
+        expect(codeReviewAvailable(context, capability), JSON.stringify([context, capability])).toBe(false);
+    expect(codeReviewAvailable({ cwd: "/Local", workspaceId: "A" })).toBe(true);
   });
 
   it.each(["/personal/A", "/organization/A"])("keeps renderer placement context out of strict Local wires (%s)", async cwd => {

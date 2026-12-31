@@ -4,6 +4,7 @@ import type { RemoteChatAgent } from "@zeros/protocol/remote-chat-agent";
 
 const toasts = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn() }));
 vi.mock("@/renderer/shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast: toasts }));
+import { forgetSources, sourceOf } from "../remote-file-sources";
 import { DOCK_CHAT, openDock, TURN } from "./dock-fixtures";
 
 type Dock = Awaited<ReturnType<typeof openDock>>;
@@ -48,7 +49,7 @@ it("offers with / what the chat's agent there takes, and nothing that only this 
   expect(dock!.sent).toHaveBeenCalledExactlyOnceWith(DOCK_CHAT, expect.objectContaining({ do: "save", text: "/deploy staging" }));
 });
 
-it("leaves @ and # as they are typed", async () => {
+it("leaves @ and # as typed when the computer cannot list files", async () => {
   const { type, box } = await open(SAID);
   await type("@");
   expect([listed(), document.querySelector("[data-composer-suggestions]")]).toEqual([[], null]);
@@ -105,4 +106,33 @@ it("has no ring with a computer from before, and offers what every such agent ta
   await type("/");
   expect(listed().join("\n")).toContain("/init");
   expect(listed().join("\n")).not.toContain("/restart");
+});
+
+it("offers the chat's skills but no compact action in a queued edit", async () => {
+  const { queue, draw, press, type } = await open(SAID);
+  queue({ messages: [{ operationId: TURN, text: "Update", state: "unsent", cut: false, sender: null }] });
+  await draw();
+  await press("Edit");
+  await type(" /");
+  expect(listed().join()).toContain("/house-style");
+  expect(listed().join()).not.toContain("/compact");
+});
+
+it("puts an earlier start's draft in front of what is typed before its file was looked up, and knows then what that was made from", async () => {
+  forgetSources();
+  const file = { attachmentId: "66666666-6666-4666-8666-000000000001", name: "issue.md", mimeType: "text/markdown", size: 3 }, source = { key: "issue:ZER-1", label: "ZER-1" };
+  let found!: () => void;
+  const wait = new Promise<void>(resolve => { found = resolve; });
+  dock = await openDock({ commands: {
+    prompts: async (_chat: unknown, action: { do: string }) => ({ ok: true, result: action.do === "draft" ? { text: "Earlier words", files: [file] } : { prompts: [], failed: [], deviceId: "me" } }),
+    files: async (_place: unknown, action: { do: string }) => { if (action.do === "have") await wait; return { ok: true, result: { here: true, source } }; },
+  } });
+  await dock.type("Hi");
+  expect(dock.box()).toBe("Hi");
+  found();
+  await dock.settle();
+  await dock.settle();
+  expect(dock.box()).toMatch(/^Earlier words[^]*Hi$/);
+  expect(dock.bridge.queues.drafts.get(DOCK_CHAT)).toEqual({ text: expect.stringMatching(/^Earlier words\s+Hi$/), files: [file] });
+  expect([sourceOf(file.attachmentId), dock.parent.querySelector("[data-attachment-pill]")?.textContent]).toEqual([source, "ZER-1"]);
 });

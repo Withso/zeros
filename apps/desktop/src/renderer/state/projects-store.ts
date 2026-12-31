@@ -90,6 +90,8 @@ export interface Project {
   previousRepoSlug?: string;
   /** Last confirmed folder inspection. Absent in older boot caches. */
   isGitRepository?: boolean;
+  hasCommits?: boolean;
+  publishOfferPending?: true;
   addedAt: number;
   /** A cloud repository group whose workspaces all come from one project the
    * person named: that project's name. Labels only; never groups or joins. */
@@ -125,6 +127,10 @@ function normalizeProjectList(projects: Project[]): {
       changed = true;
       continue;
     }
+    if (project.originUrl && project.publishOfferPending) {
+      delete project.publishOfferPending;
+      changed = true;
+    }
     const root = normalizeProjectRoot(project.repoRoot);
     const existing = byRoot.get(root);
     if (root !== project.repoRoot) changed = true;
@@ -140,6 +146,8 @@ function normalizeProjectList(projects: Project[]): {
     if (!existing.name && project.name) existing.name = project.name;
     if (existing.isGitRepository === undefined)
       existing.isGitRepository = project.isGitRepository;
+    if (existing.hasCommits === undefined)
+      existing.hasCommits = project.hasCommits;
     existing.addedAt = Math.min(existing.addedAt, project.addedAt);
   }
   return { projects: Array.from(byRoot.values()), changed };
@@ -202,6 +210,24 @@ function saveProjects(projects: Project[]): void {
   if (projects.length > 0) {
     setSetting(BACKUP_KEY, projects);
   }
+}
+
+// Git setup survives a failed workspace creation and the Create page can unmount before retry.
+export function rememberPublishOffer(owner: Project): void {
+  const projects = loadStoredProjects();
+  const project = projects.find(p => p.id === owner.id && p.repoRoot === owner.repoRoot);
+  if (!project || project.originUrl || project.publishOfferPending) return;
+  project.publishOfferPending = true;
+  saveProjects(projects);
+}
+
+export function takePublishOffer(owner: Project): boolean {
+  const projects = loadStoredProjects();
+  const project = projects.find(p => p.id === owner.id && p.repoRoot === owner.repoRoot);
+  if (!project?.publishOfferPending || project.originUrl) return false;
+  delete project.publishOfferPending;
+  saveProjects(projects);
+  return true;
 }
 
 /** The engine already committed the move. Preserve the curated project id
@@ -406,13 +432,13 @@ export function upsertProject(args: {
   originUrl?: string | null;
   name?: string;
   isGitRepository?: boolean;
+  hasCommits?: boolean;
 }): Project {
   if (isRemoteDestinationValue(args.repoRoot)) throw new Error("A remote host's repository cannot be added as a Local project");
   const repoRoot = normalizeProjectRoot(args.repoRoot);
   const projects = loadProjects();
   const existing = projects.find((p) => p.repoRoot === repoRoot);
   if (existing) {
-    // Bump origin / slug if we now know them and didn't before.
     let changed = false;
     if (
       args.isGitRepository !== undefined &&
@@ -421,7 +447,19 @@ export function upsertProject(args: {
       existing.isGitRepository = args.isGitRepository;
       changed = true;
     }
-    if (args.originUrl && !existing.originUrl) {
+    if (args.hasCommits !== undefined && existing.hasCommits !== args.hasCommits) {
+      existing.hasCommits = args.hasCommits;
+      changed = true;
+    } else if (args.isGitRepository && args.hasCommits === undefined && existing.hasCommits === false) {
+      // Other initialization paths confirm Git without a fresh HEAD inspection.
+      delete existing.hasCommits;
+      changed = true;
+    }
+    if (args.hasCommits === false && args.originUrl === null && existing.originUrl) {
+      // A stale remote would suppress the first-commit notice for an empty repository.
+      existing.originUrl = null;
+      changed = true;
+    } else if (args.originUrl && !existing.originUrl) {
       existing.originUrl = args.originUrl;
       changed = true;
     }
@@ -452,6 +490,7 @@ export function upsertProject(args: {
     repoRoot,
     repoSlug: slug,
     originUrl: args.originUrl ?? null,
+    ...(args.hasCommits !== undefined ? { hasCommits: args.hasCommits } : {}),
     ...(args.isGitRepository !== undefined
       ? { isGitRepository: args.isGitRepository }
       : {}),
@@ -477,16 +516,19 @@ export function applyProjectGitInspection(
     project.repoRoot !== owner.repoRoot ||
     projectGitRevision(owner.id) !== revision ||
     project.isGitRepository !== owner.isGitRepository ||
+    project.hasCommits !== owner.hasCommits ||
     project.originUrl !== owner.originUrl
   )
     return false;
   const originUrl = inspection.isRepo ? inspection.originUrl : null;
   if (
     project.isGitRepository === inspection.isRepo &&
+    project.hasCommits === inspection.hasCommits &&
     project.originUrl === originUrl
   )
     return false;
   project.isGitRepository = inspection.isRepo;
+  project.hasCommits = inspection.hasCommits;
   project.originUrl = originUrl;
   gitRevisions.set(project.id, revision + 1);
   saveProjects(projects);

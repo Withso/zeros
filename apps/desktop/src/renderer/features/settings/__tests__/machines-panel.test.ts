@@ -300,7 +300,7 @@ it.each([
   ["not-a-member", "Your account no longer has access to this computer. Ask its administrator."],
   ["directory-expired", "This computer has been offline too long to check who may use it. Connect it to the internet, then try again."],
   ["access-revoked", "This Mac’s access to that computer has ended. Add it again."],
-  ["relay-full", "This computer has as many devices connected as it can take. Try again when one has left."],
+  ["relay-full", ""],
   ["not-connected", "Couldn’t connect to this machine."],
 ])("says why a computer refused Connect: %s", async (reason, words) => {
   const error = vi.spyOn(toast, "error");
@@ -310,7 +310,8 @@ it.each([
   mount();
   await openMenu();
   await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Connect")!.click());
-  expect(error).toHaveBeenCalledExactlyOnceWith(words);
+  if (words) expect(error).toHaveBeenCalledExactlyOnceWith(words);
+  else expect(error).not.toHaveBeenCalled();
 });
 
 it("closes when the approved host already has saved history and reconnects", async () => {
@@ -852,4 +853,33 @@ it("opens the computer another page asked for, once it is known to be this perso
   state.machines = [{ ...machine, organizationId: null }];
   draw(null);
   expect(opened).toHaveLength(1);
+});
+
+it.each([
+  [{ cause: "relay-host-offline", lastSeen: Date.now() - 7_200_000 }, "Can’t be reached. It may be off or asleep. Last seen 2 hours ago."],
+  [{ cause: "relay-host-offline", expired: true }, "This computer has been offline too long to check who may use it. Connect it to the internet, then try again."],
+  [{ state: "relay-full", cause: "offline" }, "This computer is offline."],
+  [{ state: "relay-full", paused: true }, "Paused by Zeros"],
+  [{ cause: "relay-host-stale" }, "Can’t be reached. It may be off or asleep."],
+  [{ cause: "relay-unavailable" }, "Zeros can’t be reached."],
+  [{ cause: "offline" }, "This computer is offline."],
+  [{ state: "relay-full" }, "This computer has as many devices connected as it can take. Try again when one has left."],
+  [{ state: "device-key-changed", cause: "offline" }, "This computer no longer has the identity you added. Check that it’s the same computer, then add it again."],
+  [{ state: "ssh-key-changed" }, "This computer’s SSH key changed. Check that it’s the same computer, then add it again."],
+  [{ state: "access-expired" }, "This Mac’s access to that computer has ended. Add it again."],
+  [{ recovering: true }, "Online"],
+  [{ cause: "update-required" }, "This computer now checks who is using it. Update Zeros on this device, then connect again."],
+  [{ cause: "relay-quota" }, "Offline"],
+] as const)("shows only the known reason %j", (change, words) => {
+  state.machines = [{ ...machine, ...change }];
+  mount();
+  expect(document.body.textContent).toContain(words);
+});
+
+it("shows the actual retry time in the local clock format", () => {
+  const retryAt = Date.now() + 3600_000;
+  state.machines = [Object.assign({}, machine, { state: "relay-allowance-used", retryAt })];
+  mount();
+  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(retryAt);
+  expect(document.body.textContent).toContain(`Used its connection allowance for today. Connects again at ${time}.`);
 });

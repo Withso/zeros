@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { agentReleases, claudeLibraries, githubCliReleases, installedCursorRipgrep, type AgentDownload, type AgentRelease, type InstallableAgent, type InstalledPart } from "./agent-releases";
 import { hostAgentSettingsFile } from "./agent-settings";
+import { noSpaceLeft } from "./file-problem";
 import { renameReadOnlyFolder } from "../agents/rename-folder";
 import { renamePatiently } from "./move-folder";
 import { filesDigest, type HostAgentFiles } from "./installed-files";
@@ -29,8 +30,6 @@ const SILENT_MS = 60_000;
 const SPARE_BYTES = 64 * 1024 * 1024;
 const SCRATCH = ".install-";
 const run = promisify(execFile);
-/** The disk is full, or what this account may use of it. */
-const noRoom = (error: unknown) => ["ENOSPC", "EDQUOT"].includes((error as NodeJS.ErrnoException).code ?? "");
 
 export interface InstallOptions {
   home: string;
@@ -106,7 +105,7 @@ export async function installAgent(provider: InstalledPart, options: InstallOpti
   } catch (error) {
     if (signal?.aborted) throw new AgentInstallError("cancelled");
     if (error instanceof AgentInstallError) throw error;
-    throw new AgentInstallError(noRoom(error) ? "no-space" : "failed");
+    throw new AgentInstallError(noSpaceLeft(error) ? "no-space" : "failed");
   } finally {
     options.progress?.(null);
     unlock?.();
@@ -199,7 +198,7 @@ async function fetchTo(file: string, release: AgentDownload, hosts: readonly str
     }, createWriteStream(file, { flags: "wx", mode: 0o600 }), { signal: either });
     if (bytes !== release.bytes || hash.digest("hex") !== digest) throw new AgentInstallError("download-failed");
   } catch (error) {
-    if (signal?.aborted || error instanceof AgentInstallError || noRoom(error)) throw error;
+    if (signal?.aborted || error instanceof AgentInstallError || noSpaceLeft(error)) throw error;
     throw new AgentInstallError("download-failed");
   } finally { clearTimeout(timer); }
 }

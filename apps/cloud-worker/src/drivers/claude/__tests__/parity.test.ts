@@ -8,7 +8,7 @@ import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
 import { ClaudeDriver } from "../driver";
 import { ClaudeStreamTranslator } from "../translator";
 import { SessionStore } from "../../../sessions/session-store";
-import { streams } from "./fixtures/streams";
+import { movedText, streams } from "./fixtures/streams";
 import { input, text } from "./fake-query";
 
 const ids = vi.hoisted(() => ({ next: 0 }));
@@ -89,5 +89,18 @@ it.each(["late success", "late command", "aborted_tools", "child"])("keeps Local
     expect(rows).toHaveLength(scenario === "child" ? 2 : 1);
     for (const row of rows) expect(row).toMatchObject({ status: "completed",
       rawOutput: scenario === "late success" ? "done" : { _zerosToolCompletion: "stopped" } });
+  }
+});
+
+it("shows what a moved command printed, and keeps the same words when a command prints them itself", () => {
+  const moved = streams.find(stream => stream.name.startsWith("a command moved by Send now"))!;
+  for (const Translator of [ClaudeStreamTranslator, LocalTranslator as typeof ClaudeStreamTranslator]) {
+    const updates: SessionNotification["update"][] = [];
+    const translator = new Translator({ sessionId: input.sessionId, streamPartials: true, emit: event => updates.push(event.update) });
+    translator.beginProcess(); translator.beginTurn();
+    for (const frame of moved.frames) translator.feed(frame);
+    const results = updates.flatMap(update => update.sessionUpdate === "tool_call_update" && update.status === "completed" && typeof update.rawOutput === "string" ? [update] : []);
+    expect(results.map(update => update.rawOutput)).toEqual(["Started 3 suites", movedText]);
+    expect(results.map(update => update.content)).toEqual(["Started 3 suites", movedText].map(text => [{ type: "content", content: { type: "text", text } }]));
   }
 });

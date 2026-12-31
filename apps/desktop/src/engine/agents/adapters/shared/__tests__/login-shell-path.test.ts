@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  applyLoginShellRefresh,
+  beginLoginShellRefresh,
   configureLoginShellPathRunner,
   getLoginShellPath,
   loginShellPathGeneration,
@@ -20,6 +22,33 @@ afterEach(() => {
 });
 
 describe("login-shell PATH execution boundary", () => {
+  it("shares the desktop answer across launches, but rechecks a missing tool", async () => {
+    const run = vi.fn(async () => ({ stdout: "/installed:/usr/bin" }));
+    configureLoginShellPathRunner({ cacheKey: "desktop", run });
+    vi.stubEnv("PATH", "/old");
+    beginLoginShellRefresh();
+    const first = getLoginShellPath();
+    const second = getLoginShellPath();
+    expect(run).not.toHaveBeenCalled();
+    applyLoginShellRefresh({ path: "/current:/usr/bin", variables: {}, confirmed: true });
+    expect(await Promise.all([first, second])).toEqual(["/current:/usr/bin", "/current:/usr/bin"]);
+    expect(process.env.PATH).toBe("/current:/usr/bin");
+    expect(run).not.toHaveBeenCalled();
+    expect(await getLoginShellPath({ refresh: true })).toBe("/installed:/usr/bin");
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("probes nu itself when a fallback answered for the desktop", async () => {
+    vi.stubEnv("SHELL", "/opt/bin/nu");
+    vi.stubEnv("PATH", "/old");
+    const run = vi.fn(async () => ({ stdout: "/nu/bin" }));
+    configureLoginShellPathRunner({ cacheKey: "desktop", run });
+    beginLoginShellRefresh();
+    applyLoginShellRefresh({ path: "/fallback", variables: {}, confirmed: false });
+    expect(await getLoginShellPath()).toBe("/nu/bin");
+    expect(run).toHaveBeenCalledWith("/opt/bin/nu", expect.arrayContaining(["--login"]), expect.anything());
+  });
+
   it.each(["an ordinary read", "an explicit refresh"])("steps back to the full budget for %s after a short timeout", async mode => {
     const timeout = Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
     const run = vi.fn(async (_command: string, _args: readonly string[], { timeoutMs }: { timeoutMs: number }) => {

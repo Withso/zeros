@@ -47,7 +47,7 @@ type Archived = Listed & { archivedAt: number };
 export type RemoteArchivedRow = Pick<RemoteWorkspaceListRow, "key" | "hostId" | "workspaceId" | "title" | "branch" | "repository" | "access" | "pairing" | "github" | "organizationId" | "updatedAt"> & { archivedAt: number };
 /** `asked`: what it offers, on this connection. A name that moves reads the rows again, not that. */
 interface Host {
-  pairing: string; offers?: ReadonlySet<string>; archiveDetails?: boolean; asked?: boolean; rows?: Listed[]; archived?: Archived[]; reading?: Promise<void>; again?: boolean;
+  pairing: string; offers?: ReadonlySet<string>; archiveDetails?: boolean; runsCommands?: boolean; asked?: boolean; rows?: Listed[]; archived?: Archived[]; reading?: Promise<void>; again?: boolean;
   /** A message can precede the first list that includes its workspace, or arrive while that list is being read. */
   pendingWork: Map<string, number>;
   /** Something was taken since this read began: it may still say what was before. */
@@ -85,7 +85,7 @@ export class RemoteWorkspaceRows {
     /** `archived`: those too. Only asked of a computer that can archive. */
     list(hostId: string, archived: boolean): Promise<RemoteWorkspaceListing>;
     /** The operations it announces. */
-    offers(hostId: string): Promise<{ operations: ReadonlySet<string>; archiveDetails: boolean }>;
+    offers(hostId: string): Promise<{ operations: ReadonlySet<string>; archiveDetails: boolean; runsCommands: boolean }>;
     source(row: RemoteWorkspaceView): Promise<RemoteRepositorySource>;
     updatedAt(hostId: string, workspaceId: string): number;
     saved(): Promise<unknown>;
@@ -160,6 +160,11 @@ export class RemoteWorkspaceRows {
   archiveDetails(hostId: string): boolean | undefined {
     const host = this.hosts.get(hostId);
     return host?.asked ? host.archiveDetails : undefined;
+  }
+
+  /** Its terminals can start with a command. */
+  runsCommands(hostId: string): boolean {
+    return this.hosts.get(hostId)?.runsCommands === true;
   }
 
   /** The computer took this name. */
@@ -255,9 +260,9 @@ export class RemoteWorkspaceRows {
   private async read(hostId: string, host: Host): Promise<void> {
     // Kept by itself: its list may fail where this came, and it is asked only once.
     const archives = () => !!host.offers?.has("workspace.archive"), archived = !!host.asked && archives();
-    const offering = host.asked ? undefined : this.deps.offers(hostId).then(({ operations, archiveDetails }) => {
+    const offering = host.asked ? undefined : this.deps.offers(hostId).then(({ operations, archiveDetails, runsCommands }) => {
       host.offers = operations;
-      host.archiveDetails = archiveDetails;
+      Object.assign(host, { archiveDetails, runsCommands });
     }, () => { host.asked = false; });
     host.asked = true;
     const [{ workspaces: listed, archived: away }] = await Promise.all([this.deps.list(hostId, archived), offering]);

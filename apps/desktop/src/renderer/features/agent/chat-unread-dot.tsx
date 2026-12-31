@@ -1,10 +1,7 @@
 import { cn } from "../../shared/ui/cn";
 
-/** An agent finished while nobody was looking (chat-unread.ts). The dot fills
- *  the slot its surface gives it (a chat tab's agent logo, a workspace row's
- *  mark) in violet, Done's colour. Decorative: tabs and rows name the state in
- *  their own accessible label. */
-export function ChatUnreadDot({ className }: { className?: string }) {
+/** Decorative: the tab names the state in its accessible label. */
+export function ChatUnreadDot({ className, failed }: { className?: string; failed?: boolean }) {
   return (
     <span
       className={cn(
@@ -14,7 +11,7 @@ export function ChatUnreadDot({ className }: { className?: string }) {
       aria-hidden="true"
       data-chat-unread=""
     >
-      <span className="bg-violet-text size-1.5 rounded-full" />
+      <span className={cn(failed ? "bg-red-text" : "bg-violet-text", "size-1.5 rounded-full")} />
     </span>
   );
 }

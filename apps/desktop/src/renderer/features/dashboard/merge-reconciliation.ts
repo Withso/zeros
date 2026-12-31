@@ -2,23 +2,28 @@ import { ghPrSync, type PR, type Workspace } from "../../platform/git";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { notifyWorkspacesChanged } from "../../state/use-projects";
 
-type ReconciledWorkspace = Pick<Workspace, "id" | "path" | "status" | "prNumber" | "repoSlug">;
+type ReconciledWorkspace = Pick<Workspace, "id" | "path" | "status" | "prNumber" | "repoSlug"> & Partial<Pick<Workspace, "prState">>;
+/** Checked workspaces, each with its row's `prState` when it was last seen. */
+export type CheckedMerges = Map<string, Workspace["prState"] | undefined>;
 
 /** A workspace whose PR was merged on github.com, not through Zeros, is still
  * recorded "in-review"; gh.prSync detects the merge. Each workspace is checked
- * once until its id leaves `synced`. A failed check is retried on the next list
- * change, except a missing GitHub sign-in, which those changes cannot repair. */
+ * once until its id leaves `synced`, and once more when its row in review turns
+ * merged: the engine's own reader saw it first and leaves the rest to this. A
+ * failed check is retried on the next list change, except a missing GitHub
+ * sign-in, which those changes cannot repair. */
 export function reconcileExternalMerges<W extends ReconciledWorkspace>(
   workspaces: readonly W[],
-  synced: Set<string>,
+  synced: CheckedMerges,
   sync: (workspaceId: string) => Promise<PR | null> = ghPrSync,
   onMerged?: (workspace: W, pr: PR) => void,
 ): void {
   const live = new Set(workspaces.map((workspace) => workspace.id));
-  for (const id of synced) if (!live.has(id)) synced.delete(id);
+  for (const id of synced.keys()) if (!live.has(id)) synced.delete(id);
   for (const workspace of workspaces) {
-    if (!isExternalMergeCandidate(workspace) || synced.has(workspace.id)) continue;
-    synced.add(workspace.id);
+    const checked = synced.has(workspace.id), turnedMerged = workspace.prState === "merged" && synced.get(workspace.id) !== "merged";
+    if (checked || isExternalMergeCandidate(workspace)) synced.set(workspace.id, workspace.prState);
+    if (!isExternalMergeCandidate(workspace) || (checked && !turnedMerged)) continue;
     void sync(workspace.id).then(
       (pr) => {
         if (pr?.state !== "merged") return;

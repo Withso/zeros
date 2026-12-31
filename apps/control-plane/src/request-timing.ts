@@ -5,6 +5,7 @@ import type { MiddlewareHandler } from "hono";
 import { routePath } from "hono/route";
 import type { Pool, PoolClient } from "pg";
 import { advisoryLockPurpose, type DatabaseTimingSpan, type RequestClient, type RequestDatabaseTiming } from "./database-timing.js";
+import { isLimitCheckQuery } from "./organization-limit-query.js";
 import { DATABASE_CONTEXT_STATEMENTS, parameterizedUserContext } from "./db-context.js";
 
 export const DEFAULT_SLOW_REQUEST_LOG_MS = 1000;
@@ -196,9 +197,10 @@ export function recordDatabasePersistenceCost(result: unknown, annotation: Datab
   replaceResultCost(observed, writes, rows, bytes);
 }
 
-function completedQuery(state: DatabaseCostState, tx: TransactionCost, value: unknown, classes: Array<number | null> | null): void {
+function completedQuery(state: DatabaseCostState, tx: TransactionCost, value: unknown, classes: Array<number | null> | null, sql: unknown): void {
   const length = Array.isArray(value) ? data(value, "length") : 1;
   if (!counter(length) || length < 1 || length > 1024) { state.unavailable = true; return; }
+  const limitCheck = tx.owned && tx.phase === "open" && length === 5 && isLimitCheckQuery(sql);
   for (let index = 0; index < length; index++) {
     const result = Array.isArray(value) ? data(value, String(index)) : value;
     const command = data(result, "command"), rows = data(result, "rowCount");
@@ -206,6 +208,10 @@ function completedQuery(state: DatabaseCostState, tx: TransactionCost, value: un
       state.unavailable = true; continue;
     }
     state.statements = add(state, state.statements, 1);
+    if (limitCheck) {
+      if (["SAVEPOINT", "SET", "SELECT", "ROLLBACK", "RELEASE"][index] !== command) state.unavailable = true;
+      continue;
+    }
     const writes = classes?.length === length ? classes[index]! : null;
     if (["SAVEPOINT", "RELEASE"].includes(command) || !tx.owned && ["BEGIN", "COMMIT", "ROLLBACK"].includes(command)) state.unavailable = true;
     if (command === "BEGIN") { state.transactions = add(state, state.transactions, 1); tx.phase = "open"; }
@@ -287,7 +293,7 @@ function installQueryObservation(target: PoolClient | Pool, scope: () => { state
         state.queriesInFlight--;
         try {
           if (failed) { state.queriesFailed = add(state, state.queriesFailed, 1); state.unavailable = true; }
-          else { state.queriesCompleted = add(state, state.queriesCompleted, 1); completedQuery(state, tx, result, classes); }
+          else { state.queriesCompleted = add(state, state.queriesCompleted, 1); completedQuery(state, tx, result, classes, args[0]); }
         } catch { state.unavailable = true; }
       };
       const callback = args[args.length - 1];

@@ -2,7 +2,6 @@ import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { ATTACHMENT_LIMITS, type MessageFile } from "../../../../shared/remote-attachment-contract";
 import { RemoteFileTakenOut } from "../../platform/bridge/remote-attachments";
-import { ISSUE_SOURCE } from "../../platform/github-issues";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { messageFile, messageFilePath } from "../../platform/bridge/remote-message-files";
 import type { ComposerAttachment } from "../agent/composer-attachments";
@@ -11,26 +10,25 @@ import { attachmentNodeContent } from "../agent/composer-editor/attachment-group
 import { reportSkippedAttachments } from "../agent/encode-attachments";
 import { ensureFileAttachment } from "../agent/file-attachment-transfer";
 import { createDrafts } from "./remote-create-drafts";
+import { madeFrom, sourceOf } from "./remote-file-sources";
 
-/** The issues that files here were made from, so that another issue can take their place. A message doesn't keep that. */
-const issues = new Map<string, string>();
 /** A copy of a file, under an id of its own. */
 export function copyOf<F extends MessageFile>(file: F): F {
-  const attachmentId: string = crypto.randomUUID(), issue = issues.get(file.attachmentId);
-  if (issue) issues.set(attachmentId, issue);
+  const attachmentId: string = crypto.randomUUID(), source = sourceOf(file.attachmentId);
+  if (source) madeFrom(attachmentId, source.key);
   return { ...file, attachmentId };
 }
 
-/** The files of a message that is written again. The first thing the box does is to look whether its computer has them. */
+/** The files of a message that is written again. The first thing the box does is to look whether they are here, or on their computer. */
 const inBox = (file: MessageFile): ComposerAttachment => ({
   id: `att-${file.attachmentId}`, contextAttachmentId: file.attachmentId, diskPath: messageFilePath(file), name: file.name, mimeType: file.mimeType, size: file.size,
-  kind: file.mimeType.startsWith("image/") ? "image" : "file", delivery: "reference", data: "", validation: { ok: true }, sourceKey: issues.get(file.attachmentId),
+  kind: file.mimeType.startsWith("image/") ? "image" : "file", delivery: "reference", data: "", validation: { ok: true }, sourceKey: sourceOf(file.attachmentId)?.key,
 });
 
 /** What the box shows for a message. Where its files stood in the text isn't kept, so they stand in front of it, as in the chat. */
 export function boxContent(text: string, files: readonly MessageFile[] = []): ComposerInitialContent {
   const attachments = files.map(inBox), json = textToDoc(text) as { content: { content?: object[] }[] }, [line] = json.content;
-  line!.content = [...attachments.map(file => { const pill = attachmentNodeContent([file])[0]!; return file.sourceKey ? { ...pill, attrs: { ...pill.attrs, sourceKey: file.sourceKey } } : pill; }), ...line!.content ?? []];
+  line!.content = [...attachments.map(file => { const pill = attachmentNodeContent([file])[0]!; return file.sourceKey ? { ...pill, attrs: { ...pill.attrs, sourceKey: file.sourceKey, label: sourceOf(file.contextAttachmentId!)?.label ?? "" } } : pill; }), ...line!.content ?? []];
   return { json, attachments };
 }
 
@@ -38,7 +36,7 @@ export function boxContent(text: string, files: readonly MessageFile[] = []): Co
 export const boxFiles = (attachments: readonly ComposerAttachment[]): MessageFile[] =>
   [...new Map(attachments.filter(file => !file.unavailable && file.validation.ok).map(attachment => {
     const file = messageFile(attachment);
-    if (attachment.sourceKey?.startsWith(ISSUE_SOURCE)) issues.set(file.attachmentId, attachment.sourceKey);
+    if (attachment.sourceKey) madeFrom(file.attachmentId, attachment.sourceKey);
     return [file.attachmentId, file];
   })).values()];
 
@@ -57,11 +55,15 @@ export function filesToSend(attachments: readonly ComposerAttachment[], say = sa
   return refused.length ? undefined : files;
 }
 
-/** What a message with these takes along, once all of it is on its computer. Undefined: it can't go, and the person knows why. */
-export async function sentFiles(folder: string, attachments: readonly ComposerAttachment[], say = sayError): Promise<MessageFile[] | undefined> {
-  const files = filesToSend(attachments, say);
+/**
+ * What a message with these takes along, once this device has all of it: main brings the files to their computer before the
+ * message. `there`: once that computer has them, for what doesn't wait here. Undefined: it can't go, and the person knows why.
+ */
+export async function sentFiles(folder: string, attachments: readonly ComposerAttachment[], { say = sayError, there = false } = {}): Promise<MessageFile[] | undefined> {
+  const files = filesToSend(attachments, say), target = parseRemoteWorkspaceKey(folder);
   try {
     if (files) await Promise.all(attachments.map(file => ensureFileAttachment(folder, file)));
+    if (files && there && target) await activeRemoteHostBridge()?.attachments.bring(target, files);
     return files;
   } catch (error) {
     if (!(error instanceof RemoteFileTakenOut)) say(reasonOf(error));

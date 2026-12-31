@@ -39,7 +39,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/renderer/shared/ui/primitives/dropdown-menu";
-import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { IconButton, type IconButtonSize } from "@/renderer/shared/ui/primitives/icon-button";
 import { PanelHeader } from "@/renderer/shared/ui/primitives/panel-header";
 import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
 import { Switch } from "@/renderer/shared/ui/primitives/switch";
@@ -51,7 +51,6 @@ import { useBrowserTabNoticeHost } from "./browser-frame-notices";
 import { BROWSER_FEEDBACK_MS, useBrowserNotice } from "./browser-notice-store";
 import {
   annotateItemLabel,
-  annotatePageLabel,
   noteItemsInOrder,
   segmentsText,
   type AnnotateNote,
@@ -61,7 +60,6 @@ import { AnnotateNoteEditor } from "./annotate-note-editor";
 import type { AnnotateTool } from "./annotate-region";
 import { AnnotateRegionLayer } from "./annotate-region-layer";
 import { annotatePillClasses } from "./annotate-pill-classes";
-import { setAnnotateMultiEdit } from "./annotate-notes-store";
 import { useSendKeyNames } from "../settings/send-key";
 import type { AnnotateSession } from "./use-annotate-session";
 
@@ -114,6 +112,7 @@ export function AnnotateToggleButton({
   disabled,
   noteCount,
   onToggle,
+  size = "standard",
 }: {
   active: boolean;
   /** An http(s) page is open. */
@@ -122,6 +121,7 @@ export function AnnotateToggleButton({
   disabled: boolean;
   noteCount: number;
   onToggle: () => void;
+  size?: IconButtonSize;
 }) {
   const unavailable = !available || disabled;
   const shortcut = useShortcutText("browser-design-mode");
@@ -133,7 +133,7 @@ export function AnnotateToggleButton({
   return (
     <Tooltip label={label} shortcut={available ? shortcut : undefined}>
       <IconButton
-        size="standard"
+        size={size}
         className="relative focus-visible:border-transparent focus-visible:ring-0"
         // Unavailable stays hoverable, so its reason shows as the tooltip.
         aria-disabled={unavailable || undefined}
@@ -196,7 +196,7 @@ export function AnnotateNotesMenu({ session, pageUrl }: { session: AnnotateSessi
         {groups.map(([page, notes]) => (
           <DropdownMenuGroup key={page}>
             <DropdownMenuLabel className="truncate font-mono">
-              {annotatePageLabel(page, pageUrl)}
+              {session.pages.label(page, pageUrl)}
               {page === currentKey ? " · this page" : ""}
             </DropdownMenuLabel>
             {notes.map((note) => {
@@ -327,26 +327,18 @@ export interface AnnotateToolbarProps {
 }
 
 /** The whole toolbar row while Annotate is on: leave, one hint line, Send
- * with the note count once there are notes, and the menu. No Back, Forward
- * or Reload; Canvas and picture in picture move into the menu. While Space
- * hands the page its clicks the row goes grey. */
-export function AnnotateToolbar({
-  session,
-  pageUrl,
-  electron,
-  onLeave,
-  canvasUnavailable,
-  onCanvas,
-  canFloat,
-  floating,
-  onFloat,
-  onReload,
-  deviceToolbar,
-  deviceToolbarUnavailable,
-  onToggleDeviceToolbar,
-  appearance,
-  onAppearanceChange,
-}: AnnotateToolbarProps) {
+ * with the note count once there are notes, and the menu, whose last row
+ * leaves too. While Space hands the page its clicks the row goes grey. */
+export function AnnotateBar({ session, pageUrl, onLeave, menuLabel, menuDisabled = false, menu, dense = false }: {
+  session: AnnotateSession;
+  pageUrl: string;
+  onLeave: () => void;
+  menuLabel: string;
+  menuDisabled?: boolean;
+  menu: React.ReactNode;
+  /** As low as the row of a file, whose place it takes. */
+  dense?: boolean;
+}) {
   const held = session.spaceHeld;
   const tone = held ? undefined : "accent";
   const count = session.notes.length;
@@ -355,7 +347,7 @@ export function AnnotateToolbar({
     <PanelHeader
       size="window"
       tone={held ? "muted" : "accent"}
-      className="@container px-1.5"
+      className={cn("@container px-1.5", dense && "h-9")}
       data-annotate-toolbar=""
     >
       <Tooltip label={ANNOTATE_LEAVE_LABEL} shortcut={leaveKeys}>
@@ -401,12 +393,53 @@ export function AnnotateToolbar({
       <DropdownMenu>
         <Tooltip label="More">
           <DropdownMenuTrigger asChild>
-            <IconButton tone={tone} disabled={!electron} label="More browser actions">
+            <IconButton tone={tone} disabled={menuDisabled} label={menuLabel}>
               <MoreHorizontal size={14} />
             </IconButton>
           </DropdownMenuTrigger>
         </Tooltip>
         <DropdownMenuContent align="end" className="w-60">
+          {menu}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={onLeave}>
+            <X aria-hidden="true" />
+            <span className="flex-1">{ANNOTATE_LEAVE_LABEL}</span>
+            {leaveKeys && <DropdownMenuShortcut>{leaveKeys}</DropdownMenuShortcut>}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </PanelHeader>
+  );
+}
+
+/** The Browser's row. No Back, Forward or Reload; Canvas and picture in
+ * picture move into the menu. */
+export function AnnotateToolbar({
+  session,
+  pageUrl,
+  electron,
+  onLeave,
+  canvasUnavailable,
+  onCanvas,
+  canFloat,
+  floating,
+  onFloat,
+  onReload,
+  deviceToolbar,
+  deviceToolbarUnavailable,
+  onToggleDeviceToolbar,
+  appearance,
+  onAppearanceChange,
+}: AnnotateToolbarProps) {
+  return (
+    <AnnotateBar
+      session={session}
+      pageUrl={pageUrl}
+      onLeave={onLeave}
+      menuLabel="More browser actions"
+      menuDisabled={!electron}
+      menu={
+        <>
           <DropdownMenuItem onSelect={onCanvas} disabledReason={canvasUnavailable}>
             <Palette aria-hidden="true" />
             <span className="flex-1">Canvas mode</span>
@@ -435,15 +468,9 @@ export function AnnotateToolbar({
             {deviceToolbar ? <Check className="text-fg1" aria-hidden="true" /> : null}
           </DropdownMenuItem>
           <BrowserAppearanceMenu appearance={appearance} onAppearanceChange={onAppearanceChange} />
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={onLeave}>
-            <X aria-hidden="true" />
-            <span className="flex-1">{ANNOTATE_LEAVE_LABEL}</span>
-            {leaveKeys && <DropdownMenuShortcut>{leaveKeys}</DropdownMenuShortcut>}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </PanelHeader>
+        </>
+      }
+    />
   );
 }
 
@@ -484,14 +511,15 @@ export function annotatePopoverPosition(
 
 function NotePopover({ session, size }: { session: AnnotateSession; size: { width: number; height: number } }) {
   const note = session.note;
-  const open = note?.open === true;
+  const takesKeys = note?.open === true && !note.quiet;
   const editorRef = session.editorRef;
   const sendKey = useSendKeyNames();
   // Esc hides the note without losing it; it comes back with the caret in it.
   React.useEffect(() => {
-    if (open) editorRef.current?.focus();
-  }, [open, editorRef]);
+    if (takesKeys) editorRef.current?.focus();
+  }, [takesKeys, editorRef]);
   if (!note) return null;
+  const { open } = note;
   const position = annotatePopoverPosition(session.noteAnchor, size, {
     width: NOTE_WIDTH,
     height: NOTE_HEIGHT,
@@ -529,7 +557,7 @@ function NotePopover({ session, size }: { session: AnnotateSession; size: { widt
           placeholder="Describe the change"
           label={editing ? `Note ${note.number}` : "Note"}
           litItemId={null}
-          autoFocus
+          autoFocus={!note.quiet}
           onChange={session.onNoteChange}
           onSubmit={session.submitNote}
           onEscape={session.escape}
@@ -548,7 +576,7 @@ function NotePopover({ session, size }: { session: AnnotateSession; size: { widt
             Multi-edit
             <Switch
               checked={session.multiEdit}
-              onCheckedChange={(checked) => setAnnotateMultiEdit(checked)}
+              onCheckedChange={(checked) => session.setMultiEdit(checked)}
               aria-label="Multi-edit"
             />
           </label>
@@ -602,6 +630,7 @@ function PinPreview({ session, size }: { session: AnnotateSession; size: { width
         MENU_SURFACE_RADIUS,
       )}
       style={position}
+      onPointerDown={(event) => event.stopPropagation()}
       onPointerEnter={session.keepPinPreview}
       onPointerLeave={session.closePinPreviewSoon}
     >
@@ -638,7 +667,7 @@ function PinPreview({ session, size }: { session: AnnotateSession; size: { width
 
 /** Inside the page frame (iframe-viewport coordinates): the mode's ring, the
  * note and a pin's preview. */
-export function AnnotateFrameLayer({ session }: { session: AnnotateSession }) {
+export function AnnotateFrameLayer({ session, around = false }: { session: AnnotateSession; /** A native page would cover the ring, so it goes around it. */ around?: boolean }) {
   const ref = React.useRef<HTMLDivElement>(null);
   const size = useLayerSize(ref);
   return (
@@ -647,13 +676,15 @@ export function AnnotateFrameLayer({ session }: { session: AnnotateSession }) {
       data-annotate-layer=""
       data-capturing={session.capturing || undefined}
       // A region screenshot shows the page alone: everything here steps
-      // aside for its few frames (opacity, so the note keeps focus).
-      className={cn("pointer-events-none absolute inset-0 z-dropdown", session.capturing && "opacity-0")}
+      // aside for its few frames (opacity, so the note keeps focus). One of a
+      // native page never has what this window draws.
+      className={cn("pointer-events-none absolute inset-0 z-dropdown", session.capturing && !around && "opacity-0")}
     >
       <div
         aria-hidden="true"
         className={cn(
-          "border-accent absolute inset-0 border-2 transition-opacity duration-fast ease-out",
+          "border-accent absolute border-2 transition-opacity duration-fast ease-out",
+          around ? "-inset-0.5" : "inset-0",
           session.spaceHeld && "opacity-35",
         )}
       />
@@ -669,9 +700,14 @@ export function AnnotateFrameLayer({ session }: { session: AnnotateSession }) {
  * hovered or focused; warnings and errors stay until closed. Call it from a
  * component inside the tab frame, which provides the stack. */
 export function useAnnotateCardNotice(session: AnnotateSession): void {
+  useAnnotateCards(session, useBrowserTabNoticeHost());
+}
+
+/** The same in the card stack of `host`. */
+export function useAnnotateCards(session: AnnotateSession, host: string | null): void {
   const card = session.card;
   useBrowserNotice(
-    useBrowserTabNoticeHost(),
+    host,
     card
       ? {
           id: `annotate:${card.id}`,

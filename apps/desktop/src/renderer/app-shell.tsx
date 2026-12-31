@@ -38,6 +38,8 @@ import { hydrateAiApiKey } from "./shared/lib/openai";
 import { startPersonalPreferencesSync } from "./features/settings/personal-preferences-sync";
 import { startAgentPreferencesSync } from "./features/settings/agent-preferences-sync";
 import { startSettingsNoticesSync } from "./features/settings/settings-notices";
+import { startAutoFix } from "./shell/pr/auto-fix";
+import { startPullRequestOrganizations, startPullRequestReadings } from "./shell/pr/pull-request-readings";
 import {
   BridgeProvider,
   useBridge,
@@ -49,6 +51,8 @@ import {
 } from "./features/settings/migrate-legacy";
 import { AgentSessionsProvider } from "./features/agent/sessions-provider";
 import { startChatUnreadTracking } from "./features/agent/chat-unread";
+import { startFileRuns } from "./features/command-runs/file-runs";
+import { startCommandRuns } from "./features/command-runs/runs";
 import { requestAiChatTitle } from "./features/agent/chat-title";
 import { startChatTitleBackfill } from "./features/agent/chat-title-backfill";
 import { LimitResumeController } from "./features/agent/limit-resume-controller";
@@ -63,14 +67,11 @@ import { migrateDefaultModelSelection } from "./features/agent/model-favorites";
 import { useFavoritesSync } from "./features/agent/connected-agent-models";
 import { useAgentsSnapshot } from "./features/agent/agents-cache";
 import { UpdateNotifications } from "./features/update/update-notifications";
-import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
 import { RemoteAttention } from "./features/remote-hosts/remote-attention";
 import { RemoteWorkspacesSync } from "./features/remote-hosts/remote-workspaces-sync";
 import { CloudHandoutHost } from "./features/remote-hosts/cloud-handouts";
-import { useActiveOrganization } from "./features/team/team-store";
 import { useDriveTab } from "./features/drive/drive-page";
-import { useInternalFeatureActive } from "./features/settings/internal-features";
-import { useDriveSwitch } from "./shell/use-drive-switch";
+import { useShellPage } from "./shell/use-shell-page";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
 import { useNewTabHotkeys } from "./shell/use-new-chat-hotkey";
 import { useGoHomeHotkey } from "./shell/use-go-home-hotkey";
@@ -85,7 +86,6 @@ import { onAppPaletteRequest, requestTextSearch } from "./shell/palette-requests
 import { FileSearch } from "./shell/file-search/file-search";
 import { selectedWords } from "./shell/file-search/selected-words";
 import { useFileSearchRequest } from "./shell/file-search/use-file-search-request";
-import { openChangelog } from "./features/update/changelog";
 import {
   nextWorkbenchColumnState,
   onWorkbenchCollapseRequest,
@@ -107,6 +107,7 @@ import { SimulatorController } from "./features/simulators/simulator-controller"
 import { SimulatorAgentController } from "./features/simulators/simulator-agent-controller";
 import { BrowserSessionController } from "./features/browser/browser-session-controller";
 import { BrowserSessionNoticeController } from "./features/browser/browser-session-notices";
+import { TabDownloadController } from "./features/browser/tab-downloads";
 import { KeepAwakeController } from "./features/settings/keep-awake-controller";
 import { QuitConfirmController } from "./features/settings/quit-confirm-setting";
 import { AppSidebar } from "./shell/app-sidebar";
@@ -116,7 +117,7 @@ import { openRemoteWorkspace } from "./features/remote-hosts/open-remote-workspa
 import { toggleBothSides, useBothSidesToggle } from "./shell/both-sides";
 import { useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { useMenuAppCommands } from "./shell/menu-app-commands";
-import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
+import { useGitShortcutKeys, useGitShortcutTarget } from "./shell/use-git-shortcut-keys";
 import { useRemoteCheckout } from "./shell/pr/remote-checkout";
 import { repositoryOriginUrl } from "./shell/workbench/repository-switcher";
 import { ShellFrame } from "./shell/shell-frame";
@@ -165,7 +166,7 @@ import {
   requestTeamResync,
   useTeamEngineSync,
 } from "./features/team/team-sync";
-import { refreshTeams } from "./features/team/team-store";
+import { refreshTeams, useActiveOrganization } from "./features/team/team-store";
 import { useAuth } from "./features/auth";
 import { McpSignInNotifications } from "./features/agent-extensions/mcp-sign-in-notifications";
 import { requestUserSettingsSection } from "./features/settings/settings-navigation";
@@ -359,6 +360,13 @@ function HydrateAiApiKey() {
  *  app session (chat-unread.ts). */
 function ChatUnreadTracking() {
   useEffect(() => startChatUnreadTracking(), []);
+  return null;
+}
+
+/** Hears what the commands of replies and files print, for the whole app session. */
+function CommandRuns() {
+  useEffect(() => startCommandRuns(), []);
+  useEffect(() => startFileRuns(), []);
   return null;
 }
 
@@ -608,6 +616,15 @@ function ReloadOnProjectChange() {
     () => (bridge ? startSettingsNoticesSync(bridge) : undefined),
     [bridge],
   );
+  useEffect(
+    () => (bridge ? startPullRequestReadings(bridge) : undefined),
+    [bridge],
+  );
+  useEffect(() => (bridge ? startAutoFix(bridge) : undefined), [bridge]);
+  useEffect(
+    () => (bridge ? startPullRequestOrganizations(bridge) : undefined),
+    [bridge],
+  );
 
   // Import legacy localStorage settings into the engine's TOML files at app boot,
   // not only when Settings opens. The personal repo file is created only after
@@ -756,7 +773,7 @@ function ShellRouter() {
         : null,
     [workspaceToolsAvailable, gitShortcutWorkspace, computer, active.workspace, active.project?.originUrl],
   );
-  useGitShortcutKeys(gitShortcutTarget);
+  useGitShortcutKeys(useGitShortcutTarget(gitShortcutTarget, activePage === "workspace"));
 
   // Toggle theme flips the resolved variant, not the stored mode: with the OS in
   // dark mode, "system" and "dark" look identical, so cycling modes could look dead.
@@ -799,8 +816,7 @@ function ShellRouter() {
     let unlisten: (() => void) | null = null;
     void onMenuHelp((item) => {
       if (item === "shortcuts") setPalette("shortcuts");
-      else if (item === "feedback") { if (isFeedbackConfigured()) setFeedbackOpen(true); }
-      else openChangelog();
+      else if (isFeedbackConfigured()) setFeedbackOpen(true);
     }).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
@@ -813,12 +829,8 @@ function ShellRouter() {
   // ⇧⌘H goes Home from every page, Settings included.
   useGoHomeHotkey();
 
-  // ⇧⌘L copies recent app logs — an INTERNAL feature; the listener only
-  // attaches for allowlisted accounts with the flag on (Settings →
-  // Internal). Deliberately absent from the ⌥⌘/ catalog. See
-  // apps/desktop/src/renderer/shell/use-copy-logs-hotkey.ts.
+  // ⇧⌘L copies the scrubbed log tail on desktop.
   useCopyLogsHotkey();
-  useDriveSwitch();
 
   // Every route flows through MainShellBody so the app sidebar is the one
   // constant across the workspace view and the Home sub-pages (Dashboard /
@@ -831,6 +843,7 @@ function ShellRouter() {
         workbenchCollapsed={workbenchCollapsed}
       />
       <BrowserSessionNoticeController />
+      <TabDownloadController />
       <SimulatorAgentController onRevealWorkbench={revealWorkbench} />
       {/* AddProjectProvider wraps the shell so File → Open Folder and its
           dialogs stay available from every Home sub-page as well as the
@@ -900,8 +913,7 @@ function MainShellBody({
   revealWorkbench: () => void;
 }) {
   useProjectCapabilitiesRefresh();
-  const showDrive = useInternalFeatureActive("drive");
-  const activePage = useActivePage();
+  const { activePage } = useShellPage();
   const activeRepoId = useActiveRepoId();
   const createWorkspaceProjectId = useCreateWorkspaceProjectId();
   const { openProject, openGithubProject, quickStart } = useAddProject();
@@ -985,7 +997,7 @@ function MainShellBody({
         ? "settings"
         : activePage === "customize"
           ? "customize"
-          : activePage === "drive" && showDrive
+          : activePage === "drive"
             ? "drive"
           : activePage === "bots"
             ? "bots"
@@ -1026,11 +1038,7 @@ function MainShellBody({
   const settingsActive = activeHomePageId === "settings";
   // Bots shows its own list in the sidebar column, in its own slot.
   const botsActive = activeHomePageId === "bots";
-  const driveTab = useDriveTab(
-    activeHomePageId === "drive",
-    isRemoteDestinationValue(activeWorkspaceFolder),
-    useActiveOrganization()?.isPersonal,
-  );
+  const driveTab = useDriveTab(activeHomePageId === "drive", useActiveOrganization()?.isPersonal);
   // Home and Customize have no sidebar (Shell-Icon-Rail, 16 Dec): the island
   // takes the width from the rail.
   const sidebarAvailable = activeHomePageId === "drive" ? driveTab.open : activeHomePageId !== "dashboard" && activeHomePageId !== "customize";
@@ -1261,6 +1269,7 @@ export function AppShellBody() {
           <LocalLinkNavigation readChat={rowToThread} />
           <CloudWorkspaceLifecycle />
           <ChatUnreadTracking />
+          <CommandRuns />
           <ChatTitleBackfill />
           <LimitResumeController />
           <McpSignInNotifications />
@@ -1417,7 +1426,6 @@ export function AppShell() {
             renderer; useAnyAgentRunning reads a global Zustand store, so no
             provider below the gate is required. */}
         <UpdateNotifications />
-        <ReleaseCandidatesSync />
         <RemoteWorkspacesSync />
         <RemoteAttention />
         <KeepAwakeController />

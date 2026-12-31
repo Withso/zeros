@@ -14,6 +14,7 @@ export async function runQuestionCardScrollSmoke({ page, check, harnessBase }) {
         id: `o${i}`,
         label: `Option ${i + 1}: migrate this module to the new storage layer and keep the old adapter until every caller has moved`,
       }));
+      options[0].label = "a".repeat(256);
       useSessionsStore.getState().patchSession(id, { pendingQuestions: [{ agentId: "codex", questionId: "q1", request: {
         sessionId: "s", questionId: "q1", nativeRequestId: "n1", source: "native_dialog", blocking: true,
         questions: [{ id: "q0", multiSelect: true, prompt: "Which modules should I migrate first?", options, allowOther: true }],
@@ -23,6 +24,14 @@ export async function runQuestionCardScrollSmoke({ page, check, harnessBase }) {
     const list = card.locator("[data-question-options]");
     const submit = card.getByRole("button", { name: "Submit answer" });
     await expect(card).toBeVisible();
+    // An unbroken option name must wrap before the checkbox.
+    expect(await list.locator("[data-question-option]").first().evaluate(row => {
+      const label = row.querySelector("span span"), tick = row.querySelector('[aria-hidden="true"]');
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const lines = [...range.getClientRects()];
+      return lines.length > 1 && lines.every(line => line.right <= tick.getBoundingClientRect().left);
+    })).toBe(true);
     const box = await card.boundingBox();
     expect(box.height).toBeLessThanOrEqual(height / 2 + 1);
     expect(await list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);

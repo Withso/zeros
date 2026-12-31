@@ -1,3 +1,4 @@
+import { CLOUD_V2_MAINTENANCE_PER_DAY } from "./cloud/maintenance-limits.js";
 import { driveSettings, type DriveSettings } from "./drive/settings.js";
 import type { CodexFingerprintKeys } from "./agent-credentials/codex-fingerprint-keys.js";
 import { CloudAgentCredentialEnvSchema, loadCloudAgentCredentialConfig, type CloudAgentCredentialConfig } from "./agent-credentials/agent-credential-config.js";
@@ -21,9 +22,8 @@ import { loadZerosDevAuthConfig, type ZerosDevAuthConfig } from "./zeros-dev-aut
 import type { CleanMachinePolicy } from "./cloud/boat.js";
 import type { BoatCredentials } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
-import { loadWorkerEventScheduling, loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
+import { loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
 import { type ClientVersion, validateMinimumVersion, validateReleaseLedgerUrl } from "./client-compatibility.js";
-import { readCloudTeamOwnership, readOrganizationPlans } from "./db-context.js";
 import { CloudV2WorkerSigner } from "./cloud/worker-auth.js";
 import { loadRuntimeCanaryPolicy, type RuntimeCanaryPolicy } from "./cloud/runtime-canary.js";
 import { loadRuntimeRelease, type RuntimeRelease } from "./cloud/runtime-release.js";
@@ -43,80 +43,13 @@ const EnvSchema = z.object({
   DATABASE_LISTEN_URL: z.string().min(1).optional(),
   DATABASE_MIGRATION_URL: z.string().min(1).optional(),
   DATABASE_MIGRATION_ROLE: z.string().min(1).optional(),
-  ORGANIZATION_PLAN_OPS_ENABLED: z.enum(["true", "false"]).optional(),
   DATABASE_MIGRATIONS_ON_BOOT: z.enum(["true", "false"]).default("true"),
   DATABASE_MAINTENANCE_MODE: z.enum(["true", "false"]).default("false"),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(6),
   CONTROL_PLANE_PROCESS_ROLE: z.enum(["api", "worker", "realtime", "combined"]).default("combined"),
   /** Graceful drain window on SIGTERM; 0 keeps the immediate close. */
-  CONTROL_PLANE_DRAIN_SECONDS: z.coerce.number().int().min(0).max(120).default(0),
+  CONTROL_PLANE_DRAIN_SECONDS: z.coerce.number().int().min(0).max(120).optional(),
   SLOW_REQUEST_LOG_MS: z.coerce.number().int().min(50).max(60_000).default(DEFAULT_SLOW_REQUEST_LOG_MS),
-  SIGN_IN_NOTICES: z.preprocess(
-    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
-    z.enum(["off", "on"]).default("off"),
-  ),
-  /** In-memory sign-in verdicts per access token (sign-in-verdicts.ts). shadow keeps every check live and counts
-   * refusals a kept verdict would have hidden. */
-  AUTH_SIGN_IN_CACHE: z.preprocess(
-    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
-    z.enum(["off", "shadow", "on"]).default("off"),
-  ),
-  /** Sign-in verdicts per session across token renewals (session-verdicts.ts). shadow keeps every check live and counts
-   * differences a kept verdict would have hidden. */
-  AUTH_SESSION_VERDICTS: z.preprocess(
-    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
-    z.enum(["off", "shadow", "on"]).default("off"),
-  ),
-  /** note counts Cloud minutes and notes where a plan's limit would stop work (organization-limits.ts). Nothing is refused. */
-  ORGANIZATION_LIMITS: z.preprocess(
-    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
-    z.enum(["off", "note"]).default("off"),
-  ),
-  /** MCP resolve v2 (mcp/store.ts): a member's own server and an organization server of the same name both run.
-   * Cloud turns follow this alone; a desktop also has to ask with both-run-v1. Default off. */
-  MCP_BOTH_RUN: z.preprocess(
-    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
-    z.enum(["off", "on"]).default("off"),
-  ),
-  /** zeros_security_event wakes only the streams of the person or organization it names (0301). Default off. */
-  SECURITY_EVENT_SCOPED_WAKES: z.preprocess(
-    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
-    z.enum(["off", "on"]).default("off"),
-  ),
-  /** /v1/auth/events waits for proven notices instead of rereading every minute (security-events.ts). Default off. */
-  AUTH_EVENTS_PUSH: z.preprocess(
-    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
-    z.enum(["off", "on"]).default("off"),
-  ),
-  /** /v1/auth/events offers security-resume-v1: a desktop's planned token renewal reopens at its cursor without a
-   * snapshot (security-events.ts). Default off. */
-  AUTH_EVENTS_RESUME: z.preprocess(
-    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
-    z.enum(["off", "on"]).default("off"),
-  ),
-  /** /v1/auth/events offers catalog-delivery-v1: ready and heartbeats state whether delivery is proven, so a desktop
-   * settles lifecycle waits on catalog hints while it is (security-events.ts). Default off. */
-  AUTH_EVENTS_CATALOG_DELIVERY: z.preprocess(
-    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
-    z.enum(["off", "on"]).default("off"),
-  ),
-  /** /v1/auth/events withholds another person's pin hints and marks an upstream-only hint detail:false (0307). Default off. */
-  AUTH_EVENTS_CATALOG_SCOPE: z.preprocess(
-    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
-    z.enum(["off", "on"]).default("off"),
-  ),
-  /** The account stream serves /v1/auth/events as its `security` topic (security-events.ts createSecurityEventTopic).
-   * Served only with AUTH_EVENTS_PUSH and CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED also on. Default off. */
-  AUTH_EVENTS_TOPIC: z.preprocess(
-    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
-    z.enum(["off", "on"]).default("off"),
-  ),
-  /** With AUTH_EVENTS_TOPIC: a topic whose socket reauthenticated the same session, while delivery stayed proven and
-   * nothing woke it, carries on at its token change without a reread (security-events.ts). Default off. */
-  AUTH_EVENTS_TOPIC_QUIET_RENEWAL: z.preprocess(
-    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
-    z.enum(["off", "on"]).default("off"),
-  ),
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().optional(),
   CONTROL_PLANE_TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(0),
   DESKTOP_RELEASE_LEDGER_URL: z.string().optional(),
@@ -198,8 +131,6 @@ const GithubEnvSchema = z.object({
   GITHUB_REFRESH_BINDING_CURRENT_KEY_VERSION: z.coerce.number().int().min(1).max(65_535).optional(),
   GITHUB_WEB_BASE_URL: z.string().url().default("https://github.com"),
   GITHUB_API_BASE_URL: z.string().url().default("https://api.github.com"),
-  /** One GitHub App connection per Zeros account, held on the control plane. */
-  GITHUB_ACCOUNT_CONNECTION_ENABLED: z.enum(["true", "false"]).optional(),
   NODE_ENV: z.string().default("development"),
 });
 
@@ -285,21 +216,18 @@ export type Config = {
   databaseMigrationRole?: string;
   databaseMigrationsOnBoot?: boolean;
   databasePoolMax?: number;
-  organizationPlans?: boolean;
-  organizationPlanOps?: boolean;
-  organizationLimits?: "off" | "note";
   /** Combined preserves existing deployments; dedicated workers and realtime
    * replicas scale independently. */
   processRole?: "api" | "worker" | "realtime" | "combined";
   /** SIGTERM drain window for WebSocket sessions; 0 closes them at once. */
   shutdownDrainMs?: number;
   workerPollIntervalsMs?: WorkerPollIntervals;
-  /** WORKER_EVENT_SCHEDULING: background workers poll at the safety interval while their LISTEN session is up. */
+  /** Workers poll at the safety interval while their LISTEN session is up. */
   workerEventScheduling?: boolean;
   /** Requests at least this slow are logged once by route template. */
   slowRequestLogMs?: number;
   signInCache?: "off" | "shadow" | "on";
-  /** AUTH_SESSION_VERDICTS (session-verdicts.ts). Default off. */
+  /** AUTH_SESSION_VERDICTS (session-verdicts.ts). */
   sessionVerdicts?: "off" | "shadow" | "on";
   /** MCP_BOTH_RUN (mcp/store.ts). */
   mcpBothRun?: boolean;
@@ -314,7 +242,7 @@ export type Config = {
   authEventsCatalogDelivery?: boolean;
   /** AUTH_EVENTS_CATALOG_SCOPE: /v1/auth/events reads catalog hints with catalogScope. */
   authEventsCatalogScope?: boolean;
-  /** AUTH_EVENTS_TOPIC: the account stream's `security` topic, while AUTH_EVENTS_PUSH is also on. */
+  /** AUTH_EVENTS_TOPIC: the account stream's `security` topic, with authEventsPush. */
   authEventsTopic?: boolean;
   /** AUTH_EVENTS_TOPIC_QUIET_RENEWAL: no reread at the topic's token change when nothing could have changed. */
   authEventsTopicQuietRenewal?: boolean;
@@ -338,12 +266,11 @@ export type Config = {
   /** A Zeros Dev preview's secret router proof; never published. */
   previewRouterProof?: string;
   signInNotices?: boolean;
-  /** REMOTE_MACHINES_ENABLED: enrolled hosts and their signed directories (remote-hosts/machines.ts). Off unless set.
+  /** Enrolled hosts and signed directories (remote-hosts/machines.ts).
    * The secrets sign directories, newest last; an earlier one stays to vouch for the next (REMOTE_DIRECTORY_SECRETS).
    * `relaySecrets` (REMOTE_RELAY_SECRET): Alpha's or Production's Relay issuer; a preview derives its own. The last one signs.
    * The first one names each account to the Relay for good, so that a new one moves nobody's rooms.
-   * `paused`: on, but nobody connects, as if a platform owner had paused it (remote-hosts/pause.ts).
-   * `everyone` (REMOTE_MACHINES_FOR): not only staff may use them (remote-hosts/staff.ts). */
+   * Platform owners can pause access for everyone in the database (remote-hosts/pause.ts). */
   remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true; manyDevices?: true; countUsage?: true; slowUsage?: true };
   /** A Zeros Dev preview whose enrolled hosts reach GitHub through Zeros Internal (remote-hosts/preview-github.ts). */
   previewGithub?: { id: string; proof: string; appId: number; clientId: string };
@@ -359,165 +286,131 @@ export type Config = {
   /** Dedicated server credential for automatic titles; absent disables titles. */
   chatTitleApiKey?: string | null;
   cloudAgentCredentials?: CloudAgentCredentialConfig | null;
-  /** Cloud workspace v2: Boat VMs run by a small worker. Null unless enabled. */
+  /** Cloud workspaces need Boat credentials. Hosted servers require them. */
   cloudV2?: CloudV2Config | null;
 };
 
-/** CLOUD_V2_SHARED_BASE_SNAPSHOT: off, a pinned name, or auto (the builder's own base; the default on hosted channels,
- * and what a Local control plane needs to build one at all). */
 export type CloudV2SharedBaseOverride = { kind: "off" } | { kind: "auto" } | { kind: "name"; name: string };
 
 export type CloudV2Config = {
   /** Applies only to new organization cloud workspaces on this channel. */
   actingUserDefault?: boolean;
-  /** Enable ownership writes after every replica supports no-Creator rows. */
+  /** Ownership changes require an already active shared workspace. */
   teamOwnership?: boolean;
-  /** Enable only after publishing the matching outbox-capable runtime. */
+  /** Durable prompt delivery requires an outbox-capable runtime. */
   promptOutbox?: boolean;
-  /** account-stream-v1 (cloud/account-stream.ts) on realtime replicas, announced in the account events ready frame.
-   * CLOUD_V2_ACCOUNT_STREAM_ENABLED=true; default off. */
+  /** account-stream-v1 (cloud/account-stream.ts) on realtime replicas, announced in the account events ready frame. */
   accountStream?: boolean;
-  /** delta-v1 on the account stream: content for watched chats. CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED=true; default off. */
+  /** delta-v1 on the account stream: content for watched chats. */
   accountStreamDelta?: boolean;
-  /** A team workspace's detail read admits and builds its document in one transaction instead of two.
-   * CLOUD_V2_TEAM_DETAIL_ONE_TRANSACTION=true; default off. */
+  /** A team workspace's detail read admits and builds its document in one transaction instead of two. */
   teamDetailOneTransaction?: boolean;
-  /** Team events streams say which part changed (detail or history) in `changed`, from 0308's part notices:
-   * CLOUD_V2_TEAM_CHANGE_PARTS=true; default off. */
+  /** Team events streams say which part changed (detail or history) in `changed`, from 0308's part notices. */
   teamChangeParts?: boolean;
-  /** live-v1 on the account stream: each chat's turn state, and the worker's waiting report that feeds it.
-   * CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED=true; default off. */
+  /** live-v1 on the account stream: each chat's turn state, and the worker's waiting report that feeds it. */
   accountStreamLive?: boolean;
-  /** renew-v1 on the account stream: in-band re-authentication before the token ends instead of a 4002 reconnect.
-   * CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED=true; default off. */
+  /** renew-v1 on the account stream: in-band re-authentication before the token ends instead of a 4002 reconnect. */
   accountStreamRenew?: boolean;
   /** reauth-v1 on the account stream (cloud/account-stream.ts): `reauthenticate` on the open socket, served from
-   * AUTH_SESSION_VERDICTS where it has a verdict, and sign-in hints that close a revoked socket at once.
-   * CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED=true; default off. */
+   * the session cache where it has a verdict, and sign-in hints that close a revoked socket at once. */
   accountStreamReauth?: boolean;
   /** topics-v1 on the account stream (cloud/account-stream.ts): the desktop's event streams as topics on its socket, and
-   * the socket's URL in /v1/auth/snapshot so a desktop can open it first. Topics not yet served end `unavailable`.
-   * CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED=true; default off. */
+   * the socket's URL in /v1/auth/snapshot so a desktop can open it first. Topics not yet served end `unavailable`. */
   accountStreamTopics?: boolean;
   /** SIGTERM ends account-stream sockets and device streams one by one over a jittered window inside
-   * CONTROL_PLANE_DRAIN_SECONDS (cloud/deploy-drain.ts), keeping the process lease until they have ended.
-   * CLOUD_V2_DEPLOY_DRAIN_ENABLED=true; default off. Railway's documents name 0 s between SIGTERM and SIGKILL, but a
-   * replaced server lives at least 19 s without any setting, and RAILWAY_DEPLOYMENT_DRAINING_SECONDS changes nothing. */
+   * CONTROL_PLANE_DRAIN_SECONDS (cloud/deploy-drain.ts), keeping the process lease until they have ended. */
   deployDrain?: boolean;
   /** The device topic on topics-v1 (cloud/local-commands/device-topic.ts): a Mac's device events on its account-stream
-   * socket, with no reopen at each token renewal. Needs CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED.
-   * CLOUD_V2_DEVICE_TOPIC_ENABLED=true; default off. */
+   * socket, with no reopen at each token renewal. Requires accountStreamTopics. */
   deviceTopic?: boolean;
-  /** CLOUD_V2_DEVICE_TOPIC_HEARTBEAT: with deviceTopic, a held topic stream rereads every 30 minutes instead of 10 and
-   * offers device-socket-liveness-v1, after which the Mac stops its heartbeat POST. Default off. */
+  /** With deviceTopic, a held topic stream rereads every 30 minutes instead of 10 and
+   * offers device-socket-liveness-v1, after which the Mac stops its heartbeat POST. */
   deviceTopicHeartbeat?: boolean;
-  /** Wake coverage on the account stream. CLOUD_V2_ACCOUNT_STREAM_WAKES=off|shadow|on; default off. shadow listens on
+  /** Wake coverage on the account stream. The shadow mode listens on
    * the sign-in and stream-scope channels and logs what a 60 s proof would have released, still releasing on 5 s; on
    * releases under that proof, so a notice no wake has named needs no recheck transaction. */
   accountStreamWakes?: "off" | "shadow" | "on";
   /** direct-terminals-v1: hello records terminal-capable boots, and POST /workspaces/:id/terminal/grant mints a Mac's
-   * terminal grant. CLOUD_V2_DIRECT_TERMINALS_ENABLED=true; default off. */
+   * terminal grant. */
   directTerminals?: boolean;
-  /** direct-reads-v1: hello records read-capable boots, and POST /workspaces/:id/read/grant mints a Mac's read grant.
-   * CLOUD_V2_DIRECT_READS_ENABLED=true; default off. */
+  /** direct-reads-v1: hello records read-capable boots, and POST /workspaces/:id/read/grant mints a Mac's read grant. */
   directReads?: boolean;
-  /** Enable creator-only Design grants, preview discovery and Chromium provisioning on new images. Default off. */
+  /** Enable creator-only Design grants, preview discovery and Chromium provisioning on new images. */
   directDesign?: boolean;
   actorCommits?: boolean;
   /** direct-grant-life-v1: hello records boots that keep a socket for its grant's `life`, and a terminal, read or Design grant
-   * request that asks (x-zeros-grant-life) gets a 300 s life and its deadline. CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED=true;
-   * default off. */
+   * request that asks (x-zeros-grant-life) gets a 300 s life and its deadline. */
   directGrantLife?: boolean;
   /** sync-repositories-v1: hello records boots that check a sync grant's repository, GET /workspaces/:id/sync/repositories
-   * lists a workspace's repositories, and a sync grant request that names one gets a grant for it.
-   * CLOUD_V2_SYNC_REPOSITORIES_ENABLED=true; default off. */
+   * lists a workspace's repositories, and a sync grant request that names one gets a grant for it. */
   syncRepositories?: boolean;
   /** An environment-reload long poll that runs out with no wake, under a healthy LISTEN session, answers with no second
-   * read. CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED=true; default off. */
+   * read. */
   environmentReloadQuiet?: boolean;
   /** direct-github-v1: a creator-only workspace's worker that advertises it gets config.directGithub and answers its
-   * owner's PR reads on the read socket with its own GitHub token. CLOUD_V2_DIRECT_GITHUB_ENABLED=true; default off. */
+   * owner's PR reads on the read socket with its own GitHub token. */
   directGithub?: boolean;
   /** history-cadence-v1: a worker that advertises it gets config.historyCadence "turn-30s" (a running turn's server copy at
-   * most once per 30 s plus boundaries). CLOUD_V2_HISTORY_CADENCE=default|conductor; default "default". */
+   * most once per 30 s plus boundaries). */
   historyCadence?: "default" | "conductor";
   /** messages.range answers `{ tail }` (the latest rows from one read) and history replies advertise `historyTail: 1`,
-   * so a desktop fills a cold chat cache in one read. CLOUD_V2_HISTORY_TAIL_RANGE=true; default off. */
+   * so a desktop fills a cold chat cache in one read. */
   historyTailRange?: boolean;
   /** history-gzip-v1: a worker that advertises it gets config.historyGzip and may send history batches gzipped (inflated
-   * under the same byte cap). CLOUD_V2_HISTORY_GZIP_ENABLED=true; default off. */
+   * under the same byte cap). */
   historyGzip?: boolean;
-  /** checkout-upstream-v1: workers report their branch's upstream head, so a push becomes a catalog hint.
-   * CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED=true; default off. */
+  /** checkout-upstream-v1: workers report their branch's upstream head, so a push becomes a catalog hint. */
   checkoutUpstream?: boolean;
-  /** R2 for new active boots that advertise it; off only with CLOUD_V2_MESSAGE_AUTHORITY_ENABLED=false. */
+  /** Message authority for active workers advertising the capability. */
   messageAuthority?: boolean;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. Enable
    * only once forking a stopped VM is qualified on the deployment's Boat account. */
   checkpointRetry?: boolean;
   /** CLOUD_V2_FREE_STARTS_ONLY_ENABLED limits unattended Boat starts. */
   freeStartsOnly?: boolean;
-  /** CLOUD_V2_CLEAN_MACHINES_ENABLED accepts true, false (default), or comma-separated organization UUIDs.
-   * The shared base has no organization. Existing machines keep their environment on resume. */
+  /** Existing machines keep their environment on resume. */
   cleanMachines?: CleanMachinePolicy;
-  /** CLOUD_V2_LARGE_MACHINES_ENABLED missing or false keeps today's Boat requests.
-   * A comma-separated organization UUID list grows members and shrinks previously confirmed large machines outside it.
-   * [] shrinks the last large machines at their next wake. */
-  largeMachines?: false | ReadonlySet<string>;
-  /** CLOUD_V2_FAILED_HEAL_ENABLED, on unless "false": recoverable failed workspaces are moved to stopped without a start. */
+  /** The effective organization plan is read at allocation and resume. */
+  largeMachines?: false | "plan" | ReadonlySet<string>;
+  /** Recoverable failed workspaces are moved to stopped without a start. */
   failedHeal?: boolean;
-  /** CLOUD_V2_WAKE_BREAKER_ENABLED, on unless "false": creates and wakes failing the same way across workspaces are
+  /** Creates and wakes failing the same way across workspaces are
    * held and retried instead of failed, with one alert. */
   wakeBreaker?: boolean;
-  /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED=true; default off: a running workspace whose worker went silent with a message
+  /** A running workspace whose worker went silent with a message
    * waiting or a turn begun is stopped as an idle one is (cloud/lifecycle.ts CLOUD_V2_SILENT_WORKER_MS). */
   silentWorkerStop?: boolean;
   /** Optional evidence that a live turn is progressing, independent of machine or person activity. */
   agentProgress?: boolean;
-  /** CLOUD_V2_WORKER_WATCHDOG_ENABLED=true; default off: runtime installs add a root timer that restarts a worker whose
+  /** Runtime installs add a root timer that restarts a worker whose
    * heartbeat stopped advancing (cloud/runtime.ts WORKER_WATCHDOG_SERVICE); off removes it on each VM's next install. */
   workerWatchdog?: boolean;
-  /** Creates return before their GitHub checks, which the lifecycle runs
-   * before any VM exists. CLOUD_V2_ASYNC_CREATE_ENABLED=false keeps every
-   * create synchronous; unset means enabled. */
+  /** The lifecycle runs deferred GitHub checks before allocating a machine. */
   asyncCreate?: boolean;
-  /** Ready copies (cloud/ready-copies.ts), CLOUD_V2_READY_COPIES_ENABLED=true. Default off: off,
-   * Cloud Computer builds install every repository and creates clone as before.
-   * On, a build makes the base only (runtime, Git LFS, install script), each
-   * repository gets a stopped machine cloned and set up from it, and creates
-   * fork that machine, falling back to the direct clone when none is ready. */
+  /** New workspaces fork the project's stopped copy, falling back to a direct clone when none is ready. */
   readyCopies?: boolean;
   botsEnabled?: boolean;
-  /** Before a ready copy is promoted, read its checkouts back through one throwaway fork of its archive,
-   * CLOUD_V2_READY_COPY_VERIFY_FORK=true. Default off. */
+  /** Read checkouts back through a throwaway fork before promotion. */
   readyCopyVerifyFork?: boolean;
-  /** Retention (cloud/lifecycle.ts), CLOUD_V2_RETENTION_ENABLED=true. Default off: off,
-   * stop, checkpoint, wake, archive and delete behave as before. On, a stop
-   * uploads nothing: it switches the worker service off and probes for work not
-   * on GitHub, and about an hour later a smaller backup (no agent sessions or
-   * chat attachments) is taken on a fork of the stopped VM, only when the probe
-   * found work or could not tell. Every retention clock starts when it first
-   * applies to a workspace, never from history. */
+  /** Probe on stop, back up unpushed work on a fork and wake sleeping disks before expiry. */
   retention?: boolean;
+  ageRemoval?: boolean;
   /** CLOUD_V2_SMALL_BACKUP_ENABLED. Reserved for the isolated v2 writer. No lifecycle caller yet. */
   smallBackup?: boolean;
-  /** CLOUD_V2_SLEEP_RULES_ENABLED. Keep off until the shorter idle timeout and wake controls ship together. */
+  /** Shorter idle timeout and wake controls. */
   sleepRules?: boolean;
   /** CLOUD_V2_FAST_WAKE_ENABLED. Shorter retries, a wake that starts its worker before it switches services
    * on, and for a plain wake one command on the stored address. */
   fastWake?: boolean;
   /** CLOUD_V2_INSTALLED_RUNTIMES_ENABLED. Admit recent, compatible channel releases already on disk at wake. */
   installedRuntimes?: boolean;
-  /** Cloud in each user's Personal organization, for Pro (cloud_organization_enabled, 0262),
-   * CLOUD_V2_PERSONAL_CLOUD_ENABLED=true. Every transaction sets app.cloud_personal to match
-   * (db-context.ts); nothing is written. Default off: no Personal organization has cloud, as
-   * before. On, cloud there follows the owner's Pro, read live; turning it off takes effect at once. */
+  /** Each transaction sets app.cloud_personal. Personal access follows the owner's current Pro entitlement. */
   personalCloud?: boolean;
-  /** CLOUD_V2_RETENTION_BACKUP_FORKS_PER_HOUR: retention's cap on backup forks begun per hour
+  /** Retention's cap on backup forks begun per hour
    * across the deployment (1-200). Unset uses the lifecycle's default of 20. */
   backupForksPerHour?: number;
   /** CLOUD_V2_RETENTION_MAINTENANCE_PER_HOUR / _PER_DAY: the shared budget of maintenance machine
-   * starts (10-day wakes and backup forks) against Boat's creation-request limits; unset uses 20 and 120. */
+   * starts (10-day wakes and backup forks). Defaults to 20 per hour and 30 per day in Production or 9 elsewhere. */
   maintenancePerHour?: number;
   maintenancePerDay?: number;
   /** CLOUD_V2_AUTOMATIC_BASE_PER_HOUR / _PER_DAY: automatic base builds that start a machine (ready copies, no shared
@@ -527,67 +420,61 @@ export type CloudV2Config = {
   automaticBasePerDay?: number;
   /** CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED. Reuse healthy images across worker releases for up to a week. */
   weeklyBaseRefresh?: boolean;
-  /** CLOUD_V2_REPAIR_MISSING_BASES_ENABLED. Otherwise only observe and report confirmed losses. */
+  /** Replace a private image after two complete inventories confirm its loss. */
   repairMissingBases?: boolean;
-  /** CLOUD_V2_SHARED_BASE_SNAPSHOT when it names a snapshot: the Boat named snapshot organizations
-   * without an install script start from when ready copies are on. Unset (or off),
-   * each organization builds its own base. */
+  /** Named base for organizations without an install script. */
   sharedBaseSnapshot?: string;
-  /** CLOUD_V2_SHARED_BASE_SNAPSHOT read as an override of the shared base the builder makes
-   * (cloud/shared-base.ts): a name pins that snapshot, off turns the shared base off; null when unset. */
+  /** The builder manages its own base unless overridden (cloud/shared-base.ts). */
   sharedBaseOverride?: CloudV2SharedBaseOverride | null;
-  /** Execution token verdicts served from memory (cloud/execution/authorization-cache.ts). Default off. */
+  /** Execution token verdicts served from memory (cloud/execution/authorization-cache.ts). */
   executionAuthCache?: "off" | "shadow" | "on";
-  /** CLOUD_V2_DEVICE_EVENTS_PUSH: a device events stream reads the database on hints, not on every heartbeat
-   * (cloud/local-commands/routes.ts). Default off. */
+  /** A device events stream reads the database on hints, not on every heartbeat
+   * (cloud/local-commands/routes.ts). */
   deviceEventsPush?: boolean;
-  /** Worker session verdicts for environment-reload (cloud/worker-session-cache.ts). CLOUD_V2_WORKER_SESSION_CACHE; default off. */
+  /** Worker session verdicts for environment-reload (cloud/worker-session-cache.ts). */
   workerSessionCache?: "off" | "shadow" | "on";
   /** Tests only: the worker session cache's deliveryProof beat interval (default 10 s, shared by the listener). */
   workerSessionHeartbeatMs?: number;
-  /** Proxy-token verdicts for the creator's model proxy (cloud/authority-revision-cache.ts). CLOUD_V2_AUTHORITY_REVISION_CACHE;
-   * default off. */
+  /** Proxy-token verdicts for the creator's model proxy (cloud/authority-revision-cache.ts). */
   authorityRevisionCache?: "off" | "shadow" | "on";
-  /** Relay app-room authority verdicts (cloud/app-access-cache.ts). CLOUD_V2_APP_ACCESS_CACHE; default off. */
+  /** Relay app-room authority verdicts (cloud/app-access-cache.ts). */
   appAccessCache?: "off" | "shadow" | "on";
-  /** CLOUD_V2_DEVICE_PRESENCE_RENEW: with deviceEventsPush, a stream renews required presence with one keyed write
-   * instead of its full snapshot (cloud/local-commands/routes.ts). Default off. */
+  /** With deviceEventsPush, a stream renews required presence with one keyed write
+   * instead of its full snapshot (cloud/local-commands/routes.ts). */
   devicePresenceRenew?: boolean;
-  /** CLOUD_V2_DEVICE_PRESENCE_LEASE: a device stream is held by this process's lease (cloud/process-lease.ts), so its
-   * presence needs no per-connection renewal. Default off. */
+  /** A device stream is held by this process's lease (cloud/process-lease.ts), so its
+   * presence needs no per-connection renewal. */
   devicePresenceLease?: boolean;
-  /** CLOUD_V2_DEVICE_TOKEN_HANDOFF: with devicePresenceLease, a held device stream ending at its token's end skips its close
-   * write; the Mac's reopen rewrites the row (cloud/local-commands/routes.ts). Default off. */
+  /** With devicePresenceLease, a held device stream ending at its token's end skips its close
+   * write; the Mac's reopen rewrites the row (cloud/local-commands/routes.ts). */
   deviceTokenHandoff?: boolean;
-  /** CLOUD_V2_DEVICE_SYNC_HINTS: a device stream that opts in sends `sync` for each forwarded change of its Mac's
-   * connections (device-sync-hints-v1), so the Mac rereads them only then. Default off. */
+  /** A device stream that opts in sends `sync` for each forwarded change of its Mac's
+   * connections (device-sync-hints-v1), so the Mac rereads them only then. */
   deviceSyncHints?: boolean;
-  /** CLOUD_V2_DEVICE_HELD_HEARTBEAT: with devicePresenceLease, an opted-in desktop whose stream the lease holds is told to
-   * heartbeat every 30 minutes instead of 5. Default off. */
+  /** With devicePresenceLease, an opted-in desktop whose stream the lease holds is told to
+   * heartbeat every 30 minutes instead of 5. */
   deviceHeldHeartbeat?: boolean;
-  /** CLOUD_V2_DEVICE_PAIRING: paired machines (cloud/local-commands/machines.ts). Default off. */
+  /** Paired machines (cloud/local-commands/machines.ts). */
   devicePairing?: boolean;
-  /** CLOUD_V2_DEVICE_COMMANDS: with devicePairing, a local command may name a paired machine (`device`), whose own key
-   * claims it (cloud/local-commands/requests.ts). Default off. */
+  /** With devicePairing, a local command may name a paired machine (`device`), whose own key
+   * claims it (cloud/local-commands/requests.ts). */
   deviceCommands?: boolean;
   /** Commands an agent runs in another Cloud workspace of the same person; only with deviceCommands. */
   workspaceCommands?: boolean;
-  /** CLOUD_V2_AGENT_HANDOVERS: an agent in a Cloud workspace hands work to one on its person's computer
-   * (remote-hosts/handovers.ts); only with REMOTE_MACHINES_ENABLED. Default off. */
+  /** An agent in a Cloud workspace hands work to one on its person's computer
+   * (remote-hosts/handovers.ts); only for enrolled computers. */
   agentHandovers?: boolean;
-  /** CLOUD_V2_AGENT_HANDOVER_RESULTS: a chat goes on by itself once that work is over (remote-hosts/handover-results.ts).
-   * Default on; only with agentHandovers. */
+  /** A chat goes on by itself once that work is over (remote-hosts/handover-results.ts).
+   * Requires agentHandovers. */
   agentHandoverResults?: boolean;
-  /** CLOUD_V2_FILE_LINKS: server-side file links between a person's personal workspaces (cloud/file-links).
-   * Default off: no routes, no runner and no query. */
+  /** Server-side links between a person's personal workspaces (cloud/file-links). */
   fileLinks?: boolean;
-  /** CLOUD_V2_RELAY_CLIENT_LEASE: a relay app client's runtime admission is held by this process's lease
-   * (cloud/runtime-handoff-store.ts), so the relay's 30 s renewal writes nothing. Default off. */
+  /** A relay app client's runtime admission is held by this process's lease
+   * (cloud/runtime-handoff-store.ts), so the relay's 30 s renewal writes nothing. */
   relayClientLease?: boolean;
-  /** Finish the stop when Boat archives a running VM on its own (cloud/provider-stop.ts). Default off. */
+  /** Observe or reconcile an unexpected archive by Boat (cloud/provider-stop.ts). */
   providerStopRecovery?: "off" | "observe" | "on";
-  /** CLOUD_V2_RUNTIME_LIVE_UPDATES: a running worker may move to a newer pin in place (cloud/runtime-adoption.ts).
-   * Off, a pin reaches a VM only when it is created or woken. Default on. */
+  /** Whether a running worker may adopt a newer pin without a new boot. */
   runtimeLiveUpdates?: boolean;
   /** How long after start a replica waits before async creates. Defaults to
    * one lifecycle scan interval, or none on the development channel. */
@@ -605,35 +492,45 @@ export type CloudV2Config = {
   runtimeCanary?: RuntimeCanaryPolicy;
 };
 
-function machineOrganizations(name: string, value: string, choices: string): ReadonlySet<string> {
-  const organizations = z.array(z.uuid()).safeParse(value.split(",").map(id => id.trim()));
-  if (!organizations.success) throw new Error(`Invalid environment: ${name} must be ${choices} or a comma-separated list of organization UUIDs`);
-  return new Set(organizations.data);
-}
+/** Server policy for 0.1.35. The legacy paths still exist for compatibility tests.
+ * Outside Cloud, MCP both-run was never qualified in Alpha, and slow remote usage is undecided.
+ * 24-hour background program tracking has not shipped. */
+const cloudFeatures = {
+  // Fixed off
+  smallBackup: false, // Saving on stop still needs qualification.
+  // The 14-day rule isn't finished. The clocks keep running without showing dates.
+  // Restart them before enabling removal so nobody is archived without notice.
+  ageRemoval: false,
+  runtimeLiveUpdates: false, // Never replace the worker while an agent works.
+  executionAuthCache: "off", // Only compared so far. Check rights live.
+  providerStopRecovery: "observe", // Record the event without intervening.
+  readyCopyVerifyFork: false, // Each verification costs an extra start.
+  checkpointRetry: false, // Retention already retries checkpoints.
+  actingUserDefault: false, // Design and the direct way to files and terminals don't work in a shared workspace yet.
+  // These four paths have not been exercised in Alpha.
+  accountStreamDelta: false, actorCommits: false, syncRepositories: false, workspaceCommands: false,
 
-function largeMachinePolicy(raw: string | undefined): false | ReadonlySet<string> {
-  const value = raw?.trim().toLowerCase();
-  if (!value || value === "false") return false;
-  if (value === "[]") return new Set();
-  return machineOrganizations("CLOUD_V2_LARGE_MACHINES_ENABLED", value, "false, []");
-}
+  accountStream: true, accountStreamLive: true, accountStreamRenew: true, accountStreamReauth: true,
+  accountStreamTopics: true, accountStreamWakes: "on", teamDetailOneTransaction: true, teamChangeParts: true,
+  teamOwnership: true, deployDrain: true, promptOutbox: true, agentProgress: true, personalCloud: true,
+  deviceTopic: true, deviceTopicHeartbeat: true, deviceEventsPush: true, devicePresenceRenew: true,
+  devicePresenceLease: true, deviceTokenHandoff: true, deviceSyncHints: true, deviceHeldHeartbeat: true,
+  devicePairing: true, deviceCommands: true, agentHandovers: true, agentHandoverResults: true, fileLinks: true,
+  directTerminals: true, directDesign: true, directReads: true, directGrantLife: true, directGithub: true,
+  environmentReloadQuiet: true, historyCadence: "conductor", historyTailRange: true, historyGzip: true,
+  checkoutUpstream: true, messageAuthority: true, cleanMachines: true, failedHeal: true, wakeBreaker: true,
+  silentWorkerStop: true, workerWatchdog: true, retention: true, fastWake: true, installedRuntimes: true,
+  weeklyBaseRefresh: true, repairMissingBases: true,
+  sleepRules: true, asyncCreate: true, workerSessionCache: "on", authorityRevisionCache: "on",
+  appAccessCache: "on", relayClientLease: true, botsEnabled: true,
+  largeMachines: "plan", readyCopies: true, freeStartsOnly: true,
+} as const satisfies Partial<CloudV2Config>;
 
-function cleanMachinePolicy(raw: string | undefined): CleanMachinePolicy {
-  const value = raw?.trim().toLowerCase();
-  if (!value || value === "false") return false;
-  if (value === "true") return true;
-  return machineOrganizations("CLOUD_V2_CLEAN_MACHINES_ENABLED", value, "true, false");
-}
-
-function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development: DevelopmentIdentity | undefined, routerProof?: string): CloudV2Config | null {
-  const enabled = env.CLOUD_V2_ENABLED?.trim().toLowerCase();
-  if (enabled !== "true") {
-    if (enabled && enabled !== "false") throw new Error("Invalid environment: CLOUD_V2_ENABLED must be true or false");
-    return null;
-  }
+function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, hosted: boolean, development: DevelopmentIdentity | undefined, routerProof?: string): CloudV2Config | null {
   const apiKey = env.BOAT_API_KEY?.trim();
   const billingOrg = env.BOAT_BILLING_ORG?.trim();
   const preview = development && "kind" in development && development.kind === "preview" ? development : undefined;
+  if (!hosted && !apiKey && env.ZEROS_PREVIEW_BOAT_PROOF === undefined) return null;
   let boat: BoatCredentials;
   if (preview) {
     const proof = env.ZEROS_PREVIEW_BOAT_PROOF ?? "";
@@ -642,100 +539,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     boat = { preview: { id: preview.id, proof } };
   } else {
     if (env.ZEROS_PREVIEW_BOAT_PROOF) throw new Error("Invalid environment: unexpected preview Boat credential");
-    if (!apiKey) throw new Error("Invalid environment: CLOUD_V2_ENABLED requires BOAT_API_KEY");
+    if (!apiKey) throw new Error("Invalid environment: Cloud requires BOAT_API_KEY");
     boat = { apiKey, ...(billingOrg ? { billingOrg } : {}) };
   }
-  const promptOutbox = env.CLOUD_V2_PROMPT_OUTBOX_ENABLED?.trim().toLowerCase();
-  if (promptOutbox && !["true", "false"].includes(promptOutbox)) throw new Error("Invalid environment: CLOUD_V2_PROMPT_OUTBOX_ENABLED must be true or false");
-  const accountStream = env.CLOUD_V2_ACCOUNT_STREAM_ENABLED?.trim().toLowerCase();
-  if (accountStream && !["true", "false"].includes(accountStream)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_ENABLED must be true or false");
-  const teamDetailOneTransaction = env.CLOUD_V2_TEAM_DETAIL_ONE_TRANSACTION?.trim().toLowerCase();
-  if (teamDetailOneTransaction && !["true", "false"].includes(teamDetailOneTransaction)) throw new Error("Invalid environment: CLOUD_V2_TEAM_DETAIL_ONE_TRANSACTION must be true or false");
-  const teamChangeParts = env.CLOUD_V2_TEAM_CHANGE_PARTS?.trim().toLowerCase();
-  if (teamChangeParts && !["true", "false"].includes(teamChangeParts)) throw new Error("Invalid environment: CLOUD_V2_TEAM_CHANGE_PARTS must be true or false");
-  const accountStreamDelta = env.CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED?.trim().toLowerCase();
-  if (accountStreamDelta && !["true", "false"].includes(accountStreamDelta)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED must be true or false");
-  const accountStreamLive = env.CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED?.trim().toLowerCase();
-  if (accountStreamLive && !["true", "false"].includes(accountStreamLive)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED must be true or false");
-  const accountStreamWakes = env.CLOUD_V2_ACCOUNT_STREAM_WAKES?.trim().toLowerCase();
-  if (accountStreamWakes && !["off", "shadow", "on"].includes(accountStreamWakes)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_WAKES must be off, shadow or on");
-  const accountStreamRenew = env.CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED?.trim().toLowerCase();
-  const accountStreamReauth = env.CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED?.trim().toLowerCase();
-  if (accountStreamReauth && !["true", "false"].includes(accountStreamReauth)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED must be true or false");
-  const accountStreamTopics = env.CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED?.trim().toLowerCase();
-  if (accountStreamTopics && !["true", "false"].includes(accountStreamTopics)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED must be true or false");
-  const deployDrain = env.CLOUD_V2_DEPLOY_DRAIN_ENABLED?.trim().toLowerCase();
-  if (deployDrain && !["true", "false"].includes(deployDrain)) throw new Error("Invalid environment: CLOUD_V2_DEPLOY_DRAIN_ENABLED must be true or false");
-  const deviceTopic = env.CLOUD_V2_DEVICE_TOPIC_ENABLED?.trim().toLowerCase();
-  if (deviceTopic && !["true", "false"].includes(deviceTopic)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_TOPIC_ENABLED must be true or false");
-  if (accountStreamRenew && !["true", "false"].includes(accountStreamRenew)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED must be true or false");
-  const directTerminals = env.CLOUD_V2_DIRECT_TERMINALS_ENABLED?.trim().toLowerCase();
-  if (directTerminals && !["true", "false"].includes(directTerminals)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_TERMINALS_ENABLED must be true or false");
-  const actorCommits = env.CLOUD_V2_ACTOR_COMMITS_ENABLED?.trim().toLowerCase();
-  if (actorCommits && !["true", "false"].includes(actorCommits)) throw new Error("Invalid environment: CLOUD_V2_ACTOR_COMMITS_ENABLED must be true or false");
-  const directDesign = env.CLOUD_V2_DIRECT_DESIGN_ENABLED?.trim().toLowerCase();
-  if (directDesign && !["true", "false"].includes(directDesign)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_DESIGN_ENABLED must be true or false");
-  const directReads = env.CLOUD_V2_DIRECT_READS_ENABLED?.trim().toLowerCase();
-  if (directReads && !["true", "false"].includes(directReads)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_READS_ENABLED must be true or false");
-  const directGrantLife = env.CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED?.trim().toLowerCase();
-  if (directGrantLife && !["true", "false"].includes(directGrantLife)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED must be true or false");
-  const syncRepositories = env.CLOUD_V2_SYNC_REPOSITORIES_ENABLED?.trim().toLowerCase();
-  if (syncRepositories && !["true", "false"].includes(syncRepositories)) throw new Error("Invalid environment: CLOUD_V2_SYNC_REPOSITORIES_ENABLED must be true or false");
-  const environmentReloadQuiet = env.CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED?.trim().toLowerCase();
-  if (environmentReloadQuiet && !["true", "false"].includes(environmentReloadQuiet)) throw new Error("Invalid environment: CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED must be true or false");
-  const directGithub = env.CLOUD_V2_DIRECT_GITHUB_ENABLED?.trim().toLowerCase();
-  if (directGithub && !["true", "false"].includes(directGithub)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_GITHUB_ENABLED must be true or false");
-  const historyCadence = env.CLOUD_V2_HISTORY_CADENCE?.trim().toLowerCase();
-  if (historyCadence && !["default", "conductor"].includes(historyCadence)) throw new Error("Invalid environment: CLOUD_V2_HISTORY_CADENCE must be default or conductor");
-  const historyTailRange = env.CLOUD_V2_HISTORY_TAIL_RANGE?.trim().toLowerCase();
-  if (historyTailRange && !["true", "false"].includes(historyTailRange)) throw new Error("Invalid environment: CLOUD_V2_HISTORY_TAIL_RANGE must be true or false");
-  const historyGzip = env.CLOUD_V2_HISTORY_GZIP_ENABLED?.trim().toLowerCase();
-  if (historyGzip && !["true", "false"].includes(historyGzip)) throw new Error("Invalid environment: CLOUD_V2_HISTORY_GZIP_ENABLED must be true or false");
-  const checkoutUpstream = env.CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED?.trim().toLowerCase();
-  if (checkoutUpstream && !["true", "false"].includes(checkoutUpstream)) throw new Error("Invalid environment: CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED must be true or false");
-  const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
-  if (messageAuthority && !["true", "false"].includes(messageAuthority)) throw new Error("Invalid environment: CLOUD_V2_MESSAGE_AUTHORITY_ENABLED must be true or false");
-  const cleanMachines = cleanMachinePolicy(env.CLOUD_V2_CLEAN_MACHINES_ENABLED);
-  const freeStartsOnly = env.CLOUD_V2_FREE_STARTS_ONLY_ENABLED?.trim().toLowerCase();
-  if (freeStartsOnly && !["true", "false"].includes(freeStartsOnly)) throw new Error("Invalid environment: CLOUD_V2_FREE_STARTS_ONLY_ENABLED must be true or false");
-  const checkpointRetry = env.CLOUD_V2_CHECKPOINT_RETRY_ENABLED?.trim().toLowerCase();
-  if (checkpointRetry && !["true", "false"].includes(checkpointRetry)) throw new Error("Invalid environment: CLOUD_V2_CHECKPOINT_RETRY_ENABLED must be true or false");
-  const failedHeal = env.CLOUD_V2_FAILED_HEAL_ENABLED?.trim().toLowerCase();
-  if (failedHeal && !["true", "false"].includes(failedHeal)) throw new Error("Invalid environment: CLOUD_V2_FAILED_HEAL_ENABLED must be true or false");
-  const wakeBreaker = env.CLOUD_V2_WAKE_BREAKER_ENABLED?.trim().toLowerCase();
-  if (wakeBreaker && !["true", "false"].includes(wakeBreaker)) throw new Error("Invalid environment: CLOUD_V2_WAKE_BREAKER_ENABLED must be true or false");
-  const agentProgress = env.CLOUD_V2_AGENT_PROGRESS_ENABLED?.trim().toLowerCase();
-  if (agentProgress && !["true", "false"].includes(agentProgress))
-    throw new Error("Invalid environment: CLOUD_V2_AGENT_PROGRESS_ENABLED must be true or false");
-  const silentWorkerStop = env.CLOUD_V2_SILENT_WORKER_STOP_ENABLED?.trim().toLowerCase();
-  if (silentWorkerStop && !["true", "false"].includes(silentWorkerStop))
-    throw new Error("Invalid environment: CLOUD_V2_SILENT_WORKER_STOP_ENABLED must be true or false");
-  const workerWatchdog = env.CLOUD_V2_WORKER_WATCHDOG_ENABLED?.trim().toLowerCase();
-  if (workerWatchdog && !["true", "false"].includes(workerWatchdog))
-    throw new Error("Invalid environment: CLOUD_V2_WORKER_WATCHDOG_ENABLED must be true or false");
-  const asyncCreate = env.CLOUD_V2_ASYNC_CREATE_ENABLED?.trim().toLowerCase();
-  if (asyncCreate && !["true", "false"].includes(asyncCreate)) throw new Error("Invalid environment: CLOUD_V2_ASYNC_CREATE_ENABLED must be true or false");
-  const bots = env.CLOUD_V2_BOTS_ENABLED?.trim().toLowerCase();
-  if (bots && !["true", "false"].includes(bots)) throw new Error("Invalid environment: CLOUD_V2_BOTS_ENABLED must be true or false");
-  const repairMissingBases = env.CLOUD_V2_REPAIR_MISSING_BASES_ENABLED?.trim().toLowerCase();
-  if (repairMissingBases && !["true", "false"].includes(repairMissingBases)) throw new Error("Invalid environment: CLOUD_V2_REPAIR_MISSING_BASES_ENABLED must be true or false");
-  const readyCopies = env.CLOUD_V2_READY_COPIES_ENABLED?.trim().toLowerCase();
-  if (readyCopies && !["true", "false"].includes(readyCopies)) throw new Error("Invalid environment: CLOUD_V2_READY_COPIES_ENABLED must be true or false");
-  const readyCopyVerifyFork = env.CLOUD_V2_READY_COPY_VERIFY_FORK?.trim().toLowerCase();
-  if (readyCopyVerifyFork && !["true", "false"].includes(readyCopyVerifyFork)) throw new Error("Invalid environment: CLOUD_V2_READY_COPY_VERIFY_FORK must be true or false");
-  const personalCloud = env.CLOUD_V2_PERSONAL_CLOUD_ENABLED?.trim().toLowerCase();
-  if (personalCloud && !["true", "false"].includes(personalCloud)) throw new Error("Invalid environment: CLOUD_V2_PERSONAL_CLOUD_ENABLED must be true or false");
-  const installedRuntimes = env.CLOUD_V2_INSTALLED_RUNTIMES_ENABLED?.trim().toLowerCase();
-  if (installedRuntimes && !["true", "false"].includes(installedRuntimes))
-    throw new Error("Invalid environment: CLOUD_V2_INSTALLED_RUNTIMES_ENABLED must be true or false");
-  const fastWake = env.CLOUD_V2_FAST_WAKE_ENABLED?.trim().toLowerCase();
-  if (fastWake && !["true", "false"].includes(fastWake)) throw new Error("Invalid environment: CLOUD_V2_FAST_WAKE_ENABLED must be true or false");
-  const sleepRules = env.CLOUD_V2_SLEEP_RULES_ENABLED?.trim().toLowerCase();
-  if (sleepRules && !["true", "false"].includes(sleepRules)) throw new Error("Invalid environment: CLOUD_V2_SLEEP_RULES_ENABLED must be true or false");
-  const smallBackup = env.CLOUD_V2_SMALL_BACKUP_ENABLED?.trim().toLowerCase();
-  if (smallBackup && !["true", "false"].includes(smallBackup)) throw new Error("Invalid environment: CLOUD_V2_SMALL_BACKUP_ENABLED must be true or false");
-  const retention = env.CLOUD_V2_RETENTION_ENABLED?.trim().toLowerCase();
-  if (retention && !["true", "false"].includes(retention)) throw new Error("Invalid environment: CLOUD_V2_RETENTION_ENABLED must be true or false");
   const maintenanceLimit = (name: string, max: number): number | undefined => {
     const value = env[name]?.trim();
     if (!value) return undefined;
@@ -749,60 +555,6 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   const backupForks = env.CLOUD_V2_RETENTION_BACKUP_FORKS_PER_HOUR?.trim();
   if (backupForks && (!/^\d{1,3}$/.test(backupForks) || Number(backupForks) < 1 || Number(backupForks) > 200))
     throw new Error("Invalid environment: CLOUD_V2_RETENTION_BACKUP_FORKS_PER_HOUR must be an integer from 1 to 200");
-  const weeklyBaseRefresh = env.CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED?.trim().toLowerCase();
-  if (weeklyBaseRefresh && !["true", "false"].includes(weeklyBaseRefresh)) throw new Error("Invalid environment: CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED must be true or false");
-  const sharedBaseSetting = env.CLOUD_V2_SHARED_BASE_SNAPSHOT?.trim() || undefined;
-  if (sharedBaseSetting && sharedBaseSetting !== "off" && sharedBaseSetting !== "auto" && !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(sharedBaseSetting))
-    throw new Error("Invalid environment: CLOUD_V2_SHARED_BASE_SNAPSHOT must be a Boat snapshot name, off or auto");
-  const sharedBaseSnapshot = sharedBaseSetting === "off" || sharedBaseSetting === "auto" ? undefined : sharedBaseSetting;
-  // Zeros Internal makes a preview no copy: a project's workspaces then check out directly. Its Bots need the setting off (below).
-  if (preview && ((readyCopies === "true" && bots === "true") || (sharedBaseSetting && sharedBaseSetting !== "off")))
-    throw new Error("Invalid environment: preview Boat takes Bots or ready copies, not both, and the shared base off");
-  const sharedBaseOverride: CloudV2SharedBaseOverride | null = preview || sharedBaseSetting === "off" ? { kind: "off" }
-    : sharedBaseSetting === "auto" ? { kind: "auto" } : sharedBaseSetting ? { kind: "name", name: sharedBaseSetting } : null;
-  const executionAuthCache = env.CLOUD_V2_EXECUTION_AUTH_CACHE?.trim().toLowerCase() || "off";
-  if (!["off", "shadow", "on"].includes(executionAuthCache)) throw new Error("Invalid environment: CLOUD_V2_EXECUTION_AUTH_CACHE must be off, shadow or on");
-  const deviceEventsPush = env.CLOUD_V2_DEVICE_EVENTS_PUSH?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(deviceEventsPush)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_EVENTS_PUSH must be off or on");
-  const workerSessionCache = env.CLOUD_V2_WORKER_SESSION_CACHE?.trim().toLowerCase() || "off";
-  if (!["off", "shadow", "on"].includes(workerSessionCache)) throw new Error("Invalid environment: CLOUD_V2_WORKER_SESSION_CACHE must be off, shadow or on");
-  const authorityRevisionCache = env.CLOUD_V2_AUTHORITY_REVISION_CACHE?.trim().toLowerCase() || "off";
-  if (!["off", "shadow", "on"].includes(authorityRevisionCache)) throw new Error("Invalid environment: CLOUD_V2_AUTHORITY_REVISION_CACHE must be off, shadow or on");
-  const appAccessCache = env.CLOUD_V2_APP_ACCESS_CACHE?.trim().toLowerCase() || "off";
-  if (!["off", "shadow", "on"].includes(appAccessCache)) throw new Error("Invalid environment: CLOUD_V2_APP_ACCESS_CACHE must be off, shadow or on");
-  const devicePresenceRenew = env.CLOUD_V2_DEVICE_PRESENCE_RENEW?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(devicePresenceRenew)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_PRESENCE_RENEW must be off or on");
-  const devicePresenceLease = env.CLOUD_V2_DEVICE_PRESENCE_LEASE?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(devicePresenceLease)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_PRESENCE_LEASE must be off or on");
-  const deviceTokenHandoff = env.CLOUD_V2_DEVICE_TOKEN_HANDOFF?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(deviceTokenHandoff)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_TOKEN_HANDOFF must be off or on");
-  const deviceSyncHints = env.CLOUD_V2_DEVICE_SYNC_HINTS?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(deviceSyncHints)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_SYNC_HINTS must be off or on");
-  const deviceTopicHeartbeat = env.CLOUD_V2_DEVICE_TOPIC_HEARTBEAT?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(deviceTopicHeartbeat)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_TOPIC_HEARTBEAT must be off or on");
-  const deviceHeldHeartbeat = env.CLOUD_V2_DEVICE_HELD_HEARTBEAT?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(deviceHeldHeartbeat)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_HELD_HEARTBEAT must be off or on");
-  const devicePairing = env.CLOUD_V2_DEVICE_PAIRING?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(devicePairing)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_PAIRING must be off or on");
-  const deviceCommands = env.CLOUD_V2_DEVICE_COMMANDS?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(deviceCommands)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_COMMANDS must be off or on");
-  const workspaceCommands = env.CLOUD_V2_WORKSPACE_COMMANDS?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(workspaceCommands)) throw new Error("Invalid environment: CLOUD_V2_WORKSPACE_COMMANDS must be off or on");
-  const agentHandovers = env.CLOUD_V2_AGENT_HANDOVERS?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(agentHandovers)) throw new Error("Invalid environment: CLOUD_V2_AGENT_HANDOVERS must be off or on");
-  const agentHandoverResults = env.CLOUD_V2_AGENT_HANDOVER_RESULTS?.trim().toLowerCase() || "on";
-  if (!["off", "on"].includes(agentHandoverResults)) throw new Error("Invalid environment: CLOUD_V2_AGENT_HANDOVER_RESULTS must be off or on");
-  const fileLinks = env.CLOUD_V2_FILE_LINKS?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(fileLinks)) throw new Error("Invalid environment: CLOUD_V2_FILE_LINKS must be off or on");
-  const relayClientLease = env.CLOUD_V2_RELAY_CLIENT_LEASE?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(relayClientLease)) throw new Error("Invalid environment: CLOUD_V2_RELAY_CLIENT_LEASE must be off or on");
-  const providerStopRecovery = env.CLOUD_V2_PROVIDER_STOP_RECOVERY?.trim().toLowerCase() || "off";
-  if (!["off", "observe", "on"].includes(providerStopRecovery)) throw new Error("Invalid environment: CLOUD_V2_PROVIDER_STOP_RECOVERY must be off, observe or on");
-  const runtimeLiveUpdates = env.CLOUD_V2_RUNTIME_LIVE_UPDATES?.trim().toLowerCase() || "on";
-  if (!["off", "on"].includes(runtimeLiveUpdates)) throw new Error("Invalid environment: CLOUD_V2_RUNTIME_LIVE_UPDATES must be off or on");
-  const actingUserDefault = env.ZEROS_CLOUD_ACTING_USER_DEFAULT?.trim();
-  if (actingUserDefault && !["0", "1"].includes(actingUserDefault)) throw new Error("Invalid environment: ZEROS_CLOUD_ACTING_USER_DEFAULT must be 0 or 1");
-  const teamOwnership = readCloudTeamOwnership(env.ZEROS_CLOUD_TEAM_OWNERSHIP);
   const basePath = preview ? `/p/${preview.slot}/${preview.lease}` : "";
   const origin = (name: string, protocol: "https:" | "wss:") => {
     const raw = env[name]?.trim();
@@ -824,7 +576,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     throw new Error("Invalid environment: CLOUD_V2_RUNTIME_PREVIOUS_SHA256 must name a published worker runtime");
   const required = (name: string) => {
     const value = env[name]?.trim();
-    if (!value) throw new Error(`Invalid environment: CLOUD_V2_ENABLED requires ${name}`);
+    if (!value) throw new Error(`Invalid environment: Cloud requires ${name}`);
     return value;
   };
   const endpoint = required("CLOUD_V2_RUNTIME_STORE_ENDPOINT");
@@ -843,80 +595,15 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   const release = loadRuntimeRelease(env.CLOUD_V2_RUNTIME_RELEASE_METADATA);
   return {
     boat,
-    promptOutbox: promptOutbox === "true",
-    accountStream: accountStream === "true",
-    accountStreamDelta: accountStreamDelta === "true",
-    teamDetailOneTransaction: teamDetailOneTransaction === "true",
-    teamChangeParts: teamChangeParts === "true",
-    accountStreamLive: accountStreamLive === "true",
-    accountStreamRenew: accountStreamRenew === "true",
-    accountStreamReauth: accountStreamReauth === "true",
-    accountStreamTopics: accountStreamTopics === "true",
-    deployDrain: deployDrain === "true",
-    deviceTopic: deviceTopic === "true",
-    deviceTopicHeartbeat: deviceTopicHeartbeat === "on",
-    accountStreamWakes: accountStreamWakes === "shadow" || accountStreamWakes === "on" ? accountStreamWakes : "off",
-    directTerminals: directTerminals === "true",
-    directDesign: directDesign === "true",
-    actorCommits: actorCommits === "true",
-    directReads: directReads === "true",
-    directGrantLife: directGrantLife === "true",
-    syncRepositories: syncRepositories === "true",
-    environmentReloadQuiet: environmentReloadQuiet === "true",
-    directGithub: directGithub === "true",
-    historyCadence: historyCadence === "conductor" ? "conductor" : "default",
-    historyTailRange: historyTailRange === "true",
-    historyGzip: historyGzip === "true",
-    checkoutUpstream: checkoutUpstream === "true",
-    messageAuthority: messageAuthority !== "false",
-    checkpointRetry: checkpointRetry === "true",
-    freeStartsOnly: freeStartsOnly === "true",
-    cleanMachines,
-    largeMachines: largeMachinePolicy(env.CLOUD_V2_LARGE_MACHINES_ENABLED),
-    failedHeal: failedHeal !== "false",
-    wakeBreaker: wakeBreaker !== "false",
-    agentProgress: agentProgress === "true",
-    silentWorkerStop: silentWorkerStop === "true",
-    workerWatchdog: workerWatchdog === "true",
-    repairMissingBases: repairMissingBases === "true",
-    readyCopies: readyCopies === "true",
-    // Leased Dev previews support projectless parents only, with ready copies and shared bases off.
-    botsEnabled: bots === "true" && (readyCopies === "true" || !!preview),
-    ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
-    retention: retention === "true",
-    smallBackup: smallBackup === "true",
-    fastWake: fastWake === "true",
-    installedRuntimes: installedRuntimes === "true",
-    sleepRules: sleepRules === "true",
-    personalCloud: personalCloud === "true",
+    ...cloudFeatures,
+    // Leased previews use projectless Bot homes. Their gate has no price endpoint.
+    ...(preview ? { readyCopies: false, largeMachines: false, freeStartsOnly: false, sharedBaseOverride: { kind: "off" as const } }
+      : { sharedBaseOverride: null }),
     ...(backupForks ? { backupForksPerHour: Number(backupForks) } : {}),
-    ...(maintenancePerHour ? { maintenancePerHour } : {}), ...(maintenancePerDay ? { maintenancePerDay } : {}),
-    ...(automaticBasePerHour ? { automaticBasePerHour } : {}), ...(automaticBasePerDay ? { automaticBasePerDay } : {}),
-    ...(sharedBaseSnapshot ? { sharedBaseSnapshot } : {}),
-    weeklyBaseRefresh: weeklyBaseRefresh === "true",
-    sharedBaseOverride,
-    asyncCreate: asyncCreate !== "false",
-    executionAuthCache: executionAuthCache as "off" | "shadow" | "on",
-    deviceEventsPush: deviceEventsPush === "on",
-    workerSessionCache: workerSessionCache as "off" | "shadow" | "on",
-    authorityRevisionCache: authorityRevisionCache as "off" | "shadow" | "on",
-    appAccessCache: appAccessCache as "off" | "shadow" | "on",
-    devicePresenceRenew: devicePresenceRenew === "on",
-    devicePresenceLease: devicePresenceLease === "on",
-    deviceTokenHandoff: deviceTokenHandoff === "on",
-    deviceSyncHints: deviceSyncHints === "on",
-    deviceHeldHeartbeat: deviceHeldHeartbeat === "on",
-    devicePairing: devicePairing === "on",
-    deviceCommands: deviceCommands === "on",
-    workspaceCommands: workspaceCommands === "on",
-    agentHandovers: agentHandovers === "on",
-    agentHandoverResults: agentHandoverResults === "on",
-    fileLinks: fileLinks === "on",
-    relayClientLease: relayClientLease === "on",
-    providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",
-    runtimeLiveUpdates: runtimeLiveUpdates === "on",
-    actingUserDefault: actingUserDefault === "1",
-    teamOwnership,
+    ...(maintenancePerHour ? { maintenancePerHour } : {}),
+    maintenancePerDay: maintenancePerDay ?? (channel === "production" ? 30 : CLOUD_V2_MAINTENANCE_PER_DAY),
+    automaticBasePerHour: automaticBasePerHour ?? 4,
+    automaticBasePerDay: automaticBasePerDay ?? 30,
     workerSigningKey, ...(previous ? { workerSigningKeyPrevious: previous } : {}),
     apiUrl: origin("CLOUD_V2_API_URL", "https:"),
     realtimeUrl: origin("CLOUD_V2_REALTIME_URL", "wss:"),
@@ -1300,7 +987,7 @@ function parseGithubConfig(
     ),
     variantKey: "github.com",
     desktopSchemes: ["zeros", "zeros-alpha", "zeros-dev"],
-    accountConnection: e.GITHUB_ACCOUNT_CONNECTION_ENABLED === "true",
+    accountConnection: true,
   };
 }
 
@@ -1541,21 +1228,18 @@ function loadRelaySecrets(value: string): DirectorySecret[] {
   return secrets;
 }
 
-function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], previewProof: string | undefined): Config["remoteMachines"] {
-  const enabled = env.REMOTE_MACHINES_ENABLED?.trim().toLowerCase() || "off";
-  if (!["off", "on", "paused"].includes(enabled)) throw new Error("Invalid environment: REMOTE_MACHINES_ENABLED must be off, on or paused");
-  if (enabled === "off") return undefined;
-  const whom = env.REMOTE_MACHINES_FOR?.trim().toLowerCase() || "staff";
-  if (whom !== "staff" && whom !== "everyone") throw new Error("Invalid environment: REMOTE_MACHINES_FOR must be staff or everyone");
-  const relay = env.REMOTE_RELAY_SECRET?.trim(), said = { ...(env.REMOTE_MANY_DEVICES === "1" && { manyDevices: true as const }), ...(enabled === "paused" && { paused: true as const }), ...(whom === "everyone" && { everyone: true as const }) };
+function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], hosted: boolean, previewProof: string | undefined): Config["remoteMachines"] {
+  const relay = env.REMOTE_RELAY_SECRET?.trim();
+  const said = { manyDevices: true, everyone: true } as const;
   if (channel === "development" && relay !== undefined) throw new Error("Invalid environment: REMOTE_RELAY_SECRET is for Alpha and Production only");
-  const relaySecrets = channel === "development" ? undefined : loadRelaySecrets(relay ?? "");
+  const relaySecrets = !hosted && relay === undefined ? undefined : loadRelaySecrets(relay ?? "");
   const configured = env.REMOTE_DIRECTORY_SECRETS?.trim();
   // A preview has one secret; the signer derives this key from it under its own label.
   if (!configured && previewProof) return { secrets: [{ sequence: 1, secret: Buffer.from(previewProof, "hex") }], ...said };
+  if (configured === undefined && !hosted && !relaySecrets) return undefined;
   const secrets = numberedSecrets(configured ?? "");
   if (!secrets) throw new Error("Invalid environment: REMOTE_DIRECTORY_SECRETS must be <number>:<64 hex characters>, separated by commas");
-  return { secrets, ...(relaySecrets && { relaySecrets }), ...(relaySecrets && env.REMOTE_USAGE_ENABLED === "on" && { countUsage: true as const, ...(env.REMOTE_USAGE_SLOW === "on" && { slowUsage: true as const }) }), ...said };
+  return { secrets, ...(relaySecrets && { relaySecrets, countUsage: true }), ...said };
 }
 
 function loadPreviewGithub(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], development: DevelopmentIdentity | undefined,
@@ -1594,7 +1278,8 @@ export function loadConfig(
   const deploymentChannel = channel === "alpha" || channel === "production" ? channel : "development";
   const cloudChannel = cloudWorkspaceChannelEnabled(deploymentChannel);
   const drive = driveSettings(env);
-  const remoteMachines = loadRemoteMachines(env, deploymentChannel, routerProof);
+  const hosted = e.ZEROS_SELF_HOSTED !== "true" && deploymentChannel !== "development";
+  const remoteMachines = loadRemoteMachines(env, deploymentChannel, hosted, routerProof);
   const previewGithub = loadPreviewGithub(env, deploymentChannel, development, remoteMachines);
   validateDatabaseConnections(e);
   const migrationRole = validateMigrationRole(e.DATABASE_MIGRATION_ROLE);
@@ -1667,25 +1352,21 @@ export function loadConfig(
     ...(migrationRole ? {databaseMigrationRole: migrationRole} : {}),
     databaseMigrationsOnBoot: e.DATABASE_MIGRATIONS_ON_BOOT === "true",
     databasePoolMax: e.DATABASE_POOL_MAX,
-    organizationPlanOps: e.ORGANIZATION_PLAN_OPS_ENABLED === undefined
-      ? deploymentChannel !== "production" : e.ORGANIZATION_PLAN_OPS_ENABLED === "true",
-    organizationPlans: readOrganizationPlans(env.ORGANIZATION_PLANS_ENABLED),
-    organizationLimits: e.ORGANIZATION_LIMITS,
     processRole: e.CONTROL_PLANE_PROCESS_ROLE,
-    shutdownDrainMs: e.CONTROL_PLANE_DRAIN_SECONDS * 1_000,
+    shutdownDrainMs: (e.CONTROL_PLANE_DRAIN_SECONDS ?? (hosted ? 25 : 0)) * 1_000,
     workerPollIntervalsMs: loadWorkerPollIntervals(env),
-    workerEventScheduling: loadWorkerEventScheduling(env),
+    workerEventScheduling: true, // WorkerWakes falls back to polling when LISTEN is unavailable.
     slowRequestLogMs: e.SLOW_REQUEST_LOG_MS,
-    signInCache: e.AUTH_SIGN_IN_CACHE,
-    sessionVerdicts: e.AUTH_SESSION_VERDICTS,
-    mcpBothRun: e.MCP_BOTH_RUN === "on",
-    securityEventScopedWakes: e.SECURITY_EVENT_SCOPED_WAKES === "on",
-    authEventsPush: e.AUTH_EVENTS_PUSH === "on",
-    authEventsResume: e.AUTH_EVENTS_RESUME === "on",
-    authEventsCatalogDelivery: e.AUTH_EVENTS_CATALOG_DELIVERY === "on",
-    authEventsCatalogScope: e.AUTH_EVENTS_CATALOG_SCOPE === "on",
-    authEventsTopic: e.AUTH_EVENTS_TOPIC === "on",
-    authEventsTopicQuietRenewal: e.AUTH_EVENTS_TOPIC_QUIET_RENEWAL === "on",
+    signInCache: "on",
+    sessionVerdicts: "on",
+    mcpBothRun: false,
+    securityEventScopedWakes: true,
+    authEventsPush: true,
+    authEventsResume: true,
+    authEventsCatalogDelivery: true,
+    authEventsCatalogScope: true,
+    authEventsTopic: true,
+    authEventsTopicQuietRenewal: true,
     ...(tracesUrl ? { tracesUrl } : {}),
     traceSampleRatio: e.CONTROL_PLANE_TRACE_SAMPLE_RATIO,
     databaseMaintenanceMode: e.DATABASE_MAINTENANCE_MODE === "true",
@@ -1698,7 +1379,7 @@ export function loadConfig(
     ...(e.HOST ? { host: e.HOST } : {}),
     ...(development ? { development } : {}),
     ...(routerProof ? { previewRouterProof: routerProof } : {}),
-    signInNotices: e.SIGN_IN_NOTICES === "on",
+    signInNotices: true,
     ...(remoteMachines ? { remoteMachines } : {}),
     ...(drive ? { drive } : {}),
     ...(previewGithub ? { previewGithub } : {}),
@@ -1711,6 +1392,6 @@ export function loadConfig(
     feedback: loadFeedbackConfig(env, diagnostics),
     chatTitleApiKey: e.CHAT_TITLE_OPENAI_API_KEY || null,
     cloudAgentCredentials: cloudChannel ? loadCloudAgentCredentialConfig(env) : null,
-    cloudV2: cloudChannel ? loadCloudV2Config(env, deploymentChannel, development, routerProof) : null,
+    cloudV2: cloudChannel ? loadCloudV2Config(env, deploymentChannel, hosted, development, routerProof) : null,
   };
 }

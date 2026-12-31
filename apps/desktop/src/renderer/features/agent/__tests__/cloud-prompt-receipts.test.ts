@@ -119,6 +119,105 @@ it("applies a pushed status and moves only forward", async () => {
   expect(listCalls()).toBe(0);
 });
 
+/** "one" runs, and "two" was handed to its turn. */
+async function handedOver() {
+  const runtime = await sent(["one", "two"]), at = revision;
+  push(runtime, status("one", "accepted", at + 1)); push(runtime, status("two", "inboxed", at + 2, false, "2")); push(runtime, status("two", "dispatching", at + 3, false, "2"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(states()).toMatchObject({ one: "accepted", two: "dispatching" });
+  Object.assign(rows[0]!, { state: "accepted" }); Object.assign(rows[1]!, { state: "dispatching" }); revision = at + 3;
+  return { runtime, at };
+}
+const two = (state: CloudV2PromptStatus["state"], at: number) => status("two", state, at, false, "2");
+const read = async (runtime: CloudPromptRuntime) => { f.stream++; runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000); };
+
+it("shows a message that the running turn did not take as waiting again, until it starts", async () => {
+  const { runtime, at } = await handedOver();
+  push(runtime, two("inboxed", at + 4)); await vi.advanceTimersByTimeAsync(0);
+  expect(states().two).toBe("inboxed");
+  push(runtime, status("one", "completed", at + 5)); await vi.advanceTimersByTimeAsync(0);
+  expect(waitingSince()).toEqual(expect.any(Number));
+  push(runtime, two("dispatching", at + 6)); await vi.advanceTimersByTimeAsync(0);
+  expect(states().two).toBe("dispatching"); expect(waitingSince()).toBeUndefined();
+  expect(listCalls()).toBe(0);
+});
+
+it("learns from a read, too, that a message waits again", async () => {
+  const { runtime } = await handedOver();
+  Object.assign(rows[1]!, { state: "inboxed" }); revision++;
+  await read(runtime);
+  expect(states().two).toBe("inboxed");
+});
+
+it.each(["frame", "read"] as const)("never lets an old %s turn a running message back into a waiting one", async kind => {
+  const { runtime, at } = await handedOver();
+  if (kind === "frame") {
+    // It waited, and started, in one transaction: the first of the two arrives again.
+    push(runtime, two("inboxed", at + 4)); push(runtime, two("dispatching", at + 4)); push(runtime, two("inboxed", at + 4));
+    await vi.advanceTimersByTimeAsync(0);
+  } else {
+    // The read's answer is older than the frame that overtakes it.
+    const answer = { epoch, nextAfter: null, queueRevision: at + 4, items: rows.map((row, index) => ({ ...row, payload: null, ...(index ? { state: "inboxed" as const } : {}) })) };
+    let arrive!: (value: typeof answer) => void;
+    f.api.list.mockImplementationOnce(() => new Promise(resolve => { arrive = resolve; }));
+    f.stream++; runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000);
+    push(runtime, two("dispatching", at + 5)); await vi.advanceTimersByTimeAsync(0);
+    arrive(answer); await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(states().two).toBe("dispatching");
+});
+
+it("never lets an old read show a waiting message as running again", async () => {
+  const { runtime, at } = await handedOver();
+  const answer = { epoch, nextAfter: null, queueRevision: at + 3, items: rows.map(row => ({ ...row, payload: null })) };
+  let arrive!: (value: typeof answer) => void;
+  f.api.list.mockImplementationOnce(() => new Promise(resolve => { arrive = resolve; }));
+  f.stream++; runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000);
+  push(runtime, two("inboxed", at + 4)); await vi.advanceTimersByTimeAsync(0);
+  arrive(answer); await vi.advanceTimersByTimeAsync(0);
+  expect(states().two).toBe("inboxed");
+});
+
+it("compares a report with the saved record, which is ahead of the shown one until a read is stored", async () => {
+  const { runtime, at } = await handedOver();
+  // As the real storage: one change at a time, each only visible once it is stored.
+  const change = f.journal.change; let turns: Promise<unknown> = Promise.resolve(), stored!: () => void, held = false;
+  f.journal.change = (key: any, update: any) => {
+    const mine = turns.then(async () => { const value = await change(key, update); if (!held) { held = true; await new Promise<void>(resolve => { stored = resolve; }); } return value; });
+    turns = mine; return mine;
+  };
+  Object.assign(rows[1]!, { state: "inboxed" }); revision = at + 4;
+  await read(runtime);
+  push(runtime, two("dispatching", at + 5)); await vi.advanceTimersByTimeAsync(0);
+  stored(); await vi.advanceTimersByTimeAsync(0);
+  expect(states().two).toBe("dispatching");
+});
+
+it.each(["frame", "read"] as const)("takes no message back on the first report (a %s) after the saved chat was opened again, only on a newer one", async kind => {
+  const { at } = await handedOver();
+  cleanup?.();
+  // Nothing says how this first report compares with the ones before.
+  if (kind === "read") { Object.assign(rows[1]!, { state: "inboxed" }); revision = at + 4; }
+  let arrive!: () => void;
+  if (kind === "frame") f.api.list.mockImplementationOnce(() => new Promise(resolve => { arrive = () => resolve({ epoch, nextAfter: null, queueRevision: at + 3, items: rows.map(row => ({ ...row, payload: null })) }); }));
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000);
+  if (kind === "frame") { push(runtime, two("inboxed", at + 4)); await vi.advanceTimersByTimeAsync(0); }
+  expect(states().two).toBe("dispatching");
+  arrive?.(); await vi.advanceTimersByTimeAsync(0);
+  push(runtime, two("inboxed", at + 5)); await vi.advanceTimersByTimeAsync(0);
+  expect(states().two).toBe("inboxed");
+});
+
+it("takes no message back without a queue revision, nor one that already reached its agent", async () => {
+  const { runtime, at } = await handedOver();
+  f.api.list.mockImplementation(async () => ({ epoch, nextAfter: null, items: rows.map((row, index) => ({ ...row, payload: null, ...(index ? { state: "inboxed" } : {}) })) }));
+  await read(runtime);
+  expect(states().two).toBe("dispatching");
+  push(runtime, two("accepted", at + 4)); push(runtime, two("inboxed", at + 5)); await vi.advanceTimersByTimeAsync(0);
+  expect(states().two).toBe("accepted");
+});
+
 it("ignores a frame at or below the last read's revision, and one from an older epoch", async () => {
   const runtime = await sent(), at = revision;
   // The last read: a new stream proves nothing yet, so the chat in view reads once.

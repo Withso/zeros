@@ -55,22 +55,24 @@ export function useReviewCommentSteps({
   scroller,
   targets,
   files,
+  hideComments,
   onStep,
 }: {
   active: boolean;
   scroller: HTMLElement | null;
+  hideComments: boolean;
   targets: readonly ReviewStepTarget[];
   files: readonly { path: string }[];
   onStep: (target: ReviewStepTarget) => void;
 }) {
   const [split, setSplit] = useState<ReviewStepSplit>(EMPTY);
-  const latest = useRef({ scroller, targets, files, onStep, active });
-  latest.current = { scroller, targets, files, onStep, active };
+  const latest = useRef({ scroller, targets, files, onStep, active, hideComments });
+  latest.current = { scroller, targets, files, onStep, active, hideComments };
   const measure = useCallback((): ReviewStepSplit => {
-    const { scroller, targets, files, active } = latest.current;
+    const { scroller, targets, files, active, hideComments } = latest.current;
     if (!active || !scroller || !targets.length) return EMPTY;
     const fileIndex = new Map(files.map((file, index) => [file.path, index]));
-    return splitReviewStepTargets(targets, observe(scroller, fileIndex));
+    return splitReviewStepTargets(targets, observe(scroller, fileIndex), hideComments);
   }, []);
   const publish = useCallback(() => {
     const next = measure();
@@ -98,7 +100,7 @@ export function useReviewCommentSteps({
       scroller.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
     };
-  }, [active, scroller, targets, publish]);
+  }, [active, scroller, targets, hideComments, publish]);
   const step = useCallback((direction: -1 | 1) => {
     const now = measure();
     const target = direction < 0 ? now.above.at(-1) : now.below[0];

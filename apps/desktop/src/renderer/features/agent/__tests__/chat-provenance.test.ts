@@ -43,11 +43,8 @@ describe("setupRowState", () => {
     );
   });
 
-  it("reads a configured-but-never-run script as completed, not running", () => {
-    // A workspace created before the script was configured has hasCommand:true
-    // and state:null. "Setup script is running" would be a lie (nothing is);
-    // the honest reading is that there is nothing in flight.
-    expect(setupRowState({ hasCommand: true, state: null })).toBe("completed");
+  it("says nothing about a configured script without a result", () => {
+    expect(setupRowState({ hasCommand: true, state: null })).toBe("unknown");
   });
 });
 

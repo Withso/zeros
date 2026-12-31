@@ -45,6 +45,24 @@ export class GithubDeclined extends Error {}
 /** The one thing somebody can do something about there, in the same words everywhere. */
 export const noSpaceOn = (computer = "that computer") => `There is no space left on ${computer}. Make some room there, then try again.`;
 
+/** Why a file doesn't go to another computer, in the same words in the message box and beside its message. */
+export const FILE_PROBLEMS: Readonly<Record<string, string>> = {
+  "attachments-full": "This workspace already holds 1 GB of sent files. Start a new workspace to send more.",
+  "file-not-sent": "This file didn’t reach that computer. Send it again.",
+  "file-gone": "Its file is no longer on this Mac. Attach it again.",
+  "files-full": "1 GB of files already waits on this Mac. Send or delete some first.",
+  "no-space-here": noSpaceOn("this Mac"),
+  "storage-locked": "Unlock this Mac’s keychain, then try again.",
+};
+const IN_THE_BOX: Readonly<Record<string, string>> = {
+  ...FILE_PROBLEMS,
+  "attachment-missing": "This file isn’t on that computer. Attach it again.",
+  "not-connected": "Connect to that computer first.",
+  "capability-not-granted": "This device may not run agents there.",
+};
+export const fileProblem = (reason: string, computer?: string): string =>
+  reason === "no-space" ? noSpaceOn(computer) : Object.hasOwn(IN_THE_BOX, reason) ? IN_THE_BOX[reason]! : FILE_PROBLEMS["file-not-sent"]!;
+
 export function panelFailure(reason: string, computer?: string) {
   if (reason === "no-space") return new Error(noSpaceOn(computer));
   if (reason === githubDeclined.code) return new GithubDeclined(githubDeclined.message);

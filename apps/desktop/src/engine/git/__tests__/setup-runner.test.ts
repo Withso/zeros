@@ -11,6 +11,8 @@ import path from "node:path";
 import {
   closeState,
   insertWorkspace,
+  updateWorkspace,
+  setWorkspaceMeta,
   getWorkspaceById,
   setStateRootForTesting,
 } from "../state";
@@ -18,6 +20,7 @@ import { SetupManager, setupSessionId } from "../setup-runner";
 import type { PtyService } from "../../pty/service";
 import type { PreparedBoundary } from "../../agents/containment/types";
 import type { Workspace } from "../types";
+import * as repoScripts from "../../settings/repo-scripts";
 import { WorkspaceService } from "../../workspace/service";
 
 /** A minimal PtyService stand-in — SetupManager only calls has/kill/create. */
@@ -108,6 +111,102 @@ describe("SetupManager", () => {
     } catch {
       /* best effort */
     }
+  });
+
+  it.each(["message", "setup"])("reports starting with %s first, then the real process and its exit", async first => {
+    const workspaceId = "creating";
+    insertWorkspace(sampleWorkspace(workspaceId, { setupState: "running" }));
+    const { svc, created } = fakePty();
+    let admit!: () => void, dispatch!: () => void;
+    const held = new Promise<void>(resolve => { admit = resolve; });
+    const queued = new Promise<void>(resolve => { dispatch = resolve; });
+    const manager = new SetupManager(svc, () => {}, async () => { await held; return {}; }, testBoundaryFactory);
+    const send = queued.then(() => manager.agentSetup(workspaceId, { automatic: { command: "make install" }, requests: 0 }));
+    const start = () => manager.start({ workspaceId, command: "make install" });
+    const pending = first === "setup" ? start() : undefined;
+    dispatch();
+    expect(await send).toMatchObject({ state: "starting", command: "make install" });
+    const run = pending ?? start();
+    admit();
+    await run;
+    expect(manager.agentSetup(workspaceId)).toMatchObject({ state: "running" });
+    // A live run stays readable as such while creation's own run still waits.
+    expect(manager.agentSetup(workspaceId, { automatic: { command: "make install" }, requests: 0 })).toEqual({ state: "running", command: "make install" });
+    manager.handleExit(created[0]!, 9);
+    const script = vi.spyOn(repoScripts, "resolveRepoScript").mockReturnValue("make install");
+    try { expect(manager.agentSetup(workspaceId)).toMatchObject({ state: "failed", exitCode: 9 }); } finally { script.mockRestore(); }
+  });
+
+  it("stops mentioning a failed script once it has been removed", async () => {
+    const id = "was-configured";
+    insertWorkspace(sampleWorkspace(id));
+    const { svc, created } = fakePty();
+    const manager = new SetupManager(svc, () => {}, async () => ({}), testBoundaryFactory);
+    await manager.start({ workspaceId: id, command: "make deps" });
+    manager.handleExit(created[0]!, 8);
+    const script = vi.spyOn(repoScripts, "resolveRepoScript").mockReturnValue("make deps");
+    try {
+      expect(manager.agentSetup(id)).toEqual({ state: "failed", exitCode: 8 });
+      script.mockReturnValue("");
+      expect(manager.agentSetup(id)).toBeUndefined();
+    } finally { script.mockRestore(); }
+  });
+
+  it("only mentions a restored setup if the new checkout still has its own script", () => {
+    const workspaceId = "restored";
+    insertWorkspace(sampleWorkspace(workspaceId));
+    const manager = new SetupManager(fakePty().svc, () => {});
+    const script = vi.spyOn(repoScripts, "resolveRepoScript").mockReturnValue("make deps");
+    try {
+      expect(manager.agentSetup(workspaceId)).toBeUndefined();
+      setWorkspaceMeta(workspaceId, "setup.restore.v1", "new");
+      expect(manager.agentSetup(workspaceId)).toEqual({ state: "not_run" });
+      script.mockReturnValue("");
+      expect(manager.agentSetup(workspaceId, { automatic: { command: "stale install" }, requests: 0 })).toBeUndefined();
+    } finally {
+      script.mockRestore();
+    }
+  });
+
+  it("does not leave agents waiting if creation setup fails before spawning", async () => {
+    const workspaceId = "creating";
+    insertWorkspace(sampleWorkspace(workspaceId, { setupState: "running" }));
+    const manager = new SetupManager(fakePty().svc, () => {}, async () => { throw new Error("No shell"); }, testBoundaryFactory);
+    await expect(manager.start({ workspaceId, command: "make install" })).rejects.toThrow("No shell");
+    const script = vi.spyOn(repoScripts, "resolveRepoScript").mockReturnValue("make install");
+    try { expect(manager.agentSetup(workspaceId)).toEqual({ state: "failed" }); } finally { script.mockRestore(); }
+  });
+
+  it("forgets the previous checkout's setup output and ignores stale restore buttons", async () => {
+    const workspaceId = "restored";
+    insertWorkspace(sampleWorkspace(workspaceId));
+    const { svc, created, killed } = fakePty();
+    const manager = new SetupManager(svc, () => {}, async () => ({}), testBoundaryFactory);
+    const args = { workspaceId, command: "install" };
+    await manager.start(args);
+    manager.appendData(created[0]!, "installed");
+    manager.handleExit(created[0]!, 0);
+    updateWorkspace(workspaceId, { setupState: null });
+    setWorkspaceMeta(workspaceId, "setup.restore.v1", "new");
+    expect(manager.info(workspaceId)).toMatchObject({ state: null, command: null, log: "" });
+    await manager.start({ ...args, setupRestoreId: "old" });
+    expect(created).toHaveLength(1);
+    await Promise.all([manager.start({ ...args, setupRestoreId: "new" }), manager.start({ ...args, setupRestoreId: "new" })]);
+    expect(created).toHaveLength(2);
+    await manager.start({ ...args, setupRestoreId: "new" });
+    expect(killed).not.toContain(created[1]);
+    expect(manager.info(workspaceId).state).toBe("running");
+  });
+
+  it("reports a restored setup that could not start without exposing the previous log", async () => {
+    const workspaceId = "unavailable";
+    insertWorkspace(sampleWorkspace(workspaceId));
+    const { svc, created } = fakePty();
+    const manager = new SetupManager(svc, () => {}, async () => { throw new Error("admission failed"); }, testBoundaryFactory);
+    setWorkspaceMeta(workspaceId, "setup.restore.v1", "new");
+    await expect(manager.start({ workspaceId, command: "install", setupRestoreId: "new" })).rejects.toThrow("admission failed");
+    expect(created).toHaveLength(0);
+    expect(manager.info(workspaceId)).toMatchObject({ state: "failed", log: "" });
   });
 
   it("reports rowless Local setup as busy during admission, execution and retirement", async () => {
@@ -430,6 +529,8 @@ describe("SetupManager", () => {
     mgr.handleExit(s1, 137);
     expect(getWorkspaceById(wsId)?.setupState).toBe("stopped");
     expect(mgr.info(wsId).state).toBe("stopped");
+    const script = vi.spyOn(repoScripts, "resolveRepoScript").mockReturnValue("sleep 999");
+    try { expect(mgr.agentSetup(wsId)).toEqual({ state: "stopped" }); } finally { script.mockRestore(); }
   });
 
   it("makes setup boundary teardown proof part of workspace lifecycle", async () => {

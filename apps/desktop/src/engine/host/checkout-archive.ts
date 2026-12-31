@@ -1,13 +1,13 @@
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { z } from "zod";
 import { ArchiveLossSchema, type ArchiveLoss, type REMOTE_ARCHIVE_FAILURES, type RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
 import type { RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
+import { archiveHash as questionName } from "../git/archive-script-question";
 import { isGitError } from "../git/errors";
 import { runGitRead } from "../git/git-exec";
 import { assertHostWorkspacePath } from "../git/host-git-environment";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
-import { clearWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, getWorkspaceMeta, setWorkspaceMeta } from "../git/state";
+import { clearWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, getWorkspaceMeta, SETUP_RESTORE_KEY, setWorkspaceMeta } from "../git/state";
 import type { ArchiveOptions } from "../git/types";
 import { archiveWorkspace, checkWorkspaceArchive, recoverWorkspaceLifecycleEntry, restoreWorkspace, restoreWorkspaceContext } from "../git/worktree";
 import { lockedByOthers } from "../git/worktree-registry";
@@ -20,7 +20,7 @@ export class ArchiveFailure extends Error {
 
 /** What the person who archives agreed to lose. */
 const agreed = { keepBranch: z.literal(true).optional(), submodules: z.array(z.string()).optional(), unpushed: z.string().optional() };
-export type ArchiveHow = z.infer<z.ZodObject<typeof agreed>> & { loss?: ArchiveLoss };
+export type ArchiveHow = z.infer<z.ZodObject<typeof agreed>> & { loss?: ArchiveLoss; remoteAnswer?: ArchiveOptions["remoteAnswer"] };
 export type ArchiveScript = { command: string; timeoutMs: number };
 
 /**
@@ -35,9 +35,6 @@ const noteSchema = z.discriminatedUnion("step", [
   z.strictObject({ step: z.literal("archive"), at: z.int(), ...agreed }),
   z.strictObject({ step: z.literal("restore"), at: z.int() }),
 ]);
-
-/** Names a question: the same one again has the same name. */
-export const questionName = (...what: unknown[]) => createHash("sha256").update(JSON.stringify(what)).digest("hex");
 
 /** What Local's archive refused to lose without a yes. `how`: that yes. */
 export function lossIn(workspaceId: string, error: unknown, details = false): { question: RemoteArchiveQuestion; how: ArchiveHow } | null {
@@ -96,13 +93,13 @@ export class HostCheckoutArchive {
 
   branch(native: string): string { return getWorkspaceById(native)?.branch ?? ""; }
 
-  begin(native: string, { loss: _loss, ...how }: ArchiveHow): void {
+  begin(native: string, { loss: _loss, remoteAnswer: _answer, ...how }: ArchiveHow): void {
     setWorkspaceMeta(native, NOTE, JSON.stringify({ step: "archive", at: this.deps.now(), ...how }));
   }
 
   private options(native: string, how: ArchiveHow): ArchiveOptions {
     return {
-      workspaceId: native, stashUncommitted: true, keepBranch: how.keepBranch,
+      workspaceId: native, stashUncommitted: true, keepBranch: how.keepBranch, remoteAnswer: how.remoteAnswer,
       confirmedSubmodules: how.submodules, confirmedLoss: how.loss, confirmedUnpushedHead: how.unpushed,
     };
   }
@@ -159,8 +156,9 @@ export class HostCheckoutArchive {
   }
 
   /** `alone`: nobody else has work on this computer that a branch could show. */
-  async restore(binding: RemoteWorkspaceBinding, alone: boolean): Promise<{ branch: string; conflicts: number; branchWas?: "in-use" | "missing" }> {
+  async restore(binding: RemoteWorkspaceBinding, alone: boolean): Promise<{ branch: string; conflicts: number; setupRestoreId?: string; branchWas?: "in-use" | "missing" }> {
     const { nativeWorkspaceId: native, repositoryId, workspaceId } = binding, row = this.own(binding);
+    let setupRestoreId = row.archivedAt == null ? getWorkspaceMeta(native, SETUP_RESTORE_KEY) : undefined;
     let conflicts = 0, branchWas: "in-use" | "missing" | undefined;
     if (row.archivedAt != null) {
       const ref = "refs/heads/" + row.branch, found = (await runGitRead(row.repoRoot, ["for-each-ref", "--format=%(refname) %(objectname)", ref])).stdout.trim();
@@ -173,6 +171,7 @@ export class HostCheckoutArchive {
       this.deps.unpin(native);
       try {
         const back = await restoreWorkspace(native);
+        setupRestoreId = back.setupRestoreId;
         conflicts = back.conflicts.length;
         branchWas = back.branch !== row.branch ? "in-use" : there ? undefined : "missing";
         if (back.branch !== row.branch) this.deps.refs.record({ repositoryId, workspaceId }, "branch", back.branch);
@@ -186,7 +185,7 @@ export class HostCheckoutArchive {
     await restoreWorkspaceContext(native).catch(() => console.warn("[archive] context copy not brought back"));
     this.deps.pin(binding);
     this.done(native);
-    return { branch: getWorkspaceById(native)!.branch, conflicts, ...(branchWas && { branchWas }) };
+    return { branch: getWorkspaceById(native)!.branch, conflicts, ...(setupRestoreId && { setupRestoreId }), ...(branchWas && { branchWas }) };
   }
 
   /** What the last run left half done. True: it is there as always again. */

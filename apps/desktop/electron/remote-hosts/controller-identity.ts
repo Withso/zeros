@@ -83,6 +83,13 @@ export function accountControllerRoot(userData: string, account: string): string
   return path.join(userData, "remote-hosts", "accounts", name);
 }
 
+/** The folder of every account that was used here. Something else can lie beside them, as Finder's own file does. */
+export function accountControllerRoots(userData: string): string[] {
+  const accounts = path.join(userData, "remote-hosts", "accounts");
+  try { return readdirSync(accounts, { withFileTypes: true }).filter(entry => entry.isDirectory() && /^[0-9a-f]{32}$/.test(entry.name)).map(({ name }) => path.join(accounts, name)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
+}
+
 function profileAt(root: string): ControllerProfile {
   const profile = {
     root,

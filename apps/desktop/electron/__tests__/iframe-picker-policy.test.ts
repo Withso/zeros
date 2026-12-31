@@ -145,6 +145,16 @@ describe("capture-region validation", () => {
     ).toEqual({ x: 100, y: 100, width: 700, height: 500 });
   });
 
+  it("goes from the page's pixels to the window's, and never past the frame", () => {
+    const frame = { left: 101, top: 51, right: 303, bottom: 203 }, all = { x: 0, y: 0, width: 9000, height: 9000 }, content = { width: 1280, height: 800 };
+    // 126.25 … 378.75, 63.75 … 253.75
+    expect(clampCaptureRegion(all, frame, content, 1.25)).toEqual({ x: 127, y: 64, width: 251, height: 189 });
+    // 1.1 × 200 is 220.00000000000003 for the computer, and no pixel less for that.
+    expect(clampCaptureRegion(all, { left: 200, top: 100, right: 400, bottom: 300 }, content, 1.1)).toEqual({ x: 220, y: 110, width: 220, height: 220 });
+    // At 80% the window holds more of the page's pixels than of its own.
+    expect(clampCaptureRegion(all, { left: 0, top: 0, right: 1600, bottom: 1000 }, content, 0.8)).toEqual({ x: 0, y: 0, width: 1280, height: 800 });
+  });
+
   it("parses only finite, non-empty frame bounds", () => {
     expect(parseFrameBounds({ left: 1, top: 2, right: 3, bottom: 4 })).toEqual({
       left: 1,

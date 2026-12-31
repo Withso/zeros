@@ -16,6 +16,7 @@ import {
 } from "@pierre/diffs/react";
 import {
   DEFAULT_CODE_VIEW_LAYOUT,
+  type CodeViewLineSelection,
   type FileContents,
   type FileDiffMetadata,
 } from "@pierre/diffs";
@@ -68,6 +69,7 @@ import { inWorkspaceFolder } from "@/renderer/state/workspace-repositories";
 import { useShortcutText } from "@/renderer/state/shortcuts";
 import { useOpenFileInWorkbench, useOpenLinkedFileInWorkbench } from "../use-open-file";
 import { MarkdownPreview } from "./markdown-preview";
+import { ChangesFindBar } from "./changes-find-bar";
 import { ChangesImageCompare } from "./changes-image-compare";
 import { newSideIsWorktree, svgPicture, type ChangesImages } from "./changes-image-diff";
 import {
@@ -82,7 +84,8 @@ import { FilePathLabel } from "./review-shared-components";
 import { CHANGE_EDIT_INTENT, canEditChangedFile } from "./changes-open-intent";
 import { shouldSkipInitialLocalConflictNavigation } from "./changes-selection";
 import { setDiffStyle, useDiffStyle } from "./diff-style-store";
-import { setHideWhitespace, useHideWhitespace } from "./hide-whitespace-store";
+import { setHideComments, setHideWhitespace, useHideWhitespace } from "./changes-view-preferences";
+import { useChangesComments } from "./use-changes-comments";
 import {
   hashString,
   isFileViewed,
@@ -102,10 +105,11 @@ import {
   changesDiffLoadingState,
   changesLoadingCacheKey,
   showsChangesImages,
-  initialChangesDiff,
+  cachedInitialChangesDiff as initial,
   loadingDiffContents,
   loadChangesDiffData,
   peekChangesDiffData,
+  retainChangesDiffData,
   placeholderFileContents,
   type ChangesDiffData,
 } from "./changes-diff-data";
@@ -137,7 +141,7 @@ import {
   setChangesDiffLoadingState,
 } from "./changes-diff-options";
 import { useCodeReview } from "@/renderer/features/code-review/use-code-review";
-import { useDiffSelection } from "@/renderer/features/code-review/use-diff-selection";
+import { drawnDiff, useDiffSelection } from "@/renderer/features/code-review/use-diff-selection";
 import { useInlineReview } from "@/renderer/features/code-review/use-inline-review";
 import {
   reviewAnnotationVersion,
@@ -185,6 +189,7 @@ interface Props {
   active: boolean;
   files: ChangedFile[];
   selected: string | null;
+  onFindFile?: (path: string) => void;
   selectionRequest: number;
   /** A file another surface asked Changes to open; it outranks restored scroll. */
   requestedFile?: string;
@@ -479,7 +484,6 @@ function conflictCard(file: FileContents, readOnly: boolean): ConflictCard {
   return card;
 }
 
-const initialData = new WeakMap<ChangedFile, ChangesDiffData>();
 /** Cloud keys compare case-insensitively; Local ids and roots are exact. */
 function revealOwner(value: string): string {
   try {
@@ -488,15 +492,6 @@ function revealOwner(value: string): string {
   } catch {
     return value;
   }
-}
-
-function initial(file: ChangedFile) {
-  let data = initialData.get(file);
-  if (!data) {
-    data = initialChangesDiff(file);
-    initialData.set(file, data);
-  }
-  return data;
 }
 
 /** State whose updates give the same object when React runs them again, as it
@@ -539,6 +534,7 @@ export function ChangesDiffViewer({
   active,
   files,
   selected,
+  onFindFile,
   selectionRequest,
   requestedFile,
   workspaceId,
@@ -623,7 +619,8 @@ export function ChangesDiffViewer({
     refreshKey,
     external: reviewExternal,
   });
-  const inlineReview = useInlineReview(review, active, shownPaths);
+  const { hideComments, threads } = useChangesComments(review, active);
+  const inlineReview = useInlineReview(hideComments ? { ...review, threads } : review, active, shownPaths);
   const { annotationsForDiff, snapshotFor } = inlineReview;
   const retainedReviewItems = useMemo(
     () => new Map<string, CodeViewItem<ChangesAnnotationPayload>>(),
@@ -813,7 +810,8 @@ export function ChangesDiffViewer({
     },
     [active, collapsed, cwd, scroller, scrollKey, setTrailingScrollRange],
   );
-  const lastNavigation = useRef<{ selected: string; request: number } | null>(
+  const commentAtHit = useRef<{ selection: CodeViewLineSelection; revision: string } | null>(null);
+  const lastNavigation = useRef<{ selected: string; request: number; fromFind?: boolean } | null>(
     null,
   );
   useScrollMemory(scroller, scrollKey);
@@ -1189,6 +1187,11 @@ export function ChangesDiffViewer({
       cwd,
     ],
   );
+  useLayoutEffect(() => {
+    const found = commentAtHit.current;
+    if (found && snapshotFor(found.selection.id)?.revision !== found.revision)
+      commentAtHit.current = null;
+  }, [items, snapshotFor]);
   const reconcileTrailingScrollRange = useCallback(() => {
     if (!active || !scroller || isCloudWorkspace(cwd)) return;
     const protection = trailingProtectionRef.current;
@@ -1534,6 +1537,8 @@ export function ChangesDiffViewer({
     },
     [byPath, queryForFile, refreshKey, cwd],
   );
+  const expanded = useRef(new WeakMap<FileDiffMetadata, ReturnType<typeof drawnDiff>["unfolded"]>());
+  const redrawFind = useRef<((contextChanged: boolean) => void) | null>(null);
   const selectionRedrawn = useDiffSelection({
     active,
     view,
@@ -1565,6 +1570,20 @@ export function ChangesDiffViewer({
     const onPostRender: typeof finishPostRender = (...args) => {
       finishPostRender(...args);
       selectionRedrawn();
+      const diff = (args[1] as { fileDiff?: FileDiffMetadata } | undefined)?.fileDiff;
+      let changed = false;
+      if (diff && !diff.isPartial && args[2] !== "unmount") {
+        const { unfolded } = drawnDiff(args[1], diff);
+        const previous = expanded.current.get(diff);
+        if (unfolded === true || unfolded?.size || previous) {
+          const key = (lines: typeof unfolded) => lines === true || JSON.stringify([...(lines ?? [])]);
+          if (key(unfolded) !== key(previous)) {
+            expanded.current.set(diff, unfolded && unfolded !== true ? structuredClone(unfolded) : unfolded);
+            changed = true;
+          }
+        }
+      }
+      redrawFind.current?.(changed);
     };
     return {
       ...shared,
@@ -1594,7 +1613,11 @@ export function ChangesDiffViewer({
       previous.request === selectionRequest
     )
       return;
+    commentAtHit.current = null;
     lastNavigation.current = { selected, request: selectionRequest };
+    // Consume the sidebar fallback while Find recounts. Only a replacement hit should scroll.
+    if (previous?.fromFind && previous.request === selectionRequest && redrawFind.current && !byPath.has(previous.selected))
+      return;
     if (
       !previous &&
       shouldSkipInitialLocalConflictNavigation({
@@ -1644,6 +1667,7 @@ export function ChangesDiffViewer({
     if (!items.some((item) => item.id === reveal.path && item.type === "diff"))
       return;
     consumeReviewCommentReveal(reveal.id);
+    if (hideComments) setHideComments(false);
     setFolds((old) => {
       if (old.all === old.exceptions.has(reveal.path)) return old;
       const exceptions = new Set(old.exceptions);
@@ -1683,6 +1707,7 @@ export function ChangesDiffViewer({
     });
   }, [
     setFolds,
+    hideComments,
     reveal,
     scroller,
     items,
@@ -1701,6 +1726,7 @@ export function ChangesDiffViewer({
   const commentSteps = useReviewCommentSteps({
     active,
     scroller,
+    hideComments,
     targets: stepTargets,
     files: shown,
     onStep: useCallback(
@@ -1747,7 +1773,10 @@ export function ChangesDiffViewer({
           active={active}
           collapsed={collapsed(file.path)}
           onToggle={() => toggle(file.path)}
-          onData={publish}
+          onData={(file, key, value, retry) => {
+            publish(file, key, value);
+            if (retry) redrawFind.current?.(true);
+          }}
           onConflictReadStart={onConflictReadStart}
           onConflictReadResolved={onConflictReadResolved}
           onConflictReadFailed={onConflictReadFailed}
@@ -1867,7 +1896,7 @@ export function ChangesDiffViewer({
             </Tooltip>
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
-                <IconButton size="standard" label="View options" aria-pressed={hideWhitespace || undefined}>
+                <IconButton size="standard" label="View options" aria-pressed={hideWhitespace || hideComments || undefined}>
                   <MoreHorizontal className="size-3.5" />
                 </IconButton>
               </DropdownMenuTrigger>
@@ -1878,6 +1907,14 @@ export function ChangesDiffViewer({
                 >
                   Hide whitespace
                 </DropdownMenuCheckboxItem>
+                {review.commentsAvailable !== false && (
+                  <DropdownMenuCheckboxItem
+                    checked={hideComments}
+                    onCheckedChange={(checked) => setHideComments(checked === true)}
+                  >
+                    Hide comments
+                  </DropdownMenuCheckboxItem>
+                )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem disabled={!commentSteps.below} onSelect={commentSteps.next}>
                   Next comment
@@ -1893,17 +1930,56 @@ export function ChangesDiffViewer({
           toolbarContainer,
         )}
       <div
-        className="absolute inset-0 min-h-0 focus-visible:outline-none"
+        className="absolute inset-0 flex min-h-0 flex-col focus-visible:outline-none"
         tabIndex={active ? 0 : -1}
         aria-label="Changes diff. Press Command or Control Shift M to comment on lines."
+        onPointerDownCapture={() => { commentAtHit.current = null; }}
         onKeyDown={(event) =>
           inlineReview.onKeyDown(
             event,
             selected ?? shown[0]?.path,
             (selection) => view.current?.setSelectedLines(selection),
+            commentAtHit.current?.selection,
           )
         }
       >
+        <ChangesFindBar
+          active={active}
+          scroller={scroller}
+          view={view}
+          redraw={redrawFind}
+          expanded={expanded.current}
+          shows={shownContents}
+          files={files}
+          cwd={cwd}
+          layout={diffStyle}
+          queryForFile={queryForFile}
+          refreshKey={refreshKey}
+          onCloseAt={hit => {
+            const snapshot = hit && snapshotFor(hit.id);
+            commentAtHit.current = hit && snapshot
+              ? { revision: snapshot.revision, selection: { id: hit.id, range: { start: hit.line, end: hit.line, side: hit.side } } }
+              : null;
+          }}
+          openFile={(path) => {
+            const file = byPath.get(path);
+            if (!file) return;
+            // Find positions the line itself. Consume its sidebar selection
+            // before reconciling the list can scroll to the file header.
+            lastNavigation.current = { selected: path, request: selectionRequest, fromFind: true };
+            onFindFile?.(path);
+            if (collapsed(path)) {
+              toggle(path);
+              view.current?.scrollTo({ type: "item", id: path, align: "start", behavior: "instant" });
+            }
+            if (previewShown(file)) togglePreview(file);
+            if (!file.patch) {
+              const key = changesDiffDataKey(queryForFile(file), file, refreshKey, "patch");
+              const value = peekChangesDiffData(key);
+              if (value) publish(file, key, value);
+            }
+          }}
+        />
         <CodeView
           ref={view}
           containerRef={setScroller}
@@ -1924,9 +2000,9 @@ export function ChangesDiffViewer({
               <ReviewFeedback review={review} />
             </>
           )}
-          className="absolute inset-0 min-h-0 overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         />
-        {active && (
+        {active && !hideComments && (
           <ReviewCommentSteps
             above={commentSteps.above}
             below={commentSteps.below}
@@ -1986,7 +2062,7 @@ function ChangesDiffHeader({
   active: boolean;
   collapsed: boolean;
   onToggle: () => void;
-  onData: (file: ChangedFile, key: string, value: ChangesDiffData) => void;
+  onData: (file: ChangedFile, key: string, value: ChangesDiffData, retry: boolean) => void;
   onConflictReadStart: (path: string) => void;
   onConflictReadResolved: (path: string) => void;
   onConflictReadFailed: (path: string) => void;
@@ -2020,6 +2096,9 @@ function ChangesDiffHeader({
   // waits for hidden-line expansion or copy.
   const depth = file.patch ? "full" : "patch";
   const key = changesDiffDataKey(query, file, refreshKey, depth);
+  useLayoutEffect(() => {
+    if (active && !collapsed && hydrateOnMount) return retainChangesDiffData(key);
+  }, [active, collapsed, hydrateOnMount, key]);
   const [failure, setFailure] = useState<{ key: string; error: string | null }>(
     { key, error: null },
   );
@@ -2076,7 +2155,7 @@ function ChangesDiffHeader({
         cached ??
         (await loadChangesDiffData(key, args.query, args.file, args.cwd, depth, retry));
       if (trackConflictRead) args.onConflictReadResolved(args.file.path);
-      args.onData(args.file, key, value);
+      args.onData(args.file, key, value, retry);
       setError(null);
       return value;
     } catch (failure) {

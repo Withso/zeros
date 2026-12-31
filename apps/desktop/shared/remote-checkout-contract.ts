@@ -8,6 +8,8 @@ export const DEFAULT_BINARY_READ_BYTES = 512 * 1024;
 export const MAX_TRANSFER_BYTES = 2 * 1024 * 1024;
 /** The largest file a resumable transfer moves, in chunks of at most MAX_TRANSFER_BYTES each. */
 export const MAX_RESUMABLE_BYTES = 100 * 1024 * 1024;
+/** What one device can have half sent to a computer at a time. */
+export const UPLOADS_PER_DEVICE = 4;
 const encoding = z.literal("base64");
 // Reject ambiguous encodings, including nonzero unused bits, before claiming a receipt.
 export const base64 = z.string().refine(value => {

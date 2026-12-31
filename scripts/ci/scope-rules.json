@@ -196,6 +196,11 @@
       "lanes": ["desktop-renderer", "electron"]
     },
     {
+      "id": "desktop-html-frame-name",
+      "include": ["apps/desktop/shared/html-frame-name.ts"],
+      "lanes": ["desktop-renderer", "electron"]
+    },
+    {
       "id": "desktop-antigravity-settings-contract",
       "include": ["apps/desktop/shared/antigravity-settings.ts"],
       "lanes": ["desktop-renderer", "electron"]
@@ -216,6 +221,15 @@
       "lanes": ["desktop-engine", "electron", "cloud-runtime"]
     },
     {
+      "id": "desktop-failed-checks",
+      "include": [
+        "apps/desktop/shared/auto-fix.ts",
+        "apps/desktop/shared/failed-checks.ts",
+        "apps/desktop/shared/fix-check-prompt.ts"
+      ],
+      "lanes": ["desktop-engine", "electron", "desktop-renderer"]
+    },
+    {
       "id": "desktop-base-url",
       "include": ["apps/desktop/shared/base-url.ts"],
       "lanes": ["desktop-renderer", "desktop-engine", "cloud-runtime"]
@@ -223,6 +237,11 @@
     {
       "id": "desktop-loopback-url",
       "include": ["apps/desktop/shared/loopback-url.ts"],
+      "lanes": ["desktop-renderer", "electron"]
+    },
+    {
+      "id": "desktop-browser-downloads",
+      "include": ["apps/desktop/shared/browser-downloads.ts"],
       "lanes": ["desktop-renderer", "electron"]
     },
     {

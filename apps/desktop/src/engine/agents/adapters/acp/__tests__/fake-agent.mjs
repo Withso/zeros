@@ -60,6 +60,10 @@ function message(text, owner = sessionId) {
 }
 
 async function replayHistory() {
+  if (process.env.FIXTURE_REPLAY_USER) {
+    for (const text of JSON.parse(process.env.FIXTURE_REPLAY_USER))
+      update({ sessionUpdate: "user_message_chunk", content: { type: "text", text } });
+  }
   update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Replayed reasoning" } });
   if (process.env.FIXTURE_REPLAY_TOOL === "1") update({ sessionUpdate: "tool_call", toolCallId: "earlier", name: "run", kind: "execute", title: "Run check", status: "completed" });
   if (process.env.FIXTURE_REPLAY_PLAN === "1") {

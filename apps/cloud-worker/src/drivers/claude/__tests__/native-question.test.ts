@@ -12,7 +12,7 @@ it.each([true, false])("runs Full access through the pinned native tool loop wit
     { name: "Bash", input: { command: "printf native-fixture", description: "Offline fixture output" } },
     { name: "AskUserQuestion", input: nativeQuestionInput },
   ]);
-  const onQuestion = vi.fn(async () => ({ outcome: { outcome: "answered" as const, answers: [{ questionId: "q0", selectedOptionIds: ["o1"] }] } }));
+  const onQuestion = vi.fn(async () => ({ outcome: { outcome: "answered" as const, answers: [{ questionId: "q0", selectedOptionIds: ["o1"], freeText: "only for headings" }] } }));
   const onPermission = vi.fn(async () => ({ outcome: { outcome: "cancelled" as const } }));
   const hooks: string[] = [];
   const driver = new ClaudeDriver({ executable: fixture.executable, query: args => query({ ...args, options: {
@@ -33,7 +33,9 @@ it.each([true, false])("runs Full access through the pinned native tool loop wit
     if (supported) {
       expect(onQuestion).toHaveBeenCalledOnce(); expect(hooks).toEqual(["AskUserQuestion"]);
       expect(fixture.results.get("toolu_fixture_3")?.is_error).toBeFalsy();
-      expect(JSON.stringify(fixture.results.get("toolu_fixture_3")?.content)).toContain("Blue");
+      const result = JSON.stringify(fixture.results.get("toolu_fixture_3")?.content);
+      expect(result).toContain("Blue, only for headings");
+      expect(result.match(/only for headings/g)).toHaveLength(1);
     } else { expect(onQuestion).not.toHaveBeenCalled(); expect(hooks).toEqual([]); }
   } finally { await driver.dispose(); await fixture.close(); }
 }, 30_000);

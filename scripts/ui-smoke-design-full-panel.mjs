@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { runDesignRadiusCardSmoke } from "./ui-smoke-design-radius-card.mjs";
 
-// The full panel of the new Design tab (a staff switch, off by default): every
+// The full panel of the new Design tab: every
 // property a layer can have, in one column, what isn't set with a plus.
 // DESIGN_PANEL_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
@@ -176,9 +176,9 @@ export async function runDesignFullPanelSmoke({ page, check }) {
 
   await open("layoutGestures");
   await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setPanels("ws_design_harness", { propertiesOpen: true }));
-  const today = page.locator("[data-design-inspector]");
-  await expect(today.getByRole("tab").first()).toBeVisible();
-  check("with the switch off the panel is as it was", await today.locator("[data-design-panel-group]").count() === 0);
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole("tab")).toHaveCount(0);
+  check("The full panel opens without tabs on older directories too", true);
 
   await runDesignRadiusCardSmoke({ page, check });
 }

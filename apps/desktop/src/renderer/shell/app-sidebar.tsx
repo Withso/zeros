@@ -69,7 +69,7 @@ import { sidebarGroupingId, sidebarGroupOrderAfterMove, sidebarProjectionArgs } 
 import { SECTIONS_MOVE_LIST, SidebarReorderList, type SidebarMovable, type SidebarPlace } from "./sidebar-reorder-list";
 import { SIDEBAR_ROW_HELD_CLS, SIDEBAR_ROW_OVER_CLS, sidebarRowPlaces, useSidebarRowDrag } from "./sidebar-row-drag";
 import { useSidebarStatusAnnouncement } from "./sidebar-status-announcer";
-import { sidebarRowStatus, sidebarStatusText } from "./sidebar-workspace-row-meta";
+import { foldedStatus, sidebarRowStatus, sidebarStatusText } from "./sidebar-workspace-row-meta";
 import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-store";
 import { CONTROL_PLANE_URL } from "../features/team/control-plane";
 import { useArchiveWorkspace } from "../state/archive-actions";
@@ -91,7 +91,6 @@ import {
 import {
   selectActiveFolder,
   selectChatToRestoreForFolder,
-  useActivePage,
   useActiveRepoId,
   useChats,
   useCreateWorkspaceProjectId,
@@ -229,7 +228,7 @@ import { connectNextChatNeedingYou } from "./next-chat-needs-you";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
 import { resolveRepoWorkspaceDestination, workspaceLabel } from "./workspace-tabs";
 import { Surface } from "@/renderer/shared/ui/layout/surface";
-import { useInternalFeatureActive } from "../features/settings/internal-features";
+import { useShellPage } from "./use-shell-page";
 import { useBotsAvailable } from "../features/bots/bots-page";
 
 // --- CONSTANTS ---
@@ -343,7 +342,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   }, [hidden]);
   const activeResolution = useActiveWorkspace();
   const chats = useChats();
-  const activePage = useActivePage();
+  const { activePage, driveAvailable } = useShellPage();
   const activeRepoId = useActiveRepoId();
   const createWorkspaceProjectId = useCreateWorkspaceProjectId();
   const {
@@ -754,11 +753,14 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     () => new Set(realWorkspaces.flatMap(workspace => workspace.parentWorkspaceId ? [workspace.parentWorkspaceId] : [])),
     [realWorkspaces],
   );
-  const announcedRows = useMemo(() => hidden ? null : navigableWorkspaces.flatMap(workspace => {
+  const announcedRows = useMemo(() => hidden ? null : listedItems.flatMap(item => {
+    if (item.kind !== "workspace") return [];
+    const { workspace } = item;
     if (!parentIds.has(workspace.id)) return [];
     const signal = signalOfWorkspace(workspace);
     const status = sidebarRowStatus({
       archiving: false,
+      folded: foldedStatus(item, signalOfWorkspace),
       setupFailed: !!signal.setupFailed,
       cloudStatus: signal.cloudError ? "error" : null,
       awaiting: signal.awaiting,
@@ -768,7 +770,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       note: signal.note,
     });
     return [{ id: workspace.id, label: workspaceLabel(workspace), status: status && sidebarStatusText(status) }];
-  }), [hidden, navigableWorkspaces, parentIds, signalOfWorkspace]);
+  }), [hidden, listedItems, parentIds, signalOfWorkspace]);
   const statusAnnouncement = useSidebarStatusAnnouncement(announcedRows);
   // Repository filtering also bounds Back/Forward destinations; collapse does
   // not remove a destination from history.
@@ -1070,7 +1072,6 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   // Bots fills the column with its own list, as Settings does with its nav.
   const canPeek = activePage !== "settings" && activePage !== "bots" && activePage !== "drive" && !docked;
   const botsAvailable = useBotsAvailable();
-  const driveAvailable = useInternalFeatureActive("drive");
   const railPage: RailPage =
     effectiveActivePage === "dashboard" || effectiveActivePage === "customize" || effectiveActivePage === "bots" || effectiveActivePage === "drive" || effectiveActivePage === "settings"
       ? effectiveActivePage
@@ -1380,6 +1381,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
         depth={item.depth}
         sameProjectAsParent={item.sameProjectAsParent}
         repositoryLead={underRepository && !childOfAnotherRepository(item)}
+        folded={foldedStatus(item, signalOfWorkspace)}
         childCount={item.childCount}
         childrenExpanded={item.expanded}
         onToggleChildren={item.childCount ? () => toggleChildWorkspaces(item.workspace.id) : undefined}
@@ -1431,8 +1433,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
           lights sit in its first 80px (trafficLightPosition in
           electron/main.ts), the panel-left toggle right after them. Open, it
           spans the sidebar so resources, Back and Forward end at its edge;
-          collapsed, they follow the toggle. A cached Internal eligibility
-          hint reserves the resource slot before live role revalidation. */}
+          collapsed, they follow the toggle. Reserve the native resource slot
+          while Electron is attaching the bridge. */}
       {windowControls && createPortal(
         <div
           data-tauri-drag-region

@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteArchivedWorkspace, RemoteWorkspaceArchiveResult } from "@zeros/protocol/remote-archive";
 import type { RemoteAccessFrame } from "@zeros/protocol/remote-authority";
+import { HostExecutionBoundary } from "../../agents/containment/host-boundary";
 import { sameArchiveCheckout } from "../../git/archive-loss";
 import { openZerosDb } from "../../db";
 import { getWorkspaceById, getWorkspaceLifecycle, getWorkspaceMeta, listWorkspaceLifecycles } from "../../git/state";
@@ -62,6 +63,75 @@ const asked = (reply: Awaited<ReturnType<Awaited<ReturnType<typeof world>>["arch
 };
 
 describe("a workspace archived from an app", () => {
+  it("keeps the restored state without offering a script to somebody without permission", async () => {
+    const w = await world();
+    w.settings('[scripts]\nsetup="echo ready"\n');
+    await w.must(w.archive("arun"));
+    const back = await w.must(w.operate("arun", "workspace.restore", w.id, { includeSetup: true }));
+    expect(back).not.toHaveProperty("setupRestoreId");
+    expect(await w.must(w.read("priya", "workspace.setupInfo", w.id, { includeRestore: true })))
+      .toMatchObject({ latest: null, setupRestoreId: expect.any(String) });
+  });
+
+  it("reports a failed setup to both people if the host cannot start the restored script", async () => {
+    const w = await world();
+    await w.permit();
+    w.settings('[scripts]\nsetup="echo ready"\n');
+    await w.must(w.archive("arun"));
+    const back = await w.must<{ setupRestoreId: string }>(w.operate("arun", "workspace.restore", w.id, { includeSetup: true }));
+    const prepare = vi.spyOn(HostExecutionBoundary.prototype, "prepare").mockRejectedValueOnce(new Error("unavailable"));
+    try {
+      expect(await w.operate("arun", "workspace.rerunSetup", w.id, { setupRestoreId: back.setupRestoreId }))
+        .toMatchObject({ ok: false, error: { code: "script-dependency-missing" } });
+    } finally {
+      prepare.mockRestore();
+    }
+    for (const who of ["arun", "priya"] as const)
+      expect(await w.must(w.read(who, "workspace.setupInfo", w.id, { includeRestore: true })))
+        .toMatchObject({ latest: { state: "failed" } });
+  });
+
+  it("returns the saved setup offer when retrying a restore whose final note failed", async () => {
+    const w = await world();
+    await w.permit();
+    w.settings('[scripts]\nsetup="echo ready"\n');
+    await w.must(w.archive("arun"));
+    const restore = () => w.operate("arun", "workspace.restore", w.id, { includeSetup: true });
+    const db = openZerosDb();
+    db.exec("CREATE TEMP TRIGGER refuse_finish BEFORE UPDATE ON workspace_meta WHEN NEW.key = 'host.archive.v1' AND NEW.value = '' BEGIN SELECT RAISE(ABORT, 'save failed'); END");
+    try {
+      expect(await restore()).toMatchObject({ ok: false, error: { code: "restore-failed" } });
+    } finally {
+      db.exec("DROP TRIGGER refuse_finish");
+    }
+    expect(getWorkspaceById(w.own)?.archivedAt).toBeNull();
+    const setupRestoreId = getWorkspaceMeta(w.own, "setup.restore.v1");
+    expect(setupRestoreId).toEqual(expect.any(String));
+    expect(await restore()).toMatchObject({ ok: true, result: { setupRestoreId } });
+  });
+
+  it("shares the reset setup result and only accepts a restore offer once", async () => {
+    const w = await world();
+    await w.permit();
+    w.settings('[scripts]\nsetup="echo ready"\n');
+    const read = (who: Who) => w.must(w.read(who, "workspace.setupInfo", w.id, { includeRestore: true }));
+    await w.must(w.operate("arun", "workspace.rerunSetup", w.id, {}));
+    await vi.waitFor(async () => expect(await w.must(w.read("arun", "workspace.setupInfo", w.id, {})))
+      .toMatchObject({ latest: { state: "passed" } }), wait);
+    await w.must(w.archive("arun"));
+    const back = await w.must<{ setupRestoreId: string }>(w.operate("arun", "workspace.restore", w.id, { includeSetup: true }));
+    expect(back.setupRestoreId).toEqual(expect.any(String));
+    const retry = () => w.must(w.operate("arun", "workspace.restore", w.id, { includeSetup: true }));
+    expect(await retry()).toMatchObject({ setupRestoreId: back.setupRestoreId });
+    for (const who of ["arun", "priya"] as const)
+      expect(await read(who)).toEqual({ hasCommand: true, latest: null, setupRestoreId: back.setupRestoreId });
+    expect(await w.must(w.read("arun", "workspace.setupInfo", w.id, {}))).toEqual({ hasCommand: true, latest: null });
+    const run = () => w.must(w.operate("priya", "workspace.rerunSetup", w.id, { setupRestoreId: back.setupRestoreId }));
+    expect(await run()).toMatchObject({ alreadyRunning: false });
+    await vi.waitFor(async () => expect(await read("arun")).toMatchObject({ latest: { state: "passed" } }), wait);
+    expect(await run()).toEqual({ alreadyRunning: true });
+    expect(await retry()).not.toHaveProperty("setupRestoreId");
+  });
   it("keeps the notes that Git ignores, and brings them back", async () => {
     const w = await world(), at = (name: string) => join(w.folder, ".context", name), plan = at("plan.md"), kept = join(w.running.profile.layout.root, "archived-contexts");
     const copies = () => readdirSync(kept, { recursive: true, encoding: "utf8" }).filter(name => name.endsWith("plan.md")).map(name => readFileSync(join(kept, name), "utf8"));
@@ -408,6 +478,40 @@ it("runs the archive script only once when it creates work requiring an answer",
   expect(readFileSync(join(w.folder, "backend/new"), "utf8").trim()).toBe("work");
   await w.must(w.archive("arun", { details: true, confirmed: [first.confirm] }));
   expect(readFileSync(log, "utf8")).toBe("run\n");
+}, 60_000);
+
+it.each(["restart", "dismissal", "more work"])("handles the archive script after %s on the host", async change => {
+  const w = await world(), log = join(w.parent, "count");
+  await w.permit();
+  w.settings(`[scripts]\narchive="echo run >> ${inScript(log)}; git init -q backend; echo work > backend/new"\n`);
+  const first = asked(await w.archive("arun", { details: true }));
+  expect(first).toMatchObject({ kind: "submodules", loss: { files: 1 } });
+  let host = w.running;
+  if (change === "restart") {
+    await host.stop();
+    vi.resetModules();
+    await import("../../transport/__tests__/pipe-on-windows");
+    host = await w.boot(await import("../serve"));
+    cleanups.push(() => host.stop());
+  }
+  const archive = (confirmed: string[], checkOnly = false) => {
+    const principal = w.principals.arun;
+    const sent = operation(principal, "workspace.archive", { kind: "workspace", hostId: w.hostId, workspaceId: w.id },
+      { details: true, ...(confirmed.length && { confirmed }), ...(checkOnly && { checkOnly }) });
+    return host.services.adapter.operate(principal, sent.request, sent.params);
+  };
+  let confirm = first.confirm;
+  if (change === "dismissal") expect(asked(await archive([], true))).toMatchObject({ confirm });
+  if (change === "more work") {
+    writeFileSync(join(w.folder, "backend", "more"), "also mine");
+    const second = asked(await archive([confirm], true));
+    expect(second).toMatchObject({ kind: "submodules", loss: { files: 2 } });
+    expect(second.confirm).not.toBe(confirm);
+    confirm = second.confirm;
+  }
+  expect(await archive([confirm], true)).toMatchObject({ ok: true, result: { checked: true } });
+  expect(await archive([confirm])).toMatchObject({ ok: true, result: { archivedAt: expect.any(Number) } });
+  expect(readFileSync(log, "utf8")).toBe(change === "dismissal" ? "run\nrun\n" : "run\n");
 }, 60_000);
 
 it("checks a remote workspace while it stays open", async () => {

@@ -27,6 +27,7 @@ import {
   tryDataAgain,
 } from "../../sidecar";
 import { emitEvent } from "../events";
+import { pickFolder } from "../pick-folder";
 import type { CommandHandler } from "../router";
 
 interface ProjectChangedPayload {
@@ -65,18 +66,7 @@ export const getEngineRoot: CommandHandler = async () => {
  *  re-rooting (git/workspaces/agents resolve per-repo, not from the engine
  *  root). This is the snappy add-a-repo path — no kill, no boot, no reconnect.
  *  Returns the absolute path on pick, or `null` on cancel. */
-export const pickProjectFolder: CommandHandler = async () => {
-  const parent =
-    BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
-  const result = await dialog.showOpenDialog(parent ?? undefined!, {
-    properties: ["openDirectory"],
-    title: "Open Folder",
-  });
-  if (result.canceled || result.filePaths.length === 0) {
-    return null;
-  }
-  return result.filePaths[0];
-};
+export const pickProjectFolder: CommandHandler = () => pickFolder();
 
 /** Show the native folder picker. On pick, respawn the engine rooted
  *  at the selected folder and emit `project-changed`. Cancellation
@@ -85,19 +75,8 @@ export const pickProjectFolder: CommandHandler = async () => {
  *  Legacy re-root path — the add-a-repo flow now uses `pickProjectFolder`
  *  (no respawn). Kept for any caller that still needs to re-root the engine. */
 export const openProjectFolder: CommandHandler = async () => {
-  const parent =
-    BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
-
-  const result = await dialog.showOpenDialog(parent ?? undefined!, {
-    properties: ["openDirectory"],
-    title: "Open Folder",
-  });
-
-  if (result.canceled || result.filePaths.length === 0) {
-    return null;
-  }
-
-  const root = result.filePaths[0];
+  const root = await pickFolder();
+  if (!root) return null;
   // Early "opening" signal — fired the INSTANT the user picks a folder, before
   // the (multi-second) engine respawn below. The renderer paints a minimal
   // shimmer project row in the sidebar immediately so the open never feels

@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { MCP_SERVER_OUTPUT_CAPABILITY, MCP_SERVER_OUTPUT_OP } from "@zeros/protocol/agent-extensions";
+import { TERMINAL_COMMANDS_CAPABILITY } from "@zeros/protocol/terminal-command";
 import { CloudWorker } from "../worker";
 import { CLIENT_A, FakeRelay, browserFrame, config } from "./worker-fixtures";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
@@ -19,6 +20,7 @@ const PROBES: Record<string, () => ReturnType<typeof browserFrame>> = {
   "sync-have-v2": workspaceProbe("sync.bootstrap", { have: [] }),
   "code-review-v1": workspaceProbe("codeReview.list"),
   [MCP_SERVER_OUTPUT_CAPABILITY]: workspaceProbe(MCP_SERVER_OUTPUT_OP, { serverId: "33333333-3333-4333-8333-333333333333" }),
+  [TERMINAL_COMMANDS_CAPABILITY]: () => browserFrame("PTY_CREATE", { sessionId: "no-such-terminal", command: { attach: true } }),
   [CLOUD_ANSWER_RECEIPTS_FEATURE]: () => browserFrame("AGENT_PERMISSION_RESPONSE", {
     chatId: "ended-chat", executionId: "expired-execution", permissionId: "expired-permission",
     response: { outcome: { outcome: "selected", optionId: "allow" } },

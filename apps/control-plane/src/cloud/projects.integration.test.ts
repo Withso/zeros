@@ -268,7 +268,7 @@ d("cloud projects and GitHub at two levels", () => {
     expect((await levels.connections(org, admin)).map(row => row.accountLogin)).toEqual(["withso"]);
   });
 
-  describe("a start while ready copies are off", () => {
+  describe("a start during the ready copies rollout", () => {
     const lines: string[] = [], log = { log: (line: string) => void lines.push(line), warn: (line: string) => void lines.push(line) };
     const start = async (readyCopies = false, database = pool) => { lines.length = 0; await prepareProjects(database, readyCopies, log); return [...lines]; };
     const line = (differ: string, updated: number) => [`[cloud-v2] Cloud Computers that differ from their projects: ${differ}, brought up to date now: ${updated}`];
@@ -319,7 +319,7 @@ d("cloud projects and GitHub at two levels", () => {
       expect([...(await kept(emptied.id)).values()]).toEqual(["withso/gone main pnpm install -"]);
     });
 
-    it("counts only what comes from a Cloud Computer, and says nothing with ready copies on", async () => {
+    it("follows an untouched project at the first ready-copy start, including the last setup edit", async () => {
       const [here, deleted] = [await computer("here"), await computer("there")];
       await start();
       const add = async (level: string, ownerId: string | null, names: string[]) => {
@@ -334,9 +334,10 @@ d("cloud projects and GitHub at two levels", () => {
       await pool.query("UPDATE organizations SET deleted_at=now() WHERE id=$1", [deleted.id]);
       const before = await everything();
       expect(await start()).toEqual(line("0", 0));
-      await here.recipe({ ...here.repositories[0], ref: "next" });
-      expect(await start(true)).toEqual([]);
       expect(await everything()).toEqual(before);
+      await here.recipe({ ...here.repositories[0], ref: "next", setupScript: "make install" });
+      await start(true);
+      expect([...(await kept(here.id)).values()]).toContain("withso/here next pnpm install make install");
     });
 
     it("leaves a project somebody edited, and one that a workspace, a right or \"always\" points at", async () => {
@@ -357,7 +358,7 @@ d("cloud projects and GitHub at two levels", () => {
       expect(await start()).toEqual(line("1 (branch 0, setup 0, only on one side 1)", 1));
       expect([...(await kept(organizationId)).keys()]).toEqual([always, edited, right, workspace]);
       await recipe(...repositories.map(entry => ({ ...entry, ref: "next" })));
-      expect(await start()).toEqual(line("1 (branch 1, setup 0, only on one side 0)", 1));
+      expect(await start(true)).toEqual([]);
       expect([...(await kept(organizationId)).values()].filter(value => !value.includes(" next "))).toEqual(["withso/edited main pnpm install - (edited)"]);
     });
 
@@ -368,7 +369,7 @@ d("cloud projects and GitHub at two levels", () => {
       const before = await everything(), copy = randomUUID();
       await pool.query("INSERT INTO cloud_v2_ready_copies (id, org_id, project_id, generation, state, idempotency_key) VALUES ($1,$2,$3,1,'retired','k')",
         [copy, second.id, [...(await kept(second.id)).keys()][0]]);
-      expect(await start()).toEqual(line("2 (branch 2, setup 0, only on one side 1)", 0));
+      expect(await start(true)).toEqual([]);
       expect(await everything()).toEqual(before);
       // An organization whose own base was live before any copy was made.
       await pool.query("DELETE FROM cloud_v2_ready_copies WHERE id=$1", [copy]);

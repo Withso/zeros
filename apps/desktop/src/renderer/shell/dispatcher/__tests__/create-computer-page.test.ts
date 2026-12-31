@@ -65,20 +65,18 @@ function computer() {
     "workspace.create": () => ({ ok: true, operationId: "op-1", result: { workspaceId: WORKSPACE } }),
     "chats.upsert": ({ params }) => ({ ok: true, operationId: "op-2", result: { chat: params.chat } }),
   };
-  /** `bytes`: a file as that computer got it. `disk`: what this device keeps sealed of a chat's box. */
-  const files = { takes: false, connected: true, there: new Map<string, string>(), slow: null as Promise<void> | null, refuses: null as string | null, disk: {} as Record<string, RemoteDraft> };
+  /** `here`: a file as main got it. `disk`: what this device keeps sealed of a chat's box. */
+  const files = { takes: false, connected: true, here: new Map<string, string>(), slow: null as Promise<void> | null, refuses: null as string | null, disk: {} as Record<string, RemoteDraft> };
   const bridge = {
     takesFiles: () => files.takes, readTakesFiles: async () => files.takes, connected: () => files.connected,
     attachments: new RemoteAttachments({
-      connected: () => files.connected,
-      attach: async (_target, { attachmentId, offset, size, base64 }) => {
+      connected: () => files.connected, name: () => "studio", has: async () => false,
+      files: async (_place, action) => {
         await files.slow;
         if (files.refuses) throw new RemoteRefusedError(files.refuses);
-        if (!base64 && size) return { attachmentId, state: "receiving", received: offset };
-        files.there.set(attachmentId, Buffer.from(base64, "base64").toString());
-        return { attachmentId, state: "attached" };
+        if (action.do === "write") files.here.set(action.attachmentId, (files.here.get(action.attachmentId) ?? "") + Buffer.from(action.base64, "base64").toString());
+        return { here: action.do === "have" && files.here.has(action.attachmentId) };
       },
-      detach: async () => {}, has: async (_target, attachmentId) => files.there.has(attachmentId),
     }),
     hostUpdate: { show: vi.fn(async (): Promise<HostUpdate | "none"> => "none"), start: vi.fn(async () => {}), cancel: vi.fn(async () => {}) },
     host: () => host, rows: { subscribe: () => () => {}, view: () => rows, refresh: vi.fn(async () => {}) },
@@ -1123,13 +1121,13 @@ function withFiles() {
 /** Lets go of what waits for `c.files.slow`. */
 const slow = () => { let go = () => {}; c.files.slow = new Promise(resolve => { go = resolve; }); return () => { c.files.slow = null; go(); return settle(); }; };
 
-it("sends files with the first message, from the box of its new chat, and keeps them on this device until they are there", async () => {
+it("sends files with the first message, from the box of its new chat, and keeps them on this device until main has them", async () => {
   const bytes = withFiles(), arrive = slow();
   await show();
   await pick(file("plan.png"));
   await act(async () => { box().editor.commands.insertContent({ type: "text", text: "Look at this" }); });
   const [kept] = createDrafts.get(tools)!.files!, { sourceRecoveryId: _, ...sent } = kept!;
-  expect([pills(), c.sent(), c.files.there.size, bytes.size]).toEqual([["plan.png"], [], 0, 1]);
+  expect([pills(), c.sent(), c.files.here.size, bytes.size]).toEqual([["plan.png"], [], 0, 1]);
   await click("Create");
   // The workspace is on screen at once, and what was written stands in its chat, also on the disk.
   expect(h.open).toHaveBeenCalledExactlyOnceWith(chatKey());
@@ -1138,11 +1136,10 @@ it("sends files with the first message, from the box of its new chat, and keeps 
   expect(getFileAttachmentProgress(remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE }), sent.attachmentId)?.phase).toBe("saving");
   expect(retainedAttachmentSourceIds()).toEqual([kept!.sourceRecoveryId]);
   await arrive();
-  // Its bytes are checked beside this thread, which takes a moment more on a busy computer.
   await vi.waitFor(() => expect(sendingFrom(chatKey())).toBeUndefined());
   expect(c.saved).toEqual([{ do: "save", operationId: expect.any(String), text: "Look at this", files: [sent], modeId: null, modelId: null }]);
-  expect([[...c.files.there], c.bridge.queues.drafts.get(chatKey())]).toEqual([[[sent.attachmentId, "abc"]], undefined]);
-  // Nothing of it stays here.
+  expect([[...c.files.here], c.bridge.queues.drafts.get(chatKey())]).toEqual([[[sent.attachmentId, "abc"]], undefined]);
+  // Nothing of it stays unsealed.
   expect([createDrafts.size(), retainedAttachmentSourceIds(), bytes.size]).toEqual([0, [], 0]);
 });
 
@@ -1157,10 +1154,10 @@ it("has the files again after the app's end: on Create before there is a workspa
   expect(files).toEqual([{ attachmentId: expect.any(String), name: "plan.png", mimeType: "image/png", size: 3, sourceRecoveryId: expect.any(String) }]);
   await show();
   expect(pills()).toEqual(["plan.png"]);
-  c.files.refuses = "failed";
+  c.files.refuses = "no-space-here";
   await click("Create");
   // It didn't go, and says so. It stands in the box of the chat, where the person sends it again.
-  await vi.waitFor(() => expect(notice()).toEqual(["This file didn’t reach that computer. Send it again.", "Open"]));
+  await vi.waitFor(() => expect(notice()).toEqual(["There is no space left on this Mac. Make some room there, then try again.", "Open"]));
   expect(c.saved).toEqual([]);
   expect(c.bridge.queues.drafts.get(chatKey())?.files).toHaveLength(1);
   createDrafts.flush();
@@ -1176,7 +1173,7 @@ it("leaves the message with its files in the chat, unsent, when the person only 
   await show();
   await pick(file("plan.png"));
   await press("Enter", { altKey: true });
-  expect([c.saved, c.files.there.size, c.bridge.queues.drafts.get(chatKey())?.files?.map(row => row.name), sendingFrom(chatKey())]).toEqual([[], 0, ["plan.png"], undefined]);
+  expect([c.saved, c.files.here.size, c.bridge.queues.drafts.get(chatKey())?.files?.map(row => row.name), sendingFrom(chatKey())]).toEqual([[], 0, ["plan.png"], undefined]);
 });
 
 it("keeps a file that is added while it works for the next one", async () => {
@@ -1365,7 +1362,7 @@ it("puts an issue into the first message as a file, and begins where it would wi
   await vi.waitFor(() => expect(c.saved).toHaveLength(1));
   expect(begins()).toEqual({});
   expect(c.saved).toMatchObject([{ text: "Work on issue #28 first", files: [{ name: "issue-28.md" }, { name: "issue-12.md" }] }]);
-  expect([...c.files.there.values()][0]).toContain("# GitHub issue #28\n\nAcme/Web, open. Opened by mira");
+  expect([...c.files.here.values()][0]).toContain("# GitHub issue #28\n\nAcme/Web, open. Opened by mira");
 });
 
 it("swaps an issue after the person was away, and leaves their own file of the same name", async () => {
@@ -1576,4 +1573,28 @@ it("opens the menu of its own page for ⇧⌘N, and leaves a request for another
   await settle();
   expect(peekCreateFromSourceRequest()).toBeNull();
   expect(choices().map(row => row.textContent)).toEqual(["mainDefault", "release", "topic"]);
+});
+
+it.each([
+  { provider: "codex", count: 1, command: "/review" },
+  { provider: "claude", count: 7, command: "/init" },
+  { provider: "cursor", count: 8, command: "/ask" },
+])("offers only $provider text commands before the workspace exists", async ({ provider, count, command }) => {
+  Object.assign(Range.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
+  c.agents.splice(0, c.agents.length, agent(provider));
+  await show();
+  await write("@src");
+  expect(document.querySelector("[data-composer-suggestions]")).toBeNull();
+  await write("/");
+  await settle();
+  const options = [...document.querySelectorAll("[role=option]")];
+  expect(options).toHaveLength(count);
+  expect(options.map(row => row.textContent).join()).not.toMatch(/compact|visualize|restart|add-dir|house-style/);
+  await write(command);
+  await settle();
+  await press("Enter");
+  expect(prompt().value.trim()).toBe(command);
+  expect(c.saved).toHaveLength(0);
+  await press("Enter");
+  expect(c.saved).toMatchObject([{ text: expect.stringContaining(command) }]);
 });

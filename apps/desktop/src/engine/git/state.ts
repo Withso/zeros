@@ -55,6 +55,7 @@ import type {
   PrState,
 } from "./types";
 import { workspaceViewMode } from "./types";
+import { stopIndexRefreshes } from "./index-refresh";
 import { setManagedWorkspaceRootsForTesting } from "./workspace-ceiling";
 
 export const WORKSPACE_OWNERSHIP_META_KEY = "workspace.ownership.v1";
@@ -175,6 +176,7 @@ function open(): Database.Database {
 
 /** Close on app exit. Best-effort — closes the shared engine DB. */
 export function closeState(): void {
+  void stopIndexRefreshes();
   closeZerosDb();
 }
 
@@ -972,6 +974,18 @@ export function coerceLifecycleStatus(raw: unknown): WorkspaceStatus {
 // that don't deserve their own column (e.g. setup-script paths, last
 // known model id, list of recently-touched paths).
 // ──────────────────────────────────────────────────────────
+
+// Older apps understand a null setup_state. Only the current checkout's
+// restore id may start setup from a restore notification.
+export const SETUP_RESTORE_KEY = "setup.restore.v1";
+
+export function recordSetupStart(workspaceId: string, save: () => void): void {
+  const db = open();
+  db.transaction(() => {
+    save();
+    db.prepare("DELETE FROM workspace_meta WHERE workspace_id = ? AND key = ?").run(workspaceId, SETUP_RESTORE_KEY);
+  })();
+}
 
 export function setWorkspaceMeta(
   workspaceId: string,

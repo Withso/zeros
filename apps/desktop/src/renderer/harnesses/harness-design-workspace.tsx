@@ -86,7 +86,7 @@ const HARNESS_LAYER_COUNT = new URLSearchParams(window.location.search).has(
 const styleSourcesHarness = new URLSearchParams(window.location.search).has(
   "styleSources",
 );
-const HARNESS_STYLE_SOURCES: DesignWorkspaceSnapshotWire["styleSources"] = [
+const HARNESS_STYLE_SOURCES: NonNullable<DesignWorkspaceSnapshotWire["styleSources"]> = [
   {
     id: "app",
     title: "App tokens",
@@ -186,18 +186,19 @@ const themeVariablesHarness = new URLSearchParams(window.location.search).has(
 const numberTokenHarness = new URLSearchParams(window.location.search).has(
   "numberToken",
 );
-const DESIGN_TOKENS_HOME_SOURCE = `<!doctype html>
-<html>
-  <head>
-    <style data-zeros-layer-order="">@layer reset;</style>
-    <style data-zeros-style-source="app">
+const DESIGN_TOKENS_APP_STYLES = `
       @layer theme, utilities;
       @layer theme { :root { --primary-button-bg: darkslategray; --primary-button-fg: white; } }
       @layer utilities {
         .bg-primary-button-bg { background-color: var(--primary-button-bg); }
         .text-primary-button-fg { color: var(--primary-button-fg); }
       }
-    </style>
+`;
+const DESIGN_TOKENS_HOME_SOURCE = `<!doctype html>
+<html>
+  <head>
+    <style data-zeros-layer-order="">@layer reset;</style>
+    <style data-zeros-style-source="app">${DESIGN_TOKENS_APP_STYLES}</style>
     <style data-zeros-source="tokens.css">
       :root { --brand: rebeccapurple;${numberTokenHarness ? " --tracking: -1px;" : ""} }
       .title { color: var(--brand);${numberTokenHarness ? " letter-spacing: var(--tracking);" : ""} }
@@ -688,6 +689,7 @@ const pricingSource = componentOptionsHarness ? COMPONENT_OPTIONS_SOURCE : `<!do
 async function main() {
   const workbenchHarness = new URLSearchParams(location.search).has("workbench");
   const selectionReferencesHarness = new URLSearchParams(location.search).has("selectionReferences");
+  if (selectionReferencesHarness) delayedOperations.add("design.frame.delete");
   // Saved frame pictures are keyed by their Design directory.
   const picturesHarness = new URLSearchParams(location.search).has("pictures");
   const pagesHarness = new URLSearchParams(location.search).has("pages");
@@ -733,6 +735,7 @@ async function main() {
     ]),
   );
 
+  localStorage.setItem("zeros.internalFeatures", JSON.stringify({ newDesignTab: false, designGpuCanvas: false }));
   const React = await import("react");
   const WorkbenchPane = workbenchHarness ? (await import("../shell/workbench/workbench-pane")).WorkbenchPane : null;
   const ConversationPane = workbenchHarness ? (await import("../shell/conversation/conversation-pane")).ConversationPane : null;
@@ -949,7 +952,7 @@ async function main() {
     ...(styleOriginsHarness
       ? {
           styleSources: [
-            { ...HARNESS_STYLE_SOURCES![0]!, title: "App styles", kind: "tailwind", status: "ready" as const, messages: [], themes: [],
+            { ...HARNESS_STYLE_SOURCES[0]!, title: "App styles", kind: "tailwind", status: "ready" as const, messages: [], themes: [],
               tokens: [] },
           ],
           styleSourceErrors: [],
@@ -963,9 +966,9 @@ async function main() {
     ...(tokenPillsHarness
       ? {
           styleSources: [
-            { ...HARNESS_STYLE_SOURCES![0]!, title: "App styles", status: "ready" as const, messages: [], themes: [],
+            { ...HARNESS_STYLE_SOURCES[0]!, title: "App styles", status: "ready" as const, messages: [], themes: [],
               tokens: [{ name: "--surface", value: "gainsboro", themeValues: {} }] },
-            { ...HARNESS_STYLE_SOURCES![1]!, title: "Brand kit", status: "ready" as const, messages: [],
+            { ...HARNESS_STYLE_SOURCES[1]!, title: "Brand kit", status: "ready" as const, messages: [],
               tokens: [{ name: "--brand-accent", value: "rebeccapurple", themeValues: {} }] },
           ],
           styleSourceErrors: [],
@@ -980,7 +983,7 @@ async function main() {
       ? { styleSources: HARNESS_STYLE_SOURCES, styleSourceErrors: [] }
       : designTokensHarness
         ? {
-            styleSources: [{ ...HARNESS_STYLE_SOURCES![0]!, title: "App styles", status: "ready" as const, messages: [] }],
+            styleSources: [{ ...HARNESS_STYLE_SOURCES[0]!, title: "App styles", status: "ready" as const, messages: [] }],
             styleSourceErrors: [],
           }
         : {}),
@@ -1239,13 +1242,6 @@ async function main() {
       headingDetails,
       HOME_SOURCE_VERSION,
     );
-  if (new URLSearchParams(window.location.search).has("newDesignTab")) {
-    const { acceptOrganizationSnapshot } = await import("../features/team/team-store");
-    const { setInternalFeatureEnabled } = await import("../features/settings/internal-features");
-    acceptOrganizationSnapshot({ user: { id: "55555555-5555-4555-8555-555555555555", email: "fixture@example.test",
-      displayName: "Fixture", staffRole: "developer" }, organizations: [], teams: [] });
-    setInternalFeatureEnabled("newDesignTab", true);
-  }
   // The suites read the inspector, which the product keeps closed until asked.
   if (
     !new URLSearchParams(window.location.search).has("panelClosed") &&
@@ -1625,6 +1621,10 @@ async function main() {
         }
       }
       if (message.op === "file.read") {
+        if (designTokensHarness && message.params?.path === HARNESS_STYLE_SOURCES[0]!.path) {
+          return { type: "WORKSPACE_RESPONSE", result: { kind: "text", path: message.params.path,
+            bytes: DESIGN_TOKENS_APP_STYLES.length, content: DESIGN_TOKENS_APP_STYLES } };
+        }
         if (String(message.params?.path ?? "").startsWith("North One - Design/design-system/")) await harnessDesignSystemReadGate();
         const read = harnessDesignSystemRead(message.params?.path, harnessDesignSystemServed());
         if (read) return { type: "WORKSPACE_RESPONSE", result: read };
@@ -3201,9 +3201,18 @@ async function main() {
       }
       return { type: "WORKSPACE_RESPONSE", result: { ok: true } };
     };
+      // An offset that can resize a frame travels as a transaction. Let
+      // the shortcut fixture hold and observe that write just like a style edit.
+      const delay = (window as Window & { __zerosHarnessTransactionDelay?: number }).__zerosHarnessTransactionDelay;
+      const held = delay !== undefined && message.op === "design.transaction.apply";
       try {
+        if (held) {
+          designShortcutOperations.push("transaction:start");
+          await new Promise((resolve) => window.setTimeout(resolve, delay));
+        }
         return await respond(message);
       } finally {
+        if (held) designShortcutOperations.push("transaction:end");
         // Smokes wait for a layout save to settle, not merely to start.
         if (layoutGestureHarness && message.op === "design.transaction.apply")
           designShortcutOperations.push("transaction:end");
@@ -3281,7 +3290,7 @@ async function main() {
         documentKey: designFrameDocumentKey,
         resources: designRendererResources,
         previews: designFramePreviews,
-        measurement: measureContinuityHarness || layoutGestureHarness ? {
+        measurement: measureContinuityHarness || layoutGestureHarness || selectionReferencesHarness ? {
           engineDelayMs, retained: retainedContinuityHarness, requests: delayedRequests, runtime: useDesignRuntimeStore, commits: profilerCommits,
           snapshot: () => currentWorkspaceSnapshot,
           refresh: (id: string) => designWorkspaceSnapshotCache.invalidate(id),

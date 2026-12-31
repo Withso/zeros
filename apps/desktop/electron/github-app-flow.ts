@@ -7,13 +7,14 @@ import { hostedDevGithubReferencesEnabled,saveDevGithubReference,readDevGithubRe
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { GithubAccountConnectionSummary, GithubCredential } from "@zeros/protocol/github-auth";
 
+import { readGhCliCredential } from "../src/engine/git/github";
 import { channel, schemeForChannel, type Channel } from "../src/engine/runtime";
 import {
   getProductAccountIdForMain,
   getSessionUserForMain,
   getValidSessionForMain,
 } from "./ipc/commands/auth-session";
-import { emitEvent } from "./ipc/events";
+import { emitEvent, showMainWindow, tellWindow } from "./ipc/events";
 import {
   githubAuthMethodUnset,
   githubCredentialStore,
@@ -75,10 +76,10 @@ const ACCOUNT_SLOT_FILL_MIN_MS = 60_000;
 const CREDENTIAL_LOCK_STALE_MS = 60_000;
 const CREDENTIAL_LOCK_WAIT_MS = 65_000;
 
-/** GitHub tokens come from the Zeros account only on the Alpha channel, and only against a control plane that
+/** GitHub tokens can come from the Zeros account on Alpha and Stable against a control plane that
  *  offers them; everywhere else the legacy per-Mac pair is used unchanged. */
 export function githubAccountTokensChannelEnabled(current: Channel = channel()): boolean {
-  return current === "alpha";
+  return current === "alpha" || current === "stable";
 }
 let devRelay: GithubDevCallbackRelay | undefined;
 let devHandoff: GithubDevPendingHandoff | undefined;
@@ -90,7 +91,7 @@ function githubDevRelay(): GithubDevCallbackRelay {
 function githubDevHandoff(): GithubDevPendingHandoff {
   return (devHandoff ??= new GithubDevPendingHandoff(githubDevRelay(), callback => {
     void githubAppController().complete(callback).catch(() => {
-      emitEvent("github-app-error", { reason: "github_unavailable" });
+      tellWindow("github-app-error", { reason: "github_unavailable" }, { open: false });
     });
   }));
 }
@@ -342,7 +343,12 @@ function githubAppController(): GithubAppController {
       if (channel() === "dev") { githubDevHandoff().save(input); return; }
       setSecret(PENDING_ACCOUNT, JSON.stringify(input));
     },
-    consumePending,
+    consumePending(nonce) {
+      const pending = consumePending(nonce);
+      // Back from the browser: the window shows how it went. A link nobody waited for opens none.
+      if (pending.status === "consumed" || pending.status === "expired") showMainWindow();
+      return pending;
+    },
     discardPending,
     clearPending,
     openExternal: async (url) => {
@@ -355,10 +361,10 @@ function githubAppController(): GithubAppController {
     afterTransientRefreshFailure: (retryAfterMs) =>
       scheduleGithubAppRefresh(retryAfterMs),
     emitConnected(payload) {
-      emitEvent("github-app-connected", payload);
+      tellWindow("github-app-connected", payload, { open: false });
     },
     emitError(reason: GithubAppConnectionErrorReason) {
-      emitEvent("github-app-error", { reason });
+      tellWindow("github-app-error", { reason }, { open: false });
     },
     onAccountStatus: recordAccountStatus,
     adoptAttempts,
@@ -549,11 +555,17 @@ async function runAccountSync(): Promise<void> {
   }
   const ctl = githubAppController();
   const adopted = await ctl.adoptLegacyConnection();
-  const unset = githubAuthMethodUnset();
+  // Before account connections, a working CLI was the default even on Macs
+  // that never saved auth_method. Only an unused Mac can adopt automatically.
+  const unclaimed = () => getProductAccountIdForMain() === owner &&
+    githubAuthMethodUnset() && !githubCredentialStore.isExplicitlyDisconnected();
+  const connected = read.connected || adopted === "adopted" || adopted === "discarded";
   const selected = await githubCredentialStore.getSelectedMethod();
-  if ((read.connected || adopted === "adopted" || adopted === "discarded") && (unset || selected === "github-app")) {
+  const firstUse = connected && unclaimed() &&
+    await readGhCliCredential({ requireAnswer: true }).then(cli => !cli, () => false) && unclaimed();
+  if (connected && (firstUse || selected === "github-app") && getProductAccountIdForMain() === owner) {
     const credential = await ctl.useAccountConnection();
-    if (credential && unset && githubAuthMethodUnset() && getProductAccountIdForMain() === owner) {
+    if (credential && firstUse && unclaimed()) {
       await githubCredentialStore.setSelectedMethod("github-app").catch((error: unknown) => {
         console.warn(`[github] kept this Mac's method: ${error instanceof Error ? error.message : String(error)}`);
       });

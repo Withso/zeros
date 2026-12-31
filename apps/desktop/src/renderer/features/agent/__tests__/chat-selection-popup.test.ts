@@ -139,7 +139,7 @@ beforeAll(async () => {
     plugins: [{
       name: "boundaries",
       setup(builder) {
-        builder.onResolve({ filter: /primitives\/elements$/ }, (args) => ({ path: args.path, namespace: "fixture" }));
+        builder.onResolve({ filter: /primitives\/elements$|\/diagram-frame$/ }, (args) => ({ path: args.path, namespace: "fixture" }));
       builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: "export const toast = { error() {}, info() {}, warning() {} }; export const PromptInput = () => null; export const PromptInputBody = () => null; export const PromptInputToolbar = () => null; export const PromptInputTools = () => null; export const PromptInputSubmit = () => null;" }));
       },
     }],

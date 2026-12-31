@@ -11,7 +11,9 @@
 
 import type { AutoActionKind } from "../../features/agent/auto-action";
 import type { PrIslandActionKind } from "./pr-status";
-import { withRepositoryInstructions } from "./repository-prompt-text";
+import { publishInstruction } from "../../../../shared/fix-check-prompt";
+
+export { buildFixCheckPrompt, publishInstruction } from "../../../../shared/fix-check-prompt";
 
 export interface PrActionContext {
   commitOnly?: boolean;
@@ -32,16 +34,6 @@ export interface PrActionContext {
 export function forkNotice(fork: PrActionContext["fork"]): string {
   return fork
     ? ` Don't push: this pull request's branch ${fork.branch} is in ${fork.repository}, which Zeros can't push to, and pushing here would create a new branch in this repository instead.`
-    : "";
-}
-
-/** A continued workspace's own branch name differs from the branch it
- *  publishes to, so `git push origin HEAD` would publish the wrong one. */
-export function publishInstruction(publish: PrActionContext["publish"]): string {
-  // Quoted, and fully qualified so a same-named tag can't capture the push.
-  const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
-  return publish
-    ? ` This workspace publishes to ${publish.remote}/${publish.branch}: push with \`git push ${quote(publish.remote)} ${quote(`HEAD:refs/heads/${publish.branch}`)}\`.`
     : "";
 }
 
@@ -118,33 +110,6 @@ export function promptActionBubble(
 // These COMPOSE text that lands in the composer (ENQUEUE_COMPOSER_APPEND) —
 // the user reviews/edits and sends, so they read as a complete brief rather
 // than an auto-fired command.
-
-/** "Add to chat" on a FAILING check row — a fix-it brief with everything the
- *  agent needs to find the log and land a fix. */
-export function buildFixCheckPrompt(args: {
-  checkName: string;
-  prNumber: number;
-  branch: string;
-  detailsUrl: string | null;
-  /** The repository's Fix errors prompt, appended after the brief. */
-  instructions?: string;
-}): string {
-  const { checkName, prNumber, branch, detailsUrl } = args;
-  const job = detailsUrl?.match(
-    /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[?#]|$)/,
-  );
-  const logInstructions = job
-    ? `Read the failed job’s log with \`gh api repos/${job[1]}/${job[2]}/actions/jobs/${job[3]}/logs\`. This works while other jobs are still running.`
-    : `Open the failing check’s own log from its details page. Run \`gh pr checks ${prNumber}\` to find the check if needed.`;
-  return withRepositoryInstructions([
-    `The CI check \`${checkName}\` is failing on PR #${prNumber} (branch \`${branch}\`).`,
-    detailsUrl ? `Details: ${detailsUrl}` : null,
-    logInstructions,
-    "Fix the root cause, verify the fix locally (build/tests), and commit and push so the check re-runs.",
-  ]
-    .filter(Boolean)
-    .join(" "), args.instructions);
-}
 
 /** "Add to chat" on a review/comment card — quoted context the user can add
  *  instructions under. */

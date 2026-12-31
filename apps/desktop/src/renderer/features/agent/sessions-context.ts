@@ -146,6 +146,7 @@ export interface SessionsActions {
     /** Durable cloud journal committed and its bubble published; not HTTPS acceptance. */
     onCommitted?: () => void,
     admitEdit?: () => Promise<string>,
+    localResumeId?: string,
   ): Promise<void>;
   cancel(chatId: string): Promise<void>;
   /** Observe the original cloud command before an explicit Retry. False means
@@ -227,6 +228,7 @@ export interface SessionsActions {
    *  is the send order, so Local saves and the cloud hand-off keep it. A row
    *  that is already being delivered never moves. */
   reorderQueued(chatId: string, messageId: string, beforeId: string | null): boolean;
+  takeBackQueued(chatId: string, messageId: string, edit: boolean): void;
   getQueuedDraft(chatId: string, messageId: string): CloudQueuedDraft | undefined;
   /** Replace a still-pending queued send's payload in place (before it
    *  flushes). Updates both the queued bubble and the prompt that will be
@@ -243,8 +245,9 @@ export interface SessionsActions {
    *  supports steering, injects it into the running turn (AGENT_STEER) and
    *  promotes its bubble into the transcript; while idle (queue parked),
    *  flushes it out of FIFO order as a normal send. Resolves false when the
-   *  steer was refused/failed — the message then STAYS queued. */
-  steerQueued(chatId: string, messageId: string, explicit?: boolean, prepareAttachments?: (payload: import("./refresh-prompt-attachments").PromptAttachments) => Promise<import("./refresh-prompt-attachments").PromptAttachments>): Promise<boolean>;
+   *  steer was refused/failed — the message then STAYS queued. `sendNow`
+   *  false joins the turn without moving a command that Claude waits for. */
+  steerQueued(chatId: string, messageId: string, explicit?: boolean, prepareAttachments?: (payload: import("./refresh-prompt-attachments").PromptAttachments) => Promise<import("./refresh-prompt-attachments").PromptAttachments>, sendNow?: boolean): Promise<boolean>;
   /** The user has a queued message open for editing on screen: a turn that
    *  fails meanwhile leaves the queue in place. The message itself waits for
    *  as long as its edit is kept (queued-edits.ts), on screen or not. */

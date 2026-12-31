@@ -30,7 +30,7 @@ import { createStoppedPage } from "./main-window-stopped-page";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
 import { DESIGN_CAPTURE_RENDERER } from "./design-capture-batch";
 import { createDesignRecorder, designRecorderEnabled, designRecorderIdentity } from "./design-recorder";
-import { setDesignCaptureEnvironment } from "./sidecar";
+import { onEngineActivity, onFailedChecks, onLocalAgentNotice, setDesignCaptureEnvironment } from "./sidecar";
 import type { DesignCaptureService } from "../src/engine/design/capture-service";
 
 import {
@@ -76,9 +76,11 @@ import { installWorkspaceSync } from "./workspace-sync/install";
 import { registerIframeSessionCommands } from "./ipc/iframe-session";
 import { attachIframePageAsks } from "./ipc/iframe-page-asks";
 import { attachIframeFrameAsks } from "./ipc/iframe-frame-asks";
-import { registerIframePickerCommands } from "./ipc/iframe-picker";
+import { registerTabDownloadCommands } from "./ipc/tab-downloads";
+import { openLinkElsewhere, registerIframePickerCommands } from "./ipc/iframe-picker";
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
+import { cameFromHere } from "./elsewhere-frames";
 import { installIframeHeaderStripping } from "./iframe-headers";
 import { installLocalClones } from "./ipc/commands/local-clones";
 import { registerAllCommands } from "./ipc/commands";
@@ -102,7 +104,7 @@ import {
   getMainWindow,
   setMainWindow,
   setLocalNavigationWindowOpener,
-  openMainWindowForNavigation,
+  tellWindow,
   emitEvent,
   whenRendererReady,
 } from "./ipc/events";
@@ -127,21 +129,22 @@ import {
 } from "./sidecar";
 import { agentRuntimeCredits } from "./agent-runtime-versions";
 import { seedCloudWorkspaceDesktopCapabilityEnvironment } from "../src/engine/cloud-workspace-capability";
-import { installAppMenu } from "./menu";
+import { installAppMenu, setAppMenuSignedIn } from "./menu";
 import { appendLogRecord, flushLogStore, initLogStore } from "./log-store";
 import { setupContextMenu } from "./context-menu";
 import { installMediaSaveNotices } from "./media-saves";
 import { installDevToolsGuard } from "./devtools";
 import { installDevMainRestartCheck } from "./dev-main-restart";
 import { setupDeepLink } from "./deep-link";
+import { installSystemCertificates } from "./system-certificates";
 import { holdSingleInstanceLock } from "./single-instance-lock";
 import { chooseRendererProfile } from "./renderer-profile-location";
-import { setupUpdater } from "./updater";
+import { setUpdateAgentsWorking, setupUpdater } from "./updater";
 import {
   pushAgentControlAvailabilityToEngine,
   pushProviderCredentialsToEngine,
 } from "./sidecar";
-import { watchSecrets } from "./secret-store";
+import { SecretStoreReadError, watchSecrets } from "./secret-store";
 import { migrateLocalProviderSecrets } from "./local-provider-secrets";
 import { setTokenStore as setGithubTokenStore } from "../src/engine/git/github";
 import {
@@ -159,11 +162,13 @@ import {
 import {
   clearWorkOSSessionAfterServerRevocation,
   getAccessTokenReplacingForMain,
+  getProductAccountIdForMain,
   getSessionUserForMain,
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
-import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteQuestionsHeard, showRemoteNotices } from "./ipc/commands/remote-hosts";
+import { askForRemoteDownloads, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices, sweepRemotePages, tidyMessageFiles } from "./ipc/commands/remote-hosts";
+import { namePagesByPort } from "./remote-hosts/page-warnings";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
@@ -190,12 +195,15 @@ import { removeEmptyLegacyDesignFolder } from "./legacy-design-folder";
 import { CHANNELS, isChannel, type Channel } from "../src/engine/runtime";
 import { migrateElectronIdentity } from "./migrate-identity";
 import { installFileMediaProtocol, registerFileMediaProtocolPrivileges } from "./file-media-protocol";
+import { guardHtmlFrames } from "./html-frames";
+import { listenForAnnotateKey } from "./html-frame-keys";
 import { guardArtifactFrames, installArtifactProtocol, registerArtifactProtocolPrivileges } from "./artifact-protocol";
 import {
   installDesignProtocol,
   registerDesignProtocolPrivileges,
 } from "./design-protocol";
 import { browserErrorMessage } from "./browser/errors";
+import { installBrowserDownloads, type InstalledDownloads } from "./browser/install-downloads";
 import {
   startZerosBrowserService,
   type ZerosBrowserServiceHandle,
@@ -849,6 +857,7 @@ function setupLogFile(): void {
 }
 
 setupLogFile();
+installSystemCertificates();
 for (const line of rendererProfileDiagnostics.splice(0)) console.warn(`[Zeros] ${line}`);
 
 // Pinned to the Mac-app Vite port (see vite.config.ts). Must NOT be
@@ -862,6 +871,7 @@ const isDev = IS_DEV;
 const APP_DOCUMENT_URL = pathToFileURL(path.join(__dirname, "..", "dist", "index.html")).href;
 const appDocument = appDocumentPolicy({ ...(isDev ? { devUrl: DEV_URL } : {}), documentUrl: APP_DOCUMENT_URL });
 const isAppDocumentUrl = appDocument.isDocument;
+let browserDownloads: InstalledDownloads | null = null;
 
 function markTranscriptBenchmarkWindowShown(): void {
   if (!transcriptPaintBenchmarkMode) return;
@@ -974,6 +984,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
     return { action: "deny" };
   });
   guardArtifactFrames(win.webContents);
+  guardHtmlFrames(win.webContents, frameName => emitEvent("html-frame-left", { frameName }));
   win.webContents.on("will-navigate", (event, url) => {
     // Allow only the app's own document (dev server / packaged file://).
     if (isAppDocumentUrl(url)) return;
@@ -1003,7 +1014,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
     ].join("; ");
   // Electron retains only the last response listener: compose both policies.
   installIframeHeaderStripping(win.webContents.session, IS_PACKAGED
-    ? { url: APP_DOCUMENT_URL, webContentsId: win.webContents.id, csp: CSP } : undefined);
+    ? { url: APP_DOCUMENT_URL, webContentsId: win.webContents.id, csp: CSP } : undefined, cameFromHere);
 
   // DevTools policy. Packaged builds USED to force-close DevTools on the same
   // tick it opened, which is why ⌥⌘I flickered and did nothing in Alpha
@@ -1014,6 +1025,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   installDevToolsGuard(win);
 
   guardWindowKeys(win);
+  listenForAnnotateKey(win);
 
   // Both reject when the load fails or its page crashes; did-fail-load and render-process-gone say so.
   const loadApp = () => {
@@ -1136,8 +1148,8 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
 
   // Right-click menu; links that resolve back into the app document get no
   // link actions. Identical in dev and prod.
-  setupContextMenu(win, { isAppUrl: isAppDocumentUrl });
-  installMediaSaveNotices(win);
+  setupContextMenu(win, { isAppUrl: isAppDocumentUrl, openElsewhere: openLinkElsewhere });
+  installMediaSaveNotices(win, (item, contents, frame) => browserDownloads?.tabs.isAppDownload(item, contents, frame) ?? true);
 
   return win;
 }
@@ -1219,12 +1231,24 @@ app.whenReady().then(async () => {
     }
   }
   setupDockBrand();
+  namePagesByPort();
+  sweepRemotePages();
 
   setGithubTokenStore(githubSelectedTokenStore);
 
   // Install the native app menu (File > Open Folder, Edit, View, etc).
   // Safe to call before the window exists — macOS associates the
   // menu with the app, not a specific window.
+  function syncAppMenuSession(): void {
+    if (IS_LOCAL_DEVELOPMENT) return;
+    try {
+      setAppMenuSignedIn(getSessionUserForMain() !== null);
+    } catch (error) {
+      if (!(error instanceof SecretStoreReadError)) throw error;
+      setAppMenuSignedIn(false);
+    }
+  }
+  syncAppMenuSession();
   installAppMenu();
 
   // macOS "About Zeros" panel — drop the legacy copyright line, which carried
@@ -1241,9 +1265,16 @@ app.whenReady().then(async () => {
   installLocalClones(path.join(app.getPath("userData"), "clone-staging"), powerMonitor);
   registerAllCommands();
   const keepAwake = installKeepAwake();
+  onEngineActivity(agents => {
+    keepAwake.engineActivity(agents?.needsKeepAwake ?? false);
+    setUpdateAgentsWorking((agents?.count ?? 0) > 0);
+  });
   installQuitConfirm(profileOwnerStop(), () => engineAgents()?.count ?? 0);
   const notifyUser = installNotifyUser();
   showRemoteNotices(notifyUser.remote);
+  onFailedChecks(notifyUser.failedChecks);
+  onLocalAgentNotice(notifyUser.localAgent);
+  tidyMessageFiles();
   const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event), approvals: remoteQuestionsHeard });
   // Running commands end with their process groups; the journal reports them as interrupted next start.
   const workspaceSync = installWorkspaceSync(localCommands);
@@ -1278,14 +1309,17 @@ app.whenReady().then(async () => {
       throw new Error("Invalid Zeros browser confirmation response.");
     }
     return (
-      browserService?.respondToConfirmation(confirmationId, decision) ?? false
+      browserService?.respondToConfirmation(
+        confirmationId,
+        decision,
+        typeof args.label === "string" ? args.label : undefined,
+      ) ?? false
     );
   });
-  // PATH repair and engine startup are critical background work, not a window
-  // creation prerequisite. Register a spawn barrier so the child still inherits
-  // the repaired PATH, then start the single-flight boot before loading the UI.
-  // get_engine_port awaits this same promise; no renderer ever guesses a port.
+  // A saved tool path is enough for GitHub initialization and engine boot.
+  // The sidecar forwards this launch's complete result on its private pipe.
   const shellPathReady = hydrateShellPath({
+    cacheDir: path.join(app.getPath("userData"), "shell-paths"),
     development: runningDev && !IS_PACKAGED,
     localDevelopment: IS_LOCAL_DEVELOPMENT,
   });
@@ -1354,8 +1388,11 @@ app.whenReady().then(async () => {
     },
   });
   app.once("will-quit", () => agentControlBar.disposeAll());
+  const artifactRoot = path.join(zerosDataDir(), "browser-artifacts");
+  const pageDownloads = browserDownloads = installBrowserDownloads({ artifactRoot, isAppUrl: isAppDocumentUrl });
+  askForRemoteDownloads(pageDownloads.tabs);
   const browserReady = startZerosBrowserService({
-    artifactRoot: path.join(zerosDataDir(), "browser-artifacts"),
+    artifactRoot,
     isTrustedSurfaceAvailable: () => getMainWindow() !== null,
     agentControl: agentControlBar,
     zerosBrowserAvailable: () => agentControlAvailability().zerosBrowser,
@@ -1383,7 +1420,8 @@ app.whenReady().then(async () => {
         emitEvent("browser-confirmation-request", request);
       });
     },
-    downloadsDir: () => app.getPath("downloads"),
+    downloads: pageDownloads.downloads,
+    downloadClicks: pageDownloads.clicks,
     onSessionNotice: (notice) => {
       const noticeWindow = getMainWindow();
       const noticeEpoch = browserRendererEpoch;
@@ -1957,8 +1995,7 @@ app.whenReady().then(async () => {
         return notification;
       },
       open(binding) {
-        openMainWindowForNavigation();
-        void whenRendererReady().then(() => emitEvent("open-account-sessions", binding));
+        tellWindow("open-account-sessions", binding);
       },
     });
     const authSecurityMonitor = new WorkOSDesktopSecurityMonitor({
@@ -1989,12 +2026,15 @@ app.whenReady().then(async () => {
     const onAuthWindowFocus = () => {
       void authSecurityMonitor.revalidate("focus");
     };
+    const onSuspend = () => remoteHostsSleeping(true);
     const onAuthResume = () => {
+      remoteHostsSleeping(false);
       accountStreamResumed();
       void authSecurityMonitor.revalidate("resume");
       remoteHostsReachable();
     };
     app.on("browser-window-focus", onAuthWindowFocus);
+    powerMonitor.on("suspend", onSuspend);
     powerMonitor.on("resume", onAuthResume);
     const onLock = () => remoteHostsLocked(true);
     const onUnlock = () => { remoteHostsLocked(false); onAuthResume(); };
@@ -2002,6 +2042,7 @@ app.whenReady().then(async () => {
     powerMonitor.on("unlock-screen", onUnlock);
 
     const disposeGithubSessionSync = onMainAuthSessionChanged(async () => {
+      syncAppMenuSession();
       signInNotices.sessionChanged();
       accountStreamSessionChanged();
       emitEvent("auth-store-changed", {});
@@ -2024,6 +2065,7 @@ app.whenReady().then(async () => {
       disposeGithubSessionSync();
       signInNotices.clear();
       app.off("browser-window-focus", onAuthWindowFocus);
+      powerMonitor.off("suspend", onSuspend);
       powerMonitor.off("resume", onAuthResume);
       powerMonitor.off("lock-screen", onLock);
       powerMonitor.off("unlock-screen", onUnlock);
@@ -2109,6 +2151,7 @@ app.whenReady().then(async () => {
         void pushProviderCredentialsToEngine().catch(() => {});
       }
       if (changedAccounts.includes("auth-session:tokens")) {
+        syncAppMenuSession();
         emitEvent("auth-store-changed", {});
         void pushGithubCredentialToEngine();
         void scheduleGithubAppRefresh();
@@ -2125,12 +2168,16 @@ app.whenReady().then(async () => {
   // separate isolated WebContentsView service registered above.
   registerIframeSessionCommands({ mainWindow: win });
   attachIframePageAsks(win, isAppDocumentUrl);
-  registerBrowserPreviewWindowCommands({ mainWindow: win, isAppUrl: isAppDocumentUrl });
+  registerTabDownloadCommands({ mainWindow: win, ...pageDownloads });
+  registerBrowserPreviewWindowCommands({
+    mainWindow: win, isAppUrl: isAppDocumentUrl,
+    onOpened: (contents) => pageDownloads.tabs.watchWindow(contents), onSend: (contents) => pageDownloads.tabs.send(contents),
+  });
   registerBrowserFrameDevToolsCommand({ mainWindow: win });
   // Element picker — install/uninstall via
   // WebFrameMain.executeJavaScript + main-window region capture
   // for the picker chip's element thumbnail.
-  registerIframePickerCommands({ mainWindow: win });
+  registerIframePickerCommands({ mainWindow: win, account: getProductAccountIdForMain, onSend: (name) => pageDownloads.tabs.send(name) });
 
   // Dock activation and a Local chat/workspace link use the same window
   // lifecycle. Other windows (e.g. detached DevTools) are not the app window.
@@ -2155,18 +2202,23 @@ app.whenReady().then(async () => {
     });
     registerIframeSessionCommands({ mainWindow: next });
     attachIframePageAsks(next, isAppDocumentUrl);
-    registerBrowserPreviewWindowCommands({ mainWindow: next, isAppUrl: isAppDocumentUrl });
+    registerTabDownloadCommands({ mainWindow: next, ...pageDownloads });
+    registerBrowserPreviewWindowCommands({
+      mainWindow: next, isAppUrl: isAppDocumentUrl,
+      onOpened: (contents) => pageDownloads.tabs.watchWindow(contents), onSend: (contents) => pageDownloads.tabs.send(contents),
+    });
     registerBrowserFrameDevToolsCommand({ mainWindow: next });
-    registerIframePickerCommands({ mainWindow: next });
+    registerIframePickerCommands({ mainWindow: next, account: getProductAccountIdForMain, onSend: (name) => pageDownloads.tabs.send(name) });
     return next;
   };
   app.on("activate", () => { ensureMainWindow(); });
   setLocalNavigationWindowOpener(() => {
     const target = ensureMainWindow();
-    if (!target) return;
+    if (!target) return false;
     if (target.isMinimized()) target.restore();
     target.show();
     target.focus();
+    return true;
   });
 });
 

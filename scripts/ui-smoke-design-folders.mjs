@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The folder menu of the new Design tab (a staff switch, off by default): a new
+// The folder menu of the new Design tab: a new
 // folder, another name for one, hiding one and showing it again.
 // DESIGN_FOLDERS_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
@@ -182,5 +182,6 @@ export async function runDesignFoldersSmoke({ page, check }) {
   await open("folders");
   await trigger.click();
   await expect(line("Playground")).toBeVisible();
-  check("today's tab keeps its list as it is", await line("New folder…").count() === 0);
+  await expect(line("New folder…")).toBeVisible();
+  check("Folder creation follows engine support without an opt-in", true);
 }

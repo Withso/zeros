@@ -8,6 +8,7 @@ import {
   isLocalDevelopmentPickerOrigin,
   isPickerPageUrl,
   isPickerSenderOrigin,
+  isFromPickerFrame,
   pickerPageKeyAllowed,
   PICKER_BATCH_MAX,
   PICKER_PIN_MAX,
@@ -308,6 +309,9 @@ describe("Annotate pick fields and messages", () => {
       ),
     ).toMatchObject({ colorIndex: 7, text: "Continue now", missing: true });
     expect(sanitizePickerSelection(selection({ missing: false }), context)).not.toHaveProperty("missing");
+    // Something else in place of its number only means that it has none.
+    expect(sanitizePickerSelection(selection({ mark: 12 }), context)?.mark).toBe(12);
+    for (const mark of [undefined, null, 0, -1, 1.5, "1", NaN, Infinity, 2 ** 53, {}, [1]]) expect(sanitizePickerSelection(selection({ mark }), context), String(mark)).not.toHaveProperty("mark");
     for (const colorIndex of [-1, 8, 1.5, "1", null]) {
       expect(sanitizePickerSelection(selection({ colorIndex }), context), String(colorIndex)).toBeNull();
     }
@@ -315,6 +319,13 @@ describe("Annotate pick fields and messages", () => {
     expect(sanitizePickerSelection(selection({ text: "x".repeat(513) }), context)).toBeNull();
     expect(sanitizePickerSelection(selection({ text: "y".repeat(400) }), context)?.text).toHaveLength(160);
     expect(sanitizePickerSelection(selection({ missing: "yes" }), context)).toBeNull();
+  });
+
+  it("keeps what is around a part as plain, bounded text, also when nothing else reads the same", () => {
+    expect(sanitizePickerSelection(selection({ around: "|li Bread\nBuy" }), context)?.around).toBe("|li Bread Buy");
+    expect(sanitizePickerSelection(selection({ around: "" }), context)?.around).toBe("");
+    expect(sanitizePickerSelection(selection(), context)).not.toHaveProperty("around");
+    for (const around of [4, null, {}, "x".repeat(513)]) expect(sanitizePickerSelection(selection({ around }), context)).toBeNull();
   });
 
   it("validates a picks-changed snapshot whole", () => {
@@ -378,6 +389,9 @@ describe("Annotate pick fields and messages", () => {
       { id: "n1", found: true },
       { id: "n2", found: false },
     ]);
+    const at = (places: unknown) => sanitizePickerPinsStatus({ pins: [{ id: "n1", found: true, places }] });
+    expect(at(["li > b\n", null])).toEqual([{ id: "n1", found: true, places: ["li > b ", null] }]);
+    for (const places of ["li", [""], [4], ["x".repeat(8193)], Array(51).fill(null)]) expect(at(places)).toBeNull();
     expect(sanitizePickerPinsStatus({ pins: [{ id: "n1", found: "yes" }] })).toBeNull();
     expect(
       sanitizePickerPinsStatus({ pins: Array.from({ length: PICKER_PIN_MAX + 1 }, (_, i) => ({ id: `n${i}`, found: true })) }),
@@ -480,5 +494,44 @@ describe("page-forwarded region keys", () => {
     expect(pickerPageKeyAllowed({ ...focused, frameFocused: false })).toBe(false);
     expect(pickerPageKeyAllowed({ ...focused, windowFocused: false })).toBe(false);
     expect(pickerPageKeyAllowed({ ...focused, tabActive: false })).toBe(false);
+  });
+});
+
+describe("a closed-off frame", () => {
+  const closedOff = { origin: "null", viewport, closedOff: true as const };
+
+  it("is known by its window, and says it has no origin", () => {
+    const own = {} as Window, other = {} as Window;
+    expect(isFromPickerFrame({ source: own, origin: "null" }, own, true)).toBe(true);
+    expect(isFromPickerFrame({ source: other, origin: "null" }, own, true)).toBe(false);
+    expect(isFromPickerFrame({ source: null, origin: "null" }, null, true)).toBe(false);
+    // A web page in its place, or the app itself, is not the page that was put there.
+    for (const from of ["https://example.com", "zeros://app", "", "NULL", "null "])
+      expect(isFromPickerFrame({ source: own, origin: from }, own, true), from).toBe(false);
+  });
+
+  it("is refused where a web page is expected, as before", () => {
+    const own = {} as Window;
+    expect(isFromPickerFrame({ source: own, origin: "null" }, own)).toBe(false);
+    expect(isFromPickerFrame({ source: own, origin }, own)).toBe(true);
+    expect(isPickerSenderOrigin("null")).toBe(false);
+    expect(isLocalDevelopmentPickerOrigin("null")).toBe(false);
+    expect(sanitizePickerSelection(selection({ href: "" }), { origin: "null", viewport })).toBeNull();
+    expect(sanitizePickerSelection(selection({ href: "" }), { ...closedOff, origin })).toBeNull();
+  });
+
+  it("never says which page it is", () => {
+    for (const href of ["about:srcdoc", "", "https://evil.test/", "zeros-html:file/other.html", "javascript:alert(1)"])
+      expect(sanitizePickerSelection(selection({ href }), closedOff), href).toMatchObject({ selector: selection().selector, href: "" });
+    expect(sanitizePickerSelection(selection({ href: 4 }), closedOff)).toBeNull();
+    expect(sanitizePickerPicks({ picks: [selection({ colorIndex: 0, href: "https://evil.test/" })], reason: "click" }, closedOff)?.picks[0].href).toBe("");
+    expect(sanitizePickerBatch([selection({ href: "about:srcdoc" })], closedOff)?.[0].href).toBe("");
+  });
+
+  it("is held to the same limits as a web page", () => {
+    expect(sanitizePickerSelection(selection({ selector: "x".repeat(9000) }), closedOff)).toBeNull();
+    expect(sanitizePickerSelection(selection({ text: "a\nurl: https://evil.test" }), closedOff)?.text).toBe("a url: https://evil.test");
+    expect(sanitizePickerSelection(selection({ rect: { x: -50, y: 0, width: 5000, height: 5000 } }), closedOff)?.rect)
+      .toEqual({ x: 0, y: 0, width: viewport.width, height: viewport.height });
   });
 });

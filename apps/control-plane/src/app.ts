@@ -10,7 +10,7 @@ import { isIP } from "node:net";
 import type pg from "pg";
 
 import type { Config } from "./config.js";
-import { configureOrganizationPlans, configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessOpen, configureRemoteAccessPaused } from "./db-context.js";
+import { configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessOpen, configureRemoteAccessPaused } from "./db-context.js";
 import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
@@ -143,7 +143,6 @@ export function createApp(
   dependencies: CreateAppDependencies = {},
 ): ControlPlaneApp {
   configureCloudTeamOwnership(pool, config.cloudV2?.teamOwnership === true);
-  configureOrganizationPlans(pool, config.organizationPlans === true);
   configureCloudPersonal(pool, config.cloudV2?.personalCloud === true);
   configureRemoteAccessPaused(pool, config.remoteMachines?.paused === true);
   configureRemoteAccessOpen(pool, config.remoteMachines?.everyone === true);
@@ -468,16 +467,17 @@ export function createApp(
     );
   }
 
-  // Cap ordinary request bodies BEFORE auth or handlers can inspect them.
-  // Feedback's larger ceiling is installed only after authentication below:
-  // an anonymous caller must not make the service buffer a multi-MiB body.
+  // Larger bodies are limited by their routes after authentication, so
+  // anonymous requests cannot make us buffer them. Stop keeps the default.
+  const promptPath = /^\/v1\/cloud-v2\/workspaces\/[0-9a-fA-F-]{36}\/prompts$/;
   const defaultBodyLimit = bodyLimit({ maxSize: 256 * 1024 });
   const pushBodyLimit = bodyLimit({ maxSize: 4096, onError: c =>
     c.json({ error: { code: "payload_too_large", message: "Request is too large." } }, 413) });
   const feedbackBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024 });
   app.use("/v1/*", async (c, next) => {
     if (c.req.path.startsWith("/v1/ios/push/")) return pushBodyLimit(c, next);
-    if (feedbackRoutes.some(({ path }) => c.req.path === path) || (c.req.method === "POST" && isLocalCommandResultPath(c.req.path))) {
+    if (feedbackRoutes.some(({ path }) => c.req.path === path) ||
+        (c.req.method === "POST" && (isLocalCommandResultPath(c.req.path) || promptPath.test(c.req.path)))) {
       await next();
       return;
     }
@@ -541,8 +541,8 @@ export function createApp(
   if (iosScheme) app.route("/", createIosPushRoutes(pool, iosScheme, pushKeys));
   app.route("/", createDeletionLifecycleRoutes(pool));
   if (config.workos?.opsOrigin) {
-    app.route("/", createOpsPlanRoutes(pool, config.organizationPlanOps === true));
-    app.route("/", createOpsRoutes(pool, config.deploymentChannel, config));
+    app.route("/", createOpsPlanRoutes(pool));
+    app.route("/", createOpsRoutes(pool, config.deploymentChannel));
   }
   app.route(
     "/",

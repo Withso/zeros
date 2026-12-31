@@ -22,6 +22,10 @@ const { Emitter, mocks } = vi.hoisted(() => {
       commands: new Map<string, (args: Record<string, unknown>, event: unknown) => unknown>(),
       created: [] as Array<{ options: Record<string, unknown>; win: unknown }>,
       openExternal: vi.fn(async () => undefined),
+      session: {
+        resolveProxy: async () => "DIRECT",
+        resolveHost: async (name: string) => ({ endpoints: [{ address: name.startsWith("this-mac.") ? "127.0.0.1" : "93.184.215.14", family: "ipv4" }] }),
+      },
     },
   };
 });
@@ -35,6 +39,8 @@ vi.mock("../ipc/router", () => ({
 vi.mock("electron", () => {
   class FakeContents extends Emitter {
     readonly pid = 600 + mocks.created.length;
+    readonly id = this.pid;
+    readonly session = mocks.session;
     destroyed = false;
     url = "";
     windowOpenHandler: ((details: { url: string }) => { action: string }) | null = null;
@@ -76,6 +82,7 @@ vi.mock("electron", () => {
   const display = { workArea: { x: 0, y: 0, width: 1440, height: 900 } };
   return {
     BrowserWindow: FakeWindow,
+    webFrameMain: { fromId: () => null },
     screen: {
       getDisplayMatching: () => display,
       getPrimaryDisplay: () => display,
@@ -109,7 +116,7 @@ interface TestWindow extends Emitter {
   destroyed: boolean;
 }
 
-const mainSession = { id: "default-session" };
+const mainSession = mocks.session;
 const mainFrame = { id: "main-frame" };
 
 function makeMainWindow() {
@@ -121,6 +128,7 @@ function makeMainWindow() {
 }
 
 let main = makeMainWindow();
+let sent: unknown[] = [];
 
 function invoke(args: Record<string, unknown>, event?: unknown) {
   const handler = mocks.commands.get("browser:open-window");
@@ -143,8 +151,10 @@ beforeEach(() => {
   mocks.commands.clear();
   mocks.openExternal.mockClear();
   main = makeMainWindow();
+  sent = [];
   registerBrowserPreviewWindowCommands({
     mainWindow: main as never,
+    onSend: (contents) => sent.push(contents),
     isAppUrl: (url) => url.startsWith("http://localhost:5193"),
   });
 });
@@ -246,8 +256,10 @@ describe("browser:open-window windows", () => {
     expect(mocks.created).toHaveLength(1);
     expect(win.loadURL).toHaveBeenCalledTimes(1);
     expect(win.focus).toHaveBeenCalled();
+    expect(sent).toEqual([]);
     invoke({ key: "zeros-browser-tab-1", url: "https://example.com/docs" });
     expect(win.loadURL).toHaveBeenLastCalledWith("https://example.com/docs");
+    expect(sent).toEqual([win.webContents]);
     invoke({ key: "zeros-browser-tab-2", url: "https://example.com/" });
     expect(mocks.created).toHaveLength(2);
   });
@@ -344,13 +356,14 @@ describe("browser:open-window navigation and popup policy", () => {
   });
 });
 
-describe("browser:open-window cloud previews", () => {
+describe("browser:open-window workspaces elsewhere", () => {
   const scope = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  const remoteScope = "remote://aaaaaaaa-1111-4111-8111-111111111111/bbbbbbbb-2222-4222-8222-222222222222";
 
   it.each(["http://localhost:3000/", "http://127.0.0.1:5173/app", "http://[::1]:8080/", "http://app.localhost/"])(
     "refuses a cloud workspace's logical loopback URL %s",
-    (url) => {
-      expect(invoke({ key: "zeros-browser-tab-1", url, scope })).toEqual({
+    async (url) => {
+      expect(await invoke({ key: "zeros-browser-tab-1", url, scope })).toEqual({
         ok: false,
         reason: "cloud-preview-unsupported",
       });
@@ -358,11 +371,75 @@ describe("browser:open-window cloud previews", () => {
     },
   );
 
-  it("opens external sites from cloud workspaces and loopback URLs from Local workspaces", () => {
-    expect(invoke({ key: "zeros-browser-tab-1", url: "https://www.apple.com/in/", scope })).toMatchObject({ ok: true });
+  it("opens external sites from cloud workspaces and loopback URLs from Local workspaces", async () => {
+    expect(await invoke({ key: "zeros-browser-tab-1", url: "https://www.apple.com/in/", scope })).toMatchObject({ ok: true });
     expect(invoke({ key: "zeros-browser-tab-2", url: "http://localhost:3000/", scope: "/Users/me/project" })).toMatchObject({
       ok: true,
     });
+  });
+
+  it.each([
+    "http://localhost:3000/", "http://127.0.0.1:5173/app", "http://[::1]:8080/", "http://app.localhost/",
+    "http://localhost.:3000/", "http://0.0.0.0:3000/", "http://[::]:3000/", "http://[::ffff:127.0.0.1]:3000/",
+  ])("refuses %s from a workspace on another computer", async (url) => {
+    for (const scope of [remoteScope, remoteScope.toUpperCase(), `${remoteScope}/packages/app`]) {
+      expect(await invoke({ key: "zeros-browser-tab-1", url, scope }), scope).toEqual({ ok: false, reason: "cloud-preview-unsupported" });
+    }
+    expect(mocks.created).toHaveLength(0);
+  });
+
+  it.each([["a cloud", scope], ["another computer's", remoteScope]])(
+    "keeps a window of %s workspace away from this computer's own pages",
+    async (_name, from) => {
+      expect(await invoke({ key: "zeros-browser-tab-1", url: "https://example.com/", scope: from })).toMatchObject({ ok: true });
+      const contents = lastWindow().webContents;
+      for (const name of ["will-frame-navigate", "will-redirect"]) {
+        for (const isMainFrame of [true, false]) {
+          const local = navigationEvent("http://localhost:3000/", isMainFrame);
+          contents.emit(name, local);
+          expect(local.preventDefault, name).toHaveBeenCalledTimes(1);
+          const site = navigationEvent("https://example.org/", isMainFrame);
+          contents.emit(name, site);
+          expect(site.preventDefault, name).not.toHaveBeenCalled();
+        }
+      }
+      expect(contents.windowOpenHandler!({ url: "http://localhost:3000/" })).toEqual({ action: "deny" });
+      expect(mocks.openExternal).not.toHaveBeenCalled();
+      // Nor to one that only goes by another name.
+      contents.windowOpenHandler!({ url: "http://this-mac.example:3000/" });
+      contents.windowOpenHandler!({ url: "https://example.org/" });
+      await vi.waitFor(() => expect(mocks.openExternal).toHaveBeenCalled());
+      expect(mocks.openExternal.mock.calls).toEqual([["https://example.org/"]]);
+    },
+  );
+
+  it("lets a Local workspace's window go to this computer's pages, and follows the workspace that asked last", async () => {
+    invoke({ key: "zeros-browser-tab-1", url: "https://example.com/", scope: "/Users/me/project" });
+    const contents = lastWindow().webContents;
+    const goes = () => {
+      const event = navigationEvent("http://localhost:3000/");
+      contents.emit("will-frame-navigate", event);
+      return event.preventDefault.mock.calls.length === 0;
+    };
+    expect(goes()).toBe(true);
+    contents.windowOpenHandler!({ url: "http://localhost:3000/" });
+    expect(mocks.openExternal).toHaveBeenCalledTimes(1);
+    expect(await invoke({ key: "zeros-browser-tab-1", url: "https://example.com/", scope: remoteScope })).toEqual({ ok: true, reused: true });
+    expect(goes()).toBe(false);
+  });
+
+  it("opens no window for a name that leads to this computer, and tells the same", async () => {
+    const url = "http://this-mac.example:3000/";
+    for (const from of [scope, remoteScope]) expect(await invoke({ key: "zeros-browser-tab-1", url, scope: from })).toEqual({ ok: false, reason: "cloud-preview-unsupported" });
+    expect(mocks.created).toHaveLength(0);
+    expect(invoke({ key: "zeros-browser-tab-1", url, scope: "/Users/me/project" })).toEqual({ ok: true, reused: false });
+  });
+
+  it("opens nothing once the app window went away meanwhile", async () => {
+    const opening = invoke({ key: "zeros-browser-tab-1", url: "https://example.com/", scope });
+    main.emit("closed");
+    expect(await opening).toEqual({ ok: false, reason: "unavailable" });
+    expect(mocks.created).toHaveLength(0);
   });
 
   it("never loads or navigates into an admitted volatile preview origin", () => {

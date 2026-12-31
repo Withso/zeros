@@ -408,6 +408,7 @@ describe("Cloud workspace details", () => {
     expect(costRow()).toBeNull();
     expect(costRow({ totalUsd: 1.234, estimated: false })).toEqual(["Agent cost", "$1.23"]);
     expect(costRow({ totalUsd: 0.4, estimated: true })).toEqual(["Agent cost", "$0.40 · estimated"]);
+    expect(costRow({ totalUsd: 0.001, estimated: true })).toEqual(["Agent cost", "&lt;$0.01 · estimated"]);
     expect(costRow({ totalUsd: 0, estimated: false })).toEqual(["Agent cost", "$0.00"]);
   });
 

@@ -8,7 +8,7 @@ vi.mock("../settings", () => ({
 vi.mock("../runtime", () => ({ isNativeRuntime: () => true, nativeInvoke: store.invoke }));
 vi.mock("../app", () => ({ canOpenPathLocally: () => true, openInTerminal: vi.fn(), revealInFinder: vi.fn() }));
 
-import { ensureDetectedOpenApps, getDetectedOpenApps } from "../open-apps";
+import { ensureDetectedOpenApps, getDetectedOpenApps, getOpenInDefaultId, resolveOpenInDefault } from "../open-apps";
 
 const finder = { id: "finder", name: "Finder", kind: "system", iconDataUrl: null };
 const iterm = { id: "iterm", name: "iTerm", kind: "ide", iconDataUrl: null };
@@ -32,9 +32,15 @@ it("probes a cold cache", async () => {
   expect(store.invoke).toHaveBeenCalledExactlyOnceWith("detect_open_apps");
 });
 
-it("refreshes a revision 2 cache", async () => {
-  store.settings.set("open-in-detected-apps", [finder]);
-  store.settings.set("open-in-detected-registry", 2);
+it.each([2, 3])("refreshes a revision %i cache once and keeps the saved editor", async revision => {
+  const editor = { id: "cursor", name: "Cursor", kind: "ide", iconDataUrl: null };
+  const renamed = { ...editor, name: "Grok Build" };
+  store.settings.set("open-in-detected-apps", [finder, editor]);
+  store.settings.set("open-in-default-app", editor.id);
+  store.settings.set("open-in-detected-registry", revision);
+  store.invoke.mockResolvedValueOnce([finder, renamed]);
   await ensureDetectedOpenApps();
-  expect(store.settings.get("open-in-detected-registry")).toBe(3);
+  await ensureDetectedOpenApps();
+  expect(store.invoke).toHaveBeenCalledExactlyOnceWith("detect_open_apps");
+  expect(resolveOpenInDefault(getDetectedOpenApps(), getOpenInDefaultId())).toEqual(renamed);
 });

@@ -9,6 +9,8 @@ vi.mock("@xterm/xterm", () => ({ Terminal: class {
   options = {}; rows = 24; cols = 80;
   constructor(options: { convertEol?: boolean }) { screen.convertEol = options.convertEol; }
   loadAddon() {} open() {} refresh() {} dispose() {}
+  parser = { registerOscHandler: () => ({ dispose() {} }) }; element = undefined;
+  hasSelection() { return false; } onSelectionChange() { return { dispose() {} }; }
   reset() { screen.resets++; screen.text = ""; }
   write(chunk: string) { screen.writes.push(chunk); screen.text += chunk; }
 } }));
@@ -19,6 +21,8 @@ vi.mock("../../../platform/git", async original => ({
 
 import { toast } from "../../../shared/ui/primitives/elements";
 import { RemoteRunLog } from "../remote-run-log";
+import { runPreviewCache } from "../run-preview-cache";
+import { runSessionId } from "../../../platform/workspace-run-identity";
 
 let root: Root, error: ReturnType<typeof vi.spyOn>;
 const render = (props: Partial<Parameters<typeof RemoteRunLog>[0]> = {}) => act(async () => root.render(h(RemoteRunLog, {
@@ -50,6 +54,15 @@ it("writes only what is new, and starts afresh for a different log", async () =>
   expect(screen.writes).toEqual(["one\r\n", "two\r\n"]);
   await later();
   expect(screen).toMatchObject({ text: "…\r\ntwo\r\nthree\r\n", resets: 1 });
+});
+
+it("tells the Open button which address the run printed, once it did", async () => {
+  readRunLog.mockResolvedValueOnce(reply("> vite\n")).mockResolvedValueOnce(reply("> vite\nLocal: http://localhost:5173/\n"));
+  const address = () => runPreviewCache.peek({ folderKey: "/fixture/run", workspaceId: "/fixture/run", sessionId: runSessionId("/fixture/run", "check"), startedAt: null, run: "first" });
+  await render();
+  expect(address()).toBeNull();
+  await later();
+  expect(address()).toBe("http://localhost:5173/");
 });
 
 it("starts each line at the left, though a script on another computer ends it with a bare LF", async () => {

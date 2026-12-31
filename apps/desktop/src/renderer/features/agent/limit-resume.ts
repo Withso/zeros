@@ -5,13 +5,15 @@
 // Resuming spends someone's plan while nobody watches, so everything here
 // prefers not sending: a wait is claimed before its message goes out, and
 // anything unclear leaves the message with a plain Retry.
+import { resumedMessageId } from "../../../../shared/resumed-message";
+export { resumedMessageId, isResumedMessageId } from "../../../../shared/resumed-message";
 import { useSyncExternalStore } from "react";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import type { AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { ChatThread } from "../../state/store";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { getSetting, setSetting } from "../../platform/settings";
-import { lastUserPrompt } from "./auth-prompt-recovery";
+import { lastUserPrompt, newestUserRow } from "./auth-prompt-recovery";
 import { HARNESS_SWITCH_TOOL_KIND } from "./harness-switch";
 import { isProviderWorkEvent } from "./transcript-notices";
 import type { AgentSessionState } from "./use-agent-session";
@@ -49,7 +51,7 @@ export interface LimitWait {
 
 /** A message that Zeros sends again by itself. */
 export interface ResumedMessage {
-  /** In a cloud workspace the message goes out under this id. */
+  /** Local followers and the cloud outbox both identify the resumed turn by this id. */
   id: string;
   lastStop?: string | null;
 }
@@ -159,12 +161,15 @@ export interface LimitStop {
 const movedToAnotherAgent = (event: AgentMessage): boolean => event.kind === "tool" && event.toolKind === HARNESS_SWITCH_TOOL_KIND &&
   (event.rawInput as { harnessChanged?: unknown } | null | undefined)?.harnessChanged === true;
 
+/** Whether a saved wait or Cancel is about this message. Earlier versions named the note that had joined its turn. */
+const isAbout = (turnId: string, prompt: { id: string }, session: AgentSessionState | undefined): boolean =>
+  turnId === prompt.id || turnId === newestUserRow(session?.messages ?? [])?.id;
+
 /** The usage limit this chat's last message stopped at, when its reset is known. */
 export function limitStop(session: AgentSessionState | undefined): LimitStop | null {
   if (!session || session.transcriptState !== "resident" || session.transcriptPresentation ||
       session.status === "streaming" || session.lastStopReason === "cancelled") return null;
-  const opening = session.leadingPrompt;
-  const prompt = lastUserPrompt(session.messages) ?? (opening?.kind === "text" && !opening.queued ? opening : undefined);
+  const prompt = lastUserPrompt(session.messages, session.leadingPrompt);
   // In a cloud workspace the server has the last word on how the message ended.
   if (!prompt || (isCloudWorkspace(session.cwd) && session.cloudOutbox?.states[prompt.id] !== "failed")) return null;
   const events = session.messages.slice(session.messages.findIndex((message) => message.id === prompt.id) + 1)
@@ -178,22 +183,15 @@ export function limitStop(session: AgentSessionState | undefined): LimitStop | n
   return null;
 }
 
-const RESUMED = /^resume-(\d{1,6})-/;
-export const isResumedMessageId = (id: string): boolean => RESUMED.test(id);
-/** The same id on every device: the server keeps one message for each id, so two devices can't both resume a turn. */
-export function resumedMessageId(turnId: string): string {
-  const [prefix, count] = RESUMED.exec(turnId) ?? [];
-  return prefix ? `resume-${Number(count) + 1}-${turnId.slice(prefix.length)}` : `resume-1-${turnId}`;
-}
-
 export interface LimitResumeHost {
   now(): number;
   settingOn(): boolean;
+  localWait?(chat: ChatThread, turnId: string, reset: number): void;
   /** Undefined while this window doesn't know the chat. */
   chat(chatId: string): ChatThread | undefined;
   session(chatId: string): AgentSessionState | undefined;
   sessions(): Record<string, AgentSessionState>;
-  /** Nothing runs in the chat and no message waits in it. */
+  /** Local follow-ups paused by this failure may wait behind its resume. */
   idle(chatId: string): boolean;
   /** Archived, missing, a teammate's, or on another computer. */
   closed(chat: ChatThread): boolean;
@@ -242,8 +240,10 @@ export class LimitResumes {
     const account = this.host.account(), cloud = isCloudWorkspace(chat.folder), lastStop = cloud ? this.host.lastStop(chat) : undefined;
     if (!chat.agentId || stop.resetsAt <= this.host.now() || this.host.closed(chat) || (cloud && (!account || lastStop === undefined))) return false;
     const saved = read();
-    return write({ ...saved, waits: { ...saved.waits, [chat.id]: { turnId: stop.prompt.id, resetsAt: stop.resetsAt, by,
+    const stored = write({ ...saved, waits: { ...saved.waits, [chat.id]: { turnId: stop.prompt.id, resetsAt: stop.resetsAt, by,
       agentId: chat.agentId, folder: chat.folder, ...(cloud ? { account, lastStop } : {}) } } });
+    if (stored && !cloud) this.host.localWait?.(chat, stop.prompt.steeredTurnId ?? stop.prompt.id, stop.resetsAt);
+    return stored;
   }
 
   /** The setting changed, or the app started. */
@@ -270,10 +270,10 @@ export class LimitResumes {
   }
 
   private waitBySetting(chatId: string): void {
-    const stop = limitStop(this.host.session(chatId)), chat = stop && this.host.chat(chatId);
+    const session = this.host.session(chatId), stop = limitStop(session), chat = stop && this.host.chat(chatId);
     if (!stop || !chat || !this.host.idle(chatId)) return;
     const saved = read(), resumed = saved.resumed[chatId], sent = saved.sent[chatId];
-    if (saved.onSince === undefined || stop.at < saved.onSince || saved.cancelled.includes(stop.prompt.id) ||
+    if (saved.onSince === undefined || stop.at < saved.onSince || saved.cancelled.some((id) => isAbout(id, stop.prompt, session)) ||
         // Not if a person stopped the workspace since the message was sent.
         (isCloudWorkspace(chat.folder) && (sent?.turnId !== stop.prompt.id || sent.lastStop !== this.host.lastStop(chat))) ||
         // Resumed and stopped again at once: only a later limit is worth another wait.
@@ -289,8 +289,8 @@ export class LimitResumes {
     if (lastStop !== undefined && lastStop !== wait.lastStop) return false;
     if (chat && (chat.agentId !== wait.agentId || chat.folder !== wait.folder || this.host.closed(chat))) return false;
     if (session?.transcriptState !== "resident" || session.transcriptPresentation) return true;
-    const prompt = lastUserPrompt(session.messages) ?? session.leadingPrompt;
-    return !prompt || prompt.id === wait.turnId;
+    const prompt = lastUserPrompt(session.messages, session.leadingPrompt) ?? session.leadingPrompt;
+    return !prompt || isAbout(wait.turnId, prompt, session);
   }
 
   /** Called every few seconds. Computers sleep and hidden windows' timers run late, so only the clock decides. */
@@ -319,14 +319,15 @@ export class LimitResumes {
     try {
       const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("The chat took too long.")), PREPARE_MS); });
       if (!await Promise.race([this.host.prepare(chat, wait.turnId), late])) { this.drop(chatId); return; }
-      const stop = limitStop(this.host.session(chatId));
-      if (stop && stop.prompt.id !== wait.turnId) { this.drop(chatId); return; }
+      const session = this.host.session(chatId), stop = limitStop(session);
+      if (stop && !isAbout(wait.turnId, stop.prompt, session)) { this.drop(chatId); return; }
       if (!stop || !this.host.idle(chatId)) throw new Error("The chat isn't ready.");
       if (!this.claim(chatId, wait)) return;
       this.notBefore = this.host.now() + BETWEEN_CHATS_MS;
       // Resolves when a Local turn ends, so the next chat doesn't wait for it. A turn that fails says so in the chat;
       // a message that never went out keeps its Retry there.
-      const { lastStop } = wait, message = { id: resumedMessageId(wait.turnId), ...(lastStop === undefined ? {} : { lastStop }) };
+      const turnId = isCloudWorkspace(chat.folder) ? wait.turnId : stop.prompt.steeredTurnId ?? stop.prompt.id;
+      const { lastStop } = wait, message = { id: resumedMessageId(turnId), ...(lastStop === undefined ? {} : { lastStop }) };
       void this.host.retry(chatId, stop, message).catch((error) => console.warn("[Zeros] Couldn't resume a chat after its usage limit reset:", error));
     } catch {
       const earlier = this.tries.get(chatId), count = earlier?.turnId === wait.turnId ? earlier.count + 1 : 1;

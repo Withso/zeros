@@ -1,3 +1,4 @@
+import { PREVIEW_READS, PREVIEW_SERVER_READS } from "@zeros/protocol/remote-previews";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import {
   REMOTE_EXCLUDED_OPERATIONS, type OperationCatalog, type UnsupportedOperation,
@@ -20,6 +21,9 @@ export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object
   "git.target": 3,
   "workspace.list": 2,
   "workspace.archive": 2,
+  "workspace.restore": 2,
+  "workspace.setupInfo": 2,
+  "workspace.rerunSetup": 2,
   "git.merge": 2, "git.abort": 2, "git.continue": 2, "git.fetch": 2, "git.push": 2,
   "git.branches": 2, "git.tagList": 2, "git.diff": 2, "git.status": 3, "git.clean": 2, "workspace.access": 2, "agent.handover": 3, "agent.handoverApart": 3, AGENT_SET_MODEL: 2, AGENT_CANCEL: 2,
   "chats.queue": 5,
@@ -32,6 +36,7 @@ export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object
   "hostUpdate.start": 2, "hostUpdate.show": 2,
   "agents.list": 3,
   "hostAgents.list": 3,
+  PTY_CREATE: 2, PTY_KILL: 2, PTY_LIST: 2,
 });
 
 type Missing = Pick<UnsupportedOperation, "reason" | "detail">;
@@ -46,10 +51,13 @@ export const HOST_FEATURE_OPERATIONS = {
   automation: { missing: absent, operations: ["hostAutomation.show", "hostAutomation.set"] },
   standingGithub: { missing: absent, operations: [...Object.keys(HOST_GITHUB_CHANGES), "hostGithub.show"] },
   approvals: { missing: absent, operations: ["hostApprovals.list", "hostApprovals.remove"] },
+  previews: { missing: absent, operations: [...Object.keys(PREVIEW_READS), ...Object.keys(PREVIEW_SERVER_READS)] },
   scripts: { missing: absent, operations: [...Object.keys(REMOTE_SCRIPT_CHANGES), ...Object.keys(REMOTE_SCRIPT_READS)] },
   publishing: { missing: notSetUp("github"), operations: ["git.fetch", "git.push", "git.merge", "hostGithub.projects"] },
   preparation: { missing: notSetUp("clone-folder"), operations: ["repository.prepare", "repository.cancelPrepare"] },
   terminals: { missing: absent, operations: ["PTY_CREATE"] },
+  /** Without it a terminal opens, but not with a command. */
+  terminalCommands: { missing: absent, operations: [] },
   /** Also for a provider's sign-in terminal, on a host that opens no other. */
   terminalUse: { missing: absent, operations: ["PTY_WRITE", "PTY_RESIZE", "PTY_KILL", "PTY_LIST"] },
   names: { missing: absent, operations: ["workspace.rename", "chats.rename", "workspace.setStatus"] },
@@ -78,7 +86,7 @@ export function hostOperationCatalog(features: ReadonlySet<HostFeature>): Operat
     if (!features.has(feature as HostFeature)) for (const operation of operations) if (!missing.has(operation)) missing.set(operation, why);
   return { operations: [
     ...[...Object.keys(HOST_OPERATION_PARAMS), ...Object.keys(HOST_READ_PARAMS)].map(operation => {
-      const row = { operation, revision: HOST_OPERATION_REVISIONS[operation] ?? 1 };
+      const row = { operation, revision: operation === "PTY_CREATE" && !features.has("terminalCommands") ? 1 : HOST_OPERATION_REVISIONS[operation] ?? 1 };
       const why = missing.get(operation);
       return why ? { ...row, state: "unavailable" as const, ...why } : { ...row, state: "available" as const };
     }),

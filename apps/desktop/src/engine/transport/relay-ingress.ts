@@ -62,6 +62,7 @@ export class RelayIngress implements ControllerListener {
     const { hostId, profileId, bootId, signer, now, runtimeDir } = host;
     this.host = host;
     if (!isHostRelayEnvironment(environment)) invalid();
+    this.pump.carried = bytes => host.relayed?.(bytes);
     const room = { environment, roomId };
     this.keys = new RelayKeys(signer, room, time => reserveRelayGeneration(db, room, time));
     const broker = this.sockets = await HostRelaySockets.start({

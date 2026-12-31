@@ -34,8 +34,8 @@ export function BrowserAddressAtRest({
       className="pointer-events-none absolute inset-0 flex min-w-0 items-center overflow-hidden text-xs leading-4.5 whitespace-nowrap"
     >
       {/* The path gives way first; a host too long for the field truncates. */}
-      <span className="text-fg1 min-w-0 shrink truncate">{parts.host}</span>
-      <span className="text-fg3 min-w-0 shrink-[100] truncate">{parts.path}</span>
+      <span className="text-fg1 max-w-full shrink-0 truncate">{parts.host}</span>
+      <span className="text-fg3 min-w-0 truncate">{parts.path}</span>
     </span>
   );
 }

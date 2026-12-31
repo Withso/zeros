@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CloudV2Computers } from "./cloud/computer.js";
 import { CloudV2ReadyCopies } from "./cloud/ready-copies.js";
 import { CLOUD_V2_LIVE_ACCESS } from "./cloud/workspace-access.js";
-import { configureCloudPersonal, configureOrganizationPlans } from "./db-context.js";
+import { configureCloudPersonal } from "./db-context.js";
 import { withSystemTx } from "./db.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 
@@ -14,7 +14,6 @@ database("organization plan lookups", () => {
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
     await resetMigratedTestDatabase(pool);
-    configureOrganizationPlans(pool, true);
     configureCloudPersonal(pool, true);
     // Both the number of candidate rows and the planner statistics affect
     // whether PostgreSQL checks access before or after the join.
@@ -55,6 +54,12 @@ database("organization plan lookups", () => {
   const scans = async (tx: pg.PoolClient) => (await tx.query<{ n: number }>(
     "SELECT (seq_scan + idx_scan)::int AS n FROM pg_stat_xact_user_tables WHERE relname='organization_plans'",
   )).rows[0]!.n;
+
+  it("keeps one query plan for the primary-key lookup across different organizations", async () => {
+    const { rows } = await pool.query(`SELECT proconfig FROM pg_proc
+      WHERE oid = 'public.organization_plan_at(uuid,timestamptz)'::regprocedure`);
+    expect(rows[0].proconfig).toContain("plan_cache_mode=force_generic_plan");
+  });
 
   it("checks the workspace's own organization and creator for live access", async () => {
     const id = (await pool.query("SELECT id FROM cloud_v2_workspaces LIMIT 1")).rows[0].id;

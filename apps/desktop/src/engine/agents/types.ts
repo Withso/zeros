@@ -278,6 +278,7 @@ export interface McpRemoteServerRegistration<T extends "http" | "sse"> {
 // ── Gateway construction shape (drop-in with AgentSessionManager) ──
 
 export interface AgentGatewayOptions {
+  setupNotice?: (sessionId: string, turnId: string) => string;
   /** Only the Local desktop engine owns these clocks. */
   localRuntimeIdle?: (executionId: string, resumeId: string) => boolean;
   localRuntimeClocks?: import("./local-runtime-idle").LocalRuntimeClocks;
@@ -426,7 +427,7 @@ export interface AgentBackgroundWorkCapabilityPort {
 }
 
 export interface AgentTurnControlCapabilityPort {
-  steer?(opts: { sessionId: string; prompt: ContentBlock[]; gatewayPrefixLength?: number }): Promise<SteerOutcome | void>;
+  steer?(opts: { sessionId: string; prompt: ContentBlock[]; gatewayPrefixLength?: number; sendNow?: boolean }): Promise<SteerOutcome | void>;
   setMode?(opts: { sessionId: string; modeId: string }): Promise<void>;
   compactContext?(opts: { sessionId: string }): Promise<void>;
 }
@@ -751,8 +752,10 @@ export interface AgentAdapter {
    * establishes delivered/queued/interrupted; local enqueue alone is not an
    * acknowledgement. Idle or rejected-before-submission input returns queued.
    * Only adapters advertising agentCapabilities.steering implement this.
-   * Legacy adapters returning void retain their delivered-ack behavior. */
-  steer?(opts: { sessionId: string; prompt: ContentBlock[]; gatewayPrefixLength?: number }): Promise<SteerOutcome | void>;
+   * Legacy adapters returning void retain their delivered-ack behavior.
+   * `sendNow`: this message may move what holds up the turn to the background;
+   * adapters that can't do that ignore it. */
+  steer?(opts: { sessionId: string; prompt: ContentBlock[]; gatewayPrefixLength?: number; sendNow?: boolean }): Promise<SteerOutcome | void>;
 
   /** Switch session mode (e.g. plan/default/accept-edits). */
   setMode?(opts: { sessionId: string; modeId: string }): Promise<void>;

@@ -45,7 +45,7 @@ function setup(agentId = "cursor") {
     send: (m) => responses.push(m),
     close: vi.fn(),
   };
-  const send = (id: string, attemptId: string | undefined = "attempt", receiptOnly = false) =>
+  const send = (id: string, attemptId: string | undefined = "attempt", receiptOnly = false, mark: object = {}) =>
     state.handleMessage(
       {
         type: "AGENT_STEER",
@@ -58,6 +58,7 @@ function setup(agentId = "cursor") {
         attemptId,
         receiptOnly,
         prompt: [{ type: "text", text: "C" }],
+        ...mark,
       },
       client,
     );
@@ -71,6 +72,13 @@ describe("engine steering receipts", () => {
     expect(h.responses[0]).toMatchObject({ type: "AGENT_STEERED", outcome: "queued" });
     expect(h.native).not.toHaveBeenCalled();
     expect(h.persist).not.toHaveBeenCalled();
+  });
+
+  it.each([[{}, false], [{ sendNow: "yes" }, false], [{ sendNow: true }, true]])("takes a message marked %o as Send now: %s", async (mark, sendNow) => {
+    const h = setup("claude");
+    h.native.mockResolvedValue("delivered");
+    await h.send("first", "attempt", false, mark);
+    expect(h.native.mock.calls[0]![4]).toBe(sendNow);
   });
 
   it("never injects an unknown saved attempt when a window reloads", async () => {

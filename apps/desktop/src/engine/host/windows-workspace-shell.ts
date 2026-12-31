@@ -19,8 +19,8 @@ function windowsShell(helper: string, account?: Record<string, string>, diagnost
   if (process.platform !== "win32" || !system || !/^[a-z]:\\Windows$/i.test(system) || !localWindowsPath(helper))
     throw new Error("terminal-unavailable");
   const bin = join(system, "System32");
-  return (root, size, allowed) => {
-    if (!localWindowsPath(root)) throw new Error("terminal-unavailable");
+  return (root, size, allowed, command) => {
+    if (command || !localWindowsPath(root)) throw new Error("terminal-unavailable");
     if (!account) checkout(root);
     if (!allowed()) throw new Error("terminal-access-changed");
     const child = spawn(helper, [root, String(size.cols), String(size.rows), ...account ? ["--account"] : []], {

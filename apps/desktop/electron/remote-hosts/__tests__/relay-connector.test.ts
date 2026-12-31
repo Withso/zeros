@@ -380,6 +380,108 @@ it("routes 32 admissions and leaves all of them up when the room refuses the nex
   expect(peers.filter(peer => !peer.closed).map(peer => peer.info.passId)).toEqual(admitted);
 }, 30_000);
 
+it("tells the engine what has left this computer, once the Relay has it", async () => {
+  const { options, server, roomTicket, connect, peers, packets } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  const connector = await connect();
+  const client = await open("/stream", await server.issue("session")), hello = handshake(await client.json());
+  client.binary(hello);
+  await expect.poll(() => packets.length).toBe(1);
+  const peer = peers[0]!, bulk = (size: number) => { const record = Buffer.alloc(size); hello.copy(record); record[1] = 1; record[2] = 0; return record; };
+  peer.send(hello);
+  await peer.promote("admitted");
+  // Little of it isn't worth a question.
+  peer.send(bulk(296));
+  await client.receive(); await client.receive();
+  expect(peer.onTheWay).toBe(72 + 296);
+  peer.send(bulk(65_559)); peer.send(bulk(65_559));
+  expect(peer.onTheWay).toBe(72 + 296 + 2 * 65_559);
+  await client.receive(); await client.receive();
+  await expect.poll(() => peer.onTheWay).toBe(0);
+  expect(connector["asked"]).toEqual([]);
+  // One that is gone has nothing on its way.
+  peer.send(bulk(65_559));
+  client.socket.close();
+  await expect.poll(() => peer.closed).toBe(true);
+  expect(server.connected).toBe(true);
+});
+
+async function heldReply(scope: "pairing" | "reentry") {
+  await mf.dispose();
+  await start("1", "dev", { MANY_DEVICES: "1" });
+  const { options, server, roomTicket, connect, peers, packets } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  const connector = await connect();
+  const client = await open("/stream", await server.issue(scope));
+  const hello = handshake(await client.json());
+  client.binary(hello);
+  await expect.poll(() => packets.length).toBe(1);
+  const peer = peers[0]!;
+  peer.send(hello);
+  await client.receive();
+  if (scope === "pairing") await peer.promote("pairing-verified");
+  const wait = vi.spyOn(connector["pace"]!, "wait").mockReturnValue(5000);
+  const release = () => { wait.mockRestore(); connector["flush"](); };
+  const reply = Buffer.alloc(296);
+  hello.copy(reply);
+  reply[1] = 1;
+  const close = Buffer.from(reply);
+  close[1] = 3;
+  peer.send(reply);
+  await expect.poll(() => connector["waitingBytes"]).toBe(reply.length);
+  return { connector, client, peer, reply, close, release };
+}
+
+it.each(["pairing", "reentry"] as const)("sends the last %s reply and clean close before ending the stream", async scope => {
+  const { connector, client, peer, reply, close, release } = await heldReply(scope);
+  const link = [...connector["links"].values()][0]!;
+  peer.send(close);
+  peer.close();
+  await expect.poll(() => link.socket.destroyed).toBe(true);
+  expect(connector["links"].size).toBe(1);
+  expect(connector["waitingBytes"]).toBeGreaterThanOrEqual(reply.length + close.length);
+  release();
+  expect(Buffer.from(await client.receive() as ArrayBuffer)).toEqual(reply);
+  expect(Buffer.from(await client.receive() as ArrayBuffer)).toEqual(close);
+  expect(await client.json()).toMatchObject({ kind: "relay-notice", code: "ended" });
+  expect(connector["links"].size).toBe(0);
+  expect(connector["waitingBytes"]).toBe(0);
+});
+
+it.each(["interruption", "second close", "data after close", "partial data", "invalid close", "socket error"])("drops a waiting pairing reply on %s", async reason => {
+  const { connector, client, peer, reply, close, release } = await heldReply("pairing");
+  const link = [...connector["links"].values()][0]!;
+  if (reason === "invalid close") {
+    close[2] = 0;
+    peer.send(close);
+  } else if (reason === "partial data" || reason === "socket error") {
+    peer.send(close);
+    await expect.poll(() => link.final).toBe("close");
+    if (reason === "partial data") link.socket.emit("data", Buffer.alloc(1));
+    else link.socket.destroy(new Error("stream ended"));
+  } else if (reason !== "interruption") {
+    peer.send(close);
+    peer.send(reason === "second close" ? close : reply);
+  }
+  peer.close();
+  await expect.poll(() => connector["links"].size).toBe(0);
+  release();
+  expect(await client.json()).toMatchObject({ kind: "relay-notice", code: "ended" });
+  expect(connector["waitingBytes"]).toBe(0);
+});
+
+it.each(["device", "connector"])("drops a clean final reply if the %s leaves before its turn", async side => {
+  const { connector, client, peer, close, release } = await heldReply("reentry");
+  peer.send(close);
+  peer.close();
+  await expect.poll(() => [...connector["links"].values()][0]?.final).toBe("ending");
+  if (side === "device") client.socket.close();
+  else connector.stop();
+  await expect.poll(() => connector["links"].size).toBe(0);
+  expect(connector["waitingBytes"]).toBe(0);
+  release();
+});
+
 it("discards waiting records and commands when their peer goes away", async () => {
   await mf.dispose();
   await start("1", "dev", { MANY_DEVICES: "1" });
@@ -422,6 +524,29 @@ it.each([false, true])("reports the live count at pairing only with the larger l
   peer.send(packet);
   await client.receive();
   expect(await peer.promote("pairing-verified")).toBe(expanded ? 3500 : undefined);
+});
+
+it.each([false, true])("allows sixteen concurrent renewals and reserves a separate revocation only with many-passes (%s)", async modern => {
+  await mf.dispose();
+  await start("1", "dev", { MANY_DEVICES: "1", MANY_PASSES: modern ? "1" : "0" });
+  const { options, server, roomTicket, connect } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  const connector = await connect();
+  const prior = await server.issue("session");
+  connector["ws"].pause();
+  const pending = Promise.allSettled([
+    ...Array.from({ length: 16 }, () => [server.issue("session"), server.issue("reentry")]).flat(),
+    server.issue("session"),
+    server.revoke(prior.passId),
+  ]);
+  try {
+    await expect.poll(() => connector["replies"].size, { timeout: 2_000 }).toBe(modern ? 33 : 32);
+  } finally { connector["ws"].resume(); }
+  const answers = await pending;
+  expect(answers.slice(0, 32).every(answer => answer.status === "fulfilled")).toBe(true);
+  expect(answers[32]!.status).toBe("rejected");
+  expect(answers[33]!.status).toBe(modern ? "fulfilled" : "rejected");
+  expect(server.connected).toBe(true);
 });
 
 it("answers full publications and still revokes and publishes on the same connection", async () => {

@@ -110,10 +110,22 @@ describe("BrowserBottomCard", () => {
     expect(classes(question)).toContain("flex-wrap");
     const text = question.querySelector("span")!.parentElement!;
     expect(classes(text)).toContain("basis-45");
-    expect(classes(question.querySelector("button")!.parentElement)).toContain("ml-auto");
+    // Where even they don't fit beside each other, none sticks out.
+    for (const cls of ["ml-auto", "max-w-full", "flex-wrap"]) expect(classes(question.querySelector("button")!.parentElement)).toContain(cls);
     act(() => root?.unmount());
     const notice = mount({ title: "This page crashed", description: "You can reload it.", actions: [{ label: "Reload", onClick: () => {} }] });
     expect(classes(notice)).not.toContain("flex-wrap");
+  });
+
+  it("cuts nothing off words that end with a site", () => {
+    const site = "Download “report.csv” from …in.security.check.evil.example:8443?";
+    const [title, description] = [...mount({ title: site, description: site, whole: true }).querySelectorAll("span")];
+    for (const line of [title!, description!]) {
+      expect(classes(line)).toContain("wrap-anywhere");
+      for (const cut of ["truncate", "line-clamp-2"]) expect(classes(line)).not.toContain(cut);
+    }
+    act(() => root?.unmount());
+    expect(classes(mount({ title: site }).querySelector("span"))).toContain("line-clamp-2");
   });
 
   it("shows a busy action without losing its label, and omits the close button without onClose", () => {

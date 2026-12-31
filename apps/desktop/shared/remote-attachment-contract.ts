@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { safeAttachmentFilename, validateAttachmentFile } from "@zeros/protocol/attachment-policy";
+import type { AgentMessage, AgentTextMessageAttachment } from "@zeros/protocol/agent-messages";
+import { contextAttachmentPath, safeAttachmentFilename, validateAttachmentFile } from "@zeros/protocol/attachment-policy";
 import { RemoteCheckoutPathSchema } from "@zeros/protocol/remote-operation-catalog";
 import { base64, base64Bytes, MAX_TRANSFER_BYTES } from "./remote-checkout-contract";
 
@@ -30,10 +31,10 @@ const name = z.string().min(1).max(255).refine(value => value !== "." && value !
   !/[/\\\p{Cc}\p{Cs}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(value));
 const file = { attachmentId: uuid, name, mimeType: z.string().max(128).regex(/^[\w.+-]+\/[\w.+-]+$/), size };
 
-/** The name on the computer's disk, which every system takes. */
+/** The name on the computer's disk, which every system takes. One Git would read as a rule could undo the rule that keeps these files out of the work. */
 export function attachmentFileName(shown: string): string {
   const kept = safeAttachmentFilename(shown).replace(/\.+$/, "") || "attachment";
-  return RemoteCheckoutPathSchema.safeParse(kept).success ? kept : `_${kept}`;
+  return RemoteCheckoutPathSchema.safeParse(kept).success && kept.toLowerCase() !== ".gitignore" ? kept : `_${kept}`;
 }
 
 /** What a message keeps of a file: enough to show it and to name it to the computer, never what is in it. */
@@ -41,6 +42,33 @@ export const MessageFileSchema = z.strictObject(file);
 export type MessageFile = z.infer<typeof MessageFileSchema>;
 /** Empty: none is left of those that a message had. */
 export const MessageFilesSchema = z.array(MessageFileSchema).max(ATTACHMENT_LIMITS.perMessage).refine(files => distinct(files.map(row => row.attachmentId))).readonly();
+/** What a draft keeps of them: as many as a message can have. Of more than that the last pictures are left out, and never the
+ * words that belong to them, which stand behind them. */
+export function draftFiles(files: MessageFile[], most: number = ATTACHMENT_LIMITS.perMessage): MessageFile[] {
+  const over = files.length - most;
+  if (over <= 0) return files;
+  const left = new Set(files.filter(file => file.mimeType.startsWith("image/")).slice(-over));
+  return files.filter(file => !left.has(file)).slice(0, most);
+}
+
+/** Where a message's file lies in its workspace. */
+export const messageFilePath = ({ attachmentId, name }: Pick<MessageFile, "attachmentId" | "name">) => contextAttachmentPath(attachmentId, attachmentFileName(name));
+
+/** As a message here or in Cloud names its file. */
+const shownFile = (file: MessageFile): AgentTextMessageAttachment => ({
+  name: file.name, mimeType: file.mimeType, size: file.size, kind: file.mimeType.startsWith("image/") ? "image" : "file",
+  delivery: "reference", attachmentId: file.attachmentId, diskPath: messageFilePath(file),
+});
+
+/** Where a file stood in the text isn't kept, so they stand in front of it. */
+export function withFiles<M extends AgentMessage>(message: M, files: readonly MessageFile[] | undefined): M {
+  if (!files?.length || message.kind !== "text") return message;
+  const attachments = files.map(shownFile);
+  return { ...message, attachments, segments: [
+    ...attachments.map(file => ({ ...file, type: "attachment" as const })), ...(message.text ? [{ type: "text" as const, text: message.text }] : []),
+  ] };
+}
+
 /** A file can go without a word, as in Local and Cloud. Nothing at all can't. */
 export const saysSomething = (text: string, files: readonly unknown[] | undefined) => !!text || !!files?.length;
 
@@ -88,6 +116,25 @@ export type AttachmentProgress = z.infer<(typeof ATTACHMENT_CHANGES)["chats.atta
 export type AttachmentRead = z.infer<(typeof ATTACHMENT_READS)["chats.attachment"]["params"]>;
 export type MessageAttachments = z.infer<(typeof ATTACHMENT_READS)["chats.attachments"]["result"]>;
 
+/** What a text in the box was made from, and what the box calls it. Its message keeps neither, so an older app still reads that. */
+export const MAX_LABEL = 1_000;
+export const FileSourceSchema = z.strictObject({ key: z.string().min(1).max(1_000), label: z.string().max(MAX_LABEL) });
+export type FileSource = z.infer<typeof FileSourceSchema>;
+
+/**
+ * What a window has main do with a file of a message box. `begin`, then `write` for each part and `finish`: from there on it
+ * lies sealed on this device, and main brings it to its computer. `have`: the same for one that lies here already.
+ */
+export type DeviceFileAction =
+  | { do: "begin"; file: MessageFile; source?: FileSource }
+  | { do: "write"; attachmentId: string; base64: string }
+  | { do: "finish" | "have"; attachmentId: string }
+  | { do: "read"; attachmentId: string; offset: number; maxBytes: number }
+  /** Answers once they are on their computer. */
+  | { do: "bring"; files: readonly MessageFile[] }
+  /** The person took it out of the box. */
+  | { do: "remove"; attachmentId: string };
+
 /** Whether an answer is the one to this request. */
 export const answersAttachment = {
   piece(params: unknown, result: unknown): boolean {
@@ -108,6 +155,7 @@ export const answersAttachment = {
 
 /** Why the computer took no file, or no message with one. */
 export const ATTACHMENT_FAILURES = {
+  "uploads-full": "Other files are on their way to this computer. This one can come after them.",
   "attachments-full": "The files of this workspace would be more than 1 GB together.",
   "attachment-missing": "A file isn't on that computer any more. Attach it again.",
 } as const;

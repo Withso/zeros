@@ -33,6 +33,7 @@ import { LatestGenerationFlight } from "@/renderer/shared/lib/latest-generation-
 
 import { parseUnifiedDiffFiles, type ChangedFile } from "./changes-parse";
 import { useScrollMemoryRef } from "../../scroll-memory";
+import { chatForAutoFix, setAutoFix, useAutoFix } from "../../pr/auto-fix";
 import { usePrIslandKind } from "../../pr/pr-island-state-store";
 import { registerPrWorkspaceCacheForget } from "../../pr/pr-cache-forget";
 import { clearReviewPrStatusView, stabilizeReviewPrStatusView } from "../../pr/pr-status-stability";
@@ -50,6 +51,7 @@ import {
   useReviewLiveData,
 } from "./review-data";
 import { useReviewGithubFailure } from "../../pr/review-github-failure";
+import { githubAutoMergeReachable } from "../../../platform/cloud-github-pr";
 import { mergeFailureToast } from "../../pr/merge-failure-toast";
 import { useWaitForAllChecks } from "../../../features/settings/wait-for-all-checks";
 import { activityCount, composerChatFor, derivePrStatusView, isPrStatusViewChecking, approvingViewer, reviewCommentViewer, summarizeChecks } from "./review-model";
@@ -230,7 +232,7 @@ export function ReviewView({
 }) {
   const repositoryLabel = reviewRepositoryLabel(workspaceId, repoSlug);
   const filesKey = reviewFilesKey(provider.cacheKey, workspaceId, prNumber, baseBranch);
-  const { snap, refresh, postComment, merge, markReady, updateBody, updateTitle, rerunFailedChecks, approve } = useReviewLiveData({
+  const { snap, refresh, postComment, merge, cancelAutoMerge, markReady, updateBody, updateTitle, rerunFailedChecks, approve } = useReviewLiveData({
     provider,
     workspaceId,
     prNumber,
@@ -258,6 +260,7 @@ export function ReviewView({
   const dispatch = useWorkspaceDispatch();
   const activeChatId = useWorkspaceStore((s) => s.activeChatId);
   const chats = useWorkspaceStore((s) => s.chats);
+  const autoFix = useAutoFix(workspaceId, cwd, prNumber, active);
   // Which chat made each commit: read only while a surface that names it shows.
   const commitChats = useReviewCommitChats(
     workspaceId,
@@ -689,6 +692,23 @@ export function ReviewView({
     }
   }, [rerunFailedChecks]);
 
+  const runCancelAutoMerge = async () => {
+    if (savedCopy || !cancelAutoMerge || !githubAutoMergeReachable(workspaceId)) return;
+    const owner = claimWorkspaceGitAction(workspaceId, { kind: "cancel-auto-merge", behavior: "cancel-auto-merge" });
+    if (!owner) return;
+    clearReviewPrStatusView(statusStabilityKey);
+    setBusy(true);
+    try {
+      await cancelAutoMerge();
+      notifyWorkspacesChanged(repoSlug ?? undefined);
+    } catch (e) {
+      toast.error("Couldn’t cancel auto-merge", { description: humanGitError(e) });
+    } finally {
+      setBusy(false);
+      releaseWorkspaceGitAction(owner);
+    }
+  };
+
   const runMarkReady = useCallback(async () => {
     if (savedCopy) return;
     const owner = claimWorkspaceGitAction(workspaceId, { kind: "ready-for-review", behavior: "ready" });
@@ -760,6 +780,10 @@ export function ReviewView({
           prUrl={prUrl}
           changes={changeCounts}
           deployments={snap.checks?.deployments}
+          autoFix={autoFix && {
+            state: autoFix,
+            onChange: (on) => void setAutoFix({ workspaceId, prNumber, chatId: chatForAutoFix(chats, activeChatId), on }),
+          }}
           savedAt={savedCopy && snap.error ? snap.restoredAt : null}
           onRefresh={() => void refresh()}
           onSaveTitle={savedCopy ? null : updateTitle}
@@ -794,6 +818,7 @@ export function ReviewView({
                 commitCount={snap.commits?.length ?? null}
                 baseBranch={pr.baseBranch}
                 onMerge={(method) => void runMerge(method)}
+                onCancelAutoMerge={pr.autoMerge && cancelAutoMerge && githubAutoMergeReachable(workspaceId) ? runCancelAutoMerge : undefined}
                 onMarkReady={() => void runMarkReady()}
                 onAddToChat={addToChat}
                 approve={approveOffer}

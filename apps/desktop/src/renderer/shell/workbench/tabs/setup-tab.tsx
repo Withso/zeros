@@ -1,4 +1,5 @@
 import { Tooltip } from "../../../shared/ui/primitives/tooltip";
+import { useAddsToChat } from "../../../features/remote-hosts/adds-to-chat";
 import { isRemoteDestinationValue } from "../../../state/remote-destination";
 // ──────────────────────────────────────────────────────────
 // Setup tab — workbench terminal panel's pinned Setup tab
@@ -87,6 +88,7 @@ import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 /** How often to re-pull the setup buffer while a run is live. The buffer is the
  *  source of truth; we delta-append, so polling is exact (no dup/gap). */
 const LIVE_POLL_MS = 900;
+const REMOTE_RESTORE_POLL_MS = 5_000;
 
 /** A run outcome — every terminal state the outcome badge can show. */
 export type SetupOutcome = "passed" | "failed" | "stopped";
@@ -121,8 +123,8 @@ export const SetupView = forwardRef<
   }
 >(function SetupView({ workspace, visible, onBusyChange }, ref) {
   const openScripts = useOpenScriptsSettings();
-  const askAgent = useAskAgentInComposer(workspace?.id ?? "");
   const active = useDocumentActive(visible);
+  const askAgent = useAskAgentInComposer(workspace?.id ?? "", active);
   // The Setup view is one of the workspace's workbench status sources.
   useWorkbenchStatusSource({ error: null, pending: false }, workspace?.id);
   // On screen, a failed setup has been seen: the sidebar row stops saying so.
@@ -155,10 +157,12 @@ let askAgentCounter = 0;
 
 /** Put a brief into the active chat's composer for the person to review and
  *  send, the way a failing check's "Add to chat" does. Never sends. */
-function useAskAgentInComposer(workspaceId: string): (text: string) => void {
+function useAskAgentInComposer(workspaceId: string, active: boolean): ((text: string) => void) | undefined {
   const dispatch = useWorkspaceDispatch();
   const chatId = useWorkspaceStore((s) => composerChatFor(s.chats, s.activeChatId));
-  return useCallback(
+  // On another computer not everybody may write to its chats.
+  const offered = useAddsToChat(chatId, "words", active);
+  const ask = useCallback(
     (text: string) => {
       if (!chatId) {
         toast.info("Open a chat to ask an agent.");
@@ -172,6 +176,7 @@ function useAskAgentInComposer(workspaceId: string): (text: string) => void {
     },
     [chatId, dispatch, workspaceId],
   );
+  return offered ? ask : undefined;
 }
 
 /** Open the active repo's settings (default: the legacy "scripts" section,
@@ -228,7 +233,7 @@ function WorkspaceSetup({
   /** Open Settings → Scripts (shown when the repo has no setup command). */
   onAddSetupScript: () => void;
   /** Put a setup brief into the composer (Write with agent / Fix with agent). */
-  onAskAgent: (text: string) => void;
+  onAskAgent?: (text: string) => void;
   controlRef: ForwardedRef<SetupViewHandle>;
   onBusyChange(workspaceId: string, busy: boolean): void;
 }) {
@@ -356,10 +361,11 @@ function WorkspaceSetup({
 
   // While a run is live, poll the buffer for new output + the terminal state.
   useEffect(() => {
-    if (!visible || info?.state !== "running") return;
-    const id = window.setInterval(() => void refetch(), LIVE_POLL_MS);
+    // A second person can accept the offer on the host without a local setup event.
+    if (!visible || (info?.state !== "running" && !(info?.setupRestoreId && isRemoteDestinationValue(workspaceId)))) return;
+    const id = window.setInterval(() => void refetch(), info.state === "running" ? LIVE_POLL_MS : REMOTE_RESTORE_POLL_MS);
     return () => window.clearInterval(id);
-  }, [visible, info?.state, refetch]);
+  }, [visible, info?.state, info?.setupRestoreId, workspaceId, refetch]);
 
   // The initial fetch can fail while the engine bridge is still coming up
   // (refetch swallows the error). Without a retry the tab would sit on the
@@ -384,8 +390,9 @@ function WorkspaceSetup({
     if (busyRef.current) return;
     updateBusy(true);
     try {
-      const res = await workspaceRerunSetup({ workspaceId, repoRoot });
-      if (!res.hasCommand) {
+      const setupRestoreId = info?.setupRestoreId;
+      const res = await workspaceRerunSetup({ workspaceId, repoRoot, ...(setupRestoreId && { setupRestoreId }) });
+      if (!res.hasCommand && !setupRestoreId) {
         toast.error("No setup command configured for this repo.");
         return;
       }
@@ -399,7 +406,7 @@ function WorkspaceSetup({
     } finally {
       updateBusy(false);
     }
-  }, [refetch, workspaceId, repoRoot, updateBusy]);
+  }, [refetch, workspaceId, repoRoot, updateBusy, info?.setupRestoreId]);
 
   useImperativeHandle(controlRef, () => ({ run }), [run]);
 
@@ -455,24 +462,24 @@ function WorkspaceSetup({
             <SetupLoading />
           ) : !info.hasCommand && isRemoteDestinationValue(workspaceId) ? (
             <SetupEmptyLayout icon={FileCode} action={null} description="No setup script on this computer." />
-          ) : info.blocked ? (
+          ) : info.blocked && !info.setupRestoreId ? (
             <SetupRunEmpty busy={false} blocked={info.blocked} />
           ) : !info.hasCommand ? (
             <SetupAddEmpty
               onAdd={onAddSetupScript}
-              onWrite={() => onAskAgent(buildWriteSetupPrompt({ cloud: isCloudWorkspace(workspaceId) }))}
+              onWrite={onAskAgent && (() => onAskAgent(buildWriteSetupPrompt({ cloud: isCloudWorkspace(workspaceId) })))}
             />
           ) : state === "running" || busy ? (
             // Run accepted but no output yet (auto-run on a fresh worktree, or
             // the user just pressed Run) — an honest "starting" beat.
             <SetupStarting />
-          ) : outcome ? (
+          ) : outcome || info.setupRestoreId ? (
             // The last run's result survived a restart; the streamed log didn't.
             <SetupLastRunEmpty
-              outcome={outcome}
+              outcome={outcome ?? "restored"}
               busy={busy}
               onRun={canRun ? run : undefined}
-              onFix={() => onAskAgent(buildFixSetupPrompt({ command: info.command, log: "" }))}
+              onFix={onAskAgent && (() => onAskAgent(buildFixSetupPrompt({ command: info.command, log: "" })))}
             />
           ) : (
             <SetupRunEmpty busy={busy} onRun={canRun ? run : undefined} />
@@ -498,7 +505,7 @@ function WorkspaceSetup({
               {outcome && (outcome === "stopped" || badgeVisible) && (
                 <SetupStatusBadge outcome={outcome} />
               )}
-              {outcome === "failed" && (
+              {outcome === "failed" && onAskAgent && (
                 <Button
                   variant="secondary"
                   onClick={() => onAskAgent(buildFixSetupPrompt({ command: info?.command ?? null, log: info?.log ?? "" }))}
@@ -676,7 +683,8 @@ function SetupRunEmpty({ busy, onRun, blocked }: { busy: boolean; onRun?: () => 
   );
 }
 
-const LAST_RUN_COPY: Record<SetupOutcome, string> = {
+const LAST_RUN_COPY: Record<SetupOutcome | "restored", string> = {
+  restored: "Not run since this workspace came back.",
   passed: "Last run finished successfully.",
   failed: "Last run failed.",
   stopped: "Last run was stopped before it finished.",
@@ -690,11 +698,11 @@ function SetupLastRunEmpty({
   onRun,
   onFix,
 }: {
-  outcome: SetupOutcome;
+  outcome: SetupOutcome | "restored";
   busy: boolean;
   /** Omitted where setup cannot be run again (cloud). */
   onRun?: () => void;
-  onFix: () => void;
+  onFix?: () => void;
 }) {
   return (
     <SetupEmptyLayout
@@ -711,7 +719,7 @@ function SetupLastRunEmpty({
               Run setup again
             </Button>
           )}
-          {outcome === "failed" && (
+          {outcome === "failed" && onFix && (
             <Button variant="secondary" onClick={() => onFix()}>
               Fix with agent
             </Button>
@@ -725,7 +733,7 @@ function SetupLastRunEmpty({
 
 /** "Add setup script" empty state — the repo has no `scripts.setup`. The button
  *  opens Settings → Scripts (see useOpenScriptsSettings). */
-function SetupAddEmpty({ onAdd, onWrite }: { onAdd: () => void; onWrite: () => void }) {
+function SetupAddEmpty({ onAdd, onWrite }: { onAdd: () => void; onWrite?: () => void }) {
   return (
     <SetupEmptyLayout
       icon={FileCode}
@@ -734,9 +742,9 @@ function SetupAddEmpty({ onAdd, onWrite }: { onAdd: () => void; onWrite: () => v
           <Button variant="secondary" onClick={() => onAdd()}>
             Add setup script
           </Button>
-          <Button variant="secondary" onClick={() => onWrite()}>
+          {onWrite && <Button variant="secondary" onClick={() => onWrite()}>
             Write with agent
-          </Button>
+          </Button>}
         </Inline>
       }
       description="Runs when a worktree is created, to install dependencies."

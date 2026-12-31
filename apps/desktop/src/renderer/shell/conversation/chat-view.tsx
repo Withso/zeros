@@ -25,6 +25,7 @@ import {
 import { useSessionsStore } from "../../features/agent/sessions-store";
 import { adoptConfirmedModel } from "../../features/agent/session-config-options";
 import { paintTranscriptFromMemory } from "../../features/agent/local-transcript-presentation";
+import { registerReadableChat } from "../../platform/notify-user";
 import { useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { AgentChat } from "../../features/agent/agent-chat";
 import { envForChat } from "../../features/agent/model-catalog";
@@ -413,6 +414,11 @@ function ChatBody({
     if (surfaceActive || preparing) paintTranscriptFromMemory(chatId, paintFolder);
   }, [chatId, paintFolder, surfaceActive, preparing]);
   const hasSessionSlot = useSessionsStore((state) => state.sessions[chatId] !== undefined);
+  const readable = surfaceActive && hasSessionSlot &&
+    (session.messages.length > 0 || session.transcriptState === "resident");
+  useLayoutEffect(() => {
+    if (readable) return registerReadableChat(chatId);
+  }, [chatId, readable]);
   const hasChatMetadata = Boolean(chat);
   // Cloud history belongs to the database, including during stop/wake/setup.
   // Authentication can also clear a slot while its view stays retained under

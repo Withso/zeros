@@ -28,7 +28,7 @@ database("private Cloud Bot identity", () => {
   beforeEach(async () => {
     await resetMigratedTestDatabase(pool);
     for (const id of [owner, admin, member]) {
-      await pool.query("INSERT INTO users (id,email,display_name) VALUES ($1,$2,'U')", [id, id + "@example.test"]);
+      await pool.query("INSERT INTO users (id,email,display_name,staff_role) VALUES ($1,$2,'U','developer')", [id, id + "@example.test"]);
     }
     await grantTestPro(pool, owner, admin, member);
     for (const id of [org, elsewhere]) {

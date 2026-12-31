@@ -17,6 +17,11 @@ export function useCloudLiveTurn(path: string): CloudLiveTurn {
   return useSyncExternalStore(subscribeAccountStreamLive, read, read);
 }
 
+export function useCloudWaitingChat(chatIds: readonly string[] | null): string | null {
+  const read = useCallback(() => chatIds?.find(id => cloudLiveTurnOf(id) === "waiting") ?? null, [chatIds]);
+  return useSyncExternalStore(subscribeAccountStreamLive, read, read);
+}
+
 /** Each listed cloud workspace's live turn, read as one string so the list re-renders only when one flips. */
 export function useCloudLiveTurns(workspaces: readonly { id: string; path: string }[]): ReadonlyMap<string, Exclude<CloudLiveTurn, null>> {
   const read = useCallback(() => {

@@ -220,6 +220,37 @@ describe("Zeros browser consequential-action confirmations", () => {
     expect(broker.pendingRequests()).toEqual([]);
   });
 
+  it("changes the words of an open question, and nothing else about it", async () => {
+    const shown: Array<{ id: string; label: string; createdAt: number }> = [];
+    const broker = new BrowserConfirmationBroker({ onRequest: (value) => shown.push(value) });
+    let id = "";
+    const pending = broker.confirm(request("browser-a", "payment"), (opened) => { id = opened; });
+    broker.relabel(id, "Download report.csv and 2 more files");
+    expect(shown).toHaveLength(2);
+    expect(shown[1]).toEqual({ ...shown[0], label: "Download report.csv and 2 more files" });
+    expect(broker.pendingRequests()).toEqual([shown[1]]);
+    // A yes to the old words is none to the new ones.
+    expect(broker.respond(id, "allow-once", shown[0]!.label)).toBe(false);
+    expect(broker.pendingRequests()).toHaveLength(1);
+    expect(broker.respond(id, "allow-once", shown[1]!.label)).toBe(true);
+    await expect(pending).resolves.toBe("allow-once");
+    broker.relabel(id, "Too late");
+    expect(shown).toHaveLength(2);
+  });
+
+  it("takes a no to whatever words, and closes a question that is over", async () => {
+    const settled = vi.fn();
+    const broker = new BrowserConfirmationBroker({ onRequest: () => undefined, onSettled: settled });
+    let id = "";
+    const first = broker.confirm(request("browser-a", "payment"), (opened) => { id = opened; });
+    broker.respond(id, "deny", "Old words");
+    await expect(first).resolves.toBe("deny");
+    const second = broker.confirm(request("browser-a", "payment"), (opened) => { id = opened; });
+    broker.close(id);
+    await expect(second).resolves.toBe("deny");
+    expect(settled).toHaveBeenLastCalledWith(id, expect.objectContaining({ reason: "cleared" }));
+  });
+
   it("says why each confirmation settled, so a timeout can be reported", async () => {
     vi.useFakeTimers();
     try {

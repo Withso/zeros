@@ -3,6 +3,7 @@ import { z } from "zod";
 import { REMOTE_SCRIPT_LOG_BYTES, REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS, type RemoteScriptLog } from "@zeros/protocol/remote-scripts";
 import { runSessionId } from "../workspace-run-identity";
 import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { notifyRemoteRouter } from "./remote-router";
 import type { PanelActions } from "./remote-panel-actions";
 import { panelFailure, RemoteRefusedError, remoteUnsupportedError } from "./remote-unavailable";
 
@@ -18,7 +19,7 @@ const run = { ...owner, sessionId: z.string(), actionId: z.string().min(1) };
 const operationId = z.uuid();
 export const scriptParams = {
   [setup]: z.strictObject({ ...owner, statusOnly: z.boolean().optional(), omitLog: z.boolean().optional() }),
-  "workspace.rerunSetup": z.strictObject(owner),
+  "workspace.rerunSetup": z.strictObject({ ...owner, setupRestoreId: z.uuid().optional() }),
   "workspace.stopSetup": z.strictObject({ ...owner, operationId }),
   [runs]: z.strictObject({ ...owner, sessionIds: z.array(z.string()) }),
   "workspace.startRun": z.strictObject({ ...run, confirmation: z.undefined().optional() }),
@@ -74,11 +75,12 @@ async function setupInfo(host: PanelActions, statusOnly: boolean, omitLog: boole
     try {
       return await host.read<Info>(setup, { operationId: last.operationId, cursor: last.cursor });
     } catch (error) {
-      if (!(error instanceof RemoteRefusedError) || error.reason !== "failed") throw error;
+      if (!(error instanceof RemoteRefusedError) || (error.reason !== "failed" && error.reason !== "not-available")) throw error;
       if (host.logs.get("") === last) host.logs.delete("");
     }
   }
-  return host.read<Info>(setup, { statusOnly, omitLog });
+  const includeRestore = !statusOnly && await host.supports(setup, 2);
+  return host.read<Info>(setup, { statusOnly, omitLog, ...(includeRestore && { includeRestore: true }) });
 }
 
 /** Someone who may run no agent there has a terminal only in a closed space, and Setup and Run go into the same one. */
@@ -101,7 +103,7 @@ export async function scriptRequest(host: PanelActions, op: keyof typeof scriptP
   }
   if (op === setup) {
     const info = await setupInfo(host, "statusOnly" in params && !!params.statusOnly, !!blocked || ("omitLog" in params && !!params.omitLog));
-    return { hasCommand: info.hasCommand, command: null, state: info.latest?.state ?? null, blocked,
+    return { ...(info.setupRestoreId && { setupRestoreId: info.setupRestoreId }), hasCommand: info.hasCommand, command: null, state: info.latest?.state ?? null, blocked,
       operationId: info.latest?.operationId, mayStop: info.latest?.mayStop,
       ...(!blocked && info.output ? await output(host, info.output.operationId, info.output) : { log: "", truncated: false }) };
   }
@@ -109,7 +111,11 @@ export async function scriptRequest(host: PanelActions, op: keyof typeof scriptP
   const id = "operationId" in params ? params.operationId : undefined;
   if (op === "workspace.runLog") return output(host, id!, undefined, actionId);
   const schema = REMOTE_SCRIPT_CHANGES[op];
-  const result = schema.result.parse(await host.change(op, schema.params.parse({ ...(actionId && { actionId }), ...(id && { operationId: id }) })));
+  const setupRestoreId = "setupRestoreId" in params && params.setupRestoreId;
+  const result = schema.result.parse(await host.change(op, schema.params.parse({
+    ...(actionId && { actionId }), ...(id && { operationId: id }), ...(setupRestoreId && { setupRestoreId }),
+  })));
+  if (setupRestoreId) notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces", "setup"], workspaceIds: [params.workspaceId] });
   if ("stopped" in result) {
     if (result.operationId !== id || !result.stopped) throw new Error("This run changed. Check its status again.");
     return { ok: true };

@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
+import { closeLayersCard, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignSelectionReferencesSmoke({ page, check }) {
   const previousViewport = page.viewportSize();
@@ -72,6 +72,7 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
     await expect(pill).toContainText("Launch home");
     check("send freezes every selected frame and layer while unrelated attachments and canvas selection stay intact", true);
 
+    await closeLayersCard(page);
     await page.evaluate(async () => {
       const { useDesignWorkspaceUiStore } =
         await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
@@ -147,18 +148,35 @@ export async function runDesignSelectedFrameDeletionSmoke({ page, check }) {
       await showPropertiesTab(page);
       check("two selected frames offer no Create component",
         (await page.locator("[data-design-create-component]").count()) === 0 &&
-          (await page.locator("[data-design-inspector-header]").isVisible()));
+          (await page.getByRole("complementary", { name: "Properties" }).locator('[data-design-inspector-header][data-design-selection-type="Frames"]').isVisible()));
       await openLayersDrawer(page);
     }
+    // Delete now removes the entire selection. Hold the second engine call
+    // to check the surviving reference between the two saved deletions.
+    await page.evaluate(async () => {
+      const { designWorkspaceView, useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+      const stop = useDesignWorkspaceUiStore.subscribe(() => {
+        if (designWorkspaceView("ws_design_harness").selectedTargets.length !== 1) return;
+        stop();
+        window.__zerosHarnessDesignSurface.measurement.hold("design.frame.delete");
+      });
+    });
     await pricing.press("Delete");
-    await expect(page.locator('[data-design-frame="pricing.html"]')).toHaveCount(0);
-    await expect(page.locator('[data-design-frame="home.html"]')).toHaveCount(1);
-    await expect(page.locator("[data-composer-design-pill]")).toContainText("Launch home");
-    expect(await page.evaluate(async () => {
-      const { designWorkspaceView } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-      const { selectedTargets, selectedFrame, frameSelected } = designWorkspaceView("ws_design_harness");
-      return { selectedTargets, selectedFrame, frameSelected };
-    })).toEqual({ selectedTargets: [{ frame: "home.html" }], selectedFrame: "home.html", frameSelected: true });
+    const frames = page.locator('[data-design-frame="home.html"], [data-design-frame="pricing.html"]');
+    try {
+      await expect(frames).toHaveCount(1);
+      const remaining = await frames.getAttribute("data-design-frame");
+      await expect(page.locator("[data-composer-design-pill]")).toContainText(remaining === "home.html" ? "Launch home" : "Pricing");
+      expect(await page.evaluate(async () => {
+        const { designWorkspaceView } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+        const { selectedTargets, selectedFrame, frameSelected } = designWorkspaceView("ws_design_harness");
+        return { selectedTargets, selectedFrame, frameSelected };
+      })).toEqual({ selectedTargets: [{ frame: remaining }], selectedFrame: remaining, frameSelected: true });
+    } finally {
+      await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.release("design.frame.delete"));
+    }
+    await expect(frames).toHaveCount(0);
+    await expect(page.locator("[data-composer-design-pill]")).toHaveCount(0);
     check(`actual frame deletion preserves the surviving canonical reference and inspector selection (${scoped ? "scoped" : "aggregate"} snapshot)`, true);
   }
 }

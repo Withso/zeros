@@ -1,4 +1,4 @@
-import type { JWTPayload } from "jose";
+import type { FetchImplementation, JWTPayload } from "jose";
 
 export const AUTH_CLAIM_NAMESPACE = "https://zeros.build/";
 
@@ -94,6 +94,23 @@ export type WorkOSDesktopRefreshOutcome =
       replacementRefreshToken?: string;
     };
 
+const CERTIFICATE_ERRORS = new Set([
+  "UNABLE_TO_GET_ISSUER_CERT", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN", "CERT_UNTRUSTED", "CERT_REJECTED",
+  "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "CERT_REVOKED",
+  "INVALID_CA", "ERR_TLS_CERT_ALTNAME_INVALID",
+]);
+
+// Node fetch wraps the TLS error in a TypeError. Never infer trust from server text.
+export function certificateErrorCode(error: unknown): string | undefined {
+  for (const candidate of [error, error instanceof Error ? error.cause : undefined]) {
+    const code = (candidate as NodeJS.ErrnoException | undefined)?.code;
+    if (code && CERTIFICATE_ERRORS.has(code)) return code;
+  }
+  return undefined;
+}
+
 export class WorkOSDesktopClientError extends Error {
   constructor(
     public readonly code: string,
@@ -107,6 +124,13 @@ export class WorkOSDesktopClientError extends Error {
     super(message);
     this.name = "WorkOSDesktopClientError";
   }
+}
+
+function authenticationUnavailable(error: unknown): WorkOSDesktopClientError {
+  return new WorkOSDesktopClientError(
+    certificateErrorCode(error) ?? "exchange_unavailable",
+    "WorkOS authentication is temporarily unavailable",
+  );
 }
 
 function requiredString(
@@ -388,13 +412,16 @@ export class WorkOSDesktopClient {
   }
 
   private createRemoteVerifier(config: WorkOSDesktopClientConfig) {
+    const fetchKeys: FetchImplementation = (url, init) =>
+      this.fetchImpl(url, init).catch(error => { throw authenticationUnavailable(error); });
     let remoteJwks:
       | ReturnType<(typeof import("jose"))["createRemoteJWKSet"]>
       | undefined;
     return async (accessToken: string): Promise<WorkOSDesktopTokenClaims> => {
-      const { createRemoteJWKSet, jwtVerify } = await import("jose");
+      const { createRemoteJWKSet, customFetch, jwtVerify } = await import("jose");
       remoteJwks ??= createRemoteJWKSet(new URL(config.jwksUrl), {
         cooldownDuration: 5 * 60_000,
+        [customFetch]: fetchKeys,
       });
       const { payload } = await jwtVerify(accessToken, remoteJwks, {
         issuer: config.issuer,
@@ -523,11 +550,8 @@ export class WorkOSDesktopClient {
         code: input.code,
         code_verifier: input.codeVerifier,
       });
-    } catch {
-      throw new WorkOSDesktopClientError(
-        "exchange_unavailable",
-        "WorkOS authentication is temporarily unavailable",
-      );
+    } catch (error) {
+      throw authenticationUnavailable(error);
     }
     if (!result.response.ok || !result.body) {
       // Keep only WorkOS's bounded refusal code for diagnostics and calm UI

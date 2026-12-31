@@ -4,7 +4,9 @@ import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import * as wire from "../../../platform/bridge/cloud-runtime-wire";
+import { buildQuestionStamp } from "@zeros/protocol/agent-messages";
 import { readParkedCloudPlan } from "../cloud-plan-review";
+import { deliverOptionalAnswer } from "../optional-answer-delivery";
 import { externalUrlsForQuestionResponse } from "../question-external-actions";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { remoteGuardGlobals } from "./remote-guard-harness";
@@ -16,11 +18,15 @@ const callbacks: Record<string, string> = {};
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && ["answerCloudInteraction", "respondToPermission", "respondToQuestion"].includes(node.name.getText(source)) && node.initializer && ts.isCallExpression(node.initializer))
     callbacks[node.name.getText(source)] = node.initializer.arguments[0].getText(source);
+  if (ts.isFunctionDeclaration(node) && node.name?.text === "questionFallbackPrompt") callbacks.questionFallbackPrompt = node.getText(source);
   ts.forEachChild(node, visit);
 }
 visit(source);
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const chatId = cloudScopedId(target, "chat"), executionId = cloudScopedId(target, "native-execution");
+const noted = { outcome: { outcome: "answered", answers: [{ questionId: "connect", selectedOptionIds: ["pg"], freeText: "only for new tables" }] } };
+
+const database = { toolCallId: "ask", questions: [{ id: "connect", prompt: "Database?", options: [{ id: "pg", label: "Postgres" }], allowOther: true }] };
 function harness(cloud = true, receipts = true) {
   const request = { sessionId: cloud ? cloudScopedId(target, "conversation:chat") : "local-session", executionId: cloud ? executionId : undefined,
     nativeRequestId: "native-question", blocking: true, expiresAt: Date.now() + 90_000,
@@ -28,7 +34,8 @@ function harness(cloud = true, receipts = true) {
     options: [{ optionId: "approve-plan", kind: "allow_once" }] };
   const slot = { cwd: cloud ? cloudWorkspaceKey(target) : "/local/organization/repo", agentId: "claude", sessionId: request.sessionId,
     status: "streaming", messages: [], pendingPermission: { permissionId: "permission", request }, pendingPermissions: [], pendingQuestions: [{ questionId: "question", request }] };
-  const send = vi.fn(), cancel = vi.fn(async () => {}), prompt = vi.fn(async () => {});
+  const queued: { bubbleId: string }[] = [], steer = vi.fn(async () => true);
+  const send = vi.fn(), cancel = vi.fn(async () => {}), prompt = vi.fn(async () => { queued.push({ bubbleId: "answer" }); });
   const requestAnswer = vi.fn(async (reply: { type: string }, _timeout: number) => ({
     type: "WORKSPACE_RESPONSE", op: reply.type, result: { accepted: true },
   }));
@@ -42,14 +49,23 @@ function harness(cloud = true, receipts = true) {
     cloudCatalogGeneration: () => 1, cloudAnswersRef: { current: new Set() }, readParkedCloudPlan,
     Date, setTimeout, clearTimeout, ANSWER_ACK_TIMEOUT_MS: 10_000, answerAcksRef: { current: new Map() }, retriedAnswersRef: { current: new Set() },
     promptActivityRef: { current: new Map() }, trackAgentPermissionDecided: vi.fn(), trackAgentQuestionAnswered, externalUrlsForQuestionResponse, shellOpenUrl,
-    toast: { error, warning: vi.fn() }, cancel, sendPromptRef: { current: prompt }, questionFallbackPrompt: () => "answer", buildQuestionStamp: () => ({}) };
+    toast: { error, warning: vi.fn() }, cancel, sendPromptRef: { current: prompt }, deliverOptionalAnswer, drainNextQueued: vi.fn(),
+    steerQueuedRef: { current: steer }, sendQueueRef: { current: { get: () => queued } }, buildQuestionStamp };
   Object.assign(context, remoteGuardGlobals(context, (id: string) => error(wire.REMOTE_UNAVAILABLE_MESSAGE, { id })));
   for (const [name, callback] of Object.entries(callbacks)) vm.runInNewContext(ts.transpileModule(`globalThis.${name} = ${callback}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
-  return { store, slot, send, requestAnswer, error, cancel, prompt, trackAgentQuestionAnswered, shellOpenUrl,
+  return { store, slot, send, steer, requestAnswer, error, cancel, prompt, trackAgentQuestionAnswered, shellOpenUrl,
     permission: context.respondToPermission as (id: string, answer: unknown, onAccepted?: () => void) => void,
     question: context.respondToQuestion as (id: string, answer: unknown) => void };
 }
 afterEach(() => vi.useRealTimers());
+it.each([true, false])("sends an answer to an optional question into the turn without Send now (cloud %s)", async cloud => {
+  const f = harness(cloud);
+  f.slot.pendingQuestions[0]!.request.blocking = false;
+  f.question(chatId, { outcome: { outcome: "answered", answers: [] } });
+  await vi.waitFor(() => expect(cloud ? f.requestAnswer : f.steer).toHaveBeenCalled());
+  if (cloud) expect(f.steer).not.toHaveBeenCalled();
+  else expect(f.steer).toHaveBeenCalledExactlyOnceWith(chatId, "answer", false, undefined, false);
+});
 describe("production cloud decision replies", () => {
   it("settles a permission for the owning chat and execution only after a durable receipt", async () => {
     const f = harness();
@@ -116,13 +132,13 @@ describe("production cloud decision replies", () => {
     expect(f.trackAgentQuestionAnswered).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(f.trackAgentQuestionAnswered).toHaveBeenCalledOnce());
   });
-  it("leaves a Cloud question pending after a timeout and retries the same answer on user action", async () => {
+  it.each([noted, { outcome: { outcome: "dismissed" } }])("keeps a Cloud question after a timeout and retries the same $outcome.outcome response", async answer => {
     vi.useFakeTimers();
     const f = harness();
     f.requestAnswer.mockImplementationOnce((_reply, timeout) => new Promise((_, reject) => {
       setTimeout(() => reject(new Error("timed out")), timeout);
     }));
-    const answer = { outcome: { outcome: "dismissed" } };
+    Object.assign(f.slot.pendingQuestions[0]!.request, database);
     f.question(chatId, answer);
     f.question(chatId, answer);
     await vi.advanceTimersByTimeAsync(30_000);
@@ -153,4 +169,19 @@ describe("production cloud decision replies", () => {
     expect(f.cancel).not.toHaveBeenCalled();
     expect(f.prompt).not.toHaveBeenCalled();
   });
+});
+
+it.each([true, false])("keeps both parts on a refused send, then queues the optional answer once (cloud %s)", cloud => {
+  vi.useFakeTimers();
+  const f = harness(cloud, false);
+  Object.assign(f.slot.pendingQuestions[0]!.request, database, { blocking: false });
+  f.send.mockReturnValueOnce(false).mockReturnValueOnce(true);
+  f.question(chatId, noted);
+  expect(f.error).toHaveBeenCalledOnce();
+  expect(f.slot.pendingQuestions).toHaveLength(1);
+  expect(f.prompt).not.toHaveBeenCalled();
+  f.question(chatId, noted);
+  expect(f.send.mock.calls.map(([frame]) => frame.response)).toEqual([noted, noted]);
+  expect(f.prompt).toHaveBeenCalledExactlyOnceWith(chatId, "Answering your question(s):\n- Database? → Postgres, only for new tables");
+  expect(f.store.stampQuestionAnswer).toHaveBeenCalledWith(chatId, "ask", expect.objectContaining({ summary: "Postgres, only for new tables" }));
 });

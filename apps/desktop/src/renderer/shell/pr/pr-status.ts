@@ -17,8 +17,8 @@
 // Every branch is pure + data-in/data-out so the whole matrix is unit tested.
 // ──────────────────────────────────────────────────────────
 
-import type { PR, PrCheck, PrChecksPartial, PrState } from "../../platform/git";
-import { checkCounts, checkOutcome, hasUnseenCheckTrouble } from "../workbench/tabs/review-model";
+import type { ChangeCounts, PR, PrCheck, PrChecksPartial, PrState, StatusResult } from "../../platform/git";
+import { autoMergeNote, checkCounts, checkOutcome, hasUnseenCheckTrouble } from "../workbench/tabs/review-model";
 import { parsePrUrl } from "./pr-url-match";
 
 export type PrIslandTone =
@@ -158,6 +158,36 @@ export interface PrStatusInputs {
   } | null;
 }
 
+/** The checkout's own part of the state, from its two Git reads. */
+export function prLocalStatus(
+  status: Pick<StatusResult, "conflicted" | "conflictState" | "ahead" | "behind"> | null,
+  counts: Pick<ChangeCounts, "uncommitted"> | null,
+): PrStatusInputs["status"] {
+  return {
+    // This MUST be the HEAD-vs-worktree net comparison. Porcelain bucket
+    // addition double-counts paths and falsely reports a staged-add then
+    // disk-delete (`AD`) as pending work even though its net diff is empty.
+    uncommitted: counts?.uncommitted ?? 0,
+    conflicts: status
+      ? status.conflicted.length > 0 || status.conflictState != null
+      : false,
+    ahead: status?.ahead ?? null,
+    behind: status?.behind ?? null,
+  };
+}
+
+/** The bar prioritizes the next local action. The shared mark still warns about GitHub blockers. */
+export function prMarkKind(kind: string, { pr, checks }: PrStatusInputs, waitForAllChecks: boolean): string | undefined {
+  if (!pr || pr.state !== "ready") return kind;
+  if (pr.mergeableState === "dirty") return "merge-conflicts";
+  if (pr.reviewDecision === "changes_requested" ||
+      checks?.checks?.some(check => check.required && checkOutcome(check) === "failed")) return "unable-to-merge";
+  // While GitHub computes mergeability keep the last mark, which may differ from the bar's last action.
+  if (kind === "checking" && !(waitForAllChecks && checks?.partial)) return undefined;
+  if (kind === "ready-to-merge" && pr.reviewDecision === "review_required") return "review-required";
+  return kind;
+}
+
 const commits = (n: number) => (n === 1 ? "commit" : "commits");
 
 // Button factories — keep labels/variants in one place.
@@ -220,10 +250,10 @@ export function prMergeDisabledReason(pr: {
     ? `You don't have permission to merge in ${target.owner}/${target.repo}`
     : "You don't have permission to merge this pull request";
 }
-// Merge when ready turns on GitHub auto-merge; GitHub merges once required checks and reviews pass.
+
 const mergeWhenReadyAction: PrIslandAction = {
   kind: "merge-when-ready",
-  label: "Merge when ready",
+  label: "Auto-merge",
   behavior: "auto-merge",
   variant: "primary",
 };
@@ -283,11 +313,27 @@ export const PR_CHECKING_STATE: PrIslandState = {
   actions: [],
 };
 
+interface PrStatusOptions {
+  allowContinue?: boolean;
+  waitForAllChecks?: boolean;
+  /** The person opted in and the workspace's backend supports auto-merge. */
+  autoMerge?: boolean;
+}
+
+export function autoMergeActions({ pr, checks }: PrStatusInputs, options: PrStatusOptions): PrIslandAction[] {
+  if (options.autoMerge !== true || pr?.canEnableAutoMerge !== true || pr.mergeableState?.toLowerCase() === "dirty" ||
+    pr.reviewDecision === "changes_requested") return [];
+  // GitHub waits only for required checks. A partial list can't rule out a running optional check.
+  if (options.waitForAllChecks && (checks?.partial || checks?.checks?.some(check => check.required !== true &&
+    (checkOutcome(check) === "pending" || checkOutcome(check) === "waiting")))) return [];
+  const disabledReason = prMergeDisabledReason(pr);
+  return [disabledReason ? { ...mergeWhenReadyAction, disabledReason } : mergeWhenReadyAction];
+}
+
 /** Resolve the single state the island renders. */
 export function derivePrIslandState(
   input: PrStatusInputs,
-  /** `autoMerge`: Settings › Git & PR › Merging offers Merge when ready, and this workspace's backend supports it. */
-  options: { allowContinue?: boolean; waitForAllChecks?: boolean; autoMerge?: boolean } = {},
+  options: PrStatusOptions = {},
 ): PrIslandState {
   const { prState, status, pr } = input;
   const prStateEff = pr?.state ?? prState;
@@ -425,12 +471,7 @@ export function derivePrIslandState(
 
   // Auto-merge armed (here or on GitHub): GitHub merges by itself once it can, so the bar says so and offers Cancel.
   if (pr.autoMerge) {
-    const plural = (n: number) => `${n} ${n === 1 ? "check" : "checks"}`;
-    const note = failed > 0
-      ? `${plural(failed)} failed`
-      : pending + waiting > 0
-        ? `waiting for ${plural(pending + waiting)}`
-        : pr.reviewDecision === "review_required" ? "waiting for review" : undefined;
+    const note = autoMergeNote(failed, pending + waiting, pr.reviewDecision);
     return {
       kind: "auto-merge",
       label: "Auto-merge on",
@@ -442,17 +483,6 @@ export function derivePrIslandState(
       ],
     };
   }
-  // GitHub auto-merge waits only for required checks, so with Wait for every check on it is offered only while
-  // nothing optional is still running, which a partial list can't tell.
-  const optionalRunning = rows.some((check) => check.required !== true &&
-    (checkOutcome(check) === "pending" || checkOutcome(check) === "waiting"));
-  const offerAutoMerge = options.autoMerge === true && pr.canEnableAutoMerge === true &&
-    !(options.waitForAllChecks === true && (optionalRunning || !!input.checks?.partial));
-  const autoMergeActions = (): PrIslandAction[] => {
-    if (!offerAutoMerge) return [];
-    const disabledReason = prMergeDisabledReason(pr);
-    return [disabledReason ? { ...mergeWhenReadyAction, disabledReason } : mergeWhenReadyAction];
-  };
   if (!optionalHold && !requiredFailure && pendingRequired === 0 && waitingRequired === 0 && (passing || mergeableWithChecks)) {
     const note = [checkFailureNote(optional, true), checkFailureNote(unknown, false),
       unseenTrouble ? "a check hasn't passed" : input.checks?.partial && mergeable === "unstable" ? "some checks may be missing" : ""]
@@ -504,17 +534,17 @@ export function derivePrIslandState(
       kind: "checks-waiting",
       label: `${waiting} ${waiting === 1 ? "check" : "checks"} waiting for approval`,
       tone: "neutral",
-      actions: [showChecksAction, ...autoMergeActions()],
+      actions: [showChecksAction, ...autoMergeActions(input, options)],
     };
   }
 
-  // 4c. CI still running and nothing has failed yet — no action, just wait.
+  // 4c. CI still running and nothing has failed yet.
   if (pending > 0) {
     return {
       kind: "checks-pending",
       label: `${pending} ${pending === 1 ? "check" : "checks"} pending…`,
       tone: "neutral",
-      actions: autoMergeActions(),
+      actions: autoMergeActions(input, options),
     };
   }
 
@@ -550,7 +580,7 @@ export function derivePrIslandState(
           label: "Waiting for review",
           ...(note ? { note } : {}),
           tone: "neutral",
-          actions: [],
+          actions: autoMergeActions(input, options),
         };
       }
       const unseen = input.checks?.partial?.unseen ?? [];
@@ -559,7 +589,7 @@ export function derivePrIslandState(
         label: "Blocked from merging",
         ...(unseen.length > 0 ? { note: `${shortList(unseen)} not shown` } : {}),
         tone: "neutral",
-        actions: unseen.length > 0 ? autoMergeActions() : [],
+        actions: autoMergeActions(input, options),
       };
     }
     default:

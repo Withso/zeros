@@ -394,6 +394,121 @@ d("ready copies: a safe switch-on", () => {
       expect(await computers.refreshCandidates(next.sha256)).toMatchObject([{ runtimeStale: true }]);
     });
 
+    describe("with many versions in one week", () => {
+      const versions = Array.from({ length: 12 }, (_, index) => ({ ...runtime, sha256: `${index.toString(16)}e`.repeat(32) }));
+      const warn = vi.fn();
+      let own: string, shared: string, personal: string, elapsed = 0;
+      /** A server of one version with every background job that can add an image or a line to a list. */
+      const server = (version: typeof runtime) => {
+        const bases = new CloudV2SharedBases(pool);
+        const computers = new CloudV2Computers(pool, pool, resolveRepository, resolveRepository, {
+          readyCopies: true, weeklyRefresh: true, repairMissingBases: true, runtimeSha256: version.sha256,
+          sharedBase: new CloudV2SharedBaseResolver(bases, { ...scope, runtimeSha256: version.sha256, ttlMs: 0 }),
+          sharedBaseAvailable: async name => !!name && boat.snapshots.has(name.split("@")[0]!),
+        });
+        const builds = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime: version, refreshDelayMs: 0,
+          cloneToken: async () => "synthetic-clone-token", logger, now: () => clock + elapsed });
+        const sweeper = new CloudV2SharedBaseSweeper({ pool, bases, compute: boat, scope, runtime: version, sightings: new Map(), now: () => clock + elapsed,
+          logger: { warn, info: () => {} }, checkPrivateBases: () => computers.checkPrivateBases(boat, { channel: "alpha", warn }) });
+        return { computers, async run(rounds = 3) {
+          for (let round = 0; round < rounds; round++) {
+            await pass(0.2);
+            await sweeper.tick();
+            await sweeper.settled();
+            await builds.scheduleRefreshes();
+            await builds.tick();
+          }
+        } };
+      };
+      /** The jobs' clock moves on, and what was written before moves back for the database's clock. */
+      async function pass(hours: number) {
+        elapsed += hours * 3_600_000;
+        await pool.query("UPDATE cloud_v2_shared_bases SET ready_at=ready_at-$1*interval '1 hour'", [hours]);
+        await pool.query(`UPDATE cloud_v2_computer_builds SET created_at=created_at-$1*interval '1 hour',started_at=started_at-$1*interval '1 hour',
+          finished_at=finished_at-$1*interval '1 hour',private_missing_since=private_missing_since-$1*interval '1 hour'`, [hours]);
+      }
+      const lists = async () => Object.fromEntries((await pool.query<{ org_id: string; lines: number }>(
+        "SELECT org_id,count(*)::int AS lines FROM cloud_v2_computer_builds GROUP BY org_id")).rows.map(row => [row.org_id, row.lines]));
+      const image = async (id: string) => (await pool.query<{ snapshot_name: string }>("SELECT snapshot_name FROM cloud_v2_computers WHERE org_id=$1", [id])).rows[0]!.snapshot_name.split("@")[0]!;
+      const builders = () => creates().length - workspaceMachines().length;
+
+      beforeEach(async () => {
+        warn.mockReset(); elapsed = 0;
+        configureCloudPersonal(pool, true);
+        [own, shared, personal] = [org, await organization(), await organization({ personal: true })];
+        const first = server(versions[0]!);
+        await first.run(1);
+        await first.computers.saveInstallScript(own, admin, "echo tools", 0);
+        for (const id of [own, shared, personal]) await first.computers.ensureBase(id);
+        await first.run(1);
+        expect(await lists()).toEqual({ [own]: 1, [shared]: 1, [personal]: 1 });
+        expect(await image(shared)).toBe(await image(personal));
+        expect(await image(own)).not.toBe(await image(shared));
+        expect(builders()).toBe(2);
+      });
+
+      it("makes no image and adds no line to anybody's list for ten versions, then one of each on day seven", async () => {
+        const before = { lists: await lists(), own: await image(own), shared: await image(shared) };
+        for (const [index, version] of versions.slice(1, 11).entries()) {
+          await pass(15);
+          const running = server(version);
+          await running.run();
+          expect({ lists: await lists(), own: await image(own), shared: await image(shared) }).toEqual(before);
+          expect(builders()).toBe(2);
+          if (index !== 4 && index !== 9) continue;
+          // A new workspace starts from the older image and loads the current version itself.
+          for (const [target, from] of [[own, before.own], [shared, before.shared]] as const) {
+            const { response } = await operations(running.computers).create(member, { organizationId: target, projectId: await project(["withso/zeros"], { at: target }) },
+              { document: workspace => workspace as never, receiptDocument: workspace => workspace as never });
+            await lifecycle(undefined, undefined, running.computers, version).tick();
+            expect(workspaceMachines().at(-1)!.from!.split("@")[0]).toBe(from);
+            const machine = (await pool.query<{ boat_sandbox_id: string }>("SELECT boat_sandbox_id FROM cloud_v2_workspaces WHERE id=$1", [response.id])).rows[0]!.boat_sandbox_id;
+            const commands = boat.commands.filter(entry => entry.machineId === machine).map(entry => entry.command).join("\n");
+            expect(commands).toContain(version.sha256);
+            expect(commands).not.toContain(versions[0]!.sha256);
+          }
+          expect(await lists()).toEqual(before.lists);
+        }
+
+        await pass(12);
+        await server(versions[10]!).run();
+        expect(await lists()).toEqual({ [own]: 2, [shared]: 2, [personal]: 2 });
+        expect(await image(own)).not.toBe(before.own);
+        expect(await image(shared)).not.toBe(before.shared);
+        expect(await image(personal)).toBe(await image(shared));
+        expect(builders()).toBe(4);
+
+        // The next week begins with these.
+        await pass(15);
+        await server(versions[11]!).run();
+        expect(await lists()).toEqual({ [own]: 2, [shared]: 2, [personal]: 2 });
+        expect(builders()).toBe(4);
+        expect(warn).not.toHaveBeenCalled();
+      });
+
+      it("replaces a lost image on the second day, without waiting for the week to end", async () => {
+        const before = { own: await image(own), shared: await image(shared) };
+        await pass(24);
+        for (const name of Object.values(before)) expect(boat.snapshots.delete(name)).toBe(true);
+        boat.foreignSnapshots.add("other-snapshot");
+        const running = server(versions[1]!);
+        await running.run(4);
+        expect(builders()).toBe(4);
+        expect(await image(own)).not.toBe(before.own);
+        expect(boat.snapshots.has(await image(own))).toBe(true);
+        for (const id of [shared, personal]) {
+          expect((await running.computers.ensureBase(id)).state).toBe("ready");
+          expect(await image(id)).not.toBe(before.shared);
+          expect(boat.snapshots.has(await image(id))).toBe(true);
+        }
+        expect(await lists()).toEqual({ [own]: 2, [shared]: 2, [personal]: 2 });
+        await pass(15);
+        await server(versions[2]!).run();
+        expect(builders()).toBe(4);
+        expect(await lists()).toEqual({ [own]: 2, [shared]: 2, [personal]: 2 });
+      });
+    });
+
     it("does not delay a changed install script, a blocked version or a missing base", async () => {
       const computers = await installed();
       expect(await computers.refreshCandidates(next.sha256)).toEqual([]);
@@ -427,8 +542,8 @@ d("ready copies: a safe switch-on", () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_computer_builds WHERE org_id=$1", [personal])).rows[0].n).toBe(0);
   });
 
-  const lifecycle = (authorizeWorkspace?: () => Promise<void>, builds?: CloudV2ComputerBuilder, repair?: CloudV2Computers) =>
-    new CloudV2Lifecycle({ store, compute: boat, runtime,
+  const lifecycle = (authorizeWorkspace?: () => Promise<void>, builds?: CloudV2ComputerBuilder, repair?: CloudV2Computers, version = runtime) =>
+    new CloudV2Lifecycle({ store, compute: boat, runtime: version,
     ...(repair ? { readyCopies: new CloudV2ReadyCopyForks({ copies: copies(), compute: boat, now: () => clock, sleep: async () => {} }),
       waitForReplacement: (id: string, orgId: string, build: string) => repair.waitForReplacement(id, orgId, build) } : {}),
     ...(builds ? { builds } : {}),

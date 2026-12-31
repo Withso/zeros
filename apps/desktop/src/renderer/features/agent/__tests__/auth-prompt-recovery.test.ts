@@ -5,6 +5,7 @@ import {
   authenticationTurnOutput,
   authenticationFailureMessage,
   authenticationTurnState,
+  lastUserPrompt,
   pendingAuthenticationPrompts,
 } from "../auth-prompt-recovery";
 import type { AgentMessage, AgentTextMessage } from "../use-agent-session";
@@ -97,6 +98,15 @@ describe("authentication recovery", () => {
     expect(authenticationTurnState({ userPrompt: blocked, events: [legacy, nativeFailure], failureKind: "rate-limited", isTail: true, inFlight: false })).toBeNull();
     expect(pendingAuthenticationPrompts([blocked, legacy, nativeFailure, next], next.id)).toEqual([]);
   });
+  it("carries the person's own message, never a note about a failed check", () => {
+    const refused = (turnId: string) => ({ id: `notice-${turnId}`, kind: "error_notice", severity: "error", recoverable: false, message: "Sign in", turnFailure: { turnId, kind: "auth-required" } }) as AgentMessage;
+    const own = { ...blocked, id: "own", authRecovery: undefined }, next = { ...own, id: "next", text: "Continue" };
+    const note = { ...own, id: "note", text: "Check failed: test on #42", localNote: { chatId: "chat", title: "Fix", agentId: "claude", link: "zeros://chat/chat", event: "check" } } as AgentTextMessage;
+    const carried = (...messages: AgentMessage[]) => pendingAuthenticationPrompts([...messages, next], next.id).map((message) => message.id);
+    expect(carried(own, refused("own"), note, refused("note"))).toEqual(["own"]);
+    expect(carried(own, { ...note, steeredTurnId: "own" }, refused("own"))).toEqual(["own"]);
+    expect(carried(own, refused("own"), note)).toEqual([]);
+  });
   it("retains the exact expanded prompt and attachments only for the matching chat, agent, and turn", () => {
     const recovery = new AuthPromptRecovery();
     const payload: Parameters<
@@ -160,5 +170,36 @@ describe("authentication recovery", () => {
         } as AgentMessage,
       ]),
     ).toBe(false);
+  });
+});
+
+describe("the chat's last message", () => {
+  const row = (id: string, patch: Partial<AgentTextMessage> = {}): AgentTextMessage => ({ id, kind: "text", role: "user", text: id, createdAt: 1, ...patch });
+  const from = { chatId: "child", title: "Research", agentId: "codex", link: "zeros://chat/child" };
+  const note = (id: string, steeredTurnId?: string) => row(id, { steeredTurnId, localNote: { ...from, event: "done", status: "completed" } });
+  const check = (steeredTurnId?: string) => row("check", { steeredTurnId, localNote: { ...from, event: "check" } });
+  const own = row("own"), agent = row("agent", { localFrom: from }), other = row("other");
+  it.each<[string, AgentTextMessage[], AgentTextMessage | undefined, string | undefined]>([
+    ["the person's", [other, own], undefined, "own"],
+    ["the person's, when a note joined", [other, own, note("n", "own")], undefined, "own"],
+    ["the person's, when several notes joined", [own, note("n", "own"), note("m", "own")], undefined, "own"],
+    ["the person's last one in the turn", [own, row("steer", { steeredTurnId: "own" }), note("n", "own")], undefined, "steer"],
+    ["the person's, when another agent wrote too", [own, row("asked", { steeredTurnId: "own", localFrom: from }), note("n", "own")], undefined, "own"],
+    ["the person's, outside the loaded part", [note("n", "own")], own, "own"],
+    ["the person's, not one still queued", [own, note("n", "own"), row("queued", { queued: true })], undefined, "own"],
+    ["the note that opened the turn", [own, note("n")], undefined, "n"],
+    ["the note, when a note opened the turn", [own, note("n"), note("m", "n")], undefined, "m"],
+    ["the note, when another agent opened the turn", [own, agent, note("n", "agent")], undefined, "n"],
+    ["Auto-fix's note, when it opened the turn", [own, check(), note("n", "check")], undefined, "check"],
+    ["Auto-fix's note, outside the loaded part", [note("n", "check")], check(), "check"],
+    ["the person's in the turn that Auto-fix opened", [check(), row("steer", { steeredTurnId: "check" }), note("n", "check")], undefined, "steer"],
+    ["the person's, when both kinds of notes joined", [own, check("own"), note("n", "own"), check("own")], undefined, "own"],
+    ["the note, when Auto-fix only joined its turn", [note("n"), check("n"), note("m", "n")], undefined, "m"],
+    ["the note, when the opening belongs to another turn", [note("n", "gone")], own, "n"],
+    ["another agent's", [own, agent], own, "agent"],
+    ["the opening of a long turn", [], own, "own"],
+    ["none", [], undefined, undefined],
+  ])("is %s", (_name, messages, opening, id) => {
+    expect(lastUserPrompt(messages, opening)?.id).toBe(id);
   });
 });

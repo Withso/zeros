@@ -1,3 +1,5 @@
+import { CLOUD_V2_MAINTENANCE_PER_DAY } from "./maintenance-limits.js";
+export { CLOUD_V2_MAINTENANCE_PER_DAY };
 // Drives cloud v2 workspaces through their transitional states on Boat, and
 // stops idle ones. Every step is idempotent, so a crash or a lost reply only
 // repeats it: creation uses the workspace id as Boat's idempotency key, and
@@ -31,7 +33,7 @@ import { ALL_SWEEP_DUE, anyRow, type CloudV2SweepDue, type CloudV2SweepProbe } f
 import { sql, SqlFragment } from "../sql-fragment.js";
 import { CLOUD_EXECUTION_ACTIVATIONS_DUE } from "./execution/activation.js";
 import { CLOUD_RUNTIME_HANDOFFS_PENDING } from "./runtime-handoff-store.js";
-import { CLOUD_V2_PROMPT_WAKE_PENDING } from "./prompt-outbox.js";
+import { cloudV2PromptWakePending } from "./prompt-outbox.js";
 import { CLOUD_V2_PROVIDER_STOP_SUSPECTS, cloudV2CheckpointRetryDue, cloudV2ClaimableWorkspaces, cloudV2HealCandidates, cloudV2IdleWorkspaces, cloudV2LeasesDue,
   cloudV2MaintenanceWakeDue } from "./store.js";
 import { checkpointSubmodules, restoreSubmodules, submoduleOutcome, unrestoredPlace } from "./submodule-checkpoints.js";
@@ -128,7 +130,6 @@ export const CLOUD_V2_ARCHIVE_BATCH = 200;
 const CLOUD_V2_MISSED_WAKE_NAMED = 50;
 const CLOUD_V2_ORPHAN_PAGE = 1_000;
 const CLOUD_V2_RETENTION_CLOCK_BATCH = 5_000;
-export const CLOUD_V2_MAINTENANCE_PER_DAY = 120;
 /** A maintenance wake's own lease: if our stop fails, Boat archives the machine after this. */
 export const CLOUD_V2_MAINTENANCE_LEASE_SECONDS = 300;
 /** A maintenance mark older than this belongs to a step that died; a user wake or the next claim takes over. */
@@ -325,6 +326,7 @@ export type CloudV2LifecycleDeps = {
   /** CLOUD_V2_RETENTION_ENABLED, with checkpoints configured: a stop probes instead of
    * uploading, and a smaller backup is taken later on a fork. Off, nothing here changes. */
   retention?: boolean;
+  ageRemoval?: boolean;
   /** Retention's cap on backup forks per hour; CLOUD_V2_BACKUP_FORKS_PER_HOUR by default. */
   backupForksPerHour?: number;
   /** Retention S2's shared maintenance budget; CLOUD_V2_MAINTENANCE_PER_HOUR / _PER_DAY by default. */
@@ -551,9 +553,9 @@ export const cloudV2MaintenanceWakeDueTerm = (): SqlFragment =>
 
 /** Whether lifecycle admission has anything to do at `now`: an activation step, a runtime handoff, a wake, an idle
  * stop or a claim. The sweep probe's expression, from the same sources those statements use. */
-export function cloudV2LifecycleDue(now: Date, agentProgress = false): SqlFragment {
+export function cloudV2LifecycleDue(now: Date, agentProgress = false, previewBotHomes = false): SqlFragment {
   return anyRow([CLOUD_EXECUTION_ACTIVATIONS_DUE, CLOUD_RUNTIME_HANDOFFS_PENDING,
-    sql`FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_PROMPT_WAKE_PENDING}`,
+    sql`FROM cloud_v2_workspaces w WHERE ${cloudV2PromptWakePending(previewBotHomes)}`,
     cloudV2IdleWorkspaces(SqlFragment.timestamp(new Date(now.getTime() - CLOUD_V2_IDLE_STOP_MS)), agentProgress),
     cloudV2ClaimableWorkspaces(sql`ARRAY['creating','starting','stopping','deleting']::text[]`, sql`ARRAY[]::uuid[]`)]);
 }
@@ -1432,8 +1434,11 @@ export class CloudV2Lifecycle {
       perHour: this.deps.maintenancePerHour ?? CLOUD_V2_MAINTENANCE_PER_HOUR,
       perDay: this.deps.maintenancePerDay ?? CLOUD_V2_MAINTENANCE_PER_DAY, staleMs: CLOUD_V2_MAINTENANCE_STALE_MS, excludeIds: [...this.inFlight.keys()] });
     if (!row) return false;
-    if (row.maintenanceWake.urgent) this.deps.logger?.warn(
-      `[cloud-v2] day 12 maintenance wake proceeds regardless of start price workspace=${row.id.slice(0, 8)}`);
+    const { urgent, overBudget } = row.maintenanceWake;
+    if (urgent || overBudget) {
+      const bypassed = [urgent && "start price", overBudget && "maintenance budget"].filter(Boolean).join(" and ");
+      this.deps.logger?.warn(`[cloud-v2] day 12 maintenance wake proceeds regardless of ${bypassed} workspace=${row.id.slice(0, 8)}`);
+    }
     const vm = row.boatSandboxId!, start = this.deps.now?.() ?? Date.now();
     const asked = row.maintenance ? Date.parse(row.maintenance.startedAt) : start;
     let resumeMs: number | undefined;
@@ -1535,14 +1540,18 @@ export class CloudV2Lifecycle {
     await store.retireDisconnectedCopies(CLOUD_V2_ARCHIVE_BATCH);
     if (!this.retention) return;
     await store.startRetentionClocks(CLOUD_V2_RETENTION_CLOCK_BATCH);
-    const { archived } = await store.archiveInactive({ inactiveMs: CLOUD_V2_INACTIVE_ARCHIVE_MS, limit: CLOUD_V2_ARCHIVE_BATCH });
-    if (archived.length) this.deps.logger?.warn(`[cloud-v2] archived ${archived.length} inactive workspace(s)`);
-    const removed = await this.removeBackups();
-    const projects = await store.deleteDepartedProjects(CLOUD_V2_ARCHIVE_BATCH);
-    if (projects.length) this.deps.logger?.warn(`[cloud-v2] deleted ${projects.length} departed member's personal project(s)`);
+    let archivedCount = 0, removed = 0;
+    if (this.deps.ageRemoval) {
+      const { archived } = await store.archiveInactive({ inactiveMs: CLOUD_V2_INACTIVE_ARCHIVE_MS, limit: CLOUD_V2_ARCHIVE_BATCH });
+      archivedCount = archived.length;
+      if (archivedCount) this.deps.logger?.warn(`[cloud-v2] archived ${archivedCount} inactive workspace(s)`);
+      removed = await this.removeBackups();
+      const projects = await store.deleteDepartedProjects(CLOUD_V2_ARCHIVE_BATCH);
+      if (projects.length) this.deps.logger?.warn(`[cloud-v2] deleted ${projects.length} departed member's personal project(s)`);
+    }
     await this.alertMissedWakes();
     await this.sweepOrphanBackups();
-    emitCloudV2Timing(this.deps.timing, { workspaceId: "-", phase: "archive_scan", durationMs: 0, archived: archived.length, removed });
+    emitCloudV2Timing(this.deps.timing, { workspaceId: "-", phase: "archive_scan", durationMs: 0, archived: archivedCount, removed });
   }
 
   /** Retention S4: an archived workspace's backup at its removal date. Phase one clears the row (no key is left
@@ -1595,7 +1604,7 @@ export class CloudV2Lifecycle {
       alert?.(`[cloud-v2] backup orphan sweep refused: ${page.ids.length + page.unparsed} prefix(es) listed but no workspace row exists`);
       return;
     }
-    for (const id of prunable) await storage.prune(id).catch(error =>
+    if (this.deps.ageRemoval) for (const id of prunable) await storage.prune(id).catch(error =>
       this.deps.logger?.warn(`[cloud-v2] orphan backup prune failed (${errorCode(error)}) workspace=${id.slice(0, 8)}`));
     this.orphanUnknown.count += missing.length; this.orphanUnknown.unparsed += page.unparsed;
     for (const id of missing) if (this.orphanUnknown.ids.length < 20) this.orphanUnknown.ids.push(id);
@@ -1608,9 +1617,7 @@ export class CloudV2Lifecycle {
     }
   }
 
-  /** Once an hour: how far the maintenance budget is from what is due. A workspace the budget cannot
-   * reach before Boat's expected deletion falls back to its last backup or checkpoint, as today; that
-   * is one summary line, not an alert each. */
+  /** Once an hour: estimate how many machines need the day-12 exception to the normal budget. */
   private async reportBacklog(now: number): Promise<void> {
     if (now < this.nextBacklogReport) return;
     this.nextBacklogReport = now + 60 * 60_000;
@@ -1626,7 +1633,7 @@ export class CloudV2Lifecycle {
     emitCloudV2Timing(this.deps.timing, { workspaceId: "-", phase: "maintenance_backlog", durationMs: 0,
       due: backlog.due, overdue: backlog.overdue, expired: backlog.expired, unreachable });
     if (unreachable || backlog.overdue) this.deps.logger?.warn(`[cloud-v2] maintenance backlog: ${backlog.due} due, ${backlog.overdue} past due by 2 days, `
-      + `${unreachable} beyond the budget before Boat's expected deletion (they restore from their last backup or checkpoint)`);
+      + `${unreachable} beyond the budget before Boat's expected deletion (wakes can exceed the budget from day 12)`);
   }
 
   /** Retention's stop: switches the worker service off and verifies it, then

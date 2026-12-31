@@ -265,6 +265,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
     await operations.setResolved(thread, !thread.resolved);
     setExpandedResolved(false);
     setReplying(false);
+    if (!drafts.hasDraft(draftKey)) drafts.discard(draftKey);
   });
   const deleteButton = (comment: CodeReviewThreadComment, size: "inline" | "compact") => {
     if (!operations.deleteComment || !thread.canResolve || !isViewer(comment)) return null;
@@ -553,6 +554,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
                     <ReviewComposer
                       store={drafts}
                       draftKey={editKey(comment.id)}
+                      originalBody={comment.body}
                       label="Edit comment"
                       showLabel={false}
                       variant="reply"
