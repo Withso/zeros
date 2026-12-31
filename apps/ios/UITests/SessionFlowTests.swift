@@ -349,6 +349,21 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertFalse(app.buttons["queue-card"].exists)
     }
 
+    @MainActor func testBackgroundTaskBesideChangedFiles() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-dock-tasks", "-fixture-change-count")
+        let task = app.buttons["background-head"], files = app.buttons["session-pull-request"]
+        XCTAssertTrue(task.waitForExistence(timeout: 15))
+        XCTAssertTrue(files.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 5))
+        waitUntilStill(files)
+        XCTAssertEqual(task.label, "1 background task")
+        XCTAssertEqual(files.label, "3 changed files")
+        XCTAssertTrue(task.isHittable && files.isHittable)
+        XCTAssertEqual(task.frame.midY, files.frame.midY, accuracy: 1)
+        XCTAssertEqual(files.frame.minX - task.frame.maxX, 8, accuracy: 1)
+        shoot(app, "dock-task-files", settled: files)
+    }
+
     /// One message is on its way, the next one waits behind it, Stop holds what waits, and Resume lets it go.
     @MainActor func testMessagesGoOneAfterTheOther() throws {
         let app = try open("Planning session", in: Self.own, "-fixture-stop-cancelled")
@@ -364,9 +379,24 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 5), "The second one doesn’t wait")
         XCTAssertFalse(message(app, "Then open a PR").exists, "It stands in the chat before it is sent")
 
+        if app.keyboards.firstMatch.exists { app.swipeDown() }
+        XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 5))
+        let queue = app.buttons["queue-card"]
+        waitUntilStill(queue)
+        XCTAssertEqual(queue.label, "1 queued message")
+        XCTAssertEqual(queue.value as? String, "Collapsed")
+        XCTAssertEqual(queue.frame.midX, app.frame.midX, accuracy: 1)
+        XCTAssertTrue(app.buttons["stop"].isEnabled)
+        XCTAssertFalse(app.buttons["background-head"].exists || app.buttons["session-pull-request"].exists)
+        shoot(app, "dock-one-queued", settled: queue)
+
         press(app.buttons["stop"])
         XCTAssertTrue(words(app, "Stopped by you").waitForExistence(timeout: 5))
-        press(app.buttons["resume-queue"])
+        let resume = app.buttons["resume-queue"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 5))
+        XCTAssertTrue(row(app, "Then open a PR").waitForExistence(timeout: 5))
+        shoot(app, "dock-one-paused", settled: resume)
+        press(resume)
         goes(app, "queue-card")
         XCTAssertTrue(message(app, "Then open a PR").waitForExistence(timeout: 5))
     }
