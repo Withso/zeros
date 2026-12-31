@@ -14,6 +14,12 @@ private val repositoryName = Regex("""[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.\.?$)[A
 
 // An empty username, password or port disappears when the Mac normalizes the URL.
 private val createHost = Regex("""(?::?@)?create:?""")
+
+// URLSearchParams treats a percent without two hex digits as a literal percent.
+private val literalPercent = Regex("%(?![0-9a-fA-F]{2})")
+
+private fun String.decoded(): String = URLDecoder.decode(literalPercent.replace(this, "%25"), "UTF-8")
+
 private val parameters = setOf("repo", "branch", "prompt")
 
 public fun Channel.createLink(address: String): CreateLink? {
@@ -28,15 +34,11 @@ public fun Channel.createLink(address: String): CreateLink? {
     val target = text.substringAfter("://", "").substringBefore('#')
     if (!createHost.matches(target.substringBefore('?'))) return null
     val fields = mutableMapOf<String, String>()
-    try {
-        for (pair in target.substringAfter('?', "").splitToSequence('&')) {
-            if (pair.isEmpty()) continue
-            val key = URLDecoder.decode(pair.substringBefore('='), "UTF-8")
-            if (key !in parameters || key in fields) return null
-            fields[key] = URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
-        }
-    } catch (_: IllegalArgumentException) {
-        return null
+    for (pair in target.substringAfter('?', "").splitToSequence('&')) {
+        if (pair.isEmpty()) continue
+        val key = pair.substringBefore('=').decoded()
+        if (key !in parameters || key in fields) return null
+        fields[key] = pair.substringAfter('=', "").decoded()
     }
     val repository = fields["repo"]?.takeIf(repositoryName::matches) ?: return null
     val branch = fields["branch"]

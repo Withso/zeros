@@ -22,6 +22,8 @@ class CreateLinkTest {
             assertNotNull(channel.createLink("$scheme://create:?repo=acme/web#"))
             assertNotNull(channel.createLink(prefix + "repo=acme/\nweb&&branch=ma\tin"))
             assertNull(channel.createLink(prefix + "repo=acme/web&%62ranch=one&branch=two"))
+            val literal = channel.createLink(prefix + "repo=acme/web&branch=coverage-100%&prompt=Read+%25+%")
+            assertTrue(literal?.branch == "coverage-100%" && literal.prompt == "Read % %")
             val plain = assertNotNull(channel.createLink(prefix + "repo=acme/web"))
             assertTrue(plain.repository == "acme/web" && plain.branch == null && plain.prompt == null)
             assertTrue(channel.createLink(prefix + "repo=acme/web&branch=main")?.branch == "main")
