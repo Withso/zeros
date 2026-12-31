@@ -159,7 +159,7 @@ public fun ChangesPages(
                     ZerosMenuItem(stringResource(choice.label), {
                         showsMenu = false
                         actions.compare(choice)
-                    }, role = ZerosMenuRole.Choice(state.comparison == choice))
+                    }, role = ZerosMenuRole.Choice(!state.showingNewWork && state.comparison == choice))
                 }
             }
             ChangesMenu(state.canRefresh, place, reading, actions) { showsMenu = false }
@@ -238,6 +238,8 @@ private fun ChangesPage(
         )
         if (!fromReview) {
             Comparisons(state.comparisons, state.comparison, actions::compare)
+        } else if (state.showingNewWork) {
+            StatusNote(stringResource(R.string.status_changes_after_merge))
         } else if (state.comparison != Comparison.WholeBranch) {
             StatusNote(stringResource(state.comparison.label))
         }

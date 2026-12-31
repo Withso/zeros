@@ -15,10 +15,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SamplePull
+import build.zeros.android.cloud.SampleRefusal
+import build.zeros.android.cloud.text
 import build.zeros.android.pressBack
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonObject
@@ -227,6 +230,17 @@ class WorkspaceStatusTest {
         text("Create PR").assertIsDisplayed()
         text("Archive").assertIsDisplayed()
         save("new-work")
+        text("Files changed").performClick()
+        text("2 files · +15 −6").assertIsDisplayed()
+    }
+
+    @Test
+    fun archiveDoesNotRequireGithubAccess() {
+        pull.closed = true
+        app.cloud.github.open(running, pull)
+        app.cloud.github.isConnected = false
+        open()
+        text("Archive").assertIsDisplayed()
     }
 
     @Test
@@ -287,6 +301,25 @@ class WorkspaceStatusTest {
     }
 
     @Test
+    fun retryingAPublishedDiffNeedsNoWake() {
+        app.cloud.sleep(running)
+        pull.patch = "diff --git a/App.kt b/App.kt\n--- a/App.kt\n+++ b/App.kt\n@@ -1 +1 @@\n-old\n+new"
+        val route = "POST /v1/cloud-v2/workspaces/{id}/github"
+        val answer = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = {
+            if (it.body.text("op") == "gh.prReviewDiff") throw SampleRefusal(502, "github_error")
+            answer(it)
+        }
+        open("zeros · Asleep")
+        expand()
+        text("Files changed").performClick()
+        app.cloud.routes[route] = answer
+        text("Try again").performClick()
+        app.waitUntil { text("App.kt").isDisplayed() }
+        assertTrue(app.cloud.requests.none { it.path.endsWith("/start") })
+    }
+
+    @Test
     fun sleepingReviewNeverStartsTheComputer() {
         app.cloud.sleep(running)
         pull.patch = "diff --git a/App.kt b/App.kt\n--- a/App.kt\n+++ b/App.kt\n@@ -1 +1 @@\n-old\n+new"
@@ -298,6 +331,12 @@ class WorkspaceStatusTest {
         text("App.kt").performClick()
         app.waitUntil { text("1 of 1 · +1 −1").isDisplayed() }
         save("sleeping-file")
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        pull.push()
+        pull.patch = pull.patch.replace("App.kt", "Next.kt")
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        text("Next.kt").assertIsDisplayed()
+        text("App.kt").assertDoesNotExist()
         assertTrue(app.cloud.requests.none { it.path.endsWith("/start") })
     }
 
@@ -351,6 +390,41 @@ class WorkspaceStatusTest {
                     .body
                     .toString(),
         )
+    }
+
+    @Test
+    fun viewOnlyManagerKeepsRepositoryDetailAndCanArchive() {
+        running.canWrite = false
+        val other = SamplePull(413, running, "Tools review", repository = "example/tools")
+        other.closed = true
+        app.cloud.github.open(running, other)
+        open()
+        expand()
+        text("#413").performClick()
+        text("Tools review").assertIsDisplayed()
+        text("Archive").assertIsDisplayed()
+        text("Checks").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Back").performClick()
+        text("#412").assertIsDisplayed()
+        assertTrue(app.cloud.requests.none { it.path.endsWith("/github") })
+    }
+
+    @Test
+    fun mergeChoicesBelongToTheirRepository() {
+        val other = SamplePull(413, running, "Tools review", repository = "example/tools")
+        other.start("Build")
+        app.cloud.github.open(running, other)
+        pull.becomeReady()
+        app.cloud.git.commit(running)
+        open()
+        expand()
+        compose.onNodeWithContentDescription("More ways to merge").performClick()
+        text("Rebase and merge").performClick()
+        text("Merge #412 into main?").assertIsDisplayed()
+        text("Rebase and merge").performClick()
+        app.waitUntil { pull.mergedBy != null }
+        assertEquals("rebase", pull.mergedBy)
+        assertTrue(other.mergedBy == null)
     }
 
     @Test

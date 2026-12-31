@@ -348,6 +348,7 @@ class PullsAppTest {
         openPage()
         waitFor("3/5")
         tap("Checks")
+        text("Optional").assertIsDisplayed()
         compose
             .onNode(
                 hasText(SamplePull.SIMULATOR) and hasStateDescription("Optional · failed after 3m 12s"),
@@ -1032,6 +1033,23 @@ class PullsAppTest {
         app.cloud.status(chat, LiveState.Idle)
         waitWithout(BUSY)
         text("Resolve").assertIsEnabled()
+    }
+
+    @Test
+    fun aResolvedConflictCannotSendAnEarlierJob() {
+        pull.hasConflicts = true
+        val answer = CompletableDeferred<Unit>()
+        val behavior = app.cloud.routes.getValue(BEHAVIOR)
+        app.cloud.routes[BEHAVIOR] = { request -> behavior(request).also { answer.await() } }
+        open()
+        openPage()
+        tap("Resolve")
+        waitForSession()
+        pull.hasConflicts = false
+        pull.becomeReady()
+        answer.complete(Unit)
+        waitFor(NOT_GIVEN)
+        assertTrue(sent.isEmpty())
     }
 
     @Test

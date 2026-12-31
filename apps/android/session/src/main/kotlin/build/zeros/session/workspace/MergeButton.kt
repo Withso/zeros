@@ -66,6 +66,7 @@ internal fun PullBottom(
     isMerging: Boolean,
     failure: MergeFailure?,
     isAgentWorking: Boolean,
+    checking: Boolean,
     anchor: ZerosMenuAnchor,
     /** Null where nothing can be sent. */
     onFix: ((PullRequestFix) -> Unit)?,
@@ -89,13 +90,13 @@ internal fun PullBottom(
                     text = stringResource(if (pull.hasConflicts) R.string.status_resolve else R.string.status_fix),
                     onClick = { onFix?.invoke(fix) },
                     modifier = Modifier.weight(1f),
-                    isEnabled = !isAgentWorking,
+                    isEnabled = !isAgentWorking && !checking,
                 )
             }
         }
 
         (merge is MergeOffer.Ways && !isAgentWorking && gap == null) || isMerging -> {
-            val isEnabled = !isMerging && !isAgentWorking && gap == null
+            val isEnabled = !checking && !isMerging && !isAgentWorking && gap == null
             MergeButton(merge as? MergeOffer.Ways, pull, isMerging, isEnabled, anchor, onMerge, onMore)
         }
 
@@ -111,7 +112,7 @@ internal fun PullBottom(
 
 /** Merges in the usual way, and has the others behind its arrow. */
 @Composable
-private fun MergeButton(
+internal fun MergeButton(
     /** Null while GitHub looks at it again in the middle of a merge. */
     ways: MergeOffer.Ways?,
     pull: PullRequestDetails,
@@ -249,7 +250,7 @@ internal class MergeQuestion private constructor(
                     } else {
                         with(asks.revision) {
                             val choice = listOf(asks.title, asks.method.name, asks.isNamed)
-                            choice + listOf(number, head, baseBranch, base, connection)
+                            choice + listOf(number, head, baseBranch, base, connection, contextRevision)
                         }
                     }
                 },
@@ -266,6 +267,7 @@ internal class MergeQuestion private constructor(
                                 baseBranch = baseBranch as String,
                                 base = base as String,
                                 connection = connection as String?,
+                                contextRevision = saved.getOrNull(8) as String?,
                             ),
                         isNamed = isNamed as Boolean,
                     )
@@ -280,6 +282,7 @@ internal fun MergeDialog(
     question: MergeQuestion,
     onMerge: () -> Unit,
     onCancel: () -> Unit,
+    canConfirm: Boolean = true,
 ) {
     val title = question.title
     val (number, _, branch) = question.revision
@@ -287,6 +290,7 @@ internal fun MergeDialog(
         title = stringResource(R.string.workspace_pull_merge_question, number.toString(), branch).withShortWords(),
         confirm = stringResource(if (question.isNamed) question.method.words else R.string.workspace_pull_merge),
         onConfirm = onMerge,
+        canConfirm = canConfirm,
         onCancel = onCancel,
     ) {
         Text(

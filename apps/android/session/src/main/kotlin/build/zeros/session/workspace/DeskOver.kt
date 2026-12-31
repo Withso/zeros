@@ -10,8 +10,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.input.pointer.pointerInput
 import build.zeros.core.changes.Comparison
 import build.zeros.core.changes.FileChange
@@ -27,6 +29,7 @@ import build.zeros.core.pulls.PullRequestCheck
 import build.zeros.core.pulls.PullRequestFailure
 import build.zeros.core.pulls.PullRequestFix
 import build.zeros.core.pulls.PullRequestRevision
+import build.zeros.core.pulls.details
 import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.Details
 import build.zeros.core.rooms.DetailsChange
@@ -88,7 +91,9 @@ public fun WorkspaceDesk.Over() {
             expanded = top == DeskPage.Changes || comments.opensComment,
             several = pagesByRepo.size > 1 && visit.repository == null,
         ) {
-            pagesContent()
+            Box(if (comments.isChoosing) Modifier.clearAndSetSemantics {} else Modifier) {
+                pagesContent()
+            }
         }
         // The comment reader and chat picker need the window, not the visible fraction of the status sheet.
         if (top == DeskPage.PullRequest && page != null && state != null &&
@@ -158,6 +163,10 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
     val pages by around.pullRequests.collectAsState()
     val place = workspace.pullRequestPlace(visit.repository.takeIf { DeskPage.PullRequest in opened.pages })
     val review = place?.let { pages[it.repository.lowercase()] }
+    if (place == null && visit.repository != null && DeskPage.PullRequest in opened.pages) {
+        LaunchedEffect(visit.repository) { closePage() }
+        return
+    }
     if (place?.known?.state == "merged") {
         // The first read in the chat may have failed before it learned the merged head.
         review?.let { page ->
@@ -184,13 +193,28 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
         }
     }
     val changes by around.changes.state.collectAsState()
-    if (review != null && changes.wakefulness == Wakefulness.Asleep &&
+    var publishedPath by rememberSaveable(review) { mutableStateOf<String?>(null) }
+    var cached by rememberSaveable(review) { mutableStateOf(false) }
+    val sleeping = changes.wakefulness == Wakefulness.Asleep || changes.wakefulness == Wakefulness.Closed
+    if (review != null && (sleeping || publishedPath != null) && !cached &&
         changes.comparison == Comparison.WholeBranch && changes.file == null
     ) {
         val state by review.state.collectAsState()
+        val online = connection != Connection.Offline
+        if (!state.isViewOnly && online) WhileStarted(review, connection) { review.stayCurrent() }
         if (state.pull != null && !state.isViewOnly) {
-            val start = if (rights?.mayStart == true && connection != Connection.Offline) around.sleep::start else null
-            ReviewChanges(review, state.pull?.revision, state.isLoading, textSize, start, ::closePage)
+            val start = if (rights?.mayStart == true && online) around.sleep::start else null
+            ReviewChanges(
+                review,
+                state,
+                online,
+                publishedPath,
+                { publishedPath = it },
+                if (changes.files != null) ({ cached = true }) else null,
+                textSize,
+                start,
+                ::closePage,
+            )
             return
         }
     }
@@ -256,7 +280,13 @@ private fun WorkspaceDesk.Review(
     val repository = visit.repository
     val page = if (repository == null) pages.values.firstOrNull() else pages[repository.lowercase()]
     val link = opened.reviewLink
-    val state = page?.state?.collectAsState()?.value
+    val snapshot = page?.state?.collectAsState()?.value
+    val state =
+        if (snapshot?.isViewOnly == true) {
+            snapshot.copy(pull = workspace?.pullRequestPlace(repository)?.details())
+        } else {
+            snapshot
+        }
     val pull = state?.pull
     // The ordinary workspace page follows a replacement. A link is to one particular review, even after rotation.
     if (link != null && (
@@ -332,7 +362,7 @@ private fun WorkspaceDesk.Review(
         conflictsTruncated = preview?.truncated == true,
         isAgentWorking = isAgentWorking,
         // A job for a workspace that can't work, such as an archived one, would wait where nobody sees it.
-        isFixHidden = requests.send == null || rights?.mayWrite != true,
+        isFixHidden = !canFix,
     )
 }
 
@@ -362,21 +392,7 @@ private class PageActions(
         saw: PullRequestRevision,
     ) = page.merge(method, saw)
 
-    override fun fix(fix: PullRequestFix) {
-        val repository =
-            page.state.value.pull
-                ?.repository ?: return
-        val several =
-            desk.workspace
-                ?.repositories
-                .orEmpty()
-                .size > 1
-        desk.give { around ->
-            val instructions = around.instructions.forRepository(repository)
-            val job = fix.job(instructions.resolveConflicts(), instructions.fixErrors())
-            if (several) job.copy(text = "Repository: $repository\n\n${job.text}") else job
-        }
-    }
+    override fun fix(fix: PullRequestFix) = desk.fix(page, fix)
 
     /** The line about it stands below the messages. */
     override fun merged() = desk.closeAll()

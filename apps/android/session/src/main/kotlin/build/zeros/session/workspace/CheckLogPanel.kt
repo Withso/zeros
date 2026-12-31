@@ -74,6 +74,7 @@ internal fun CheckLogPanel(
                 )
             }
         }
+        if ((log as? CheckLog.Lines)?.truncated == true) LogNote(stringResource(R.string.status_log_partial))
         check.reason?.let {
             val words = if (check.isOptional) stringResource(R.string.workspace_pull_check_optional, it) else it
             LogNote(words.withShortWords())
