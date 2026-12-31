@@ -345,6 +345,7 @@ async function diagram(parent, block, index) {
     button(tools, "Fit", fit);
     button(tools, "+", () => scale(1.25)).setAttribute("aria-label", "Zoom in");
     const normalize = text => text.replace(/<br\s*\/?>/gi, " ").replace(/\s+/g, " ").trim();
+    const lines = block.source.split("\n").map(normalize);
     for (const node of view.querySelectorAll(".node")) {
       node.setAttribute("role", "button");
       node.setAttribute("tabindex", "0");
@@ -354,7 +355,11 @@ async function diagram(parent, block, index) {
         const name = normalize(rows.length ? rows.map(row => row.textContent).join(" ") : node.textContent);
         info.replaceChildren();
         element(info, "strong", name);
-        block.source.split("\n").map(normalize).filter(line => name && line.includes(name)).slice(0, 4).forEach(line => element(info, "span", line));
+        // Mermaid prefixes the authored flowchart id and adds a numeric suffix.
+        const id = node.id.match(/-flowchart-([\p{L}\p{N}_-]+)-\d+$/u)?.[1];
+        const byId = id && lines.filter(line => line.match(/[\p{L}\p{N}_]+(?:-[\p{L}\p{N}_]+)*/gu)?.includes(id));
+        const matches = byId?.length ? byId : lines.filter(line => name && line.includes(name));
+        matches.slice(0, 4).forEach(line => element(info, "span", line));
       };
       node.onclick = pick;
       node.onkeydown = event => {

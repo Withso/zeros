@@ -228,6 +228,20 @@ it("matches a multiline box to its source when picked", async () => {
   await saved.close();
 });
 
+it("finds the source by box id when escapes or formatting change the label", async () => {
+  const lines = [
+    'A["Say #quot;hi#quot;"] --> AB[Other]',
+    'B["Tea &amp; coffee"] --> AB',
+    'step-one["`**Check** this`"] --> AB',
+  ];
+  const saved = await savedDiagram(["flowchart LR", ...lines].join("\n"));
+  for (const [index, id] of ["A", "B", "step-one"].entries()) {
+    await saved.locator(`.node[id*="-flowchart-${id}-"]`).click();
+    expect.soft(await saved.locator(".detail span").allTextContents()).toEqual([lines[index]]);
+  }
+  await saved.close();
+});
+
 it("zooms from the displayed width of a fitted wide diagram", async () => {
   const source = Array.from({ length: 36 }, (_, i) => `N${i}[Checkpoint ${i}]`).join(" --> ");
   const saved = await savedDiagram("flowchart LR\n" + source);
@@ -293,7 +307,6 @@ describe.each(looks)("a visualization in %s", (variant) => {
 it("keeps the second box in place when removing a fragment link", async () => {
   const saved = await savedDiagram('flowchart LR; A[Start] --> B[End]; click B "#end"');
   const drawing = saved.locator(".diagram svg");
-  await drawing.locator(".node").first().waitFor();
   expect(await drawing.locator("a").count()).toBe(0);
   const boxes = await drawing.locator(".node").evaluateAll(nodes => nodes.map(node => {
     const { left, right } = node.getBoundingClientRect();
