@@ -237,6 +237,8 @@ function AuthProviderInner({ children, onStoredIdentity }: {
     // and "signed in here, did a sibling sign out or rotate tokens").
     void nativeListen("auth-store-changed", async () => {
       if (!active) return;
+      // A refused parked account can disappear while we remain signed out.
+      if (getStoredAuthUser() === null) void readAccounts();
       try {
         await resync();
       } catch (err) {

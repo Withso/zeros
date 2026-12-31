@@ -23,6 +23,14 @@ vi.mock("../ipc/events", () => ({ getMainWindow: () => null, emitEvent: vi.fn() 
 vi.mock("../workos-desktop-runtime", () => ({}));
 vi.mock("../control-plane-fetch", () => ({}));
 
+vi.mock("../sidecar", () => ({ pushGithubCredentialToEngine: vi.fn() }));
+vi.mock("../cloud-account-stream/install", () => ({ accountStreamSessionChanged: vi.fn() }));
+vi.mock("../github-app-flow", () => ({
+  selectGithubAppConnectionForActiveAccount: vi.fn(async () => {}),
+  scheduleGithubAppRefresh: vi.fn(),
+  syncGithubAccountConnection: vi.fn(),
+}));
+
 let dir: string, file: string;
 const installed: { dispose(): void }[] = [];
 beforeEach(() => {
@@ -163,7 +171,7 @@ it("recovers two copies after an I/O error on the window and focus reads, withou
   await second.auth.getValidSessionForMain();
   for (const copy of [first, second]) {
     copy.auth.getSessionUserForMain();
-    expect(copy.changed).not.toHaveBeenCalled();
+    expect(copy.changed).toHaveBeenCalledOnce();
     expect(copy.messages).toEqual([]);
     expect(copy.retired).not.toHaveBeenCalled();
     expect(copy.terminal).toHaveBeenCalledOnce();
@@ -260,18 +268,20 @@ it("shares one backing-off startup retry and delivers the first identity without
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   save("owner");
   let attempts = 0;
-  failReads("EIO", () => { attempts++; return attempts < 3; });
+  const delays = [1, 2, 4, 8, 16, 32, 60, 60];
+  failReads("EIO", () => ++attempts <= delays.length);
   const { auth, messages } = await start();
   expect(attempts).toBe(1);
   expect(vi.getTimerCount()).toBe(1);
-  vi.advanceTimersByTime(1_000);
-  expect(attempts).toBe(2);
   const bound = vi.fn();
   const off = auth.onMainAuthIdentityChanged(bound);
-  vi.advanceTimersByTime(1_000);
-  expect(attempts).toBe(2);
-  vi.advanceTimersByTime(1_000);
-  expect(attempts).toBe(3);
+  for (const [index, seconds] of delays.entries()) {
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(seconds * 1_000 - 1);
+    expect(attempts).toBe(index + 1);
+    vi.advanceTimersByTime(1);
+    expect(attempts).toBe(index + 2);
+  }
   expect(bound.mock.calls[0]?.[0]).toEqual({ accountId: "owner", sessionId: "owner-session" });
   expect(messages).toEqual([]);
   expect(vi.getTimerCount()).toBe(0);
@@ -298,7 +308,7 @@ it("resets session-bound sockets without announcing a different person on same-a
   expect(terminal).toHaveBeenCalledOnce();
   expect(reads).toHaveBeenCalledTimes(2);
   expect(messages).toEqual([]);
-  expect(changed).not.toHaveBeenCalled();
+  expect(changed).toHaveBeenCalledOnce();
 });
 
 it("withholds new alerts after a failed focus read until the account is confirmed again", async () => {
@@ -315,5 +325,51 @@ it("withholds new alerts after a failed focus read until the account is confirme
   notices.remote.show(notice);
   await new Promise(resolve => setImmediate(resolve));
   expect(shown).toHaveBeenCalledOnce();
+  expect(messages).toEqual([]);
+});
+
+it.each([null, "owner"])("wakes only the window on a recovery of the same identity (%s), without starting a timer", async owner => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  if (owner) save(owner);
+  const { auth, changed, messages, terminal, reads } = await start();
+  const { emitEvent } = await import("../ipc/events");
+  const read = failReads("EIO");
+  expect(auth.authGetSessionUser({ distinguishUnreadable: true }, {} as never)).toBe("unreadable");
+  expect(vi.getTimerCount()).toBe(0);
+  expect(emitEvent).not.toHaveBeenCalled();
+  read.mockRestore();
+  await auth.getValidSessionForMain();
+  auth.getSessionUserForMain();
+  expect(emitEvent).toHaveBeenCalledExactlyOnceWith("auth-store-changed", {});
+  expect(changed).not.toHaveBeenCalled();
+  expect(messages).toEqual([]);
+  expect(terminal).not.toHaveBeenCalled();
+  expect(reads).not.toHaveBeenCalled();
+});
+
+it.each(["cold start", "replacement session"])("resumes GitHub, security and the account stream once after a failed read (%s)", async scenario => {
+  save("owner");
+  const cold = scenario === "cold start";
+  const failure = cold ? failReads("EIO") : undefined;
+  const { auth, messages } = await start();
+  const { installAuthSessionSync } = await import("../auth-session-sync");
+  const github = await import("../github-app-flow");
+  const { pushGithubCredentialToEngine } = await import("../sidecar");
+  const { accountStreamSessionChanged } = await import("../cloud-account-stream/install");
+  const revalidate = vi.fn();
+  installed.push({ dispose: installAuthSessionSync({ sessionChanged: vi.fn() }, { revalidate }) });
+  const read = failure ?? failReads("EIO");
+  expect(auth.tryGetSessionUserForMain()).toBeUndefined();
+  read.mockRestore();
+  if (!cold) save("owner", "replacement");
+  auth.getSessionUserForMain();
+  auth.getSessionUserForMain();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(accountStreamSessionChanged).toHaveBeenCalledOnce();
+  expect(revalidate).toHaveBeenCalledExactlyOnceWith("session_changed", true);
+  expect(github.selectGithubAppConnectionForActiveAccount).toHaveBeenCalledOnce();
+  expect(pushGithubCredentialToEngine).toHaveBeenCalledTimes(2);
+  expect(github.scheduleGithubAppRefresh).toHaveBeenCalledOnce();
+  expect(github.syncGithubAccountConnection).toHaveBeenCalledOnce();
   expect(messages).toEqual([]);
 });

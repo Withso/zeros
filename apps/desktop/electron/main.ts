@@ -156,8 +156,6 @@ import {
   handleSharedGithubCredentialChange,
   initializeGithubAppFlow,
   scheduleGithubAppRefresh,
-  selectGithubAppConnectionForActiveAccount,
-  syncGithubAccountConnection,
 } from "./github-app-flow";
 import {
   clearWorkOSSessionAfterServerRevocation,
@@ -165,10 +163,10 @@ import {
   getProductAccountIdForMain,
   getSessionUserForMain,
   initialMainAuthIdentity,
+  mainAuthUnreadable,
   onMainAuthIdentityChanged,
   tryGetSessionUserForMain,
   getValidSessionForMain,
-  onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
 import { askForRemoteDownloads, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices, sweepRemotePages, tidyMessageFiles } from "./ipc/commands/remote-hosts";
 import { namePagesByPort } from "./remote-hosts/page-warnings";
@@ -176,8 +174,9 @@ import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
 import { guardWindowKeys } from "./window-keys";
-import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, accountStreamTopic, installAccountStream } from "./cloud-account-stream/install";
+import { accountStreamOffer, accountStreamResumed, accountStreamTopic, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
+import { installAuthSessionSync } from "./auth-session-sync";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
 import { controlPlaneFetch } from "./control-plane-fetch";
 import {
@@ -1244,10 +1243,7 @@ app.whenReady().then(async () => {
   // menu with the app, not a specific window.
   if (!IS_LOCAL_DEVELOPMENT) {
     setAppMenuSignedIn(!!initialMainAuthIdentity());
-    app.once("will-quit", onMainAuthIdentityChanged(user => {
-      setAppMenuSignedIn(!!user);
-      emitEvent("auth-store-changed", {});
-    }));
+    app.once("will-quit", onMainAuthIdentityChanged(user => setAppMenuSignedIn(!!user)));
   }
   installAppMenu();
 
@@ -2041,21 +2037,7 @@ app.whenReady().then(async () => {
     powerMonitor.on("lock-screen", onLock);
     powerMonitor.on("unlock-screen", onUnlock);
 
-    const disposeGithubSessionSync = onMainAuthSessionChanged(async () => {
-      signInNotices.sessionChanged();
-      accountStreamSessionChanged();
-      void authSecurityMonitor.revalidate("session_changed", true);
-      // Withdraw the previous account's App token at once; the swap below can
-      // wait behind a GitHub refresh before this account's connection is ready.
-      await pushGithubCredentialToEngine();
-      await selectGithubAppConnectionForActiveAccount().catch((error) => {
-        console.warn(`[github] account connection unavailable: ${(error as Error).message}`);
-      });
-      await pushGithubCredentialToEngine();
-      await scheduleGithubAppRefresh();
-      emitEvent("github-credential-store-changed", {});
-      void syncGithubAccountConnection();
-    });
+    const disposeGithubSessionSync = installAuthSessionSync(signInNotices, authSecurityMonitor);
     startAuthSecurityMonitor = () => authSecurityMonitor.start();
     // Dev channel and preview control plane only; inert without an assignment.
     void importDevFixtureSession(devSessionAssignment);
@@ -2149,12 +2131,12 @@ app.whenReady().then(async () => {
         void pushProviderCredentialsToEngine().catch(() => {});
       }
       if (changedAccounts.includes("auth-session:tokens")) {
-        const previous = initialMainAuthIdentity();
+        const previous = mainAuthUnreadable() ? undefined : initialMainAuthIdentity();
         const user = tryGetSessionUserForMain();
-        if (user !== undefined) {
-          // A sibling refresh can replace the token without changing identity.
-          if (previous !== undefined && previous?.accountId === user?.accountId && previous?.sessionId === user?.sessionId)
-            emitEvent("auth-store-changed", {});
+        // Changes and recoveries already notify the window. A sibling refresh
+        // can also replace the token without changing identity.
+        if (user !== undefined && previous !== undefined && previous?.accountId === user?.accountId && previous?.sessionId === user?.sessionId) {
+          emitEvent("auth-store-changed", {});
           void pushGithubCredentialToEngine();
           void scheduleGithubAppRefresh();
         }

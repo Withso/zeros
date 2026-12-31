@@ -3,6 +3,7 @@
 // session, internal account, client kind and session identity without exposing
 // refresh material to renderer IPC.
 
+import { emitEvent } from "../events";
 import type { CommandHandler } from "../router";
 import { IS_LOCAL_DEVELOPMENT } from "../../runtime-mode";
 import {
@@ -223,14 +224,15 @@ function confirmIdentity(user: SessionIdentity): void {
   // Never retain or dispatch the tokens that can accompany a store read.
   const next = user && { accountId: user.accountId, sessionId: user.sessionId };
   confirmed = next;
-  const sameAccount = previous !== undefined && previous?.accountId === next?.accountId;
   if (previous === undefined && !recovering) return;
-  if (sameAccount && previous?.sessionId === next?.sessionId) return;
+  const sameSession = previous !== undefined && previous?.accountId === next?.accountId && previous?.sessionId === next?.sessionId;
+  // The window's first read may have failed after main already knew the session.
+  if (recovering || !sameSession) emitEvent("auth-store-changed", {});
+  if (sameSession) return;
   for (const listener of identityListeners) {
     try { listener(next, previous); }
     catch { console.warn("[auth] identity listener failed"); }
   }
-  if (previous === undefined || (recovering && sameAccount)) return;
   for (const listener of sessionChangeListeners) {
     try {
       void Promise.resolve(listener()).catch((error) => {
@@ -856,6 +858,7 @@ async function promoteNextParkedAccount(): Promise<void> {
     const candidates = listSignedInAccountsForMain().filter((account) => !account.active);
     for (const candidate of candidates) {
       const outcome = await switchWorkOSAccount(candidate.accountId, { onlyIfSignedOut: true });
+      if (outcome === "signed_out") emitEvent("auth-store-changed", {});
       if (outcome !== "signed_out" && outcome !== "missing") return;
     }
   } catch (error) {
