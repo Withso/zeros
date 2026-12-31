@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -55,6 +56,7 @@ class ChatPlacesTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
+    private val screens = StateRestorationTester(compose)
     private lateinit var opened: OpenedChat
     private var state: ChatContentState by mutableStateOf(ChatContentState.Loading)
     private var files by mutableStateOf<ChangedFiles?>(ChangesSamples.files)
@@ -86,7 +88,7 @@ class ChatPlacesTest {
         compose.useAppWindow()
         val requests = FakeChat()
         val clock = { ChatSamples.NOW }
-        compose.setContent {
+        screens.setContent {
             ZerosTheme {
                 opened = rememberOpenedChat("chat", sources, requests, clock)
                 opened.state = this.state
@@ -350,6 +352,25 @@ class ChatPlacesTest {
         files = ChangedFiles(listOf(file.copy(additions = 7)))
         compose.onNode(hasText("Edited 1 file") and hasText("+7")).assertIsDisplayed()
         compose.onNodeWithText("−0", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun aRestoredSheetFindsItsTurnBeyondTheSavedTail() {
+        val group = Group("files-turn", emptyList(), emptyList(), changedTurn = "turn")
+        val first = "ActivityLead.swift"
+        show(messages(group))
+        compose.onNodeWithText("Edited 5 files").performClick()
+        compose.onNodeWithText(first).assertIsDisplayed()
+        state = ChatContentState.Loading
+        screens.emulateSavedInstanceStateRestore()
+        val tail = turns(PAGE).toTypedArray()
+        next = { messages(group, *tail) }
+        state = messages(*tail).copy(hasOlder = true)
+        compose.waitForIdle()
+        compose.onNodeWithText(first).assertIsDisplayed()
+        assertEquals(1, pages)
+        state = messages(*tail)
+        compose.onNodeWithText(first).assertDoesNotExist()
     }
 
     @Test
