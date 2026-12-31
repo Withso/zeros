@@ -127,7 +127,7 @@ function handleSpawn(m) {
       }
       args[index] = String(process.pid);
     }
-    proc = pty.spawn(m.shell, args, {
+    const spawn = () => pty.spawn(m.shell, args, {
       name: typeof m.name === "string" && m.name ? m.name : "xterm-256color",
       cwd: m.cwd,
       cols: typeof m.cols === "number" && m.cols > 0 ? m.cols : 80,
@@ -135,6 +135,7 @@ function handleSpawn(m) {
       // Use the engine-owned environment as supplied; adding host variables would defeat the remote allowlist.
       env: m.env && typeof m.env === "object" ? m.env : process.env,
     });
+    proc = process.platform === "darwin" ? require("./mac-pty-handles.cjs")(spawn) : spawn();
   } catch (err) {
     send({
       t: "error",
