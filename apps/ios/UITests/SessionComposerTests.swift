@@ -74,6 +74,7 @@ final class SessionComposerTests: SessionUploadCase {
         shoot(app, "field-home", settled: entry)
         checkTarget(entry)
         checkTarget(mic)
+        XCTAssertLessThanOrEqual(entry.frame.maxX, mic.frame.minX)
         XCTAssertEqual(mic.frame.midX, app.frame.maxX - 16 - 9 - 18, accuracy: 1)
         let field = element(app, "home-composer").frame
         XCTAssertEqual(field.minX, 16, accuracy: 1)
@@ -88,7 +89,10 @@ final class SessionComposerTests: SessionUploadCase {
         let app = home()
         shoot(app, "field-home-new-entry", settled: element(app, "home-composer"))
         press(app.buttons["home-voice"])
-        press(app.buttons["voice-cancel"])
+        let cancel = app.buttons["voice-cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        shoot(app, "field-home-dictating", settled: cancel)
+        press(cancel)
         XCTAssertTrue(element(app, "workspace-draft").waitForExistence(timeout: 5))
     }
 
