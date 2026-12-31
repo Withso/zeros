@@ -8,7 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.unit.dp
-import build.zeros.composer.intake.DropArea
 import build.zeros.composer.intake.Intake
 import build.zeros.composer.intake.Received
 import build.zeros.composer.intake.Source
@@ -36,12 +35,12 @@ public class LocalField internal constructor(
     scope: CoroutineScope,
     ears: Ears,
     private val onChange: (Draft) -> Unit,
-) : ComposerActions {
-    public val state: ComposerState = ComposerState(initial.words, ZerosMenuAnchor((-8).dp, offsetX = (-4).dp))
+) : PageField {
+    override val state: ComposerState = ComposerState(initial.words, ZerosMenuAnchor((-8).dp, offsetX = (-4).dp))
     public val modelAnchor: ZerosMenuAnchor get() = state.agentMenu
     private var saved by mutableStateOf(initial)
     public val current: Draft get() = saved.copy(words = state.words.words)
-    public var locked: Boolean by mutableStateOf(false)
+    override var locked: Boolean by mutableStateOf(false)
     private var verifying by mutableStateOf(initial.tiles.isNotEmpty())
     public var onSend: () -> Unit = {}
     public var onReload: () -> Unit = {}
@@ -54,7 +53,7 @@ public class LocalField internal constructor(
         }
     private val attachments = Attaching(target, intake, scope)
 
-    public val dictation: Dictation =
+    override val dictation: Dictation =
         Dictation(ears, scope) { said ->
             val edited = state.words.edited
             val text = edited.words.text
@@ -105,11 +104,6 @@ public class LocalField internal constructor(
     }
 
     @Composable
-    public fun DropTarget(content: @Composable () -> Unit) {
-        DropArea(state.drop, MessageRules, ::take) { content() }
-    }
-
-    @Composable
     public fun look(
         agent: AgentLook,
         enabled: Boolean,
@@ -136,9 +130,6 @@ public class LocalField internal constructor(
             dictation = voice,
         )
     }
-
-    public val isCovered: Boolean
-        get() = state.isCovered
 
     public val ready: Boolean
         get() =

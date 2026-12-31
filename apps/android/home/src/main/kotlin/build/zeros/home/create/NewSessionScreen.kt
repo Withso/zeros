@@ -2,10 +2,8 @@ package build.zeros.home.create
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -30,7 +28,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -41,6 +38,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.LocalField
 import build.zeros.composer.NewSessionPage
+import build.zeros.composer.SessionSettings
 import build.zeros.composer.field.LocalSendAlternative
 import build.zeros.composer.field.SendAlternative
 import build.zeros.core.Organization
@@ -62,7 +60,6 @@ import build.zeros.design.ZerosSmallButton
 import build.zeros.design.ZerosType
 import build.zeros.design.ZerosWorkingMark
 import build.zeros.design.withShortWords
-import build.zeros.design.zerosMenuButton
 import build.zeros.home.R
 import build.zeros.home.RepositoryLogo
 import kotlinx.coroutines.isActive
@@ -315,49 +312,19 @@ private fun SettingsButton(
             project == null -> ZerosColors.fg1
             else -> ZerosColors.fg2
         }
-    Row(
-        Modifier
-            .zerosMenuButton(field.modelAnchor)
-            .clickable(!empty, role = Role.Button, onClick = open)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Canvas(Modifier.size(19.dp)) {
-            val stroke = Stroke(1.5.dp.toPx())
-            for (side in listOf(false, true)) {
-                val x = size.width * if (side) .68f else .32f
-                val y = size.height * if (side) .74f else .26f
-                drawCircle(color, size.width * .13f, Offset(x, y), style = stroke)
-                drawLine(
-                    color,
-                    Offset(x, size.height * if (side) .12f else .39f),
-                    Offset(x, size.height * if (side) .61f else .88f),
-                    stroke.width,
-                )
-            }
-        }
-        val title = project?.name ?: stringResource(if (empty) R.string.create_empty else R.string.create_choose)
-        val text =
-            buildAnnotatedString {
-                append(title.withShortWords())
-                val repo = project?.repositories?.singleOrNull()
-                if (repo != null && draft.starts.containsKey(repo.repository)) {
-                    append(" · ")
-                    withStyle(SpanStyle(color = if (gone) ZerosColors.redText else color)) {
-                        append(draft.startName(repo).orEmpty().withShortWords())
-                    }
+    val title = project?.name ?: stringResource(if (empty) R.string.create_empty else R.string.create_choose)
+    val text =
+        buildAnnotatedString {
+            append(title.withShortWords())
+            val repo = project?.repositories?.singleOrNull()
+            if (repo != null && draft.starts.containsKey(repo.repository)) {
+                append(" · ")
+                withStyle(SpanStyle(color = if (gone) ZerosColors.redText else color)) {
+                    append(draft.startName(repo).orEmpty().withShortWords())
                 }
             }
-        Text(
-            text,
-            Modifier.padding(start = 8.dp),
-            color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = ZerosType.body,
-        )
-    }
+        }
+    SessionSettings(field.modelAnchor, text, color, !empty, open)
 }
 
 @Composable

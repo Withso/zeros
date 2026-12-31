@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import build.zeros.composer.above.ComposerAbove
 import build.zeros.composer.above.ComposerPill
 import build.zeros.composer.field.ComposerField
+import build.zeros.composer.over.AddableChats
 import build.zeros.composer.over.ComposerOver
 import build.zeros.composer.voice.rememberMicrophone
 import build.zeros.design.ZerosColors
@@ -47,12 +48,13 @@ import build.zeros.design.R as DesignR
 @Composable
 public fun NewSessionPage(
     title: String,
-    field: LocalField,
+    field: PageField,
     look: ComposerLook,
     onClose: () -> Unit,
     covered: Boolean,
     dictate: Boolean = false,
     onDictate: () -> Unit = {},
+    chats: AddableChats = AddableChats(),
     above: @Composable () -> Unit = {},
     controls: @Composable () -> Unit,
     over: @Composable () -> Unit = {},
@@ -71,7 +73,7 @@ public fun NewSessionPage(
             }
         }
     }
-    val behind = if (covered || state.isCovered || field.locked) Modifier.clearAndSetSemantics {} else Modifier
+    val behind = if (covered || field.isCovered || field.locked) Modifier.clearAndSetSemantics {} else Modifier
     Box(Modifier.fillMaxSize().background(ZerosColors.bg1)) {
         field.DropTarget {
             Column(behind.fillMaxSize().statusBarsPadding()) {
@@ -111,14 +113,18 @@ public fun NewSessionPage(
                     Alignment.BottomCenter,
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (look.problem == null) above() else ComposerAbove(look, field, field.dictation)
+                        if (look.problem == null && look.list == null) {
+                            above()
+                        } else {
+                            ComposerAbove(look, field, field.dictation)
+                        }
                         ComposerField(look, state, field, field.dictation, content = controls)
                     }
                     look.notice?.let { Box(Modifier.align(Alignment.TopCenter)) { ComposerPill(it, field) } }
                 }
             }
         }
-        ComposerOver(look, state, field)
+        ComposerOver(look, state, field, chats)
         over()
         if (field.locked) {
             Box(

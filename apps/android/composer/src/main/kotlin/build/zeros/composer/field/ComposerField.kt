@@ -136,7 +136,7 @@ private fun Field(
         return
     }
     val isOpen =
-        actions is build.zeros.composer.LocalField || state.isFocused || state.isWanted || state.hasPhotos ||
+        actions is build.zeros.composer.PageField || state.isFocused || state.isWanted || state.hasPhotos ||
             look.tiles.isNotEmpty() ||
             look.isChanging
     CloseWithTheKeyboard(state, look.photos)
@@ -188,7 +188,7 @@ private fun Field(
                 .usesWorkspace(LocalWorkspaceSleep.current)
                 .then(taps.observe)
                 .zerosMenuClears(state.plusMenu)
-                .zerosMenuClears(state.agentMenu)
+                .zerosMenuClears((actions as? build.zeros.composer.FirstMessage)?.anchor ?: state.agentMenu)
                 .zerosMenuClears(state.modeMenu)
                 .zerosMenuClears(state.tileMenu)
                 .zerosMenuClears(state.pillMenu)
@@ -230,9 +230,11 @@ private fun Field(
         send = {
             if (showSend && (hasRow || isSendAtRest)) {
                 val saving = look.isChanging && !look.isSentAgain
-                SendButton(look.send, saving) {
-                    if (look.send == SendLook.On && !saving) taps.recordSend()
-                    actions.send()
+                Box(if (look.send == SendLook.Waits) taps.stop else Modifier) {
+                    SendButton(look.send, saving) {
+                        if (look.send == SendLook.On && !saving) taps.recordSend()
+                        actions.send()
+                    }
                 }
             }
         },
@@ -331,7 +333,7 @@ private fun WordsPlace(
             },
             onTap = { state.write() },
             onInsert = actions::inserted,
-            onKey = { realKey(it, look, actions) },
+            onKey = { realKey(it, look, actions, state.isCovered) },
             onReceive = actions::take,
         )
     val hint = hint(look)
@@ -341,7 +343,7 @@ private fun WordsPlace(
         val hidesWords = isAtRest && words.field.text.isNotEmpty()
         WordsField(
             words = words,
-            readOnly = (actions as? build.zeros.composer.LocalField)?.locked == true,
+            readOnly = (actions as? build.zeros.composer.PageField)?.locked == true,
             hint = hint,
             home = home,
             touches = touches,
@@ -355,7 +357,7 @@ private fun WordsPlace(
                     .focusRequester(state.focus)
                     .then(if (state.hasPhotos) Modifier.leavePhotosOnTap(state) else Modifier)
                     .onFocusChanged { state.isFocused = it.isFocused }
-                    .zerosMenuGetsBack { actions !is build.zeros.composer.LocalField && state.isCovered },
+                    .zerosMenuGetsBack { actions !is build.zeros.composer.PageField && state.isCovered },
         )
         if (state.over is Over.OnPill) {
             Box(
@@ -414,6 +416,7 @@ private fun realKey(
     event: KeyEvent,
     look: ComposerLook,
     actions: ComposerActions,
+    covered: Boolean,
 ): Boolean {
     val isReal = event.device?.isVirtual == false
     if (!isReal || !event.hasNoModifiers()) return false
@@ -445,7 +448,7 @@ private fun realKey(
                 null
             }
         }
-    if (act != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) act()
+    if (!covered && act != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) act()
     return act != null
 }
 
