@@ -1,7 +1,9 @@
 package build.zeros.android.session.above
 
 import android.text.format.DateFormat
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -15,6 +17,7 @@ import build.zeros.android.cloud.hasFeature
 import build.zeros.android.cloud.text
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
+import build.zeros.core.home.AccountPlace
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -174,14 +177,40 @@ class ToolFormFlowTest : AboveFlow() {
         val fields = compose.onAllNodes(hasSetTextAction())
         fields[0].performTextReplacement("Crash on start")
         fields[1].performTextReplacement("Private value")
+        val exposesValue =
+            SemanticsMatcher("exposes hidden input") { node ->
+                node.config.any { "Private value" in it.value.toString() }
+            }
+        compose.onAllNodes(exposesValue, useUnmergedTree = true).assertCountEquals(0)
+        compose.onNodeWithContentDescription("Show the value").assertIsDisplayed()
         compose.waitForIdle()
         app.resetPhone()
         waitFor(hasText(workspace.name))
         open()
         waitFor(hasText("Fill in the issue"))
         compose.onNodeWithText("Crash on start").assertIsDisplayed()
-        compose.onNodeWithText("Private value").assertDoesNotExist()
+        compose.onNodeWithText("Enter a value…").assertIsDisplayed()
+        compose.onAllNodes(exposesValue, useUnmergedTree = true).assertCountEquals(0)
         assertEquals(0, answers.size)
+        compose.mainClock.advanceTimeBy(700)
+        fields[1].performTextReplacement("Private value")
+        assertEquals(true, sendForm() == listOf("Crash on start", "Private value"))
+        waitFor(hasText("Answered"))
+        checkStoredAnswer()
+        compose.onAllNodes(exposesValue, useUnmergedTree = true).assertCountEquals(0)
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Answered"))
+        checkStoredAnswer()
+        compose.onAllNodes(exposesValue, useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    private fun checkStoredAnswer() {
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val history = checkNotNull(home.chats.open(workspace.id, chat.id).displayed).messages
+        assertEquals(true, history.any { "(secret answer hidden)" in it.payload })
+        assertEquals(false, history.any { "Private value" in it.payload })
     }
 
     @Test

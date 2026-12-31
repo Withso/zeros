@@ -2,7 +2,6 @@ package build.zeros.session.above
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -10,7 +9,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -44,8 +42,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.SplitButtonDefaults
 import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.SplitButtonShapes
@@ -484,12 +480,13 @@ internal fun LineButton(
     modifier: Modifier = Modifier,
     isEnabled: Boolean = true,
     chosen: Boolean? = null,
+    primary: Boolean = false,
 ) {
     val button = if (chosen == null) modifier else modifier.semantics { selected = chosen }
     AboveButton(
         onClick = onClick,
         modifier = button.heightIn(min = 36.dp),
-        colors = if (chosen == true) mainColors() else buttonColors(ZerosColors.selectedBg, ZerosColors.fg1),
+        colors = if (primary || chosen == true) mainColors() else buttonColors(ZerosColors.selectedBg, ZerosColors.fg1),
         isEnabled = isEnabled,
         space = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
     ) { Text(text, textAlign = TextAlign.Center, style = ZerosType.smallLabel) }
@@ -815,15 +812,11 @@ internal fun ChoiceList(
     Column(
         modifier
             .fillMaxWidth()
-            .then(
-                if (selectable) Modifier.selectableGroup() else Modifier,
-            ).clip(RoundedCornerShape(14.dp)),
-        Arrangement.spacedBy(2.dp),
+            .then(if (selectable) Modifier.selectableGroup() else Modifier),
         content = content,
     )
 }
 
-/** One answer, with Google's round button or, where [several] can be chosen, a [TickBox]. */
 @Composable
 internal fun ChoiceRow(
     text: String,
@@ -834,7 +827,6 @@ internal fun ChoiceRow(
     isRecommended: Boolean = false,
     note: String? = null,
 ) {
-    val quiet = if (isChosen) ZerosColors.fg2 else ZerosColors.fg3
     val touch =
         if (onChange == null) {
             Modifier
@@ -843,76 +835,46 @@ internal fun ChoiceRow(
         } else {
             Modifier.selectable(isChosen, role = Role.RadioButton) { onChange(true) }
         }
-    val mark = @Composable {
-        if (several) {
-            TickBox(isChosen)
-        } else {
-            RadioButton(isChosen, null, colors = RadioButtonDefaults.colors(ZerosColors.fg1, ZerosColors.fg3))
-        }
-    }
     val recommended = stringResource(R.string.above_recommended)
     ChoiceGround(
         isChosen = isChosen,
         modifier = modifier.offOnItsWay(),
         touch = touch,
-        lead = if (onChange == null) null else mark,
     ) {
         Text(
             buildAnnotatedString {
                 append(text.withShortWords())
-                if (isRecommended) withStyle(SpanStyle(quiet)) { append(" · $recommended") }
+                if (isRecommended) {
+                    withStyle(SpanStyle(color = ZerosColors.fg3, fontSize = AboveType.choiceNote.fontSize)) {
+                        append(" $recommended")
+                    }
+                }
             },
             color = ZerosColors.fg1,
-            style = AboveType.choice,
+            style = ZerosType.body.copy(lineHeight = 23.sp),
         )
-        if (note != null) Text(note.withShortWords(), color = quiet, style = AboveType.choiceNote)
+        if (note != null) Text(note.withShortWords(), color = ZerosColors.fg3, style = AboveType.choiceNote)
     }
 }
 
-/** Google's box is larger, with sharper corners. The row says whether it [isTicked]. */
-@Composable
-private fun TickBox(isTicked: Boolean) {
-    val shape = RoundedCornerShape(3.dp)
-    Crossfade(isTicked, Modifier.size(18.dp), tween(IN)) { ticked ->
-        if (ticked) {
-            Box(Modifier.fillMaxSize().background(ZerosColors.fg1, shape), Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_above_tick), null, Modifier.size(14.dp), ZerosColors.primaryButtonFg)
-            }
-        } else {
-            Box(Modifier.fillMaxSize().border(2.dp, ZerosColors.fg3, shape))
-        }
-    }
-}
-
-/** The ground of a [ChoiceRow], also for a row where a person can write. */
 @Composable
 internal fun ChoiceGround(
     isChosen: Boolean,
     modifier: Modifier = Modifier,
-    /** Makes the whole row take the tap. */
     touch: Modifier = Modifier,
-    lead: (@Composable () -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(if (isChosen) 12.dp else 4.dp))
-            .background(if (isChosen) ZerosColors.bg4 else ZerosColors.selectedBg)
             .then(touch)
-            .heightIn(min = 42.dp)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
     ) {
-        if (lead !=
-            null
-        ) {
-            Box(Modifier.width(20.dp).height(with(LocalDensity.current) { 22.sp.toDp() }), Alignment.Center) {
-                // The button is higher than a line of small type.
-                Box(Modifier.wrapContentSize(unbounded = true)) { lead() }
-            }
-        }
         Column(Modifier.weight(1f), content = content)
+        if (isChosen) Icon(painterResource(R.drawable.ic_above_tick), null, Modifier.size(19.dp), ZerosColors.fg1)
     }
 }
 
@@ -1019,6 +981,7 @@ internal object AboveType {
     val strongLine: TextStyle = line.copy(fontWeight = FontWeight.Medium)
     val note: TextStyle = ZerosType.note.copy(fontSize = 13.5.sp)
     val button: TextStyle = ZerosType.text.copy(fontWeight = FontWeight.Medium)
+    val value: TextStyle = ZerosType.text.copy(fontSize = 15.5.sp, lineHeight = 22.sp)
     val choice: TextStyle = ZerosType.text.copy(lineHeight = 22.sp)
     val choiceNote: TextStyle = note.copy(lineHeight = 19.sp)
     val code: TextStyle = ZerosType.code.copy(fontSize = 13.sp, textDirection = TextDirection.Ltr)
