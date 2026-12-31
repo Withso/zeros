@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "./drive-platform";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -36,7 +37,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "drive-folders-"));
   setStateRootForTesting(join(root, "data"));
   mkdirSync(join(root, "data/.appdata"), { recursive: true });
-  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  setDrivePlatform("darwin");
   a = join(root, "one");
   b = join(root, "two");
   finder = join(root, "data/drive/one");
@@ -153,7 +154,7 @@ it("does not touch tracked, linked, disabled or differently marked places", asyn
   await open(b);
   expect(log).toHaveBeenCalledTimes(1);
   expect(text(join(folder(b), ".zeros-drive"))).toBe("other");
-  vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+  setDrivePlatform("linux");
   expect(driveFolders()).toBeNull();
 });
 it("leaves binary and large files at the source, rejects links and nested repositories and catches late edits", async () => {
@@ -304,7 +305,7 @@ it("tries the last scan again after a listing error", async () => {
   expect(text(note(finder))).toBe("last");
 });
 it("waits for writes to settle except at final intake", async () => {
-  vi.restoreAllMocks();
+  vi.mocked(Date.now).mockRestore();
   write(note(folder(a)), "half");
   await open(a);
   expect(existsSync(note(finder))).toBe(false);
@@ -354,7 +355,7 @@ it("never reports a transient publication error as a refusal", async () => {
 });
 
 it("watches a nested Finder edit and only wakes a workspace with a running turn", async () => {
-  vi.restoreAllMocks();
+  vi.mocked(Date.now).mockRestore();
   await open(a);
   await open(b);
   const folders = driveFolders()!;

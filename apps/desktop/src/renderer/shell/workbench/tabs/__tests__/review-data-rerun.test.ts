@@ -48,6 +48,42 @@ afterEach(async () => {
   for (const workspace of [LOCAL, CLOUD]) forgetPrCachesForWorkspace(workspace);
 });
 
+it.each([["Local", LOCAL], ["cloud", CLOUD]])("cancels auto-merge for the displayed %s revision and refreshes", async (_label, workspaceId) => {
+  let armed = true;
+  const cancelAutoMerge = vi.fn(async () => { armed = false; });
+  const review = provider(`github:cancel-${workspaceId}`, {
+    getPr: async () => ({ ...pr, autoMerge: armed ? { method: "squash", enabledAt: 1 } : null }),
+    cancelAutoMerge,
+  });
+  await prefetchReviewLiveData(review, workspaceId, 42);
+  await act(async () => root.render(createElement(Probe, { provider: review, workspaceId })));
+  expect(live!.snap.pr?.autoMerge).toBeTruthy();
+  await act(async () => { await live!.cancelAutoMerge!(); });
+  expect(cancelAutoMerge).toHaveBeenCalledWith({ workspaceId, hostOrigin: "github.com", reviewRef: "42", revision: { headSha: HEAD } });
+  expect(live!.snap.pr?.autoMerge).toBeNull();
+});
+
+it.each([["Local", LOCAL], ["cloud", CLOUD]])("refreshes a rejected %s cancellation before a manual retry", async (_label, workspaceId) => {
+  let headSha = HEAD;
+  const cancelAutoMerge = vi.fn<NonNullable<ReviewProvider["cancelAutoMerge"]>>()
+    .mockRejectedValueOnce(new Error("The pull request changed on GitHub"))
+    .mockResolvedValue(undefined);
+  const review = provider(`github:cancel-retry-${workspaceId}`, {
+    getPr: async () => ({ ...pr, headSha, autoMerge: { method: "squash", enabledAt: 1 } }),
+    cancelAutoMerge,
+  });
+  await prefetchReviewLiveData(review, workspaceId, 42);
+  await act(async () => root.render(createElement(Probe, { provider: review, workspaceId })));
+  headSha = "c".repeat(40);
+  await act(async () => {
+    await expect(live!.cancelAutoMerge!()).rejects.toThrow("The pull request changed on GitHub");
+  });
+  expect(cancelAutoMerge).toHaveBeenCalledOnce();
+  expect(live!.snap.pr?.headSha).toBe(headSha);
+  await act(async () => { await live!.cancelAutoMerge!(); });
+  expect(cancelAutoMerge.mock.calls.map(([target]) => target.revision?.headSha)).toEqual([HEAD, headSha]);
+});
+
 describe("Re-run failed", () => {
   it.each([["Local", LOCAL], ["cloud", CLOUD]])("re-runs the head the %s reader saw and rereads its checks", async (_label, workspaceId) => {
     const review = provider(`github:rerun-${workspaceId}`);

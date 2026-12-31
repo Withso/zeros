@@ -30,6 +30,7 @@ import { useRetainedViewKeySet } from "../use-retained-view-keys";
 import { usePreparedChatId } from "./chat-intent";
 import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import { setChatsInView } from "../../features/agent/chat-unread";
+import { setWorkspaceInView } from "../../platform/notify-user";
 import type { Workspace } from "../../platform/git";
 import {
   useArchivedWorkspaces,
@@ -135,6 +136,11 @@ export function ChatDeck({
     setChatsInView(chatsInView);
   }, [chatsInView]);
   useEffect(() => () => setChatsInView(NO_CHATS), []);
+  const localWorkspaceInView = activePage === "workspace" && workspace?.id.startsWith("ws_") ? workspace.id : null;
+  useEffect(() => {
+    setWorkspaceInView(localWorkspaceInView);
+  }, [localWorkspaceInView]);
+  useEffect(() => () => setWorkspaceInView(null), []);
   const queuedChatIds = useMemo(
     () => Object.keys(pendingAutoSend).filter((id) => !historyOwners.get(id)),
     [pendingAutoSend, historyOwners],

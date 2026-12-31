@@ -66,3 +66,19 @@ it("says so when no token comes, as without a network", async () => {
   await (await signIn("ada"))(null);
   expect([document.body.textContent, seen]).toEqual(["app", ["ada: loading", "ada: unauthenticated"]]);
 });
+
+it("shows the same connection guidance when adding an account and keeps the current one", async () => {
+  await start();
+  await (await signIn("ada"))("fixture");
+  const { toast } = await import("../../../shared/ui/primitives/elements");
+  const error = vi.spyOn(toast, "error").mockReturnValue("fixture");
+  try {
+    await act(async () => { io.events.get("auth-signin-error")!({ reason: "exchange_unavailable" }); });
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      "We couldn't reach the sign-in service. Check your connection and click Sign in again.",
+    );
+    expect(seen.at(-1)).toBe("ada: authenticated");
+  } finally {
+    error.mockRestore();
+  }
+});

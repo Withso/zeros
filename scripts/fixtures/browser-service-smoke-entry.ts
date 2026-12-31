@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,8 @@ import { app, BaseWindow, BrowserWindow, nativeImage } from "electron";
 import type { WebContents } from "electron";
 
 import type { AgentControlPresentation } from "../../apps/desktop/electron/agent-control/overlay";
+import { DownloadClicks } from "../../apps/desktop/electron/browser/download-clicks";
+import { BrowserDownloads } from "../../apps/desktop/electron/browser/downloads";
 import { startZerosBrowserService } from "../../apps/desktop/electron/browser/service";
 import { setMainWindow } from "../../apps/desktop/electron/ipc/events";
 import { registerIframePickerCommands } from "../../apps/desktop/electron/ipc/iframe-picker";
@@ -75,6 +77,13 @@ app
         setTimeout(() => response.end(Buffer.alloc(1_024, 9)), 5_000);
         return;
       }
+      if (request.url?.startsWith("/late-download")) {
+        setTimeout(() => {
+          response.setHeader("content-disposition", 'attachment; filename="late.csv"');
+          response.end("late");
+        }, 700);
+        return;
+      }
       response.setHeader("content-type", "text/html");
       if (request.url?.startsWith("/slow")) {
         response.write("<!doctype html><title>Slow browser smoke</title>");
@@ -86,6 +95,8 @@ app
         <button aria-label="Pay now" onclick="document.querySelector('#result').textContent='paid'">Pay now</button>
         <button aria-label="Hover guarded" onmouseenter="if(!document.querySelector('#hover-cover')){const cover=document.createElement('button');const rect=this.getBoundingClientRect();cover.id='hover-cover';cover.textContent='Covered target';cover.style.cssText='position:fixed;z-index:9999;left:'+rect.left+'px;top:'+rect.top+'px;width:'+rect.width+'px;height:'+rect.height+'px';cover.onclick=()=>document.querySelector('#result').textContent='wrong target';document.body.append(cover)}" onclick="document.querySelector('#result').textContent='original target'">Hover guarded</button>
         <a aria-label="Download slow report" href="/slow-download" download>Download slow report</a>
+        <button aria-label="Export table" onclick="const link=document.createElement('a');link.href=window.URL.createObjectURL(new Blob(['a,b']));link.download='table.csv';link.click()">Export table</button>
+        <button aria-label="Export and leave" onclick="const link=document.createElement('a');link.href='/late-download';link.download='';link.click();setTimeout(()=>{location.href='/?left'},100)">Export and leave</button>
         <a aria-label="Follow offsite redirect" href="/redirect-offsite">Follow offsite redirect</a>
         <button aria-label="Visit another site" onclick="location.href='http://127.0.0.1:${landingPort}/landing'">Visit another site</button>
         <button aria-label="Visit blocked site" onclick="location.href='http://127.0.0.1:${landingPort}/blocked'">Visit blocked site</button>
@@ -215,8 +226,18 @@ app
         conversationId: string;
       }> = [];
       let zerosBrowserOpen = true;
+      const exportsFolder = join(artifactRoot, "exports");
+      await mkdir(exportsFolder);
+      const downloads = new BrowserDownloads({
+        savingRoot: join(artifactRoot, "saving"),
+        setting: { read: async () => ({ permission: "ask", folder: exportsFolder }) },
+        downloadsFolder: () => exportsFolder,
+        mark: async () => undefined,
+      });
       service = await startZerosBrowserService({
         artifactRoot,
+        downloads,
+        downloadClicks: new DownloadClicks(),
         zerosBrowserAvailable: () => zerosBrowserOpen,
         agentControl: {
           show: (sessionId, presentation) =>
@@ -328,6 +349,9 @@ app
       const hoverGuardedRef = snapshot.elements.find(
         ({ name }) => name === "Hover guarded",
       )?.ref;
+      const exportRef = snapshot.elements.find(
+        ({ name }) => name === "Export table",
+      )?.ref;
       const slowDownloadRef = snapshot.elements.find(
         ({ name }) => name === "Download slow report",
       )?.ref;
@@ -338,6 +362,7 @@ app
       assert(uploadRef);
       assert(hoverGuardedRef);
       assert(slowDownloadRef);
+      assert(exportRef);
       assert(offsiteRef);
       assert.equal((await invoke("click", { ref: "b999999" })).success, false);
       assert.equal(states.at(-1)?.status, "ready");
@@ -350,7 +375,34 @@ app
       await new Promise((resolve) => setTimeout(resolve, 150));
       assert.equal(service.stopBrowserAction(first.browserSessionId), true);
       assert.equal((await interruptedDownload).success, false);
-      const paid = await invoke("click", { ref: payRef });
+      // A file the page builds itself reaches the person and the agent.
+      assert.equal((await invoke("click", { ref: exportRef })).success, true);
+      const exported = join(exportsFolder, "table.csv");
+      await assertEventually(
+        async () => (await readFile(exported, "utf8").catch(() => "")) === "a,b",
+        "A file the page built did not reach the folder for downloads.",
+      );
+      const afterExport = JSON.parse((await invoke("snapshot")).content[0]!.text!) as {
+        downloads: Array<{ name: string; path: string; savedTo: string }>;
+        elements: Array<{ ref: string; name: string }>;
+      };
+      const table = afterExport.downloads.find(({ name }) => name === "table.csv");
+      assert.equal(table?.savedTo, exported);
+      assert.equal(await readFile(table!.path, "utf8"), "a,b");
+      const leaveRef = afterExport.elements.find(({ name }) => name === "Export and leave")?.ref;
+      assert(leaveRef);
+      assert.equal((await invoke("click", { ref: leaveRef })).success, true);
+      await assertEventually(
+        async () => (await readFile(join(exportsFolder, "late.csv"), "utf8").catch(() => "")) === "late",
+        "A file whose page moved on did not reach the folder for downloads.",
+      );
+      const currentPayRef = (
+        JSON.parse((await invoke("snapshot")).content[0]!.text!) as {
+          elements: Array<{ ref: string; name: string }>;
+        }
+      ).elements.find(({ name }) => name === "Pay now")?.ref;
+      assert(currentPayRef);
+      const paid = await invoke("click", { ref: currentPayRef });
       assert.equal(paid.success, true);
       // Every successful mutating tool returns a new snapshot. A ref from the
       // preceding snapshot must fail even if the control remains in the same
@@ -413,6 +465,8 @@ app
       assert.equal((await invoke("click", { ref: blockedRef })).success, false);
       assert.deepEqual(confirmations, [
         "navigation",
+        "download",
+        "download",
         "download",
         "payment",
         "file-upload",

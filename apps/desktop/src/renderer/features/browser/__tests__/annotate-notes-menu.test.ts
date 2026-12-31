@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DropdownMenu } from "@/renderer/shared/ui/primitives/dropdown-menu";
 import { TooltipProvider } from "@/renderer/shared/ui/primitives/tooltip";
-import type { AnnotateElementItem, AnnotateNote } from "../annotate-model";
+import { WEB_PAGES, type AnnotateElementItem, type AnnotateNote } from "../annotate-model";
 import { AnnotateNotesMenu, annotateNoteListText } from "../annotate-ui";
 import type { AnnotateSession } from "../use-annotate-session";
 
@@ -42,6 +42,7 @@ let host: HTMLDivElement;
 
 function session() {
   return {
+    pages: WEB_PAGES,
     notes,
     pageNotes: notes,
     missingNoteIds: new Set(["n2"]),

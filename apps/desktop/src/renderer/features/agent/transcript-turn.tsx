@@ -18,6 +18,7 @@ import { usePromptSender } from "./use-prompt-sender";
 import React, { memo, useCallback, useMemo } from "react";
 import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { promptTerminal } from "./cloud-prompt-channel";
 import type { CloudTurnEnding } from "./cloud-turn-presentation";
 import type { AgentFailure } from "../../platform/bridge/failure";
@@ -28,6 +29,7 @@ import {
   cloudAuthenticationFailure,
   authenticationTurnOutput,
   authenticationTurnState,
+  isAutoFixNote,
 } from "./auth-prompt-recovery";
 import type { ComposerAttachment } from "./composer-attachments";
 import type { ComposerSegment } from "./composer-editor";
@@ -202,17 +204,19 @@ export const TranscriptTurn = memo(function TranscriptTurn({
     [actions, promptId],
   );
   const providerEvents = turn.providerEvents;
+  const note = !prompt && !turn.isSteer && isAutoFixNote(turn.events[0]) ? turn.events[0] : null;
+  const retried = prompt ?? note;
   const warmRetry = useCallback(
     () => actions.warmRetryTranscript(prompt!, providerEvents),
     [actions, prompt, providerEvents],
   );
   const retry = useCallback(
-    () => actions.retryTurn(prompt!, providerEvents, false),
-    [actions, prompt, providerEvents],
+    () => actions.retryTurn(retried!, providerEvents, false),
+    [actions, retried, providerEvents],
   );
   const compactAndRetry = useCallback(
-    () => actions.compactAndRetryTurn(prompt!, providerEvents),
-    [actions, prompt, providerEvents],
+    () => actions.compactAndRetryTurn(retried!, providerEvents),
+    [actions, retried, providerEvents],
   );
   const retryNewChat = useCallback(
     () => actions.retryTurn(prompt!, providerEvents, true),
@@ -227,6 +231,8 @@ export const TranscriptTurn = memo(function TranscriptTurn({
     [actions, promptId, promptText],
   );
   const retryable = shared.interactive && !!prompt && !prompt.localFrom;
+  // Auto-fix works in this chat, on the computer that has it.
+  const repeatable = retryable || (shared.interactive && !!note && !isRemoteDestinationValue(shared.folder));
   const promptSideChat = useMemo<SideChatSource | null>(
     () => (promptId && typeof promptText === "string"
       ? { messageId: promptId, promptId, role: "user", text: promptText }
@@ -413,8 +419,8 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                     receiptState={receiptState}
                     presentation={presentation}
                     onRetryNewChatIntent={retryable && shared.hasChatThread ? warmRetry : undefined}
-                    onRetry={retryable && (isVisualTail || durablePrompt) ? retry : undefined}
-                    onCompactAndRetry={retryable && isVisualTail && shared.compactionAvailable ? compactAndRetry : undefined}
+                    onRetry={repeatable && (isVisualTail || durablePrompt) ? retry : undefined}
+                    onCompactAndRetry={repeatable && isVisualTail && shared.compactionAvailable ? compactAndRetry : undefined}
                     onRetryNewChat={retryable && isVisualTail && !shared.designRole && !durablePrompt ? retryNewChat : undefined}
                     onReconnect={shared.interactive ? actions.signIn : undefined}
                     onStartNewSession={retryable && isVisualTail && isCloudWorkspace(shared.folder) ? fork : undefined}

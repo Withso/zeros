@@ -8,7 +8,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { ensureUser } from "./auth.js";
 import { executionFixture } from "./cloud/execution/test-fixture.js";
 import { readStaffSnapshot, runComparison, summary } from "./compare-staff-pro.js";
-import { configureCloudPersonal, configureOrganizationPlans } from "./db-context.js";
+import { configureCloudPersonal } from "./db-context.js";
 import { withSystemTx } from "./db.js";
 import { organizationCreationRights, organizationMemberSeats } from "./organization-seats.js";
 import { compareStaffPro } from "./staff-pro-comparison.js";
@@ -21,7 +21,6 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("read-only staff Pro comparison"
   const env = { DATABASE_URL: process.env.TEST_DATABASE_URL!, CLOUD_V2_PERSONAL_CLOUD_ENABLED: "true" };
   beforeEach(async () => {
     configureCloudPersonal(pool, true);
-    configureOrganizationPlans(pool, true);
     await resetMigratedTestDatabase(pool);
   });
   afterAll(() => pool.end());
@@ -105,11 +104,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("read-only staff Pro comparison"
     } finally { await f.close(); }
   });
 
-  it("uses Internal in memory, even with the switch off, and agrees with a real assignment", async () => {
+  it("uses Internal in memory and agrees with a real assignment", async () => {
     const userId = await person(true);
     const org = await shared([userId]);
     const privateId = (await snapshot()).members.find(m => m.personal)!.orgId;
-    configureOrganizationPlans(pool, false);
     const ids = [org, privateId];
     const proposed = compareStaffPro(await snapshot(ids), ids);
     expect(proposed.together.losses).toEqual([]);
@@ -117,7 +115,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("read-only staff Pro comparison"
     await withPlanOperator(pool, userId, tx => tx.query("INSERT INTO organization_plans(org_id,plan) SELECT unnest($1::uuid[]),'internal'", [ids]));
     expect(compareStaffPro(await snapshot())).toEqual(proposed);
     await grantTestPro(pool, userId);
-    expect(summary(compareStaffPro(await snapshot()), true)).toMatchObject({ benefits: 1, result: "nobody loses anything" });
+    expect(summary(compareStaffPro(await snapshot()))).toMatchObject({ benefits: 1, result: "nobody loses anything" });
   });
 
   it("uses the actual free-seat order when two benefits end together", async () => {
@@ -160,18 +158,16 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("read-only staff Pro comparison"
       await expect(runComparison(details, { ...env, GITHUB_ACTIONS: "true" })).rejects.toThrow("Invalid comparison");
       await expect(runComparison(details, { ...env, CI: "true" })).rejects.toThrow("Invalid comparison");
       const result = await runComparison(details, env);
-      expect(result).toEqual({ plansEnabled: false, benefits: 1, individualChangesWithLosses: 0,
+      expect(result).toEqual({ plansEnabled: true, benefits: 1, individualChangesWithLosses: 0,
         together: { people: 0, rights: {}, workspaces: 0, turns: 0 },
-        result: "nobody would lose anything once plans are on" });
+        result: "nobody loses anything" });
       expect(await runComparison(args, { ...env, ORGANIZATION_PLANS_ENABLED: "false" })).toEqual(result);
-      expect(await runComparison(args, { ...env, ORGANIZATION_PLANS_ENABLED: "true" })).toEqual({
-        ...result, plansEnabled: true, result: "nobody loses anything",
-      });
+      expect(await runComparison(args, { ...env, ORGANIZATION_PLANS_ENABLED: "obsolete" })).toEqual(result);
       const report = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
         expect((await report.stat()).mode & 0o777).toBe(0o600);
         const file = await report.readFile("utf8");
-        expect(JSON.parse(file).plansEnabled).toBe(false);
+        expect(JSON.parse(file).plansEnabled).toBe(true);
         expect(file).toContain(userId);
         expect(file).not.toMatch(/Private Name|@example/);
       } finally { await report.close(); }

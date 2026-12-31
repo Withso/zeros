@@ -9,7 +9,7 @@
 
 import { isLoopbackHost } from "../../../../../shared/loopback-url";
 
-export { isLoopbackHost, isLoopbackUrl } from "../../../../../shared/loopback-url";
+export { isLoopbackHost, isLoopbackUrl, leadsToThisComputer } from "../../../../../shared/loopback-url";
 
 const HTTP_SCHEME_RE = /^https?:\/\//i;
 const ANY_SCHEME_RE = /^[a-z][a-z\d+.-]*:\/\//i;

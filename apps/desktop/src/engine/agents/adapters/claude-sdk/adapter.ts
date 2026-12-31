@@ -3,6 +3,7 @@ import { designSkillPackage } from "../../../design/design-skill";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 
+import { chatApprovalName, claudeRuleName } from "@zeros/protocol/agent-approvals";
 import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitApproval } from "@zeros/protocol/agent-events";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { CLAUDE_MOVABLE_TOOLS, ClaudeSendNow } from "@zeros/protocol/claude-send-now";
@@ -3653,25 +3654,12 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         (Boolean(this.ctx.hostSandboxDenied) && state.hostSandbox?.available === true && claudeToolRunsOutsideSandbox(toolName, input));
       const permissionId = randomUUID();
       const toolCallId = options.toolUseID ?? `${Date.now()}`;
-      // "Allow for this project" persists an ALLOW RULE to localSettings
-      // (`.claude/settings.local.json`). Two shapes:
-      //  • If the SDK proposed its own SCOPED allow rule (e.g. a Bash command),
-      //    persist exactly that (re-destined to localSettings) — narrow + honest.
-      //    Button: "Allow for this project".
-      //  • Else if this is an EDIT tool, offer an explicit project-WIDE edit
-      //    allow (rules for the whole edit-tool family — the accept-edits
-      //    posture as scoped rules, since the SDK only ever suggests `setMode`
-      //    for edits, which we can't persist to an in-repo file). Button:
-      //    "Allow all edits in this project" (honest about the breadth).
-      // We NEVER synthesize a tool-wide rule for Bash/exec tools — that would be
-      // RCE-by-default — so a Bash call with no scoped suggestion gets no project
-      // option (chat-scope only). Native approval hints restrict BOTH broader
-      // scopes: this request must remain an explicit once-only Yes/No choice.
+      // Only edits can fall back to a tool-wide rule. A shell rule must come from the SDK.
       const scopedRules = (options.suggestions ?? [])
-        .filter((s) => s.type === "addRules" && s.behavior === "allow")
+        .filter(s => s.type === "addRules").filter(s => s.behavior === "allow")
         .map((s) => ({ ...s, destination: "localSettings" as const }));
       let projectRules: PermissionUpdate[] = requiresExplicitApproval ? [] : scopedRules;
-      let projectName = "Allow for this project";
+      let projectName = this.ctx.onHost ? "Allow for this project" : claudeRuleName("project", scopedRules);
       if (!requiresExplicitApproval && scopedRules.length === 0 && EDIT_TOOLS.has(toolName)) {
         projectRules = [
           {
@@ -3708,7 +3696,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         options: [
           { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
           ...(!requiresExplicitApproval
-            ? [{ optionId: "allow_always", name: "Allow for this chat", kind: "allow_always" }]
+            ? [{ optionId: "allow_always", name: this.ctx.onHost ? "Allow for this chat" : chatApprovalName(toolName, input.command), kind: "allow_always" }]
             : []),
           ...(offerProject
             ? [

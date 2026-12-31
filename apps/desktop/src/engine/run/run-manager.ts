@@ -36,6 +36,7 @@
 import type { PtyService } from "../pty/service";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { LoginShellPathUnavailableError } from "../agents/adapters/shared/login-shell-path";
 import { buildRunCommandEnv } from "../pty/shell-setup";
 import { isRunSessionId } from "@zeros/protocol/run-actions";
 import {
@@ -470,9 +471,8 @@ export class RunManager {
     );
   }
 
-  /** The run's child env, never fatal: an env-builder failure must not block
-   *  the run — the spawn layer then falls back to the standard terminal env,
-   *  which is still strictly better than not running at all. */
+  /** The standard terminal fallback is safe only once the desktop has
+   * supplied the complete shell environment. */
   private async buildEnv(
     args: RunStartArgs,
   ): Promise<{ env?: Record<string, string>; notice?: string }> {
@@ -489,7 +489,8 @@ export class RunManager {
         },
       });
       return { env, notice };
-    } catch {
+    } catch (error) {
+      if (error instanceof LoginShellPathUnavailableError) throw error;
       return { notice };
     }
   }

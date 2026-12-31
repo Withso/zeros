@@ -155,6 +155,8 @@ async function desktop(options: Launch, access: DesktopAccess) {
         }
         try {
           if (inspectProfileOwner(data)?.bootId !== owner.bootId) throw new Error("Engine owner changed");
+          // A retained engine did not inherit this desktop's pending flag.
+          if (process.env.ZEROS_LOGIN_SHELL_PENDING === "1") client.send(JSON.stringify({ type: "host.loginShellPending" }));
           writeFileSync(3, JSON.stringify({ type: "engine.profileReady", pid: process.pid, ownerPid: owner.pid, instance: client.ready.instance, port: client.ready.port }) + "\n");
           const forward = async () => {
             for (;;) {

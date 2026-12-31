@@ -5,6 +5,7 @@ import { claudePlanUsage } from "../plan-usage";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult, ElicitationRequest, ElicitationResult } from "@anthropic-ai/claude-agent-sdk";
+import { chatApprovalName, claudeRuleName } from "@zeros/protocol/agent-approvals";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
 import { claudeBypassHookOutput } from "@zeros/protocol/agent-questions";
 import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
@@ -94,9 +95,9 @@ const EDIT_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"] as const;
 /** The rule "Allow for this workspace" saves, written to the checkout's
  * `.claude/settings.local.json` in this VM only. */
 function claudeWorkspaceRules(name: string, suggestions: PermissionUpdate[] | undefined): { name: string; rules: PermissionUpdate[] } | undefined {
-  const scoped = (suggestions ?? []).filter(update => update.type === "addRules" && update.behavior === "allow")
+  const scoped = (suggestions ?? []).filter(update => update.type === "addRules").filter(update => update.behavior === "allow")
     .map(update => ({ ...update, destination: "localSettings" as const }));
-  if (scoped.length) return { name: "Allow for this workspace", rules: scoped };
+  if (scoped.length) return { name: claudeRuleName("workspace", scoped), rules: scoped };
   if (!(EDIT_TOOLS as readonly string[]).includes(name)) return undefined;
   return { name: "Allow all edits in this workspace",
     rules: [{ type: "addRules", rules: EDIT_TOOLS.map(toolName => ({ toolName })), behavior: "allow", destination: "localSettings" }] };
@@ -628,7 +629,7 @@ export class ClaudeDriver implements Driver {
       toolCall: { toolCallId: this.mapper!.toolCallIdFor(nativeId) ?? nativeId, nativeToolCallId: nativeId, title: name,
         kind: name === "ExitPlanMode" ? "switch_mode" as const : "other" as const, rawInput: payload, status: "pending" as const },
       options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" as const },
-        ...(broad ? [{ optionId: "allow_always", name: "Allow for this chat", kind: "allow_always" as const }] : []),
+        ...(broad ? [{ optionId: "allow_always", name: chatApprovalName(name, payload.command), kind: "allow_always" as const }] : []),
         ...(workspace ? [{ optionId: "allow_project", name: workspace.name, kind: "allow_always_project" as const }] : []),
         { optionId: "reject_once", name: "Deny", kind: "reject_once" as const }] };
     const response = await nativeInputResponse(session.onPermission ? () => session.onPermission!(cleanInteraction(request, session), signal) : undefined,

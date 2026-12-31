@@ -1,3 +1,4 @@
+import { hostedTestEnv } from "../test-hosted-env.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from "jose";
@@ -42,7 +43,7 @@ describe.skipIf(!database)("iOS push registrations", () => {
   const costs: RequestDatabaseCost[] = [];
   function service(options: { enabled?: boolean; keys?: boolean; channel?: string; rotatedKey?: string } = {}) {
     const config = loadConfig({
-      ...env, DATABASE_URL: database, NODE_ENV: "test", RAILWAY_ENVIRONMENT_NAME: options.channel ?? "alpha",
+      ...env, DATABASE_URL: database, NODE_ENV: "test", ...hostedTestEnv(options.channel ?? "alpha"), RAILWAY_ENVIRONMENT_NAME: options.channel ?? "alpha",
       AUTH_JWKS_URL: jwksUrl, AUTH_AUDIENCE: audience,
       AUTH_IOS_CLIENT_ID: options.enabled === false ? "" : "client_phone",
       CLOUD_WORKSPACE_SECRET_KEY_V1: options.keys === false ? undefined : ring,

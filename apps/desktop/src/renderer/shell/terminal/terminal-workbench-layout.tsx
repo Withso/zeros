@@ -61,7 +61,7 @@ export function TerminalWorkbenchLayout({
   onConfigure(): void;
   onConfigureIntent(): void;
   onRun(actionId: string): void;
-  onRunSetup(): void;
+  onRunSetup?(): void;
   setupRunDisabled: boolean;
   onStop(actionId: string): void;
   onOpenPreview(actionId: string): void;
@@ -123,7 +123,7 @@ export function TerminalWorkbenchLayout({
         >
           <Tooltip label={tab?.title ?? "Terminal"}>
             <div className={WORKBENCH_TITLE_CHIP_CLS}>
-              <CloudTerminalIndicator folder={folder} />
+              <CloudTerminalIndicator folder={folder} terminalId={tab?.terminalId} />
               <span className="text-fg1 min-w-0 truncate text-xs font-medium">
                 {tab?.title ?? "Terminal"}
               </span>
@@ -276,7 +276,7 @@ export function TerminalWorkbenchLayout({
                           entry.runActionId && entry.running && "pr-16",
                         )}
                       >
-                        <CloudTerminalIndicator folder={folder} />
+                        <CloudTerminalIndicator folder={folder} terminalId={entry.id} />
                         {entry.running ? (
                           <RunStream
                             size={12}
@@ -339,7 +339,7 @@ export function TerminalWorkbenchLayout({
                           )}
                         </span>
                       </Button>
-                      {(entry.kind === "setup" || entry.runActionId) && (
+                      {((entry.kind === "setup" && onRunSetup) || entry.runActionId) && (
                         <div
                           className="pointer-events-none absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/terminal:pointer-events-auto group-hover/terminal:opacity-100 group-has-focus-visible/terminal:pointer-events-auto group-has-focus-visible/terminal:opacity-100"
                           data-terminal-row-actions=""
@@ -370,7 +370,7 @@ export function TerminalWorkbenchLayout({
                                   entry.kind === "setup" && setupRunDisabled
                                 }
                                 onClick={() => {
-                                  if (entry.kind === "setup") onRunSetup();
+                                  if (entry.kind === "setup") onRunSetup?.();
                                   else if (entry.runActionId)
                                     onRun(entry.runActionId);
                                 }}

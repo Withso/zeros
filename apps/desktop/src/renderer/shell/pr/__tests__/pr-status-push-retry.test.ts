@@ -123,6 +123,28 @@ it("does not submit a merged Local archive until the owner enables Archive on me
   }
 });
 
+it("waits with a Local archive until the merge check moved the row on, when the engine saw the merge first", async () => {
+  const recorded = { id: "merged-first-by-engine", path: "/fixture/checkout", repoRoot: "/fixture/root", branch: "feature",
+    baseBranch: "main", prNumber: 1, prState: "merged", status: "in-review" } as Workspace;
+  const root = createRoot(document.createElement("div"));
+  const render = (workspace: Workspace) => act(async () => root.render(createElement(PrStatusIsland, { workspace, active: true, localDesktop: true })));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  calls.archive.mockClear();
+  calls.merged = true;
+  calls.archiveOnMerge = true;
+  try {
+    await render(recorded);
+    expect(calls.archive).not.toHaveBeenCalled();
+    await render({ ...recorded, status: "done" });
+    expect(calls.archive).toHaveBeenCalledOnce();
+  } finally {
+    calls.merged = false;
+    calls.archiveOnMerge = false;
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each(["Local", "Cloud"] as const)("does not show up to date while a conflicting PR loads (%s)", async placement => {
   const confirmedPr = {
     number: 1,

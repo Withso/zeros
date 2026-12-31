@@ -97,7 +97,8 @@ export function createCloudPromptJournal(factory: IDBFactory | undefined = typeo
           const { entries: _entries, ...metadata } = next;
           if (!next.entries.length && !next.stop) tx.objectStore("chats").delete(key);
           else tx.objectStore("chats").put({ ...metadata, key, pending: !!next.stop || next.entries.some(entry =>
-            entry.phase === "pending" || entry.phase === "uncertain" || entry.receipt && !promptTerminal(entry.state)) });
+            entry.phase === "pending" || entry.phase === "uncertain" || entry.receipt && !promptTerminal(entry.state) ||
+            entry.editRequested && entry.takeBack === "withdrawn") });
           done(next);
         } catch (error) { fail(error instanceof Error ? error : unavailable()); }
       };

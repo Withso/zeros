@@ -16,6 +16,7 @@ export function notedSpaces(root: string, checkout: string, { stoppable = true, 
     root, runtimeDir: () => mkdtempSync(join(root, "sockets-")), bwrap: () => "/usr/bin/bwrap", setting: () => ({ names: ["packages.example.com"], tools: [] }), problems: () => problem ? [problem] : [],
     groups: () => ({ controllers: [], path: "", group: name => ({ path: name, prefix: [] }), close: async () => { log.push("groups closed"); } }),
     door: async (_, options) => { doors.push(options!); return { close: () => { log.push("door closed"); } }; },
+    pages: async path => ({ path, call: async () => "failed", close: () => {} }),
     watch: (_, __, options) => { ended = options.ending as unknown as typeof ended; return { stop: () => { log.push("watch stopped"); } }; },
     open: async options => {
       asked.push(options);

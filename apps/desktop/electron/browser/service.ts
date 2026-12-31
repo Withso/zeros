@@ -16,7 +16,7 @@ import {
   capturePageWithin,
 } from "../capture-page-timeout";
 import { realpath, unlink } from "node:fs/promises";
-import { basename, isAbsolute } from "node:path";
+import { isAbsolute } from "node:path";
 import {
   createServer,
   type IncomingMessage,
@@ -60,7 +60,6 @@ import {
   LocalCertificateAllowance,
   NoticeThrottle,
   SignInGate,
-  downloadNoticeId,
   httpOrigin,
   pageDialogReportScript,
   pageDialogToken,
@@ -85,12 +84,19 @@ import {
   type BrowserKeyTarget,
 } from "./confirmations";
 import {
+  agentDownloadResult,
+  agentDownloadSource,
+  type AgentDownload,
+  type AgentDownloadRefusal,
+  type OpenQuestion,
+} from "./agent-downloads";
+import { isPress, type DownloadClicks } from "./download-clicks";
+import type { BrowserDownloads, DownloadSource } from "./downloads";
+import {
   allocateBrowserDownload,
   clearStagedBrowserUploads,
   discardStagedBrowserUpload,
   pruneBrowserDownloads,
-  browserDownloadDisplayName,
-  saveBrowserDownloadCopy,
   stageBrowserUpload,
   type StagedBrowserUpload,
 } from "./files";
@@ -154,7 +160,6 @@ const MAX_SESSIONS = 8;
 const IDLE_SESSION_MS = 20 * 60_000;
 const NAVIGATION_TIMEOUT_MS = 30_000;
 const USEFUL_DOCUMENT_TIMEOUT_MS = 3_000;
-const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const AGENT_ACTIVITY_LINGER_MS = 1_800;
 const AGENT_INPUT_READY_TIMEOUT_MS = 1_500;
 const PAGE_FRAME_TIMEOUT_MS = 1_000;
@@ -169,24 +174,17 @@ function executeBrowserDomScript(webContents: WebContents, code: string): Promis
   return webContents.executeJavaScriptInIsolatedWorld(AGENT_PAGE_WORLD_ID, [{ code }], true);
 }
 
+/** Tools that only look at the page. */
+const PASSIVE_TOOLS: ReadonlySet<BrowserToolName> = new Set([
+  "snapshot", "wait", "scroll", "resize", "screenshot", "trace", "close",
+]);
+
 const BROWSER_TITLE_SETTLE_MS = 300;
 const MAX_FAVICON_BYTES = 192 * 1024;
-const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
-const DOWNLOAD_PROGRESS_MS = 1_000;
 const MAX_STAGED_UPLOADS = 10;
 const BROWSER_USE_CDP_TIMEOUT_MS = 30_000;
 const MIN_VIEWPORT = { width: 320, height: 320 };
 const MAX_VIEWPORT = { width: 2_560, height: 1_800 };
-
-interface BrowserDownloadArtifact {
-  kind: "browser-download";
-  path: string;
-  name: string;
-  mimeType: string;
-  size: number;
-  url: string;
-  downloadedAt: number;
-}
 
 interface BrowserLease {
   view: WebContentsView;
@@ -256,8 +254,10 @@ interface BrowserLease {
   surfaceId: string | null;
   consoleErrors: string[];
   networkErrors: string[];
-  downloads: BrowserDownloadArtifact[];
-  activeDownloads: Set<DownloadItem>;
+  downloads: AgentDownload[];
+  /** Files that weren't saved, told to the agent once. */
+  downloadsNotSaved: AgentDownloadRefusal[];
+  downloadSource: DownloadSource;
   stagedUploads: StagedBrowserUpload[];
   pendingHostActions: Set<Promise<void>>;
   /** A host action can settle before the caller reaches its bounded wait.
@@ -324,8 +324,9 @@ export interface ZerosBrowserServiceOptions {
   /** Downloads, popups, dialogs, sign-in and approval timeouts the page's
    * Browser tab tells the person about. */
   onSessionNotice?: (event: BrowserSessionNoticeEvent) => void;
-  /** Where finished downloads are saved for the person. */
-  downloadsDir?: () => string;
+  /** The one rule for downloads, shared with the person's Browser tabs. */
+  downloads: BrowserDownloads;
+  downloadClicks: DownloadClicks;
   /** Prevent all browser work when no trusted product surface is available. */
   isTrustedSurfaceAvailable?: () => boolean;
   /** Shows which agent controls an attached page, with Stop. */
@@ -410,6 +411,8 @@ export interface ZerosBrowserServiceHandle {
   respondToConfirmation(
     confirmationId: string,
     decision: BrowserConfirmationDecision,
+    /** What the person read, when the caller knows. */
+    label?: string,
   ): boolean;
   revokeConfirmationSurface(): Promise<number>;
   /** Shows a download the tab reported as saved; ids only, never paths. */
@@ -597,7 +600,6 @@ export async function startZerosBrowserService(
       }
     },
   });
-  const savedDownloads = savedDownloadIndex(options);
 
   const scheduleLeaseCleanup = (lease: BrowserLease): Promise<void> => {
     const cleanup = destroyLease(lease).catch(() => undefined);
@@ -882,7 +884,7 @@ export async function startZerosBrowserService(
     const lease = record.lease;
     if (!lease || lease.view.webContents.isDestroyed()) return false;
     lease.view.webContents.stop();
-    for (const item of lease.activeDownloads) item.cancel();
+    options.downloads.stopAll(lease.downloadSource);
     lease.actor = "user";
     lease.pointer = null;
     lease.action = null;
@@ -1029,6 +1031,7 @@ export async function startZerosBrowserService(
     lease.currentTool = tool;
     lease.pendingUrl = url ?? null;
     recordTrace(lease, "tool", tool);
+    options.downloadClicks.press(record.id);
     touchRecord(record);
     let dispatched = false;
     try {
@@ -1436,7 +1439,7 @@ export async function startZerosBrowserService(
       return true;
     },
     revealDownload(downloadId) {
-      const path = savedDownloads.get(downloadId);
+      const path = options.downloads.savedPath(downloadId);
       if (!path) return false;
       shell.showItemInFolder(path);
       return true;
@@ -1475,8 +1478,8 @@ export async function startZerosBrowserService(
     confirmationRequests() {
       return confirmations.pendingRequests();
     },
-    respondToConfirmation(confirmationId, decision) {
-      return confirmations.respond(confirmationId, decision);
+    respondToConfirmation(confirmationId, decision, label) {
+      return confirmations.respond(confirmationId, decision, label);
     },
     async revokeConfirmationSurface() {
       const denied = confirmations.revokeConfirmationSurface();
@@ -1698,6 +1701,8 @@ async function executeTool(
     lease.agentActivityUntil = Date.now() + AGENT_ACTIVITY_LINGER_MS;
   }
   recordTrace(lease, "tool", tool);
+  // Whatever a page starts after the agent acted on it belongs to that act.
+  if (!PASSIVE_TOOLS.has(tool)) context.options.downloadClicks.press(record.id);
   publishState(context.options, record, "working", tool);
   assertBrowserActionNotInterrupted(context);
 
@@ -2478,7 +2483,24 @@ function createLease(
     consoleErrors: [],
     networkErrors: [],
     downloads: [],
-    activeDownloads: new Set(),
+    downloadsNotSaved: [],
+    downloadSource: agentDownloadSource({
+      sessionId: record.id,
+      page: () => ({
+        url: view.webContents.isDestroyed() ? "" : view.webContents.getURL(),
+        title: view.webContents.isDestroyed() ? "" : view.webContents.getTitle(),
+      }),
+      isNewClick: () => context.options.downloadClicks.isNew(record.id, false),
+      downloads: () => context.options.downloads,
+      ask: (question, opened) => askForDownload(record, lease, context, question, opened),
+      notice: (notice) => emitSessionNotice(context.options, record, notice),
+      keep: (name) =>
+        allocateBrowserDownload({
+          root: context.options.artifactRoot,
+          browserSessionId: record.id,
+          suggestedFilename: name,
+        }).path,
+    }),
     stagedUploads: [],
     pendingHostActions: new Set(),
     hostActionFailures: [],
@@ -2828,6 +2850,14 @@ function createLease(
     }
     guardDirectPageInput(event);
   };
+  // The person's own clicks after Take over. The agent's count with its tool.
+  const notePress = (_event: Electron.Event, input: Electron.Input | Electron.MouseInputEvent) => {
+    if (lease.actor === "user" && lease.agentInputDepth === 0 && isPress(input)) {
+      context.options.downloadClicks.press(record.id);
+    }
+  };
+  view.webContents.on("before-input-event", notePress);
+  view.webContents.on("before-mouse-event", notePress);
   view.webContents.on("before-input-event", guardDirectPageKeys);
   view.webContents.on("before-mouse-event", markSurfaceHover);
   view.webContents.on("before-mouse-event", noteBlockedPress);
@@ -2859,24 +2889,26 @@ function createLease(
   const onDownload = (
     _event: Electron.Event,
     item: DownloadItem,
-    contents: WebContents,
+    contents: WebContents | null | undefined,
   ) => {
-    if (contents !== view.webContents) {
+    // Electron names no window when the page moved on before the server
+    // answered. This session has only this page.
+    if (contents && contents !== view.webContents) {
       item.cancel();
       return;
     }
-    lease.activeDownloads.add(item);
     trackHostAction(
       lease,
-      handleBrowserDownload(record, lease, item, context).finally(() =>
-        lease.activeDownloads.delete(item),
-      ),
+      handleBrowserDownload(record, lease, item, context.options),
       record.activeOperations > 0,
     );
   };
   browserSession.on("will-download", onDownload);
-  lease.disposeDownloadHandler = () =>
+  lease.disposeDownloadHandler = () => {
     browserSession.off("will-download", onDownload);
+    context.options.downloads.leave(lease.downloadSource, { stopLoading: true });
+    context.options.downloadClicks.forget(record.id);
+  };
   return lease;
 }
 
@@ -3019,191 +3051,72 @@ async function handleBrowserPermission(
   }
 }
 
-async function handleBrowserDownload(
+async function askForDownload(
   record: BrowserSessionRecord,
   lease: BrowserLease,
-  item: DownloadItem,
   context: {
     options: ZerosBrowserServiceOptions;
     confirmations: BrowserConfirmationBroker;
   },
-): Promise<void> {
-  const interruptionGeneration = record.interruptionGeneration;
-  let url: string;
-  try {
-    url = normalizeWebUrl(item.getURL());
-  } catch {
-    item.cancel();
-    return;
-  }
-  const target = allocateBrowserDownload({
-    root: context.options.artifactRoot,
-    browserSessionId: record.id,
-    suggestedFilename: item.getFilename(),
-  });
-  item.setSavePath(target.path);
-  item.pause();
-  const downloadId = downloadNoticeId();
-  const fileName = browserDownloadDisplayName(item.getFilename());
-  const notify = (
-    state: "progress" | "done" | "failed" | "cancelled",
-    extra: { fileName?: string; failure?: "too-large" | "timed-out" | "interrupted" | "not-saved" } = {},
-  ) =>
-    emitSessionNotice(context.options, record, {
-      kind: "download",
-      downloadId,
-      state,
-      fileName: extra.fileName ?? fileName,
-      receivedBytes: Math.max(0, item.getReceivedBytes()),
-      totalBytes: Math.max(0, item.getTotalBytes()),
-      ...(extra.failure ? { failure: extra.failure } : {}),
-    });
-  const advertisedBytes = item.getTotalBytes();
-  if (advertisedBytes > MAX_DOWNLOAD_BYTES) {
-    item.cancel();
-    await unlink(target.path).catch(() => undefined);
-    notify("failed", { failure: "too-large" });
-    return;
-  }
-  const origin = new URL(url).origin;
-  let disposeCompletion = () => undefined;
-  let tooLarge = false;
-  let approved = false;
-  let progressAt = 0;
-  const completed = new Promise<boolean>((resolve) => {
-    const onUpdated = () => {
-      if (item.getReceivedBytes() > MAX_DOWNLOAD_BYTES) {
-        tooLarge = true;
-        item.cancel();
-        return;
-      }
-      const now = Date.now();
-      if (approved && now - progressAt >= DOWNLOAD_PROGRESS_MS) {
-        progressAt = now;
-        notify("progress");
-      }
-    };
-    const onDone = (_event: Electron.Event, state: string) => {
-      disposeCompletion();
-      resolve(state === "completed");
-    };
-    disposeCompletion = () => {
-      item.off("updated", onUpdated);
-      item.off("done", onDone);
-    };
-    item.on("updated", onUpdated);
-    item.once("done", onDone);
-  });
+  question: { label: string; origin: string; url: string },
+  opened: (question: OpenQuestion) => void,
+): Promise<boolean> {
+  beginBrowserConfirmation(record, lease, context.options, "download");
   let decision: BrowserConfirmationDecision = "deny";
-  {
-    beginBrowserConfirmation(record, lease, context.options, "download");
-    try {
-      decision = await context.confirmations.confirm({
+  try {
+    decision = await context.confirmations.confirm(
+      {
         browserSessionId: record.id,
         workspaceId: record.owner.workspaceId,
         conversationId: record.owner.conversationId,
         category: "download",
-        origin,
-        url,
-        label: `Download ${item.getFilename() || "file"} from ${origin}`,
-      });
-    } catch (error) {
-      item.cancel();
-      disposeCompletion();
-      await unlink(target.path).catch(() => undefined);
-      throw error;
-    } finally {
-      endBrowserConfirmation(
-        record,
-        lease,
-        context.options,
-        "download",
-        decision === "deny" ? "ready" : "working",
-      );
-    }
-  }
-  recordTrace(lease, "download", `${item.getFilename()}:${decision}`);
-  if (
-    decision === "deny" ||
-    record.lease !== lease ||
-    record.interruptionGeneration !== interruptionGeneration
-  ) {
-    item.cancel();
-    await unlink(target.path).catch(() => undefined);
-    disposeCompletion();
-    return;
-  }
-  approved = true;
-  progressAt = Date.now();
-  notify("progress");
-  item.resume();
-  let completedSuccessfully = false;
-  let timedOut = false;
-  try {
-    completedSuccessfully = await withTimeout(
-      completed,
-      DOWNLOAD_TIMEOUT_MS,
-      "Browser download timed out.",
+        ...question,
+      },
+      (id) =>
+        opened({
+          relabel: (label) => context.confirmations.relabel(id, label),
+          close: () => context.confirmations.close(id),
+        }),
     );
-  } catch {
-    timedOut = true;
-    item.cancel();
   } finally {
-    disposeCompletion();
+    endBrowserConfirmation(
+      record,
+      lease,
+      context.options,
+      "download",
+      decision === "deny" ? "ready" : "working",
+    );
   }
-  if (
-    !completedSuccessfully ||
-    record.lease !== lease ||
-    record.interruptionGeneration !== interruptionGeneration
-  ) {
-    item.cancel();
-    await unlink(target.path).catch(() => undefined);
-    // Stop and a closed page cancel on purpose: the progress card just goes.
-    // Anything else is reported.
-    if (
-      record.lease === lease &&
-      record.interruptionGeneration === interruptionGeneration
-    ) {
-      notify("failed", {
-        failure: tooLarge ? "too-large" : timedOut ? "timed-out" : "interrupted",
-      });
-    } else {
-      notify("cancelled");
-    }
-    publishState(context.options, record, "ready", "download");
-    return;
-  }
-  lease.downloads.push({
-    kind: "browser-download",
-    path: target.path,
-    name: target.name,
-    mimeType: item.getMimeType() || "application/octet-stream",
-    size: item.getReceivedBytes(),
-    url: redactDiagnosticUrl(url),
-    downloadedAt: Date.now(),
+  return decision !== "deny";
+}
+
+async function handleBrowserDownload(
+  record: BrowserSessionRecord,
+  lease: BrowserLease,
+  item: DownloadItem,
+  options: ZerosBrowserServiceOptions,
+): Promise<void> {
+  const url = redactDiagnosticUrl(item.getURL().replace(/^blob:/, ""));
+  const outcome = await options.downloads.start(item, lease.downloadSource);
+  recordTrace(lease, "download", `${outcome.name}:${outcome.state}`);
+  const result = agentDownloadResult(outcome, {
+    url: url === "[invalid URL]" || !/^https?:/.test(url) ? redactDiagnosticUrl(lease.documentUrl) : url,
+    at: Date.now(),
   });
-  while (lease.downloads.length > 40) {
-    const expired = lease.downloads.shift();
-    if (expired) await unlink(expired.path).catch(() => undefined);
+  if (result && "download" in result) {
+    lease.downloads.push(result.download);
+    while (lease.downloads.length > 40) {
+      const expired = lease.downloads.shift();
+      if (expired) await unlink(expired.path).catch(() => undefined);
+    }
+    await pruneBrowserDownloads(options.artifactRoot, record.id).catch(
+      () => undefined,
+    );
+  } else if (result) {
+    lease.downloadsNotSaved.push(result.refusal);
+    while (lease.downloadsNotSaved.length > 20) lease.downloadsNotSaved.shift();
   }
-  await pruneBrowserDownloads(context.options.artifactRoot, record.id).catch(
-    () => undefined,
-  );
-  // The progress card always ends: saved, or why not.
-  try {
-    const downloadsDir = context.options.downloadsDir?.();
-    if (!downloadsDir) throw new Error("No Downloads folder.");
-    const saved = await saveBrowserDownloadCopy({
-      source: target.path,
-      downloadsDir,
-      name: fileName,
-    });
-    rememberSavedDownload(context.options, downloadId, saved);
-    notify("done", { fileName: basename(saved) });
-  } catch {
-    notify("failed", { failure: "not-saved" });
-  }
-  publishState(context.options, record, "ready", "download");
+  if (record.lease === lease) publishState(options, record, "ready", "download");
 }
 
 async function confirmBrowserAction(
@@ -3441,6 +3354,9 @@ async function snapshotResult(lease: BrowserLease): Promise<BrowserToolResult> {
     consoleErrors: lease.consoleErrors.slice(-20),
     networkErrors: lease.networkErrors.slice(-20),
     downloads: lease.downloads.slice(-20),
+    ...(lease.downloadsNotSaved.length > 0
+      ? { downloadsNotSaved: lease.downloadsNotSaved.splice(0) }
+      : {}),
   });
 }
 
@@ -4253,39 +4169,6 @@ function sessionState(
   };
 }
 
-const savedDownloadIndexes = new WeakMap<
-  ZerosBrowserServiceOptions,
-  Map<string, string>
->();
-const MAX_SAVED_DOWNLOADS = 40;
-
-/** Download id → the copy in Downloads, per service. The tab's Show in
- * Finder sends the id; a path never crosses IPC. */
-function savedDownloadIndex(
-  options: ZerosBrowserServiceOptions,
-): Map<string, string> {
-  let index = savedDownloadIndexes.get(options);
-  if (!index) {
-    index = new Map();
-    savedDownloadIndexes.set(options, index);
-  }
-  return index;
-}
-
-function rememberSavedDownload(
-  options: ZerosBrowserServiceOptions,
-  downloadId: string,
-  path: string,
-): void {
-  const index = savedDownloadIndex(options);
-  index.set(downloadId, path);
-  while (index.size > MAX_SAVED_DOWNLOADS) {
-    const oldest = index.keys().next().value as string | undefined;
-    if (oldest === undefined) break;
-    index.delete(oldest);
-  }
-}
-
 function emitSessionNotice(
   options: ZerosBrowserServiceOptions,
   record: BrowserSessionRecord,
@@ -4423,8 +4306,6 @@ async function destroyLease(lease: BrowserLease): Promise<void> {
   // Armed sign-in credentials and certificate choices end with the page.
   lease.signIn.clear();
   lease.certificates.clear();
-  for (const item of lease.activeDownloads) item.cancel();
-  lease.activeDownloads.clear();
   lease.view.setVisible(false);
   if (!lease.attachedTo.isDestroyed()) {
     lease.attachedTo.contentView.removeChildView(lease.view);

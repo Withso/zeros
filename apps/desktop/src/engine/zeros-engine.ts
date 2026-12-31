@@ -1,5 +1,8 @@
 import { ArchiveLossSchema } from "@zeros/protocol/remote-archive";
 import { LOCAL_QUEUE_CAPABILITY } from "@zeros/protocol/messages";
+import { TERMINAL_COMMANDS_CAPABILITY, type TerminalCommandPart } from "@zeros/protocol/terminal-command";
+import { localAgentNotice } from "./local-agent-notice";
+import type { LocalAgentNotice } from "../../shared/notify-user";
 import { LocalRuntimeClocks } from "./agents/local-runtime-idle";
 import { pendingLocalNotifications } from "./db/local-orchestration";
 import { catalogModelName } from "./host/catalog-models";
@@ -17,11 +20,15 @@ import os from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
+import { isFailedTurnStop, localQuestionAlertAt } from "../../shared/local-agent-alerts";
 import { handoverQuestion } from "../../shared/agent-handover";
+import { ENGINE_DEBUG_MESSAGE, FAILED_CHECKS_MESSAGE } from "../../shared/failed-checks";
+import { withFiles } from "../../shared/remote-attachment-contract";
 import { HandoverLine } from "./local-orchestration/handover-line";
 import { checkoutOriginRepository, OrganizationMcpRuntime, organizationLocalServers } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
+import { onAcpInstall, replayAcpInstalls } from "./agents/adapters/acp/runtime";
 import { acpSettingsOwner } from "./agents/acp-settings-owner";
 import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-gateways";
 import { mcpGatewayChatView } from "./agents/gateway/chat-tools";
@@ -50,7 +57,7 @@ import { SteeringReceiptCapacityError, SteeringReceipts } from "./agents/steerin
 import { isCuratedModel } from "./agents/adapters/shared/curated-models";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openBoundedDirectorySync } from "./files/bounded-read-sync";
 
@@ -76,6 +83,7 @@ import { CSSResolver } from "./css-resolver";
 import { CSSFileWriter } from "./css-writer";
 import type { FileWatcher } from "./watcher";
 import { SlowOperationReporter } from "./slow-operation-reporter";
+import { BackgroundWork } from "./background-work";
 import { EngineActivityHeartbeat } from "./engine-activity-heartbeat";
 import {
   repoLocalSettingsPath,
@@ -179,6 +187,7 @@ import {
   stopZerosBrowserAction,
 } from "./browser/browser-tool-client";
 import { CodeReviewAgentTools } from "./agents/code-review-tools";
+import { setupPromptNote } from "@zeros/protocol/workspace-read-tools";
 import { WorkspaceReadToolAdmissions } from "./agents/workspace-read-tools";
 import { readLocalTerminalOutput } from "./pty/agent-output";
 import { agentDiff } from "./git/agent-diff";
@@ -215,9 +224,14 @@ import { readTerminalHistoryResponse } from "./pty/history-http";
 import { disposePtyHost } from "./pty/node-pty-spawn";
 import { disposeCursorHost } from "./agents/adapters/cursor-sdk/host/host-client";
 import {
+  applyLoginShellRefresh,
+  beginLoginShellRefresh,
+  cancelLoginShellRefresh,
   configureLoginShellPathRunner,
   getLoginShellPath,
+  pendingLoginShellRefresh,
 } from "./agents/adapters/shared/login-shell-path";
+import { CommandTerminals, isSyncedFolder, startsCommands } from "./pty/command-terminals";
 import { TerminalRegistry } from "./pty/registry";
 import {
   GitError,
@@ -241,7 +255,11 @@ import {
   runActionOneShot,
   runSessionId,
 } from "@zeros/protocol/run-actions";
-import { getAuthStatus, setTokenStore } from "./git/github";
+import { getAuthStatus, setPullRequestReadObserver, setTokenStore } from "./git/github";
+import { PullRequestWatch } from "./git/pull-request-watch";
+import { pullRequestWatchPorts } from "./git/pull-request-watch-ports";
+import { AutoFix } from "./git/auto-fix";
+import { autoFixPorts } from "./git/auto-fix-ports";
 import { clearDesktopCredentials, seedProviderCredentials } from "./agents/provider-credentials";
 import {
   agentGitCredentialsMode,
@@ -280,6 +298,7 @@ import { McpServerStartError } from "./agents/mcp-registration";
 import { noteMcpToolFailure } from "./agents/mcp-chat-notices";
 import {
   CONFIG_ROOT_ENV_VARS,
+  ambientAgentEnv,
   stripEngineAuthorityEnv,
 } from "./agents/adapters/shared/config-isolation";
 import { isRuntimeInjectionEnvName } from "./settings/env-names";
@@ -299,7 +318,7 @@ import { canonicalResourceUri } from "./agents/gateway/oauth-url";
 import { providerLoginCommand } from "./pty/provider-login";
 import { applyUserProviderConfig } from "./settings/provider-env";
 import { resolveClaudeBinary } from "./agents/claude-binary";
-import { AgentFailureError, type AgentGatewayOptions, type McpServerRegistration } from "./agents/types";
+import { AgentFailureError, type AgentFailureKind, type AgentGatewayOptions, type McpServerRegistration } from "./agents/types";
 import { providerBinaryOverrideInfo } from "./agents/provider-binary-override";
 import { bundledRuntimeVersion } from "./agents/registry";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -309,7 +328,7 @@ import {
   findProjectRoot,
   type Framework,
 } from "./framework-detector";
-import { createMessage, type CardAnsweredBy, type EngineMessage } from "./types";
+import { ACP_RUNTIME_PREPARE_CAPABILITY, createMessage, type CardAnsweredBy, type EngineMessage } from "./types";
 import { scrubError } from "@zeros/protocol/scrub";
 import { WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 import { backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
@@ -341,6 +360,7 @@ import { acknowledgeConversationContext, getConversationContext } from "./db/con
 import {
   PTY_AGENT_AUTH_CWD,
   type AgentPromptBubble,
+  type PtyExitReason,
   type PtyProcessWorkspace,
   type SteerOutcome,
 } from "@zeros/protocol/messages";
@@ -358,12 +378,14 @@ import {
   takenBackSince,
   upsertChatMessagesBulk,
   windowChatMessages,
+  isFirstChatPrompt,
   WINDOW_MAX_ROWS,
 } from "./db/messages";
 import { BootPhaseTimer } from "./boot-phase-timer";
 import { startStartupMaintenance } from "./startup-maintenance";
 import {
   startTurn as startTurnRow,
+  attachTurnSnapshot,
   finishTurn as finishTurnRow,
   updateTurnUsage,
   getTurn as getTurnRow,
@@ -437,6 +459,9 @@ interface PendingLocalPermission {
 
 /** Local renderer reloads preserve agent work; re-adoption uses this engine-owned record. */
 interface ActivePromptContext {
+  /** Captured on admission. A later desktop attachment can belong to someone else. */
+  noticeSubject?: string | null;
+  waitedForSetup?: boolean;
   ownerSettled?: OwnerClaim["settled"];
   sessionId: string;
   agentId: string;
@@ -458,6 +483,9 @@ interface ActivePromptContext {
   turnRowSettled?: boolean;
   /** Watchdog publication ends re-adoption/concurrency eligibility and suppresses a second terminal event. */
   terminalPublished?: boolean;
+  /** Why the turn failed, for whoever hears that it is over. */
+  failureKind?: AgentFailureKind;
+  workerFailure?: import("./local-orchestration/failure").WorkerFailure;
   cancelSettleTimer?: ReturnType<typeof setTimeout>;
   settledPlanRequests?: Map<string, PendingLocalPermission>;
   /** Captured at dispatch: a crash retires the execution before its failure is published. */
@@ -509,6 +537,8 @@ const LOCAL_AGENT_NAMES: Readonly<Record<string, string>> = {
   claude: "Claude Code",
   codex: "Codex",
   cursor: "Cursor Agent",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
 };
 
 /** Renderer-authored Zeros controls with a documented session-scoped meaning.
@@ -861,7 +891,10 @@ export class ZerosEngine {
   private settingsWatcher: SettingsWatcher | null = null;
   private stopSettingsCommits: (() => void) | null = null;
   private pendingSettingsCommit: SettingsLayerRef[] | null = null;
+  private offAcpInstall?: () => void;
   private readonly driveRuntime = new DriveRuntime();
+  /** Reads open pull requests also with no window, and only while the desktop is there to be told. */
+  private readonly pullRequests = this.createPullRequestWatch();
   private gitWatcher: GitWatcher | null = null;
   /** Native worktree watching for a packaged Local engine (watch-host.cjs). */
   private watchHost: WatchHostClient | null = null;
@@ -984,6 +1017,12 @@ export class ZerosEngine {
   /** Paired devices share engine-owned PTYs under the workspace restriction gate;
    * one client's disconnect must not kill another client's shell. */
   private readonly terminals = new TerminalRegistry();
+  private readonly commands = new CommandTerminals({
+    pid: (sessionId) => this.pty.list().find((session) => session.sessionId === sessionId)?.pid,
+    write: (sessionId, data) => this.pty.write(sessionId, data),
+    kill: (sessionId) => this.pty.kill(sessionId),
+    tell: (sessionId, part) => this.publishTerminalData(sessionId, "", part),
+  });
   /** PTY_KILL removes the terminal everywhere; a natural shell exit keeps it restartable. */
   private readonly explicitlyClosing = new Set<string>();
   /** Agent sessionId → agentId, so a disconnecting client's owned sessions can
@@ -1030,6 +1069,7 @@ export class ZerosEngine {
   /** Last session metadata returned by new/load. An active session cannot be
    * handed to adapter.loadSession again (Codex would dispose its live thread),
    * so re-adoption replies from this engine-owned cache. */
+  private readonly backgroundWork = new BackgroundWork();
   private readonly sessionLoadResponses = new Map<
     string,
     LoadSessionResponse
@@ -1215,14 +1255,7 @@ export class ZerosEngine {
         if (!path.isAbsolute(command)) {
           throw new Error("login shell must be an absolute path");
         }
-        const env = stripEngineAuthorityEnv(
-          Object.fromEntries(
-            Object.entries(process.env).filter(
-              (entry): entry is [string, string] =>
-                typeof entry[1] === "string",
-            ),
-          ),
-        );
+        const env = stripEngineAuthorityEnv(ambientAgentEnv());
         const prepared = await repoTaskBoundaryFactory({
           executionId: `login-shell-path-${randomBytes(12).toString("hex")}`,
           cwd: this.root,
@@ -1275,6 +1308,9 @@ export class ZerosEngine {
         }
       },
     });
+
+    if (process.env.ZEROS_LOGIN_SHELL_PENDING === "1") beginLoginShellRefresh();
+    delete process.env.ZEROS_LOGIN_SHELL_PENDING;
 
     // The person's Design style builds run like setup scripts while a Design
     // tab is open. Their outputs are usually ignored by Git, so a finished
@@ -1437,8 +1473,7 @@ export class ZerosEngine {
       this.withDesignTerritoryTransition(targets, mutation),
     );
     this.pty = services.pty;
-    // Defer the probe's process admission until boot settles; warming its cache
-    // keeps the first Setup/Run from paying for a cold probe.
+    // Only engines without a confirmed desktop PATH need a shell probe.
     const loginShellWarmTimer = setTimeout(() => {
       void getLoginShellPath().catch(() => {
         /* probe failures are handled inside the resolver */
@@ -1498,57 +1533,13 @@ export class ZerosEngine {
       undefined,
       repoTaskBoundaryFactory,
     );
-    this.pty.onData((sessionId, data) => {
-      // Shared terminals (multiplayer): fan PTY output to EVERY connected client
-      // so the Mac AND the web watch the same shell live. Each client filters by
-      // sessionId (it renders only terminals it has open). With deterministic
-      // per-(folder,index) ids, both devices land on the SAME sessionId.
-      this.broadcast(
-        createMessage({ type: "PTY_DATA", source: "engine", sessionId, data }),
-      );
-      // Mirror setup-PTY output into the SetupManager buffer (no-op otherwise).
-      this.setup.appendData(sessionId, data);
-      // Same for run-action PTYs: a run that exits before the renderer attaches
-      // has no other copy (its live mirror is disposed on exit), so buffer it
-      // for the terminal's fast-exit replay (workspace.runLog).
-      this.runs.appendData(sessionId, data);
-    });
-    this.pty.onExit((sessionId, exitCode, signal, reason) => {
-      // `signal` matters as much as `exitCode`: node-pty reports a killed PTY as
-      // `exitCode 0, signal N`, so a verdict read off the code alone scores an
-      // OOM-killed or externally-killed install as a PASS.
-      // Flip setup_state on a setup PTY's exit (no-op for normal terminals).
-      this.setup.handleExit(sessionId, exitCode, signal);
-      // Flip a run action's state on its PTY's exit (no-op otherwise).
-      this.runs.handleExit(sessionId, exitCode, signal);
-      this.broadcast(
-        createMessage({
-          type: "PTY_EXIT",
-          source: "engine",
-          sessionId,
-          exitCode,
-          signal,
-          ...(reason ? { reason } : {}),
-        }),
-      );
-      // Distinguish an EXPLICIT close from a natural shell exit:
-      //  • explicit close (a client sent PTY_KILL) → remove the terminal so every
-      //    device drops the tab (multiplayer close).
-      //  • natural exit (the shell ran `exit` / the process died) → KEEP the
-      //    entry, flagged exited, so every device shows "(exited)" and can
-      //    restart it in place (the entry un-exits on the next PTY_CREATE).
-      const wasExplicit = this.explicitlyClosing.delete(sessionId);
-      const changed = wasExplicit
-        ? this.terminals.remove(sessionId)
-        : this.terminals.markExited(sessionId);
-      if (changed) this.broadcastTerminalsChanged();
-    });
+    this.bindTerminalOutput();
     // Setup tab ops (workspace.setupInfo / workspace.rerunSetup /
     // workspace.stopSetup) reach the SetupManager — which owns this.pty/
     // this.setup — through injected accessors, mirroring the gateway-accessor
     // pattern above. Managed-workspace controls are available to qualified
     // cloud clients; a raw-path rowless trunk remains desktop-only.
-    this.workspace.setSetupRunner(async (workspaceId, command, target) => {
+    this.workspace.setSetupRunner(async (workspaceId, command, target, setupRestoreId) => {
       // Creation-from-branch can request Setup from inside the registry
       // mutation that first publishes its owner. Wait behind the complete
       // queued transition (including any turn that joins while parked), then
@@ -1557,7 +1548,7 @@ export class ZerosEngine {
       this.assertWorkspaceProcessStartAllowed(workspaceId);
       await this.trackRepositoryCodeAuthorityStart(
         workspaceId,
-        this.setup.start({ workspaceId, command, target }),
+        this.setup.start({ workspaceId, command, target, setupRestoreId }),
       );
     });
     this.workspace.setSubmoduleFetcher((workspaceId) =>
@@ -1578,7 +1569,7 @@ export class ZerosEngine {
         const relative = path.relative(root, cwd);
         return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
       };
-      return this.pty.list().some(session => this.terminals.get(session.sessionId)?.workspaceId === workspaceId || owns(session.cwd)) ||
+      return this.pty.list().some(session => !this.commands.idle(session.sessionId) && (this.terminals.get(session.sessionId)?.workspaceId === workspaceId || owns(session.cwd))) ||
         designBuildsInUse(owns) || agentsAtWork(workspaceId);
     };
     this.workspace.setWorkspaceArchiveInUse(archiveInUse);
@@ -1705,6 +1696,7 @@ export class ZerosEngine {
           this.sessionAgent.delete(sessionId);
           this.sessionMessages.delete(sessionId);
           this.sessionLoadResponses.delete(sessionId);
+          this.backgroundWork.ended(sessionId);
           this.detachedProviderBindings.delete(sessionId);
           this.exitedAgentExecutions.delete(sessionId);
           this.releasePromptContext(sessionId);
@@ -1751,6 +1743,10 @@ export class ZerosEngine {
         if (mode === "stop-processes") {
           await this.stopWorkspaceProcesses(workspaceId, worktreePath, belongsToWorkspace, terminalIds);
         }
+        const over = this.commands.under(belongsToWorkspace).filter((sessionId) => mode === "stop-processes" || this.commands.idle(sessionId));
+        const shellsGone = over.map((sessionId) => this.pty.waitForExit(sessionId));
+        for (const sessionId of over) this.commands.close(sessionId);
+        await Promise.all(shellsGone);
         // Natural-exit tabs have no PTY_EXIT left to retire them. Once every
         // live process is confirmed gone, prune those stale rows too so restore
         // cannot surface a restartable terminal from the archived workspace.
@@ -1866,9 +1862,11 @@ export class ZerosEngine {
       stopWhenIdle: true,
       publish: (frame) => {
         this.publishPrivateHostControl(`${JSON.stringify(frame)}\n`);
-        this.reportState();
+        this.reportState(frame.needsKeepAwake);
       },
       activeTurns: () => this.activeAgentExecutionCount(),
+      workingAgents: () => this.workingChatCount(),
+      needsKeepAwake: () => this.agentsNeedKeepAwake(),
     });
 
 
@@ -1898,6 +1896,19 @@ export class ZerosEngine {
       (folder) => this.localOrchestration?.service.workspaceLinkForFolder(folder) ?? null,
     );
     const backendOpts: Omit<AgentGatewayOptions, "projectRoot"> = {
+      setupNotice: (sessionId, turnId) => {
+        const active = this.activePromptContexts.get(sessionId);
+        if (!active?.chatId || active.waitedForSetup || active.turnId !== turnId) return "";
+        try {
+          if (!isFirstChatPrompt(active.chatId, turnId)) return "";
+          const id = this.workspaceIdForAgentSession(sessionId);
+          const setup = id && this.setup.agentSetup(id, this.workspace.pendingSetup.get(id));
+          return setup ? setupPromptNote([setup]) : "";
+        } catch {
+          // A failed status read must not hold up a message.
+          return "";
+        }
+      },
       ...(this.localRuntimeClocks ? {
         localRuntimeClocks: this.localRuntimeClocks,
         localRuntimeIdle: this.localRuntimeIdle.bind(this),
@@ -1919,8 +1930,6 @@ export class ZerosEngine {
           this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["chats"] }))),
         resolveWorkspace: (id) => this.workspace.designAgentWorkspace(id),
         workspaceIdForCwd: (cwd) => this.workspace.workspaceIdForCwd(cwd),
-        // Not finished: agents keep the long list of tools without this switch.
-        ...(process.env.ZEROS_DESIGN_AGENT_TOOLS === "1" ? { agents: this.workspace.designAgents } : {}),
         onChanged: (workspaceId) =>
           this.router.broadcast(
             createMessage({
@@ -2103,6 +2112,7 @@ export class ZerosEngine {
               ...this.sessionLoadResponses.get(executionId),
               backgroundTasks: notification.update,
             });
+            this.backgroundWork.reported(executionId, notification.update, (id) => this.workspaceIdForAgentSession(id));
             const checkpoint = this.latestTurnCheckpoints.get(executionId);
             const activeTasks = notification.update.tasks;
             const ended = previous?.tasks.filter(task => !activeTasks.some(next => next.taskId === task.taskId));
@@ -2308,7 +2318,12 @@ export class ZerosEngine {
           const sessionId = request.sessionId;
           this.sessionUpdateBatcher.flush(sessionId);
           this.touchActivePrompt(sessionId);
-          this.pendingQuestionRequests.set(questionId, { agentId, request, turnId: this.activePromptContexts.get(sessionId)?.turnId ?? null });
+          const turnId = this.activePromptContexts.get(sessionId)?.turnId ?? null;
+          const chatId = this.sessionChat.get(sessionId);
+          if (request.blocking && chatId && this.localOrchestration?.service.reportsToAgent(chatId, "question")) {
+            request = { ...request, localAlertAt: localQuestionAlertAt(Date.now()) };
+          }
+          this.pendingQuestionRequests.set(questionId, { agentId, request, turnId });
           const owner = this.router.ownerOf(sessionId);
           if (owner) this.questionOwner.set(questionId, owner);
           this.routeSessionScoped(
@@ -2738,6 +2753,7 @@ export class ZerosEngine {
         const detach = () => {
           if (this.desktopWrite !== write) return;
           this.desktopWrite = undefined;
+          cancelLoginShellRefresh();
           this.desktopAdmission?.abort();
           this.localToken = randomBytes(32).toString("hex");
           this.local.replaceDesktopAuthority(this.localToken, []);
@@ -2750,8 +2766,10 @@ export class ZerosEngine {
           clearDesktopCredentials();
           detachGithubCredential();
           setAgentControlAvailability({ zerosBrowser: false, computerUse: false, simulators: false, localOrchestration: false });
+          this.pullRequests?.stop();
           this.reportState();
         };
+        this.pullRequests?.start();
         this.reportState();
         try { write(engineLocalAuthorityControlLine(this.localToken)); }
         catch (error) { detach(); throw error; }
@@ -2773,20 +2791,28 @@ export class ZerosEngine {
     };
   }
 
-  private reportState(): void {
-    this.stateChanged?.({ attached: !!this.desktopWrite, working: this.agentsWorking() });
+  private reportState(working?: boolean): void {
+    this.stateChanged?.({ attached: !!this.desktopWrite, working: working ?? this.agentsNeedKeepAwake() });
   }
 
-  /** Unlike a turn that waits for its person and has nothing running in the background. */
-  private agentsWorking(): boolean {
-    return [...this.activeAgentExecutions()].some(id => !this.hasPendingAgentInteraction(id) ||
-      !!this.sessionLoadResponses.get(id)?.backgroundTasks?.tasks.length);
+  /** A parked turn still needs quit protection, but only independent work needs power. */
+  private agentsNeedKeepAwake(): boolean {
+    const running = this.promptedExecutions();
+    for (const [id, { backgroundTasks }] of this.sessionLoadResponses) {
+      if (!backgroundTasks || !this.sessionAgent.has(id)) continue;
+      if (backgroundTasks.tasks.length) return true;
+      if (backgroundTasks.activity?.state === "running") running.add(id);
+      // Claude can hold the parent turn open after its last visible task ends.
+      if (backgroundTasks.activity?.state === "idle" && this.sessionAgent.get(id) === "claude") running.delete(id);
+    }
+    for (const id of running) if (!this.hasPendingAgentInteraction(id)) return true;
+    return false;
   }
 
   /** No turn, request, terminal, setup or build would be lost by stopping now. */
   private isProfileIdle(): boolean {
     return this.running && this.activeAgentExecutionCount() === 0 && this.activityHeartbeat.idle &&
-      this.pty.list().length === 0 && ![...this.workspaceProcessStarts.values(), ...this.workspaceAgentAdmissions.values()].some(work => work.size) &&
+      this.pty.list().every(({ sessionId }) => this.commands.idle(sessionId)) && ![...this.workspaceProcessStarts.values(), ...this.workspaceAgentAdmissions.values()].some(work => work.size) &&
       !designBuildsInUse(() => true);
   }
 
@@ -2799,6 +2825,40 @@ export class ZerosEngine {
     const fd = Number(process.env.ZEROS_CONTROL_FD);
     if (!Number.isInteger(fd) || fd <= 2) throw new Error("Desktop host is unavailable.");
     fs.writeSync(fd, line);
+  }
+
+  private createPullRequestWatch() {
+    let organizations: ReadonlySet<string> = new Set();
+    const host: Parameters<typeof pullRequestWatchPorts>[0] = {
+      notify: (notice) => this.publishPrivateHostControl(`${JSON.stringify({ type: FAILED_CHECKS_MESSAGE, ...notice })}\n`),
+      changed: (workspaceIds) => this.router.broadcastLocal(
+        createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["pullRequests"], workspaceIds })),
+      rowsChanged: () => this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["workspaces"] })),
+      // Not printed: an engine that outlives the desktop has no output anyone keeps.
+      log: (text) => this.publishPrivateHostControl(`${JSON.stringify({ type: ENGINE_DEBUG_MESSAGE, text })}\n`),
+      hasOrganization: (id) => organizations.has(id),
+    };
+    const autoFix: AutoFix = new AutoFix(autoFixPorts({
+      chats: () => this.localOrchestration?.ports ?? null,
+      agentsWorked: (workspaceId, since, through) => this.backgroundWork.ranDuring(workspaceId, since, through) ||
+        [...this.promptedExecutions()].some((id) => this.workspaceIdForAgentSession(id) === workspaceId),
+      workspaceOfFolder: (folder) => this.workspace.workspaceIdForCwd(folder),
+      look: (pullRequest) => watch.lookNow(pullRequest),
+      isNewest: (pullRequest, headSha) => watch.isNewest(pullRequest, headSha),
+      want: (pullRequest) => watch.want(pullRequest),
+      changed: () => this.router.broadcastLocal(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["autoFix"] })),
+      log: host.log,
+    }));
+    const watch: PullRequestWatch = new PullRequestWatch(pullRequestWatchPorts(host, autoFix));
+    const setOrganizations = (ids: readonly string[]) => {
+      organizations = new Set(ids);
+      watch.connectionChanged();
+    };
+    return {
+      host, watch, autoFix, setOrganizations,
+      start: () => { autoFix.start(); watch.start(); },
+      stop: () => { watch.stop(); autoFix.stop(); },
+    };
   }
 
   private publishPrivateHostControl(line: string): void {
@@ -3106,7 +3166,7 @@ export class ZerosEngine {
     try {
       const { repairUnattributedFinishedTurns, settleOrphanRunningTurns } =
         await import("./git/turn-recovery");
-      const settled = await settleOrphanRunningTurns(Date.now());
+      const settled = await settleOrphanRunningTurns(Date.now(), turn => this.localOrchestration?.service.onTurnInterrupted(turn));
       if (settled > 0) {
         console.log(`[Zeros] settled ${settled} orphaned running turn(s)`);
       }
@@ -3271,6 +3331,10 @@ export class ZerosEngine {
       }, 0);
     });
 
+    this.offAcpInstall = onAcpInstall((agentId, progress) => {
+      this.router.broadcastLocal(createMessage({ type: "AGENT_INSTALL_PROGRESS", source: "engine", agentId, progress }));
+    });
+
     // Workspace + git watcher: agents, hand edits, and the embedded terminal
     // bypass bridge writes. Watch worktree content (create/change/delete) and
     // stat-poll tiny git-dir state (stage/commit/checkout), then broadcast one
@@ -3358,6 +3422,11 @@ export class ZerosEngine {
             targets,
             change.gitRefsChanged ? "git-refs" : "recognition",
           );
+          if (change.gitRefsChanged) {
+            const ids = targets.map((workspace) => workspace.id);
+            this.pullRequests?.autoFix.branchMoved(ids);
+            this.pullRequests?.watch.branchMoved(ids);
+          }
         }
       },
       // Bun's macOS --compile runtime deadlocks its main event loop after
@@ -3384,6 +3453,8 @@ export class ZerosEngine {
     // disabled; we no longer write MCP config into the user's repo.)
 
     this.running = true;
+    setPullRequestReadObserver((read) => this.pullRequests?.watch.observeWindowRead(read));
+    if (!this.independent) this.pullRequests?.start();
     const elapsed = Date.now() - startTime;
     console.log(
       `[Zeros] Engine ready on port ${this.actualPort} (${elapsed}ms)`,
@@ -3464,6 +3535,9 @@ export class ZerosEngine {
   }
 
   private async stopEngine(): Promise<void> {
+    // Disposing providers can itself end their prompts. Queue those ends for
+    // the next deliberate open before any provider starts shutting down.
+    this.localOrchestration?.service?.close();
     const transfers = stopGitTransfers(), refreshes = stopIndexRefreshes();
     this.snapshotWarmStopped = true;
     this.stopSettingsNotices?.();
@@ -3475,6 +3549,8 @@ export class ZerosEngine {
     try { flushStreamingChatMessages(); } catch { /* best effort, like persist-on-emit */ }
     const failures: unknown[] = [];
     this.activityHeartbeat?.stop();
+    setPullRequestReadObserver(null);
+    this.pullRequests?.stop();
     const settle = async (operation: () => unknown) => {
       try {
         await operation();
@@ -3552,6 +3628,7 @@ export class ZerosEngine {
     if (mcpGateway) {
       await settle(() => mcpGateway.stop());
     }
+    this.commands.dispose();
     await settle(() => this.pty.killAll());
     // Tear down the out-of-process Node hosts (PTY shells + the @cursor/sdk
     // host) so neither lingers as an orphan after the engine stops.
@@ -3565,6 +3642,7 @@ export class ZerosEngine {
     this.stopSettingsCommits?.();
     this.stopSettingsCommits = null;
     this.pendingSettingsCommit = null;
+    this.offAcpInstall?.();
     await settle(() => this.driveRuntime.stop());
     const gitWatcher = this.gitWatcher;
     this.gitWatcher = null;
@@ -4459,6 +4537,7 @@ export class ZerosEngine {
     this.sessionWorkspace.delete(executionId);
     this.sessionMessages.delete(executionId);
     this.sessionLoadResponses.delete(executionId);
+    this.backgroundWork.ended(executionId);
     this.latestTurnCheckpoints.delete(executionId);
     this.detachedProviderBindings.delete(executionId);
     this.exitedAgentExecutions.delete(executionId);
@@ -4966,7 +5045,9 @@ export class ZerosEngine {
         break;
       case "PTY_KILL":
         if (this.mayOperateTerminal(client, msg.sessionId)) {
-          if (this.pty.has(msg.sessionId)) {
+          if (msg.stop) this.commands.stop(msg.sessionId);
+          else if (this.commands.get(msg.sessionId)?.hidden) this.commands.close(msg.sessionId);
+          else if (this.pty.has(msg.sessionId)) {
             // EXPLICIT close of a LIVE terminal: flag it so onExit removes it for
             // every device (vs a natural exit, which keeps it as "(exited)").
             this.explicitlyClosing.add(msg.sessionId);
@@ -5370,7 +5451,7 @@ export class ZerosEngine {
               // A reload before the first prompt still needs the chat's prior
               // context. The first completed provider prompt retires this flag.
               resumedFresh: true,
-              ...(session.configOptions ? { configOptions: session.configOptions } : {}),
+              ...(session.configOptions ? { configOptions: session.configOptions, configRevision: session.configRevision } : {}),
               ...(session.modes ? { modes: session.modes } : {}),
               ...(session.models ? { models: session.models } : {}),
               ...(session.providerBinding
@@ -5457,6 +5538,7 @@ export class ZerosEngine {
               this.sessionWorkspace.delete(priorSessionId);
               this.sessionMessages.delete(priorSessionId);
               this.sessionLoadResponses.delete(priorSessionId);
+              this.backgroundWork.ended(priorSessionId);
               this.detachedProviderBindings.delete(priorSessionId);
               this.exitedAgentExecutions.delete(priorSessionId);
               // endSession may leave the prompt promise unsettled, so its finally
@@ -5727,6 +5809,7 @@ export class ZerosEngine {
             promptReceivedAt,
           );
           const activePrompt: ActivePromptContext = {
+            waitedForSetup: !!msg.userMessageId && this.localPresentations.get(msg.userMessageId)?.waitedForSetup,
             sessionId: msg.sessionId,
             agentId: msg.agentId,
             chatId: this.sessionChat.get(msg.sessionId) ?? null,
@@ -5738,7 +5821,11 @@ export class ZerosEngine {
             ),
             lastActivityAt: promptReceivedAt,
           };
+          // Adapter disposal after parent loss can look like Stop or a provider failure.
+          // Leave interrupted rows for startup recovery unless the user already stopped them.
+          const interruptedByExit = () => this.parentDeathExiting && !activePrompt.cancelledByUser;
           if (owner) activePrompt.ownerSettled = owner.claim.settled;
+          else if (client.kind === "local") activePrompt.noticeSubject = this.ownerAccountSub;
           this.activePromptContexts.set(msg.sessionId, activePrompt);
           // Snapshotting and prompt preparation are already accepted work.
           // Protect them before the first await, not only provider dispatch.
@@ -5799,6 +5886,7 @@ export class ZerosEngine {
                 activePrompt.startedAt,
               );
             }
+            turnCtx = this.recordTurnStart(msg.sessionId, msg.userMessageId, activePrompt.startedAt);
             this.localUserMessagePersisted(msg.sessionId, activePrompt.turnId, msg.prompt, client, msg.bubble);
             preamble.mark("persist");
             const drive = driveFolders();
@@ -5809,12 +5897,7 @@ export class ZerosEngine {
                 chatId: activePrompt.chatId ?? undefined, turnId: activePrompt.turnId, author: msg.agentId,
               }).catch(() => undefined);
             }
-            // Record this turn: snapshot the work tree BEFORE the agent runs.
-            turnCtx = await this.beginTurn(
-              msg.sessionId,
-              msg.userMessageId,
-              activePrompt.startedAt,
-            );
+            turnCtx = await this.beginTurn(turnCtx);
             // The pre-turn worktree snapshot. Scales with the repo, not the
             // prompt — the phase most likely to own a slow preamble.
             preamble.mark("snapshot");
@@ -5845,7 +5928,7 @@ export class ZerosEngine {
             // A lifecycle that acquired the workspace while the pre-snapshot
             // was being built must leave no forever-"running" turn row. Do not
             // take a post snapshot here: cleanup owns the checkout now.
-            if (turnCtx) {
+            if (turnCtx && !interruptedByExit()) {
               finishTurnRow(turnCtx.chatId, turnCtx.turnId, {
                 endedAt: Date.now(),
                 stopReason: "workspace-lifecycle",
@@ -5904,6 +5987,15 @@ export class ZerosEngine {
             if (preambleLine) console.info(preambleLine);
             const replayAtDispatch = this.sessionLoadResponses.get(msg.sessionId);
             activePrompt.providerBinaryPath = this.agents.providerBinaryOverridePath(msg.agentId, msg.sessionId) ?? undefined;
+            if (!activePrompt.cancelledByUser && activePrompt.chatId && client.kind === "local" && !isLocalOrchestrationReceiver(client)) {
+              const batch = this.localOrchestration?.service.interruptionsForPrompt(activePrompt.chatId);
+              if (batch) {
+                providerPrompt = [{ type: "text", text: batch.text + "\n\n" }, ...providerPrompt];
+                this.localPresentations.set(batch.messageId, batch.presentation);
+                this.recordLocalUserMessage(msg.agentId, msg.sessionId, [], batch.messageId, Date.now(), activePrompt.turnId);
+                batch.settle(true);
+              }
+            }
             const promptArgs = [msg.agentId, msg.sessionId, providerPrompt, activePrompt.turnId] as const;
             const dispatchPrompt = () => {
               if (desktop) return this.agents.prompt(...promptArgs, undefined, undefined, reservation, desktop);
@@ -5937,7 +6029,8 @@ export class ZerosEngine {
             // can announce a stop in a window where it had no row to close yet
             // (a pre-snapshot still running past the deadline), and this is the
             // call that must still close it.
-            if (turnCtx && !activePrompt.turnRowSettled) {
+            const interrupted = interruptedByExit() && response.stopReason === "cancelled";
+            if (turnCtx && !activePrompt.turnRowSettled && !interrupted) {
               await this.finishTurn(
                 turnCtx,
                 response.stopReason === "cancelled" ? "cancelled" : "completed",
@@ -5984,7 +6077,7 @@ export class ZerosEngine {
             // adopted/reopened chat has the same recovery card. A cancelled or
             // superseded turn must never attach a late error to newer work.
             const publishesFailure = () =>
-              !stopped() && !activePrompt.terminalPublished &&
+              !interruptedByExit() && !stopped() && !activePrompt.terminalPublished &&
               this.activePromptContexts.get(msg.sessionId) === activePrompt;
             const runtimeCause = err instanceof AgentFailureError ? err.failure.runtimeCause : undefined;
             // Bounded by the probe timeout, and only for a published runtime
@@ -6007,6 +6100,8 @@ export class ZerosEngine {
               const rawMessage = redactLogSecrets((err instanceof AgentFailureError ? err.rawMessage : undefined) ??
                 failure?.message ?? (err instanceof Error ? err.message : String(err)));
               this.broadcast(createMessage({ type: "AGENT_AGENT_STDERR", source: "engine", agentId: msg.agentId, line: rawMessage }));
+              const message = sanitizeProviderDisplayText(failure?.message ?? rawMessage).slice(0, 8000) || "The agent stopped before confirming completion.";
+              activePrompt.workerFailure = { message, kind: failure?.kind, limitResetsAt: failure?.limitResetsAt };
               const notification: SessionNotification = {
                 sessionId: msg.sessionId,
                 update: {
@@ -6014,7 +6109,7 @@ export class ZerosEngine {
                   noticeId: `turn-failure-${activePrompt.turnId}-${msg.id}`,
                   severity: "error",
                   recoverable: false,
-                  message: sanitizeProviderDisplayText(failure?.message ?? rawMessage).slice(0, 8000) || "The agent stopped before confirming completion.",
+                  message,
                   rawMessage,
                   ...(startupCode ? { code: startupCode }
                     : failure?.providerCode === CURSOR_MCP_SERVERS_BLOCKED || failure?.providerCode === PROVIDER_OUTAGE_CODE
@@ -6041,7 +6136,7 @@ export class ZerosEngine {
                 }),
               );
             }
-            if (turnCtx && !activePrompt.turnRowSettled) {
+            if (turnCtx && !activePrompt.turnRowSettled && !interruptedByExit()) {
               // A user cancel can surface as a rejection instead of a clean
               // stopReason:"cancelled" (e.g. the SIGTERM'd subprocess tears
               // the stream down before the adapter can settle the turn).
@@ -6053,6 +6148,7 @@ export class ZerosEngine {
                 wasCancelled ? "cancelled" : null,
               );
             }
+            if (err instanceof AgentFailureError) activePrompt.failureKind = err.failure.kind;
             if (!activePrompt.terminalPublished) {
               this.emitTurnState(
                 activePrompt,
@@ -6422,6 +6518,7 @@ export class ZerosEngine {
               this.sessionWorkspace.delete(executionId);
               this.sessionMessages.delete(executionId);
               this.sessionLoadResponses.delete(executionId);
+              this.backgroundWork.ended(executionId);
               this.detachedProviderBindings.delete(executionId);
               this.exitedAgentExecutions.delete(executionId);
               // A wedged adapter is still owned by the cancel-settle watchdog.
@@ -7658,6 +7755,9 @@ export class ZerosEngine {
     cliBinary?: string;
   }> {
     if (client.kind === "local") {
+      // Git setup turns the inherited PATH into an explicit gateway override.
+      const refresh = pendingLoginShellRefresh();
+      if (refresh) await refresh;
       const agentEnv = msg.env;
       const pathValue = agentEnv?.PATH ?? process.env.PATH ?? "";
       const contextId = msg.workspaceId
@@ -8123,7 +8223,7 @@ export class ZerosEngine {
     const presentation = this.localPresentations.get(messageId);
     this.localPresentations.delete(messageId);
     if (!chatId) return;
-    const message: AgentTextMessage = {
+    const message = withFiles<AgentTextMessage>({
       id: messageId,
       kind: "text",
       role: "user",
@@ -8132,7 +8232,7 @@ export class ZerosEngine {
       ...(steeredTurnId ? { steeredTurnId } : {}),
       ...(presentation?.localFrom ? { localFrom: presentation.localFrom } : {}),
       ...(presentation?.localNote ? { localNote: presentation.localNote } : {}),
-    };
+    }, presentation?.files);
     const notification = {
       sessionId,
       update: { sessionUpdate: "user_message_recorded", message },
@@ -8291,21 +8391,12 @@ export class ZerosEngine {
     );
   }
 
-  // ── Turn recording (v13: footer / per-turn changes / reset) ──────────
-  //
-  // A turn = one prompt() round-trip. beginTurn snapshots the work tree BEFORE
-  // the agent runs (so "pre" is the state before this turn's edits) and records
-  // a running row; finishTurn snapshots AFTER, attributes the changed files from
-  // THIS turn's own tool calls, and finalizes the row. Both are best-effort —
-  // they must NEVER throw into or delay-fail the live prompt path.
-
-  /** Begin recording a turn. Returns null when the session isn't chat-bound or
-   *  has no folder (nothing to record / snapshot). */
-  private async beginTurn(
+  /** Persist the running row before Drive or Git can yield. A crash here still needs a retryable turn. */
+  private recordTurnStart(
     sessionId: string,
-    userMessageId?: string,
-    startedAt: number = Date.now(),
-  ): Promise<TurnSnapshotContext | null> {
+    userMessageId: string | undefined,
+    startedAt: number,
+  ): TurnSnapshotContext | null {
     try {
       const chatId = this.sessionChat.get(sessionId);
       if (!chatId) return null;
@@ -8337,10 +8428,27 @@ export class ZerosEngine {
         }
       }
       if (!turnId) {
-        turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        turnId = `turn-${randomUUID()}`;
       }
       const startIndex = msgs.length;
       const agentId = this.sessionAgent.get(sessionId) ?? null;
+      startTurnRow({
+        chatId, turnId, folder, agentId, summary, startedAt, preSnapshot: null,
+        workspaceId: loc?.workspaceId ?? resolveWorkspaceIdForFolder(folder),
+      });
+      return {
+        sessionId, chatId, turnId, folder, root: folder, workspaceId: loc?.workspaceId ?? null,
+        startIndex, startedAt, pre: null, skippedFiles: [], beforeUntracked: [], isGit: false,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async beginTurn(turn: TurnSnapshotContext | null): Promise<TurnSnapshotContext | null> {
+    if (!turn) return null;
+    const { chatId, turnId, startedAt, sessionId, folder } = turn;
+    try {
       const isGit = await isGitWorkTree(folder);
       // Anchor everything at the worktree TOP, not the (possibly sub-)folder:
       // `git add -A` from a subdir with the empty scratch index would capture
@@ -8376,36 +8484,17 @@ export class ZerosEngine {
       }
       if (isGit && !pre) skippedFiles.push({ path: "" });
       const beforeUntracked = savedUntracked(untracked);
-      startTurnRow({
-        chatId,
-        turnId,
-        // A new workspace's first turn can start before its chat's cached id
-        // is filled in; resolve the folder so the turn is still its workspace's.
-        workspaceId: loc?.workspaceId ?? resolveWorkspaceIdForFolder(folder),
-        // Store the worktree root — all turn paths/snapshots are relative to it,
-        // and reset/diff (service.ts) run their git ops in this directory.
-        folder: root,
-        agentId,
-        summary,
-        startedAt,
-        preSnapshot: pre, skippedFiles, beforeUntracked,
-      });
-      const checkpoint: TurnSnapshotContext = {
-        sessionId,
-        chatId,
-        turnId,
-        folder,
-        root,
-        workspaceId: loc?.workspaceId ?? null,
-        startIndex,
-        startedAt,
-        pre, skippedFiles, beforeUntracked: beforeUntracked ?? [],
-        isGit,
+      if (isGit && !attachTurnSnapshot({
+        chatId, turnId, startedAt, folder: root, preSnapshot: pre, skippedFiles, beforeUntracked,
+      })) return null;
+      const checkpoint = {
+        ...turn, root, pre, skippedFiles, beforeUntracked: beforeUntracked ?? [], isGit,
       };
       this.latestTurnCheckpoints.set(sessionId, checkpoint);
       return checkpoint;
     } catch {
-      return null;
+      // A failed capture must still let the provider's real ending settle the row.
+      return turn;
     }
   }
 
@@ -8565,10 +8654,7 @@ export class ZerosEngine {
   private canObserveBackgroundFiles(ctx: TurnSnapshotContext): boolean {
     return ![...this.sessionChat].some(([executionId, chatId]) => {
       if (executionId === ctx.sessionId) return false;
-      const background = this.sessionLoadResponses.get(executionId)?.backgroundTasks;
-      if (!this.activePromptContexts.has(executionId) && !background?.tasks.length &&
-          !background?.waiting && background?.activity?.state !== "running" &&
-          background?.activity?.state !== "requires_action") return false;
+      if (!this.activePromptContexts.has(executionId) && !this.hasBackgroundWork(executionId)) return false;
       const folder = getChatLocation(chatId)?.folder;
       if (!folder) return false;
       const relative = path.relative(ctx.root, folder);
@@ -8736,6 +8822,15 @@ export class ZerosEngine {
       // stays readable during a Design territory transition.
       const startedAt = Date.now();
       const dispatch = async () => {
+        if (op === "local.chatOpened" || op === "local.limitWait") {
+          if (client.kind !== "local" || hostRelay || typeof params.chatId !== "string" ||
+              getChatLocation(params.chatId)?.folder !== params.folder) return null;
+          const service = this.localOrchestration?.service;
+          if (op === "local.chatOpened") await service?.onChatOpened(params.chatId);
+          else if (typeof params.turnId === "string" && typeof params.reset === "number")
+            service?.onLimitWait(params.chatId, params.turnId, params.reset);
+          return null;
+        }
         if (op === "acp.runtime" || op === "acp.discoverModels") {
           if (client.kind !== "local" || typeof params.agentId !== "string") throw new Error("ACP Settings require the Local desktop");
           const workspaceId = params.workspaceId;
@@ -8745,7 +8840,7 @@ export class ZerosEngine {
           const cwd = workspaceId ? this.workspace.resolveReadCwd(workspaceId, false) : undefined;
           const owner = acpSettingsOwner(workspace, params.owner);
           const action = op === "acp.discoverModels" ? "models" : params.action;
-          if (action !== "models" && action !== "inspect" && action !== "refresh") throw new Error("Unknown ACP runtime action");
+          if (action !== "models" && action !== "inspect" && action !== "prepare" && action !== "refresh") throw new Error("Unknown ACP runtime action");
           const result = await this.agents.acpSettingsOperation(params.agentId, action, owner, cwd, params.force === true);
           if (workspace && (getWorkspaceById(workspace.id)?.organizationId !== workspace.organizationId ||
               getWorkspaceById(workspace.id)?.placement !== workspace.placement)) throw new Error("Workspace ownership changed during discovery");
@@ -8764,8 +8859,15 @@ export class ZerosEngine {
           ? JSON.stringify([client.kind, client.accountUserId ?? this.clientAccount.get(client.id) ?? (client.kind === "local" ? this.ownerAccountSub : undefined), client.authorityEpoch, client.kind === "local" ? this.localCatalogBindingEpoch ?? 0 : undefined]) : "";
         if (pinned) assertPageScope();
         return this.workspace.handle(op,params,{hostLocalResources:client.kind==="local",remote:hostRelay,
-          ...(op === "drive.configure" && client.kind === "local" && !hostRelay
-            ? { configureDrive: (enabled: boolean) => this.driveRuntime.configure(enabled) }
+          ...(op === "gh.prObserved" && client.kind === "local" && !hostRelay
+            ? { pullRequestReadings: (refresh: boolean) => {
+                if (refresh) this.pullRequests.watch.refreshRows();
+                return this.pullRequests.watch.observations();
+              } }
+            : {}),
+          ...((op === "gh.autoFix" || op === "gh.setAutoFix" || op === "gh.autoFixAgain") && client.kind === "local" && !hostRelay ? { autoFix: this.pullRequests.autoFix } : {}),
+          ...(op === "gh.prOrganizations" && client.kind === "local" && !hostRelay
+            ? { setPullRequestOrganizations: this.pullRequests.setOrganizations }
             : {}),
           ...(metadata ? { transcriptWriter: writer } : {}),
           ...(STOPS_AGENTS_OF_CHATS.has(op)
@@ -9073,6 +9175,9 @@ export class ZerosEngine {
           result: reply,
         }),
       );
+      const created = op === "workspace.create" ? result as CreatedWorkspace | null : null;
+      const setupSettled = created?.setupCommand && created.automation !== "off"
+        ? this.workspace.holdSetup(created.workspaceId, { command: created.setupCommand }) : undefined;
       if (!editing) respond();
       // Kick off BACKGROUND setup for a freshly-created workspace: the
       // worktree already exists (create returned), so a slow `pnpm install` runs
@@ -9080,7 +9185,6 @@ export class ZerosEngine {
       // cloud use the same repo-code-task boundary; client placement does not
       // change the repository automation contract.
       if (op === "workspace.create") {
-        const created = result as CreatedWorkspace | null;
         if (created && created.automation !== "off") {
           // Gate on any pending LATE SEED PASS first (a seed scan cut short at
           // create time completes in the background — see worktree.ts). The
@@ -9090,7 +9194,8 @@ export class ZerosEngine {
           void whenSeedingSettled(created.workspaceId)
             .then(() => this.fetchCreatedWorkspaceSubmodules(created.workspaceId))
             .then(() => {
-              if (!this.workspaceAllowsProcessStart(created.workspaceId)) {
+              if (!this.workspaceAllowsProcessStart(created.workspaceId) ||
+                  this.workspace.wasRestoredSinceCreation(created.workspaceId)) {
                 return;
               }
               if (created.setupCommand) {
@@ -9101,8 +9206,10 @@ export class ZerosEngine {
                     command: created.setupCommand,
                     // run-on-create actions start once the install PASSES — a
                     // dev server before node_modules exists would just crash.
-                    onPassed: () =>
-                      this.startRunOnCreateActions(created.workspaceId, true),
+                    onPassed: () => {
+                      if (!this.workspace.wasRestoredSinceCreation(created.workspaceId))
+                        this.startRunOnCreateActions(created.workspaceId, true);
+                    },
                   }),
                 );
               }
@@ -9114,7 +9221,7 @@ export class ZerosEngine {
                 `[setup] failed to start for ${created.workspaceId}:`,
                 err,
               ),
-            );
+            ).finally(setupSettled);
         }
       }
       // Cross-device live sync: tell the other clients a list changed
@@ -9386,8 +9493,18 @@ export class ZerosEngine {
     if (state !== "running") this.designAgentActivity?.endExecution(prompt.sessionId);
     // Agents also change what no watcher reports (installed packages, ignored folders).
     if (state !== "running") void this.designFrameChanges?.verifyAll();
-    this.routeSessionScoped(prompt.sessionId, this.turnStateMessage(prompt, state, stopReason));
+    const message = this.turnStateMessage(prompt, state, stopReason);
+    this.routeSessionScoped(prompt.sessionId, message);
+    const { update } = message.notification;
+    if (update.sessionUpdate === "turn_state" && (state === "completed" || state === "failed")) {
+      const failed = state === "failed" || isFailedTurnStop(stopReason);
+      localAgentNotice(prompt, failed ? "failed" : "finished", this.publishAgentNotice, update);
+    }
     this.localTurnState(prompt, state);
+    if (state === "running" || !this.pullRequests) return;
+    if (prompt.chatId) this.pullRequests.autoFix.turnEnded({ chatId: prompt.chatId, turnId: prompt.turnId, failureKind: prompt.failureKind ?? null });
+    const workspaceId = this.sessionWorkspace.get(prompt.sessionId);
+    if (workspaceId) this.pullRequests.watch.turnEnded(workspaceId);
   }
 
   private turnStateMessage(prompt: ActivePromptContext, state: "running" | "completed" | "failed" | "cancelled", stopReason: StopReason | null = null) {
@@ -9402,6 +9519,8 @@ export class ZerosEngine {
         sessionId: prompt.sessionId,
         update: {
           sessionUpdate: "turn_state",
+          ...((state === "completed" || state === "failed") && prompt.chatId
+            ? this.localOrchestration?.service.localAlertHints(prompt.chatId, "done", prompt.turnId) : {}),
           turnId: prompt.turnId,
           state,
           startedAt: prompt.startedAt,
@@ -9434,6 +9553,11 @@ export class ZerosEngine {
           setupLog: () => {
             for (const owner of owners) {
               const info = this.setup.info(owner as string);
+              if (owner) {
+                const status = this.setup.agentSetup(owner, this.workspace.pendingSetup.get(owner));
+                const state = status?.state ?? info.state;
+                if (state) return { ...info, setup: { state, exitCode: status?.exitCode } };
+              }
               if (info.log) return info;
             }
             return null;
@@ -9467,11 +9591,10 @@ export class ZerosEngine {
           ended: this.terminalPromptContexts.has(prompt) || !this.activePromptIsLive(prompt),
         };
       },
-      currentModeId: (executionId) =>
-        this.sessionLoadResponses.get(executionId)?.modes?.currentModeId ?? null,
+      session: (executionId) => this.sessionLoadResponses.get(executionId),
       chatForExecution: (executionId) => this.sessionChat.get(executionId) ?? null,
       activeChatIds: () => Array.from(this.activePromptContexts.values()).flatMap(prompt => prompt.chatId ? [prompt.chatId] : []),
-      ownerStopped: chatId => this.localOrchestration?.service.onHumanStop(chatId),
+      ownerStopped: chatId => { this.localOrchestration?.service.onHumanStop(chatId); this.pullRequests?.autoFix.stopped(chatId); },
       pendingPermissions: () => this.pendingPermissionRequests.entries(),
       pendingQuestions: () => this.pendingQuestionRequests.entries(),
       // Same bookkeeping as AGENT_PERMISSION_RESPONSE / AGENT_QUESTION_RESPONSE
@@ -9627,6 +9750,7 @@ export class ZerosEngine {
   private localStopChat(chatId: string) {
     this.localOrchestration?.ports.ownerQueue?.(chatId, "stop");
     this.localOrchestration?.service.onHumanStop(chatId);
+    this.pullRequests?.autoFix.stopped(chatId);
   }
 
   /** The settle event's answerer when a Local CLI agent answered the card. */
@@ -9642,6 +9766,10 @@ export class ZerosEngine {
     if (chatId) this.localOrchestration?.service.onChatChanged(chatId);
   }
 
+  private readonly publishAgentNotice = (notice: LocalAgentNotice) => {
+    this.publishPrivateHostControl(`${JSON.stringify(notice)}\n`);
+  };
+
   private localCardOpened(card: {
     id: string;
     type: "permission" | "question";
@@ -9650,6 +9778,16 @@ export class ZerosEngine {
     permission?: RequestPermissionRequest;
     question?: QuestionRequest;
   }): void {
+    const prompt = this.activePromptContexts.get(card.executionId);
+    if (card.type === "permission") localAgentNotice(prompt, "approval", this.publishAgentNotice);
+    else if (card.question?.blocking) {
+      const pending = this.pendingQuestionRequests.get(card.id);
+      localAgentNotice(prompt, "answer", this.publishAgentNotice, {
+        localAlertAt: card.question.localAlertAt,
+        stillOpen: () => !!pending && this.pendingQuestionRequests.get(card.id) === pending &&
+          this.activePromptContexts.get(card.executionId) === prompt,
+      });
+    }
     const local = this.localOrchestration;
     if (!local) return;
     local.ports.ownerActivity?.();
@@ -9683,7 +9821,7 @@ export class ZerosEngine {
     // After the prompt handler has released the turn, so a note for a
     // follower that just went idle can start its next turn.
     setImmediate(() =>
-      local.service.onTurnTerminal({ chatId, turnId: prompt.turnId, status: state }),
+      local.service.onTurnTerminal({ chatId, turnId: prompt.turnId, status: state, ...(state === "failed" && { failure: prompt.workerFailure }) }),
     );
   }
 
@@ -10180,6 +10318,71 @@ export class ZerosEngine {
     );
   }
 
+  private bindTerminalOutput(): void {
+    this.pty.onData((sessionId, data, part) => {
+      // Shared terminals (multiplayer): fan PTY output to EVERY connected client
+      // so the Mac AND the web watch the same shell live. Each client filters by
+      // sessionId (it renders only terminals it has open). With deterministic
+      // per-(folder,index) ids, both devices land on the SAME sessionId.
+      // One that started with a command and isn't shown has only its viewers.
+      this.publishTerminalData(sessionId, data, part);
+      // Mirror setup-PTY output into the SetupManager buffer (no-op otherwise).
+      this.setup.appendData(sessionId, data);
+      // Same for run-action PTYs: a run that exits before the renderer attaches
+      // has no other copy (its live mirror is disposed on exit), so buffer it
+      // for the terminal's fast-exit replay (workspace.runLog).
+      this.runs.appendData(sessionId, data);
+    });
+    this.pty.onExit((sessionId, exitCode, signal, reason) => {
+      // `signal` matters as much as `exitCode`: node-pty reports a killed PTY as
+      // `exitCode 0, signal N`, so a verdict read off the code alone scores an
+      // OOM-killed or externally-killed install as a PASS.
+      // Flip setup_state on a setup PTY's exit (no-op for normal terminals).
+      this.setup.handleExit(sessionId, exitCode, signal);
+      // Flip a run action's state on its PTY's exit (no-op otherwise).
+      this.runs.handleExit(sessionId, exitCode, signal);
+      const commandViewers = this.commands.viewers(sessionId);
+      this.commands.exited(sessionId, exitCode, signal, reason);
+      this.publishTerminal(
+        commandViewers,
+        createMessage({
+          type: "PTY_EXIT",
+          source: "engine",
+          sessionId,
+          exitCode,
+          signal,
+          ...(reason ? { reason } : {}),
+        }),
+      );
+      this.commands.settled(sessionId);
+      // Distinguish an EXPLICIT close from a natural shell exit:
+      //  • explicit close (a client sent PTY_KILL) → remove the terminal so every
+      //    device drops the tab (multiplayer close).
+      //  • natural exit (the shell ran `exit` / the process died) → KEEP the
+      //    entry, flagged exited, so every device shows "(exited)" and can
+      //    restart it in place (the entry un-exits on the next PTY_CREATE).
+      const wasExplicit = this.explicitlyClosing.delete(sessionId);
+      const changed = wasExplicit
+        ? this.terminals.remove(sessionId)
+        : this.terminals.markExited(sessionId);
+      if (changed) this.broadcastTerminalsChanged();
+    });
+  }
+
+  /** `viewers`: null for a terminal that every device shares. */
+  private publishTerminal(viewers: TransportClient[] | null, message: EngineMessage): void {
+    if (!viewers) this.broadcast(message);
+    else for (const viewer of viewers) viewer.send(message);
+  }
+
+  private publishTerminalData(sessionId: string, data: string, part?: TerminalCommandPart): void {
+    this.publishTerminal(this.commands.viewers(sessionId), createMessage({
+      type: "PTY_DATA", source: "engine", sessionId, data,
+      ...(part?.end ? { commandEnd: part.end } : part?.command ? { command: true } : {}),
+    }));
+    if (part) this.commands.passed(sessionId, part);
+  }
+
   /** Every copy the engine keeps, then every view, at the same point of the output. */
   private clearTerminal(sessionId: string): void {
     this.pty.clear(sessionId);
@@ -10201,6 +10404,7 @@ export class ZerosEngine {
   /** Spawn a host PTY for a client. Remote creation is gated by the
    *  remote-restriction list (trusted device; no per-spawn host prompt). */
   private handlePtyCreate(msg: Extract<EngineMessage, { type: "PTY_CREATE" }>, client: TransportClient): Promise<void> {
+    if (msg.command || this.commands.get(msg.sessionId)?.hidden) return this.handleCommandTerminal(msg, client);
     return this.handlePtyCreateOnce(msg, client);
   }
 
@@ -10327,22 +10531,10 @@ export class ZerosEngine {
       ptyExit();
       return;
     }
-    let env: Record<string, string> | undefined;
     const fullHumanEnvironment = client.kind === "local";
-    const scriptWorkspace = canonicalWsId ? getWorkspaceById(canonicalWsId) : null;
-    if (!reattach && fullHumanEnvironment) {
-      const baseEnv = buildPtyEnv({
-        scrub: false,
-        cwd: resolvedCwd,
-        workspaceId: canonicalWsId,
-        workspace: scriptWorkspace,
-      });
-      const shellEnv = await terminalGitCredentialEnvironment(
-        canonicalWsId ? `workspace:${canonicalWsId}` : `folder:${resolvedCwd}`,
-        baseEnv,
-      );
-      env = msg.loginProvider ? shellEnv : await workspacePushEnvironment(resolvedCwd, shellEnv, scriptWorkspace);
-    }
+    const env = !reattach && fullHumanEnvironment
+      ? await this.humanTerminalEnvironment(resolvedCwd, canonicalWsId, !!msg.loginProvider)
+      : undefined;
     // Local credential and Git config setup is asynchronous too. Avoid spawning at all when
     // archive/delete acquired the workspace while it was resolving.
     if (!this.workspaceAllowsProcessStart(canonicalWsId)) {
@@ -10426,6 +10618,82 @@ export class ZerosEngine {
     );
   }
 
+  /** What a terminal that the person opens on this computer gets. */
+  private async humanTerminalEnvironment(cwd: string, workspaceId: string | null, signIn = false): Promise<Record<string, string>> {
+    const workspace = workspaceId ? getWorkspaceById(workspaceId) : null;
+    const shellEnv = await terminalGitCredentialEnvironment(
+      workspaceId ? `workspace:${workspaceId}` : `folder:${cwd}`,
+      buildPtyEnv({ scrub: false, cwd, workspaceId, workspace }),
+    );
+    return signIn ? shellEnv : workspacePushEnvironment(cwd, shellEnv, workspace);
+  }
+
+  /** A terminal that starts with a command (`PtyCreateMessage.command`). An ordinary create for one shows it. */
+  private async handleCommandTerminal(
+    msg: Extract<EngineMessage, { type: "PTY_CREATE" }>,
+    client: TransportClient,
+  ): Promise<void> {
+    const { sessionId } = msg, asked = msg.command ?? { show: true };
+    const refuse = (reason: PtyExitReason) => client.send(createMessage({
+      type: "PTY_EXIT", source: "engine", sessionId, exitCode: null, signal: null, reason, requestId: msg.id,
+    }));
+    // A paired device has only the terminals this computer shares with it.
+    if (this.isHostRelayClient(client)) return refuse("not-found");
+    const held = this.commands.get(sessionId);
+    let terminal = held;
+    if (terminal) this.commands.attach(terminal, client);
+    else if (!("run" in asked)) return refuse("not-found");
+    else {
+      const { run } = asked;
+      // Never another folder than the one asked for, which a plain terminal may fall back to.
+      const cwd = this.commandFolder(msg.cwd), workspaceId = this.workspace.workspaceIdForCwd(msg.workspaceId) ?? this.workspace.workspaceIdForCwd(msg.cwd);
+      if (!cwd || !startsCommands() || this.pty.has(sessionId) || this.terminals.has(sessionId) || !this.workspaceAllowsProcessStart(workspaceId))
+        return refuse("spawn-failed");
+      terminal = this.commands.begin(sessionId, cwd, workspaceId, client, async (starting) => {
+        const env = await this.humanTerminalEnvironment(cwd, workspaceId);
+        if (starting.gone || !this.workspaceAllowsProcessStart(workspaceId)) return false;
+        // Stopped in the meantime, which its viewers know already.
+        if (starting.command.end) return true;
+        this.pty.create({
+          sessionId, resolvedCwd: cwd, cols: msg.cols, rows: msg.rows, env,
+          ...(msg.scrollbackBytes === undefined ? {} : { scrollbackBytes: msg.scrollbackBytes }),
+          startCommand: { text: run, token: starting.token, read: (data) => starting.command.read(data) },
+          onSpawned: (pid) => { starting.pid = pid; },
+        });
+        return true;
+      });
+      void this.trackWorkspaceProcessStart(workspaceId, terminal.opening);
+    }
+    if (!await terminal.opening || this.commands.get(sessionId) !== terminal) return refuse("run" in asked ? "spawn-failed" : "not-found");
+    const live = this.pty.has(sessionId), show = "show" in asked;
+    if (show && terminal.hidden) {
+      terminal.hidden = false;
+      this.terminals.add({ sessionId, workspaceId: terminal.workspaceId, cwd: terminal.cwd, createdAt: Date.now(), ...(live ? {} : { exited: true }) });
+      this.broadcastTerminalsChanged();
+    }
+    const info = live ? this.pty.create({ sessionId, ...(show ? { cols: msg.cols, rows: msg.rows, scrollbackBytes: msg.scrollbackBytes } : {}) }) : null;
+    const snap = show && live ? await this.pty.snapshot(sessionId) : null;
+    const command = terminal.command.state;
+    client.send(createMessage({
+      type: "PTY_CREATED", source: "engine", requestId: msg.id, sessionId,
+      pid: info?.pid ?? 0, cwd: terminal.cwd, cols: info?.cols ?? msg.cols ?? 80, rows: info?.rows ?? msg.rows ?? 24,
+      reattached: !!held,
+      replay: show ? snap?.data ?? command.output : "",
+      ...(snap ? { replayObservedAt: snap.observedAt } : {}),
+      replayTruncated: snap?.truncated ?? (show && !!command.truncated),
+      replayBytes: snap?.bytes ?? 0,
+      command,
+    }));
+    if (show && !live) client.send(createMessage({ type: "PTY_EXIT", source: "engine", sessionId, exitCode: command.end?.exitCode ?? null, signal: null }));
+  }
+
+  private commandFolder(asked: string | undefined): string | null {
+    try {
+      const folder = fs.realpathSync(asked ?? "");
+      return asked && fs.statSync(folder).isDirectory() && (this.pty.isWithinAllowed(folder) || isSyncedFolder(folder)) ? folder : null;
+    } catch { return null; }
+  }
+
   /** A client dropped: unregister it and cancel any agent sessions a REMOTE
    *  client owned (a remote agent run must not outlive its client). SHARED
    *  terminals are NOT torn down here — they're engine-owned and persist for the
@@ -10494,6 +10762,7 @@ export class ZerosEngine {
     this.clientAccountNames.delete(client.id);
     this.clientTokenExp.delete(client.id);
     this.router.unregister(client.id);
+    this.commands.detach(client.id);
     // NOTE: shared terminals deliberately PERSIST across a client disconnect.
     // They're engine-owned multiplayer resources — a relay disconnecting or
     // the desktop renderer reloading must NOT kill a shell another
@@ -10532,10 +10801,14 @@ export class ZerosEngine {
             DESIGN_RECORDINGS_READ_FAILURES_CAPABILITY, DESIGN_RECORDINGS_COLOR_SCHEME_CAPABILITY] : [])] : []),
           CODE_REVIEW_DELETE_CAPABILITY,
           CODE_REVIEW_FILE_EDIT_CAPABILITY,
-          ...(client.kind === "local" ? [WORKSPACE_TITLE_CODE_POINTS_FEATURE] : []),
+          ...(client.kind === "local" ? [WORKSPACE_TITLE_CODE_POINTS_FEATURE, ACP_RUNTIME_PREPARE_CAPABILITY] : []),
+          ...(client.kind === "local" && startsCommands() ? [TERMINAL_COMMANDS_CAPABILITY] : []),
         ],
       }),
     );
+    if (client.kind === "local") replayAcpInstalls((agentId, progress) => {
+      client.send(createMessage({ type: "AGENT_INSTALL_PROGRESS", source: "engine", agentId, progress }));
+    });
     // A window that opens while chats work here has to hear of each. It attaches to them and gets what they wait for.
     if (client.kind === "local") for (const prompt of this.activePromptContexts.values())
       if (prompt.chatId && !prompt.cancelledByUser && this.activePromptIsLive(prompt)) client.send(this.turnStateMessage(prompt, "running"));
@@ -10596,8 +10869,31 @@ export class ZerosEngine {
       !pendingLocalNotifications(chat).length;
   }
 
+  private promptedExecutions(): Set<string> {
+    return new Set([...this.promptSessions, ...[...this.activePrompts].map(prompt => prompt.sessionId)]);
+  }
+
+  private hasBackgroundWork(id: string): boolean {
+    const background = this.sessionLoadResponses.get(id)?.backgroundTasks;
+    return !!background?.tasks.length || !!background?.waiting ||
+      background?.activity?.state === "running" || background?.activity?.state === "requires_action";
+  }
+
+  /** A retained provider's idle activity still protects it from watchdog restart. */
+  private workingChatCount(): number {
+    const executions = this.promptedExecutions();
+    for (const id of this.sessionLoadResponses.keys()) {
+      if (this.sessionAgent.has(id) && this.hasBackgroundWork(id)) executions.add(id);
+    }
+    for (const { request } of this.pendingPermissionRequests.values()) executions.add(request.sessionId);
+    for (const { request } of this.pendingQuestionRequests.values()) if (request.blocking) executions.add(request.sessionId);
+    const chats = new Set<string>();
+    for (const id of executions) chats.add(this.sessionChat.get(id) ?? id);
+    return chats.size;
+  }
+
   private activeAgentExecutions(): Set<string> {
-    const executions = new Set([...this.promptSessions, ...[...this.activePrompts].map(prompt => prompt.sessionId)]);
+    const executions = this.promptedExecutions();
     for (const [executionId, response] of this.sessionLoadResponses) {
       if (!this.sessionAgent.has(executionId)) continue;
       const background = response.backgroundTasks;
@@ -10692,7 +10988,7 @@ export class ZerosEngine {
     if (!Number.isFinite(parentPid) || parentPid <= 0) return;
 
     const selfExit = (why: string): void => {
-      if (this.parentDeathExiting) return;
+      if (this.parentDeathExiting || this.teardown) return;
       this.parentDeathExiting = true;
       console.log(`[Zeros] ${why} — engine self-exiting`);
       // Bounded graceful stop, mirroring cli.ts shutdown: a wedged adapter
@@ -10812,9 +11108,18 @@ export class ZerosEngine {
       void this.retireOrganizationMcp().catch(() => {});
       return;
     }
+    if (msg.type === "host.loginShellPending") {
+      beginLoginShellRefresh();
+      return;
+    }
+    if (msg.type === "host.loginShell") {
+      applyLoginShellRefresh(msg.data);
+      return;
+    }
     if (msg.type === "host.githubToken") {
       seedGithubToken(typeof msg.token === "string" ? msg.token : null);
       this.primeGithubLogin();
+      this.pullRequests?.watch.connectionChanged();
       return;
     }
     if (msg.type === "host.providerCredentials") {
@@ -10852,6 +11157,7 @@ export class ZerosEngine {
       // A host that predates the field keeps agents on the Zeros method.
       setAgentGitCredentials(msg.agentCredentials === "own" ? "own" : "zeros");
       this.primeGithubLogin();
+      this.pullRequests?.watch.connectionChanged();
       return;
     }
     if (msg.type === MCP_VAULT_SEED_TYPE) {

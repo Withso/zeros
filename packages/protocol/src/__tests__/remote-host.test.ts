@@ -305,7 +305,7 @@ describe('remote operation registry', () => {
   it('offers exactly the expected operations, each with its one capability', () => {
     const expected: Record<RemoteCapability, string[]> = {
       read: [
-        'workspace.setupInfo', 'workspace.runInfo', 'workspace.stopSetup', 'workspace.stopRun',
+        'workspace.setupInfo', 'workspace.runInfo', 'previews.servers', 'workspace.stopSetup', 'workspace.stopRun',
         'checkout.list', 'checkout.read', 'workspace.get', 'workspace.list', 'workspace.access', 'workspace.share', 'workspace.reassign', 'chats.attachments', 'chats.attachment', 'chats.list', 'chats.queue', 'chats.agent', 'chats.history', 'chats.historyChanges', 'chats.titleSeeds', 'chats.summariesForFolder',
         'messages.window', 'messages.windowOlder', 'messages.search', 'git.status', 'git.changeCounts',
         'git.changeLineCounts', 'git.hasChanges', 'git.diff', 'git.show', 'git.blame', 'git.log', 'git.branches',
@@ -329,7 +329,7 @@ describe('remote operation registry', () => {
     };
     const matrix = Object.fromEntries(Object.entries(expected).flatMap(([capability, ops]) => ops.map(op => [op, capability])));
     expect({ ...REMOTE_OPERATIONS }).toEqual(matrix);
-    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(115);
+    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(116);
     for (const capability of RemoteCapabilitySchema.options) expect(expected[capability].length).toBeGreaterThan(0);
     for (const name of [
       'agent.send', 'workspace.delete', 'settings.write', 'constructor', '__proto__', 'toString',

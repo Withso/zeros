@@ -24,7 +24,6 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -42,6 +41,7 @@ import {
 import { cn } from "@/renderer/shared/ui/cn";
 import { Button } from "@/renderer/shared/ui/primitives/button";
 import {
+  ButtonShortcut,
   Checkbox,
   IconButton,
   Select,
@@ -52,6 +52,8 @@ import {
   Textarea,
   Tooltip,
 } from "@/renderer/shared/ui/primitives";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { MAX_QUESTION_FREE_TEXT_CODE_UNITS } from "@zeros/protocol/schemas";
 import { MCP_OPTIONAL_OMIT_ID } from "@zeros/protocol/mcp-elicitation";
 import { McpChatLogo } from "./mcp-chat-logo";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
@@ -84,8 +86,11 @@ interface QState {
   freeText: string;
 }
 
-/** Codex sends no multiSelect flag, so it defaults to MULTI; Claude sets the
- *  value explicitly. */
+function takesNote(question: QuestionSpec): boolean {
+  return question.allowOther && !question.secret && !question.mcpField && question.options.length > 0 &&
+    !question.options.some(option => option.exclusive || option.externalAction);
+}
+
 function isMulti(q: QuestionSpec): boolean {
   return q.multiSelect ?? q.options.length > 0;
 }
@@ -178,6 +183,11 @@ function isAnswered(q: QuestionSpec, s: QState): boolean {
     return true;
   }
   return false;
+}
+
+function nextUnanswered(answered: boolean[], index: number): number {
+  const next = answered.indexOf(false, index + 1);
+  return next === -1 ? answered.indexOf(false) : next;
 }
 
 export function QuestionCard({ request, onRespond, onStop, expiryStops: stops, disabledReason }: QuestionCardProps) {
@@ -427,14 +437,16 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
 
   const sendKey = useSendKeyNames();
 
-  const q = questions[Math.min(index, questions.length - 1)];
+  const current = Math.min(index, questions.length - 1);
+  const q = questions[current];
   const qs = answers[q.id] ?? blankState(q);
   const multi = isMulti(q);
-  const allAnswered = useMemo(
-    () =>
-      questions.every((qq) => isAnswered(qq, answers[qq.id] ?? blankState(qq))),
-    [questions, answers],
-  );
+  const answered = questions.map(question => isAnswered(question, answers[question.id] ?? blankState(question)));
+  const next = nextUnanswered(answered, current);
+  const showNext = questions.length > 1 && next !== -1;
+  const canContinue = answered[current] && !disabledReason;
+  const written = qs.otherActive && !q.secret;
+  const shortcut = written ? sendKey.glyph : "↵";
 
   const patch = useCallback((qid: string, next: Partial<QState>) => {
     setAnswers((a) => ({
@@ -446,6 +458,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
     }));
   }, []);
 
+  const notesAllowed = !request.allowDecline && !request.mcpForm;
   const toggleOption = useCallback(
     (question: QuestionSpec, optionId: string, isMultiSelect: boolean) => {
       setAnswers((a) => {
@@ -462,13 +475,14 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
             .filter((option) => option.exclusive)
             .map((option) => option.id),
         );
+        const keepNote = notesAllowed && takesNote(question);
         if (isMultiSelect) {
           const has = cur.selected.includes(optionId);
           return {
             ...a,
             [question.id]: {
               ...cur,
-              otherActive: false,
+              otherActive: keepNote && cur.otherActive,
               selected: has
                 ? cur.selected.filter((x) => x !== optionId)
                 : chosen?.exclusive
@@ -480,49 +494,50 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
             },
           };
         }
-        // single-select: replace
         return {
           ...a,
           [question.id]: {
             ...cur,
-            otherActive: false,
-            selected: [optionId],
+            otherActive: keepNote && cur.otherActive,
+            selected: keepNote && cur.selected.includes(optionId) ? [] : [optionId],
           },
         };
       });
     },
-    [],
+    [notesAllowed],
   );
 
-  const chooseOther = useCallback((qid: string, isMultiSelect: boolean) => {
-    setAnswers((a) => {
-      const cur = a[qid] ?? { selected: [], otherActive: false, freeText: "" };
-      return {
-        ...a,
-        [qid]: {
-          ...cur,
-          otherActive: true,
-          // single-select "Other" clears any picked option
-          selected: isMultiSelect ? cur.selected : [],
-        },
-      };
+  const chooseOther = useCallback((question: QuestionSpec) => {
+    patch(question.id, {
+      otherActive: true,
+      ...(!isMulti(question) && !(notesAllowed && takesNote(question)) && { selected: [] }),
     });
     queueMicrotask(() => inputRef.current?.focus());
-  }, []);
+  }, [notesAllowed, patch]);
 
   const submit = useCallback(() => {
-    if (!allAnswered) return;
-    onRespond({
-      outcome: {
-        outcome: "answered",
-        answers: questions.map((qq) => {
-          const s = answers[qq.id] ?? blankState(qq);
-          const freeText = questionFreeTextValue(qq, s.otherActive, s.freeText);
-          return { questionId: qq.id, selectedOptionIds: s.selected, freeText };
-        }),
-      },
+    if (!canContinue) return;
+    if (next !== -1) {
+      setIndex(next);
+      return;
+    }
+    const values = questions.map((question) => {
+      const state = answers[question.id] ?? blankState(question);
+      const freeText = questionFreeTextValue(question, state.otherActive, state.freeText);
+      return { questionId: question.id, selectedOptionIds: state.selected, freeText };
     });
-  }, [allAnswered, answers, onRespond, questions]);
+    if (notesAllowed && values.some(({ selectedOptionIds, freeText }, i) => {
+      const question = questions[i];
+      if (!freeText || !takesNote(question)) return false;
+      if (isMulti(question)) return freeText.length > MAX_QUESTION_FREE_TEXT_CODE_UNITS;
+      const labels = selectedOptionIds.map(id => question.options.find(option => option.id === id)?.label ?? id);
+      return [...labels, freeText].join(", ").length > MAX_QUESTION_FREE_TEXT_CODE_UNITS;
+    })) {
+      toast.error("Couldn't send your answer", { description: `Keep it under ${MAX_QUESTION_FREE_TEXT_CODE_UNITS.toLocaleString("en")} characters.` });
+      return;
+    }
+    onRespond({ outcome: { outcome: "answered", answers: values } });
+  }, [answers, canContinue, next, notesAllowed, onRespond, questions]);
 
   const dismiss = useCallback(() => {
     onRespond({ outcome: { outcome: "dismissed" } });
@@ -546,18 +561,6 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
   const skipRemainingMs = useSkipCountdown(request.expiresAt);
   const showCountdown = skipRemainingMs !== null && skipRemainingMs > 0;
 
-  // Keyboard: digits pick rows (0 = free-text), ←/→ page questions, Enter
-  // submits, Esc is ×. Keys aimed at any OTHER control (an input, an
-  // open menu/dialog, any focused element outside this card) belong to that
-  // control, not this card — without the guard a stray Enter/Escape anywhere
-  // in the app would submit the question or stop the agent (same guards as
-  // PermissionCard: outside-target, auto-repeat, and a short arming delay
-  // that absorbs the keystroke already in flight when the card lands above
-  // the composer mid-typing). Keys typed into the composer stay the
-  // composer's: that is how the user steers while the card waits. The card's
-  // OWN textarea is exempt: Enter submits
-  // and Esc is × from inside it, while digits and arrows still
-  // type/move the caret there. Bound once.
   const rootRef = useRef<HTMLDivElement | null>(null);
   const optionsRef = useRef<HTMLDivElement | null>(null);
   const [optionsCut, setOptionsCut] = useState({ top: false, bottom: false });
@@ -628,7 +631,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
         return;
       }
       if (e.key === "Enter" && !e.shiftKey) {
-        // Enter presses the button that has focus, such as Skip. On an option it submits.
+        // Let the browser activate focused controls such as Skip. Options use the primary action.
         if (el instanceof HTMLButtonElement && !optionsRef.current?.contains(el)) return;
         // A secret is one value, so Enter still ends it.
         if (inCardInput && !stateRef.current.q.secret && !enterSends(e)) return;
@@ -656,7 +659,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
         if (n === 0) {
           if (cq.allowOther) {
             e.preventDefault();
-            chooseOther(cq.id, cmulti);
+            chooseOther(cq);
           }
           return;
         }
@@ -765,9 +768,9 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
                   {i + 1}
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="text-fg1 text-xs leading-4.5">{opt.label}</span>
+                  <span className="text-fg1 text-xs leading-4.5 wrap-anywhere">{opt.label}</span>
                   {opt.description ? (
-                    <span className="text-fg2 text-xs leading-4.5">{opt.description}</span>
+                    <span className="text-fg2 text-xs leading-4.5 wrap-anywhere">{opt.description}</span>
                   ) : null}
                 </span>
                 {multi ? (
@@ -804,7 +807,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
               <button
                 type="button"
                 onMouseDown={suppressFocusOnClick}
-                onClick={() => chooseOther(q.id, multi)}
+                onClick={() => chooseOther(q)}
                 className="flex w-full items-center gap-3 text-left"
               >
                 <span className="text-fg2 w-4 shrink-0 text-right font-mono text-xs">
@@ -816,7 +819,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
                     qs.otherActive ? "text-fg1" : "text-fg2",
                   )}
                 >
-                  {q.secret ? "Enter a value…" : "Type something…"}
+                  {q.secret ? "Enter a value…" : notesAllowed && takesNote(q) && qs.selected.length ? "Add a note…" : "Type something…"}
                 </span>
               </button>
               {qs.otherActive ? (
@@ -848,7 +851,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
         {/* Footer: carousel (left) · skip or a tool's Cancel/Decline, submit (right) */}
         <div data-question-footer className="flex shrink-0 items-center justify-between">
           {questions.length > 1 ? (
-            <div className="text-fg2 -ml-1 flex items-center gap-1">
+            <div className="text-fg2 -ml-1 flex min-w-0 items-center gap-1">
               <IconButton
                 size="compact"
                 onMouseDown={suppressFocusOnClick}
@@ -859,9 +862,9 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
               >
                 <ChevronLeft />
               </IconButton>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center overflow-x-auto">
                 {questions.map((qq, i) => {
-                  const done = isAnswered(qq, answers[qq.id] ?? blankState(qq));
+                  const done = answered[i];
                   return (
                     <button
                       key={qq.id}
@@ -869,11 +872,13 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
                       onMouseDown={suppressFocusOnClick}
                       onClick={() => setIndex(i)}
                       aria-label={`Question ${i + 1}${done ? " (answered)" : ""}`}
-                      className={cn(
+                      className="grid size-5 shrink-0 place-items-center rounded-full"
+                    >
+                      <span className={cn(
                         "size-1.5 rounded-full transition-colors",
-                        i === index ? "bg-fg1" : done ? "bg-fg2" : "bg-border3",
-                      )}
-                    />
+                        i === current ? "bg-fg1" : done ? "bg-fg2" : "bg-border3",
+                      )} />
+                    </button>
                   );
                 })}
               </div>
@@ -929,20 +934,25 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
               </Tooltip>
             ) : null}
             <Tooltip
-              label={disabledReason ?? (allAnswered ? "Submit" : "Answer all questions")}
-              shortcut={allAnswered && !disabledReason ? (qs.otherActive && !q.secret ? sendKey.glyph : "↵") : undefined}
+              label={disabledReason ?? (showNext ? "Next" : canContinue ? "Submit" : "Answer all questions")}
+              shortcut={canContinue ? shortcut : undefined}
             >
               <Button
                 type="button"
-                size="icon"
+                size={showNext ? "standard" : "icon"}
                 variant="primary"
                 onMouseDown={suppressFocusOnClick}
                 onClick={submit}
-                disabled={!allAnswered && !disabledReason}
+                disabled={!answered[current] && !disabledReason}
                 aria-disabled={!!disabledReason || undefined}
-                aria-label="Submit answer"
+                aria-label={showNext ? "Next" : "Submit answer"}
+                aria-keyshortcuts={written ? sendKey.aria : "Enter"}
               >
-                <ArrowUp className="size-4" />
+                {showNext ? (
+                  <>Next <ButtonShortcut keys={shortcut} /></>
+                ) : (
+                  <ArrowUp className="size-4" />
+                )}
               </Button>
             </Tooltip>
           </div>
@@ -1013,13 +1023,6 @@ function OneClickApprovalCard({
   useEffect(() => arming.arm(), [arming]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (
-        respondedRef.current ||
-        hasShortcutPriorityClaim() ||
-        !isInFocusedPane(rootRef.current)
-      ) {
-        return;
-      }
       const active = document.activeElement;
       if (
         active instanceof HTMLElement &&
@@ -1029,7 +1032,19 @@ function OneClickApprovalCard({
       ) {
         return;
       }
-      if (arming.tooEarly(event) || event.repeat) return;
+      const buttonEnter = event.key === "Enter" && active instanceof HTMLButtonElement;
+      if (
+        respondedRef.current ||
+        hasShortcutPriorityClaim() ||
+        !isInFocusedPane(rootRef.current) ||
+        arming.tooEarly(event) ||
+        event.repeat
+      ) {
+        // Returning alone would still click a focused button, even in a retained pane.
+        if (buttonEnter) event.preventDefault();
+        return;
+      }
+      if (buttonEnter) return;
       if (event.key === "Escape") {
         event.preventDefault();
         dismiss();

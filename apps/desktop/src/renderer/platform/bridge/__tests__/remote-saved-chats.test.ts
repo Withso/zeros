@@ -7,6 +7,30 @@ const said = (id: string, text = id, more: object = {}): AgentMessage => ({ id, 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
+it("keeps the interruption with its prompt in a text-only offline copy", () => {
+  const page = savedPage([said("a", "go", { role: "user", turnSummary: { remoteInterruption: "restart-saved" } }), said("b")]);
+  expect(savedMessages(page)).toMatchObject([
+    { id: "a", text: "go", turnSummary: { remoteInterruption: "restart-saved" } },
+    { id: "b", text: "b" },
+  ]);
+});
+
+it("keeps a Send Now prompt in its interrupted reply in an offline copy", () => {
+  const rows = savedMessages(savedPage([
+    said("a", "go", { role: "user", turnSummary: { remoteInterruption: "restart" } }), said("b"),
+    said("c", "also this", { role: "user", steeredTurnId: "a" }), said("d"),
+  ]));
+  expect(rows).toMatchObject([{ turnSummary: { remoteInterruption: "restart" } }, { id: "b" }, { steeredTurnId: "a" }, { id: "d" }]);
+});
+
+it("never puts an older interruption behind another reply whose opening is missing", () => {
+  const prompt = said("a", "go", { role: "user", turnSummary: { remoteInterruption: "restart" } });
+  const rows = savedMessages(savedPage([prompt, said("b"), said("c", "", { role: "user", attachments: [{ name: "file" }] }), said("d")]));
+  expect(rows?.[0]).not.toHaveProperty("turnSummary");
+  const long = savedMessages(savedPage([prompt, ...Array.from({ length: 101 }, (_, n) => said(String(n)))]));
+  expect(long?.some(row => "turnSummary" in row)).toBe(false);
+});
+
 it("keeps the newest of what was said, within a page", () => {
   const many = Array.from({ length: 130 }, (_, index) => said(`m${index}`));
   expect(savedPage(many)).toMatchObject({ messages: { length: 100 }, before: "0", shown: { 0: { msgId: "m30" } } });

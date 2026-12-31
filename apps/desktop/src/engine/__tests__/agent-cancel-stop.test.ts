@@ -64,6 +64,7 @@ interface TurnSnapshotRecord {
 }
 
 interface TestEngineInternals {
+  parentDeathExiting: boolean;
   running: boolean;
   transports: [];
   router: MessageRouter;
@@ -856,6 +857,29 @@ describe("a Stop during the pre-dispatch window", () => {
         expect.objectContaining({ type: "AGENT_PROMPT_FAILED" }),
       ]),
     );
+  });
+
+  it.each(["cancel", "reject", "quit"])("distinguishes parent loss from a normal quit during disposal (%s)", async outcome => {
+    const { state } = testEngine(29_893);
+    const { client } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "codex");
+    const snapshot = { turnId: "user-1" };
+    vi.spyOn(state, "beginTurn").mockResolvedValue(snapshot);
+    const finish = vi.spyOn(state, "finishTurn").mockResolvedValue(undefined);
+    const persist = vi.spyOn(state, "persistSessionUpdate");
+    vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+      state.parentDeathExiting = outcome !== "quit";
+      if (outcome === "reject") throw new Error("disposed");
+      return { stopReason: "cancelled" };
+    });
+    await state.handleMessage(promptMessage({ agentId: "codex" }), client);
+    expect(state.parentDeathExiting).toBe(outcome !== "quit");
+    if (outcome === "quit") expect(finish).toHaveBeenCalledWith(snapshot, "cancelled", "cancelled", null, expect.anything());
+    else expect(finish).not.toHaveBeenCalled();
+    expect(persist).not.toHaveBeenCalledWith("session-1", expect.objectContaining({
+      update: expect.objectContaining({ sessionUpdate: "error_notice" }),
+    }));
   });
 
   it("keeps a Stop that lands after the adapter took the turn", async () => {

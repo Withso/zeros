@@ -55,7 +55,6 @@ export const drive = {
   delete: operation("delete"),
   undoDelete: operation("undoDelete"),
   restore: operation("restore"),
-  configure: operation("configure"),
   sourceForFile: nativePathForFile,
   async openMedia(stream: DriveStream) {
     const bridge = getActiveBridge();

@@ -3,7 +3,7 @@ import { expect } from "@playwright/test";
 import { runDesignBesideCardsSmoke } from "./ui-smoke-design-beside-cards.mjs";
 import { designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
 
-// The style card of the new Design tab (a staff switch, off by default): what
+// The style card of the new Design tab: what
 // the selected layer has, at the right side of its frame.
 // DESIGN_STYLE_CARD_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
@@ -466,8 +466,8 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await surface(page, "select", HEADING);
   await canvas.focus();
   await page.keyboard.press("s");
-  await page.waitForTimeout(300);
-  check("without the switch there is no card and no key", await card.count() === 0 && !(await surface(page, "read")).propertiesOpen);
+  await expect(card).toBeVisible();
+  check("S opens the card without opening the full panel", !(await surface(page, "read")).propertiesOpen);
 
   await runDesignBesideCardsSmoke({ page, check });
 }

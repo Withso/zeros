@@ -20,6 +20,7 @@ import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { useDocumentActive } from "@/renderer/state/use-document-active";
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import { BrokenPicture } from "./broken-picture";
+import { saveWorkspaceMedia } from "../file-download";
 import { WORKBENCH_TITLE_ACTION_CLS } from "../tab-chrome";
 import { copyFileMediaImage } from "./file-media-actions";
 import { useFileMediaViewport } from "./file-media-viewport";
@@ -28,6 +29,7 @@ import { withImageDownloadFilename, type FileMediaDescriptor } from "@zeros/prot
 import { openMediaInDefaultApp, openWorkspaceMedia, type FileMediaLease } from "@/renderer/platform/file-media";
 import { isNativeRuntime } from "@/renderer/platform/runtime";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { useAddsToChat } from "@/renderer/features/remote-hosts/adds-to-chat";
 import { useWorkspaceStore } from "@/renderer/state/store";
 import { workspaceFileAccessKey } from "@/renderer/platform/workspace-file-scope";
 import { deliverFilesToChat } from "@/renderer/features/agent/composer-file-attachment-delivery";
@@ -104,6 +106,7 @@ export function FileMediaPreview({
     setExtracting(false);
     return () => { extraction.current?.abort(); extraction.current = null; };
   }, [visible, identity, workspaceCwd, targetChatId]);
+  const takesFrames = useAddsToChat(targetChatId, "file", visible);
   const attachFrames = async () => {
     if (!visible || !ready || !displayedSource || !workspaceCwd || !targetChatId || extraction.current) return;
     const controller = new AbortController(); extraction.current = controller; setExtracting(true);
@@ -141,6 +144,7 @@ export function FileMediaPreview({
   const [opening, setOpening] = useState(false);
   const cloud = isCloudWorkspace(workspaceCwd);
   const canOpenInApp = isNativeRuntime() && !!workspaceCwd && (!cloud || !!lease);
+  const download = () => mediaSource && saveWorkspaceMedia({ ...mediaSource, path });
   const openInApp = async () => {
     if (!workspaceCwd || opening) return;
     setOpening(true);
@@ -157,7 +161,7 @@ export function FileMediaPreview({
         // the person saves a copy and that copy opens.
         if (!cloud || !lease) throw error;
       }
-      const saved = await lease.download(path.split("/").pop() ?? path);
+      const saved = await download();
       if (saved) await openMediaInDefaultApp({ saved });
     } catch {
       toast.error("Couldn't open this file.");
@@ -238,16 +242,16 @@ export function FileMediaPreview({
             {kind === "video" ? <DropdownMenu>
               <DropdownMenuTrigger asChild><IconButton label="Video actions" size="standard" className={WORKBENCH_TITLE_ACTION_CLS}><MoreHorizontal className="size-3.5" /></IconButton></DropdownMenuTrigger>
               <DropdownMenuContent align="start">
-                {lease ? <DropdownMenuItem onSelect={() => { void lease.download(path.split("/").pop() ?? path).catch(() => toast.error("Couldn't download this file.")); }}><Download className="size-3.5" />Download</DropdownMenuItem>
+                {lease ? <DropdownMenuItem onSelect={() => { void download(); }}><Download className="size-3.5" />Download</DropdownMenuItem>
                   : <DropdownMenuItem asChild disabled={!source}><a href={source} download={path.split("/").pop()}><Download className="size-3.5" />Download</a></DropdownMenuItem>}
-                <DropdownMenuItem disabled={!ready || !visible || !targetChatId || extracting} onSelect={() => void attachFrames()}><Film className="size-3.5" />{extracting ? "Extracting frames…" : "Attach as frames"}</DropdownMenuItem>
+                {takesFrames && <DropdownMenuItem disabled={!ready || !visible || !targetChatId || extracting} onSelect={() => void attachFrames()}><Film className="size-3.5" />{extracting ? "Extracting frames…" : "Attach as frames"}</DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenu> : <Tooltip label={downloadLabel}>
               {lease ? <IconButton
                 label={downloadLabel}
                 size="standard"
                 className={WORKBENCH_TITLE_ACTION_CLS}
-                onClick={() => { void lease.download(path.split("/").pop() ?? path).catch(() => toast.error("Couldn't download this file.")); }}
+                onClick={() => { void download(); }}
               ><Download className="size-3.5" /></IconButton> : <IconButton
                 label={downloadLabel}
                 size="standard"

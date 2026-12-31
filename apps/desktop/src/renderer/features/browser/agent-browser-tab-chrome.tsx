@@ -10,6 +10,7 @@ import {
   type BrowserSessionState,
 } from "@zeros/protocol/browser-tools";
 
+import { shortDownloadSite } from "../../../../shared/browser-downloads";
 import { nativeInvoke } from "../../platform/runtime";
 import { openSession } from "../../state/open-session";
 import { useWorkspaceDispatch } from "../../state/store";
@@ -76,18 +77,20 @@ const BROWSER_APPROVAL_DOING: Record<
 export function browserApprovalCardCopy(
   request: Pick<BrowserConfirmationEvent, "label" | "category" | "origin">,
   agentName: string,
-): { title: string; description: string } {
+): { title: string; description: string; whole?: true } {
   const label = request.label.trim().replace(/[?.]+$/u, "");
   const title =
     label && !/^allow\b/iu.test(label)
       ? `${agentName} wants to ${label.charAt(0).toLowerCase()}${label.slice(1)}`
       : `${agentName} is waiting for your approval`;
   const host = browserApprovalHost(request.origin);
+  const isDownload = request.category === "download";
   return {
     title,
     description: host
-      ? BROWSER_APPROVAL_DOING[request.category](host)
+      ? BROWSER_APPROVAL_DOING[request.category](isDownload ? shortDownloadSite(host) : host)
       : browserConfirmationCategoryLabel(request.category),
+    ...(isDownload ? { whole: true } : {}),
   };
 }
 

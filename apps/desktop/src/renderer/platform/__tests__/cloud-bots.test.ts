@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AVATAR_COLORS } from "../../features/bots/avatar";
-import { createBot, getBot, getBotOptions, getBotMessages, getBotResult, sendBotMessage, sendBotQueueItem, performBotAction, retryBotWake, watchBot } from "../cloud-bots";
+import { createBot, getBot, getBotOptions, getBotMessages, getBotResult, sendBotMessage, sendBotQueueItem, performBotAction, retryBotMessage, retryBotWake, watchBot } from "../cloud-bots";
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../cloud-workspaces", () => ({ cloudAccountRequest: request }));
@@ -147,6 +147,22 @@ describe("owner Bot requests", () => {
     expect(request.mock.lastCall?.[2]).toMatchObject({ method: "POST", body: { expectedRevision: 7, retryMessageId: key } });
     await performBotAction(org, id, "recover", 7);
     expect(request.mock.lastCall?.[2]?.body).toEqual({ expectedRevision: 7 });
+  });
+
+  it("asks for one message again by its ID alone, and reads whether the service offers that", async () => {
+    const receipt = { id: randomUUID(), ordinal: 4, sentAt: new Date().toISOString() };
+    respond({ receipt });
+    expect(await retryBotMessage(org, id, key)).toEqual(receipt);
+    expect(request.mock.lastCall?.[0]).toBe(`${base}/messages/${key}/retry`);
+    expect(request.mock.lastCall?.[2]).toMatchObject({ method: "POST" });
+    expect(request.mock.lastCall?.[2]?.body).toEqual({});
+    await expect(retryBotMessage(org, id, "../recover")).rejects.toThrow();
+    const page = { messages: [], nextAfter: null, queue: [], activity: "failed", lifecycle: "active" };
+    // Absent is an older service, which is not the same as none.
+    for (const patch of [{}, { retryMessageId: null }, { retryMessageId: key }]) {
+      respond({ ...page, ...patch });
+      expect((await getBotMessages(org, id)).retryMessageId).toBe(patch.retryMessageId);
+    }
   });
 
   it("cancels a subscription at its owner and ignores a late notification", async () => {

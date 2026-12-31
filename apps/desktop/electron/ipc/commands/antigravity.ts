@@ -7,7 +7,8 @@ import { createPrivateDirectory } from "../../../src/engine/env/private-director
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { redactSensitive } from "@zeros/protocol/scrub";
-import { acpRuntimeLocation, resolveAcpRuntime } from "../../../src/engine/agents/adapters/acp/runtime";
+import { emitEvent } from "../events";
+import { acpRuntimeLocation, onAcpInstall, resolveAcpRuntime } from "../../../src/engine/agents/adapters/acp/runtime";
 import { AntigravityCatalogError, readAntigravityCatalog } from "../../../src/engine/agents/adapters/antigravity/catalog";
 import { antigravityEnvironment } from "../../../src/engine/agents/adapters/antigravity/launch";
 import {
@@ -70,9 +71,12 @@ async function checkedRuntime(override: string | undefined, allowInstall = false
       throw new SettingsError("Check the Antigravity executable path and permissions.");
     }
   }
+  // An absolute candidate keeps passive native reads from starting an install.
+  const target = allowInstall && !override ? undefined : candidate;
+  const off = target === undefined ? onAcpInstall((agentId, progress) => {
+    if (agentId === "antigravity") emitEvent("antigravity-install-progress", progress);
+  }) : undefined;
   try {
-    // An absolute candidate keeps passive native reads from starting an install.
-    const target = allowInstall && !override ? undefined : candidate;
     const runtime = await resolveAcpRuntime(antigravityPackage, target, { cwd: homedir(), env: deviceEnvironment() });
     if (!override && runtime.version !== antigravityPackage.runtime.version) throw new Error();
     return runtime;
@@ -81,6 +85,8 @@ async function checkedRuntime(override: string | undefined, allowInstall = false
     throw new SettingsError(override
       ? `Couldn’t run Antigravity. Choose version ${minimum} or later.`
       : "Couldn’t prepare the managed Antigravity version. Try again.");
+  } finally {
+    off?.();
   }
 }
 

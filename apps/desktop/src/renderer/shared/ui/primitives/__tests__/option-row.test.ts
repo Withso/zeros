@@ -291,6 +291,22 @@ describe("the quiet look, in a small card", () => {
     expect(onCommit.mock.calls).toEqual([[100]]);
   });
 
+  it("restores a preview if the range row loses pointer capture before release", () => {
+    const onCancel = vi.fn(), onCommit = vi.fn();
+    quiet(createElement(OptionRangeRow, { ...width, onCancel, onCommit }));
+    wide();
+    const slider = host.querySelector('[role="slider"]')!;
+    const start = slider.getAttribute("aria-valuenow");
+    pointer(row(), "pointerdown", 100);
+    pointer(row(), "pointermove", 125);
+    expect(slider.getAttribute("aria-valuenow")).not.toBe(start);
+    pointer(row(), "lostpointercapture", 125);
+    pointer(row(), "pointerup", 125);
+    expect(slider.getAttribute("aria-valuenow")).toBe(start);
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
   it("puts the value back with Escape, wherever the focus is", () => {
     const onCancel = vi.fn(), onCommit = vi.fn();
     quiet(createElement(OptionRangeRow, { ...width, onCancel, onCommit }));

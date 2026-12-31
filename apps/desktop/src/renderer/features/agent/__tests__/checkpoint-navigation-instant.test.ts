@@ -22,7 +22,9 @@ function fixture({ start = 0, target = 10_000, height = 12_000 } = {}) {
   const writes: number[] = [], calls: ScrollToOptions[] = [];
   const listeners = new Map<string, Set<() => void>>();
   let top = start;
+  let resized: (() => void) | undefined;
   const scrollEl = {
+    firstElementChild: {},
     get scrollTop() { return top; },
     set scrollTop(value: number) { top = value; writes.push(value); },
     scrollHeight: height, clientHeight: 600,
@@ -43,14 +45,20 @@ function fixture({ start = 0, target = 10_000, height = 12_000 } = {}) {
   const recompute = vi.fn(), setActiveIndex = vi.fn();
   const context = { scrollEl, cancelSettleRef, checkpointBottomSpacer, bottomSpacerRef, pinnedIdRef, navigatingRef,
     local: false, publishedIndexRef: { current: 0 },
-    spacerForIdRef: { current: null as string | null }, targetTopFor, recompute, setActiveIndex,
+    spacerForIdRef: { current: null as string | null }, targetTopFor, turnOf: () => undefined, recompute, setActiveIndex,
     checkpointsRef: { current: [{ id: 'target' }, { id: 'next' }] },
     flushSync: (action: () => void) => action(), onBottomSpacerChange: (size: number) => {
       scrollEl.scrollHeight += size - bottomSpacerRef.current; bottomSpacerRef.current = size;
     }, beginChatScrollNavigation: vi.fn(), CHAT_SCROLL_NAVIGATION_EVENT: "navigation",
+    ResizeObserver: class {
+      constructor(callback: () => void) { resized = callback; }
+      observe() {}
+      disconnect() { resized = undefined; }
+    },
     window: { setTimeout, clearTimeout }, jump: undefined as ((id: string) => void) | undefined };
   vm.runInNewContext(code, context);
   return { jump: context.jump!, scrollEl, calls, writes, positions, pinnedIdRef, navigatingRef, recompute, bottomSpacerRef,
+    resize: () => resized?.(),
     emit(name: string) { for (const listener of [...listeners.get(name) ?? []]) listener(); } };
 }
 
@@ -80,10 +88,23 @@ describe("instant checkpoint navigation", () => {
     expect(f.pinnedIdRef.current).toBe("target");
   });
 
-  it.each(["wheel", "pointerdown", "navigation"])("does not correct after %s cancels navigation", event => {
+  it("keeps the checkpoint in place while the turns above it open and grow, after the scroll has ended", () => {
+    const f = fixture(); f.jump("target"); f.emit("scrollend");
+    for (const top of [10_300, 10_900]) {
+      f.positions.set("target", top); f.resize();
+      expect(f.scrollEl.scrollTop).toBe(top);
+    }
+    expect(f.navigatingRef.current).toBe(true);
+    vi.runAllTimers();
+    expect(f.navigatingRef.current).toBe(false);
+    f.positions.set("target", 12_000); f.resize();
+    expect(f.scrollEl.scrollTop).toBe(10_900);
+  });
+
+  it.each(["wheel", "pointerdown", "touchstart", "keydown", "navigation"])("does not correct after %s cancels navigation", event => {
     const f = fixture(); f.jump("target");
     f.emit(event); f.positions.set("target", 10_100);
-    const before = f.calls.length; vi.runAllTimers(); f.emit("scrollend");
+    const before = f.calls.length; f.resize(); vi.runAllTimers(); f.emit("scrollend");
     expect(f.calls).toHaveLength(before);
     expect(f.navigatingRef.current).toBe(false);
   });

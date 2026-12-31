@@ -1,3 +1,4 @@
+import { localChatOpened } from "./local-chat-notifications";
 import { useCallback } from "react";
 
 import { useAgentSessions } from "../features/agent/sessions-hooks";
@@ -120,6 +121,8 @@ export function useOpenWorkspace(): (
       if (cloudComputerV2 && options?.wake !== false && !historyOnly && isCloudWorkspace(workspace.path) &&
           hasCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(workspace.path)?.organizationId)) requestCloudWorkspaceOpen(workspace.path);
       if (fallbackId) {
+        const opened = state.chats.find(chat => chat.id === fallbackId && chat.folder === workspace.path);
+        if (opened && !historyOnly && state.activeChatId !== fallbackId) localChatOpened(opened);
         return;
       }
       // A cold remembered target is visible immediately, but creating a chat

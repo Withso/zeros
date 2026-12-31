@@ -1,5 +1,5 @@
 import type { BotReply, BotSource } from "./bot-parent";
-import { MODEL_OVERLOADED_HEADER, CLOUD_V2_PROMPT_POLL_MS, CLOUD_V2_PROMPT_PUSH_POLL_MS } from "@zeros/protocol/cloud-v2-prompts";
+import { BOT_FAILURE_REASON_HEADER, MODEL_OVERLOADED_HEADER, CLOUD_V2_PROMPT_POLL_MS, CLOUD_V2_PROMPT_PUSH_POLL_MS } from "@zeros/protocol/cloud-v2-prompts";
 import { NotifyUserWorkerRequestSchema, type NotifyUserWorkerRequest } from "@zeros/protocol/notify-user";
 import type { NotifyUserDelivery } from "./notify-user/service";
 import { randomInt, randomUUID } from "node:crypto";
@@ -345,8 +345,9 @@ export class HybridTransport implements Transport {
 
   async promptRequest(operation: PromptOperation, body: unknown, signal?: AbortSignal, reuseContextId?: string): Promise<unknown> {
     // turn-events-v1: an outcome rides in the next history batch (401 is handled where the batch settles).
-    const overloaded = operation === "outcome" && (body as { modelOverloaded?: unknown } | null)?.modelOverloaded === true;
-    if (operation === "outcome" && !overloaded && this.eventsEnabled()) {
+    const report = operation === "outcome" ? body as { state?: string; modelOverloaded?: unknown; botFailureReason?: unknown } : undefined;
+    const separate = report && (report.modelOverloaded === true || report.botFailureReason !== undefined);
+    if (operation === "outcome" && !separate && this.eventsEnabled()) {
       const event = CloudV2TurnEventSchema.safeParse({ t: "outcome", outcome: body });
       if (event.success) return this.enqueueEvent(event.data, signal);
     }
@@ -361,10 +362,13 @@ export class HybridTransport implements Transport {
       const pullMs = Math.min(CLOUD_V2_PROMPT_PUSH_POLL_MS, typeof waitMs === "number" && Number.isFinite(waitMs) ? Math.max(0, waitMs) : CLOUD_V2_PROMPT_POLL_MS) + 10_000;
       // begin (with its lease) runs several transactions: on a saturated database a 10 s deadline turned into a retry
       // that cost them all again (Alpha load, 2026-11-17). A retry is still safe; it is just rarer.
-      if (overloaded) {
-        // A header on a batch would attribute one turn's failure to every turn in it.
-        const { modelOverloaded: _overloaded, ...outcome } = body as { modelOverloaded: true };
-        return await this.request("prompts/outcome", outcome, lifetime, 10_000, undefined, false, { [MODEL_OVERLOADED_HEADER]: "1" });
+      if (separate) {
+        // Old servers require the original body. A batch header would affect unrelated turns.
+        const { modelOverloaded, botFailureReason, ...outcome } = report;
+        const headers: Record<string, string> = {};
+        if (modelOverloaded === true) headers[MODEL_OVERLOADED_HEADER] = "1";
+        if (outcome.state === "failed" && botFailureReason === "auth-required") headers[BOT_FAILURE_REASON_HEADER] = botFailureReason;
+        return await this.request("prompts/outcome", outcome, lifetime, 10_000, undefined, false, headers);
       }
       if (operation === "stop") {
         const { byPerson, ...stop } = body as { byPerson?: boolean };

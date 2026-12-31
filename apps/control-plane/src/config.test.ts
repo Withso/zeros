@@ -1,3 +1,4 @@
+import { hostedTestEnv } from "./test-hosted-env.js";
 import { describe, expect, it, vi } from "vitest";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 
@@ -51,32 +52,9 @@ describe("chat title credentials", () => {
 });
 
 describe("database authority configuration", () => {
-  it.each(["development", "alpha", "production"])("controls plan operations independently of plan enforcement in %s", channel => {
-    const env = { ...baseEnv(), RAILWAY_ENVIRONMENT_NAME: channel };
-    expect(loadConfig(env).organizationPlanOps).toBe(channel !== "production");
-    expect(loadConfig({ ...env, ORGANIZATION_PLAN_OPS_ENABLED: "true" })).toMatchObject({
-      organizationPlanOps: true, organizationPlans: false,
-    });
-    expect(loadConfig({ ...env, ORGANIZATION_PLAN_OPS_ENABLED: "false", ORGANIZATION_PLANS_ENABLED: "true" }))
-      .toMatchObject({ organizationPlanOps: false, organizationPlans: true });
-    for (const word of ["", "yes", "1", "TRUE", " true "]) {
-      expect(() => loadConfig({ ...env, ORGANIZATION_PLAN_OPS_ENABLED: word })).toThrow(/ORGANIZATION_PLAN_OPS_ENABLED/);
-    }
-  });
-
-  it("requires explicit opt-in for organization plans", () => {
-    expect(loadConfig(baseEnv()).organizationPlans).toBe(false);
-    expect(loadConfig({ ...baseEnv(), ORGANIZATION_PLANS_ENABLED: "true" }).organizationPlans).toBe(true);
-    expect(() => loadConfig({ ...baseEnv(), ORGANIZATION_PLANS_ENABLED: "maybe" })).toThrow(/ORGANIZATION_PLANS_ENABLED/);
-  });
-
-  it("leaves the limits off, and can note but not refuse", () => {
-    expect(loadConfig(baseEnv()).organizationLimits).toBe("off");
-    expect(loadConfig({ ...baseEnv(), ORGANIZATION_LIMITS: "" }).organizationLimits).toBe("off");
-    expect(loadConfig({ ...baseEnv(), ORGANIZATION_LIMITS: " Note " }).organizationLimits).toBe("note");
-    for (const value of ["refuse", "on", "true"]) {
-      expect(() => loadConfig({ ...baseEnv(), ORGANIZATION_LIMITS: value })).toThrow(/ORGANIZATION_LIMITS/);
-    }
+  it("starts locally without Cloud credentials, even with old names set", () => {
+    expect(loadConfig({ ...baseEnv(), CLOUD_V2_ENABLED: "true", REMOTE_MACHINES_ENABLED: "on" }))
+      .toMatchObject({ cloudV2: null, shutdownDrainMs: 0 });
   });
 
   it("supports a dedicated direct event listener using runtime privileges", () => {
@@ -110,80 +88,6 @@ describe("database authority configuration", () => {
   });
 
 
-
-  it("sends sign-in messages only when enabled", () => {
-    expect(loadConfig(baseEnv()).signInNotices).toBe(false);
-    expect(loadConfig({ ...baseEnv(), SIGN_IN_NOTICES: "on" }).signInNotices).toBe(true);
-    expect(() => loadConfig({ ...baseEnv(), SIGN_IN_NOTICES: "true" })).toThrow();
-  });
-
-  it("keeps session verdicts off unless AUTH_SESSION_VERDICTS is off, shadow or on", () => {
-    expect(loadConfig(baseEnv()).sessionVerdicts).toBe("off");
-    expect(loadConfig({ ...baseEnv(), AUTH_SESSION_VERDICTS: " Shadow " }).sessionVerdicts).toBe("shadow");
-    expect(loadConfig({ ...baseEnv(), AUTH_SESSION_VERDICTS: "on" }).sessionVerdicts).toBe("on");
-    expect(() => loadConfig({ ...baseEnv(), AUTH_SESSION_VERDICTS: "true" })).toThrow();
-  });
-  it("keeps in-memory sign-in verdicts off unless AUTH_SIGN_IN_CACHE is off, shadow or on", () => {
-    expect(loadConfig(baseEnv()).signInCache).toBe("off");
-    expect(loadConfig({ ...baseEnv(), AUTH_SIGN_IN_CACHE: " Shadow " }).signInCache).toBe("shadow");
-    expect(loadConfig({ ...baseEnv(), AUTH_SIGN_IN_CACHE: "on" }).signInCache).toBe("on");
-    expect(() => loadConfig({ ...baseEnv(), AUTH_SIGN_IN_CACHE: "true" })).toThrow();
-  });
-
-  it("keeps auth event pushes off unless AUTH_EVENTS_PUSH is on, and refuses other values", () => {
-    expect(loadConfig(baseEnv()).authEventsPush).toBe(false);
-    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_PUSH: " On " }).authEventsPush).toBe(true);
-    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_PUSH: "off" }).authEventsPush).toBe(false);
-    expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_PUSH: "1" })).toThrow();
-  });
-
-  it("keeps the security topic off unless AUTH_EVENTS_TOPIC is on, and refuses other values", () => {
-    expect(loadConfig(baseEnv()).authEventsTopic).toBe(false);
-    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_TOPIC: " On " }).authEventsTopic).toBe(true);
-    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_TOPIC: "off" }).authEventsTopic).toBe(false);
-    expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_TOPIC: "1" })).toThrow();
-  });
-
-  it("keeps the quiet renewal off unless AUTH_EVENTS_TOPIC_QUIET_RENEWAL is on, and refuses other values", () => {
-    expect(loadConfig(baseEnv()).authEventsTopicQuietRenewal).toBe(false);
-    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_TOPIC_QUIET_RENEWAL: " On " }).authEventsTopicQuietRenewal).toBe(true);
-    expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_TOPIC_QUIET_RENEWAL: "true" })).toThrow();
-  });
-
-  it("keeps catalog hint scope off unless AUTH_EVENTS_CATALOG_SCOPE is on, and refuses other values", () => {
-    expect(loadConfig(baseEnv()).authEventsCatalogScope).toBe(false);
-    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_SCOPE: " On " }).authEventsCatalogScope).toBe(true);
-    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_SCOPE: "off" }).authEventsCatalogScope).toBe(false);
-    expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_SCOPE: "1" })).toThrow();
-  });
-
-  it("keeps auth event resumes off unless AUTH_EVENTS_RESUME is on, and refuses other values", () => {
-    expect(loadConfig(baseEnv()).authEventsResume).toBe(false);
-    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_RESUME: " On " }).authEventsResume).toBe(true);
-    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_RESUME: "off" }).authEventsResume).toBe(false);
-    expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_RESUME: "1" })).toThrow();
-  });
-
-  it("keeps catalog delivery statements off unless AUTH_EVENTS_CATALOG_DELIVERY is on, and refuses other values", () => {
-    expect(loadConfig(baseEnv()).authEventsCatalogDelivery).toBe(false);
-    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_DELIVERY: " On " }).authEventsCatalogDelivery).toBe(true);
-    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_DELIVERY: "off" }).authEventsCatalogDelivery).toBe(false);
-    expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_DELIVERY: "1" })).toThrow();
-  });
-
-  it("keeps scoped security event wakes off unless SECURITY_EVENT_SCOPED_WAKES is on, and refuses other values", () => {
-    expect(loadConfig(baseEnv()).securityEventScopedWakes).toBe(false);
-    expect(loadConfig({ ...baseEnv(), SECURITY_EVENT_SCOPED_WAKES: " On " }).securityEventScopedWakes).toBe(true);
-    expect(loadConfig({ ...baseEnv(), SECURITY_EVENT_SCOPED_WAKES: "off" }).securityEventScopedWakes).toBe(false);
-    expect(() => loadConfig({ ...baseEnv(), SECURITY_EVENT_SCOPED_WAKES: "true" })).toThrow();
-  });
-
-  it("keeps MCP both-run off unless MCP_BOTH_RUN is on, and refuses other values", () => {
-    expect(loadConfig(baseEnv()).mcpBothRun).toBe(false);
-    expect(loadConfig({ ...baseEnv(), MCP_BOTH_RUN: " On " }).mcpBothRun).toBe(true);
-    expect(loadConfig({ ...baseEnv(), MCP_BOTH_RUN: "off" }).mcpBothRun).toBe(false);
-    expect(() => loadConfig({ ...baseEnv(), MCP_BOTH_RUN: "true" })).toThrow();
-  });
 
   it.each(["49", "60001", "2.5", "bad"])("rejects an unbounded slow-request threshold %s", (value) => {
     expect(() => loadConfig({ ...baseEnv(), SLOW_REQUEST_LOG_MS: value })).toThrow();
@@ -350,7 +254,7 @@ describe("WorkOS authentication configuration", () => {
 
   it.each([["alpha", "zeros-ios-alpha"], ["production", "zeros-ios"]] as const)(
     "enables the optional %s iOS application and its scheme together", (channel, scheme) => {
-      const env = { ...baseEnv(), RAILWAY_ENVIRONMENT_NAME: channel };
+      const env = { ...baseEnv(), ...hostedTestEnv(channel), RAILWAY_ENVIRONMENT_NAME: channel };
       const enabled = loadConfig({ ...env, AUTH_IOS_CLIENT_ID: "client_phone" });
       expect([enabled.auth.iosClientId, enabled.auth.iosScheme]).toEqual(["client_phone", scheme]);
       const disabled = loadConfig({ ...env, AUTH_IOS_CLIENT_ID: " " });
@@ -363,7 +267,7 @@ describe("WorkOS authentication configuration", () => {
 
   it.each([["alpha", "zeros-android-alpha"], ["production", "zeros-android"]] as const)(
     "enables the optional %s Android application beside iOS, with an ID of its own", (channel, scheme) => {
-      const env = { ...baseEnv(), RAILWAY_ENVIRONMENT_NAME: channel, AUTH_IOS_CLIENT_ID: "client_phone" };
+      const env = { ...baseEnv(), ...hostedTestEnv(channel), RAILWAY_ENVIRONMENT_NAME: channel, AUTH_IOS_CLIENT_ID: "client_phone" };
       const enabled = loadConfig({ ...env, AUTH_ANDROID_CLIENT_ID: "client_android" });
       expect([enabled.auth.androidClientId, enabled.auth.androidScheme, enabled.auth.iosClientId]).toEqual(["client_android", scheme, "client_phone"]);
       const disabled = loadConfig({ ...env, AUTH_ANDROID_CLIENT_ID: " " });
@@ -595,10 +499,9 @@ describe("GitHub backend configuration", () => {
     });
   });
 
-  it("keeps the account GitHub connection off unless it is enabled", () => {
-    expect(loadConfig(validEnv()).github?.accountConnection).toBe(false);
-    expect(loadConfig({ ...validEnv(), GITHUB_ACCOUNT_CONNECTION_ENABLED: "false" }).github?.accountConnection).toBe(false);
-    expect(loadConfig({ ...validEnv(), GITHUB_ACCOUNT_CONNECTION_ENABLED: "true" }).github?.accountConnection).toBe(true);
+  it("enables the account connection whenever GitHub is configured", () => {
+    for (const value of [undefined, "false", "unexpected"])
+      expect(loadConfig({ ...validEnv(), GITHUB_ACCOUNT_CONNECTION_ENABLED: value }).github?.accountConnection).toBe(true);
   });
 
   it("signs with the current keyring version and keeps earlier versions for verification", () => {
@@ -641,7 +544,7 @@ describe("refresh-binding keys in official Railway deployments", () => {
       INVITE_LINK_BASE: `https://app${host}.zeros.build/invite`,
       OPS_ORIGIN: `https://ops${host}.zeros.build`,
       RAILWAY_PROJECT_ID: "project-1",
-      RAILWAY_ENVIRONMENT_NAME: name,
+      ...hostedTestEnv(name), RAILWAY_ENVIRONMENT_NAME: name,
       RAILWAY_GIT_BRANCH: name === "alpha" ? "main" : "release/1.2.3",
     };
   };
@@ -803,7 +706,7 @@ describe("Railway deployment environment isolation", () => {
           OPS_ORIGIN: opsOrigin,
           INVITE_LINK_BASE: `${appOrigin}/invite`,
           RAILWAY_PROJECT_ID: "project-1",
-          RAILWAY_ENVIRONMENT_NAME: name,
+          ...hostedTestEnv(name), RAILWAY_ENVIRONMENT_NAME: name,
           RAILWAY_GIT_BRANCH: branch,
         }),
       ).not.toThrow();
@@ -843,7 +746,7 @@ describe("Railway deployment environment isolation", () => {
       loadConfig({
         ...baseEnv(),
         RAILWAY_PROJECT_ID: "project-1",
-        RAILWAY_ENVIRONMENT_NAME: "alpha",
+        ...hostedTestEnv("alpha"), RAILWAY_ENVIRONMENT_NAME: "alpha",
         RAILWAY_GIT_BRANCH: "main",
       }),
     ).toThrow(/api-alpha/);
@@ -856,7 +759,7 @@ describe("Railway deployment environment isolation", () => {
         AUTH_AUDIENCE: "https://api-alpha.zeros.build",
         APP_ORIGIN: "https://app.zeros.build",
         RAILWAY_PROJECT_ID: "project-1",
-        RAILWAY_ENVIRONMENT_NAME: "alpha",
+        ...hostedTestEnv("alpha"), RAILWAY_ENVIRONMENT_NAME: "alpha",
         RAILWAY_GIT_BRANCH: "main",
       }),
     ).toThrow(/APP_ORIGIN must be https:\/\/app-alpha\.zeros\.build/);
@@ -869,7 +772,7 @@ describe("Railway deployment environment isolation", () => {
       APP_ORIGIN: "https://app-alpha.zeros.build",
       INVITE_LINK_BASE: "https://app-alpha.zeros.build/invite",
       RAILWAY_PROJECT_ID: "project-1",
-      RAILWAY_ENVIRONMENT_NAME: "alpha",
+      ...hostedTestEnv("alpha"), RAILWAY_ENVIRONMENT_NAME: "alpha",
       RAILWAY_GIT_BRANCH: "main",
     };
     expect(() => loadConfig(alpha)).toThrow(
@@ -886,7 +789,7 @@ describe("Railway deployment environment isolation", () => {
         ...baseEnv(),
         OPS_ORIGIN: "https://ops.zeros.build",
         RAILWAY_PROJECT_ID: "project-1",
-        RAILWAY_ENVIRONMENT_NAME: "production",
+        ...hostedTestEnv("production"), RAILWAY_ENVIRONMENT_NAME: "production",
         RAILWAY_GIT_BRANCH: "main",
       }),
     ).toThrow(/expected release\/X\.Y\.Z/);
@@ -898,7 +801,7 @@ describe("Railway deployment environment isolation", () => {
         ...baseEnv(),
         OPS_ORIGIN: "https://ops.zeros.build",
         RAILWAY_PROJECT_ID: "project-1",
-        RAILWAY_ENVIRONMENT_NAME: "production",
+        ...hostedTestEnv("production"), RAILWAY_ENVIRONMENT_NAME: "production",
       }),
     ).toThrow(/requires a Git-connected deployment/);
   });
@@ -935,39 +838,21 @@ describe("Railway deployment environment isolation", () => {
 describe("enrolled hosts", () => {
   const secret = "ab".repeat(32), dev = { ...baseEnv(), REMOTE_MACHINES_ENABLED: "on", REMOTE_DIRECTORY_SECRETS: `1:${secret}, 2:${"cd".repeat(32)}` };
 
-  it("keeps personal enrollment at its original limit until many devices are enabled", () => {
-    expect(loadConfig(dev).remoteMachines).not.toHaveProperty("manyDevices");
-    expect(loadConfig({ ...dev, MANY_DEVICES: "1" }).remoteMachines).not.toHaveProperty("manyDevices");
-    expect(loadConfig({ ...dev, REMOTE_MANY_DEVICES: "1" }).remoteMachines).toHaveProperty("manyDevices", true);
-    expect(loadConfig({ ...dev, REMOTE_MANY_DEVICES: "0" }).remoteMachines).not.toHaveProperty("manyDevices");
-  });
-
-  it("are off unless turned on, with a signing secret", () => {
+  it("uses the signing secret locally and leaves pausing to the database", () => {
     expect(loadConfig(baseEnv()).remoteMachines).toBeUndefined();
-    expect(loadConfig({ ...baseEnv(), REMOTE_DIRECTORY_SECRETS: `1:${secret}` }).remoteMachines).toBeUndefined();
     expect(loadConfig(dev).remoteMachines?.secrets.map(row => [row.sequence, row.secret.length])).toEqual([[1, 32], [2, 32]]);
-    expect(() => loadConfig({ ...dev, REMOTE_MACHINES_ENABLED: "yes" })).toThrow("REMOTE_MACHINES_ENABLED must be off, on or paused");
+    expect(loadConfig({ ...dev, REMOTE_MACHINES_ENABLED: "paused", REMOTE_MACHINES_FOR: "staff" }).remoteMachines)
+      .toEqual({ ...loadConfig(dev).remoteMachines, everyone: true, manyDevices: true });
     expect(loadConfig(dev).remoteMachines).not.toHaveProperty("paused");
-    expect(loadConfig({ ...dev, REMOTE_MACHINES_ENABLED: "Paused" }).remoteMachines).toEqual({ ...loadConfig(dev).remoteMachines, paused: true });
-  });
-
-  it("are for staff until the server says for everyone", () => {
-    for (const REMOTE_MACHINES_FOR of [undefined, "", " ", "staff"]) expect(loadConfig({ ...dev, REMOTE_MACHINES_FOR }).remoteMachines).not.toHaveProperty("everyone");
-    expect(loadConfig({ ...dev, REMOTE_MACHINES_FOR: " Everyone " }).remoteMachines).toEqual({ ...loadConfig(dev).remoteMachines, everyone: true });
-    for (const REMOTE_MACHINES_FOR of ["on", "all", "true"]) expect(() => loadConfig({ ...dev, REMOTE_MACHINES_FOR })).toThrow("REMOTE_MACHINES_FOR must be staff or everyone");
-    expect(loadConfig({ ...baseEnv(), REMOTE_MACHINES_FOR: "everyone" }).remoteMachines).toBeUndefined();
   });
 
   it.each(["alpha", "production"])("have a Relay secret of their own in %s", channel => {
-    const alpha = { ...dev, RAILWAY_ENVIRONMENT_NAME: channel }, next = "ef".repeat(32);
+    const alpha = { ...hostedTestEnv(channel), ...dev, RAILWAY_ENVIRONMENT_NAME: channel }, next = "ef".repeat(32);
     const relay = (REMOTE_RELAY_SECRET: string) => loadConfig({ ...alpha, REMOTE_RELAY_SECRET }).remoteMachines?.relaySecrets?.map(row => [row.sequence, row.secret.toString("hex")]);
     expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret }).remoteMachines?.secrets).toHaveLength(2);
-    expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret }).remoteMachines).not.toHaveProperty("countUsage");
-    const counting = { ...alpha, REMOTE_RELAY_SECRET: secret, REMOTE_USAGE_ENABLED: "on" };
-    expect(loadConfig(counting).remoteMachines).not.toHaveProperty("slowUsage");
-    expect(loadConfig({ ...counting, REMOTE_USAGE_SLOW: "on" }).remoteMachines).toHaveProperty("slowUsage", true);
-    expect(loadConfig({ ...counting, REMOTE_USAGE_ENABLED: "off", REMOTE_USAGE_SLOW: "on" }).remoteMachines).not.toHaveProperty("slowUsage");
-    expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret, REMOTE_USAGE_ENABLED: "on" }).remoteMachines).toHaveProperty("countUsage", true);
+    const counting = loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret, REMOTE_USAGE_ENABLED: "off", REMOTE_USAGE_SLOW: "on" });
+    expect(counting.remoteMachines).toHaveProperty("countUsage", true);
+    expect(counting.remoteMachines).not.toHaveProperty("slowUsage");
     expect(relay(secret)).toEqual([[1, secret]]);
     expect(relay(`1:${secret}`)).toEqual([[1, secret]]);
     // A secret taken out of use may go, the first one never: it names every account to the Relay.
@@ -981,15 +866,11 @@ describe("enrolled hosts", () => {
       expect(message).not.toContain(secret.slice(2));
     }
     expect(() => loadConfig({ ...dev, REMOTE_RELAY_SECRET: secret })).toThrow("is for Alpha and Production only");
-    // Set before the switch, neither secret does anything.
-    const without = loadConfig({ ...baseEnv(), RAILWAY_ENVIRONMENT_NAME: channel });
-    for (const REMOTE_MACHINES_ENABLED of [undefined, "", "off"])
-      expect(loadConfig({ ...alpha, REMOTE_MACHINES_ENABLED, REMOTE_RELAY_SECRET: secret })).toEqual(without);
   });
 
   it("refuse a Dev preview's GitHub proof everywhere but in one", () => {
     for (const channel of [undefined, "alpha", "production"]) for (const value of [secret, ""])
-      expect(() => loadConfig({ ...baseEnv(), ...(channel && { RAILWAY_ENVIRONMENT_NAME: channel }), ZEROS_PREVIEW_GITHUB_PROOF: value }))
+      expect(() => loadConfig({ ...baseEnv(), ...(channel && { ...hostedTestEnv(channel), RAILWAY_ENVIRONMENT_NAME: channel }), ZEROS_PREVIEW_GITHUB_PROOF: value }))
         .toThrow("ZEROS_PREVIEW_GITHUB_PROOF is for Zeros Dev previews only");
   });
 

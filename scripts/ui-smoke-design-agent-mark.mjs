@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): what an agent does
+// The new Design tab: what an agent does
 // stands at the frame it changes, and at the page's name when that is away.
 // DESIGN_AGENT_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
@@ -178,6 +178,6 @@ export async function runDesignAgentMarkSmoke({ page, check }) {
 
   await open("");
   await send({ file: "home.html" });
-  await expect(page.locator("[data-design-agent-activity-label]")).toBeVisible();
-  check("without the staff switch the message at the canvas' edge stays", await page.locator("[data-design-agent-mark]").count() === 0);
+  await expect(inFrame("home.html")).toBeVisible();
+  check("The mark belongs to its frame without an opt-in too", await page.locator("[data-design-agent-activity-label]").count() === 0);
 }

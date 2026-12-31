@@ -145,6 +145,6 @@ final class ComposerFieldTests: SessionAsksCase {
         XCTAssertGreaterThan(right, middle)
         XCTAssertLessThan(max(middle - left, right - middle), radius * 4 / 5)
         press(more)
-        XCTAssertTrue(app.buttons["Allow for this chat"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Allow all commands in this chat"].waitForExistence(timeout: 5))
     }
 }

@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): the warnings of the
+// The new Design tab: the warnings of the
 // page are away until a person asks for them with ⌘K.
 // DESIGN_WARNING_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
@@ -117,7 +117,10 @@ export async function runDesignWarningsSmoke({ page, check }) {
   check("an open style card makes way for the list and comes back", true, String(alone));
   check("asked again, they are away", true);
 
-  await page.goto(`${origin}/${HARNESS}?panelClosed&warnings`, { waitUntil: "networkidle" });
+  await page.goto(`${origin}/${HARNESS}?panelClosed&palette&warnings`, { waitUntil: "networkidle" });
   await page.locator("[data-design-canvas-viewport]").waitFor();
-  check("with the switch off the dot at the panel's button says it, as before", await page.locator("[data-design-page-findings]").count() === 1);
+  await expect(page.locator("[data-design-page-findings]")).toHaveCount(0);
+  await ask("Show the warnings");
+  await expect(card.getByText("1 error and 6 warnings")).toBeVisible();
+  check("Warnings are available on request without an opt-in", true);
 }

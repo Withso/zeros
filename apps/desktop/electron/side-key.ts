@@ -7,6 +7,10 @@ type Key = Pick<Input, "type" | "key" | "code" | "meta" | "control" | "alt" | "s
 const SIDE_COMMANDS = ["toggle-sidebar", "toggle-right-panel", "toggle-both-sides", "search-text"] as const;
 export type SideCommand = (typeof SIDE_COMMANDS)[number];
 
+/** The main process can't read the keyboard layout, so a press that types no Latin letter goes by its place on the keyboard. */
+export const inputPress = <K extends Pick<Input, "key" | "code">>(input: K) =>
+  ({ ...input, layoutKey: isLatinLetter(input.key) ? input.key : input.code.replace(/^Key/, "") });
+
 /** The keys that show and hide Zeros' sides, and the one that searches the files (standard ones with Control in place of
  *  Command elsewhere). Only the press counts: while a key is held, its repeats would open and close a side again and
  *  again. `inMenuBar`: the menu bar runs the key where the window doesn't see it. */
@@ -16,8 +20,7 @@ export function sideKey(
   states: ShortcutStates = shortcutStates(),
 ): { command: SideCommand; held: boolean; inMenuBar: boolean } | null {
   if (input.type !== "keyDown") return null;
-  // The main process can't read the keyboard layout, so a press that types no Latin letter goes by its place on the keyboard.
-  const press = { ...input, layoutKey: isLatinLetter(input.key) ? input.key : input.code.replace(/^Key/, "") };
+  const press = inputPress(input);
   const elsewhere = { ...press, meta: input.control, control: input.meta };
   const command = SIDE_COMMANDS.find((id) => {
     const { now } = states.get(id)!;

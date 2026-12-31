@@ -278,6 +278,7 @@ public fun ZerosMenuItem(
     note: String? = null,
     value: String? = null,
     isDanger: Boolean = false,
+    wrap: Boolean = false,
     content: (@Composable () -> Unit)? =
         icon?.let { { MenuIcon(it, menuColor(isEnabled, isDanger, ZerosColors.fg2)) } },
 ) {
@@ -299,6 +300,7 @@ public fun ZerosMenuItem(
         isEnabled = isEnabled,
         note = note,
         value = value,
+        wrap = wrap,
         start = content,
         end =
             when {
@@ -382,10 +384,11 @@ private fun MenuRow(
     label: String? = null,
     note: String? = null,
     value: String? = null,
+    wrap: Boolean = false,
     start: (@Composable () -> Unit)? = null,
     end: (@Composable () -> Unit)? = null,
 ) {
-    val isLarge = LocalDensity.current.fontScale >= 1.5f
+    val multiline = wrap || LocalDensity.current.fontScale >= 1.5f
     val touches = remember { MutableInteractionSource() }
     val isFocused by touches.collectIsFocusedAsState()
     SelectableDropdownMenuItem(
@@ -408,7 +411,7 @@ private fun MenuRow(
                 }
                 // Two chosen rows stay two shapes.
                 .padding(vertical = 1.dp)
-                .then(if (isLarge) Modifier else Modifier.height(if (note == null) 42.dp else 52.dp)),
+                .then(if (multiline) Modifier else Modifier.height(if (note == null) 42.dp else 52.dp)),
         enabled = isEnabled,
         colors =
             MenuDefaults.selectableItemColors(
@@ -416,12 +419,12 @@ private fun MenuRow(
                 disabledContainerColor = Color.Transparent,
                 selectedContainerColor = ZerosColors.border2,
             ),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = if (isLarge) 8.dp else 0.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = if (multiline) 8.dp else 0.dp),
         interactionSource = touches,
         text = {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 start?.invoke()
-                val lines = if (isLarge) Int.MAX_VALUE else 1
+                val lines = if (multiline) Int.MAX_VALUE else 1
                 Column(Modifier.weight(1f)) {
                     Text(text, color = color, overflow = TextOverflow.Ellipsis, maxLines = lines, style = style)
                     if (note != null) {

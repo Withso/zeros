@@ -20,6 +20,13 @@ const workspace = (id: string) => ({ id, path: `/repo/${id}` }) as Workspace;
 const signal = (patch: Partial<SidebarWorkspaceSignal>): SidebarWorkspaceSignal => ({ ...NO_SIGNAL, ...patch });
 
 describe("the Dock badge count", () => {
+  it("counts Done and Failed once each, excluding machine and setup failures", () => {
+    const rows = ["done", "failed", "cloud", "setup"].map(workspace);
+    expect(dockBadgeCount(rows, ({ id }) => signal({
+      unread: id === "done" ? true : "failed", setupFailed: id === "setup", cloudError: id === "cloud",
+    }))).toBe(2);
+  });
+
   it("counts one per workspace that reads Done or waits on you, Local and cloud alike", () => {
     const signals: Record<string, SidebarWorkspaceSignal> = {
       done: signal({ unread: true }),

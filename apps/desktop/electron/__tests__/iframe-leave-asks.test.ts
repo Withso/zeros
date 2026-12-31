@@ -102,13 +102,14 @@ function setup() {
   mainFrame.framesInSubtree = [mainFrame, a.frame, b.frame];
   // In main.ts's order: a closing window answers before any tab is asked.
   closePastPageQuestions(win as never);
-  registerIframePickerCommands({ mainWindow: win as never });
+  const sent: string[] = [];
+  registerIframePickerCommands({ mainWindow: win as never, onSend: (name) => sent.push(name) });
   for (const page of [a, b])
     contents.emit("did-frame-navigate", {}, page.frame.url, 200, "", false, 1, page.routingId);
   const owned = { sender: contents, senderFrame: mainFrame };
   const control = (args: Record<string, unknown>, event: unknown = owned) =>
     main.commands.get("browser:control-iframe")!({ frameName: A, ...args }, event);
-  return { a, b, win, contents, control, mainFrame };
+  return { a, b, win, contents, control, mainFrame, sent };
 }
 const cards = () =>
   vi.mocked(emitEvent).mock.calls.filter(([name]) => name === "browser-frame-leave").map(([, payload]) => payload);
@@ -250,4 +251,29 @@ it("takes Leave and closing a tab only from the app's own page", async () => {
   ]) expect(await control(request, page)).toMatchObject({ ok: false });
   expect(a.gone).toEqual([]);
   expect(cards()).toEqual([]);
+});
+
+describe("where the person sends a tab", () => {
+  it.each([
+    [{ action: "reload" }],
+    [{ action: "back" }],
+    [{ action: "forward" }],
+    [{ action: "form" }],
+    [{ action: "navigate", url: "https://shop.example/" }],
+  ])("is told for %o, also when the page crashed", async (request) => {
+    const { control, sent, mainFrame } = setup();
+    await control(request);
+    expect(sent).toEqual([A]);
+    mainFrame.framesInSubtree = [mainFrame];
+    expect(await control(request)).toMatchObject({ ok: false });
+    expect(sent).toEqual([A, A]);
+  });
+
+  it("isn't for a stop, a close, a renewed preview, or anybody but the window", async () => {
+    const { control, sent, contents } = setup();
+    for (const request of [{ action: "stop" }, { action: "close" }, { action: "replace", url: "https://a.example/" }]) void control(request);
+    await settle();
+    await control({ action: "reload" }, { sender: contents, senderFrame: {} });
+    expect(sent).toEqual([]);
+  });
 });

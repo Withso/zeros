@@ -8,7 +8,6 @@ import path from "node:path";
 import { afterAll, vi } from "vitest";
 
 delete process.env.ZEROS_LOCAL_DEVELOPMENT;
-delete process.env.ZEROS_DRIVE_ENABLED;
 
 // Why this exists: several renderer modules now under test transitively import
 // `@pierre/diffs` (the agent EditCard via apps/desktop/src/renderer/features/agent/renderers/tool-edit.tsx;

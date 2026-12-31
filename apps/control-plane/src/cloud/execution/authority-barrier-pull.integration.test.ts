@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureOrganizationPlans } from "../../db-context.js";
 import { crossBoundary, withPlanOperator } from "../../test-organization-plan.js";
 import { withSystemTx } from "../../db.js";
 import { AUTHORITY_BARRIER_MS, AuthorityBarrier } from "./authority-barrier.js";
@@ -24,7 +23,7 @@ database("pull-driven authority barrier", () => {
     pull = new AuthorityPull(pool, barrier);
     scans = vi.spyOn(barrier, "tick");
   });
-  afterEach(async () => { configureOrganizationPlans(pool, false); vi.useRealTimers(); vi.restoreAllMocks(); await barrier?.close(); await f?.close(); });
+  afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); await barrier?.close(); await f?.close(); });
   afterAll(() => pool.end());
 
   const ask = (boot = f.boot, contextIds: string[] = []) => pull.reply(f.token, boot, { acked: "0", contextIds });
@@ -50,7 +49,6 @@ database("pull-driven authority barrier", () => {
     "SELECT 1 FROM cloud_v2_authority_rechecks WHERE workspace_id=$1 AND at<=clock_timestamp()", [f.workspace.id])).rowCount;
 
   it("keeps the single existing join check and adds no ordering checks without an assignment", async () => {
-    configureOrganizationPlans(pool, true);
     await recheck();
     expect(await due()).toBe(0);
     await withSystemTx(pool, tx => tx.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [f.organizationId, f.outsider.id]));
@@ -63,7 +61,6 @@ database("pull-driven authority barrier", () => {
   });
 
   it("only adds ordering rechecks with a plan and lets a turn finish through an upgrade and a join", async () => {
-    configureOrganizationPlans(pool, true);
     const role = (role: string) => withSystemTx(pool, tx => tx.query(
       "UPDATE organization_members SET role=$3 WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.admin.id, role]));
     await recheck();
@@ -90,7 +87,6 @@ database("pull-driven authority barrier", () => {
   });
 
   it("records both plan boundaries at issuance and maintenance, then uses the normal revocation path", async () => {
-    configureOrganizationPlans(pool, true);
     const change = (sql: string) => withPlanOperator(pool, f.creator.id, client => client.query(sql, [f.organizationId]));
     await change(`INSERT INTO organization_plans(org_id,plan,valid_from,valid_until)
       VALUES($1,'pro',now()+interval '1 minute',now()+interval '2 minutes')`);
@@ -109,7 +105,6 @@ database("pull-driven authority barrier", () => {
   });
 
   it.each(["downgrade", "expiry"])("ends the creator's own turn through the existing Hold check on %s", async cause => {
-    configureOrganizationPlans(pool, true);
     await assign("pro");
     await f.login(f.viewer);
     await withSystemTx(pool, async tx => {

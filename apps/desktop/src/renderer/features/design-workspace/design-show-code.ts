@@ -27,7 +27,7 @@ export interface DesignCodeTarget {
   style?: { property: string; authored: DesignRuntimeAuthoredStyle };
 }
 
-/** Null while the older tab shows, or where no file can be opened. */
+/** Null where no file can be opened. */
 export const DesignShowCodeContext = createContext<((target: DesignCodeTarget) => void) | null>(null);
 
 /** A file that takes longer opens without waiting for its line. */

@@ -12,7 +12,7 @@ import { getLoginShellPath } from "../../agents/adapters/shared/login-shell-path
 import { withWorkspaceMutation } from "../mutation-lock";
 import { beginWorkspaceLifecycle, worktreesRoot } from "../state";
 import { migrateWorktreesToNewRoot, reconcileInterruptedWorkspaceLifecycles } from "../worktree";
-import { around, checkout, common, early, git, indexOf, leftovers, refresh, repoRoot, sameSecond, second, untrusted, withoutChangeTime, workdir } from "./index-refresh-checkout";
+import { around, checkout, checkouts, common, early, git, indexOf, leftovers, refresh, repoRoot, sameSecond, second, untrusted, withoutChangeTime, workdir } from "./index-refresh-checkout";
 import { sleep } from "./lfs-server";
 
 vi.mock("../../agents/adapters/shared/login-shell-path", () => ({ getLoginShellPath: vi.fn(async () => "") }));
@@ -61,7 +61,7 @@ describe("every way to make a workspace", () => {
   });
 
   it("many at once take turns", async () => {
-    const folders = await Promise.all(["a", "b", "c", "d"].map(name => checkout(name)));
+    const folders = await checkouts("a", "b", "c", "d");
     const real = gitCommands.runGit;
     let now = 0, most = 0, ran = 0;
     vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, options) => {
@@ -224,7 +224,7 @@ describe("what a person or an agent does meanwhile", () => {
   });
 
   it("add and commit over and over from the start: nothing fails and nothing is lost", async () => {
-    const until = Date.now() + 4_000, folders = await Promise.all(["a", "b", "c"].map(name => checkout(name)));
+    const until = Date.now() + 4_000, folders = await checkouts("a", "b", "c");
     for (const [at, folder] of folders.entries()) refreshIndexLater(String(at), folder);
     const counts = await Promise.all(folders.map(async (folder, at) => {
       let made = 0;
@@ -342,7 +342,7 @@ describe("an early end leaves nothing behind", () => {
       asked.push(path.basename(cwd));
       try { return await real(cwd, ["cat-file", "--batch"], { signal: options!.signal, timeoutMs: 60_000 }); } finally { ended = true; }
     });
-    const [one, two, three] = await Promise.all(["one", "two", "three"].map(name => checkout(name)));
+    const [one, two, three] = await checkouts("one", "two", "three");
     refreshIndexLater("one", one!);
     await vi.waitFor(() => expect(asked).toEqual(["one"]), { timeout: 5_000 });
     refreshIndexLater("two", two!);
@@ -372,7 +372,7 @@ describe("an early end leaves nothing behind", () => {
   });
 
   it("a workspace that waits for its turn is stopped at once, and the next one still gets its turn", async () => {
-    const [a, b, c] = await Promise.all(["a", "b", "c"].map(name => checkout(name)));
+    const [a, b, c] = await checkouts("a", "b", "c");
     const real = gitCommands.runGit;
     let release!: () => void, first = true;
     const holding = new Promise<void>(resolve => { release = resolve; });

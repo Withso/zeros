@@ -45,3 +45,13 @@ it.runIf(process.platform === "linux")("raises only a lower score and still runs
   }
   expect(run(join(root, "missing"))).toBe("a $name; *");
 });
+
+it.runIf(process.platform === "linux").each([true, false])("joins its group before the program starts, and starts it all the same without (group there: %s)", there => {
+  const group = mkdtempSync(join(realpathSync(tmpdir()), "a 'group' "));
+  onTestFinished(() => rmSync(group, { recursive: true, force: true }));
+  if (!there) rmSync(group, { recursive: true });
+  const [shell, args] = linuxWorkload("/bin/sh", ["-c", "cat \"$1/cgroup.procs\" 2>/dev/null; cat /proc/self/oom_score_adj; printf %s \"$2\"", "x", group, "a $name; *"], undefined, group);
+  expect(execFileSync(shell, args, { encoding: "utf8" })).toBe(`${there ? 0 : ""}${Math.max(800, Number(readFileSync("/proc/self/oom_score_adj", "utf8")))}\na $name; *`);
+  // Without a group its command line stays as it was.
+  expect(linuxWorkload("/bin/true", ["a"])[1].slice(-3)).toEqual(["sh", "/bin/true", "a"]);
+});

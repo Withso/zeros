@@ -98,6 +98,7 @@ describe("a remote host's Codex sandbox", () => {
       const { thread, turn: params } = await turn(true, mode);
       expect(thread.permissions).toBe(profile);
       expect(params.permissions).toBe(profile);
+      if (mode === "full-access") expect([thread.approvalPolicy, params.approvalPolicy]).toEqual(["never", "never"]);
     });
 
   it("runs Full access as in Local for a person who chose it, but keeps the Git login it was given", async () => {

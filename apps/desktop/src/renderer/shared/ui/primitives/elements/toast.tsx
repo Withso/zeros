@@ -73,6 +73,7 @@ export interface ToastAction {
 export interface ToastCardProps {
   id: string | number;
   message: React.ReactNode;
+  aboveComposer?: boolean;
   variant: ToastVariant;
   /** Optional secondary line — small muted text below the headline. */
   description?: React.ReactNode;
@@ -115,6 +116,7 @@ const VARIANT_ICON_TONE: Record<Exclude<ToastVariant, "default">, string> = {
 export function ToastCard({
   id,
   message,
+  aboveComposer,
   variant,
   description,
   action,
@@ -146,6 +148,7 @@ export function ToastCard({
 
   return (
     <div
+      data-above-composer={aboveComposer || undefined}
       className={cn(
         "border-border2 text-fg1 relative flex w-90 items-start gap-2.5 border p-3 shadow-[var(--shadow-dropdown)]",
         FLOATING_SURFACE,
@@ -206,6 +209,7 @@ export function ToastCard({
 }
 
 interface ToastOptions {
+  aboveComposer?: boolean;
   description?: React.ReactNode;
   /** Override the default duration (ms). Set Infinity to require user dismiss. */
   duration?: number;
@@ -237,6 +241,7 @@ function emit(
       <ToastCard
         id={id}
         message={message}
+        aboveComposer={opts?.aboveComposer}
         variant={variant}
         description={opts?.description}
         action={opts?.action}
@@ -356,7 +361,7 @@ export function Toaster() {
       gap={10}
       visibleToasts={3}
       // Its stylesheet brings the system's font.
-      className="!font-sans"
+      className="!font-sans has-[[data-above-composer]]:!bottom-36"
       // We render custom JSX; suppress sonner's default chrome so our
       // card is the ONLY visual.
       toastOptions={{

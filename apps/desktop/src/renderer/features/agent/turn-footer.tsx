@@ -64,10 +64,13 @@ import {
 import { useCachedRead } from "@/renderer/state/use-cached-read";
 import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { partitionTurn } from "./turn-partition";
+import type { RemoteInterruption } from "../../platform/bridge/remote-transcripts";
+import { RemoteInterruptionNotice } from "../remote-hosts/remote-interruption";
 import { AgentNoticeText } from "./agent-notice";
 import { LimitAwareFailureCard } from "./limit-aware-failure-card";
 import { ContextFullCard } from "./context-full-card";
-import { turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
+import { LOCAL_INTERRUPTION_PREFIX } from "../../../../shared/turn-failure";
+import { latestTerminalNotice, turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
 import { openCodeCommandCompletionLabel } from "./transcript-notices";
 import { useSessionsStore } from "./sessions-store";
 import { latestForkableTurn, turnInFlight } from "./fork-chat-tab";
@@ -501,7 +504,7 @@ interface TurnFooterProps {
    * turn metadata, reads nothing, and is inert. */
   provisional?: boolean;
   folder?: string | null;
-  recordedSummary?: TurnSummary;
+  recordedSummary?: TurnSummary & { remoteInterruption?: RemoteInterruption };
   /** Archived/missing workspaces expose saved metadata and copy only. */
   readOnly?: boolean;
   /** In a chat that is read-only here: this person may take this turn back on the computer it runs on, which keeps no picture of the files. */
@@ -815,8 +818,12 @@ export const TurnFooter = memo(function TurnFooter({
   const files = readOnly ? [] : turnFooterFiles(turn);
   const additions = files.reduce((sum, file) => sum + file.additions, 0);
   const deletions = files.reduce((sum, file) => sum + file.deletions, 0);
+  const recovered = turnFailureRecovered(events, turnId);
+  const localInterruption = !live && !recovered && (failure || !isLastTurn) &&
+    latestTerminalNotice(events, turnId)?.id.startsWith(LOCAL_INTERRUPTION_PREFIX);
   const cardFailure = turnFailureForCard({
-    events,
+    // A reconnect can load the startup notice while this window already shows the failure.
+    events: localInterruption && failure ? [] : events,
     turnId,
     fallback: failure,
     provider,
@@ -838,12 +845,14 @@ export const TurnFooter = memo(function TurnFooter({
   // The worker can cancel the provider call during sleep while preserving the review.
   const parkedCancellation = isInterruptedTurn(footerTurn, fallbackStopReason) &&
     presentation?.source !== "stop" && readParkedCloudPlan(folder ?? null, events);
-  const statusLabel = parkedCancellation ? null : turnFooterStatusLabel(
+  const interruption = recordedSummary?.remoteInterruption;
+  const remote = interruption && parseRemoteScopedId(chatId);
+  const statusLabel = remote || parkedCancellation ? null : turnFooterStatusLabel(
     footerTurn,
     fallbackStopReason,
-    fallbackStatusLabel ?? settledFailure.label,
+    fallbackStatusLabel ?? (localInterruption && settledFailure.label ? "AGENT STOPPED" : settledFailure.label),
     retrying,
-    turnFailureRecovered(events, turnId),
+    recovered,
   );
   // Cursor Local continues its own saved turn (resumeTurn) when Retry
   // follows a turn that already did work; other providers resend.
@@ -860,7 +869,11 @@ export const TurnFooter = memo(function TurnFooter({
       : null;
   const footer = (
     <>
-      {settledFailure.card && !contextFull && (
+      {remote && interruption && (
+        <RemoteInterruptionNotice key={turnId} chatId={chatId} turnId={turnId} target={remote} interruption={interruption}
+          provider={provider} active={surfaceActive && !provisional} last={!!isLastTurn} />
+      )}
+      {!remote && settledFailure.card && !contextFull && (
         <LimitAwareFailureCard
           resumeChatId={isLastTurn ? chatId : undefined}
           failure={settledFailure.card}

@@ -86,6 +86,10 @@ export function latestTerminalNotice(events: readonly AgentMessage[], turnId: st
   }
 }
 
+export function isBackgroundFailure(notice: AgentErrorNoticeMessage | undefined): boolean {
+  return notice?.code === "claude-background-failed" || notice?.code === "claude-background-transport-closed";
+}
+
 export function legacyTerminalProse(events: readonly AgentMessage[], terminal: AgentErrorNoticeMessage): AgentTextMessage | undefined {
   // Current translators keep diagnostic text in explicit notice records.
   if (terminal.rawMessage !== undefined) return undefined;
@@ -136,25 +140,8 @@ export function turnFailureForCard(input: {
     input.status === "cancelled"
   )
     return null;
-  let notice: Extract<AgentMessage, { kind: "error_notice" }> | undefined;
-  for (let i = input.events.length - 1; i >= 0; i--) {
-    const event = input.events[i];
-    if (
-      event.kind === "error_notice" &&
-      !event.parentToolId &&
-      event.code === "claude-background-recovered" &&
-      (!event.turnFailure || event.turnFailure.turnId === input.turnId)
-    )
-      return null;
-    if (isTurnFailureNotice(event, input.turnId)) {
-      notice = event;
-      break;
-    }
-  }
-  const backgroundFailure =
-    notice?.code === "claude-background-failed" ||
-    notice?.code === "claude-background-transport-closed";
-  if (input.status === "completed" && !backgroundFailure) return null;
+  const notice = latestTerminalNotice(input.events, input.turnId);
+  if (input.status === "completed" && !isBackgroundFailure(notice)) return null;
   const fallback = input.fallback ?? input.recoveryFailure;
   const ownAccount = !notice && !input.fallback && input.recoveryFailure?.ownAccount === true;
   // A refused message's own failure keeps its cloud evidence (Creator pays: whose login is missing).

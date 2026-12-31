@@ -6,7 +6,6 @@ import { createRemoteAgentRoutes } from "./remote-agent-routes.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { readStaffSnapshot } from "../compare-staff-pro.js";
 import { compareStaffPro } from "../staff-pro-comparison.js";
-import { configureOrganizationPlans } from "../db-context.js";
 import { withPlanOperator } from "../test-organization-plan.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { withSystemTx, withUserTx } from "../db.js";
@@ -23,7 +22,7 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
   let pool: pg.Pool;
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 4 }); });
   afterAll(() => pool.end());
-  beforeEach(async () => { await resetMigratedTestDatabase(pool); configureOrganizationPlans(pool, false); });
+  beforeEach(async () => { await resetMigratedTestDatabase(pool); });
 
   async function setup(provider: "claude" | "cursor" | "codex" = "claude") {
     const { userId, organizationId } = await seedCredentialOwner(pool);
@@ -62,27 +61,25 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
     return { deps, owner, approval, privateKey, scope, run, service, material, input, approve, request, advance: () => { now += 300_000; } };
   }
 
-  it("keeps the account path with plans off and respects the selected organization's own Cloud gate with them on", async () => {
+  it("respects the selected organization's own Cloud gate", async () => {
     const w = await setup();
+    expect(await w.approve()).not.toBeNull();
     await withPlanOperator(pool, w.owner.id, tx => tx.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'free')",
       [w.approval.organizationId]));
-    expect(await w.approve()).not.toBeNull();
-    configureOrganizationPlans(pool, true);
     await seedCredentialOwner(pool, { ownerUserId: w.owner.id });
     expect(await w.approve()).toBeNull();
     await withPlanOperator(pool, w.owner.id, tx => tx.query("DELETE FROM organization_plans WHERE org_id=$1", [w.approval.organizationId]));
     expect(await w.approve()).not.toBeNull();
   });
 
-  it("with plans on requires staff and Cloud in any active membership, rechecking both before work", async () => {
+  it("requires staff and Cloud in any active membership, rechecking both before work", async () => {
     const w = await setup();
     const { id } = w.owner;
     const other = await seedCredentialOwner(pool, { ownerUserId: id });
     await pool.query("DELETE FROM account_entitlements WHERE user_id=$1", [id]);
     await pool.query("UPDATE staff_pro_benefits SET revoked_at=now() WHERE user_id=$1", [id]);
-    await withPlanOperator(pool, id, tx => tx.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'internal')", [other.organizationId]));
     expect(await w.approve()).toBeNull();
-    configureOrganizationPlans(pool, true);
+    await withPlanOperator(pool, id, tx => tx.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'internal')", [other.organizationId]));
     const grant = await w.approve();
     expect(grant).not.toBeNull();
     expect((await grant!.execute(w.request(grant!.id))).ok).toBe(true);
@@ -96,7 +93,6 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
   });
 
   it("predicts actual preview approvals after staff Pro ends, including a member on Hold", async () => {
-    configureOrganizationPlans(pool, true);
     const people = [await setup(), await setup(), await setup(), await setup(), await setup()];
     const ids = people.map(p => p.owner.id);
     // Keep each selected organization unchanged. Only the first three have a place in Lite.

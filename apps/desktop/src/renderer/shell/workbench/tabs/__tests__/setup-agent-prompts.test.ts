@@ -8,12 +8,14 @@ import type { Workspace, WorkspaceSetupInfo } from "../../../../platform/git";
 const fx = vi.hoisted(() => ({
   info: null as WorkspaceSetupInfo | null,
   dispatch: vi.fn(),
+  run: vi.fn(),
   state: { chats: [{ id: "chat-1", kind: "chat" as const }], activeChatId: "chat-1" as string | null },
   toast: { info: vi.fn(), error: vi.fn(), success: vi.fn() },
 }));
 vi.mock("../../../../platform/git", async (original) => ({
   ...(await original<typeof import("../../../../platform/git")>()),
   workspaceSetupInfo: async () => fx.info,
+  workspaceRerunSetup: fx.run,
 }));
 vi.mock("../../../../state/store", () => ({
   useWorkspaceDispatch: () => fx.dispatch,
@@ -99,6 +101,19 @@ describe("Setup tab agent buttons", () => {
   };
   const button = (name: string) => [...container.querySelectorAll("button")].find((b) => b.textContent === name);
   const appended = () => fx.dispatch.mock.calls.map(([action]) => action).filter((a) => a.type === "ENQUEUE_COMPOSER_APPEND");
+
+  it("uses the restore id only while the offer stands and refreshes a stale click quietly", async () => {
+    fx.run.mockResolvedValueOnce({ ok: false, hasCommand: false }).mockResolvedValueOnce({ ok: true, hasCommand: true });
+    fx.toast.error.mockClear();
+    const info = { hasCommand: true, command: "make deps", log: "", truncated: false };
+    await render({ ...info, state: null, setupRestoreId: "restored" });
+    fx.info = { ...info, state: "passed" };
+    await act(async () => button("Run setup again")!.click());
+    expect(fx.run.mock.calls[0]![0].setupRestoreId).toBe("restored");
+    expect(fx.toast.error).not.toHaveBeenCalled();
+    await act(async () => button("Run setup again")!.click());
+    expect(fx.run.mock.calls[1]![0].setupRestoreId).toBeUndefined();
+  });
 
   it("keeps the ordinary Run setup button reachable for the permission tooltip", async () => {
     await render({ hasCommand: true, command: null, state: null, log: "", truncated: false, blocked: "Needs permission" });

@@ -11,6 +11,7 @@ import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { useComposerEditor, type ComposerEditorApi } from "../../features/agent/composer-editor";
 import { beginningOf, useComputerSources } from "../../features/remote-hosts/computer-sources";
 import { agentReason, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, shownModel, shownModes, uncheckedAgents, useAgentsAskedAgain, useOwnModels } from "../../features/remote-hosts/offered-agents";
+import { useRemoteCommandFilter } from "../../features/remote-hosts/use-remote-chat-agent";
 import { remoteBox } from "../../features/remote-hosts/letters-only";
 import { agentForNewChat, startChoice } from "../../features/remote-hosts/new-remote-chat";
 import { offlineLine, refusalText, TOO_LONG } from "../../features/remote-hosts/remote-chat-words";
@@ -146,9 +147,10 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   useEffect(() => active ? showCreate(scope) : undefined, [active, scope]);
   const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef<(hold: boolean) => void>(NOTHING);
   const openGithubSettings = useOpenGithubSettings();
+  const offersCommand = useRemoteCommandFilter(agent?.provider ?? "");
   const composer = useComposerEditor({
-    agentId: agent?.provider ?? null, agentName: null, agentSupportsImage: false, modelId: null, cwd: null, originUrl: null, availableCommands: NO_COMMANDS,
-    attachmentImagesActive: active, sourceFilesOpen: false, suggestionPlacement: "caret", ...remoteBox(takesFiles, true), stageIntoContextGraph: false, forComputer: true, portableAttachmentSources: true,
+    agentId: agent?.provider ?? null, agentName: null, agentSupportsImage: false, modelId: null, cwd: null, originUrl: null, availableCommands: NO_COMMANDS, offersCommand,
+    attachmentImagesActive: active, sourceFilesOpen: false, suggestionPlacement: "caret", ...remoteBox(takesFiles, "create"), stageIntoContextGraph: false, forComputer: true, portableAttachmentSources: true,
     onOpenAttachment: preview.open,
     placeholder: "What do you want to work on?",
     onSubmit: () => submitRef.current(false),

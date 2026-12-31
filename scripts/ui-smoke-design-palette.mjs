@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// ⌘K over the new Design tab (a staff switch, off by default): the commands
+// ⌘K over the new Design tab: the commands
 // that fit the selection, and every frame and layer by name, on any page.
 // DESIGN_PALETTE_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";

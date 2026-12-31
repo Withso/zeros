@@ -112,7 +112,7 @@ it("bundles every runtime entry point from the staged source alone, so the Docke
   // specifier stays external here; @zeros/protocol is workspace source and must resolve inside the staged copy.
   const repository = resolve(import.meta.dirname, "../.."), root = await mkdtemp(join(tmpdir(), "cloud-worker-package-")); roots.push(root);
   const staged = join(root, "staged");
-  const tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: repository, encoding: "utf8" }).split("\0");
+  const tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: repository, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0");
   await stageRuntimeSource(repository, staged, tracked);
   const protocol = JSON.parse(await readFile(join(staged, "packages/protocol/package.json"), "utf8")) as { exports: Record<string, string | Record<string, string>> };
   const stagedOnly: Plugin = { name: "staged-runtime-source", setup(bundle) {

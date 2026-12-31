@@ -77,6 +77,10 @@ export interface TerminalSession {
   engineInstanceId?: string;
   /** Made so that a shell is ready, and not shown to anybody yet. Persisted: it's still the first one after a restart. */
   unopened?: boolean;
+  /** Where its shell runs when that isn't `folder`: this Mac, for a workspace that is somewhere else. */
+  cwd?: string;
+  /** Runtime-only, until its first view: it runs already, or did. `output`: what is known of it, for one that is gone. */
+  adopting?: { output: string; gone?: true };
   /** True once the user renames this terminal (via terminal panel's terminal
    *  dropdown). A renamed terminal KEEPS its title — renumberFolder skips it
    *  (like run terminals) so a later create/delete doesn't overwrite the custom
@@ -126,6 +130,10 @@ interface TerminalStoreState {
     allEngineIds: string[],
     engineInstanceId?: string,
   ): void;
+  /** Takes in a terminal that started with a command, which no list had shown so far. Its first view attaches to it. */
+  adoptSession(folder: string, session: Required<Pick<TerminalSession, "id" | "adopting">> & Pick<TerminalSession, "cwd">): TerminalSession;
+  /** That view found it, or showed what was left. */
+  adopted(id: string): void;
   renameSession(id: string, title: string): void;
   markExited(id: string): void;
   markAlive(id: string): void;
@@ -251,6 +259,7 @@ function loadPersistedSessions(): PersistedSessions {
           renamed:
             (s as { renamed?: unknown }).renamed === true ? true : undefined,
           unopened: (s as { unopened?: unknown }).unopened === true ? true : undefined,
+          cwd: typeof (s as { cwd?: unknown }).cwd === "string" ? (s as { cwd: string }).cwd : undefined,
         }))
         .filter((s) => s.id && s.folder)
         // Drop PRE-EXISTING persisted run sessions (written before run
@@ -280,7 +289,8 @@ function persistSessions(state: {
         // relaunch mount a session whose PTY no longer existed, spawning a
         // plain shell under the deterministic run id.
         // A paired computer's shells are listed by it, under its own names.
-        sessions: state.sessions.filter((s) => !isRunSessionId(s.id) && !isRemoteDestinationValue(s.folder)),
+        sessions: state.sessions.filter((s) => !isRunSessionId(s.id) && !(isRemoteDestinationValue(s.folder) && !s.cwd))
+          .map(({ adopting: _adopting, ...session }) => session),
         activeTerminalTabByFolder: parseTerminalSelections(
           Object.fromEntries(Object.entries(state.activeTerminalTabByFolder).filter(([folder]) => !isRemoteDestinationValue(folder))),
         ),
@@ -486,6 +496,27 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
     return stored ?? session;
   },
 
+  adoptSession(folder, { id, cwd, adopting }) {
+    const existing = get().sessions.find((session) => session.id === id);
+    if (existing) return existing;
+    set((s) => {
+      // The person's first terminal is number one, also where another waits unseen.
+      const [ready, ...others] = s.sessions.filter((session) => session.folder === folder);
+      const createdAt = ready?.unopened && !others.length ? ready.createdAt - 1 : Date.now();
+      const session: TerminalSession = { id, folder, title: "Terminal", createdAt, alive: true, agentId: null, adopting, ...(cwd && cwd !== folder && { cwd }) };
+      const sessions = renumberFolder([...s.sessions, session], folder);
+      persistSessions({ sessions, activeTerminalTabByFolder: s.activeTerminalTabByFolder });
+      return { sessions };
+    });
+    recordWorkspaceActivity(folder);
+    return get().sessions.find((session) => session.id === id)!;
+  },
+
+  adopted(id) {
+    set((s) => s.sessions.some((session) => session.id === id && session.adopting)
+      ? { sessions: s.sessions.map((session) => session.id === id ? { ...session, adopting: undefined } : session) } : s);
+  },
+
   syncEngineTerminals(folder, folderTerminals, allEngineIds, engineInstanceId) {
     // Both Personal and organization Local folders keep remove-on-vanish.
     const engine = parseCloudWorkspaceKey(folder) ? engineInstanceId : undefined;
@@ -682,6 +713,13 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
   },
 }));
 
+const clearedListeners = new Set<(wasRemoved: (folder: string) => boolean) => void>();
+/** Hears about folders whose terminals end with them, for those that no list shows. */
+export function onTerminalFoldersCleared(listener: (wasRemoved: (folder: string) => boolean) => void): () => void {
+  clearedListeners.add(listener);
+  return () => { clearedListeners.delete(listener); };
+}
+
 /** Remove terminal sessions and selected sub-tabs with deleted workspace
  * owners. Repository deletion already destroys those worktrees, so keeping or
  * reattaching their PTYs would expose dead tabs on a later path reuse. */
@@ -702,6 +740,7 @@ export function clearTerminalFolders(
     useTerminalPanelLayoutStore.getState().clearFolders(folderWasRemoved);
   clearTerminalTabIndicators(folderWasRemoved);
   runPreviewCache.clearFolders(folderWasRemoved);
+  for (const listener of clearedListeners) listener(folderWasRemoved);
   const current = useTerminalStore.getState();
   const removedSessions = current.sessions.filter((session) =>
     folderWasRemoved(session.folder),
@@ -789,6 +828,7 @@ function installPtyRouter(): void {
   if (routerInstalled) return;
   routerInstalled = true;
   void onPtyData((evt) => {
+    if (evt.aside) return;
     const fns = writers.get(evt.sessionId);
     if (!fns) return;
     // Snapshot before iterating: a consumer's xterm.write can synchronously
@@ -800,6 +840,7 @@ function installPtyRouter(): void {
     }
   });
   void onPtyExit((evt) => {
+    if (evt.aside) return;
     const fns = exitHandlers.get(evt.sessionId);
     if (!fns) return;
     for (const fn of [...fns]) fn(evt);

@@ -158,6 +158,10 @@ export class HostDirectory implements HostAccessDirectory {
     } : undefined;
   }
 
+  others(accountId: string): boolean {
+    return this.held?.members.some(member => member.accountId !== accountId && member.projects.length > 0) ?? false;
+  }
+
   mayRunAgents(accountId: string, repositoryId: string, binding: RemoteWorkspaceBinding | null): boolean {
     const person = this.held?.members.find(member => member.accountId === accountId);
     if (!person) return false;

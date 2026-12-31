@@ -1,4 +1,4 @@
-import { shell, type BrowserWindow, type DownloadItem, type WebContents } from "electron";
+import { shell, type BrowserWindow, type DownloadItem, type WebContents, type WebFrameMain } from "electron";
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileMediaType } from "@zeros/protocol/file-media";
@@ -19,12 +19,16 @@ export function recordSavedMedia(win: BrowserWindow, path: string): void {
 }
 
 /** Report every download the app window itself completes: Download buttons and
- * Save image… both land here. Other windows sharing the session are skipped. */
-export function installMediaSaveNotices(win: BrowserWindow): void {
+ * Save image… both land here. Other windows sharing the session are skipped,
+ * and so are pages in Browser tabs, which have cards of their own. */
+export function installMediaSaveNotices(
+  win: BrowserWindow,
+  isAppDownload: (item: DownloadItem, contents: WebContents, frame: WebFrameMain | null) => boolean,
+): void {
   const contents = win.webContents;
   const session = contents.session;
-  const onDownload = (_event: Electron.Event, item: DownloadItem, sender: WebContents) => {
-    if (sender !== contents) return;
+  const onDownload = (_event: Electron.Event, item: DownloadItem, sender: WebContents, frame: WebFrameMain | null) => {
+    if (sender !== contents || !isAppDownload(item, sender, frame)) return;
     item.once("done", (_done, state) => {
       const path = item.getSavePath();
       if (state === "completed" && path) recordSavedMedia(win, path);

@@ -1,3 +1,4 @@
+import { EXPIRED_WAKES_PER_DAY, MAINTENANCE_WAKES_PER_HOUR } from "./maintenance-limits.js";
 import { isDeepStrictEqual } from "node:util";
 import { keepCloudV2Machine } from "./kept-machines.js";
 import { assertPromptWake, type PromptWakeGuard } from "./prompt-wake.js";
@@ -965,9 +966,9 @@ export class CloudV2Store {
   readonly chatEdits: CloudV2ChatEdits;
   constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys,
     private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">, private readonly organizationLimits?: OrganizationLimits,
-    private readonly agentProgress = false) {
+    private readonly agentProgress = false, previewBotHomes = false) {
     this.planUsage = new CloudPlanUsage(environmentKeys);
-    this.prompts = new CloudV2PromptOutbox(pool, undefined, organizationLimits);
+    this.prompts = new CloudV2PromptOutbox(pool, undefined, organizationLimits, previewBotHomes);
     this.api = new CloudApiReads(pool);
     this.chatEdits = new CloudV2ChatEdits(pool);
   }
@@ -2622,16 +2623,25 @@ export class CloudV2Store {
     // Release both locks before asking Boat. A free quote still needs a fresh claim under both locks.
     const claim = (checkPrice: boolean) => withSystemTx(this.pool, async tx => {
       await tx.query("/* lock_purpose='cloud-v2-maintenance-claim' */ SELECT pg_advisory_xact_lock(hashtextextended('cloud-v2-maintenance-claim',0))");
-      const budget = (await tx.query<{ hour: number; day: number }>(`SELECT
+      const budget = (await tx.query<{ hour: number; day: number; wakes: number; expired: number }>(`SELECT
+        count(*) FILTER (WHERE kind='wake' AND deadline_at <= started_at)::int AS expired,
+        count(*) FILTER (WHERE kind='wake' AND started_at > clock_timestamp() - interval '1 hour')::int AS wakes,
         count(*) FILTER (WHERE started_at > clock_timestamp() - interval '1 hour')::int AS hour, count(*)::int AS day
         FROM cloud_v2_maintenance_wakes WHERE started_at > clock_timestamp() - interval '1 day'`)).rows[0]!;
       const overBudget = budget.hour >= input.perHour || budget.day >= input.perDay;
+      // During rollout a whole backlog may already be past Boat's disk deadline.
+      // Reserve the first slots for disks we can still protect. Apply the expired
+      // allowance before LIMIT so an older disk can never block a younger one.
+      if (budget.wakes >= MAINTENANCE_WAKES_PER_HOUR) return null;
       const due = (await tx.query<{ id: string; maintenance_attempt: string | null; urgent: boolean }>(
-        `SELECT w.id, w.maintenance_attempt, greatest(w.machine_stopped_at, w.stopped_at) + interval '12 days' <= clock_timestamp() AS urgent
+        `SELECT w.id, w.maintenance_attempt, greatest(w.machine_stopped_at, w.stopped_at) + interval '12 days' <= statement_timestamp() AS urgent
          ${cloudV2MaintenanceWakeDue(SqlFragment.integer(input.staleMs, 0, Number.MAX_SAFE_INTEGER)).text}
            AND NOT (w.id = ANY($1::uuid[]))
-         ORDER BY greatest(w.machine_stopped_at, w.stopped_at) LIMIT 1 FOR UPDATE SKIP LOCKED`, [input.excludeIds ?? []])).rows[0];
-      // Oldest eligible stop first. If it can wait, so can every later one.
+           AND ($2 OR greatest(w.machine_stopped_at, w.stopped_at) + interval '14 days' > statement_timestamp())
+         ORDER BY CASE WHEN greatest(w.machine_stopped_at, w.stopped_at) + interval '14 days' <= statement_timestamp() THEN 1
+                       WHEN greatest(w.machine_stopped_at, w.stopped_at) + interval '12 days' <= statement_timestamp() THEN 0 ELSE 2 END,
+           greatest(w.machine_stopped_at, w.stopped_at)
+         LIMIT 1 FOR UPDATE SKIP LOCKED`, [input.excludeIds ?? [], budget.expired < EXPIRED_WAKES_PER_DAY])).rows[0];
       if (!due || (overBudget && !due.urgent)) return null;
       if (checkPrice && !due.urgent) return "check" as const;
       if (due.maintenance_attempt) await tx.query(`UPDATE cloud_v2_maintenance_wakes SET outcome='failed', finished_at=clock_timestamp()
@@ -2967,7 +2977,8 @@ export class CloudV2Store {
       await tx.query(`UPDATE cloud_v2_maintenance_wakes SET finished_at=clock_timestamp(), outcome=$2, worker_found_running=$3,
           changed_since_stop=coalesce($7, changed_since_stop), scrub=coalesce($8, scrub),
           snapshot_available=coalesce($4, snapshot_available), data_expired_at=coalesce($5, data_expired_at),
-          deadline_at=coalesce($5, CASE WHEN $6::timestamptz IS NOT NULL THEN $6::timestamptz + interval '14 days' END, deadline_at)
+          -- Preserve the deadline at claim for the rolling cap. The new observation is in data_expired_at.
+          deadline_at=coalesce(deadline_at, $5, $6::timestamptz + interval '14 days')
         WHERE attempt=$1 AND finished_at IS NULL`,
         [attempt, result.outcome, result.workerFoundRunning ?? false, result.snapshotAvailable ?? null, result.dataExpiredAt ?? null, result.machineStoppedAt ?? null,
           result.changedSinceStop ?? null, result.scrub ?? null]);

@@ -47,6 +47,29 @@ const workspace = (id: string, fields: Partial<Workspace> = {}): Workspace => ({
 const row = dashboardRowBuilder([project], [], new Map());
 
 describe("Home board and list projection", () => {
+  it("finds a link in any Cloud repository without crossing repository or project filters", () => {
+    const url = "https://github.com/acme/widgets/pull/42";
+    const secondary = { repository: "Acme/Widgets", folder: "widgets", target: "cloud://org/ws/widgets",
+      branch: "fix", baseBranch: "main", prNumber: 42, prState: null, prUrl: null };
+    const cloud = row(workspace("cloud", {
+      organizationId: "org", placement: "cloud", path: "cloud://org/ws",
+      repositories: [{ ...secondary, repository: "acme/tools", folder: "tools", target: "cloud://org/ws/tools" }, secondary],
+    }));
+    const local = row(workspace("local", { prNumber: 42, prUrl: url.replace("widgets", "tools"), title: url }));
+    for (const query of [url, url + "/files", url + "#issuecomment-3", "ACME/widgets#42"]) {
+      expect(filterDashboardRows([local, cloud], null, query, "activity")).toEqual([cloud]);
+      expect(filterDashboardRows([cloud], "different", query, "activity")).toEqual([]);
+    }
+  });
+
+  it("uses a Local repository origin only when the saved address is missing", () => {
+    const build = dashboardRowBuilder([{ ...project, originUrl: "https://github.com/acme/widgets.git" }], [], new Map());
+    const local = build(workspace("local", { prNumber: 42 }));
+    const renamed = build(workspace("renamed", { prNumber: 42, prUrl: "https://github.com/acme/new/pull/42" }));
+    expect(filterDashboardRows([local, renamed], null, "acme/widgets#42", "activity")).toEqual([local]);
+    expect(filterDashboardRows([local, renamed], null, "#42", "activity")).toHaveLength(2);
+  });
+
   it.each(["কোড", "କୋଡ", "கோடு", "क़िला"])("finds both canonical spellings of %s", title => {
     const rows = [row(workspace("indic", { title: title.normalize("NFC") }))];
     for (const form of ["NFC", "NFD"] as const) {

@@ -30,12 +30,10 @@ export interface DoorOptions {
   tooMany?: () => void;
 }
 
-export function openDoor(path: string, { names = NAMES, lookup = name => resolve(name, { all: true }), refused = () => {}, tooMany = () => {}, dial = connect }: DoorOptions = {}): Promise<Door> {
-  const allowed = new Set(names), sockets = new Set<Socket>();
-  const answer = (client: Socket, status: number, text: string) => client.end(`HTTP/1.1 ${status} ${text}\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(text) + 1}\r\n\r\n${text}\n`);
-  const no = (client: Socket, name: string | null, text: string) => { refused(name, text); answer(client, 403, text); };
+/** For whatever a space may ask for: tells once when it does so more than 500 times a second for three seconds on end. */
+export function knocks(tooMany: () => void): () => void {
   let second = 0, asked = 0, busy = 0, told = false;
-  const knock = () => {
+  return () => {
     const now = Math.floor(performance.now() / 1_000);
     if (now !== second) {
       busy = now === second + 1 && asked > OFTEN ? busy + 1 : 0;
@@ -45,6 +43,13 @@ export function openDoor(path: string, { names = NAMES, lookup = name => resolve
     asked++;
     if (busy >= LONG && !told) { told = true; tooMany(); }
   };
+}
+
+export function openDoor(path: string, { names = NAMES, lookup = name => resolve(name, { all: true }), refused = () => {}, tooMany = () => {}, dial = connect }: DoorOptions = {}): Promise<Door> {
+  const allowed = new Set(names), sockets = new Set<Socket>();
+  const answer = (client: Socket, status: number, text: string) => client.end(`HTTP/1.1 ${status} ${text}\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(text) + 1}\r\n\r\n${text}\n`);
+  const no = (client: Socket, name: string | null, text: string) => { refused(name, text); answer(client, 403, text); };
+  const knock = knocks(tooMany);
   const server = createServer(client => {
     knock();
     if (sockets.size >= LIMIT * 2) return client.destroy();

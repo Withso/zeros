@@ -44,6 +44,16 @@ describe("the page listener", () => {
     expect(await report).toEqual({ kind: "link", url: "https://a.example/next", active: true });
   });
 
+  it("counts the press that a page of its own used up when it started to go, and not a move the page made alone", async () => {
+    Object.defineProperty(navigator, "userActivation", { configurable: true, value: { isActive: false } });
+    const pressed = run();
+    navigate({ destination: { url: "https://a.example/next" }, navigationType: "push", formData: null, userInitiated: true });
+    expect(await pressed).toMatchObject({ kind: "link", active: true });
+    const alone = run();
+    navigate({ destination: { url: "https://a.example/next" }, navigationType: "push", formData: null, userInitiated: false });
+    expect(await alone).toMatchObject({ kind: "link", active: false });
+  });
+
   it("tells a reload and a history step apart, and keeps an older address out of them", async () => {
     const reload = run();
     navigate({ destination: { url: "https://a.example/here" }, navigationType: "reload", formData: null });

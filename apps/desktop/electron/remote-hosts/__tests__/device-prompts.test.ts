@@ -1,13 +1,19 @@
 import { createHash } from "node:crypto";
-import { rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   FULL, HOST, repoDestination, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { TransferPacer } from "../checkout-transfer";
+import { createPromptFiles } from "../prompt-files";
+import { WorkspaceStorageError } from "../workspace-storage";
 import type { DeviceDraftAction, DevicePromptAction, DevicePromptsView } from "../device-prompts";
+import type { FileStanding } from "../prompt-uploads";
+import type { AttachmentPiece, DeviceFileAction, MessageFile } from "../../../shared/remote-attachment-contract";
+import { UPLOADS_PER_DEVICE } from "../../../shared/remote-checkout-contract";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
-import { pairWithHarness, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
+import { type fixtureSealing, pairWithHarness, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
 
 type Frame = Record<string, unknown>;
 const OWNER: RemoteHostsCaller = { contents: 1, document: 1, appWindow: true };
@@ -21,18 +27,23 @@ const id = (n: number) => uuid(400 + n);
 
 const NOTES = Buffer.from("what the agent should read"), digest = createHash("sha256").update(NOTES).digest("hex");
 const notes = (n: number) => ({ attachmentId: id(50 + n), name: "notes.md", mimeType: "text/markdown", size: NOTES.length });
-/** A checkout's files, by their ids. */
+/** A checkout's files, by their ids. As a real one it takes only so many half sent. */
 function checkoutFiles() {
-  const there = new Map<string, Buffer>();
+  const there = new Map<string, Buffer>(), half = new Set<string>(), most = { half: 0 }, isFull = (attachmentId: string) => !half.has(attachmentId) && half.size >= UPLOADS_PER_DEVICE;
   return {
-    there,
+    there, half, most,
     async receive(_at: unknown, _device: string, { attachmentId, size }: { attachmentId: string; size: number }, offset: number, bytes: Buffer) {
+      // With no bytes it only says how far it got.
+      if (!bytes.length && there.has(attachmentId)) offset = there.get(attachmentId)!.length;
       const whole = Buffer.concat([(there.get(attachmentId) ?? Buffer.alloc(0)).subarray(0, offset), bytes]);
+      if (whole.length < size && isFull(attachmentId)) return null;
       there.set(attachmentId, whole);
+      half[whole.length < size ? "add" : "delete"](attachmentId);
+      most.half = Math.max(most.half, half.size);
       return whole.length < size ? { attachmentId, state: "receiving" as const, received: whole.length } : { attachmentId, state: "attached" as const };
     },
-    full: () => null,
-    discard: (attachmentId: string) => { there.delete(attachmentId); },
+    full: (_device: string, { attachmentId }: { attachmentId: string }) => isFull(attachmentId) ? "theirs" as const : null,
+    discard: (attachmentId: string) => { if (half.delete(attachmentId)) there.delete(attachmentId); },
     read: async (_at: unknown, { attachmentId }: { attachmentId: string }, offset: number, maxBytes: number) => there.get(attachmentId)?.subarray(offset, offset + maxBytes) ?? null,
     remove: async (_at: unknown, { attachmentId }: { attachmentId: string }) => there.delete(attachmentId),
   };
@@ -103,7 +114,7 @@ async function world() {
   const waiting = async () => ((await service.read(OWNER, HOST, "chats.queue", at, { chatId })).result as { waiting: { text: string }[] }).waiting.map(item => item.text);
   const attach = (n: number, offset: number, length = NOTES.length) => service.operate(OWNER, HOST, "chats.attach", at,
     { ...notes(n), digest, offset, encoding: "base64", base64: NOTES.subarray(offset, offset + length).toString("base64") });
-  return { h, c, files, attach, service, relaunch, account, emitted, ask, save, view, connect, offline, running, finish, prompts, sends, waiting, lose, carrier, at, workspaceId, chatId };
+  return { h, c, sent, files, attach, service, relaunch, account, emitted, ask, save, view, connect, offline, running, finish, prompts, sends, waiting, lose, carrier, at, workspaceId, chatId };
 }
 
 it("keeps what is written and not sent, also before its computer answers, and for its own account alone", async () => {
@@ -175,6 +186,532 @@ describe("files that come with a message", () => {
       expect(take).toHaveBeenCalledTimes(1);
       take.mockClear();
     }
+  });
+
+  describe("that were put here", () => {
+    const BIG = Buffer.alloc(2 * 1024 * 1024 + 5, "a line\n"), big = (n: number) => ({ attachmentId: id(70 + n), name: "log.txt", mimeType: "text/plain", size: BIG.length });
+    /** As a window hands a file over. */
+    async function desk() {
+      const w = await world(), place = { hostId: HOST, workspaceId: w.workspaceId };
+      const put = async (n: number, bytes = NOTES, service = w.service) => {
+        const file = bytes === BIG ? big(n) : notes(n), step = (action: DeviceFileAction) => service.deviceFiles(OWNER, place, action);
+        const begun = await step({ do: "begin", file });
+        if (!begun.ok || (begun.result as { here: boolean }).here) return begun;
+        for (let at = 0; at < bytes.length; at += 1024 * 1024) expect(await step({ do: "write", attachmentId: file.attachmentId, base64: bytes.subarray(at, at + 1024 * 1024).toString("base64") })).toMatchObject({ ok: true });
+        return step({ do: "finish", attachmentId: file.attachmentId });
+      };
+      const names = (...numbers: number[]) => numbers.map(notes), send = (n: number, files: MessageFile[], text = `prompt ${n}`) => w.ask({ do: "save", operationId: id(n), text, files });
+      const pieces = () => w.sent.filter(frame => frame.type === "operate" && (frame.request as Frame).operation === "chats.attach").map(frame => {
+        const { attachmentId, offset, base64 } = frame.params as AttachmentPiece;
+        return [Number(attachmentId.slice(-3)) - 450, offset, Buffer.from(base64, "base64").length];
+      });
+      const went = () => w.h.db.prepare("SELECT operation_id, attachment_id FROM host_prompt_attachments ORDER BY operation_id, position").raw().all();
+      const shown = (n: number, file = notes(n)) => w.emitted.filter(event => event.kind === "file" && event.attachmentId === file.attachmentId).map(event => { const { kind: _, hostId: _h, workspaceId: _w, attachmentId: _a, ...standing } = event as FileStanding & Record<string, unknown>; return standing; });
+      return { ...w, place, put, names, send, pieces, went, shown, step: (action: DeviceFileAction, service = w.service) => service.deviceFiles(OWNER, place, action) };
+    }
+
+    it("wait with it while its computer is away, and go before it, in order and once", async () => {
+      const w = await desk();
+      await w.offline();
+      expect(await w.put(1)).toEqual({ ok: true, result: {} });
+      expect(await w.put(2)).toMatchObject({ ok: true });
+      await w.send(1, w.names(1));
+      await w.send(2, w.names(2), "");
+      await w.save(3);
+      expect(await w.view()).toEqual({ here: ["prompt 1: unsent", ": unsent", "prompt 3: unsent"], failed: [] });
+      expect([w.pieces(), w.sends()]).toEqual([[], []]);
+      // The window went, and so did the app.
+      const again = await w.relaunch();
+      expect(await again.connect(OWNER, HOST)).toEqual({ ok: true });
+      await expect.poll(w.sends).toEqual([id(1), id(2), id(3)]);
+      await expect.poll(w.went).toEqual([[id(1), id(51)], [id(2), id(52)]]);
+      expect(w.files.there.get(id(51))).toEqual(NOTES);
+      const order = w.sent.filter(frame => frame.type === "operate").map(frame => (frame.request as Frame).operation).filter(name => name === "chats.attach" || name === "AGENT_PROMPT");
+      expect(order.slice(-7)).toEqual(["chats.attach", "chats.attach", "AGENT_PROMPT", "chats.attach", "chats.attach", "AGENT_PROMPT", "AGENT_PROMPT"]);
+    });
+
+    it("go as soon as they are here, so the message finds them there", async () => {
+      const w = await desk();
+      await w.put(1, BIG);
+      await expect.poll(() => w.files.there.get(id(71))?.length).toBe(BIG.length);
+      await expect.poll(() => w.shown(1, big(1))).toEqual([{ percent: 0 }, { percent: 0 }, { percent: 49 }, { percent: 99 }, {}]);
+      const before = w.pieces().length;
+      await w.send(1, [big(1)]);
+      await expect.poll(w.sends).toEqual([id(1)]);
+      expect(w.pieces()).toHaveLength(before);
+    });
+
+    it("go once their computer is back also when no message names them yet", async () => {
+      const w = await desk();
+      await w.offline();
+      await w.put(1);
+      await w.connect();
+      await expect.poll(() => w.files.there.get(id(51))?.equals(NOTES)).toBe(true);
+    });
+
+    it("go on where they stood after a lost connection and after the app was quit", async () => {
+      const w = await desk(), { receive } = w.files;
+      let calls = 0;
+      w.files.receive = async (...input) => {
+        const progress = await receive(...input);
+        // It has the first part, and the line breaks.
+        if (++calls === 2) await w.offline();
+        return progress;
+      };
+      await w.put(1, BIG);
+      await w.send(1, [big(1)]);
+      await expect.poll(() => w.service["sessions"].size).toBe(0);
+      expect(await w.view()).toEqual({ here: ["prompt 1: unsent"], failed: [] });
+      expect(w.shown(1, big(1)).at(-1)).toEqual({});
+      const again = await w.relaunch(), sent = w.pieces().length;
+      await again.connect(OWNER, HOST);
+      await expect.poll(w.sends).toEqual([id(1)]);
+      expect(w.pieces().slice(sent)).toEqual([[21, 0, 0], [21, 1024 * 1024, 1024 * 1024], [21, 2 * 1024 * 1024, 5]]);
+      expect(w.files.there.get(id(71))?.equals(BIG)).toBe(true);
+    });
+
+    it("don't hold back another chat, nor a smaller file that a message waits for", async () => {
+      const w = await desk(), { receive } = w.files, order: string[] = [];
+      let more!: () => void;
+      const held = new Promise<void>(resolve => { more = resolve; });
+      w.files.receive = async (...input) => {
+        if (input[4].length) order.push(input[2].attachmentId);
+        if (order.length === 1) await held;
+        return receive(...input);
+      };
+      await w.put(1, BIG);
+      await w.send(1, [big(1)]);
+      await expect.poll(() => order).toEqual([id(71)]);
+      const other = uuid(314), chat = { hostId: HOST, workspaceId: w.workspaceId, chatId: other };
+      expect(await w.service.operate(OWNER, HOST, "chats.upsert", w.at, { chat: { chatId: other } })).toMatchObject({ ok: true });
+      await w.service.devicePrompts(OWNER, chat, { do: "save", operationId: id(8), text: "no file" });
+      await expect.poll(w.sends).toEqual([id(8)]);
+      await w.put(2);
+      await w.service.devicePrompts(OWNER, chat, { do: "save", operationId: id(9), text: "a small one", files: w.names(2) });
+      await expect.poll(() => [...w.service["uploads"]["uploads"].values()].map(upload => upload.waiting.length)).toEqual([1, 1]);
+      more();
+      await expect.poll(w.sends).toEqual([id(8), id(9), id(1)]);
+      expect(order).toEqual([id(71), id(52), id(71), id(71)]);
+    });
+
+    it("go one after the other when more are sent than their computer takes half sent, and none comes back", async () => {
+      const w = await desk(), { receive } = w.files, MB = 1024 * 1024;
+      const files = [9, 7, 5, 4, 3].map((mb, n) => ({ bytes: Buffer.alloc(mb * MB, "a line\n"), file: { attachmentId: id(71 + n), name: "log.txt", mimeType: "text/plain", size: mb * MB } }));
+      // Each one comes while the first piece of the one before is on its way, and is smaller, so it goes ahead.
+      const chats = files.map((_, n) => uuid(620 + n)), comes = files.map(() => { let go = () => {}; const come = new Promise<void>(resolve => { go = resolve; }); return { go, come }; });
+      let began = 0;
+      w.files.receive = async (...input) => {
+        if (input[4].length && !input[3]) await comes[++began]?.come;
+        return receive(...input);
+      };
+      for (const [n, { bytes, file }] of files.entries()) {
+        await w.service.operate(OWNER, HOST, "chats.upsert", w.at, { chat: { chatId: chats[n] } });
+        await w.step({ do: "begin", file });
+        for (let at = 0; at < bytes.length; at += MB) await w.step({ do: "write", attachmentId: file.attachmentId, base64: bytes.subarray(at, at + MB).toString("base64") });
+        await w.step({ do: "finish", attachmentId: file.attachmentId });
+        expect(await w.service.devicePrompts(OWNER, { ...w.place, chatId: chats[n]! }, { do: "save", operationId: id(n + 1), text: `prompt ${n + 1}`, files: [file] })).toMatchObject({ ok: true });
+        await expect.poll(() => [...w.service["uploads"]["uploads"].values()].filter(upload => upload.waiting.length).length).toBe(n + 1);
+        // The third one goes on once all are here.
+        if (n !== 3) comes[n]!.go();
+        if (n < 3) await expect.poll(() => began).toBe(n + 1);
+        if (n === 4) comes[3]!.go();
+      }
+      await expect.poll(() => w.sends().length, { timeout: 25_000 }).toBe(5);
+      await w.service["prompts"].idle();
+      const failed = await Promise.all(chats.map(async chatId => ((await w.service.devicePrompts(OWNER, { ...w.place, chatId }, { do: "list" })).result as DevicePromptsView).failed));
+      expect([failed.flat(), w.files.half.size, w.files.most.half, w.went()]).toEqual([[], 0, UPLOADS_PER_DEVICE - 1, files.map((_, n) => [id(n + 1), id(71 + n)])]);
+    }, 30_000);
+
+    it("give their place back when their message is deleted halfway, however often", async () => {
+      const w = await desk(), { receive } = w.files;
+      let came = 0;
+      w.files.receive = async (...input) => {
+        if (input[4].length) came++;
+        if (input[4].length && input[3]) await new Promise(resolve => setTimeout(resolve, 100));
+        return receive(...input);
+      };
+      for (let n = 1; n <= 5; n++) {
+        await w.put(n, BIG);
+        await w.send(n, [big(n)]);
+        await expect.poll(() => came).toBe(2 * n);
+        expect(await w.ask({ do: "cancel", operationId: id(n) })).toMatchObject({ ok: true });
+      }
+      await w.put(6, BIG);
+      await w.send(6, [big(6)]);
+      await expect.poll(w.sends).toEqual([id(6)]);
+      expect([(await w.view()).failed, w.files.most.half, [...w.files.there.keys()]]).toEqual([[], 1, [id(76)]]);
+    });
+
+    it("stop halfway when their message is deleted or left without them, and what comes next goes", async () => {
+      for (const change of ["cancel", "save"] as const) {
+        const w = await desk(), { receive } = w.files;
+        let more!: () => void, began = 0;
+        const held = new Promise<void>(resolve => { more = resolve; });
+        w.files.receive = async (...input) => {
+          if (input[4].length && ++began === 1) await held;
+          return receive(...input);
+        };
+        await w.put(1, BIG);
+        await w.send(1, [big(1)]);
+        await w.save(2);
+        await expect.poll(() => began).toBe(1);
+        expect(await w.ask(change === "cancel" ? { do: "cancel", operationId: id(1) } : { do: "save", operationId: id(1), text: "without it" })).toMatchObject({ ok: true });
+        await expect.poll(() => w.service["uploads"]["uploads"].size).toBe(0);
+        more();
+        await expect.poll(w.sends).toEqual(change === "cancel" ? [id(2)] : [id(1), id(2)]);
+        // That it stopped is no reason for anything.
+        expect(w.emitted.filter(event => event.kind === "prompts" && event.problem !== undefined)).toEqual([]);
+        expect([began, w.went()]).toEqual([1, []]);
+      }
+    });
+
+    it("bring it back to the person when their computer won't take them, and it goes once that one has room", async () => {
+      const w = await desk(), { receive } = w.files;
+      for (const [error, problem] of [[Object.assign(new Error("full"), { code: "ENOSPC" }), "no-space"], [new Error("broken"), "file-not-sent"]] as const) {
+        w.files.receive = async () => { throw error; };
+        await w.put(1);
+        await w.send(1, w.names(1));
+        await expect.poll(w.view).toEqual({ here: [], failed: ["prompt 1"], problem });
+        expect(w.shown(1).at(-1)).toEqual({ problem });
+        expect(w.sends()).toEqual([]);
+        await w.ask({ do: "dismiss", operationId: id(1) });
+      }
+      w.files.receive = receive;
+      await w.send(2, w.names(1));
+      await expect.poll(w.sends).toEqual([id(2)]);
+      await expect.poll(w.went).toEqual([[id(2), id(51)]]);
+      expect(await w.view()).toEqual({ here: [], failed: [] });
+    });
+
+    it("go before it also when it was given one more at the last moment", async () => {
+      const w = await desk(), uploads = w.service["uploads"], { receive } = w.files, bring = uploads.bring.bind(uploads);
+      w.files.receive = async (...input) => {
+        if (input[2].attachmentId === id(52)) await new Promise(resolve => setTimeout(resolve, 300));
+        return receive(...input);
+      };
+      await w.put(1);
+      vi.spyOn(uploads, "bring").mockImplementationOnce(async (...asked) => {
+        const reply = await bring(...asked);
+        await w.put(2);
+        await w.send(1, w.names(1, 2), "with both");
+        return reply;
+      });
+      await w.send(1, w.names(1));
+      await expect.poll(w.sends).toEqual([id(1)]);
+      await expect.poll(w.went).toEqual([[id(1), id(51)], [id(1), id(52)]]);
+      expect([w.prompts(), await w.view()]).toEqual([["with both"], { here: [], failed: [] }]);
+    });
+
+    it("leave their message in its place when only the way there was lost, and the next one alone when it is refused after a removal", async () => {
+      const w = await desk(), uploads = w.service["uploads"], { receive } = w.files;
+      await w.put(1);
+      // The line broke and is back already.
+      const bring = vi.spyOn(uploads, "bring").mockResolvedValueOnce({ ok: false, reason: "not-connected" });
+      await w.send(1, w.names(1));
+      await expect.poll(() => bring.mock.calls.length).toBe(1);
+      await expect.poll(w.view).toEqual({ here: ["prompt 1: unsent"], failed: [], problem: "not-connected" });
+      let refuse!: () => void;
+      const held = new Promise<void>((_, reject) => { refuse = () => reject(Object.assign(new Error("full"), { code: "ENOSPC" })); });
+      w.files.receive = async (...input) => { await held; return receive(...input); };
+      await w.put(2);
+      // The box names it too, so it goes on when the message is taken back.
+      await w.ask({ do: "keep-draft", text: "", files: w.names(2) });
+      await w.ask({ do: "cancel", operationId: id(1) });
+      await w.send(2, w.names(2));
+      await w.save(3);
+      await expect.poll(() => [...uploads["uploads"].values()].map(upload => upload.waiting.length)).toEqual([1]);
+      expect(await w.ask({ do: "cancel", operationId: id(2) })).toMatchObject({ ok: true });
+      refuse();
+      await expect.poll(w.sends).toEqual([id(3)]);
+      expect(await w.view()).toEqual({ here: [], failed: [] });
+    });
+
+    it.each(["is taken away", "is another one now"])("don't go round for ever when their workspace %s between two messages", async what => {
+      const w = await desk(), service = w.service as unknown as { opened: Map<string, { bindingGeneration: number }>; deliverQueuedPrompt(...input: unknown[]): Promise<unknown> }, deliver = service.deliverQueuedPrompt.bind(service), key = `${HOST}/${w.workspaceId}`;
+      await w.offline();
+      for (const n of [1, 2]) { await w.put(n); await w.send(n, w.names(n)); }
+      let asked = 0;
+      service.deliverQueuedPrompt = async (...input) => {
+        if (++asked > 20) throw new Error("It never ends");
+        const reply = await deliver(...input);
+        // Its computer says so just as the first one is there, or a window opens it anew.
+        if (asked === 1 && what === "is taken away") service.opened.delete(key);
+        else if (asked === 1) service.opened.set(key, { ...service.opened.get(key)!, bindingGeneration: 2 });
+        return reply;
+      };
+      await w.connect();
+      await expect.poll(() => asked).toBeGreaterThan(1);
+      await w.service["prompts"].idle();
+      expect([asked, w.sends()]).toEqual([expect.toSatisfy((times: number) => times < 5), [id(1)]]);
+    });
+
+    it("are said to be missing while their computer is away, and leave the word to it once it is there", async () => {
+      const w = await desk();
+      await w.offline();
+      await w.send(1, w.names(1));
+      expect(await w.view()).toEqual({ here: ["prompt 1: unsent"], failed: [], problem: "file-gone" });
+      await w.put(1);
+      expect(await w.view()).toEqual({ here: ["prompt 1: unsent"], failed: [] });
+      await w.send(2, w.names(2));
+      await w.connect();
+      await expect.poll(w.view).toEqual({ here: [], failed: ["prompt 2"], problem: "attachment-missing" });
+      expect(w.sends()).toEqual([id(1), id(2)]);
+      expect(w.went()).toEqual([[id(1), id(51)]]);
+      await w.ask({ do: "dismiss", operationId: id(2) });
+      // One that lies only there: nothing is wrong with it, also as long as its message isn't gone.
+      await w.attach(3, 0);
+      let more!: () => void;
+      vi.spyOn(w.service["uploads"], "bring").mockReturnValueOnce(new Promise(resolve => { more = () => resolve({ ok: true }); }));
+      await w.send(3, w.names(3));
+      expect((await w.ask({ do: "list" })).result).toEqual({ prompts: [{ operationId: id(3), text: "prompt 3", files: [notes(3)], state: "unsent" }], failed: [], deviceId: expect.any(String) });
+      more();
+      await expect.poll(w.sends).toEqual([id(1), id(2), id(3)]);
+    });
+
+    it("go before other words for a message that waits there", async () => {
+      const w = await desk();
+      await w.save(1);
+      await w.save(2);
+      expect((await w.view()).here).toEqual(["prompt 2: waiting"]);
+      await w.put(1);
+      expect(await w.ask({ do: "change", operationId: id(2), text: "with a file", files: w.names(1) })).toMatchObject({ ok: true });
+      expect(w.went()).toEqual([[w.sends().at(-1), id(51)]]);
+      w.files.receive = async () => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); };
+      await w.put(2);
+      const changed = (await w.ask({ do: "list" })).result as DevicePromptsView;
+      expect(await w.ask({ do: "change", operationId: changed.prompts[0]!.operationId, text: "with two", files: w.names(1, 2) })).toEqual({ ok: false, reason: "no-space" });
+      expect((await w.view()).here).toEqual(["with a file: waiting"]);
+    });
+
+    it("are taken away there when the person takes them out of the box, but not while a message or another box names them", async () => {
+      const w = await desk(), remove = (n: number) => w.step({ do: "remove", attachmentId: notes(n).attachmentId });
+      for (const n of [1, 2, 3]) await w.put(n);
+      await expect.poll(() => w.files.there.size).toBe(3);
+      await w.offline();
+      await w.send(1, w.names(1));
+      await w.ask({ do: "keep-draft", text: "", files: w.names(2) });
+      await w.connect();
+      for (const n of [1, 2, 3]) expect(await remove(n)).toEqual({ ok: true, result: {} });
+      await expect.poll(() => [...w.files.there.keys()]).toEqual([id(51), id(52)]);
+      await expect.poll(w.went).toEqual([[id(1), id(51)]]);
+    });
+
+    it("stay there as long as messages change while they are looked through, and are looked through again", async () => {
+      const w = await desk(), queue = w.c.controller.openPromptQueue()!, remove = () => w.step({ do: "remove", attachmentId: id(51) });
+      let moves = Infinity;
+      vi.spyOn(w.c.controller, "openPromptQueue").mockReturnValue({ ...queue, fileIds: async () => ({ ...await queue.fileIds(), unchanged: () => moves-- <= 0 }) });
+      await w.put(1);
+      await expect.poll(() => w.files.there.has(id(51))).toBe(true);
+      expect(await remove()).toEqual({ ok: true, result: {} });
+      // It would leave before this one.
+      await w.put(2);
+      await expect.poll(() => w.files.there.has(id(52))).toBe(true);
+      expect(w.files.there.has(id(51))).toBe(true);
+      moves = 2;
+      await remove();
+      await expect.poll(() => w.files.there.has(id(51))).toBe(false);
+    });
+
+    it("say why they can't lie here, and nothing to a window once the account is another one", async () => {
+      const w = await desk(), store = w.c.controller.openPromptFiles()!, begin = () => w.step({ do: "begin", file: notes(1) });
+      vi.spyOn(w.c.controller, "openPromptFiles").mockReturnValue({ ...store, begin: async () => { throw new WorkspaceStorageError("no-space"); } });
+      expect(await begin()).toEqual({ ok: false, reason: "no-space-here" });
+      vi.mocked(w.c.controller.openPromptFiles).mockReturnValue(store);
+      // Its computer takes its time.
+      let more!: () => void;
+      const slow = new Promise<void>(resolve => { more = resolve; }), { receive } = w.files;
+      w.files.receive = async (...input) => { await slow; return receive(...input); };
+      for (const n of [1, 2]) await w.put(n);
+      const waits = w.step({ do: "bring", files: w.names(1) }), { uploads, leaving } = w.service["uploads"] as unknown as Record<"uploads" | "leaving", Map<string, unknown>>;
+      await expect.poll(() => uploads.size).toBe(2);
+      let go!: () => void;
+      const held = new Promise<void>(resolve => { go = resolve; });
+      vi.mocked(w.c.controller.openPromptFiles).mockReturnValue({ ...store, open: async (...of) => { await held; return store.open(...of); }, begin: async (...of) => { await held; return store.begin(...of); } });
+      const queue = w.c.controller.openPromptQueue()!;
+      vi.spyOn(w.c.controller, "openPromptQueue").mockReturnValue({ ...queue, fileIds: async () => { await held; return queue.fileIds(); } });
+      const asked = [w.step({ do: "read", attachmentId: id(51), offset: 0, maxBytes: 9 }), w.step({ do: "begin", file: notes(3) }), w.step({ do: "begin", file: notes(1) }), w.step({ do: "have", attachmentId: id(52) }), w.step({ do: "remove", attachmentId: id(52) })];
+      await new Promise(resolve => { setImmediate(resolve); });
+      w.service.setEnabled(OWNER, false);
+      go();
+      expect(await Promise.all([waits, ...asked])).toEqual(Array.from({ length: 6 }, () => ({ ok: false, reason: "host-changed" })));
+      // What was begun meanwhile doesn't stay.
+      expect([w.service["writers"].size, readdirSync(join(w.c.profile.root, "message-files")).filter(name => name.endsWith(".tmp"))]).toEqual([0, []]);
+      // The next account's computer gets none of it.
+      expect([uploads.size, leaving.size]).toEqual([0, 0]);
+      more();
+    });
+
+    it("answer once they are there, for what can't go without them", async () => {
+      const w = await desk(), bring = (...files: MessageFile[]) => w.step({ do: "bring", files });
+      await w.put(1, BIG);
+      expect(await bring(big(1))).toEqual({ ok: true, result: {} });
+      expect(w.files.there.get(id(71))?.equals(BIG)).toBe(true);
+      await w.offline();
+      await w.put(2);
+      expect(await bring(notes(2))).toEqual({ ok: false, reason: "not-connected" });
+    });
+
+    it("wait while the keychain is locked, and go once it opens", async () => {
+      const w = await desk(), { receive } = w.files, sealing = w.c.sealing as ReturnType<typeof fixtureSealing>;
+      let go = () => {};
+      const held = new Promise<void>(resolve => { go = resolve; });
+      w.files.receive = async (...input) => { await held; return receive(...input); };
+      // The second one waits for the first one's piece. Meanwhile the keychain locks.
+      await w.put(1, BIG);
+      await w.put(1);
+      sealing.setAvailable(false);
+      go();
+      await expect.poll(() => w.shown(1).at(-1)).toEqual({ problem: "storage-locked" });
+      expect(await w.put(2)).toEqual({ ok: false, reason: "storage-locked" });
+      expect(w.files.there.has(id(51))).toBe(false);
+      sealing.setAvailable(true);
+      expect(await w.step({ do: "have", attachmentId: id(51) })).toEqual({ ok: true, result: { here: true } });
+      await expect.poll(() => w.files.there.get(id(51))).toEqual(NOTES);
+    });
+
+    it("leave nothing when they are taken out or begun again halfway", async () => {
+      const w = await desk(), folder = () => readdirSync(join(w.c.profile.root, "message-files")).filter(name => name.endsWith(".tmp"));
+      await w.offline();
+      const store = w.c.controller.openPromptFiles()!, closed: number[] = [];
+      vi.spyOn(w.c.controller, "openPromptFiles").mockReturnValue({ ...store, begin: async (...of) => {
+        const writer = await store.begin(...of);
+        return writer && { ...writer, abandon: () => { closed.push(1); return writer.abandon(); } };
+      } });
+      const half = async () => {
+        expect(await w.step({ do: "begin", file: big(1) })).toMatchObject({ result: { here: false } });
+        expect(await w.step({ do: "write", attachmentId: id(71), base64: BIG.subarray(0, 1024 * 1024).toString("base64") })).toMatchObject({ ok: true });
+      };
+      await half();
+      await half();
+      expect([closed.length, folder().length]).toEqual([1, 1]);
+      expect(await w.step({ do: "remove", attachmentId: id(71) })).toEqual({ ok: true, result: {} });
+      expect(folder()).toEqual([]);
+      expect(await w.step({ do: "finish", attachmentId: id(71) })).toEqual({ ok: false, reason: "unavailable" });
+      await w.put(1, BIG);
+      expect(await w.step({ do: "have", attachmentId: id(71) })).toEqual({ ok: true, result: { here: true } });
+    });
+
+    it("are read here, and end with the window that handed them over", async () => {
+      const w = await desk();
+      await w.offline();
+      await w.put(1);
+      const read = (offset: number, attachmentId = id(51)) => w.step({ do: "read", attachmentId, offset, maxBytes: 9 });
+      expect(await read(5)).toEqual({ ok: true, result: { base64: NOTES.subarray(5, 14).toString("base64"), size: NOTES.length } });
+      expect(await read(0, id(52))).toEqual({ ok: true, result: { base64: null, size: 0 } });
+      expect(await w.step({ do: "have", attachmentId: id(51) })).toEqual({ ok: true, result: { here: true } });
+      expect(await w.step({ do: "have", attachmentId: id(52) })).toEqual({ ok: true, result: { here: false } });
+      const source = { key: "terminal:1", label: "npm test" }, empty = { ...notes(4), size: 0 };
+      await w.step({ do: "begin", file: empty, source });
+      await w.step({ do: "finish", attachmentId: empty.attachmentId });
+      expect(await w.step({ do: "have", attachmentId: empty.attachmentId })).toEqual({ ok: true, result: { here: true, source } });
+      expect(await w.step({ do: "begin", file: notes(3) })).toEqual({ ok: true, result: { here: false } });
+      const again = await w.relaunch();
+      expect(await w.step({ do: "write", attachmentId: id(53), base64: "" }, again)).toEqual({ ok: false, reason: "unavailable" });
+      await expect.poll(() => readdirSync(join(w.c.profile.root, "message-files"))).toHaveLength(2);
+      expect(await again.deviceFiles({ ...OWNER, contents: 2 }, w.place, { do: "have", attachmentId: id(51) })).toEqual({ ok: false, reason: "not-authorized" });
+      expect(await again.deviceFiles(OWNER, { ...w.place, hostId: uuid(902) }, { do: "have", attachmentId: id(51) })).toEqual({ ok: false, reason: "not-connected" });
+    });
+  });
+
+  describe("and wait on this Mac with it", () => {
+    /** A minute passes in a moment, and for every file too. */
+    async function waitingFiles() {
+      const real = setTimeout, clock = performance.now.bind(performance);
+      vi.spyOn(globalThis, "setTimeout").mockImplementation(((work: () => void, ms?: number, ...rest: []) => real(work, ms === 60_000 ? 60 : ms, ...rest)) as typeof setTimeout);
+      const w = await world(), folder = join(w.c.profile.root, "message-files"), store = createPromptFiles(w.c.profile.root, w.c.sealing);
+      let passed = 0;
+      const start = clock();
+      vi.spyOn(performance, "now").mockImplementation(() => start + (clock() - start) * 1000 + passed);
+      onTestFinished(() => { vi.restoreAllMocks(); });
+      const names = () => { try { return readdirSync(folder); } catch { return []; } };
+      const put = async (n: number, host = HOST) => {
+        const writer = (await store.begin(host, notes(n)))!;
+        await writer.write(NOTES);
+        await writer.finish();
+        passed += 120_000;
+      };
+      const here = () => [1, 2, 3].filter(n => names().some(name => name.includes(notes(n).attachmentId)));
+      await w.offline();
+      return { ...w, put, here, quiet: () => new Promise(resolve => { real(resolve, 200); }) };
+    }
+
+    it("go once their message is deleted, and stay with one that is edited or still waits", async () => {
+      const w = await waitingFiles();
+      for (const n of [1, 2, 3]) {
+        await w.put(n);
+        expect(await w.ask({ do: "save", operationId: id(n), text: `prompt ${n}`, files: [notes(n)] })).toMatchObject({ ok: true });
+      }
+      await w.quiet();
+      expect(w.here()).toEqual([1, 2, 3]);
+      expect(await w.ask({ do: "cancel", operationId: id(1) })).toMatchObject({ ok: true });
+      // Edit takes the message back first. The box saves what it holds a moment later.
+      expect(await w.ask({ do: "cancel", operationId: id(2) })).toMatchObject({ ok: true });
+      await new Promise(resolve => { setImmediate(resolve); });
+      expect(w.here()).toEqual([1, 2, 3]);
+      expect(await w.ask({ do: "keep-draft", text: "", files: [notes(2)] })).toMatchObject({ ok: true });
+      await expect.poll(w.here).toEqual([2, 3]);
+      await w.quiet();
+      expect(w.here()).toEqual([2, 3]);
+      expect(await w.ask({ do: "keep-draft", text: "without it" })).toMatchObject({ ok: true });
+      await expect.poll(w.here).toEqual([3]);
+    });
+
+    it("go also while somebody writes on and on", async () => {
+      const w = await waitingFiles();
+      await w.put(1);
+      await w.ask({ do: "save", operationId: id(1), text: "prompt 1", files: [notes(1)] });
+      await w.ask({ do: "cancel", operationId: id(1) });
+      let letters = 0;
+      const writing = setInterval(() => void w.ask({ do: "keep-draft", text: "x".repeat(++letters) }), 15);
+      onTestFinished(() => clearInterval(writing));
+      await expect.poll(w.here).toEqual([]);
+      expect(letters).toBeGreaterThan(1);
+    });
+
+    it("stay when their folder can't be opened, and the app goes on", async () => {
+      const w = await waitingFiles(), open = vi.spyOn(w.c.controller, "openPromptFiles").mockImplementation(() => { throw new Error("gone"); });
+      await w.put(1);
+      await w.save(1);
+      await expect.poll(() => open.mock.calls.length).toBeGreaterThan(0);
+      expect(w.here()).toEqual([1]);
+      expect(await w.view()).toEqual({ here: ["prompt 1: unsent"], failed: [] });
+      open.mockRestore();
+      await w.save(2);
+      await expect.poll(w.here).toEqual([]);
+    });
+
+    it("go once they were taken out of the box", async () => {
+      const w = await waitingFiles();
+      await w.put(1);
+      expect(await w.service.deviceFiles(OWNER, { hostId: HOST, workspaceId: w.workspaceId }, { do: "remove", attachmentId: id(51) })).toEqual({ ok: true, result: {} });
+      expect(w.here()).toEqual([1]);
+      await expect.poll(w.here).toEqual([]);
+    });
+
+    it.each(["the app was quit", "the person signed in again"])("go at the next start when %s right after their message was deleted", async how => {
+      const w = await waitingFiles();
+      await w.put(1);
+      await w.save(1);
+      if (how === "the app was quit") await w.relaunch();
+      else for (const on of [false, true]) w.service.setEnabled(OWNER, on);
+      await expect.poll(w.here).toEqual([]);
+    });
+
+    it("go when the person removes the computer, and stay when it only took this device off or is paired again", async () => {
+      const w = await waitingFiles();
+      for (const n of [1, 2]) await w.ask({ do: "save", operationId: id(n), text: `prompt ${n}`, files: [notes(n)] });
+      await w.put(1);
+      await w.put(2, uuid(999));
+      w.c.controller.accessRevoked(HOST);
+      expect(w.here()).toEqual([1, 2]);
+      // As pairing again does with what stood there before.
+      const alias = w.c.controller.paired()[0]!;
+      w.c.controller.forget(HOST);
+      expect(w.here()).toEqual([1, 2]);
+      w.c.store.add(alias);
+      expect(w.service.forget(OWNER, HOST)).toEqual({ ok: true });
+      expect(w.here()).toEqual([2]);
+    });
   });
 
   it("leave nothing to look after when a piece got no answer", async () => {

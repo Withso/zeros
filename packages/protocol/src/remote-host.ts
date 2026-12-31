@@ -375,6 +375,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'workspace.rerunSetup': 'terminal', 'workspace.startRun': 'terminal',
     'workspace.stopSetup': 'read', 'workspace.stopRun': 'read',
     'mcp.resolveComposed': 'run-agent', 'mcp.gateway.status': 'run-agent',
+    // The host tells it only to whoever may press Run there.
+    'previews.servers': 'read',
     // Changing who sees a workspace also needs its ownership, which only the host knows (remote-authority.ts).
     'workspace.access': 'read', 'workspace.share': 'read', 'workspace.reassign': 'read',
     'chats.attachments': 'read', 'chats.attachment': 'read',
@@ -442,6 +444,8 @@ const REMOTE_HOST_OPERATIONS: Readonly<Record<string, RemoteHostPermission>> = O
     'hostGithub.projects': 'own-automation', 'hostGithub.show': 'own-automation', 'hostGithub.allow': 'own-automation', 'hostGithub.end': 'own-automation',
     // remote-host-approvals.ts
     'hostApprovals.list': 'own-automation', 'hostApprovals.remove': 'own-automation',
+    // remote-previews.ts. Opens the line only: whether somebody may open a page is asked for each connection.
+    'previews.open': 'own-automation',
     // remote-host-spaces.ts
     'hostSpaces.show': 'manage-agents',
     'hostUpdate.show': 'manage-agents', 'hostUpdate.start': 'manage-agents', 'hostUpdate.cancel': 'manage-agents',

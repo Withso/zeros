@@ -46,6 +46,7 @@ vi.mock("../../../platform/runtime", () => ({
   onNativeBeforeQuit: () => () => {},
   prepareNativeAttachmentFile: async () => null,
   isNativeRuntime: () => true,
+  nativeListen: async () => () => {},
 }));
 
 import { AttachmentNode } from "../composer-editor/nodes";
@@ -391,6 +392,14 @@ describe("staging failures are reported, once per workspace", () => {
     toastError.mockReset();
     resetStagingFailureNoticesForTests();
     vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  it("says of each file for another computer why it isn't attached", async () => {
+    const folder = "remote://33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444";
+    for (const id of ["66666666-6666-4666-8666-000000000001", "66666666-6666-4666-8666-000000000002"])
+      executeGraphSync(folder, { stage: [image({ id, delivery: "reference" })], nextIds: new Set([id]) });
+    await vi.waitFor(() => expect(toastError).toHaveBeenCalledTimes(2));
+    expect(toastError.mock.calls[0]).toEqual(["“shot.png” isn’t attached", { id: `context-graph-staging:${folder}`, description: "Connect to that computer first." }]);
   });
 
   it("logs every failed write but toasts only the first per workspace", async () => {

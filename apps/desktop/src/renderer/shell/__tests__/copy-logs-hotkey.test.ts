@@ -1,24 +1,25 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   copyRecentLogsToClipboard,
   isStaleProcessError,
   matchesCopyLogsHotkey,
+  useCopyLogsHotkey,
 } from "../use-copy-logs-hotkey";
 
-// Mocks for the stateful copyRecentLogsToClipboard tests. Stubbing the settings
-// module keeps the auth import chain out of the test; the pure-matcher tests
-// below don't touch any of these.
 const mocks = vi.hoisted(() => ({
   nativeInvoke: vi.fn(),
   copyToClipboardWithFallback: vi.fn(),
-  useInternalFeatureActive: vi.fn(() => false),
+  ready: false,
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 
-vi.mock("../../platform/runtime", () => ({ nativeInvoke: mocks.nativeInvoke }));
-vi.mock("../../features/settings/internal-features", () => ({
-  useInternalFeatureActive: mocks.useInternalFeatureActive,
+vi.mock("../../platform/runtime", () => ({
+  nativeInvoke: mocks.nativeInvoke,
+  useNativeRuntime: () => ({ ready: mocks.ready }),
 }));
 vi.mock("../../shared/ui/primitives/elements", () => ({ toast: mocks.toast }));
 vi.mock("../../shared/lib/clipboard", () => ({
@@ -173,4 +174,27 @@ describe("copyRecentLogsToClipboard", () => {
     expect(mocks.nativeInvoke).toHaveBeenCalledTimes(1);
     expect(mocks.toast.success).toHaveBeenCalledTimes(1);
   });
+});
+
+it("attaches the scrubbed log shortcut only while native is ready, even with an old opt-out", async () => {
+  const root = createRoot(document.createElement("div"));
+  function Listener() { useCopyLogsHotkey(); return null; }
+  const press = () => window.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "l", code: "KeyL", metaKey: true, shiftKey: true, cancelable: true,
+  }));
+  localStorage.setItem("zeros.internalFeatures", JSON.stringify({ copyLogs: false }));
+  mocks.nativeInvoke.mockReset().mockResolvedValue("scrubbed");
+  try {
+    act(() => root.render(createElement(Listener)));
+    expect(press()).toBe(true);
+    mocks.ready = true;
+    act(() => root.render(createElement(Listener)));
+    expect(press()).toBe(false);
+    expect(mocks.nativeInvoke).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => root.unmount());
+    mocks.ready = false;
+    localStorage.removeItem("zeros.internalFeatures");
+  }
+  expect(press()).toBe(true);
 });

@@ -272,6 +272,17 @@ export class PairedHostStore {
     this.write({ ...store, hosts }, hosts[index]!.carrier);
   }
 
+  checkpoint(aliases: ReadonlySet<string>, at: number): void {
+    const store = this.read();
+    let changed = false;
+    for (const host of store.hosts) {
+      if (host.carrier === "local" || !aliases.has(host.pairingAlias) || host.lastSeen === at) continue;
+      host.lastSeen = at;
+      changed = true;
+    }
+    if (changed) this.write(store);
+  }
+
   rename(hostId: string, label: string): void {
     const store = this.read(), host = store.hosts.find(row => row.hostId === hostId);
     if (host) this.write({ ...store, hosts: store.hosts.map(row => row === host ? { ...host, label } : row) }, host.carrier);

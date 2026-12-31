@@ -464,9 +464,9 @@ describe("session reload lifecycle", () => {
       expect(
         queueReleaseAction({ status, queueHeld: false }),
         `for ${status}`,
-      ).toBe("drop");
+      ).toBe("pause");
     }
-    // A queued-message edit still owns its queue through an unhealthy settle.
+    // Restart owns its own failure and release.
     expect(queueReleaseAction({ status: "failed", queueHeld: true })).toBe(
       "hold",
     );

@@ -301,6 +301,7 @@ export function useInlineReview(
       event: KeyboardEvent<HTMLElement>,
       defaultItemId: string | null | undefined,
       setNative?: (selection: CodeViewLineSelection | null) => void,
+      found?: CodeViewLineSelection | null,
     ) => {
       const current = latest.current;
       if (
@@ -333,15 +334,12 @@ export function useInlineReview(
         event.shiftKey &&
         (event.metaKey || event.ctrlKey)
       ) {
-        const id = current.selection?.itemId ?? defaultItemId;
+        const id = found?.id ?? current.selection?.itemId ?? defaultItemId;
         const snapshot = id && current.snapshots.get(id);
         if (!snapshot || !id) return;
         const hunk =
           snapshot.kind === "diff" ? snapshot.fileDiff.hunks[0] : undefined;
-        const previous =
-          native.current.owner === current.review.ownerKey
-            ? native.current.value
-            : null;
+        const previous = found ?? (native.current.owner === current.review.ownerKey ? native.current.value : null);
         const range =
           previous?.id === id
             ? previous.range

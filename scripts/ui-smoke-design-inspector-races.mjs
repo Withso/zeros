@@ -3,7 +3,7 @@ import { editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignInspectorRacesSmoke({ page, check }) {
   const openTypeSettings = async () => {
-    const trigger = page.getByRole("button", { name: "Type settings", exact: true });
+    const trigger = page.getByRole("button", { name: /^Rarely used: Text/ });
     if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
   };
   const origin = new URL(page.url()).origin;
@@ -13,25 +13,13 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
   );
   await openLayersDrawer(page);
   await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]'));
-  await page
-    .getByRole("button", { name: "Type settings", exact: true })
-    .click();
+  await openTypeSettings();
   const field = page.locator('[data-design-style-property="word-spacing"]');
   const input = field.locator("input");
-  // Type settings is the md popover (320px); its fields rest one step above
-  // the popover's bg3 surface (Property popovers sheet).
-  const typePopover = page.locator("[data-design-popover]").filter({ has: field });
-  await expect(typePopover).toHaveCSS("width", "320px");
-  expect(
-    await field.evaluate((element) => {
-      const probe = document.createElement("div");
-      probe.style.background = "var(--bg3-hover)";
-      element.parentElement.append(probe);
-      const rest = getComputedStyle(probe).backgroundColor;
-      probe.remove();
-      return getComputedStyle(element).backgroundColor === rest;
-    }),
-  ).toBe(true);
+  // Word spacing now sits in the full panel under Text, without a popover.
+  const panel = page.getByRole("complementary", { name: "Properties" });
+  await expect(panel).toHaveCSS("width", "280px");
+  await expect(panel.locator('[data-design-panel-group="Text"]').locator(field)).toBeVisible();
   const heading = page
     .frameLocator(
       '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
@@ -51,6 +39,7 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
   await expect(page.getByRole("button", { name: "Select", exact: true })).toHaveAttribute("aria-pressed", "true");
   check("canvas tool shortcuts work after an inspector field commits", true);
   await openTypeSettings();
+  await input.focus();
   await field.getByLabel("Unit for Word gap").click();
   // The menu converts the value: 12px is 0.75rem at the 16px root.
   await page.getByRole("option", { name: "rem", exact: true }).click();
@@ -114,9 +103,7 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
     );
     await openLayersDrawer(page);
     await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]'));
-    await page
-      .getByRole("button", { name: "Type settings", exact: true })
-      .click();
+    await openTypeSettings();
     await page.evaluate(() => {
       const descriptor = Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
@@ -161,6 +148,7 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
         )
         .toBe(1);
       await openTypeSettings();
+      await input.focus();
       await field.getByLabel("Unit for Word gap").click();
       // The menu converts the value: 12px is 0.75rem at the 16px root.
       await page.getByRole("option", { name: "rem", exact: true }).click();
@@ -214,9 +202,9 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
   );
   await openLayersDrawer(page);
   await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]'));
-  await page.getByRole("button", { name: "Edit fill", exact: true }).click();
+  await page.getByRole("button", { name: "Edit color", exact: true }).click();
   const colorValue = page.getByRole("textbox", {
-    name: "Fill value",
+    name: "Color value",
     exact: true,
   });
   const notation = page.getByRole("combobox", { name: "Color notation" });
@@ -265,7 +253,7 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
   await notation.click();
   await page.getByRole("option", { name: "RGB", exact: true }).click();
   const opacityValue = page.getByRole("textbox", {
-    name: "Fill opacity value",
+    name: "Color opacity value",
     exact: true,
   });
   const opacityWidth = await opacityValue.evaluate(

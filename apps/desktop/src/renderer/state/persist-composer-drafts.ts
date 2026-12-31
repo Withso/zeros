@@ -319,7 +319,10 @@ function withoutAttachments(full: PersistedDrafts): PersistedDrafts {
   // Without its files a queued message's edit would take them off the message
   // when it is saved, so its words go to the composer instead.
   const snapshot = returnEdits(full, (_chatId, edit) => edit.draft.attachments.length > 0);
-  const strip = <T extends ComposerDraft>(d: T): T => d.attachments.length === 0 ? d : { ...d, attachments: [], json: null };
+  const strip = <T extends ComposerDraft>(d: T): T => {
+    const draft = d.attachments.length === 0 ? d : { ...d, attachments: [], json: null };
+    return d.beforeTakeBack ? { ...draft, beforeTakeBack: strip(d.beforeTakeBack) } : draft;
+  };
   const chats: PersistedDrafts["chats"] = {};
   for (const [id, d] of Object.entries(snapshot.chats)) chats[id] = strip(d);
   const parked: PersistedDrafts["parked"] = {};
@@ -418,6 +421,7 @@ function snapshotOf(state: WorkspaceState): PersistedDrafts {
   for (const [id, draft] of liveChatDraftEntries()) {
     if (owners && !owners.has(id)) continue;
     if (composerDraftHasPayload(draft) || draft.designFrame === null) chats[id] = draft;
+    else if (draft.beforeTakeBack) chats[id] = draft.beforeTakeBack;
     else delete chats[id];
   }
   for (const [key, { chatId, draft }] of liveEditDraftEntries()) {

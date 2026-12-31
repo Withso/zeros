@@ -248,6 +248,22 @@ function LiveRegion({
   );
 }
 
+const SIZE_LABEL = "bg-bg2-hover border-border2 text-fg1 rounded-sm border px-1.5 font-mono text-2xxs leading-4 whitespace-nowrap tabular-nums shadow-[var(--shadow-dropdown)]";
+const SIZE_LOOK = [
+  "background-color", "border-color", "border-style", "border-width", "border-radius", "box-shadow", "color",
+  "font-family", "font-size", "font-variant-numeric", "font-weight", "line-height", "padding", "white-space",
+];
+
+/** How a drag's size looks, for a page that lies over this layer: its picker paints the box of a drag itself. */
+export function regionSizeLook(): Record<string, string> {
+  const label = document.body.appendChild(document.createElement("span"));
+  label.className = SIZE_LABEL;
+  const style = getComputedStyle(label);
+  const look = Object.fromEntries(SIZE_LOOK.map((name) => [name, style.getPropertyValue(name)]));
+  label.remove();
+  return look;
+}
+
 function DraftBox({
   rect,
   colorIndex,
@@ -269,7 +285,8 @@ function DraftBox({
     >
       <span
         className={cn(
-          "bg-bg2-hover border-border2 text-fg1 absolute right-0 rounded-sm border px-1.5 font-mono text-2xxs leading-4 whitespace-nowrap tabular-nums shadow-[var(--shadow-dropdown)]",
+          SIZE_LABEL,
+          "absolute right-0",
           inside ? "bottom-1" : "top-full mt-1",
         )}
       >

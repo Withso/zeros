@@ -16,14 +16,17 @@ import { controlPlane } from "../features/team/control-plane";
 import { heardOfUpdate } from "../features/remote-hosts/updating-computers";
 import { acceptOrganizationSnapshot, getOrganizationStoreGeneration } from "../features/team/team-store";
 import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
+import { setActiveBridge } from "../platform/bridge/active-bridge";
+import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import { newRemoteChat } from "../state/remote-new-chats";
 import type { ChatThread } from "../state/store";
-import type { AttachmentPiece, MessageFile } from "../../../shared/remote-attachment-contract";
+import type { AttachmentPiece, DeviceFileAction, MessageFile } from "../../../shared/remote-attachment-contract";
 import { useWorkspaceStore } from "../state/workspace-store";
 import { CreateComputerPage } from "../shell/dispatcher/create-computer-page";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
 import { Toaster } from "../shared/ui/primitives/elements";
 import { issueFixture, issueList } from "./github-issue-fixture";
+import { mainFiles } from "./main-files";
 
 const id = (n: number) => `22222222-2222-4222-8222-${String(n).padStart(12, "0")}`;
 const [HOST, WORKSPACE, CHAT, DEVICE, TURN, PRIYA] = [1, 2, 3, 4, 5, 6].map(id) as [string, string, string, string, string, string];
@@ -36,17 +39,18 @@ const there = {
   paused: { reason: "stopped", by: by(PRIYA, "Priya") } as RemoteChatQueue["paused"],
   hers: [{ operationId: id(10), text: "Add tests for the retry" }],
   mine: [{ operationId: id(11), text: "Then update the changelog", state: "waiting" }] as Saved[],
-  failed: [] as { operationId: string; text: string }[],
+  failed: [] as { operationId: string; text: string; files?: readonly MessageFile[] }[], problem: undefined as string | undefined,
   refuseChoice: false,
   loseAnswer: false,
   behind: false,
   choice: { modeId: null, modelId: "opus" } as RemoteChatChoice,
   calls: [] as string[],
   /** The files that got there. A slow line holds the last piece of the next one back. */
-  files: new Map<string, string>(), slow: undefined as Promise<void> | undefined,
+  files: new Map<string, string>(), slow: undefined as Promise<void> | undefined, full: false,
+  keeps: undefined as string | undefined,
   draft: { text: null } as { text: string | null; files?: readonly MessageFile[] },
 };
-const view = () => ({ prompts: there.mine, failed: there.failed, deviceId: DEVICE });
+const view = () => ({ prompts: there.mine, failed: there.failed, ...(there.problem && { problem: there.problem }), deviceId: DEVICE });
 const hosts = (): RemoteHostView[] => [{
   hostId: HOST, name: "studio-linux", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {},
   connected: there.connected, organizationId: null, reconnects: true, state: null, grant: { repositories: { web: creates ? ["create-workspace", ...REMOTE_AGENT_CAPABILITIES] : ["read", "run-agent"] } }, pairing: "a".repeat(32),
@@ -57,7 +61,8 @@ function act(action: RemotePromptAction) {
   if (action.do === "save") {
     const saved = there.mine.find(item => item.operationId === action.operationId);
     if (saved) Object.assign(saved, { text: action.text, files: action.files });
-    else there.mine.push({ operationId: action.operationId, text: action.text, ...(action.files && { files: action.files }), state: there.connected ? "waiting" : "unsent" });
+    else there.mine.push({ operationId: action.operationId, text: action.text, ...(action.files && { files: action.files }), state: there.connected && !action.files ? "waiting" : "unsent" });
+    if (action.files && there.connected) void deliver(action.operationId);
   } else if (action.do === "change") {
     there.mine = there.mine.map(item => item.operationId === action.operationId ? { ...item, operationId: id(40 + there.calls.length), text: action.text, files: action.files ?? item.files, replaces: item.operationId } : item);
   } else if (action.do === "steer") {
@@ -65,9 +70,27 @@ function act(action: RemotePromptAction) {
   } else if (action.do === "dismiss" || action.do === "cancel") {
     there.mine = there.mine.filter(item => item.operationId !== action.operationId);
     there.failed = there.failed.filter(item => item.operationId !== action.operationId);
+    if (!there.failed.length) there.problem = undefined;
   }
   there.mine = there.mine.map(item => ({ ...item }));
   return view();
+}
+
+/** Main's part: a message goes once its files are there, or comes back with the reason. */
+async function deliver(operationId: string) {
+  const saved = there.mine.find(item => item.operationId === operationId);
+  if (saved?.state !== "unsent") return;
+  const answer = saved.files ? await main.files(place, { do: "bring", files: [...saved.files] }) : { ok: true, reason: undefined };
+  if (!there.mine.some(item => item.operationId === operationId)) return;
+  if (answer.ok) {
+    there.mine = there.mine.map(item => item.operationId === operationId ? { ...item, state: "waiting" as const } : item);
+    if (saved.files) there.calls.push(`goes: ${saved.text}`);
+  } else if (answer.reason !== "not-connected") {
+    there.mine = there.mine.filter(item => item.operationId !== operationId);
+    there.failed = [...there.failed, { operationId, text: saved.text, files: saved.files }];
+    there.problem = answer.reason;
+  }
+  bridge.apply({ kind: "prompts", ...chat, ...view() });
 }
 
 /** `before`: a computer that takes no effort and no speed yet. */
@@ -88,6 +111,8 @@ const agents: RemoteAgentsList = {
 };
 
 const ok = async (result?: unknown) => ({ ok: true, result });
+const place = { hostId: HOST, workspaceId: WORKSPACE };
+const main = mainFiles({ connected: () => there.connected, operate: async (_to, operation, params) => await commands.operate(HOST, operation, { kind: "workspace", ...place }, params as never) as Awaited<ReturnType<Parameters<typeof mainFiles>[0]["operate"]>>, tell: moved => bridge.apply(moved) });
 const commands = {
   list: async () => ({ enabled: true, hosts: hosts() }),
   open: async () => ok({ scope: {
@@ -95,7 +120,7 @@ const commands = {
     hostId: HOST, profileId: id(7), deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1",
   } }),
   operations: async () => ok({
-    operations: [...(before ? [] : ["workspace.create", "hostGithub.projects", "chats.attach", "chats.detach", "chats.attachment"]), "chats.queue", "chats.upsert", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", ...(before ? [] : ["AGENT_PROMPT", "AGENT_STEER", "AGENT_UNQUEUE"])].map(operation => ({
+    operations: [...(before ? [] : ["checkout.list", "workspace.create", "hostGithub.projects", "chats.attach", "chats.detach", "chats.attachment"]), "chats.queue", "chats.upsert", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", ...(before ? [] : ["AGENT_PROMPT", "AGENT_STEER", "AGENT_UNQUEUE"])].map(operation => ({
       operation, revision: revisions[operation] ?? 1, state: "available",
     })),
   }),
@@ -105,7 +130,9 @@ const commands = {
     return ok(action.do === "draft" ? there.draft : action.do === "keep-draft" ? { text: null } : act(action));
   },
   handout: async (_askId: string, yes: boolean) => { there.calls.push(`goOn: ${yes}`); return ok("taken"); },
-  read: async (_host: string, operation: string, _to: unknown, asked: { attachmentId: string }) => operation === "hostGithub.projects" ? ok({ repositories: [{ repositoryId: "web", project: "acme/web" }] }) : operation === "chats.attachment" ? there.files.has(asked.attachmentId)
+  read: async (_host: string, operation: string, _to: unknown, asked: { attachmentId: string }) =>
+    operation === "checkout.list" ? ok({ paths: ["src/cart/total.ts", "src/cart/total.test.ts", "src/checkout/order-total.tsx"], truncated: false })
+    : operation === "hostGithub.projects" ? ok({ repositories: [{ repositoryId: "web", project: "acme/web" }] }) : operation === "chats.attachment" ? there.files.has(asked.attachmentId)
     ? ok({ attachmentId: asked.attachmentId, digest: "d".repeat(64), size: 1, offset: 0, encoding: "base64", base64: "eA==" }) : { ok: false, reason: "failed" } : ok(operation === "agents.list" ? agents : {
     chatId: isNew ? parseRemoteScopedId(thread.id)!.id : CHAT, choice: there.choice, paused: there.paused, ...(there.behind && { waitsForOthers: true }),
     waiting: [
@@ -114,10 +141,12 @@ const commands = {
     ],
   }),
   answer: async (_host: string, _answer: unknown, response: unknown) => { there.calls.push(`answer: ${JSON.stringify(response)}`); return ok(); },
+  files: async (to: typeof place, action: DeviceFileAction) => there.keeps && action.do === "begin" ? { ok: false, reason: there.keeps } : main.files(to, action),
   operate: async (_host: string, operation: string, _to: unknown, params: Partial<SentChoice> & { chatId?: string; chat?: { chatId: string; agentId: string }; hold?: boolean }) => {
     const { chatId: _, ...change } = params, piece = params as Partial<AttachmentPiece>;
     if (params.hold !== undefined) { there.calls.push(params.hold ? "hold" : "let go"); return ok({ removed: false, held: params.hold }); }
     if (operation === "chats.attach") {
+      if (there.full) return { ok: false, reason: "failed", error: { code: "no-space", message: "" }, operationId: id(32) };
       const { attachmentId, offset = 0, size = 0, base64 = "" } = piece, received = offset + atob(base64).length;
       if (received < size) return ok({ attachmentId, state: "receiving", received });
       await there.slow;
@@ -162,6 +191,7 @@ controlPlane.remoteGithubSources = async look => look.kind === "issues" ? issueL
 acceptOrganizationSnapshot({ user: { id: id(100), email: "fixture@example.test", displayName: "Arun", staffRole: null }, capabilities: { createOrganization: false, remoteMachines: true }, organizations: [], teams: [] });
 startRemoteWorkspaces({ commands, active: () => true, listen: async () => () => {}, report: async () => ({ enabled: true }), pairing: { pairings: async () => ({ ok: true, result: { active: [], pending: [] } }) } } as unknown as Parameters<typeof startRemoteWorkspaces>[0]);
 const bridge = activeRemoteHostBridge()!;
+if (query.has("mentions")) setActiveBridge(new WorkspaceRuntimeClient({ open: async () => { throw new Error("cloud"); }, workspaces: () => [] }));
 const announce = () => bridge.apply({ kind: "hosts", enabled: true, hosts: hosts() });
 const chatKey = remoteScopedId(chat, CHAT);
 announce();
@@ -183,7 +213,17 @@ const fixture = {
     if (tell) void bridge.agentLists.refresh(HOST);
   },
   run() { bridge.queues.event(chatKey, { kind: "message", state: "running", turnId: TURN }); },
-  connect(connected: boolean) { there.connected = connected; announce(); },
+  connect(connected: boolean) {
+    there.connected = connected;
+    announce();
+    if (!connected) return;
+    main.back();
+    there.mine.forEach(({ operationId }) => void deliver(operationId));
+  },
+  /** What this Mac has no more room for, or no longer has. */
+  problem(problem: string | undefined) { there.problem = problem; bridge.apply({ kind: "prompts", ...chat, ...view() }); },
+  /** This Mac takes no file: why. */
+  keeps(reason: string | undefined) { there.keeps = reason; },
   /** What Settings last read of that computer's own update. */
   updates() { heardOfUpdate(HOST, hosts()[0]!.pairing, getOrganizationStoreGeneration(), { version: "0.4.1", available: "0.4.2", state: "updating" }); },
   plan(plan: string) {
@@ -206,6 +246,8 @@ const fixture = {
   /** Holds a file back until it is called again. */
   hold: () => { let go = () => {}; there.slow = new Promise(resolve => { go = resolve; }); fixture.go = () => { there.slow = undefined; go(); }; },
   go: () => {},
+  /** Its disk has no room for a file. */
+  full(full: boolean) { there.full = full; },
   draft: () => there.draft,
   lose(lost: boolean) { there.loseAnswer = lost; },
   refuse(refused: boolean) { there.refuseChoice = refused; },

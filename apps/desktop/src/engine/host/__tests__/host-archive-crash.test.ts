@@ -16,7 +16,7 @@ afterEach(cleanUpHostProcesses);
 const POINTS = [
   { point: "archive-noted", folder: true }, { point: "archive-prepared", folder: true }, { point: "archive-moved", folder: false },
   { point: "archive-removed", folder: false }, { point: "last-note", folder: false },
-  { point: "restore-noted", folder: false }, { point: "restore-prepared", folder: true }, { point: "restore-worktree-created", folder: true },
+  { point: "restore-noted", folder: false }, { point: "restore-before-add", folder: false }, { point: "restore-prepared", folder: true }, { point: "restore-worktree-created", folder: true },
   { point: "restore-work-applied", folder: true }, { point: "last-note", folder: true, restores: true },
 ];
 
@@ -86,6 +86,7 @@ describe("a host killed while it archives a workspace or brings it back", () => 
     expect(["done.txt", "new.txt", ".context/plan.md"].map(name => fs.readFileSync(path.join(checkout, name), "utf8"))).toEqual(["committed\n", "never added\n", "ignored\n"]);
     expect(await after.client.call("read", { request: { principal: after.principal, operation: "git.status", destination: { kind: "workspace", hostId: principal.hostId, workspaceId } } })).toMatchObject({ ok: true });
     expect(getWorkspaceLifecycle(native)).toBeNull();
+    expect(getWorkspaceMeta(native, "setup.restore.v1")).toEqual(expect.any(String));
     await after.client.close();
   }, 60_000);
 });

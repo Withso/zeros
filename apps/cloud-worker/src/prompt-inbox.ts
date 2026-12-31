@@ -51,7 +51,8 @@ export class PromptInbox {
 
   constructor(private readonly store: SessionStore, private readonly agents: Agents, private readonly request: PromptRequest,
     /** chat-edit-v1: acknowledged in history with the chat's row, never on the pull. */
-    private readonly acknowledgeChatEdit?: (chatId: string, version: string) => void) {
+    private readonly acknowledgeChatEdit?: (chatId: string, version: string) => void,
+    private readonly botChatId?: string) {
     const stop = async (chatId: string, throughEpoch: string, byPerson: boolean, expectedSequence?: string, checkOnly = false) => {
       const result = await this.call("stop", { chatId, throughEpoch, ...(byPerson ? { byPerson } : {}),
         ...(expectedSequence !== undefined ? { expectedSequence } : {}), ...(checkOnly ? { checkOnly: true } : {}) });
@@ -61,7 +62,17 @@ export class PromptInbox {
       return reply.epoch;
     };
     agents.setOutboxDispatch((entry, reuseContextId) => this.dispatch(entry, reuseContextId),
-      (id, through, byPerson, sequence) => stop(id, through, byPerson, sequence, sequence !== undefined), stop);
+      (id, through, byPerson, sequence) => stop(id, through, byPerson, sequence, sequence !== undefined), stop,
+      (chatId, entry) => this.declined(chatId, entry).catch(() => {}));
+  }
+
+  /** The running turn did not take this steer: the control plane lets it wait like any other message, so it outlives this
+   * process too. Asked until answered: only the answer says which delivery the next begin belongs to. An older control
+   * plane refuses, and the next begin repeats the same dispatch. */
+  private async declined(chatId: string, entry: InboxEntry): Promise<void> {
+    const { deliveryId, dispatchId } = entry.outbox!;
+    const reply = ack.parse(await this.call("ack", { userMessageId: entry.userMessageId, deliveryId, declinedDispatchId: dispatchId }));
+    if (reply.state === "inboxed") await this.store.releaseOutboxDispatch(chatId, entry.requestId, dispatchId!);
   }
 
   start(): void {
@@ -178,6 +189,9 @@ export class PromptInbox {
         // dispatch on the control plane, which settles it by this boot's delivery instead (a begun one, by its dispatch).
         await this.call("outcome", { userMessageId: entry.userMessageId,
           ...(outbox.dispatchId ? { dispatchId: outbox.dispatchId } : {}), deliveryId: outbox.deliveryId, state,
+          ...(chatId === this.botChatId && state === "failed" && outbox.dispatchId &&
+            entry.failure?.cloud?.source === "provider" && entry.failure.cloud.reason === "auth-required"
+            ? { botFailureReason: "auth-required" } : {}),
           ...(state === "failed" && entry.modelOverloaded === true ? { modelOverloaded: true } : {}) });
       } catch (error) {
         // Chat erasure and already-fenced receipts need no further repair. A

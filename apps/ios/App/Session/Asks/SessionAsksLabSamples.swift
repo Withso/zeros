@@ -878,11 +878,12 @@ nonisolated extension SessionAsksSample {
         switch name {
         case "52": return asking(merge, .approval(merging))
         case "53":
+            let project = #"{"optionId":"project","name":"Allow for this workspace: pnpm test:ios *","kind":"allow_always_project"}"#
             let rule = #"{"optionId":"acceptWithExecpolicyAmendment:1","name":"Always allow this command","kind":"allow_always"}"#
             return asking([.yours(ask), .step("Edited 2 files"),
                            .agent("The change is in. I’ll check it with the iPhone tests.")],
                           .approval(testing, options: [SessionSampleAsk.deny, SessionSampleAsk.once, SessionSampleAsk.chat,
-                                                       SessionSampleAsk.project, rule]))
+                                                       project, rule]))
         case "54":
             var sample = asking([.yours(ask), .step("Explored 4 files"), .agent("This is what I would change:")],
                                 .approval(#"{"toolCallId":"edit","title":"Apply patch","kind":"edit","rawInput":{}}"#))

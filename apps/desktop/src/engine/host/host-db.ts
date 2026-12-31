@@ -1810,6 +1810,11 @@ export function openHostStateDb(
       throw new MigrationBackupRequiredError(`The host database was not migrated because its backup failed: ${backup.error.message}`);
     if (backup.outcome === "unrecognized") throw unsupportedHostSchema({ kind: "unrecognized", reason: backup.reason, version: backup.version }, latest);
     runHostMigrations(handle);
+    // Optional metadata beside the immutable transcript. Older hosts reject newer
+    // migration numbers and read the original done body verbatim.
+    handle.exec(`CREATE TABLE IF NOT EXISTS host_turn_interruptions (
+      turn_id TEXT PRIMARY KEY, reason TEXT NOT NULL
+    )`);
     withImmediate(handle, () => {
       if (readHostLedgerId(handle) === null)
         handle.prepare("INSERT INTO host_ledger_identity (singleton, ledger_id, created_at) VALUES (1, ?, ?)").run(randomUUID(), now());
