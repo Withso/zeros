@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -20,6 +21,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.session.chat.ChatSamples.asked
@@ -203,7 +205,13 @@ class ChatPlacesTest {
         button.assertDoesNotExist()
         list.performSemanticsAction(SemanticsActions.ScrollBy) { check(it(0f, 90 * compose.density.density)) }
         button.assertIsDisplayed().performClick()
-        compose.onNodeWithText("Show less").assertIsDisplayed()
+        // Expanding keeps the reading place. Scroll through the newly revealed lines to reach the end.
+        list.performTouchInput { swipeUp(startY = centerY, endY = height * .1f) }
+        val fold = compose.onNodeWithText("Show less").assertIsDisplayed()
+        val edge = list.getUnclippedBoundsInRoot().bottom - controls
+        assertTrue(fold.getUnclippedBoundsInRoot().bottom <= edge)
+        fold.performTouchInput { click() }
+        button.assertIsDisplayed()
     }
 
     @Test
