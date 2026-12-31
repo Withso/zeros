@@ -45,4 +45,169 @@ final class NewSessionTests: SessionCase {
         XCTAssertEqual(field.value as? String, "Yes, switch them, and make the timing match the desktop")
         XCTAssertTrue(app.buttons["create-workspace"].isEnabled)
     }
+
+    @MainActor private func chooseProject(_ app: XCUIApplication) {
+        app.buttons["repository-chip"].tap()
+        let project = app.buttons["repo-example/project"]
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        project.tap()
+        XCTAssertTrue(app.buttons["session-options"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor private func close(_ app: XCUIApplication) {
+        app.buttons["close-new-session"].tap()
+        XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor private func row(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), name)
+        return item
+    }
+
+    @MainActor func testProjectAndModelBeforeSending() {
+        let app = home()
+        let entry = open(app)
+        XCTAssertTrue(app.navigationBars["New session"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(entry.value(forKey: "hasKeyboardFocus") as? Bool == true)
+        let words = "make the empty state one short line"
+        entry.typeText(words)
+        let send = app.buttons["create-workspace"]
+        XCTAssertFalse(send.isEnabled)
+        XCTAssertEqual(app.buttons["repository-chip"].label, "Choose project")
+        shoot(app, "new-choose-project")
+        chooseProject(app)
+        XCTAssertEqual(entry.value as? String, words)
+        XCTAssertTrue(send.isEnabled)
+        shoot(app, "new-ready", settled: send)
+        app.buttons["session-options"].tap()
+        XCTAssertTrue(row(app, "Project").label.contains("project"))
+        XCTAssertTrue(row(app, "Start from").label.contains("trunk"))
+        let model = row(app, "Model")
+        XCTAssertTrue(model.label.contains("Opus 5.5"))
+        shoot(app, "new-options")
+        model.tap()
+        XCTAssertTrue(row(app, "Other agents").isHittable)
+        XCTAssertFalse(app.buttons["Mode"].exists || app.buttons["Plan"].exists || app.buttons["Full access"].exists)
+        shoot(app, "new-model")
+        row(app, "Effort").tap()
+        row(app, "High").tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.28)).tap()
+        close(app)
+        app.terminate()
+        app.launchForTest()
+        XCTAssertEqual(open(app).value as? String, words)
+        XCTAssertTrue(app.buttons["session-options"].waitForExistence(timeout: 5))
+        app.buttons["session-options"].tap()
+        XCTAssertTrue(row(app, "Model").label.contains("High"))
+        row(app, "Start from").tap()
+        let branch = app.buttons["branch-release/2.0"]
+        XCTAssertTrue(branch.waitForExistence(timeout: 5))
+        branch.tap()
+        XCTAssertTrue(app.buttons["session-options"].label.contains("release/2.0"))
+        send.tap()
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        let empty = open(app)
+        XCTAssertTrue(app.buttons["session-options"].waitForExistence(timeout: 5))
+        XCTAssertFalse(send.isEnabled)
+        XCTAssertTrue(app.buttons["session-options"].label.contains("release/2.0"))
+        XCTAssertTrue(app.buttons["session-options"].label.contains("High"))
+        shoot(app, "new-empty", settled: empty)
+    }
+
+    @MainActor func testLongMessageExpandsAndCollapses() {
+        let app = home()
+        let entry = open(app)
+        chooseProject(app)
+        entry.tap()
+        entry.typeText("replace this")
+        app.typeKey("a", modifierFlags: .command)
+        let words = Array(repeating: "read the file and check every line", count: 10).joined(separator: " ")
+        entry.typeText(words)
+        let expand = app.buttons["expand-new-message"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        shoot(app, "new-long", settled: expand)
+        let height = entry.frame.height
+        expand.tap()
+        waitUntilStill(entry)
+        XCTAssertGreaterThan(entry.frame.height, height)
+        XCTAssertEqual(entry.value as? String, words)
+        expand.tap()
+        waitUntilStill(entry)
+        XCTAssertEqual(entry.frame.height, height, accuracy: 1)
+    }
+
+    @MainActor func testFilesAndWordsBelongToTheirOrganization() {
+        let app = home(["-fixture-new-attachments"])
+        let field = open(app)
+        chooseProject(app)
+        field.tap()
+        field.typeText("keep both files")
+        for item in ["Photos", "Files"] {
+            app.buttons["add-attachment"].tap()
+            app.buttons[item].tap()
+        }
+        let remove = app.buttons.matching(identifier: "remove-attachment")
+        XCTAssertTrue(remove.element(boundBy: 1).waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        shoot(app, "new-attachments")
+        close(app)
+        XCTAssertEqual(app.buttons["New Workspace"].value as? String, "keep both files")
+        XCTAssertTrue(app.buttons["Continue draft"].isHittable)
+        shoot(app, "new-home-draft")
+        app.buttons["Organization"].tap()
+        app.buttons["Empty organization"].tap()
+        XCTAssertTrue(app.staticTexts["No workspaces yet"].waitForExistence(timeout: 10))
+        let other = open(app)
+        XCTAssertFalse(remove.firstMatch.exists)
+        XCTAssertNotEqual(other.value as? String, "keep both files")
+        other.tap()
+        other.typeText("other words")
+        close(app)
+        app.buttons["Organization"].tap()
+        app.buttons["Example organization"].tap()
+        XCTAssertTrue(app.buttons["workspace-44444444-4444-4444-8444-444444444444"].waitForExistence(timeout: 10))
+        XCTAssertEqual(open(app).value as? String, "keep both files")
+        app.terminate()
+        app.launchForTest()
+        XCTAssertEqual(open(app).value as? String, "keep both files")
+        XCTAssertTrue(remove.element(boundBy: 1).waitForExistence(timeout: 5))
+        remove.firstMatch.tap()
+        XCTAssertTrue(remove.element(boundBy: 1).waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor func testHomeMicrophoneAndCancel() {
+        let app = home(["-fixture-voice"])
+        XCTAssertTrue(app.buttons["home-voice"].waitForExistence(timeout: 10))
+        app.buttons["home-voice"].tap()
+        let cancel = app.buttons["voice-cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        entry.tap()
+        entry.typeText("typed first")
+        app.buttons["voice"].tap()
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        shoot(app, "new-speaking")
+        cancel.tap()
+        XCTAssertEqual(entry.value as? String, "typed first")
+    }
+
+    @MainActor func testLargestText() {
+        let app = home(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let entry = open(app)
+        chooseProject(app)
+        entry.tap()
+        entry.typeText("make the empty state one short line")
+        let send = app.buttons["create-workspace"]
+        shoot(app, "new-large-text", settled: send)
+        for control in [send, app.buttons["voice"], app.buttons["add-attachment"], app.buttons["session-options"]] {
+            XCTAssertTrue(control.isHittable)
+            XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(control.frame.minY, entry.frame.maxY - 1)
+        }
+    }
 }

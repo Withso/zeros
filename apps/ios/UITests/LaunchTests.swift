@@ -12,18 +12,6 @@ final class LaunchTests: XCTestCase {
         app.navigationBars.firstMatch.buttons.element(boundBy: 0)
     }
 
-    /// Drags a sheet down from just above `element`, outside any text: a drag that starts on a text view moves its
-    /// text or the keyboard instead of the sheet.
-    @MainActor private func dismissSheet(_ app: XCUIApplication, above element: XCUIElement) {
-        for _ in 0..<3 where element.exists {
-            let origin = app.coordinate(withNormalizedOffset: .zero)
-            let start = origin.withOffset(CGVector(dx: app.frame.midX, dy: max(element.frame.minY - 28, 60)))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: app.frame.height * 0.6)),
-                        withVelocity: .fast, thenHoldForDuration: 0)
-            _ = element.waitForNonExistence(timeout: 2)
-        }
-    }
-
     /// Home with its workspaces read: each stands under a heading.
     @MainActor private func heading(_ app: XCUIApplication, _ id: String? = nil) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "group-" + (id ?? ""))).firstMatch
@@ -585,14 +573,9 @@ final class LaunchTests: XCTestCase {
         app.buttons["New Workspace"].tap()
         let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
-        // The agents come from a workspace you made here, as the new one will offer: "Claude · Opus 5.5" on the board.
-        expect(app.buttons["agent-chip"], label: "Claude, Opus 5.5")
-        // The agent chip arriving reflows the chips; an audit taken mid-animation fails their contrast.
+        XCTAssertTrue(app.navigationBars["New session"].waitForExistence(timeout: 5))
         waitUntilStill(app.buttons["repository-chip"])
-        var sheet = app.buttons["repository-chip"].frame.union(app.buttons["create-workspace"].frame)
-        // iOS 27's keyboard can come during the audit and lift the sheet. Beside it there is only Home, dimmed.
-        if #available(iOS 27, *) { sheet = app.frame }
-        try auditNamingIssues(app, insetSheet: sheet)
+        try auditNamingIssues(app)
         type("Plan the next change", into: entry)
         let create = app.buttons["create-workspace"]
         XCTAssertFalse(create.isEnabled)
@@ -601,19 +584,23 @@ final class LaunchTests: XCTestCase {
         type("notes", into: search)
         XCTAssertFalse(app.buttons["repo-example/project"].exists)
         app.buttons["repo-example/notes"].tap()
-        expect(app.buttons["repository-chip"], label: "example/notes")
+        let options = app.buttons["session-options"]
+        expect(options, label: "example/notes")
+        expect(options, label: "Claude Code, Opus 5.5")
         // The draft stays while you choose.
         XCTAssertTrue((entry.value as? String)?.contains("Plan the next change") == true)
-        app.buttons["repository-chip"].tap()
+        options.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Project'")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["repo-example/notes"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["repo-example/notes"].isSelected)
         app.buttons["repo-example/project"].tap()
-        let branch = app.buttons["branch-chip"]
-        expect(branch, label: "trunk")
-        branch.tap()
+        expect(options, label: "trunk")
+        options.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Start from'")).firstMatch.tap()
         XCTAssertTrue(app.buttons["branch-trunk"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["branch-trunk"].isSelected)
         app.buttons["branch-release/2.0"].tap()
-        expect(branch, label: "release/2.0")
+        expect(options, label: "release/2.0")
         XCTAssertTrue(create.isEnabled)
         create.tap()
         // The new workspace's first session opens with the message on its way.
@@ -642,7 +629,7 @@ final class LaunchTests: XCTestCase {
         let project = app.buttons["repo-example/project"]
         XCTAssertTrue(project.waitForExistence(timeout: 10))
         project.tap()
-        expect(app.buttons["branch-chip"], label: "trunk")
+        expect(app.buttons["session-options"], label: "trunk")
         type("Plan the next change", into: entry)
         app.buttons["create-workspace"].tap()
         let place = app.descendants(matching: .any)["pending-start"].firstMatch
@@ -673,11 +660,7 @@ final class LaunchTests: XCTestCase {
     /// so Dynamic Type findings inside it are always skipped. Its Liquid Glass and the scroll edge effect under it
     /// deliberately fade whatever has scrolled beneath and just below the bar, so Contrast there is the system's, and
     /// skipped too.
-    /// `insetSheet` is a sheet at a small height: iOS 26 floats it inset from the screen's edges by drawing it about 4%
-    /// smaller (the CI shot measures its "Claude Opus 5.5" at 324 px against 337 px in the chat), so the audit reads its
-    /// text as clipped and can't place the text it renders. Now and then it also fails the contrast of text there that
-    /// the failure's own crop shows in ink on the dark sheet ("Claude Opus 5.5", run 50335355128).
-    @MainActor private func auditNamingIssues(_ app: XCUIApplication, insetSheet: CGRect = .null) throws {
+    @MainActor private func auditNamingIssues(_ app: XCUIApplication) throws {
         let bar = app.navigationBars.firstMatch
         // Each read once: on a loaded runner every read is a snapshot of the whole screen, and one has timed out.
         let barBottom = bar.exists ? bar.frame.maxY : nil
@@ -704,14 +687,14 @@ final class LaunchTests: XCTestCase {
             if issue.auditType == .sufficientElementDescription,
                ["TUIPredictionViewCell", "UIAlternativeCandidatesButton", "UIScriptSwitcherButton"]
                 .contains(where: { issue.detailedDescription.contains($0) }) { return true }
-            guard let element = issue.element else { return issue.auditType == .elementDetection && !insetSheet.isNull }
+            guard let element = issue.element else { return false }
             switch issue.auditType {
             case .dynamicType: return underBar.intersects(element.frame)
             case .contrast:
-                return faded.intersects(element.frame) || insetSheet.intersects(element.frame)
+                return faded.intersects(element.frame)
                     || issue.readsWellOnGlass || behindMenu(element) || switchedOff(element)
             // Apple's search field cuts its own hint at the largest sizes.
-            case .textClipped: return insetSheet.intersects(element.frame) || element.elementType == .searchField
+            case .textClipped: return element.elementType == .searchField
             default: return false
             }
         }
@@ -841,10 +824,9 @@ final class LaunchTests: XCTestCase {
         backButton(app).tap()
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         app.buttons["New Workspace"].tap()
-        // A sheet over Home, as on the board; a swipe down puts it away.
         let draft = app.descendants(matching: .any)["workspace-draft"].firstMatch
         XCTAssertTrue(draft.waitForExistence(timeout: 5))
-        dismissSheet(app, above: draft)
+        app.buttons["close-new-session"].tap()
         XCTAssertTrue(draft.waitForNonExistence(timeout: 5))
         waitForHome(app)
         app.buttons["Organization"].tap()

@@ -185,6 +185,7 @@ final class SessionStore {
     @ObservationIgnored private var checkAfter: (key: OrganizationKey, name: String?)?
     /// Who the account is, kept for a launch without a connection, in the order it was read.
     @ObservationIgnored private let identitySaves = SerialSaves()
+    @ObservationIgnored private let sessionDraftWrites = SerialSaves()
 
     init(transport: any ShellTransport, credentials: @escaping () -> ChatCacheKey.Account, cache: any AppCache,
          now: @escaping () -> Date, uuid: @escaping () -> UUID) {
@@ -368,7 +369,8 @@ final class SessionStore {
         removed = nil
         let key = OrganizationKey(account: account, organizationID: id)
         let next = OrganizationStores(key: key, generation: uuid(), transport: transport, cache: cache,
-                                      isPersonal: organization.isPersonal, now: now, views: views, settings: settings)
+                                      isPersonal: organization.isPersonal, now: now, views: views, settings: settings,
+                                      draftWrites: sessionDraftWrites)
         next.organization = { [weak self] in self?.organizations.first { $0.id == id } }
         if let saved = choices.removeValue(forKey: key) { next.chats.allowances.choices = saved }
         next.workspaces.accessRefused = { [weak self] in
@@ -405,12 +407,14 @@ final class OrganizationStores {
     private var valid = true
 
     init(key: OrganizationKey, generation: UUID, transport: any ShellTransport, cache: any AppCache,
-         isPersonal: Bool, now: @escaping () -> Date, views: ViewPreferences? = nil, settings: UserDefaults? = nil) {
+         isPersonal: Bool, now: @escaping () -> Date, views: ViewPreferences? = nil, settings: UserDefaults? = nil,
+         draftWrites: SerialSaves = SerialSaves()) {
         self.key = key
         self.generation = generation
         self.cache = cache
         recovery = transport
-        newWorkspace = WorkspaceDraft(journal: cache, owner: key)
+        newWorkspace = WorkspaceDraft(journal: cache, owner: key, writes: draftWrites)
+        newWorkspace.loadDraft()
         let copy = SavedCopy(journal: cache, owner: key)
         icons = RepositoryIcons(owner: key, transport: transport, copy: copy, now: now)
         let drafts = UnsentDrafts(copy: copy, now: now)

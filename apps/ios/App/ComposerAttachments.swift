@@ -225,6 +225,13 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
     let composer: Composer
     /// The disc's size: 40pt on the pill, 36pt on the chat's writing card.
     var side: CGFloat = 40
+    var plain = false
+    #if DEBUG
+    private var fixture: Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        return plain && arguments.contains("-fixture-account") && arguments.contains("-fixture-new-attachments")
+    }
+    #endif
     @State private var choosingPhotos = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var importingFiles = false
@@ -232,14 +239,38 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
 
     var body: some View {
         Menu {
-            Button("Photos", systemImage: "photo.on.rectangle") { choosingPhotos = true }
+            Button("Photos", systemImage: "photo.on.rectangle") {
+                #if DEBUG
+                if fixture {
+                    let picture = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFUlEQVR42mP4XxW5YfJTBiB26fwPADcvB+9mZ8Q6AAAAAElFTkSuQmCC"
+                    if let data = Data(base64Encoded: picture) { composer.addCameraPhoto(data) }
+                    return
+                }
+                #endif
+                choosingPhotos = true
+            }
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button("Camera", systemImage: "camera") { usingCamera = true }
             }
-            Button("Files", systemImage: "folder") { importingFiles = true }
+            Button("Files", systemImage: "folder") {
+                #if DEBUG
+                if fixture {
+                    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+                    let url = folder.appending(path: "notes.txt")
+                    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try? Data("A short note".utf8).write(to: url)
+                    composer.addFiles([url])
+                    return
+                }
+                #endif
+                importingFiles = true
+            }
         } label: {
-            // The boards' quiet disc, as on Home's composer.
-            ComposerDisc(image: "lucide-plus", side: side)
+            if plain {
+                ComposerRoundFace(image: "lucide-plus", side: 36, filled: false)
+            } else {
+                ComposerDisc(image: "lucide-plus", side: side)
+            }
         }
         .accessibilityLabel("Add photos or files")
         .accessibilityIdentifier("add-attachment")
@@ -261,6 +292,8 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
 /// Thumbnails above the composer text. Tap × to remove one.
 struct AttachmentStrip<Composer: AttachmentComposer>: View {
     let store: Composer
+    var session = false
+    private var side: CGFloat { session ? 64 : 60 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -270,7 +303,7 @@ struct AttachmentStrip<Composer: AttachmentComposer>: View {
                         tile(attachment)
                     }
                 }
-                .padding(.horizontal, 12).padding(.top, 12)
+                .padding(.horizontal, session ? 14 : 12).padding(.top, 12)
             }
             .scrollIndicators(.hidden)
             ForEach(store.attachments.filter { $0.ready == nil && $0.state != .preparing }) { attachment in
@@ -284,16 +317,16 @@ struct AttachmentStrip<Composer: AttachmentComposer>: View {
     private func tile(_ attachment: DraftAttachment) -> some View {
         ZStack(alignment: .topTrailing) {
             thumbnail(attachment)
-                .frame(minWidth: 60).frame(height: 60)
-                .clipShape(.rect(cornerRadius: 12))
-                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.15), lineWidth: 0.5) }
+                .frame(minWidth: side).frame(height: side)
+                .clipShape(.rect(cornerRadius: session ? 16 : 12))
+                .overlay { RoundedRectangle(cornerRadius: session ? 16 : 12).strokeBorder(.white.opacity(0.15), lineWidth: 0.5) }
                 .accessibilityElement(children: .ignore)
                 // The accessibility audit flags a raw file name such as "notes.md" as not human-readable.
                 .accessibilityLabel(Text(verbatim: spokenName(attachment)))
                 .accessibilityValue(Text(status(attachment)))
                 .accessibilityAddTraits(.isImage)
                 .accessibilityIdentifier("attachment")
-                .padding(6)
+                .padding(session ? 0 : 6)
             Button { store.removeAttachment(attachment.id) } label: {
                 // The board's small grey badge, ringed in the composer's colour so it sits apart from the thumbnail.
                 Image("lucide-x").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
@@ -303,7 +336,7 @@ struct AttachmentStrip<Composer: AttachmentComposer>: View {
                     .frame(width: 44, height: 44, alignment: .topTrailing)
             }
             .buttonStyle(.plain)
-            .offset(x: 6, y: -6)
+            .offset(x: session ? 0 : 6, y: session ? 0 : -6)
             .accessibilityLabel(Text("Remove \(attachment.name)"))
             .accessibilityIdentifier("remove-attachment")
         }
@@ -313,7 +346,7 @@ struct AttachmentStrip<Composer: AttachmentComposer>: View {
         ZStack {
             Rectangle().fill(Color(uiColor: .tertiarySystemFill))
             if let preview = attachment.preview, let image = UIImage(data: preview) {
-                Image(uiImage: image).resizable().scaledToFill().frame(width: 60, height: 60)
+                Image(uiImage: image).resizable().scaledToFill().frame(width: side, height: side)
             } else if let file = attachment.prepared, file.kind == .text {
                 HStack(spacing: 6) {
                     Image(systemName: "doc.text").accessibilityHidden(true)

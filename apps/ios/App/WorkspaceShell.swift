@@ -17,20 +17,20 @@ struct WorkspaceShell: View {
     @State private var place = HomePlace.home
     @State private var home = HomeState()
     @State private var sheet: Sheet?
-    @State private var creating = false
-    /// The sheet opens listening, from a composer's mic.
-    @State private var dictating = false
+    private enum Entry: Identifiable {
+        case typing, speaking
+        var id: Self { self }
+    }
+    @State private var entry: Entry?
     @Environment(\.scenePhase) private var scenePhase
     @State private var reads = WorkspaceReads()
 
     private func newWorkspace() {
-        dictating = false
-        creating = true
+        entry = .typing
     }
 
     private func dictateWorkspace() {
-        dictating = true
-        creating = true
+        entry = .speaking
     }
 
     /// Only in a build for development, with a real account.
@@ -66,18 +66,19 @@ struct WorkspaceShell: View {
             case .status(let key): if let row = scope.workspaces.document(key) { WorkspaceStatus(row: row) { sheet = nil } }
             }
         }
-        // As on the board: the composer rises over Home, and sending opens the new session underneath.
-        .sheet(isPresented: $creating, onDismiss: { dictating = false }) {
-            WorkspaceCreator(scope: scope, presentation: .sheet, listening: dictating) { next in
-                guard creating, scope.authorizes(next) else { return false }
-                creating = false
-                path.append(next)
-                return true
+        .fullScreenCover(item: $entry) { start in
+            NavigationStack {
+                WorkspaceCreator(scope: scope, listening: start == .speaking) { next in
+                    guard entry == start, scope.authorizes(next) else { return false }
+                    entry = nil
+                    path.append(next)
+                    return true
+                }
             }
-            .presentationDragIndicator(.visible)
         }
         .onChange(of: link, initial: true) { _, destination in
             guard let destination, destination.organizationID == scope.key.organizationID else { return }
+            entry = nil
             sheet = nil
             replaces = !path.isEmpty
             path = [.workspace(scope.key.workspace(destination.workspaceID))]
