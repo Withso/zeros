@@ -115,10 +115,10 @@ public fun QueueCard(
     menu: AboveMenu,
     modifier: Modifier = Modifier,
 ) {
-    val hasNoList = state.isReady && state.rows.size < 2
+    val hasNoList = state.isReady && state.rows.isEmpty()
     LaunchedEffect(hasNoList) { if (hasNoList && isOpen) onOpen(false) }
     AbovePlace(state.takeIf { it.rows.isNotEmpty() }, modifier) { shown ->
-        FilledCard(shown, isTyping, isOpen && shown.rows.size > 1, onOpen, actions, names, menu)
+        FilledCard(shown, isTyping, isOpen, onOpen, actions, names, menu)
     }
 }
 
@@ -187,7 +187,7 @@ private fun FilledCard(
     val isLow = isTyping && !isOpen
     CardSurface(key, Modifier, "$count, $reason", liftsRows = true) {
         Box(Modifier.animateContentSize(tween(FOLD))) {
-            if (only != null) {
+            if (only != null && !isOpen) {
                 val more = actions.choices(only, state.editing)
                 val end = @Composable {
                     if (more.isNotEmpty()) {

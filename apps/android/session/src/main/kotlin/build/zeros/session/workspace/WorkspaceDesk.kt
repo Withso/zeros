@@ -53,7 +53,6 @@ import build.zeros.core.rooms.SessionNotice
 import build.zeros.core.rooms.SessionNotices
 import build.zeros.core.rooms.SessionRights
 import build.zeros.core.rooms.Setup
-import build.zeros.core.rooms.SetupRun
 import build.zeros.core.rooms.SetupState
 import build.zeros.core.rooms.WorkspaceRooms
 import build.zeros.core.transcripts.ReadTranscript
@@ -194,7 +193,7 @@ public class WorkspaceDesk internal constructor(
     @Composable
     public fun Cards(
         modifier: Modifier = Modifier,
-        isAsking: Boolean = false,
+        waiting: (@Composable () -> Unit)? = null,
     ) {
         val all = around ?: return
         // This weighted slot gets the room left after the title and field have been measured.
@@ -207,20 +206,17 @@ public class WorkspaceDesk internal constructor(
         val setup = setups.singleOrNull()
         if (setup == null) {
             val cards =
-                setups.map { key(it) { it.state.collectAsState().value } }.filter {
-                    it.needsCard &&
-                        (!isAsking || it.run?.state != SetupRun.State.Running)
-                }
+                setups.map { key(it) { it.state.collectAsState().value } }.filter { it.needsCard }
             RepositorySetups(
                 cards,
                 ::showSetup,
                 { name -> setups.find { it.repository == name }?.let(::trySetup) },
                 place,
+                waiting,
             )
             return
         }
         val state by setup.state.collectAsState()
-        if (isAsking && state.run?.state == SetupRun.State.Running) return
         SetupCard(
             state = state,
             onShow = { showSetup(setup.repository) },
@@ -228,6 +224,7 @@ public class WorkspaceDesk internal constructor(
             // Each card in this place leaves that much below itself.
             modifier = Modifier.padding(bottom = 6.dp),
             place = place,
+            waiting = waiting,
         )
     }
 

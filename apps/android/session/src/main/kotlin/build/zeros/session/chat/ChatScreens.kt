@@ -73,18 +73,18 @@ public fun noticeOf(chat: OpenedChat): (@Composable () -> Unit)? {
     }
 }
 
-/** What goes on after the answer, for the place above the field. Nothing if there is nothing. */
 @Composable
 public fun ChatBackground(
     chat: OpenedChat,
     modifier: Modifier = Modifier,
+    onClose: (() -> Unit)? = null,
 ) {
-    val background = chat.page?.background ?: return
     var isOpen by rememberSaveable { mutableStateOf(true) }
+    val background = chat.page?.background ?: return
     BackgroundCard(
         background = background,
         isOpen = isOpen,
-        onToggle = { isOpen = !isOpen },
+        onToggle = onClose ?: { isOpen = !isOpen },
         onHelper = { chat.open(Opened.Kind.Helper, it) },
         onTask = { chat.open(Opened.Kind.Task, it) },
         onStop = chat::stop,

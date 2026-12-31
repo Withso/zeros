@@ -74,11 +74,7 @@ import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Author
 import build.zeros.core.turns.Said
 import build.zeros.session.above.AboveMenuLayer
-import build.zeros.session.above.QueueCard
-import build.zeros.session.above.QueueNames
-import build.zeros.session.above.ViewerCard
 import build.zeros.session.above.abovePill
-import build.zeros.session.chat.ChatBackground
 import build.zeros.session.chat.ChatContentState
 import build.zeros.session.chat.ChatFacts
 import build.zeros.session.chat.ChatMessages
@@ -390,23 +386,17 @@ private fun WorkspaceSession(
                     veil = field?.let { Modifier.dropVeil(it.composer.state.drop) } ?: Modifier,
                     // What passes comes before what lasts, or its Undo is gone before anybody saw it.
                     notice = field?.notice ?: undo ?: noticeOf(live) ?: deskNotice,
+                    underControls = live.state is ChatContentState.Messages,
                     above = {
-                        // It gets what the others and the field leave.
-                        around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.cards.isNotEmpty())
-                        ChatBackground(live, Modifier.padding(bottom = 6.dp))
-                        field?.Above()
-                        if (archived != null) {
-                            QueueCard(
-                                state = sending,
-                                isTyping = false,
-                                isOpen = archived.above.isQueueOpen,
-                                onOpen = { archived.above.isQueueOpen = it },
-                                actions = archived,
-                                names = QueueNames(),
-                                menu = archived.above.menu,
-                            )
-                        }
-                        if (reading && viewerAsk != null && missing == null) ViewerCard(viewerAsk)
+                        SessionAbove(
+                            around,
+                            live,
+                            field,
+                            archived,
+                            sending,
+                            viewerAsk.takeIf { reading && missing == null },
+                            visible = missing == null && !front.readsTools,
+                        )
                     },
                     // What can't be read can't be answered.
                     field = field?.takeIf { missing == null && !it.isHidden() }?.let { { it.Field() } },

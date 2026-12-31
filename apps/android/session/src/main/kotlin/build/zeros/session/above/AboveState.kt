@@ -55,7 +55,10 @@ public class AboveState(
     /** Whether the words in the message field are the answer to [front], so the empty field can ask for them. */
     public fun asksForWords(front: WaitingAsk?): Flow<Boolean> {
         val draft = drafts.of(front?.ask as? Question ?: return flowOf(false))
-        return snapshotFlow { draft.takesFieldWords && (draft.isWriting || draft.item.options.isEmpty()) }
+        return snapshotFlow {
+            seen == front.ask.id && draft.takesFieldWords &&
+                (draft.isWriting || draft.item.options.isEmpty())
+        }
     }
 
     /** The person writes something in the card of [front] that belongs nowhere else. */
@@ -99,43 +102,95 @@ internal class Said(
     val notice: AboveNotice,
 )
 
-/** The places above the message field, from top to bottom. */
 internal enum class AboveCard {
     Asks,
+    Viewer,
+    Composer,
     NotSaved,
     NotSureIfStopped,
     Trouble,
+    Setup,
+    Wake,
     Queue,
+    Background,
 }
 
-/** The rest of the screen belongs to the chat. */
-internal const val MOST_CARDS = 2
+internal enum class SessionPill { Background, Queue, Setup, Limit, Wake, Review }
 
-/** The cards for this. When there are more than [MOST_CARDS], what the person has to do something about comes first. */
-internal fun DeskState.cards(
-    isNotSaved: Boolean,
-    hasWakeRow: Boolean,
-): Set<AboveCard> {
-    val urgency =
-        buildMap {
-            if (isNotSaved ||
-                (send.isPhoneFull && (trouble as? Trouble.UsageLimit)?.planned == true)
-            ) {
-                put(AboveCard.NotSaved, 0)
-            }
-            if (asks.cards.isNotEmpty()) put(AboveCard.Asks, 1)
-            if (send.stop == StopState.Unsure) put(AboveCard.NotSureIfStopped, 2)
-            val trouble = trouble
-            val isInRow = hasWakeRow && trouble is Trouble.DidNotStart
-            if (trouble != null && trouble != Trouble.CloudIsOff && !isInRow && !send.says(trouble)) {
-                put(AboveCard.Trouble, trouble.urgency)
-            }
-            if (send.rows.isNotEmpty()) put(AboveCard.Queue, if (send.rows.any { it.reason.isWrong }) 4 else 6)
+internal data class AboveLayout(
+    val card: AboveCard? = null,
+    val pills: List<SessionPill> = emptyList(),
+)
+
+internal fun DeskState.layoutAbove(
+    isNotSaved: Boolean = false,
+    viewer: Boolean = false,
+    list: Boolean = false,
+    problem: Boolean = false,
+    failedSetup: Boolean = false,
+    setup: Boolean = false,
+    background: Boolean = false,
+    expanded: Boolean = false,
+    queueOpen: Boolean = false,
+    wake: Wakefulness? = null,
+    limit: Boolean = false,
+    typing: Boolean = false,
+    review: Boolean = false,
+): AboveLayout {
+    val queued = send.rows.isNotEmpty()
+    val automatic =
+        queued && !send.isFull && send.editing == null &&
+            send.rows.all { it.reason == WaitReason.Agent || it.reason == WaitReason.Nothing }
+    val trouble = trouble
+    val showTrouble =
+        trouble != null && trouble != Trouble.CloudIsOff &&
+            !(wake != null && trouble is Trouble.DidNotStart) && !send.says(trouble)
+    val card =
+        when {
+            // A picker belongs to the active edit. Its field must never answer an obscured question.
+            list -> AboveCard.Composer
+
+            viewer -> AboveCard.Viewer
+
+            asks.cards.isNotEmpty() -> AboveCard.Asks
+
+            isNotSaved || (send.isPhoneFull && (trouble as? Trouble.UsageLimit)?.planned == true) -> AboveCard.NotSaved
+
+            send.stop == StopState.Unsure -> AboveCard.NotSureIfStopped
+
+            problem -> AboveCard.Composer
+
+            // A person can inspect or change the waiting messages from the error itself.
+            queueOpen && queued && !typing -> AboveCard.Queue
+
+            showTrouble && trouble !is Trouble.ToolSignIn -> AboveCard.Trouble
+
+            failedSetup -> AboveCard.Setup
+
+            wake == Wakefulness.Failed || wake == Wakefulness.Closed -> AboveCard.Wake
+
+            queued && !automatic -> AboveCard.Queue
+
+            showTrouble -> AboveCard.Trouble
+
+            expanded && background && !typing -> AboveCard.Background
+
+            wake == Wakefulness.Starting -> AboveCard.Wake
+
+            else -> null
         }
-    return urgency.keys
-        .sortedBy { urgency.getValue(it) }
-        .take(MOST_CARDS)
-        .toSet()
+    if (card != null) return AboveLayout(card)
+    return AboveLayout(
+        pills =
+            buildList {
+                if (!typing && background) add(SessionPill.Background)
+                if (automatic) add(SessionPill.Queue)
+                if (!typing && setup) add(SessionPill.Setup)
+                if (!typing && limit) add(SessionPill.Limit)
+                if (!typing && wake == Wakefulness.Asleep) add(SessionPill.Wake)
+                if (!typing && review) add(SessionPill.Review)
+            }.take(2),
+    )
 }
 
 /**
@@ -152,14 +207,6 @@ private val WaitReason.isOfWorkspace: Boolean
     get() =
         this == WaitReason.Workspace ||
             (this as? WaitReason.Problem)?.problem == SendProblem.WorkspaceDidNotStart
-
-private val Trouble.urgency: Int
-    get() =
-        when (this) {
-            is Trouble.DidNotStart -> if (canRecover) 5 else 3
-            is Trouble.ToolSignIn -> 7
-            else -> 5
-        }
 
 /** The message that waits says it already, with the button that helps. */
 private fun SendState.says(trouble: Trouble): Boolean =

@@ -18,10 +18,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.res.stringResource
 import build.zeros.composer.Composer
 import build.zeros.composer.ComposerLook
-import build.zeros.composer.above.ComposerAbove
 import build.zeros.composer.above.ComposerPill
-import build.zeros.composer.above.LocalWorkspaceSleep
-import build.zeros.composer.above.WakeRow
 import build.zeros.composer.field.ComposerField
 import build.zeros.composer.over.AddableChats
 import build.zeros.composer.over.ComposerOver
@@ -42,15 +39,12 @@ import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomsState
 import build.zeros.core.send.WaitReason
 import build.zeros.core.turns.Asked
+import build.zeros.session.above.AboveCard
 import build.zeros.session.above.AboveMenuLayer
 import build.zeros.session.above.AboveNotice
-import build.zeros.session.above.PlanHint
 import build.zeros.session.above.abovePill
-import build.zeros.session.above.cards
-import build.zeros.session.above.hasWakeRow
 import build.zeros.session.chat.ChatContentState
 import build.zeros.session.chat.OpenedChat
-import build.zeros.session.workspace.startFailure
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
@@ -62,10 +56,10 @@ import kotlin.time.Duration.Companion.minutes
 internal class SessionField(
     val session: OpenSession,
     val composer: Composer,
-    private val look: ComposerLook,
+    val look: ComposerLook,
     private val chats: AddableChats,
-    private val cards: SessionCards,
-    private val desk: DeskState,
+    val cards: SessionCards,
+    val desk: DeskState,
     private val chat: OpenedChat,
     private val workspace: Workspace?,
     private val room: Room,
@@ -82,21 +76,12 @@ internal class SessionField(
     fun isHidden(): Boolean = desk.isCloudOff || cards.isFieldInWay(desk, composer)
 
     @Composable
-    fun Above() {
+    fun Show(
+        card: AboveCard?,
+        active: Boolean,
+    ) {
         val model = desk.trouble?.modelName(look.agent, room.last)
-        val sleep = LocalWorkspaceSleep.current
-        // The list says it itself.
-        val button =
-            sleep
-                ?.button
-                ?.collectAsState()
-                ?.value
-                .takeIf { look.list == null && desk.hasWakeRow(it) }
-        cards.Show(desk, composer, chat, workspace, model, creator, look.list != null, button != null)
-        val shown = desk.cards(cards.above.isNotSaved, button != null)
-        PlanHint(look.planHint.takeIf { look.list == null && !desk.isCloudOff && shown.isEmpty() }, composer)
-        if (sleep != null && button != null) WakeRow(button, startFailure(), sleep::start)
-        ComposerAbove(look, composer, composer.dictation)
+        cards.Show(desk, composer, chat, workspace, model, creator, card, active)
     }
 
     @Composable
