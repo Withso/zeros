@@ -23,18 +23,18 @@ struct SessionDisclosureLine: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: changes == nil ? 6 : 8) {
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-                Text(verbatim: title)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                    .multilineTextAlignment(.leading)
-                if let changes, changes.added != nil || changes.removed != nil {
-                    counts(changes).monospacedDigit().layoutPriority(1)
-                }
+        let hasCounts = changes?.added != nil || changes?.removed != nil
+        let layout = typeSize.isAccessibilitySize && hasCounts ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: changes == nil ? 6 : 8))
+        layout {
+            Text(verbatim: title)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .multilineTextAlignment(.leading)
+            HStack(spacing: 8) {
+                if let changes, hasCounts { counts(changes).monospacedDigit() }
+                SessionLineArrow()
             }
-            SessionLineArrow()
+            .layoutPriority(1)
         }
         .boardFont(16, relativeTo: .callout).boardLine(.body)
         .foregroundStyle(ZerosColor.quiet)
@@ -42,13 +42,11 @@ struct SessionDisclosureLine: View {
     }
 
     private func counts(_ changes: SessionTurnFiles) -> some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(spacing: 5))
-        return layout {
+        HStack(spacing: 5) {
             if let plus = changes.added { Text(verbatim: "+\(plus)").foregroundStyle(ZerosColor.additionText) }
             if let minus = changes.removed { Text(verbatim: "−\(minus)").foregroundStyle(ZerosColor.deletionText) }
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .lineLimit(1).minimumScaleFactor(0.6)
     }
 }
 
@@ -56,7 +54,6 @@ struct SessionDisclosureLine: View {
 struct SessionLiveLine: View {
     let live: SessionLive
     var isMain = true
-    @State private var visibilityID = UUID()
     let model: SessionModel
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -82,10 +79,23 @@ struct SessionLiveLine: View {
         .accessibilityRemoveTraits(live.work == nil ? .isButton : [])
         .accessibilityHint(live.work == nil ? Text(verbatim: "") : Text("Shows the steps"))
         .accessibilityIdentifier("session-live")
-        .onScrollVisibilityChange(threshold: 0.01) { visible in
-            if isMain { model.liveLine(visibilityID, visible: visible) }
+        .modifier(SessionRunningVisibility(model: isMain ? model : nil))
+    }
+}
+
+/// Compaction draws its own running mark in place of the usual live line.
+struct SessionRunningVisibility: ViewModifier {
+    let model: SessionModel?
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        if let model {
+            content
+                .onScrollVisibilityChange(threshold: 0.01) { model.liveLine(id, visible: $0) }
+                .onDisappear { model.liveLine(id, visible: false) }
+        } else {
+            content
         }
-        .onDisappear { if isMain { model.liveLine(visibilityID, visible: false) } }
     }
 }
 

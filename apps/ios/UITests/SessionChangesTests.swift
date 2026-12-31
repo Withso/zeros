@@ -33,19 +33,22 @@ final class SessionChangesTests: SessionCase {
         XCTAssertGreaterThan(app.buttons["copy-answer"].frame.minY, steps.frame.minY)
         shoot(app, "finished-turn", settled: pill)
         steps.tap()
-        let first = row(app, "ActivityLead.swift"), more = app.buttons["turn-changes-more"]
+        let first = row(app, "ActivityLead.swift"), last = row(app, "puzzle-vectors.json")
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         XCTAssertTrue(words(app, "4 changed files").exists)
-        XCTAssertEqual(app.buttons.matching(identifier: "turn-change").count, 3)
-        shoot(app, "finished-turn-steps", settled: more)
+        XCTAssertEqual(app.buttons.matching(identifier: "turn-change").count, 4)
+        XCTAssertFalse(app.buttons["turn-changes-more"].exists)
+        XCTAssertTrue(last.exists)
+        shoot(app, "finished-turn-steps", settled: last)
 
         first.tap()
         XCTAssertTrue(app.navigationBars["ActivityLead.swift"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Lines 24 to 40"].waitForExistence(timeout: 10))
         app.buttons["Close"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["ActivityLead.swift"].waitForNonExistence(timeout: 5))
-        more.tap()
-        XCTAssertTrue(app.navigationBars["Changes"].waitForExistence(timeout: 5))
+        last.tap()
+        XCTAssertTrue(app.navigationBars["puzzle-vectors.json"].waitForExistence(timeout: 5))
+        XCTAssertTrue(words(app, "File 4 of 4").waitForExistence(timeout: 10))
     }
 
     /// 109 and 110: every changed file, the lines of one, and the way from file to file.

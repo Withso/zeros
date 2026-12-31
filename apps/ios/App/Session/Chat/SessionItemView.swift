@@ -28,6 +28,8 @@ struct SessionItemView: View, Equatable {
         case .words(let words): SessionWordsView(words: words, turn: row.turn, showsFooter: row.showsFooter, model: model, isInChat: isInChat)
         case .work(let work): SessionWorkLine(work: work, changes: row.changes, model: model)
         case .helpers(let helpers): SessionHelpersCard(helpers: helpers, model: model)
+        case .line(let line) where line.working && isInChat:
+            SessionThinLine(line: line).modifier(SessionRunningVisibility(model: model))
         case .line(let line): SessionThinLine(line: line)
         case .answered(_, let questions): SessionAnsweredQuestions(items: questions)
         case .plan(let row): plan(row)

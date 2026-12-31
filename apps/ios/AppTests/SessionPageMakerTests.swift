@@ -65,6 +65,26 @@ struct SessionPageMakerTests {
         #expect(full.changes["turn"]?.spoken == "Edited 1 file, 1 line added")
     }
 
+    @Test func aFollowUpKeepsEarlierEditsOnTheFinalGroupOfItsOwnTurn() async {
+        let maker = SessionPageMaker()
+        let opening = Stored.you("Rename", id: "start")
+        let tail: [Stored] = [.you("Also check", id: "follow", ["steeredTurnId": "start"]),
+                              .edit("b", id: "last"), .agent("Done", id: "done")]
+        let partial = await maker.make(snapshot(tail, from: 5, opening: opening), .init())
+        #expect(partial.changes.isEmpty)
+        let earlier: [Stored] = [.you("Earlier"), .edit("other", id: "other"), .agent("OK")]
+        let full = snapshot(earlier + [opening, .edit("a", id: "first")] + tail)
+        #expect(changes(full).map(\.path) == ["a", "b"])
+        let page = await maker.make(full, .init())
+        #expect(page.changes["other"]?.files.map(\.path) == ["other"])
+        #expect(page.changes["first"] == nil)
+        #expect(page.changes["last"]?.files.map(\.path) == ["a", "b"])
+        #expect(page.items.suffix(3).map(\.id) == partial.items.suffix(3).map(\.id))
+        let empty = Stored.you("Rename", id: "start", ["turnSummary": ["files": []]])
+        let recorded = await maker.make(snapshot([empty, .edit("a")] + tail), .init())
+        #expect(recorded.changes.isEmpty)
+    }
+
     @Test func aPartialTurnWithoutRecordedFilesCannotProvideTotals() async {
         let opening = Stored.you("Change both", id: "start")
         let tail: [Stored] = [.edit("b", id: "last"), .agent("Done")]

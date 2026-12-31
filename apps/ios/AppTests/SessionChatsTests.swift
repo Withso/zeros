@@ -114,6 +114,19 @@ import ZerosCore
         #expect(SessionChatWords.word(.working) == "Working")
     }
 
+    @Test func aCompactionMarkCanTakeOverBeforeThePreviousMarkLeaves() async throws {
+        let model = try await Place("chats").model
+        let old = UUID(), compact = UUID()
+        model.liveLine(old, visible: true)
+        model.liveLine(compact, visible: true)
+        model.liveLine(old, visible: false)
+        #expect(model.liveVisible)
+        #expect(SessionTitleLabel.mark(.working, liveVisible: model.liveVisible) == .idle)
+        model.liveLine(compact, visible: false)
+        #expect(!model.liveVisible)
+        #expect(SessionTitleLabel.mark(.working, liveVisible: model.liveVisible) == .working)
+    }
+
     @Test func theChatsStandWithTheirStatesTheLastOneFirst() async throws {
         let place = try await Place("chats"), model = place.model
         #expect(place.open == [SessionSample.chatID, "bottom-bar", "search-field", "release-notes", "first-look-at-the-code"])

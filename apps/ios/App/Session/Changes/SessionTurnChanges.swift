@@ -8,40 +8,24 @@ struct SessionTurnChanges: View {
     let model: SessionModel
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    /// How many files stand here themselves.
-    nonisolated static let shown = 3
-
     var body: some View {
         VStack(spacing: 0) {
             head
-            SessionHairline()
-            ForEach(Array(changes.prefix(Self.shown).enumerated()), id: \.element.path) { index, change in
-                if index > 0 { SessionHairline().opacity(0.5) }
-                let name = changes.contains { $0.path != change.path && $0.file == change.file } ? change.path : change.file
+            ForEach(changes, id: \.path) { change in
+                let name = totals.name(change)
                 Button {
-                    model.over = SessionDestination(id: "changes-file") { AnyView(SessionFileSheet(model: model, path: change.path)) }
+                    model.over = SessionDestination(id: "changes-file-" + change.path) {
+                        AnyView(SessionFileSheet(model: model, path: change.path))
+                    }
                 } label: { row(change, name: name).contentShape(.rect) }
                 .accessibilityLabel(Text(verbatim: SessionChangeWords.spoken(change.changed, as: name)))
                 .accessibilityIdentifier("turn-change")
             }
-            if changes.count > Self.shown {
-                SessionHairline().opacity(0.5)
-                Button {
-                    model.over = SessionDestination(id: "changes") { AnyView(SessionChangesSheet(model: model)) }
-                } label: { more.contentShape(.rect) }
-                .accessibilityHint("Shows all changed files")
-                .accessibilityIdentifier("turn-changes-more")
-            }
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 14).padding(.vertical, 4)
-        .background(ZerosColor.surface, in: shape)
-        .overlay { shape.strokeBorder(ZerosColor.ink.opacity(0.08), lineWidth: 0.5) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("turn-changes")
     }
-
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 20, style: .continuous) }
 
     /// The counts go under the words at the largest text sizes.
     private var line: AnyLayout {
@@ -69,24 +53,11 @@ struct SessionTurnChanges: View {
         HStack(spacing: 10) {
             Text(verbatim: SessionChangeWords.letter(change.changed.kind)).boardFont(12, design: .monospaced, relativeTo: .caption)
                 .foregroundStyle(change.changed.tone).frame(minWidth: 14)
-            line {
-                Text(verbatim: name).boardFont(15).foregroundStyle(ZerosColor.ink)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if change.hasLineCounts { SessionLineCounts(added: change.added, removed: change.removed) }
-            }
-        }
-        .padding(.vertical, 6)
-        .frame(minHeight: 44)
-    }
-
-    private var more: some View {
-        HStack(spacing: 10) {
-            Text("\(changes.count - Self.shown) more").boardFont(15)
+            Text(verbatim: name).font(.body).foregroundStyle(ZerosColor.ink)
+                .lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Image("lucide-chevron-right").boardFont(12, relativeTo: .footnote).accessibilityHidden(true)
+            if change.hasLineCounts { SessionLineCounts(added: change.added, removed: change.removed) }
         }
-        .foregroundStyle(ZerosColor.secondary)
         .padding(.vertical, 6)
         .frame(minHeight: 44)
     }

@@ -13,9 +13,19 @@ nonisolated struct SessionAnsweredQuestion: Equatable, Sendable {
     /// Reads them from a history row, whose `rawOutput.zerosQuestion` says how the question ended. Empty while it waits.
     static func all(in fields: [String: CloudJSONValue]) -> [SessionAnsweredQuestion] {
         guard let end = fields["rawOutput"]?.objectValue?["zerosQuestion"]?.objectValue else { return [] }
-        let asked = (fields["rawInput"]?.objectValue?["questions"]?.arrayValue ?? fields["questions"]?.arrayValue ?? []).compactMap(\.objectValue)
+        let requests = fields["rawInput"]?.objectValue?["questions"]?.arrayValue ?? fields["questions"]?.arrayValue ?? []
+        let asked = requests.compactMap(\.objectValue)
         switch end["outcome"]?.text {
-        case "answered": return (end["answers"]?.arrayValue ?? []).compactMap { answered($0, of: asked) }
+        case "answered":
+            let answers = end["answers"]?.arrayValue ?? []
+            // The workspace stamps one answer per request, in order. Never shift a missing or malformed entry.
+            let ordered = requests.count == asked.count && asked.count == answers.count && zip(asked, answers).allSatisfy { question, result in
+                guard let fields = result.objectValue, let prompt = fields["prompt"]?.text, fields["value"]?.text != nil else { return false }
+                return (question["prompt"]?.text ?? question["question"]?.text) == prompt
+            }
+            return answers.enumerated().compactMap { index, answer in
+                answered(answer, of: ordered ? [asked[index]] : asked)
+            }
         case "declined": return open(asked, String(localized: "Declined"))
         case "skipped": return open(asked, String(localized: "Skipped"))
         default: return []
@@ -26,9 +36,9 @@ nonisolated struct SessionAnsweredQuestion: Equatable, Sendable {
         guard let fields = value.objectValue, let prompt = fields["prompt"]?.text, let answer = fields["value"]?.text
         else { return nil }
         // A form's field is asked with the tool's whole introduction before it; its name is enough here.
-        let questions = asked.filter { $0["question"]?.text == prompt || $0["prompt"]?.text == prompt }
-        let field = questions.first.flatMap(name)
-        let hidden = answer == secret || questions.contains { $0["secret"] == .bool(true) }
+        let field = asked.first { $0["question"]?.text == prompt || $0["prompt"]?.text == prompt }.flatMap(name)
+        // When the stamp cannot be paired, any of the requests could own this value.
+        let hidden = answer == secret || asked.contains { $0["secret"] == .bool(true) }
         return SessionAnsweredQuestion(prompt: field ?? words(prompt),
                                        answer: hidden ? String(localized: "Hidden") : shown(answer), isSecret: hidden)
     }

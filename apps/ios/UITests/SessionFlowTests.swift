@@ -83,27 +83,34 @@ final class SessionFlowTests: SessionUploadCase {
             XCTAssertTrue(steps.waitForExistence(timeout: 5))
             XCTAssertEqual(steps.label, "Edited 4 files, 29 lines added, 9 removed")
             XCTAssertGreaterThanOrEqual(steps.frame.height, 44)
+            XCTAssertLessThan(steps.frame.height, 50)
             XCTAssertFalse(app.buttons["turn-change"].firstMatch.exists)
             if visit == 1 { shoot(app, "turn-totals", settled: steps) }
             press(steps)
-            let more = app.buttons["turn-changes-more"]
-            XCTAssertTrue(more.waitForExistence(timeout: 5))
-            XCTAssertEqual(more.label, "1 more")
             let files = app.buttons.matching(identifier: "turn-change")
-            XCTAssertEqual(files.count, 3)
+            let last = files.element(boundBy: 3)
+            XCTAssertTrue(last.waitForExistence(timeout: 5))
+            XCTAssertEqual(files.count, 4)
+            XCTAssertFalse(app.buttons["turn-changes-more"].exists)
+            XCTAssertTrue(last.label.hasPrefix("Test.swift, deleted"))
+            XCTAssertGreaterThanOrEqual(last.frame.height, 44)
             XCTAssertEqual(files.element(boundBy: 0).label, "Lead.swift, renamed, was Old.swift, 6 lines added, 2 removed")
             XCTAssertTrue(files.element(boundBy: 1).label.hasPrefix("Left/Sources/Glyph.swift,"))
             XCTAssertTrue(files.element(boundBy: 2).label.hasPrefix("Right/Sources/Glyph.swift,"))
             if visit == 1 {
-                shoot(app, "turn-files-in-steps", settled: more)
+                shoot(app, "turn-files-in-steps", settled: last)
                 press(files.element(boundBy: 0))
                 XCTAssertTrue(element(app, "session-asleep").waitForExistence(timeout: 10))
                 press(app.navigationBars["Lead.swift"].buttons["Close"])
-                XCTAssertTrue(more.waitForExistence(timeout: 5))
+                XCTAssertTrue(last.waitForExistence(timeout: 5))
+                press(last)
+                XCTAssertTrue(element(app, "session-asleep").waitForExistence(timeout: 10))
+                press(app.navigationBars["Test.swift"].buttons["Close"])
+                XCTAssertTrue(last.waitForExistence(timeout: 5))
                 press(app.buttons["Close"].firstMatch)
                 goes(app, "steps-sheet")
                 choose("Empty session", app)
-                XCTAssertTrue(more.waitForNonExistence(timeout: 5))
+                XCTAssertTrue(last.waitForNonExistence(timeout: 5))
                 choose("Planning session", app)
             }
         }
@@ -117,11 +124,22 @@ final class SessionFlowTests: SessionUploadCase {
         for _ in 0..<3 where !steps.isHittable { element(app, "session-timeline").swipeDown() }
         XCTAssertEqual(steps.label, "Edited 4 files, 29 lines added, 9 removed")
         XCTAssertLessThanOrEqual(steps.frame.maxX, app.frame.maxX)
+        // One line for the title and one for the pair of counts.
+        XCTAssertLessThan(steps.frame.height, 150)
         shoot(app, "turn-totals-largest", settled: steps)
         press(steps)
-        let first = app.buttons.matching(identifier: "turn-change").firstMatch
+        let files = app.buttons.matching(identifier: "turn-change")
+        let first = files.firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 5))
+        let corner = app.coordinate(withNormalizedOffset: .zero), middle = app.frame.width / 2
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        corner.withOffset(CGVector(dx: middle, dy: close.frame.midY))
+            .press(forDuration: 0.05, thenDragTo: corner.withOffset(CGVector(dx: middle, dy: 40)))
         XCTAssertGreaterThanOrEqual(first.frame.height, 44)
+        XCTAssertEqual(files.count, 4)
+        XCTAssertFalse(app.buttons["turn-changes-more"].exists)
+        XCTAssertEqual(first.frame.height, files.element(boundBy: 1).frame.height, accuracy: 1)
         shoot(app, "turn-files-largest", settled: first)
     }
 
@@ -131,7 +149,10 @@ final class SessionFlowTests: SessionUploadCase {
         let steps = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Edited 4 files'")).firstMatch
         XCTAssertTrue(steps.waitForExistence(timeout: 10))
         press(steps)
-        XCTAssertTrue(app.buttons["turn-changes-more"].waitForExistence(timeout: 10))
+        let files = app.buttons.matching(identifier: "turn-change")
+        XCTAssertTrue(files.element(boundBy: 3).waitForExistence(timeout: 10))
+        XCTAssertEqual(files.count, 4)
+        XCTAssertFalse(app.buttons["turn-changes-more"].exists)
     }
 
     @MainActor func testRecordedChangesStayOutOfAViewOnlyChat() throws {
@@ -201,21 +222,73 @@ final class SessionFlowTests: SessionUploadCase {
         shoot(app, "recorded-plan-open")
     }
 
+    @MainActor func testOnlyTheNewestFinishedAnswerHasButtonsWhileWorking() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-model-change", "-fixture-stop-pending", "-fixture-working-after-send")
+        let last = words(app, "Checked.")
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        say("Check the notebook", app)
+        let live = element(app, "session-live")
+        XCTAssertTrue(live.waitForExistence(timeout: 10))
+        XCTAssertTrue(eventually { (self.title(app).value as? String)?.hasSuffix("Working") == true })
+        for action in ["copy-answer", "share-answer"] {
+            let buttons = app.buttons.matching(identifier: action)
+            XCTAssertTrue(eventually { buttons.count == 1 && buttons.firstMatch.frame.midY > last.frame.midY })
+            XCTAssertLessThan(buttons.firstMatch.frame.midY, live.frame.minY)
+        }
+        shoot(app, "latest-answer-while-working", settled: live)
+    }
+
     @MainActor func testWorkingTitleWhileScrollingAwayFromTheRunningLine() throws {
-        let app = try open("Long session", in: Self.own, "-fixture-stop-pending")
+        let app = try open("Long session", in: Self.own, "-fixture-stop-pending", "-fixture-working-after-send")
         XCTAssertTrue(words(app, "Notebook entry 503").waitForExistence(timeout: 15))
         say("Check the notebook", app)
-        let line = element(app, "session-live"), timeline = element(app, "session-timeline")
+        try checkWorkingTitle(app, line: element(app, "session-live"), picture: "working-line")
+    }
+
+    @MainActor func testWorkingTitleWhileScrollingAwayFromCompaction() throws {
+        let app = try open("Long session", in: Self.own, "-fixture-compacting")
+        let line = element(app, "chat-line")
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertTrue(line.label.contains("Compacting the chat"))
+        XCTAssertFalse(element(app, "session-live").exists)
+        try checkWorkingTitle(app, line: line, picture: "compacting-line")
+    }
+
+    @MainActor private func checkWorkingTitle(_ app: XCUIApplication, line: XCUIElement, picture: String) throws {
+        let timeline = element(app, "session-timeline")
         XCTAssertTrue(line.waitForExistence(timeout: 10))
         XCTAssertTrue(eventually { (self.title(app).value as? String)?.hasSuffix("Working") == true })
-        shoot(app, "working-line-visible", settled: line)
+        shoot(app, picture + "-visible", settled: line)
+        let initial = try titleInk(app)
         for _ in 0..<3 where line.exists && line.frame.minY < timeline.frame.maxY { timeline.swipeDown() }
         XCTAssertTrue(eventually { !line.exists || line.frame.minY >= timeline.frame.maxY })
         XCTAssertTrue((title(app).value as? String)?.hasSuffix("Working") == true)
-        shoot(app, "working-line-away")
+        shoot(app, picture + "-away")
+        let away = try titleInk(app)
         press(app.buttons["jump-latest"])
         XCTAssertTrue(eventually { line.exists && line.frame.midY < timeline.frame.maxY })
-        shoot(app, "working-line-returned", settled: line)
+        shoot(app, picture + "-returned", settled: line)
+        let returned = try titleInk(app)
+        XCTAssertTrue((title(app).value as? String)?.hasSuffix("Working") == true)
+        let shifted = zip(initial, away).count { $0 != $1 }
+        XCTAssertGreaterThan(shifted, initial.count / 12, "The title did not move to make room for the mark")
+        XCTAssertLessThan(zip(initial, returned).count { $0 != $1 }, shifted / 2, "The mark did not yield on return")
+    }
+
+    /// Compare the middle of the headline. The leading mark shifts the letters, but its animation is outside the crop.
+    @MainActor private func titleInk(_ app: XCUIApplication) throws -> [Bool] {
+        let picture = XCUIScreen.main.screenshot().image
+        let frame = title(app).frame
+        let part = CGRect(x: frame.midX - 50, y: frame.midY - 19, width: 100, height: 18)
+        let rect = part.applying(CGAffineTransform(scaleX: picture.scale, y: picture.scale))
+        let crop = try XCTUnwrap(picture.cgImage?.cropping(to: rect))
+        var greys = [UInt8](repeating: 0, count: 100 * 18)
+        greys.withUnsafeMutableBytes { bytes in
+            CGContext(data: bytes.baseAddress, width: 100, height: 18, bitsPerComponent: 8, bytesPerRow: 100,
+                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)?
+                .draw(crop, in: CGRect(x: 0, y: 0, width: 100, height: 18))
+        }
+        return greys.map { $0 > 110 }
     }
 
     // MARK: Sending

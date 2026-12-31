@@ -229,6 +229,47 @@ struct SessionQuestionTests {
         #expect(flagged.answer == "Hidden")
     }
 
+    @Test func identicalPromptsKeepTheirOwnAnswersInRequestOrder() throws {
+        let plain: CloudJSONValue = ["prompt": "Choice", "id": "a", "mcpField": ["label": "Public choice"]]
+        let hidden: CloudJSONValue = ["prompt": "Choice", "id": "b", "secret": true]
+        let reply: CloudJSONValue = ["prompt": "Choice", "value": "Both"]
+        let marker: CloudJSONValue = ["prompt": "Choice", "value": "(secret answer hidden)"]
+        for index in 0...1 {
+            let questions = index == 0 ? [plain, hidden] : [hidden, plain]
+            let answers = index == 0 ? [reply, marker] : [marker, reply]
+            let fields: [String: CloudJSONValue] = ["rawInput": ["questions": .array(questions)],
+                "rawOutput": ["zerosQuestion": ["outcome": "answered", "answers": .array(answers)]]]
+            let items = SessionAnsweredQuestion.all(in: fields)
+            try #require(items.count == 2)
+            #expect(items[index].bubble == "Both")
+            #expect(items[index].spoken == "Public choice, Both")
+            #expect(items[1 - index].spoken == "Answered")
+            #expect(items[1 - index].bubble == "Answered")
+            let page = SessionRowsScript.page([.you("Choose"), .init(kind: "question", fields: fields), .agent("Done", id: "end")])
+            let side = try #require(SessionSideChat(page, title: "Options", from: "end"))
+            #expect(side.transcript.contains("Public choice → Both"))
+            #expect(!side.transcript.contains("(secret answer hidden)"))
+        }
+    }
+
+    @Test func incompleteOrMismatchedRecordsCannotDisambiguatePrivateReplies() throws {
+        let row = try Self.row(#"""
+        {"questions":[{"prompt":"Choice"},{"prompt":"Choice","secret":true}],
+         "rawOutput":{"zerosQuestion":{"outcome":"answered","answers":[{"prompt":"Choice","value":"Example"}]}}}
+        """#)
+        #expect(SessionAnsweredQuestion.all(in: row).map(\.spoken) == ["Answered"])
+        let mismatch = try Self.row(#"""
+        {"questions":[{"prompt":"Choice"},{"prompt":"Choice","secret":true}],
+         "rawOutput":{"zerosQuestion":{"outcome":"answered","answers":[{"prompt":"Choice","value":"Example"},{"prompt":"Other","value":"Example"}]}}}
+        """#)
+        #expect(SessionAnsweredQuestion.all(in: mismatch).map(\.bubble) == ["Answered", "Answered"])
+        let repeated = try Self.row(#"""
+        {"questions":[{"prompt":"Choice"},{"prompt":"Other","secret":true}],
+         "rawOutput":{"zerosQuestion":{"outcome":"answered","answers":[{"prompt":"Choice","value":"Example"},{"prompt":"Choice","value":"Example"}]}}}
+        """#)
+        #expect(SessionAnsweredQuestion.all(in: repeated).last?.spoken == "Answered")
+    }
+
     @Test func aSkippedQuestionKeepsWhatWasAsked() throws {
         let row = try Self.row(#"""
         {"rawInput":{"questions":[{"question":"Which loader?","options":[{"label":"Run stream"}]},{"question":"Where?"}]},

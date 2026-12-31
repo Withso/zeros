@@ -7,6 +7,10 @@ nonisolated struct SessionTurnFiles: Equatable, Sendable {
     let removed: Int?
     let title: String
     private let counts: [String]
+    private let repeatedNames: Set<String>
+
+    func name(_ file: TurnChange) -> String { repeatedNames.contains(file.file) ? file.path : file.file }
+
     var spoken: String { spoken(as: title) }
 
     func spoken(as label: String) -> String { ([label] + counts).joined(separator: ", ") }
@@ -14,6 +18,8 @@ nonisolated struct SessionTurnFiles: Equatable, Sendable {
     init?(_ files: [TurnChange]) {
         guard !files.isEmpty else { return nil }
         self.files = files
+        var seen: Set<String> = []
+        repeatedNames = Set(files.compactMap { seen.insert($0.file).inserted ? nil : $0.file })
         title = files.count == 1 ? String(localized: "Edited 1 file") : String(localized: "Edited \(files.count) files")
         let counted = files.allSatisfy(\.hasLineCounts)
         let plus = files.reduce(0) { $0 + $1.added }, minus = files.reduce(0) { $0 + $1.removed }
@@ -54,9 +60,8 @@ nonisolated enum TurnChangeReader {
             var seen: Set<String> = []
             return files.compactMap(file).filter { seen.insert($0.path).inserted }
         }
-        let legacy = rows.filter { $0.parent == nil }.map(TranscriptEntry.init)
-        let after = legacy.lastIndex(where: \.isUser).map { $0 + 1 } ?? 0
-        let entries = legacy[after...]
+        // The caller already bounded this turn. Steering messages can separate two groups of edits.
+        let entries = rows.filter { $0.parent == nil }.map(TranscriptEntry.init)
         return entries.contains { $0.content == .answer } ? TurnChange.all(entries.compactMap(\.tool?.row)) : []
     }
 

@@ -107,8 +107,10 @@ struct WorkspaceShell: View {
         }
         #if DEBUG
         .task(id: scope.generation) {
-            guard let server = scope.recovery as? SessionSampleTransport else { return }
-            for await effect in server.stopEvents.stream { scope.apply(effect, visibleChat: reads.visible) }
+            let events = (scope.recovery as? SessionSampleTransport)?.stopEvents.stream
+                ?? (scope.recovery as? FixtureTransport)?.chatEvents.stream
+            guard let events else { return }
+            for await effect in events { scope.apply(effect, visibleChat: reads.visible) }
         }
         #endif
         .task(id: scope.generation) {
