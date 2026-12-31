@@ -26,7 +26,6 @@ import build.zeros.core.home.OrganizationHome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -36,13 +35,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.cancel as cancelScope
 
 /** One editor for each organization of this account, including copies still arriving from a picker. */
 public class NewSessions(
     private val account: AccountHome,
-    private val composers: Composers,
+    internal val composers: Composers,
     private val saved: SavedCreates,
-    private val scope: CoroutineScope,
+    internal val scope: CoroutineScope,
     internal val starts: WorkspaceStarts? = null,
     private val confirmed: ConfirmedStart? = null,
     private val onSubmitted: (OrganizationHome, String) -> Unit = { _, _ -> },
@@ -129,6 +129,21 @@ internal class SessionEditor(
     private var visible = scope
     private var loading: Job? = null
     private var firstVisit = false
+    var openRequested by mutableStateOf(false)
+    var importing by mutableStateOf(false)
+    var storedDeliveries by mutableStateOf(emptyList<String>())
+        private set
+
+    fun admits(home: OrganizationHome): Boolean {
+        val active = place ?: return false
+        return active.home === home && !active.organization.isViewOnly &&
+            active.organization.workspaceCapabilities.cloud
+    }
+
+    fun retrySelection() {
+        place?.home?.let { refresh(it) }
+    }
+
     private val checks = mutableStateMapOf<ProjectTarget, Map<String, CreateProblem>>()
     private val checking = mutableSetOf<ProjectTarget>()
 
@@ -145,7 +160,7 @@ internal class SessionEditor(
     private fun owner(home: OrganizationHome) = home.creates(saved, composers.drafts)
 
     fun leave() {
-        scope.cancel()
+        scope.cancelScope()
     }
 
     suspend fun follow(home: OrganizationHome): Unit =
@@ -226,6 +241,7 @@ internal class SessionEditor(
                         }
                         storageFailed = !ok
                         if (!ok) break
+                        storedDeliveries = snapshot.deliveries
                         if (snapshot === draft) dirty = false
                     }
                 }
@@ -248,7 +264,7 @@ internal class SessionEditor(
     }
 
     fun canCreate(organization: Organization): Boolean =
-        !submitting && draft.project != null && draft.field.choice != null &&
+        !submitting && !importing && draft.project != null && draft.field.choice != null &&
             (offered.options != null || (offline && allowed != null && allowed == draft.confirmation())) &&
             !organization.isViewOnly && organization.workspaceCapabilities.cloud &&
             problem(organization).let { it == null || it == CreateProblem.Building }
@@ -320,10 +336,22 @@ internal class SessionEditor(
 
     private fun deselect() {
         firstVisit = false
-        edit(draft.copy(project = null, starts = emptyMap(), mergeInto = null))
+        val origin = draft.origin
+        val missing = origin?.takeIf { it.repository != null }?.copy(pending = false, missing = true)
+        edit(draft.copy(project = null, starts = emptyMap(), mergeInto = null, origin = missing ?: origin))
     }
 
-    fun refresh(home: OrganizationHome) {
+    fun refresh(
+        home: OrganizationHome,
+        replace: Boolean = false,
+    ) {
+        if (replace) {
+            loading?.cancel()
+            loading = null
+            firstVisit = false
+            projects = null
+            deniedRepository = null
+        }
         if (loading?.isActive == true) return
         projectsFailed = false
         loading =
@@ -331,12 +359,16 @@ internal class SessionEditor(
                 try {
                     val list = home.createCatalog.projects()
                     if (place?.home !== home) return@launch
+                    if (!coroutineContext.job.isActive) return@launch
                     projects = list
                     val selected = draft.project
-                    if (selected != null) {
+                    val origin = draft.origin
+                    if (origin?.pending == true) {
+                        edit(origin.resolve(list, draft))
+                    } else if (selected != null) {
                         val fresh = list.projects.find { it.key == selected.key }
                         if (fresh?.target != selected.target) deselect()
-                    } else if (firstVisit) {
+                    } else if (firstVisit && origin?.missing != true) {
                         list.projects.singleOrNull()?.let { edit(draft.choose(it)) }
                     }
                     firstVisit = false

@@ -101,6 +101,7 @@ internal fun SessionEditor.CreationProblem(organization: Organization) {
                     }
 
                     else -> {
+                        OriginLine()
                         return
                     }
                 }

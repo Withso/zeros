@@ -140,7 +140,13 @@ public class WorkspaceCreates internal constructor(
                 }
                 val body = withContext(encoding) { WireJson.encodeToString(draft.request(withoutSending)) }
                 val now = clock.millis()
-                val cleared = draft.copy(field = Draft(choice = draft.field.choice), revision = draft.revision + 1)
+                val cleared =
+                    draft.copy(
+                        field = Draft(choice = draft.field.choice),
+                        revision = draft.revision + 1,
+                        origin = null,
+                        sharedTiles = emptyList(),
+                    )
                 val item =
                     PendingCreate(
                         id = newId(),

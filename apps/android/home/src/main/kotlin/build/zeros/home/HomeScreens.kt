@@ -182,6 +182,16 @@ public fun HomeScreens(
         isVisit = false
     }
     val currentActions by rememberUpdatedState(actions)
+    val editor = sessions?.current
+    LaunchedEffect(editor, editor?.openRequested, organization?.id) {
+        if (editor != null && editor.openRequested && editor.id == organization?.id) {
+            editor.openRequested = false
+            viewMenu = null
+            showsOrganizations = false
+            back()
+            page = Page.Create
+        }
+    }
     LaunchedEffect(visits) {
         visits.collect { address ->
             viewMenu = null

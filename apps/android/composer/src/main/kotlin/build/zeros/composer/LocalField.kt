@@ -54,7 +54,7 @@ public class LocalField internal constructor(
         target.reserved = tiles
     }
 
-    private val attachments = Attaching(target, intake, scope)
+    internal val attachments = Attaching(target, intake, scope)
 
     override val dictation: Dictation =
         Dictation(ears, scope) { said ->

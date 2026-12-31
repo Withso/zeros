@@ -129,7 +129,11 @@ internal fun NewSessionScreen(
     fun choose(next: CreateProject) {
         if (next !in editor.projects?.projects.orEmpty()) return
         if (CreateProblem.NoAccess in editor.access(next).values) return
-        if (next != editor.displayDraft.project) editor.edit(editor.draft.choose(next))
+        if (next != editor.displayDraft.project) {
+            val draft = editor.draft
+            val origin = draft.origin?.copy(repository = null, pending = false, missing = false)
+            editor.edit(draft.choose(next).copy(origin = origin))
+        }
         editor.check(home, next)
         sheet = null
         menu = null
@@ -174,7 +178,7 @@ internal fun NewSessionScreen(
     }
     val without = stringResource(R.string.create_without)
     val alternative = SendAlternative(without, hold) { menu = Menu.Hold }
-    val look = field.look(editor.agent, editor.canCreate(organization))
+    val look = field.look(editor.agent, editor.canCreate(organization)).withShareHint(draft)
     CompositionLocalProvider(LocalSendAlternative provides alternative) {
         NewSessionPage(
             stringResource(R.string.create_title),
@@ -210,6 +214,14 @@ internal fun NewSessionScreen(
                         Line(line, stringResource(R.string.create_another), ::branches)
                     }
 
+                    editor.projects?.needsComputer == true -> {
+                        editor.CreationProblem(organization)
+                    }
+
+                    draft.origin?.missing == true || draft.origin?.pending == true -> {
+                        editor.OriginLine()
+                    }
+
                     else -> {
                         editor.CreationProblem(organization)
                     }
@@ -218,7 +230,7 @@ internal fun NewSessionScreen(
             controls = {
                 val pending = editor.state?.pending
                 val canRecover = pending?.values?.any { !it.active } == true
-                SettingsButton(field, draft, gone, !canRecover && editor.projects?.projects?.isEmpty() == true) {
+                SettingsButton(field, draft, gone, !canRecover && editor.emptyProjects()) {
                     if (project != null) {
                         editor.check(home, project)
                         menu = Menu.Settings
