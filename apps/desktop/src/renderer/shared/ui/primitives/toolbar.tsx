@@ -46,12 +46,13 @@ function toolbarControls(toolbar: HTMLElement): HTMLElement[] {
   );
 }
 
-/** The controls arrow keys can reach. */
+/** The controls arrow keys can reach. Something around the toolbar that is out
+ * of reach does not count: nobody tells the toolbar when that ends. */
 export function toolbarItems(toolbar: HTMLElement): HTMLElement[] {
-  return toolbarControls(toolbar).filter(
-    (item) =>
-      !item.matches(":disabled") && !item.closest('[hidden], [inert], [aria-hidden="true"]'),
-  );
+  return toolbarControls(toolbar).filter((item) => {
+    const blocked = item.closest('[hidden], [inert], [aria-hidden="true"]');
+    return !item.matches(":disabled") && !(blocked && toolbar.contains(blocked));
+  });
 }
 
 /** One Tab stop: the focused item, else the last one used, else the active

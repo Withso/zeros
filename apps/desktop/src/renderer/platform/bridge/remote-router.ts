@@ -1,3 +1,5 @@
+import type { TerminalCommandState } from "@zeros/protocol/terminal-command";
+
 /**
  * The seam between the workspace runtime client and remote hosts. While no
  * router is installed (the internal feature is off, or this is not the Mac
@@ -11,6 +13,14 @@ export type RemoteWireRecord = Record<string, unknown>;
 export interface RemoteTerminalPort {
   /** Answers as `PTY_CREATED`; output and the end come as `PTY_DATA` and `PTY_EXIT` frames. */
   create(sessionId: string, cwd: string, size: { cols: number; rows: number }): Promise<RemoteWireRecord>;
+  /** The same for one that started with a command, or null when it is gone. */
+  show(sessionId: string, cwd: string, size: { cols: number; rows: number }): Promise<RemoteWireRecord | null>;
+  /** Starts one with a command (`run`), or finds it again. What the command prints and its end come as `PTY_DATA` frames
+   * marked `aside`. Null: it is gone. */
+  command(sessionId: string, cwd: string, size: { cols: number; rows: number }, run?: string): Promise<{ sessionId: string; state: TerminalCommandState } | null>;
+  stopCommand(sessionId: string): void;
+  /** Somebody looks at that command's output, until the returned function is called. */
+  watchCommand(sessionId: string): () => void;
   write(sessionId: string, data: string): void;
   clear(sessionId: string): void;
   resize(sessionId: string, size: { cols: number; rows: number }): void;
@@ -32,6 +42,8 @@ export interface RemoteRouter {
   accessKey(value: unknown): string;
   /** Retains a confirmed listing through a temporary disconnect under the same access. */
   fileListKey(folder: string): string | undefined;
+  /** Whether the host this value names opens its pages here, as it said last. */
+  opensPages(value: unknown): boolean | undefined;
 }
 
 /** With a frame, something on a host changed; without one, a host's connection or grant did. */

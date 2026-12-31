@@ -59,6 +59,21 @@ describe("main-process required update latch", () => {
     mocks.handlers.get("update-downloaded")!({ version: "1.2.4" });
     return updater;
   }
+  it("defers an automatic install for engine work but honors a manual restart", async () => {
+    const updater = await stageUpdate();
+    updater.setUpdateAgentsWorking(true);
+    expect(updater.getUpdaterStatus()).toMatchObject({ kind: "ready", agentsWorking: true });
+    await updater.updaterInstall({ requireReady: true, whenIdle: true }, {} as never);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled();
+    updater.setUpdateAgentsWorking(false);
+    expect(updater.getUpdaterStatus()).not.toHaveProperty("agentsWorking");
+    updater.setUpdateAgentsWorking(true);
+    await updater.updaterInstall({ requireReady: true }, {} as never);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.updater.quitAndInstall).toHaveBeenCalledOnce();
+  });
+
   it("retains the required upgrade in the monotonic snapshot across window recreation", async () => {
     const updater = await import("../updater");
     const required = { minimumVersion: "1.2.3", latestVersion: "1.2.4" };

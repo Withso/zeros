@@ -214,6 +214,22 @@ export function toTurnRow(r: TurnDbRow, resettableOnly = false): TurnRow {
 const SELECT_COLS = `chat_id, turn_id, workspace_id, folder, agent_id, ord, summary,
   started_at, ended_at, stop_reason, status, pre_snapshot, post_snapshot, files, usage, commits, observation, run, rev`;
 
+function preObservation(input: { beforeUntracked?: string[]; skippedFiles?: SkippedFile[] }) {
+  return input.skippedFiles?.length || input.beforeUntracked?.length
+    ? JSON.stringify({ files: [], postSnapshot: null, skippedFiles: input.skippedFiles, beforeUntracked: input.beforeUntracked }) : null;
+}
+
+/** A reset, a later attempt or a completed turn must win over a late capture. */
+export function attachTurnSnapshot(input: {
+  chatId: string; turnId: string; startedAt: number; folder: string; preSnapshot: string | null;
+  skippedFiles: SkippedFile[]; beforeUntracked?: string[];
+}): boolean {
+  return openZerosDb().prepare(
+    `UPDATE turns SET folder = ?, pre_snapshot = ?, observation = ?, rev = ?
+     WHERE chat_id = ? AND turn_id = ? AND started_at = ? AND status = 'running' AND pre_snapshot IS NULL`,
+  ).run(input.folder, input.preSnapshot, preObservation(input), nextRev(), input.chatId, input.turnId, input.startedAt).changes === 1;
+}
+
 /** Record a turn as it STARTS (status='running'), before the agent runs. `ord`
  *  is MAX+1 within the chat so turns sort chronologically even across sessions.
  *  Idempotent on (chat_id, turn_id): a retried start updates the running row
@@ -231,8 +247,7 @@ export function startTurn(input: {
   skippedFiles?: SkippedFile[];
 }): void {
   if (!input.chatId || !input.turnId || isChatErased(input.chatId)) return;
-  const observation = input.skippedFiles?.length || input.beforeUntracked?.length
-    ? JSON.stringify({ files: [], postSnapshot: null, skippedFiles: input.skippedFiles, beforeUntracked: input.beforeUntracked }) : null;
+  const observation = preObservation(input);
   const db = openZerosDb();
   const existing = db
     .prepare("SELECT ord FROM turns WHERE chat_id = ? AND turn_id = ? LIMIT 1")
@@ -240,7 +255,8 @@ export function startTurn(input: {
   if (existing) {
     db.prepare(
       `UPDATE turns SET workspace_id = ?, folder = ?, agent_id = ?, summary = ?,
-        started_at = ?, status = 'running', pre_snapshot = ?, observation = ?, rev = ?
+        started_at = ?, status = 'running', ended_at = NULL, stop_reason = NULL,
+        pre_snapshot = ?, post_snapshot = NULL, files = NULL, observation = ?, rev = ?
        WHERE chat_id = ? AND turn_id = ?`,
     ).run(
       input.workspaceId,
@@ -549,6 +565,13 @@ export function hasOverlappingSiblingTurn(folder: string, chatId: string, since:
     `SELECT 1 FROM turns WHERE folder = ? AND chat_id <> ?
       AND started_at <= ? AND (ended_at IS NULL OR ended_at >= ?) LIMIT 1`,
   ).get(folder, chatId, through, since);
+}
+
+/** Whether any chat of this workspace had a turn at some moment between the two times. */
+export function hasTurnDuring(workspace: { id: string; path: string }, since: number, through: number): boolean {
+  return !!openZerosDb().prepare(
+    "SELECT 1 FROM turns WHERE (workspace_id = ? OR folder = ?) AND started_at <= ? AND (ended_at IS NULL OR ended_at >= ?) LIMIT 1",
+  ).get(workspace.id, workspace.path, through, since);
 }
 
 /** Delete a turn and every LATER turn of the same chat (ord >= the target's).

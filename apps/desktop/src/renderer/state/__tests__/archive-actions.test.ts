@@ -7,6 +7,7 @@ import {
   unarchiveWorkspaceForFolder,
   undoArchiveInFlight,
   useArchiveWorkspace,
+  workspaceOwnsFolder,
 } from "../archive-actions";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -31,6 +32,7 @@ import { useTerminalStore } from "../../shell/terminal/terminal-store";
 import { useTerminalPanelLayoutStore } from "../../shell/terminal/terminal-panel-layout";
 import { registerShellTabsActions } from "../../shell/shell-tabs-actions";
 import { useSessionsStore } from "../../features/agent/sessions-store";
+import { leaveWorkspaceDownloads } from "../../features/browser/tab-downloads";
 import {
   workspaceArchive, workspaceArchiveCheck,
   workspaceDelete,
@@ -60,6 +62,10 @@ vi.mock("../cloud-workspace-catalog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cloud-workspace-catalog")>()),
   manageCloudWorkspace: vi.fn(),
   cloudWorkspaceLifecycleTask: vi.fn(() => undefined),
+}));
+vi.mock("../../features/browser/tab-downloads", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../features/browser/tab-downloads")>()),
+  leaveWorkspaceDownloads: vi.fn(),
 }));
 vi.mock("../../platform/observability/analytics/agent-events", () => ({
   trackGitOp: vi.fn(),
@@ -593,6 +599,28 @@ describe("confirmed workspace deletion review caches", () => {
       useTerminalStore.setState(useTerminalStore.getInitialState(), true);
       layout.setState(layout.getInitialState(), true);
     }
+  });
+});
+
+describe("downloads of an archived workspace", () => {
+  it("lose their tabs, and those of a repository inside its folder don't", async () => {
+    const project = loadProjects()[0]!;
+    vi.mocked(loadProjects).mockReturnValue([
+      project,
+      { ...project, id: "nested-project", repoSlug: "nested-project", repoRoot: `${target.path}/nested` },
+    ]);
+    const leave = vi.mocked(leaveWorkspaceDownloads).mockClear();
+    vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    expect(leave).toHaveBeenCalledTimes(1);
+    const owns = leave.mock.calls[0]![0];
+    expect([target.path, `${target.path}/packages/app`, `${target.path}/nested`, right.path].map(owns)).toEqual([true, true, false, false]);
+  });
+
+  it("are those of a workspace on another computer too, and of no other there", () => {
+    const [key, other] = ["2", "3"].map((nth) => `remote://11111111-1111-4111-8111-111111111111/${nth.repeat(8)}-2222-4222-8222-222222222222`) as [string, string];
+    const there = { ...target, placement: "remote" as const, path: key, repoRoot: key, repoSlug: key };
+    expect([key, other, target.path].map((folder) => workspaceOwnsFolder(there, folder))).toEqual([true, false, false]);
   });
 });
 

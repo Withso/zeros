@@ -2164,6 +2164,40 @@ describe("a served host runs the providers' own sessions", () => {
     }
   });
 
+  it("runs a device's command in a terminal that only it knows, until it is shown", async () => {
+    const w = world(), written: string[] = [];
+    let end!: () => void, print!: (data: string) => void, token = "";
+    const { running } = await served(w, undefined, undefined, undefined, undefined, new HostTerminals((_cwd, _size, _authorized, command) => {
+      token = command!.token;
+      return { write(data) { written.push(data); }, resize() {}, kill() { end(); }, onData(hear) { print = hear; }, onExit(hear) { end = hear; } };
+    }));
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const other = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      const b = await controllerOn(running.services.transport.socketPath!, other.controllerId, other.secret);
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId), size = { cols: 80, rows: 24 };
+      const { terminalId } = await a.operate("PTY_CREATE", destination, { ...size, command: "npm test" });
+      expect(await a.read("PTY_LIST", workspaceId, { terminalId, command: true })).toEqual({ ok: true, result: { terminalId, output: "", next: 0, gap: false, start: "pending" } });
+      print(`\x1b]7717;${token};start\x07ok\r\n`);
+      expect(await a.read("PTY_LIST", workspaceId)).toEqual({ ok: true, result: { terminals: [] } });
+      const output = { terminalId, output: "ok\r\n", next: 4, gap: false };
+      expect(await a.read("PTY_LIST", workspaceId, { terminalId, after: 0, command: true })).toEqual({ ok: true, result: output });
+      expect(await b.read("PTY_LIST", workspaceId, { terminalId, command: true })).toMatchObject({ ok: false });
+      await expect(b.operate("PTY_CREATE", destination, { ...size, terminalId })).rejects.toThrow();
+      await a.operate("PTY_KILL", destination, { terminalId, stop: true });
+      await vi.waitFor(() => expect(written).toEqual(["\x1a", "\x03"]));
+      print(`\x1b]7717;${token};130\x07$ `);
+      expect(await a.read("PTY_LIST", workspaceId, { terminalId, command: true })).toEqual({ ok: true, result: { ...output, ended: { exitCode: 130, stopped: true } } });
+      expect(await a.operate("PTY_CREATE", destination, { ...size, terminalId })).toEqual({ terminalId });
+      expect(await a.read("PTY_LIST", workspaceId)).toEqual({ ok: true, result: { terminals: [{ terminalId }] } });
+      await a.client.close(); await b.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
   it.each(["terminal", "agent"])("allows rebase helpers (%s) only on the managed branch", async helper => {
     const w = world();
     let end!: () => void;

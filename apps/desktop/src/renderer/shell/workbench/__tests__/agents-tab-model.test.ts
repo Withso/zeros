@@ -3,6 +3,7 @@ import { agentsChildCloudAsleep, agentsChildCloudError, agentsGroupOf, agentsPar
 
 describe("Agents tab groups", () => {
   it("follows the sidebar's Needs you, Working, Idle and Archived", () => {
+    expect(agentsRowStatus({ status: "idle", unread: "failed" })).toEqual({ label: "Failed", tone: "failed" });
     expect(agentsGroupOf({ status: "input", unread: false })).toBe("needs-you");
     expect(agentsGroupOf({ status: "plan", unread: false })).toBe("needs-you");
     expect(agentsGroupOf({ status: "idle", unread: false, setupFailed: true })).toBe("needs-you");

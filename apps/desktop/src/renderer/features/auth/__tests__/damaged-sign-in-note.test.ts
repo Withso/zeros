@@ -157,3 +157,17 @@ it("gives way to the reason a sign-in failed", async () => {
   expect(document.querySelector("[role=alert]")?.textContent).toContain("Sign in again");
   expect(note()).toBeUndefined();
 });
+
+it("clears a connection failure on retry and accepts the next sign-in", async () => {
+  await start();
+  await press("Sign in");
+  await act(async () => { io.events.get("auth-signin-error")!({ reason: "exchange_unavailable" }); });
+  const message = "We couldn't reach the sign-in service. Check your connection and click Sign in again.";
+  expect(page()).toContain(message);
+  await press("Sign in");
+  expect(page()).not.toContain(message);
+  expect(io.commands.filter(command => command === "auth_start_signin")).toHaveLength(2);
+  io.user = ada;
+  await act(async () => { await io.events.get("auth-signin-complete")!(); });
+  expect(page()).toBe("app");
+});

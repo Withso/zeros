@@ -31,10 +31,15 @@ describe("saved media notices", () => {
 
   it("reports only the app window's completed downloads", () => {
     const { win, webContents } = appWindow();
-    installMediaSaveNotices(win);
-    for (const [sender, state] of [[webContents, "completed"], [webContents, "cancelled"], [{}, "completed"]] as const) {
+    const app = {}, tab = {};
+    installMediaSaveNotices(win, (_item, _contents, frame) => frame === app);
+    for (const [sender, frame, state] of [
+      [webContents, app, "completed"], [webContents, app, "cancelled"], [{}, app, "completed"],
+      // A page in a Browser tab has a card of its own.
+      [webContents, tab, "completed"],
+    ] as const) {
       const item = download(image);
-      webContents.session.emit("will-download", {}, item, sender);
+      webContents.session.emit("will-download", {}, item, sender, frame);
       item.emit("done", {}, state);
     }
     expect(webContents.send.mock.calls).toEqual([["zeros:event", { name: "media-saved", payload: { path: image } }]]);

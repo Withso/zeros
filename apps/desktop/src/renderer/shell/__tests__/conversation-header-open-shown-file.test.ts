@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const fixture = vi.hoisted(() => ({
   apps: [
     { id: "finder", name: "Finder", kind: "system", iconDataUrl: null },
-    { id: "cursor", name: "Cursor", kind: "ide", iconDataUrl: null },
+    { id: "cursor", name: "Grok Build", kind: "ide", iconDataUrl: null },
     { id: "terminal", name: "Terminal", kind: "system", iconDataUrl: null },
   ],
   openPath: vi.fn<(appId: string, path: string) => Promise<void>>(),
@@ -60,6 +60,12 @@ afterEach(() => {
 });
 
 describe("Command+O", () => {
+  it("shows the code fallback for the saved editor when its icon is missing", () => {
+    render(false);
+    const button = document.querySelector('[aria-label="Open in Grok Build"]');
+    expect(button?.querySelector("svg.lucide-code")).toBeTruthy();
+  });
+
   it("opens the file the side panel shows", () => {
     render(true);
     pressCommandO();

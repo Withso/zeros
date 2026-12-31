@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import { CloudV2SetupStatusSchema, type CloudV2SetupStatus } from "@zeros/protocol/cloud-v2-relay";
 import { WorkspaceSetup, type SetupRunner } from "../setup";
-import { setupNotice, setupOutput } from "../setup-notices";
+import { setupDetails, setupNotice, setupOutput } from "../setup-notices";
 import { config } from "../../__tests__/worker-fixtures";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -24,6 +24,17 @@ async function fixture(options: { repository?: string; script?: string; runner?:
   return { directory, setup, reports, settled, statusDirectory, statusPath: join(statusDirectory, `${config.workspace.id}.json`) };
 }
 
+it("reports no run when the worker has no setup, and starting as soon as a rerun is requested", async () => {
+  const f = await fixture({ runner: async () => 0 });
+  f.setup.start(true);
+  await f.settled;
+  const retry = f.setup.rerun(f.reports[0]!.startedAt);
+  const first = await setupNotice([f.setup], [], false, true);
+  await retry;
+  expect(first?.text).toContain("about to start");
+  expect(await setupDetails([], false)).toEqual({ state: "not_run" });
+});
+
 it("reports running at admission and the outcome at the end, as epoch milliseconds with no path, script or log", async () => {
   const f = await fixture({ runner: async () => 3 });
   f.setup.start(true);
@@ -34,6 +45,7 @@ it("reports running at admission and the outcome at the end, as epoch millisecon
   expect(failed).toEqual({ state: "failed", startedAt: running!.startedAt, finishedAt: expect.any(Number), exitCode: 3 });
   for (const report of f.reports) expect(CloudV2SetupStatusSchema.parse(report)).toEqual(report);
   expect(JSON.stringify(f.reports)).not.toMatch(/workspace-setup|checkoutPath|true/);
+  expect(await setupDetails([f.setup], false)).toEqual({ state: "failed", exitCode: 3 });
 });
 
 it("reports the status file after each hello, and a run a hard stop left running as interrupted", async () => {
@@ -112,6 +124,7 @@ it("reports an interrupted setup and a fresh manual run separately, and stays qu
   empty.setup.start(true);
   await empty.setup.done();
   expect(await empty.setup.agentStatus()).toBeUndefined();
+  expect(await setupNotice([empty.setup], [], false, true)).toBeUndefined();
 });
 
 it("names the repository still running and shares the setup output limit without losing attribution", async () => {
@@ -143,4 +156,66 @@ it("names the repository still running and shares the setup output limit without
     expect(late?.keys).toHaveLength(2);
     expect(await setupNotice(both, late!.keys, true)).toBeUndefined();
   } finally { finish(); }
+});
+
+it("names waiting checkouts once on first dispatch, preserving subsequent phase notices", async () => {
+  let release!: (code: number) => void;
+  const pending = new Promise<number>(resolve => { release = resolve; });
+  const api = await fixture({ repository: "org/api", runner: async () => pending, script: "make api" });
+  const web = await fixture({ repository: "org/web", script: "make web" });
+  const both = [api.setup, web.setup];
+  web.setup.planStart(true);
+  api.setup.start(true);
+  try {
+    await vi.waitFor(() => expect(api.reports).toHaveLength(1));
+    expect(await setupDetails(both, true)).toEqual({ repositories: [
+      { repository: "org/api", state: "running" }, { repository: "org/web", state: "starting" },
+    ] });
+    const first = await setupNotice(both, [], true, true);
+    expect(first?.text).toMatch(/org\/api.*still running.*org\/web.*about to start/);
+    expect(first?.text.match(/still running/g)).toHaveLength(1);
+    expect(await setupNotice(both, first!.keys, true, false)).toBeUndefined();
+    // One checkout finishes while another's status is still being read.
+    vi.spyOn(web.setup, "agentStatus").mockImplementation(async () => {
+      release(0);
+      await api.settled;
+      return undefined;
+    });
+    const [details, atDispatch] = await Promise.all([setupDetails(both, true), setupNotice(both, [], true, true)]);
+    expect(details).toMatchObject({ repositories: [{ state: "passed" }, { state: "starting" }] });
+    expect(atDispatch?.text).not.toContain("org/api");
+    expect((await setupNotice(both, first!.keys, true, false))?.text).toBe("Setup for org/api finished.");
+    const next = await setupNotice(both, [], true, true);
+    expect(next?.text).not.toContain("org/api");
+    expect(next?.text).toContain("org/web");
+  } finally {
+    release(0);
+  }
+});
+
+it.each([0, 7])("does not repeat the wait when a queued repository starts, then reports its exit once (%i)", async code => {
+  let finish!: (code: number) => void;
+  const held = new Promise<number>(resolve => { finish = resolve; });
+  const f = await fixture({ runner: async () => held });
+  f.setup.planStart(true);
+  const first = await setupNotice([f.setup], [], false, true);
+  expect(first?.text).toContain("about to start");
+  f.setup.start(true);
+  try {
+    await vi.waitFor(() => expect(f.reports).toHaveLength(1));
+    const running = await setupNotice([f.setup], first!.keys, false);
+    expect(running?.text ?? "").toBe("");
+    finish(code);
+    await f.settled;
+    const ended = await setupNotice([f.setup], running?.keys ?? first!.keys, false);
+    expect(ended?.text).toContain(code ? "failed" : "finished");
+    expect(await setupNotice([f.setup], ended!.keys, false)).toBeUndefined();
+  } finally { finish(code); }
+});
+
+it("re-evaluates the first message after taking it back even with the same saved keys", async () => {
+  const f = await fixture();
+  f.setup.planStart(true);
+  const first = await setupNotice([f.setup], [], false, true);
+  expect((await setupNotice([f.setup], first!.keys, false, true))?.text).toContain("about to start");
 });

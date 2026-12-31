@@ -4,7 +4,6 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ensureUser, type AuthedUser } from "./auth.js";
 import { HttpError } from "./authz.js";
-import { configureOrganizationPlans } from "./db-context.js";
 import { withSystemTx } from "./db.js";
 import { organizationCreationRights } from "./organization-seats.js";
 import { createRoutes } from "./routes.js";
@@ -29,7 +28,6 @@ database("creating an organization through Internal", () => {
   afterAll(() => pool.end());
   beforeEach(async () => {
     await resetMigratedTestDatabase(pool);
-    configureOrganizationPlans(pool, true);
     actor = await ensureUser(pool, { provider: "workos", providerSubject: randomUUID(), email: "member@example.test", displayName: "Member" });
     await pool.query("INSERT INTO users(id,email,staff_role) VALUES($1,'owner@example.test','developer')", [owner]);
     await pool.query("INSERT INTO organizations(id,slug,name,created_by) VALUES($1,'shared','Shared',$2)", [org,owner]);
@@ -54,12 +52,10 @@ database("creating an organization through Internal", () => {
     }
   }
 
-  it.each(["member","admin","owner"])("allows the %s with no account Pro, only with the switch on", async role => {
-    await give("internal");
+  it.each(["member","admin","owner"])("allows the %s with Internal and no account Pro", async role => {
     await pool.query("UPDATE organization_members SET role=$3 WHERE org_id=$1 AND user_id=$2", [org,actor.id,role]);
-    configureOrganizationPlans(pool, false);
     await check(false);
-    configureOrganizationPlans(pool, true);
+    await give("internal");
     await check(true);
     expect((await pool.query("SELECT org_id FROM organization_plans")).rows).toEqual([{ org_id: org }]);
   });
@@ -88,8 +84,7 @@ database("creating an organization through Internal", () => {
     });
   });
 
-  it.each([true,false])("keeps personal Pro sufficient without Internal (plans %s)", async enabled => {
-    configureOrganizationPlans(pool, enabled);
+  it("keeps personal Pro sufficient without Internal", async () => {
     await grantTestPro(pool,actor.id);
     await check(true,true);
   });

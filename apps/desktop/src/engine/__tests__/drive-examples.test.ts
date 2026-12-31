@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "./drive-platform";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +12,7 @@ driveExamples(it, async () => {
   const root = mkdtempSync(join(tmpdir(), "zeros-drive-"));
   const path = join(root, "zeros.db");
   const repoRoot = join(root, "p");
-  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  setDrivePlatform("darwin");
   vi.stubEnv("ZEROS_DATA_DIR", root);
   setZerosDbPathForTesting(path);
   let now = Date.UTC(2026, 0, 1);

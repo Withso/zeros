@@ -13,6 +13,7 @@
 import type { SelectedElement } from "./use-iframe-webview";
 import { isLoopbackUrl } from "../../shell/workbench/tabs/localhost-url";
 import { ANNOTATE_PICK_COLOR_COUNT } from "../../../../shared/annotate-colors";
+import { ANNOTATE_NOTE_ITEMS_MAX } from "./annotate-model";
 
 export type PickedElement = Omit<SelectedElement, "screenshot">;
 
@@ -99,6 +100,19 @@ export function isPickerSenderOrigin(origin: string): boolean {
   return parsed !== null && parsed.origin === origin;
 }
 
+/** Whether a message comes from this frame. A page of Zeros' own, an HTML file or an artifact, sits in a closed-off
+ *  frame that has no origin: it says "null", as many other frames do, so its window decides. */
+export function isFromPickerFrame(
+  event: Pick<MessageEvent, "source" | "origin">,
+  frame: Window | null | undefined,
+  closedOff = false,
+): boolean {
+  return !!frame && event.source === frame && isSenderOrigin(event.origin, closedOff);
+}
+
+const isSenderOrigin = (origin: string, closedOff: boolean): boolean =>
+  closedOff ? origin === "null" : isPickerSenderOrigin(origin);
+
 /** Loopback dev servers and the engine-authorized cloud preview origin are the
  *  user's own application. Flows that write page-supplied text into a chat
  *  draft without the chip review step stay limited to those origins. */
@@ -149,14 +163,21 @@ export function clampPickerRect(
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+export interface PickerMessageContext {
+  origin: string;
+  viewport: PickerViewport;
+  /** The frame shows a page of Zeros' own, without an origin. */
+  closedOff?: boolean;
+}
+
 /** Validate and rebuild one picker selection. Returns null for any malformed,
  *  oversized or cross-origin payload. */
 export function sanitizePickerSelection(
   value: unknown,
-  context: { origin: string; viewport: PickerViewport },
+  context: PickerMessageContext,
 ): PickedElement | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  if (!isPickerSenderOrigin(context.origin) || !validViewport(context.viewport))
+  if (!isSenderOrigin(context.origin, context.closedOff === true) || !validViewport(context.viewport))
     return null;
   const raw = value as Record<string, unknown>;
 
@@ -212,7 +233,8 @@ export function sanitizePickerSelection(
 
   if (typeof raw.href !== "string" || raw.href.length > STRING_MAX) return null;
   let href = "";
-  if (raw.href) {
+  // A closed-off page has no address, and Zeros knows which page it is.
+  if (raw.href && !context.closedOff) {
     const parsed = parsedHttpUrl(raw.href);
     // A page may only describe its own document, never claim another origin.
     if (!parsed || parsed.origin !== context.origin) return null;
@@ -244,11 +266,19 @@ export function sanitizePickerSelection(
       return null;
     colorIndex = raw.colorIndex;
   }
+  // Without a proper number it counts as a new one.
+  const mark = Number.isSafeInteger(raw.mark) && (raw.mark as number) > 0 ? (raw.mark as number) : undefined;
   let text: string | undefined;
   if (raw.text !== undefined) {
     const cleaned = cleanString(raw.text, PICK_TEXT_MAX);
     if (cleaned === null) return null;
     text = cleaned.slice(0, PICK_TEXT_KEEP);
+  }
+  let around: string | undefined;
+  if (raw.around !== undefined) {
+    const cleaned = cleanString(raw.around, PICK_TEXT_MAX);
+    if (cleaned === null) return null;
+    around = cleaned;
   }
   if (raw.missing !== undefined && typeof raw.missing !== "boolean") return null;
 
@@ -277,7 +307,9 @@ export function sanitizePickerSelection(
     href,
     ...(devicePixelRatio !== undefined ? { devicePixelRatio } : {}),
     ...(colorIndex !== undefined ? { colorIndex } : {}),
+    ...(mark !== undefined ? { mark } : {}),
     ...(text ? { text } : {}),
+    ...(around !== undefined ? { around } : {}),
     ...(raw.missing === true ? { missing: true } : {}),
   };
 }
@@ -286,7 +318,7 @@ export function sanitizePickerSelection(
  *  malformed entries are skipped. */
 export function sanitizePickerBatch(
   value: unknown,
-  context: { origin: string; viewport: PickerViewport },
+  context: PickerMessageContext,
 ): PickedElement[] | null {
   if (!Array.isArray(value) || value.length > PICKER_BATCH_MAX) return null;
   const out: PickedElement[] = [];
@@ -325,7 +357,7 @@ export interface PickerPicksUpdate {
  *  the parent uses to address the rest. */
 export function sanitizePickerPicks(
   value: unknown,
-  context: { origin: string; viewport: PickerViewport },
+  context: PickerMessageContext,
 ): PickerPicksUpdate | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -401,22 +433,42 @@ export function sanitizePickerPinRect(
   );
 }
 
+/** Which pin the page could find, and a selector for each of its targets that is there. */
+export interface PickerPinStatus {
+  id: string;
+  found: boolean;
+  places?: Array<string | null>;
+}
+
+function pinPlaces(value: unknown): Array<string | null> | null {
+  if (!Array.isArray(value) || value.length > ANNOTATE_NOTE_ITEMS_MAX) return null;
+  const out = value.map((place) => (place === null ? null : cleanString(place, STRING_MAX)));
+  // A place that is no text is refused, not taken for a part that is gone.
+  return out.some((place, index) => place === "" || (place === null) !== (value[index] === null)) ? null : out;
+}
+
 /** `pins-status`: which pins the page could find. */
-export function sanitizePickerPinsStatus(
-  value: unknown,
-): Array<{ id: string; found: boolean }> | null {
+export function sanitizePickerPinsStatus(value: unknown): PickerPinStatus[] | null {
   if (!value || typeof value !== "object") return null;
   const list = (value as { pins?: unknown }).pins;
   if (!Array.isArray(list) || list.length > PICKER_PIN_MAX) return null;
-  const out: Array<{ id: string; found: boolean }> = [];
+  const out: PickerPinStatus[] = [];
   for (const item of list) {
     if (!item || typeof item !== "object") return null;
     const id = pinId((item as { id?: unknown }).id);
     const found = (item as { found?: unknown }).found;
     if (!id || typeof found !== "boolean") return null;
-    out.push({ id, found });
+    const { places: said } = item as { places?: unknown };
+    const places = said === undefined ? undefined : pinPlaces(said);
+    if (places === null) return null;
+    out.push({ id, found, ...(places ? { places } : {}) });
   }
   return out;
+}
+
+/** The address of the page that says something, as that page has it. */
+export function pickerPageAddress(value: object): string | undefined {
+  return cleanString((value as { page?: unknown }).page, STRING_MAX) ?? undefined;
 }
 
 /** One element under a region, as the page described it. */

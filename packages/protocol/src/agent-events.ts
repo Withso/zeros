@@ -600,6 +600,10 @@ export interface SafetyReviewRetryAvailabilityUpdate {
  * standardizes the enclosing execution route without a protocol bump. */
 export interface TurnStateUpdateNotification {
   sessionUpdate: "turn_state";
+  /** A Local agent created the chat. Absent on older engines and person-created chats. */
+  agentStarted?: boolean;
+  /** A Local follower receives this result. */
+  reportsToAgent?: boolean;
   /** Opening user-message id; identical to the durable turn-row key. */
   turnId: string;
   state: "running" | "completed" | "failed" | "cancelled";
@@ -1145,6 +1149,8 @@ export interface QuestionSpec {
 }
 
 export interface QuestionRequest {
+  /** Earliest Local notification time in epoch ms while a follower can answer. */
+  localAlertAt?: number;
   sessionId: SessionId;
   executionId?: ExecutionId;
   /** Adapter-minted uuid — the UI resolver key. */

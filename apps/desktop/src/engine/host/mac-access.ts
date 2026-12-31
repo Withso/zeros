@@ -41,6 +41,8 @@ export class MacAccess {
   /** Its owner removed this Mac, and its pairings here have not ended yet. */
   private removed?: string;
   private readonly hosts = new Map<string, string>();
+  // One engine can serve each account's Mac many times as access changes.
+  private readonly recoveredHosts = new Set<string>();
   private releasing?: { abort: AbortController; done: Promise<void> };
   private turn = 0;
   private write?: Write;
@@ -120,7 +122,7 @@ export class MacAccess {
     const abort = new AbortController();
     let opened!: (devices: (remove?: string) => MacDevices) => void;
     const own = { config, abort, opened: new Promise<(remove?: string) => MacDevices>(resolve => { opened = resolve; }), serving: Promise.resolve().then(() => this.start({
-      ...this.profile, signal: abort.signal, accountId: config.account, base: config.base, origin: config.origin,
+      ...this.profile, recoveredHosts: this.recoveredHosts, signal: abort.signal, accountId: config.account, base: config.base, origin: config.origin,
       projects: () => config.selection === "all" ? "all" : new Set(config.selection), pressed: config.pressed === true,
       removed: () => this.wasRemoved(config),
       opened, devicesChanged: () => this.tellDevices(config.account),

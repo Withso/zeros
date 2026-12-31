@@ -3,6 +3,7 @@ import { holdQuitForConfirm, reportWorkingAgents, resetQuitConfirmForTests } fro
 import { installQuitConfirm } from "../quit-confirm-runtime";
 
 const mock = vi.hoisted(() => ({
+  closed: false,
   settings: new Map<string, string>(),
   commands: new Map<string, (args: object, event: object) => unknown>(),
   dialog: vi.fn(),
@@ -15,7 +16,7 @@ vi.mock("../ipc/commands/app", () => ({
   getAppSetting: (key: string) => mock.settings.get(key),
   setAppSetting: (key: string, value: string) => mock.settings.set(key, value),
 }));
-vi.mock("../ipc/events", () => ({ getMainWindow: () => ({ webContents: mock.contents, show: vi.fn(), isMinimized: () => false }) }));
+vi.mock("../ipc/events", () => ({ getMainWindow: () => mock.closed ? null : ({ webContents: mock.contents, show: vi.fn(), isMinimized: () => false }) }));
 
 const invoke = (action: string, args = {}) => mock.commands.get("quit_confirm_" + action)!(args,
   { sender: mock.contents, senderFrame: mock.contents.mainFrame });
@@ -25,6 +26,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 beforeEach(() => {
   resetQuitConfirmForTests();
   mock.contents = { mainFrame: {}, on: vi.fn(), once: vi.fn() };
+  mock.closed = false;
   mock.settings.clear();
   vi.resetAllMocks();
 });
@@ -40,6 +42,21 @@ it("keeps ordinary Quit and its preference separate", async () => {
   expect(mock.dialog.mock.calls[0]![1]).toMatchObject({ message: "Quit Zeros?", buttons: ["Quit", "Cancel"], cancelId: 1, checkboxLabel: "Don't ask again" });
   expect(mock.quit).not.toHaveBeenCalled();
   expect(mock.settings.size).toBe(0);
+});
+
+it("closes without asking, then asks without a parent window and lets Cancel keep work running", async () => {
+  installQuitConfirm(undefined, () => 1);
+  invoke("report", { working: 2 });
+  mock.closed = true;
+  mock.contents.once.mock.calls.find(([name]) => name === "destroyed")![1]();
+  expect(mock.dialog).not.toHaveBeenCalled();
+  mock.dialog.mockResolvedValueOnce({ response: 1, checkboxChecked: false });
+  expect(quit()).toBe(true);
+  await settle();
+  expect(mock.dialog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    message: "Quit Zeros?", detail: "1 agent is still working. Quitting stops it.", cancelId: 1,
+  }));
+  expect(mock.quit).not.toHaveBeenCalled();
 });
 
 it.each([0, 1, 2])("uses the saving failure button order for choice %i", async response => {
@@ -87,7 +104,7 @@ it("uses the remembered answer, including resetting it to Ask from Machines", as
 it.each([
   ["crashes", "render-process-gone", {}],
   ["is loaded again", "did-start-navigation", { isMainFrame: true, isSameDocument: false }],
-])("asks with the engine's number when the window %s, until it reports again", async (_name, event, details) => {
+])("asks with the engine's number when the window %s, even after a partial report", async (_name, event, details) => {
   const agents = { count: 2 };
   installQuitConfirm(undefined, () => agents.count);
   invoke("report", { working: 1 });
@@ -100,5 +117,5 @@ it.each([
   invoke("report", { working: 1 });
   quit();
   await settle();
-  expect(mock.dialog.mock.calls[1]![1]).toMatchObject({ detail: "1 agent is still working. Quitting stops it." });
+  expect(mock.dialog.mock.calls[1]![1]).toMatchObject({ detail: "2 agents are still working. Quitting stops them." });
 });

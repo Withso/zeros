@@ -113,6 +113,7 @@ class SessionReader {
       },
       close: () => link.close(),
       get slow() { return link.slow; },
+      get onTheWay() { return link.onTheWay; },
       ended: link.ended.then(evidence => this.terminal ?? evidence),
     };
   }

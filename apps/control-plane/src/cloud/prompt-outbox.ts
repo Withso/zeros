@@ -51,6 +51,9 @@ export type HandedOver = { id: string; digest: string; computerId: string; planO
 
 type StopReply = { chatId: string; epoch: string; result?: CloudV2TargetedStopReply["result"] };
 const PENDING = "('queued','inboxed','dispatching','accepted')";
+const CAN_TAKE_BACK = `p.state IN ('queued','inboxed') AND p.begun_at IS NULL AND NOT p.cancel_requested
+  AND p.sender_credential_kind IS NULL AND p.payload IS NOT NULL AND p.payload->>'mode' IS DISTINCT FROM 'steer'
+  AND p.payload->'planReview' IS NULL AND p.payload->'bubble'->'autoAction' IS NULL AND p.user_message_id NOT LIKE 'edit-v1-%'`;
 /** On `p`: a message that ended before any agent had it, unless a person stopped it. Its text is then nowhere else. */
 const UNSENT = "(p.state<>'completed' AND p.begun_at IS NULL AND p.cancel_cause IS DISTINCT FROM 'user')";
 /** On `p`: a finished message whose text goes. The transcript has what an agent got, so 7 days are enough. Unsent text stays
@@ -64,7 +67,7 @@ type Limits = typeof CLOUD_V2_PROMPT_LIMITS;
 type ReceiptCache = { userId: string; queueRevision?: number | undefined };
 type Workspace = { id: string; org_id: string; repository: string; state: CloudV2PromptReceipt["workspaceState"]; archived_at: Date | null; person_stopped_at?: Date | null;
   access_epoch: string; worker_boot_id: string | null; execution_mode: string; checkout_path?: string | null; folder?: string | null; previous?: Row };
-type Row = { user_message_id: string; chat_id: string; creator_user_id: string; sequence: string; epoch: string; access_epoch: string;
+type Row = { withdrawn?: boolean; take_back?: CloudV2PromptStatus["takeBack"]; user_message_id: string; chat_id: string; creator_user_id: string; sequence: string; epoch: string; access_epoch: string;
   payload_hash: string; payload: CloudV2Prompt | null; receipt: CloudV2PromptReceipt; state: CloudV2PromptState;
   created_by_session_id: string | null;
   cancel_requested: boolean; delivery_id: string | null; worker_boot_id: string | null; dispatch_id: string | null; execution_parent_context_id?: string | null; start_failed?: boolean;
@@ -75,6 +78,7 @@ const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker aut
 const conflict = () => new HttpError(409, "prompt_conflict", "This message id was already used for a different send");
 const terminal = (state: CloudV2PromptState) => !["queued", "inboxed", "dispatching", "accepted"].includes(state);
 const status = (row: Row): CloudV2PromptStatus => ({ receipt: row.receipt, state: row.state, payload: row.payload, cancelRequested: row.cancel_requested,
+  ...(row.take_back ? { takeBack: row.take_back } : {}),
   ...(row.start_failed ? { startFailed: true as const } : {}), ...(row.cancel_cause ? { cancelCause: row.cancel_cause } : {}),
   ...(row.stopped_by_user_id !== undefined ? { stoppedByUserId: row.stopped_by_user_id } : {}),
   ...(row.begun ? { begun: true as const } : {}), ...(row.model_overloaded ? { modelOverloaded: true as const } : {}) });
@@ -380,7 +384,7 @@ export class CloudV2PromptOutbox {
     fields: PromptStatusFields = {}) {
     const result = await withSystemTx(this.pool, async tx => {
       const workspace = await this.owned(tx, id, userId, false);
-      const page = await this.readStatuses(tx,id,chatId,after,limit,includePayload,cache ? { userId, ...cache } : undefined,fields);
+      const page = await this.readStatuses(tx,id,chatId,after,limit,includePayload,cache ? { userId, ...cache } : undefined,{ ...fields, readerId: userId });
       // The cache-mode reader checks the workspace this read was authorized for instead of a separate detail read.
       return cache ? { ...page, workspace: { id: workspace.id, organizationId: workspace.org_id! } } : page;
     }, { consistentRead: true });
@@ -428,11 +432,13 @@ export class CloudV2PromptOutbox {
       const queueRevision = cacheCounter(chat.revision);
       if (cache?.queueRevision !== undefined && cache.queueRevision !== queueRevision)
         throw new HttpError(409, "queue_changed", "Message status changed while paging");
+      const takeBack = fields.readerId && fields.features?.has(prompts.CLOUD_PROMPT_TAKE_BACK_FEATURE);
       const { rows } = await tx.query<Row>(`WITH candidates AS (
         SELECT user_message_id,sequence,CASE WHEN $6::boolean THEN payload_bytes ELSE 0 END AS payload_bytes FROM cloud_v2_prompt_outbox
         WHERE workspace_id=$1 AND chat_id=$2 AND sequence>$3 ${cache ? "AND creator_user_id=$7" : ""} ORDER BY sequence LIMIT $4),
         bounded AS (SELECT user_message_id,sum(payload_bytes) OVER (ORDER BY sequence) AS bytes FROM candidates)
         SELECT
+          ${takeBack ? `CASE WHEN p.withdrawn THEN 'withdrawn' WHEN p.creator_user_id=$7 AND ${CAN_TAKE_BACK} THEN 'available' END AS take_back,` : ""}
           ${fields.features?.has(prompts.CLOUD_PROMPT_STOPPER_FEATURE) ? `CASE WHEN p.state='cancelled' AND p.cancel_cause='user' AND NOT p.start_failed THEN p.stopped_by_user_id END AS stopped_by_user_id,` : ""}
           p.receipt,p.state,p.cancel_requested,p.sequence,CASE WHEN $6::boolean THEN p.payload ELSE NULL END AS payload,
           ${fields.startFailed ? "p.state='cancelled' AND p.start_failed" : "false"} AS start_failed,
@@ -440,7 +446,7 @@ export class CloudV2PromptOutbox {
           ${fields.begun ? "p.state='failed' AND p.begun_at IS NOT NULL" : "false"} AS begun,
           ${fields.modelOverloaded ? "p.state='failed' AND p.model_overloaded" : "false"} AS model_overloaded
         FROM cloud_v2_prompt_outbox p JOIN bounded b USING(user_message_id)
-        WHERE p.workspace_id=$1 AND b.bytes<=$5 ORDER BY p.sequence`, [id, chatId, after, limit, this.limits.readBytes, includePayload, ...(cache ? [cache.userId] : [])]);
+        WHERE p.workspace_id=$1 AND b.bytes<=$5 ORDER BY p.sequence`, [id, chatId, after, limit, this.limits.readBytes, includePayload, ...(cache ? [cache.userId] : takeBack ? [fields.readerId] : [])]);
       // Released clients decode the whole payload strictly, even for messages sent on a newer device.
       if (!fields.features?.has(prompts.CLOUD_PROMPT_SPEED_FEATURE)) for (const row of rows) if (row.payload?.speed !== undefined) delete row.payload.speed;
       const last = rows.at(-1)?.sequence;
@@ -450,6 +456,24 @@ export class CloudV2PromptOutbox {
         return { ...wake, epoch: chat.epoch ?? "0", items: rows.map(status), nextAfter: more ? last! : null, queueRevision };
       }
       return { ...wake, epoch: chat.epoch ?? "0", items: rows.map(status), nextAfter: last && BigInt(last) < BigInt(chat.next_sequence ?? "0") ? last : null, queueRevision };
+  }
+
+  async takeBack(id: string, user: AuthedUser, chatId: string, messageId: string): Promise<boolean> {
+    return withSystemTx(this.pool, async tx => {
+      // Begin and enqueue take the same workspace lock. Keep the receipt and hash for late same-id sends.
+      const { previous } = await this.owned(tx, id, user.id, true, messageId);
+      if (!previous || previous.chat_id !== chatId || previous.creator_user_id !== user.id) throw notFound();
+      if (user.authentication && !await securityStreamAuthority(tx, user))
+        throw new HttpError(401, "session_revoked", "Authentication is no longer current");
+      if (previous.withdrawn) return true;
+      const result = await tx.query(`UPDATE cloud_v2_prompt_outbox p SET state='cancelled',cancel_requested=true,
+        cancel_cause='user',withdrawn=true,payload=NULL,payload_bytes=0,terminal_at=clock_timestamp(),updated_at=clock_timestamp()
+        WHERE workspace_id=$1 AND chat_id=$2 AND user_message_id=$3 AND creator_user_id=$4 AND ${CAN_TAKE_BACK}`,
+        [id, chatId, messageId, user.id]);
+      if (!result.rowCount) return false;
+      await notify(tx, id);
+      return true;
+    });
   }
 
   /** `by`: an agent's own stop leaves the chat open to agents, and isn't shown as the person's. */

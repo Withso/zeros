@@ -87,7 +87,7 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
     if (exact) await page.keyboard.up("Meta");
   };
 
-  for (const [name, tab] of [["today's tab", ""], ["the new tab", "&newDesignTab&panelClosed"]]) {
+  for (const [name, tab] of [["older directory", ""], ["directory named", "&newDesignTab&panelClosed"]]) {
     await openFree(tab);
     await height().fill("90");
     await drag(48, 24);

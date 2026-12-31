@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { legacyProviderBinding } from "@zeros/protocol/identities";
+import { localLimitWait } from "../../state/local-chat-notifications";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canReadCloudWorkspace, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
@@ -8,12 +9,14 @@ import type { ChatThread } from "../../state/store";
 import { useArchivedWorkspaceRows, useLiveWorkspaces, useProjects } from "../../state/use-projects";
 import { readOnlyWorkspaceForFolder } from "../../state/workspace-history";
 import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/workspace-store";
+import { askAutoFix } from "../../shell/pr/auto-fix";
 import { getTeamStoreState } from "../team/team-store";
 import { getResumeAtLimitReset, subscribeResumeAtLimitReset } from "../settings/resume-at-limit-reset";
 import { LIMIT_RESUME_TICK_MS, LimitResumes, setLimitResumes } from "./limit-resume";
 import { envForChat } from "./model-catalog";
 import { isRemoteSession } from "./remote-session";
 import { retryAgentTurn } from "./retry-agent-turn";
+import { waitingForLocalRetry } from "./session-close-lifecycle";
 import { useAgentSessions } from "./sessions-hooks";
 import { useSessionsStore } from "./sessions-store";
 
@@ -37,12 +40,14 @@ export function LimitResumeController() {
     const resumes = new LimitResumes({
       now: Date.now,
       settingOn: getResumeAtLimitReset,
+      localWait: localLimitWait,
       chat: getChat,
       session: (id) => useSessionsStore.getState().sessions[id],
       sessions: () => useSessionsStore.getState().sessions,
       idle: (id) => {
         const activity = current.current.sessions.getCloseActivity(id);
-        return !activity.running && activity.queuedCount === 0;
+        return !activity.running && (activity.queuedCount === 0 ||
+          waitingForLocalRetry(id, useSessionsStore.getState().sessions[id]));
       },
       closed,
       account: () => getTeamStoreState().me?.user.id,
@@ -77,7 +82,7 @@ export function LimitResumeController() {
         return true;
       },
       retry: (chatId, stop, resumeAs) => retryAgentTurn({ chatId, prompt: stop.prompt, events: stop.events, newChat: false, resumeAs }, {
-        sessions: current.current.sessions, getChat, publishChat: (chat) => current.current.dispatch({ type: "ADD_CHAT", chat }),
+        sessions: current.current.sessions, getChat, askAutoFix, publishChat: (chat) => current.current.dispatch({ type: "ADD_CHAT", chat }),
       }),
     });
     setLimitResumes(resumes);

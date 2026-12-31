@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { workspaceRunLog } from "../../platform/git";
 import { runSessionId } from "../../platform/workspace-run-identity";
 import { toast } from "../../shared/ui/primitives/elements";
+import { runPreviewCache } from "./run-preview-cache";
 import { CUT, LogTerminal, type LogTerminalHandle } from "./log-terminal";
 
 const READ_MS = 1500;
@@ -18,8 +19,9 @@ export function RemoteRunLog({ workspaceId, actionId, operationId, running }: {
     let cancelled = false, tries = 0, timer: ReturnType<typeof setTimeout>;
     async function read() {
       try {
-        const reply = await workspaceRunLog({ workspaceId, sessionId: runSessionId(workspaceId, actionId), actionId, operationId });
+        const sessionId = runSessionId(workspaceId, actionId), reply = await workspaceRunLog({ workspaceId, sessionId, actionId, operationId });
         if (cancelled) return;
+        runPreviewCache.show({ folderKey: workspaceId, workspaceId, sessionId, startedAt: null, run: operationId }, reply.log);
         told.current = false;
         log.current?.show((reply.truncated ? CUT : "") + reply.log);
         setShown(true);
@@ -34,5 +36,5 @@ export function RemoteRunLog({ workspaceId, actionId, operationId, running }: {
     void read();
     return () => { cancelled = true; clearTimeout(timer); };
   }, [workspaceId, actionId, operationId, running]);
-  return <div className="pointer-events-auto absolute inset-0"><LogTerminal ref={log} visible shown={shown} /></div>;
+  return <div className="pointer-events-auto absolute inset-0"><LogTerminal ref={log} visible shown={shown} sessionId={runSessionId(workspaceId, actionId)} /></div>;
 }

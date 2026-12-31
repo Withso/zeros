@@ -2,12 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const internal = vi.hoisted(() => ({ on: false }));
-vi.mock("../../settings/internal-features", () => ({
-  useInternalFeatureActive: (feature: string) => feature === "newDesignTab" && internal.on,
-}));
+import { describe, expect, it } from "vitest";
 
 import { ControlIcon, type ControlIcons } from "../../../shared/ui/control-icons";
 import { DesignIconSet } from "../design-icon-set";
@@ -18,20 +13,9 @@ import type { InspectorGlyphName } from "../design-layout-values";
 const { NewDesignIconsContext: _context, DesignGlyph: _glyph, ...drawn } = icons;
 const inTab = (child: ReactNode) => renderToStaticMarkup(createElement(DesignIconSet, null, child));
 const draw = (Icon: unknown, props = {}) => inTab(createElement(Icon as ComponentType<object>, props));
-const NEW_TAB_ONLY = new Set(["Adjust", "Agent", "Layers", "BringToFront", "SendToBack", "Duplicate", "Italic"]);
 
 describe("the Design tab's icons", () => {
-  beforeEach(() => { internal.on = false; });
-
-  it("stay as they are without the staff switch", () => {
-    for (const [name, Icon] of Object.entries(drawn)) {
-      if (!NEW_TAB_ONLY.has(name)) expect(draw(Icon, { className: "size-3" }), name).toMatch(/^<svg [^>]*class="lucide [^"]*size-3"/);
-    }
-    expect(inTab(createElement(InspectorGlyph, { name: "gap" }))).toContain('stroke-width="1.25"');
-  });
-
-  it("all come from the new set with it, on whole pixels", () => {
-    internal.on = true;
+  it("all come from the new set for everyone, on whole pixels", () => {
     for (const [name, Icon] of Object.entries(drawn)) {
       const svg = draw(Icon, { className: "size-3" });
       expect(svg, name).not.toContain("lucide");
@@ -43,7 +27,6 @@ describe("the Design tab's icons", () => {
   });
 
   it("keep our own label only where the set has none", () => {
-    internal.on = true;
     const own = (["opacity", "radius", "corners", "padding-x", "padding-y", "padding-top", "padding-right", "padding-bottom", "padding-left",
       "gap", "gap-y", "rotation", "line-height", "letter-spacing", "stroke-weight", "radius-tl", "radius-tr", "radius-br", "radius-bl",
       "font-size", "text-indent", "word-spacing", "font-stretch"] satisfies InspectorGlyphName[])
@@ -55,10 +38,7 @@ describe("the Design tab's icons", () => {
     const names = ["check", "minus", "chevron-down", "chevron-right", "chevron-up", "search", "close", "alert"] satisfies (keyof ControlIcons)[];
     for (const name of names) {
       const mark = createElement(ControlIcon, { name, className: "size-3.5" });
-      internal.on = false;
       const today = renderToStaticMarkup(mark);
-      expect(inTab(mark), name).toBe(today);
-      internal.on = true;
       expect(inTab(mark), name).not.toContain("lucide");
       expect(renderToStaticMarkup(mark), name).toBe(today);
     }

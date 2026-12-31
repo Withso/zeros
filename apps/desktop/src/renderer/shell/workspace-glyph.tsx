@@ -30,6 +30,7 @@ export function workspacePrTone(
   islandKind: string | null,
 ): WorkspacePrTone | null {
   if (workspace.prNumber == null) return null;
+  if (workspace.prState === "draft") return "open";
   const kind =
     workspace.prState === "merged" || workspace.prState === "closed"
       ? workspace.prState

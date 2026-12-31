@@ -40,8 +40,12 @@ export function parseLoginShellEnv(raw: string | undefined): Record<string, stri
 }
 
 // Captured at import, before the engine spawns anything that inherits process.env.
-const captured = parseLoginShellEnv(process.env[LOGIN_SHELL_ENV_COURIER]);
+let captured = parseLoginShellEnv(process.env[LOGIN_SHELL_ENV_COURIER]);
 delete process.env[LOGIN_SHELL_ENV_COURIER];
+
+export function replaceLoginShellEnv(variables: object): void {
+  captured = parseLoginShellEnv(JSON.stringify(variables));
+}
 
 export function loginShellEnv(): Record<string, string> {
   return { ...captured };

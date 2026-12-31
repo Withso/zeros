@@ -64,6 +64,8 @@ beforeEach(() => {
   root = path.join(base, "repo");
   execFileSync("git", ["init", "-q", root]);
   writeFileSync(path.join(root, "a.txt"), "before\n");
+  // Finder's Drive folder is a sibling of the workspaces directory.
+  vi.stubEnv("ZEROS_WORKSPACES_DIR", path.join(base, "workspaces"));
   setZerosDbPathForTesting(path.join(base, "zeros.db"));
   upsertRepoByRoot({ repoRoot: root });
   state = new ZerosEngine({ root, port: 29919 }) as unknown as Internals;
@@ -75,6 +77,7 @@ beforeEach(() => {
 afterEach(async () => {
   await state.workspace.chatErasures.stop();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   closeZerosDb();
   setZerosDbPathForTesting(null);
   rmSync(base, { recursive: true, force: true });

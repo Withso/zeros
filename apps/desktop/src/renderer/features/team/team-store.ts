@@ -62,7 +62,6 @@ import {
 } from "./personal-organization";
 import { cloudOrganizationFor } from "./cloud-owner";
 import { adoptDeviceSelectionsForDefaultOrganization } from "./default-organization-migration";
-import { setCurrentSidebarResourceSummaryHint } from "../../shell/sidebar-resource-summary-eligibility";
 
 export type TeamStoreStatus = "idle" | "loading" | "ready" | "error";
 
@@ -276,9 +275,6 @@ export function acceptOrganizationSnapshot(
     if (current === null) unchosen = getActiveTeamId();
   }
   setSetting(HAS_TEAMS_KEY, organizations.length > 0);
-  setCurrentSidebarResourceSummaryHint(
-    me.user.staffRole === "developer" || me.user.staffRole === "platform_owner",
-  );
   presentationOwner = getAccountPresentationOwner();
   emit({ me, presentation: null, status: "ready", error: null });
   persistPresentation();

@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
 
-// The new Design tab (a staff switch, off by default): the right-click menu,
+// The new Design tab: the right-click menu,
 // and ⌘., which leaves only the canvas until it is asked back.
 // DESIGN_MENU_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";

@@ -8,8 +8,8 @@ import type { RewindRights } from "../../../platform/bridge/remote-rewinds";
 import type { ComposerAttachment } from "../../agent/composer-attachments";
 import { rewindableMessages, resendRemoteMessage, useRemoteEditBox, useRemoteRewinds } from "../remote-rewinds";
 
-const h = vi.hoisted(() => ({ connected: true, rights: vi.fn(), listeners: new Set<() => void>(), takes: vi.fn(async () => true), rewind: vi.fn(async () => null), sent: vi.fn(), remove: vi.fn(), held: vi.fn(() => false) }));
-const bridge = { connected: () => h.connected, rewindRights: h.rights, takesFiles: () => false, readTakesFiles: h.takes, rewind: h.rewind, attachments: { remove: h.remove }, queues: { drafts: { names: h.held } } };
+const h = vi.hoisted(() => ({ connected: true, rights: vi.fn(), listeners: new Set<() => void>(), takes: vi.fn(async () => true), rewind: vi.fn(async () => null), sent: vi.fn(), remove: vi.fn(), bring: vi.fn(async () => {}), held: vi.fn(() => false) }));
+const bridge = { connected: () => h.connected, rewindRights: h.rights, takesFiles: () => false, readTakesFiles: h.takes, rewind: h.rewind, attachments: { remove: h.remove, bring: h.bring }, queues: { drafts: { names: h.held } } };
 vi.mock("../../agent/file-attachment-transfer", () => ({ ensureFileAttachment: h.sent }));
 vi.mock("@/renderer/shared/ui/primitives/elements", () => ({ toast: { error: vi.fn(), info: vi.fn() } }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => bridge }));
@@ -85,10 +85,15 @@ const file = (id: string, more: Partial<ComposerAttachment> = {}): ComposerAttac
 it("sends the files that are left before anything is taken back, and nothing without them", async () => {
   h.sent.mockRejectedValueOnce(new Error("Connect to that computer first."));
   expect(await resendRemoteMessage(CHAT, "2", "Better", [file("att-edit-1")])).toBe(false);
+  // Here, and not on its computer yet: that one would refuse the words without it.
+  h.bring.mockRejectedValueOnce(new Error("There is no space left on studio."));
+  expect(await resendRemoteMessage(CHAT, "2", "Better", [file("att-edit-1")])).toBe(false);
   expect(h.rewind).not.toHaveBeenCalled();
+  h.bring.mockImplementationOnce(async () => { expect(h.rewind).not.toHaveBeenCalled(); });
   h.sent.mockImplementationOnce(async () => { expect(h.rewind).not.toHaveBeenCalled(); });
   expect(await resendRemoteMessage(CHAT, "2", "Better", [file("att-edit-1")])).toBe(true);
   expect(h.sent).toHaveBeenLastCalledWith(remoteWorkspaceKey(target), expect.objectContaining({ id: "att-edit-1" }));
+  expect(h.bring).toHaveBeenLastCalledWith(expect.objectContaining(target), [expect.objectContaining({ attachmentId: FILE })]);
   expect(h.rewind).toHaveBeenCalledExactlyOnceWith(CHAT, "2", "Better", [{ attachmentId: FILE, name: "plan.png", mimeType: "image/png", size: 3 }]);
   h.rewind.mockRejectedValueOnce(new Error("gone"));
   await expect(resendRemoteMessage(CHAT, "2", "Better", [])).rejects.toThrow("gone");
@@ -116,5 +121,6 @@ it("sets up the box in which a sent message is changed as its computer takes it 
   expect(h.remove).toHaveBeenCalledOnce();
   h.connected = false;
   await act(async () => h.listeners.forEach(listener => listener()));
-  expect([box().stageIntoContextGraph, typeof box().without?.files]).toEqual([false, "function"]);
+  // A file waits on this Mac until that computer is back.
+  expect([box().stageIntoContextGraph, box().without?.files]).toEqual([true, undefined]);
 });

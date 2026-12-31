@@ -73,7 +73,7 @@ export function summarizeDocuments({ present, mounted }) {
 }
 
 /** `--canvas recorded` measures the internal recorded GPU canvas: the
- * unpackaged recorder process plus the staff `designGpuCanvas` flag.
+ * unpackaged recorder process must advertise recording support.
  * `--scenario edits` measures only edit operations on their own 256-frame
  * page, leaving the acceptance workload and its evidence unchanged. */
 export function parseNativeAcceptanceArgs(args) {
@@ -157,13 +157,10 @@ async function main() {
     const auth = await ensureDevAuthEnvironment({ processEnv: {} });
     assert.equal(auth.issue, null, "A validated public Alpha Dev configuration is required.");
     Object.assign(env, auth.env, { NODE_ENV: "production", ZEROS_NO_MAIN_HMR: "1", ZEROS_NO_ENGINE_HMR: "1" });
-    if (recorded) env.ZEROS_DESIGN_RECORDER = "1";
-    // The internal canvas flag is a personal preference the engine hydrates
-    // from user settings; an isolated settings layer pins it for this run
-    // without editing the operator's own settings.
+    env.ZEROS_DESIGN_RECORDER = recorded ? "1" : "0";
+    // Isolate personal preferences for the benchmark.
     const settings = path.join(evidence, "user-settings");
     await fs.mkdir(settings, { mode: 0o700 });
-    await fs.writeFile(path.join(settings, "settings.toml"), `[preferences]\ninternal = { designGpuCanvas = ${recorded} }\n`, { mode: 0o600 });
     env.ZEROS_USER_SETTINGS_DIR = settings;
     const profile = path.join(os.homedir(), "Library/Application Support", `com.zeros.dev.${identity.slug}`);
     await fs.mkdir(profile, { mode: 0o700 });
@@ -361,15 +358,15 @@ async function main() {
     phase("cold-and-warm-opening");
     for (const fixture of fixtures) {
       const coldReadyMs = await open(fixture);
-      // A synced or stale flag must not silently measure the other canvas.
+      // A missing recorder must not silently measure the other canvas.
       const planes = await page.locator('[data-design-retained-workspace][aria-hidden="false"] canvas[data-design-gpu-plane]').count();
       if (recorded && planes !== 1) {
         const why = await page.evaluate(async id => {
-          const features = await import("/apps/desktop/src/renderer/features/settings/internal-features.ts");
+
           const { getActiveBridge } = await import("/apps/desktop/src/renderer/platform/bridge/active-bridge.ts");
           const { designGpuRuntime } = await import("/apps/desktop/src/renderer/features/design-workspace/gpu/design-gpu-canvas.ts");
           const { DESIGN_RECORDINGS_CAPABILITY } = await import("/apps/desktop/src/renderer/features/design-workspace/gpu/design-recordings-wire.ts");
-          return { staff: features.isInternalUser(), flag: features.isInternalFeatureEnabled("designGpuCanvas"),
+          return {
             unavailable: designGpuRuntime().unavailable, recorder: getActiveBridge()?.supportsEngineCapability?.(DESIGN_RECORDINGS_CAPABILITY, id) ?? null };
         }, fixture.id);
         throw new Error(`The recorded canvas did not mount: ${JSON.stringify(why)}.`);

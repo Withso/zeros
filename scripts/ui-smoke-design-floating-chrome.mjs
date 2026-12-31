@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designCanvasPoint, designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { closeLayersCard, designCanvasPoint, designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 import { runDesignLayerRenameSmoke } from "./ui-smoke-design-layer-rename.mjs";
 
 // Floating chrome uses real pointer and wheel events. Selection setup may use
@@ -21,52 +21,39 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(url, { waitUntil: "networkidle" });
-    await openLayersDrawer(page);
     const canvas = page.locator("[data-design-canvas-viewport]");
     const panel = page.locator("[data-design-floating-panel]");
     const layers = page.locator("[data-design-sidebar-panel]");
-    const layersSlot = page.locator("[data-design-layers-slot]");
+    const card = page.locator('[data-design-card="layers"]');
     const layersViewport = layers.locator("[data-radix-scroll-area-viewport]");
     const inspector = page.locator("[data-design-inspector]");
     const toggle = page.getByRole("button", {
       name: "Toggle properties panel",
     });
-    const panelTab = (name) =>
-      inspector.locator('[role="tab"]', { hasText: new RegExp(`^${name}$`) }).first();
-    // Radix tabs select on mousedown, not click.
-    const showTab = (name) => panelTab(name).dispatchEvent("mousedown", { button: 0 });
     const seam = page.getByRole("separator", { name: "Resize properties panel" });
     const world = page.locator("[data-design-canvas-world]");
     const transform = () =>
       world.evaluate((element) => getComputedStyle(element).transform);
     const width = () =>
       panel.evaluate((element) => element.getBoundingClientRect().width);
-    await layers.waitFor();
     await page
       .locator(
         '[data-design-frame="home.html"] iframe[data-design-document-ready]',
       )
       .waitFor();
-    // Frames carry no lint badge, so the Properties button marks a page with findings.
-    await expect.poll(() => toggle.locator("[data-design-page-findings]").count()).toBe(1);
-    check("the Properties button marks a page with findings", true);
-
-    // Where canvas items can't be written, Note and Live page stay in the
-    // toolbar, inert, and their tooltip says why.
-    const tools = page.getByRole("toolbar", { name: "Canvas tools" });
-    for (const name of ["Note tool", "Live page tool"]) {
-      const tool = tools.getByRole("button", { name, exact: true });
+    // Findings have a command and a card, covered in design-warnings.
+    await expect(toggle.locator("[data-design-page-findings]")).toHaveCount(0);
+    await page.getByRole("button", { name: "More tools" }).click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toContainText("Needs a newer version of Zeros");
+    for (const name of ["Note", "Live page"]) {
+      const tool = menu.getByRole("menuitem", { name });
       await expect(tool).toHaveAttribute("aria-disabled", "true");
-      await expect(page.getByRole("tooltip")).toHaveCount(0);
-      await tool.hover();
-      await expect(page.getByRole("tooltip")).toHaveCount(1);
-      await expect(page.getByRole("tooltip")).toHaveText("Needs a newer version of Zeros");
       await tool.click({ force: true });
-      await expect(tool).toHaveAttribute("aria-pressed", "false");
       await expect(canvas).toHaveAttribute("data-design-active-tool", "select");
-      await page.mouse.move(0, 0);
     }
-    check("without canvas items, Note and Live page stay visible and inert, with a tooltip that says why", true);
+    await page.keyboard.press("Escape");
+    check("More tools explains why Note and Live page are unavailable and keeps them inert", true);
 
     const geometry = () =>
       page.evaluate(() => {
@@ -80,7 +67,6 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
           canvas: rect("[data-design-canvas-viewport]"),
           pill: rect("[data-design-directory-header]"),
           panel: rect("[data-design-floating-panel]"),
-          layers: rect("[data-design-layers-slot]"),
           inspector: rect("[data-design-inspector]"),
           rail: rect("[data-design-canvas-tools-rail]"),
           toolbar: rect('[role="toolbar"][aria-label="Canvas tools"]'),
@@ -91,25 +77,23 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     const checkGeometry = async (label) => {
       const g = await geometry();
       check(
-        `${label}: canvas fills the content area below the secondary toolbar`,
+        `${label}: canvas fills the whole area behind the floating controls`,
         g.area && ["x", "y", "width", "height"].every((key) =>
           near(g.canvas[key], g.area[key]),
         ) && !g.overflow,
         JSON.stringify(g),
       );
       check(
-        `${label}: full-width toolbar attaches to the workbench edges and the panel floats 8px inside the canvas`,
-        near(g.pill.x, g.surface.x) &&
-          near(g.pill.y, g.surface.y) &&
-          near(g.pill.width, g.surface.width) &&
-          near(g.pill.height, 40) &&
-          near(g.canvas.y, g.pill.bottom) &&
+        `${label}: the corners and panel sit inside the canvas without overlapping`,
+        near(g.pill.x, g.surface.x + 8) &&
+          near(g.pill.y, g.surface.y + 8) &&
+          near(g.pill.right, g.surface.right - 8) &&
+          near(g.canvas.y, g.surface.y) &&
           near(g.panel.right, g.canvas.right - 8) &&
-          near(g.panel.y, g.canvas.y + 8) &&
+          near(g.panel.y, g.canvas.y + 52) &&
           near(g.panel.bottom, g.canvas.bottom - 8) &&
-          near(g.layers.width, g.inspector.width) &&
-          near(g.inspector.bottom, g.layers.top) &&
-          near(g.layers.bottom, g.panel.bottom),
+          g.pill.bottom <= g.panel.top && near(g.panel.width, g.inspector.width),
+        JSON.stringify(g),
       );
       check(
         `${label}: tools sit bottom centre of the space beside the panel`,
@@ -143,14 +127,14 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
       for (const control of [
         page.getByRole("button", { name: "Choose Design directory" }),
         page.getByRole("button", { name: /^Canvas zoom/ }),
-        page.getByRole("button", { name: "Open theme editor" }),
+        page.getByRole("button", { name: "Commands" }),
         toggle,
       ])
         boxes.push(await control.boundingBox());
       check(
-        "the Design toolbar reads directory, then zoom, Design system and the panel toggle at its right end",
+        "the Design toolbar reads directory, then zoom, Commands and the panel toggle at its right end",
         boxes.every((box, index) => index === 0 || boxes[index - 1].x + boxes[index - 1].width <= box.x) &&
-          boxes.slice(1).every((box) => box.y >= 0 && box.y + box.height <= 40),
+          boxes.slice(1).every((box) => box.y >= 0 && box.y + box.height <= 52),
         JSON.stringify(boxes),
       );
     }
@@ -173,6 +157,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
         return m.a === 0.25 && m.e === 64 && m.f === 96;
       }),
     );
+    await openLayersDrawer(page);
     check(
       "floating chrome exposes the directory group and namespaced Layers ID",
       (await page.getByRole("group", { name: "Design directory" }).count()) ===
@@ -186,18 +171,17 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
           .getByRole("region", { name: "Design workspace sidebar" })
           .count()) === 0,
     );
+    await closeLayersCard(page);
     await page.setViewportSize({ width: 700, height: 700 });
     await page.waitForTimeout(200);
     await checkGeometry("700x700");
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    check(
-      "Layers is a panel tab that fills the panel below the tabs, with no height seam",
-      (await panelTab("Layers").getAttribute("aria-selected")) === "true" &&
-        (await page.getByRole("separator", { name: "Resize Layers panel" }).count()) === 0 &&
-        (await layersViewport.isVisible()) &&
-        (await panel.getAttribute("data-design-panel-view")) === "layers",
-    );
+    await openLayersDrawer(page);
+    check("the Layers card has its own tree beside the full panel",
+      await card.isVisible() && await layersViewport.isVisible() &&
+      (await page.getByRole("separator", { name: "Resize Layers panel" }).count()) === 0 &&
+      (await panel.getAttribute("data-design-panel-view")) === "properties");
     await seam.press("ArrowLeft");
     await seam.press("Shift+ArrowLeft");
     check(
@@ -233,28 +217,15 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
         )),
     );
     await page.reload({ waitUntil: "networkidle" });
-    await layers.waitFor();
-    check(
-      "the Layers tab and the floating panel width survive reload",
-      (await panelTab("Layers").getAttribute("aria-selected")) === "true" &&
-        near(await width(), 352),
-    );
+    await panel.waitFor();
+    check("the floating panel width survives reload", near(await width(), 352));
     await seam.dblclick();
     check("the width seam resets to its default", near(await width(), 280));
-
-    await showTab("Design");
-    check(
-      "the Design tab hides the Layers tree and shows the inspector",
-      (await panelTab("Design").getAttribute("aria-selected")) === "true" &&
-        !(await layersSlot.isVisible()) &&
-        (await panel.getAttribute("data-design-panel-view")) === "properties",
-    );
-    await showTab("Layers");
-    check(
-      "the Layers tab shows the tree again",
-      (await layersViewport.isVisible()) &&
-        (await panel.getAttribute("data-design-panel-view")) === "layers",
-    );
+    await openLayersDrawer(page);
+    await closeLayersCard(page);
+    check("closing Layers leaves the inspector open", await inspector.isVisible() && !await card.count());
+    await openLayersDrawer(page);
+    check("the Layers card shows the tree again", await layersViewport.isVisible());
     await inspector.evaluate((element) => {
       window.__smokeInspector = element;
     });
@@ -316,7 +287,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
       !(await panel.isVisible()),
     );
     await toggle.click();
-    await panelTab("Layers").focus();
+    await seam.focus();
     await page.keyboard.press("Meta+Backslash");
     check(
       "hiding a panel that owns focus returns focus to the canvas",
@@ -340,7 +311,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     const selectionBefore = await selectedIds();
     const cameraBefore = await transform();
     for (const selector of [
-      "[data-design-directory-header]",
+      '[data-design-corner="left"]',
       "[data-design-floating-panel]",
     ]) {
       const bounds = await page.locator(selector).boundingBox();
@@ -418,8 +389,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
       await page.mouse.click(point.x, point.y);
       await page.keyboard.up("Meta");
     };
-    await showTab("Layers");
-    // Collapse all sits at the end of the tab row (S4).
+    await openLayersDrawer(page);
     await page.locator("[data-design-layers-actions]").getByRole("button", { name: "Collapse all layers" }).click();
     const scrollsBefore = await ancestorScrolls();
     await clickDeep();
@@ -545,7 +515,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
         "layers wheel",
       ),
     );
-    await showTab("Design");
+    await closeLayersCard(page);
     const inspectorViewport = inspector
       .locator("[data-radix-scroll-area-viewport]")
       .first();
@@ -569,8 +539,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
       ),
     );
 
-    await showTab("Layers");
-    // Collapse all sits at the end of the tab row (S4).
+    await openLayersDrawer(page);
     await page.locator("[data-design-layers-actions]").getByRole("button", { name: "Collapse all layers" }).click();
     await page.evaluate(async () => {
       const { selectDesignNode } =
@@ -596,25 +565,29 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     );
     const clearPoint = await designCanvasPoint(page, { empty: true });
     await page.mouse.click(clearPoint.x, clearPoint.y);
-    await toggle.click();
+    await closeLayersCard(page);
     await clickDeep();
     check(
-      "selection keeps a deliberately hidden panel hidden",
-      !(await panel.isVisible()),
+      "selection keeps a deliberately closed Layers card closed",
+      !(await card.isVisible()),
     );
-    await toggle.click();
+    await canvas.focus();
+    await page.keyboard.press("l");
     check(
-      "showing a hidden panel reveals its pending selected row",
+      "showing a closed Layers card reveals its pending selected row",
       await waitFor(() => rowVisible(deepId), "hidden panel reveal"),
     );
-    await showTab("Design");
+    await closeLayersCard(page);
     await clickDeep();
-    await showTab("Layers");
+    await canvas.focus();
+    await page.keyboard.press("l");
     check(
-      "returning to the Layers tab reveals its selected row",
+      "returning to the Layers card reveals its selected row",
       await waitFor(() => rowVisible(deepId), "folded reveal"),
     );
 
+    // L opened a card for Pricing. The next selection is in Home.
+    await closeLayersCard(page);
     // Exercise actual runtime reconciliation as well as the background
     // selection path above. A new source generation must preserve a fold.
     await page.evaluate(async () => {
@@ -631,6 +604,8 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
         nodeId: "home-heading",
       });
     });
+    await canvas.focus();
+    await page.keyboard.press("l");
     await layers
       .locator('[data-design-layer-row="home-hero"] [data-layer-disclosure]')
       .click();
@@ -656,6 +631,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     );
 
     await page.goto(`${url}?denseLayers=1`, { waitUntil: "networkidle" });
+    await openLayersDrawer(page);
     await layers.waitFor();
     const farId = "home-layer-9500";
     check(

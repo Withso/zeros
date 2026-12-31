@@ -20,6 +20,7 @@ vi.mock("@/renderer/shared/lib/element-activity", () => ({
   },
 }));
 
+import { setInstallProgress, waitForInstall } from "../agent-install-progress";
 import { TurnEventList } from "../turn-event-list";
 import { CLOUD_COMPUTER_WAIT_MS } from "../cloud-prompt-presentation";
 import { LOADER_TICK_DWELL_MS } from "@/renderer/shared/ui/loading/loader-ticker";
@@ -109,4 +110,27 @@ it("answers from each message's own send time when the waiting message changes",
   // And back to an older message already past the threshold: due at once.
   await render(next - 5_000);
   expect(waiting()).toBe(true);
+});
+
+it("gives only waiting chats the live download count, replacing the timer through installation", async () => {
+  const done = waitForInstall("first", "opencode");
+  setInstallProgress("opencode", 60);
+  const joined = waitForInstall("second", "opencode");
+  const show = (chatId: string) => act(async () => root.render(createElement(TurnEventList, {
+    events: [], isActive: true, isStreaming: true, activityStartedAt: 1, ctx: { ...ctx, chatId }, surfaceActive: true,
+  })));
+  try {
+    for (const id of ["first", "second"]) {
+      await show(id);
+      expect(host.textContent).toContain("Downloading OpenCode… 60%");
+    }
+    await act(async () => setInstallProgress("opencode", 72));
+    expect(host.textContent).toContain("Downloading OpenCode… 72%");
+    await act(async () => setInstallProgress("opencode", "installing"));
+    expect(host.textContent).toContain("Installing OpenCode…");
+    expect(host.textContent).not.toContain("%");
+    await show("unrelated");
+    await advance(LOADER_TICK_DWELL_MS);
+    expect(host.textContent).not.toContain("OpenCode");
+  } finally { await act(async () => { done(); joined(); setInstallProgress("opencode", null); }); }
 });

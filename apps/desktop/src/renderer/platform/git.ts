@@ -1824,6 +1824,7 @@ export interface RepoRemote {
   name: string;
   url: string;
   isGitHub: boolean;
+  githubUrl?: string;
 }
 
 export interface CatalogBranch {
@@ -2450,6 +2451,18 @@ export interface PrChecksPartial {
   refused: Array<"actions" | "statuses">;
   /** Required checks missing from the list: not reported yet, or not readable with this token. */
   unseen: string[];
+}
+
+/** One look at a pull request, as this Mac's engine keeps the newest of each. */
+export interface PullRequestReading {
+  workspaceId: string;
+  prNumber: number;
+  /** When the look began. */
+  readAt: number;
+  source: "engine" | "window";
+  pr: Pick<PR, "number" | "url" | "title" | "state" | "headSha" | "baseBranch" | "mergeableState" | "isMergeable" | "mergedAt" |
+    "reviewDecision" | "mergeQueue" | "autoMerge" | "canEnableAutoMerge" | "canDisableAutoMerge">;
+  checks: PrChecksResult | null;
 }
 
 export interface PrChecksResult {

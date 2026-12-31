@@ -16,7 +16,7 @@ import { CHANNEL } from "../config/release-channel";
 import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 
 export type CloudWorkspaceNavigationLink = CloudWorkspaceLink & { chatId?: string };
-export type LocalNotificationLink = LocalLink & { kind: "chat"; source: "notification" };
+export type LocalNotificationLink = LocalLink & { kind: "chat" | "workspace"; source: "notification" };
 /** A paired computer's workspace key or chat id. `fromLink`: a computer link named it, so it opens only what this device already lists. */
 export type RemoteNavigationLink = { kind: "remote"; destination: string; fromLink?: true };
 export type NavigationLink = LocalLink | LocalNotificationLink | CloudWorkspaceNavigationLink | CreateLink | RemoteNavigationLink;

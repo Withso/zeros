@@ -1,24 +1,42 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import { visualizationHtml } from "../../apps/desktop/src/renderer/shared/visualize/html";
 
-it("forwards Escape from a focused visualization control to the enclosing dialog", async () => {
+beforeAll(async () => {
   const html = await visualizationHtml({
-    version: 1, title: "Report", columns: ["Count"], rows: [[2]], blocks: [{ kind: "table" }],
+    version: 1, title: "Report", columns: ["Count"], rows: [[2]], blocks: [{ kind: "mermaid", source: "graph TD; A-->B" }],
   }, true);
   const page = new DOMParser().parseFromString(html, "text/html");
   document.documentElement.setAttribute("data-embedded", "");
   document.body.replaceChildren(...Array.from(page.body.children));
   vi.stubGlobal("matchMedia", () => ({ matches: false }));
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-  const post = vi.spyOn(window.parent, "postMessage").mockImplementation(() => {});
   await import("../../apps/desktop/src/renderer/shared/visualize/kit.js");
+});
+
+it("forwards Escape from a focused visualization control to the enclosing dialog", () => {
+  const post = vi.spyOn(window.parent, "postMessage").mockImplementation(() => {});
   const data = document.querySelectorAll("nav button")[1];
   data.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   expect(post).not.toHaveBeenCalled();
   data.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   expect(post).toHaveBeenCalledWith({ type: "zeros-visualization-close" }, "*");
+});
+
+it("waits for the diagram before reporting the card height", async () => {
+  const drawing = Promise.withResolvers<{ svg: string }>();
+  vi.stubGlobal("mermaid", { initialize: vi.fn(), render: () => drawing.promise });
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const post = vi.spyOn(window.parent, "postMessage").mockImplementation(() => {}).mockClear();
+  window.dispatchEvent(new MessageEvent("message", {
+    source: window.parent, data: { type: "zeros-appearance", variant: "dark" },
+  }));
+  expect(post).not.toHaveBeenCalled();
+  Object.defineProperty(document.querySelector("main")!, "offsetHeight", { value: 633 });
+  drawing.resolve({ svg: '<svg xmlns="http://www.w3.org/2000/svg" style="max-width: 100px"/>' });
+  await drawing.promise;
+  expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "zeros-visualization", height: 633 }), "*");
 });
 
 it("describes stacked bars by their values", async () => {

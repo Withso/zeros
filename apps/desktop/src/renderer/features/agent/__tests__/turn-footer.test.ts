@@ -700,6 +700,29 @@ describe("turn footer first paint after a reopen", () => {
     expect(html.match(/data-turn-failure-card/g)).toHaveLength(1);
     expect(html).not.toContain("Retry in new chat"); expect(html).not.toContain("Working");
   });
+  const interruption = {
+    kind: "error_notice", id: "notice-local-interruption-user-1", severity: "error", recoverable: false,
+    message: "Zeros closed before this turn finished.", createdAt: 2000,
+    turnFailure: { kind: "transport-closed", turnId: "user-1" },
+  } as const;
+
+  it("retires a Local interruption to AGENT STOPPED when a newer turn follows", () => {
+    turnRowCache.setData(turnRowKey("chat-1", "user-1"), row({ status: "failed", stopReason: null }));
+    const html = renderFooter({ events: [interruption], isLastTurn: false });
+    expect(html).toContain("AGENT STOPPED");
+    expect(html).not.toContain("CONNECTION LOST");
+    expect(html).not.toContain("data-turn-failure-card");
+  });
+
+  it("keeps the open window's error across engine recovery and uses the interruption on reopen", () => {
+    turnRowCache.setData(turnRowKey("chat-1", "user-1"), row({ status: "failed", stopReason: null }));
+    const failure = { kind: "transport-closed", stage: "prompt", agentId: "codex", message: "The engine connection could not be restored." } as const;
+    const html = renderFooter({ events: [interruption], failure });
+    expect(html).toContain(failure.message);
+    expect(html).not.toContain(interruption.message);
+    expect(renderFooter({ events: [interruption] })).toContain(interruption.message);
+  });
+
   it("paints a reopened failure outside activity and replaces the generic stopped pill", () => {
     turnRowCache.setData(turnRowKey("chat-1", "user-1"), row({ status: "failed", stopReason: null }));
     const html = renderFooter({
@@ -785,6 +808,14 @@ describe("turn footer first paint after a reopen", () => {
     expect(ended({ status: "failed", stopReason: null })).toContain("AGENT STOPPED");
     expect(ended({ status: "completed", stopReason: "end_turn" })).not.toMatch(/STOPPED/);
     expect(turnCheckpointsAvailable(chatId)).toBe(false);
+  });
+
+  it.each(["cancelled", "failed"] as const)("replaces only the remote %s label with one notice", status => {
+    const recordedSummary = { ...row({ status }), remoteInterruption: "unknown" as const };
+    const html = renderFooter({ chatId: remoteScopedId({ hostId: HOST, workspaceId: PLACE }, CHAT), recordedSummary, readOnly: true });
+    expect(html).toContain("This reply stopped before it finished.");
+    expect(html).not.toMatch(/STOPPED BY USER|AGENT STOPPED/);
+    expect(renderFooter({ recordedSummary })).not.toContain("This reply stopped");
   });
 
   it("without a cached row there is nothing to paint — hence the cache", () => {

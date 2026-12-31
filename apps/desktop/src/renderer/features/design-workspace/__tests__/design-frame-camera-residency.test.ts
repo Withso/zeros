@@ -3,6 +3,7 @@ import { chromium, type Browser } from "@playwright/test";
 import { buildSync } from "esbuild";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { DESIGN_RESIDENCY_SETTLE_MS } from "../state/use-design-frame-residency";
 
 const root = path.resolve("apps/desktop/src/renderer/features/design-workspace");
 const source = buildSync({ stdin: { resolveDir: root, loader: "tsx", contents: `
@@ -95,31 +96,36 @@ it("continues to publish editor admission and cancel pending work when the exact
 it("keeps fully cached camera motion out of residency work but rechecks cold and explicit demand", async () => {
   const page = await browser.newPage();
   try {
+    // The page's timers and frames move only when told to. On a busy machine
+    // the refresh of a resting camera would otherwise fall between two steps.
+    await page.clock.install({ time: 0 }); await page.clock.pauseAt(1_000);
     await page.setContent('<div id="viewport" style="position:relative;width:800px;height:600px;overflow:hidden"></div>');
     await page.addStyleTag({ content: css }); await page.addScriptTag({ content: source });
     await page.waitForFunction(() => [...document.images].length === 256 && [...document.images].every(img => img.complete));
-    const warm = await page.evaluate(async () => {
-      const state = (window as any).residency, before = state.reads;
-      for (const zoom of [1, 8, .1]) {
+    const frame = 16, reads = () => page.evaluate(() => (window as any).residency.reads as number);
+    const warm = await reads();
+    for (const zoom of [1, 8, .1]) {
+      await page.evaluate(zoom => {
+        const state = (window as any).residency;
         state.camera.current = { zoom, panX: 0, panY: 0 }; state.paint();
-        await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);
-      }
-      return { before, after: state.reads };
-    });
-    expect(warm.after).toBe(warm.before);
+      }, zoom);
+      await page.clock.runFor(2 * frame);
+      expect(await reads(), `camera step to ${zoom}`).toBe(warm);
+    }
+    // Every step puts the refresh off; the last one is followed by exactly one.
+    await page.clock.runFor(DESIGN_RESIDENCY_SETTLE_MS - 2 * frame);
+    expect(await reads()).toBe(warm);
+    await page.clock.runFor(10 * DESIGN_RESIDENCY_SETTLE_MS);
+    expect(await reads()).toBe(warm + 1);
     // Readiness mutates independently of React. A camera must still reconsider
     // an unfinished source, while explicit demand always reaches admission.
-    const changed = await page.evaluate(async () => {
-      const state = (window as any).residency;
-      state.ready.delete("0"); const before = state.reads; state.paint();
-      await new Promise(requestAnimationFrame);
-      const cold = state.reads;
-      state.ready.set("0", "a".repeat(24)); state.refresh();
-      await new Promise(requestAnimationFrame);
-      return { before, cold, explicit: state.reads };
-    });
-    expect(changed.cold).toBeGreaterThan(changed.before);
-    expect(changed.explicit).toBeGreaterThan(changed.cold);
+    await page.evaluate(() => { const state = (window as any).residency; state.ready.delete("0"); state.paint(); });
+    await page.clock.runFor(frame);
+    const cold = await reads();
+    expect(cold).toBeGreaterThan(warm + 1);
+    await page.evaluate(() => { const state = (window as any).residency; state.ready.set("0", "a".repeat(24)); state.refresh(); });
+    await page.clock.runFor(frame);
+    expect(await reads()).toBeGreaterThan(cold);
     await page.evaluate(() => { const state = (window as any).residency; state.selected = "255"; state.render(); });
     expect(await page.evaluate(() => (window as any).residency.live)).toContain("255");
   } finally { await page.close(); }

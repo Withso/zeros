@@ -14,6 +14,7 @@ import { getWorkspaceMeta, recordSetupStart, SETUP_RESTORE_KEY, setWorkspaceMeta
 import { resolveRepoScript, resolveRunActions } from "../settings/repo-scripts";
 import type { HostSessionTripwire } from "./agent-sessions";
 import type { HostGithubCommands } from "./github-commands";
+import { WORKLOAD_OOM_SCORE, workloadGroup } from "./linux-groups";
 import { ScriptLog } from "./script-log";
 import { hostSupervisorScript } from "./supervisor-path";
 
@@ -61,7 +62,8 @@ export class HostScripts {
   private readonly running = new Map<string, Run>();
   private readonly logs = new Map<string, ScriptLog>();
   private readonly timer = setInterval(() => this.recheck(), 1000);
-  private readonly boundary = new HostExecutionBoundary({ supervisorScript: hostSupervisorScript(), supervisorRuntime: process.execPath });
+  private readonly boundary = new HostExecutionBoundary({ supervisorScript: hostSupervisorScript(), supervisorRuntime: process.execPath,
+    linuxOomScoreAdj: WORKLOAD_OOM_SCORE, linuxGroup: () => workloadGroup("script") });
   private closed = false;
   /** `git` and `gh` on a person's own computer, for what runs outside a space. */
   github: Pick<HostGithubCommands, "script"> | null = null;

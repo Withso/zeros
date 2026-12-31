@@ -217,7 +217,7 @@ describe("automatic repository icon cache", () => {
     setRemoteRouter({
       connected: () => connected,
       fileListKey: cwd => connected && cwd === folder ? folder : undefined,
-      claims: () => true, request: vi.fn(), terminals: {} as never, accessKey: () => folder,
+      claims: () => true, request: vi.fn(), terminals: {} as never, opensPages: () => false, accessKey: () => folder,
     });
     mocks.listWorkspaceFileListing.mockRejectedValueOnce(new Error("dropped")).mockResolvedValue({ files: ["favicon.png"], truncated: false });
     mocks.readWorkspaceFile.mockResolvedValue(FAVICON);

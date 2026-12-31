@@ -223,7 +223,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
   const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
   const starts = new CloudStartRecords(pool);
-  const organizationLimits = config.organizationLimits === "note" ? new OrganizationLimits(pool, console) : undefined;
+  const organizationLimits = new OrganizationLimits(pool, console);
   const store = new CloudV2Store(pool, keys, devChatWrites?.probe, organizationLimits, v2.agentProgress, previewBotHomes);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
@@ -1377,7 +1377,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => () => authorityBarrier.close(),
     organizationLimits,
-    startOrganizationLimits: () => organizationLimits?.start({ count: roles.lifecycle }) ?? (async () => {}),
+    startOrganizationLimits: () => organizationLimits.start({ count: roles.lifecycle }),
     startLocalCommands: (wakes?: WorkerWakes) => {
       if (!roles.lifecycle) return async () => {};
       const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true,devicePairings);

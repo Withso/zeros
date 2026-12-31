@@ -4,7 +4,7 @@ import { openDesignFramesAtRest } from "./ui-smoke-design-source-surfaces.mjs";
 /** Command+click and a right-click in a frame that only shows its picture find
  * the layer under the pointer. */
 export async function runDesignUnderPointerSmoke({ page: parent, check }) {
-  for (const [tab, query] of [["today's tab", "layoutGestures"], ["the new tab", "layoutGestures&newDesignTab"]]) {
+  for (const [tab, query] of [["older directory", "layoutGestures"], ["directory named", "layoutGestures&newDesignTab"]]) {
     const { page, editor, picture, hold, release, close } = await openDesignFramesAtRest(parent, query);
     const selected = () => page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace.ws_design_harness.selectedTargets
       .map(({ frame, nodeId }) => nodeId ?? frame));
@@ -68,7 +68,7 @@ export async function runDesignUnderPointerSmoke({ page: parent, check }) {
       const resting = await menu();
       expect(resting).toEqual(known);
       expect(known.length).toBeGreaterThan(1);
-      if (tab === "the new tab") await expect.poll(selected).toEqual(["home-heading"]);
+      await expect.poll(selected).toEqual(["home-heading"]);
       check(`${tab}: a right-click lists the same layers as in an open frame`, true);
 
       const readAgain = (whole, errors = {}) => page.evaluate(async ([whole, errors]) => {

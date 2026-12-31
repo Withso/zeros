@@ -440,9 +440,16 @@ export type BrowserSessionNotice =
       /** Host-generated; the reveal command takes it, never a path. */
       downloadId: string;
       /** `cancelled`: Stop or a closed page ended it on purpose; its card
-       * goes without a word. */
-      state: "progress" | "done" | "failed" | "cancelled";
+       * goes without a word. `off`: the person turned downloads off.
+       * `limit`: the page started more files than one action may. */
+      state: "progress" | "done" | "failed" | "cancelled" | "off" | "limit";
       fileName: string;
+      /** Files of one action share a card; 1 when absent. */
+      count?: number;
+      /** The name of the folder they are saved to. */
+      folder?: string;
+      /** Where they come from. */
+      site?: string;
       receivedBytes: number;
       /** 0 when the site didn't say. */
       totalBytes: number;
@@ -519,12 +526,17 @@ export function parseBrowserSessionNoticeEvent(
       const receivedBytes = byteCount(notice.receivedBytes);
       const totalBytes = byteCount(notice.totalBytes);
       const failure = notice.failure;
+      const count = byteCount(notice.count);
+      const folder = boundedNoticeText(notice.folder, 255);
+      const site = noticeOrigin(notice.site);
       if (
         !isBrowserProductId(notice.downloadId) ||
         (notice.state !== "progress" &&
           notice.state !== "done" &&
           notice.state !== "failed" &&
-          notice.state !== "cancelled") ||
+          notice.state !== "cancelled" &&
+          notice.state !== "off" &&
+          notice.state !== "limit") ||
         !fileName ||
         receivedBytes === null ||
         totalBytes === null ||
@@ -543,6 +555,9 @@ export function parseBrowserSessionNoticeEvent(
         fileName,
         receivedBytes,
         totalBytes,
+        ...(count ? { count } : {}),
+        ...(folder ? { folder } : {}),
+        ...(site ? { site } : {}),
         ...(failure ? { failure } : {}),
       };
       break;

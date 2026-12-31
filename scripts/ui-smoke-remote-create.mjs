@@ -80,14 +80,14 @@ export async function runRemoteCreateSmoke({ page, check, harnessBase }) {
   await page.evaluate(() => globalThis.remoteDock.hold());
   await box.press("Enter");
   await expect.poll(async () => (await calls()).some(call => call.startsWith("chats.upsert: "))).toBe(true);
-  const { text, files } = await page.waitForFunction(() => globalThis.remoteDock.draft().files && globalThis.remoteDock.draft()).then(handle => handle.jsonValue());
-  const early = (await calls()).filter(call => /^(save|attach): /.test(call));
-  await page.evaluate(() => globalThis.remoteDock.go());
   await expect.poll(async () => (await calls()).at(-1)).toMatch(/^save: /);
-  const last = (await calls()).slice(-2);
   await expect(pill).toHaveCount(0);
-  check("A picked file is there after a restart, opens beside the box, and stands in the new chat until the computer has it", text.trim() === "Build this" && files[0].name === "plan.png" && !early.length &&
-    last[0] === "attach: plan.png" && last[1].startsWith("save: Build this (") && last[1].endsWith(" + plan.png"), JSON.stringify([text, files, early, last]));
+  const early = (await calls()).filter(call => /^(save|attach|goes): /.test(call));
+  await page.evaluate(() => globalThis.remoteDock.go());
+  await expect.poll(async () => (await calls()).at(-1)).toBe("goes: Build this");
+  const last = (await calls()).slice(-2);
+  check("A picked file is there after a restart, opens beside the box, and its message waits in the new chat until the computer has it", early.length === 1 && early[0].startsWith("save: Build this (") && early[0].endsWith(" + plan.png") &&
+    last[0] === "attach: plan.png", JSON.stringify([early, last]));
 
   for (const theme of ["", "&light"]) {
     await open(theme);
@@ -146,8 +146,8 @@ export async function runRemoteCreateSmoke({ page, check, harnessBase }) {
   }
   await shot("issue");
   await box.press("Enter");
-  await expect.poll(async () => (await calls()).at(-1)).toMatch(/^save: /);
-  const issue = (await calls()).slice(-2);
+  await expect.poll(async () => (await calls()).at(-1)).toMatch(/^goes: /);
+  const issue = (await calls()).filter(call => /^(save|attach): /.test(call)).sort();
   check("An issue takes the place of the one picked before and goes along as a file", issue[0] === "attach: issue-121.md" && issue[1].startsWith("save: Work on issue #121 (") && issue[1].endsWith(" + issue-121.md"), JSON.stringify(issue));
 
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?create&before`);

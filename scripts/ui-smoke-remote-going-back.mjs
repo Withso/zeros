@@ -192,4 +192,70 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
   await expect(page.getByRole("textbox", { name: "Message" })).toHaveText("");
   const approved = await page.evaluate(() => globalThis.goingBack.calls);
   check("Approve takes what is written along, and not to be planned", approved.join() === 'answer {"decision":"allow"},save {"text":"Then run the tests."}', approved.join());
+
+  // Words of the chat, and what a terminal hands over, go into this box as into one of a chat here.
+  const popup = page.locator("[data-chat-selection-popup]"), words = "with a longer wait each time";
+  const select = async () => {
+    const [from, to] = await said("The upload tries three times now, with a longer wait each time.").evaluate((element, words) => {
+      const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode(), range = document.createRange(), start = text.data.indexOf(words);
+      range.setStart(text, start); range.setEnd(text, start + words.length);
+      const { left, right, top, height } = range.getBoundingClientRect();
+      return [[left + 1, top + height / 2], [right - 1, top + height / 2]];
+    }, words);
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move(...to, { steps: 10 });
+    await page.mouse.up();
+  };
+  for (const theme of dir ? ["", "&light"] : [""]) {
+    await open(`?files${theme}`);
+    await expect(picture).toBeVisible();
+    const box = page.getByRole("textbox", { name: "Message" }), inBox = box.locator("[data-attachment-pill]");
+    await select();
+    await expect(popup).toHaveAttribute("data-chat-selection-popup", "actions");
+    await shot(`popup${theme && "-light"}`);
+    await button("Add to chat").click();
+    await expect(inBox).toHaveText([words]);
+    await page.evaluate(() => globalThis.goingBack.terminal());
+    await expect(inBox).toHaveText([words, "pnpm test upload"]);
+    await page.keyboard.type("Is this why it fails?");
+    await shot(`added${theme && "-light"}`);
+    await inBox.first().getByRole("button", { name: /^Remove/ }).click();
+    await expect(inBox).toHaveText(["pnpm test upload"]);
+    await button("Send message").click();
+    await expect(box).toHaveText("");
+    const log = (await calls()).filter(call => call.startsWith("save"));
+    check("Added words show in the box, can be taken out, and what stays goes with the message", log.join() === 'save {"text":"Is this why it fails?","files":["terminal-output.txt"]}', log.join());
+
+    await box.fill("Not done yet");
+    await select();
+    await button("Reply").click();
+    await page.getByRole("textbox", { name: "Reply" }).fill("Make it five tries");
+    await shot(`reply${theme && "-light"}`);
+    await button("More ways to reply").click();
+    await page.getByRole("menuitem", { name: /Send immediately/ }).click();
+    await expect(popup).toHaveCount(0);
+    const last = (await calls()).at(-1);
+    await expect(box).toHaveText("Not done yet");
+    check("A reply goes at once, beside what stands in the box", last === `save ${JSON.stringify({ text: `> ${words}\n\nMake it five tries` })}`, last);
+  }
+  // For one that is away the words wait on this Mac; an older one offers nothing that it can't take.
+  await page.evaluate(() => globalThis.goingBack.away());
+  const written = page.getByRole("textbox", { name: "Message" }), before = await calls();
+  await select();
+  await button("Add to chat").click();
+  await expect(written.locator("[data-attachment-pill]")).toHaveText([words]);
+  await expect(written.locator("[data-attachment-pill]")).not.toHaveAttribute("aria-busy", "true");
+  await shot("popup-away");
+  await button("Send message").click();
+  await expect(written).toHaveText("");
+  const away = (await calls()).slice(before.length);
+  check("Words added while the computer is away wait here with their message", away.length === 1 && /^save \{"text":"Not done yet","files":\["chat-selection-.*\.txt"\]\}$/.test(away[0]), away.join());
+  await open("");
+  await expect(said(THIRD)).toBeVisible();
+  await select();
+  expect(await page.evaluate(() => String(getSelection()))).toContain("a longer wait");
+  await page.waitForTimeout(300);
+  await expect(popup).toHaveCount(0);
+  check("An older computer shows no popup", true);
 }

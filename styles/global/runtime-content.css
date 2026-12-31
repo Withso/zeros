@@ -570,6 +570,15 @@
 [data-Zeros-root] .zeros-agent-md .zeros-md-codeblock {
   margin: 14px 0;
 }
+/* A diagram changes the card's height when it takes its code's place. The
+   browser must then hold the text after the card still, not the card. */
+[data-Zeros-root] .zeros-agent-md .zeros-md-codeblock:has(> [data-diagram]) {
+  overflow-anchor: none;
+}
+[data-Zeros-root] .zeros-agent-md [data-diagram] img {
+  margin: 0;
+  border-radius: 0;
+}
 /* The card div owns the border / padding / bg; neutralise the inherited
    `.zeros-agent-md pre` chrome on shiki's own <pre> so the inner code sits
    flush (HighlightedCode strips its bg + margin; this also clears the padding /
@@ -585,6 +594,17 @@
   margin-top: 0;
 }
 [data-Zeros-root] .zeros-agent-md > .zeros-md-codeblock:last-child {
+  margin-bottom: 0;
+}
+/* What a block's command printed stands close under it, and takes over the
+   rhythm to the text after it. */
+[data-Zeros-root] .zeros-agent-md .zeros-md-codeblock:has(+ .zeros-md-command-run) {
+  margin-bottom: 0;
+}
+[data-Zeros-root] .zeros-agent-md .zeros-md-command-run {
+  margin: 4px 0 14px;
+}
+[data-Zeros-root] .zeros-agent-md > .zeros-md-command-run:last-child {
   margin-bottom: 0;
 }
 [data-Zeros-root] .zeros-agent-md .zeros-md-prose > *:first-child {

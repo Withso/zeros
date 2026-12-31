@@ -1,6 +1,6 @@
 /** The Design tools an agent sees, Local and Cloud alike: one contract (names,
  * inputs, limits, answers), with each runtime supplying its own files, browser
- * and Git. Local offers them behind a switch, `ZEROS_DESIGN_AGENT_TOOLS=1`. */
+ * and Git. Local keeps its existing tools until consent is settled. */
 
 import { z } from "zod";
 import { isDesignCanvasItemId } from "@zeros/protocol/design-canvas-items";

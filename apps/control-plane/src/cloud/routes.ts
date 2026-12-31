@@ -217,6 +217,7 @@ function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, 
     : workspace.title;
   return { ...workspace, placement: "cloud" as const, version: 2 as const,
     ...(legacyTitle !== workspace.title ? { title: legacyTitle } : {}),
+    ...(promptOutbox ? { promptTakeBack: 1 as const } : {}),
     ...(chatEdits ? { chatEdits: 1 as const } : {}),
     capabilities: { ...CLOUD_V2_CAPABILITIES,
       ...(designPreview && workspace.creatorUserId === c.get("user").id ? { designPreview: 1 as const } : {}),

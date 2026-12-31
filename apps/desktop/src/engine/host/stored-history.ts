@@ -1,3 +1,4 @@
+import { LOCAL_INTERRUPTION_PREFIX } from "../../../shared/turn-failure";
 import type { ChatSlots } from "./chat-slots";
 import { randomBytes } from "node:crypto";
 import {
@@ -37,6 +38,7 @@ const fields = "SELECT msg_id AS msgId, ord, kind, payload, created_at AS create
 
 /** One per connection. Only an opened chat retains ids, never payloads or database-wide revision numbers. */
 export class StoredChatHistory {
+  interruption?: (operation: string) => string | undefined;
   private readonly watches = new Map<string, Watch>();
   private focused?: ReadonlySet<string>;
   private slots?: ChatSlots;
@@ -99,7 +101,8 @@ export class StoredChatHistory {
       if (!rows || watch.changes.length + rows.length > MAX_CHANGES) {
         watch.changes.length = 0;
         watch.cursor = next();
-      } else for (const { msgId } of rows) {
+      } else for (const { msgId, kind } of rows) {
+        if (kind === "error_notice" && msgId.startsWith(LOCAL_INTERRUPTION_PREFIX)) continue;
         watch.changes.push({ before: watch.cursor, msgId });
         watch.cursor = next();
       }
@@ -130,10 +133,11 @@ export class StoredChatHistory {
       const before = beforeMsgId ? db.prepare("SELECT ord FROM chat_messages WHERE chat_id = ? AND msg_id = ?")
         .get(localId, beforeMsgId) as { ord: number } | undefined : undefined;
       if (beforeMsgId && !before) return { chatId, reset: true as const };
-      const ords = db.prepare("SELECT ord FROM chat_messages WHERE chat_id = ? AND ord < ? ORDER BY ord DESC LIMIT ?")
-        .all(localId, before?.ord ?? Number.MAX_SAFE_INTEGER, limit + 1) as { ord: number }[];
+      const ords = db.prepare(`SELECT ord FROM chat_messages WHERE chat_id = ? AND ord < ?
+        AND NOT (kind = 'error_notice' AND msg_id GLOB ?) ORDER BY ord DESC LIMIT ?`)
+        .all(localId, before?.ord ?? Number.MAX_SAFE_INTEGER, LOCAL_INTERRUPTION_PREFIX + "*", limit + 1) as { ord: number }[];
       const byOrd = db.prepare(fields + "ord = ?");
-      const read = (ord: number) => projectHistoryRow(byOrd.get(localId, ord) as PersistedMessageRow, source, this.deps.tripwire);
+      const read = (ord: number) => projectHistoryRow(byOrd.get(localId, ord) as PersistedMessageRow, source, this.deps.tripwire, this.interruption);
       const rows: RemoteHistoryRow[] = [];
       // Reserve space for a turn opening even when the contiguous page is cut by bytes.
       let left = budget - (beforeMsgId ? 0 : REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES);
@@ -181,7 +185,7 @@ export class StoredChatHistory {
         if (last.get(msgId) !== i) continue;
         const value = get.get(source.localId, msgId) as PersistedMessageRow | undefined;
         if (!value) return { chatId, reset: true };
-        const row = projectHistoryRow(value, source, this.deps.tripwire);
+        const row = projectHistoryRow(value, source, this.deps.tripwire, this.interruption);
         if (rows.length === REMOTE_HISTORY_MAX_ROWS || (left -= size(row)) < 0) {
           cursor = before;
           break;

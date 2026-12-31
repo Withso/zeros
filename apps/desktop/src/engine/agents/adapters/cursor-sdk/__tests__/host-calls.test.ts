@@ -5,13 +5,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CursorToolApprovalDecision } from "@zeros/protocol/cursor-tool-approval";
+import { sessionKind } from "../../../../host/linux-groups";
+import { HostExecutionBoundary } from "../../../containment/host-boundary";
+import type { PreparedBoundary } from "../../../containment/types";
 import { cursorHostCalls } from "../host-calls";
 
 const { rgPath } = createRequire(import.meta.url)("@vscode/ripgrep") as { rgPath: string };
 const yes: CursorToolApprovalDecision = { kind: "approved" }, no: CursorToolApprovalDecision = { kind: "rejected", reason: "The person declined this action." };
 
 /** A checkout with a file, a folder, a link inside and two links that lead out of it. */
-function setup({ planning = false, env = {} as Record<string, string> } = {}) {
+function setup({ planning = false, env = {} as Record<string, string>, executionBoundary = undefined as PreparedBoundary | undefined } = {}) {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "cursor-calls-"))), cwd = path.join(root, "checkout");
   onTestFinished(() => { rmSync(root, { recursive: true, force: true }); });
   mkdirSync(path.join(cwd, "src", "deep", "er"), { recursive: true });
@@ -26,7 +29,7 @@ function setup({ planning = false, env = {} as Record<string, string> } = {}) {
   symlinkSync(path.join(root, "outside"), path.join(cwd, "out"));
   symlinkSync(path.join(root, "outside", "secret.txt"), path.join(cwd, "leak.txt"));
   const ask = vi.fn<(request: Record<string, unknown>) => Promise<CursorToolApprovalDecision>>(async () => yes), abort = new AbortController();
-  const calls = cursorHostCalls({ cwd, ripgrep: rgPath, planning: () => planning,
+  const calls = cursorHostCalls({ cwd, ripgrep: rgPath, planning: () => planning, ...(executionBoundary && { executionBoundary }),
     env: { PATH: process.env.PATH!, HOME: root, CURSOR_API_KEY: "key-1", ZEROS_ACCOUNT_JWT_SECRET: "engine-1", ...env } });
   const run = (call: string, args: unknown) => calls(call, args, { signal: abort.signal, toolCallId: "tool-1", ask });
   return { root, cwd, ask, abort, run, at: (name: string) => path.join(cwd, name) };
@@ -140,6 +143,16 @@ describe.skipIf(process.platform === "win32")("Cursor's file and command tools o
     const { text } = await run("command", { command: "pwd; echo oops >&2; env | grep -c 'key-1\\|engine-1'" }) as { text: string };
     expect([text.includes(cwd), text.includes("oops"), /^0$/m.test(text)]).toEqual([true, true, true]);
     expect((await run("command", { command: "head -c 300000 /dev/zero | tr '\\0' x" }) as { text: string }).text.length).toBeLessThan(70_000);
+  });
+
+  it("starts a command so that its memory group knows it from the agent", async () => {
+    const kinds: string[] = [];
+    const boundary = await new HostExecutionBoundary({ linuxGroup: request => { kinds.push(sessionKind(request)); return null; } }).prepare({
+      executionId: "cursor-1", actor: "agent-code", cwd: process.cwd(), workspaceRoot: process.cwd() });
+    onTestFinished(() => boundary.stopAndProve());
+    expect(await setup({ executionBoundary: boundary }).run("command", { command: "echo ran" })).toMatchObject({ failed: false });
+    boundary.cancelUnstartedLaunch!(boundary.wrapSpawn({ command: "/bin/sh", args: ["/opt/agent", "-c"], cwd: process.cwd(), env: {} }));
+    expect(kinds).toEqual(["command", "agent"]);
   });
 
   it("ends what a command leaves running, a command that takes too long, and one whose turn stopped", async () => {

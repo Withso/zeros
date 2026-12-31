@@ -8,6 +8,8 @@
 // decisions pure and testable: which frames receive the picker, and how a
 // renderer-requested element screenshot is bounded to the requesting iframe.
 
+import { htmlFrameKind } from "../shared/html-frame-name";
+
 export const BROWSER_FRAME_NAME_PREFIX = "zeros-browser-";
 export const BROWSER_FRAME_NAME_MAX = 320;
 
@@ -98,8 +100,8 @@ export function parseCaptureRegionArgs(
 ): { frameName: string; rect: CaptureRect; fit?: true } | null {
   if (!args || typeof args !== "object") return null;
   const raw = args as Record<string, unknown>;
-  if (!isBrowserFrameName(raw.frameName)) return null;
-  const { x, y, width, height } = raw;
+  const { frameName, x, y, width, height } = raw;
+  if (typeof frameName !== "string" || !(isBrowserFrameName(frameName) || htmlFrameKind(frameName))) return null;
   if (
     !isBoundedNumber(x) ||
     !isBoundedNumber(y) ||
@@ -112,7 +114,7 @@ export function parseCaptureRegionArgs(
   )
     return null;
   return {
-    frameName: raw.frameName,
+    frameName,
     rect: { x, y, width, height },
     ...(raw.fit === true ? { fit: true as const } : {}),
   };
@@ -135,20 +137,24 @@ export function parseFrameBounds(value: unknown): FrameBounds | null {
 }
 
 /** Intersect a requested capture with the requesting iframe and the window
- *  content area. Edges round inward so the result never includes a pixel of
- *  app UI outside the iframe. */
+ *  content area. `rect` and `frame` are in the page's CSS pixels, `content` and
+ *  the result in the window's: the app's `zoom` lies between them. Edges round
+ *  inward so the result never includes a pixel of app UI outside the iframe. */
 export function clampCaptureRegion(
   rect: CaptureRect,
   frame: FrameBounds,
   content: { width: number; height: number },
+  zoom = 1,
 ): CaptureRect | null {
-  const left = Math.ceil(Math.max(rect.x, frame.left, 0));
-  const top = Math.ceil(Math.max(rect.y, frame.top, 0));
-  const right = Math.floor(
-    Math.min(rect.x + rect.width, frame.right, content.width),
+  // Whole pixels stay whole although `1.1 * 200` isn't.
+  const inward = (from: number, to: number) => [Math.max(0, Math.ceil(from - 0.01)), Math.floor(to + 0.01)] as const;
+  const [left, right] = inward(
+    Math.max(rect.x, frame.left, 0) * zoom,
+    Math.min(Math.min(rect.x + rect.width, frame.right) * zoom, content.width),
   );
-  const bottom = Math.floor(
-    Math.min(rect.y + rect.height, frame.bottom, content.height),
+  const [top, bottom] = inward(
+    Math.max(rect.y, frame.top, 0) * zoom,
+    Math.min(Math.min(rect.y + rect.height, frame.bottom) * zoom, content.height),
   );
   if (right - left <= 0 || bottom - top <= 0) return null;
   return { x: left, y: top, width: right - left, height: bottom - top };

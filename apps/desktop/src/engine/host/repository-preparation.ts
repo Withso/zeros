@@ -8,6 +8,7 @@ import { REPOSITORY_PREPARE_FAILURES, type RepositoryPrepareFailure } from "@zer
 import type { RemotePreparation } from "@zeros/protocol/remote-host";
 import { hostGitEnvironment } from "../git/host-git-environment";
 import { cloneSshEnvironment, manageCloneKey, personalHost, selectedCloneKey } from "./clone-key";
+import { noSpaceLeft } from "./file-problem";
 import { withImmediate } from "./host-db";
 import { groupWriteIsTrusted } from "./private-group";
 import { moveToFreeName } from "./move-folder";
@@ -258,7 +259,7 @@ export class HostRepositoryPreparations {
       if (run.ending === "timeout") throw new RepositoryPrepareRefused("repository-unreachable");
       if (run.ending === "access") throw new RepositoryPrepareRefused("repository-source-not-allowed");
       if (run.ending) throw new RepositoryPrepareRefused("repository-prepare-cancelled");
-      if (["ENOSPC", "EDQUOT", "SQLITE_FULL"].includes((error as { code?: string }).code ?? "")) throw new RepositoryPrepareRefused("repository-not-enough-space");
+      if (noSpaceLeft(error)) throw new RepositoryPrepareRefused("repository-not-enough-space");
       throw error;
     } finally {
       clearInterval(watch);

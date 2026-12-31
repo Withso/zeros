@@ -406,3 +406,30 @@ it("also when the app was closed meanwhile, and still keeps the row of one that 
   await runs(2, "u");
   expect(w.shown()).toEqual(["mine 2 (me, starting)"]);
 });
+
+it("allows Continue only with an idle, known queue and updates it when another device sends", async () => {
+  const w = setup();
+  const available = () => w.queues.canContinue(CHAT);
+  expect(available()).toBe(false);
+  await vi.waitFor(() => expect(available()).toBe(true));
+  w.at.waiting = [{ sender: person(1, "Priya"), text: "go on", cut: false }];
+  w.queues.event(CHAT, { kind: "message", state: "queued", sender: person(1, "Priya") });
+  expect(available()).toBe(false);
+  await vi.waitFor(() => expect(w.shown()).toHaveLength(1));
+  expect(available()).toBe(false);
+  w.at.waiting = [];
+  w.queues.event(CHAT, { kind: "message", state: "running", turnId: id(2), sender: person(1, "Priya") });
+  await vi.waitFor(() => expect(w.shown()).toEqual(["go on (Priya, starting)"]));
+  expect(available()).toBe(false);
+  w.queues.event(CHAT, { kind: "done", turnId: id(2) });
+  expect(available()).toBe(false);
+  w.queues.event(CHAT, { kind: "message", state: "dropped", sender: person(1, "Priya") });
+  await vi.waitFor(() => expect(available()).toBe(true));
+  w.at.connected = false;
+  w.queues.changed(HOST);
+  expect(available()).toBe(true);
+  w.queues.device(CHAT, { prompts: [own(2, "unsent")], failed: [], deviceId: DEVICE });
+  expect(available()).toBe(false);
+  w.leave();
+  expect(available()).toBe(false);
+});

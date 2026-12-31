@@ -26,6 +26,7 @@ function fixture(journal = new Journal(), key = owner) {
   let current = true, epoch = "0", sequence = 0;
   const rows = new Map<string, CloudV2PromptStatus>(), order: string[] = [], changed = vi.fn();
   const api = {
+    takeBack: vi.fn(async (_id: string) => true),
     enqueue: vi.fn(async (body: CloudV2Prompt): Promise<CloudV2PromptReceipt> => {
       let row = rows.get(body.userMessageId);
       if (!row) {
@@ -107,11 +108,56 @@ describe("durable cloud prompt channel", () => {
     expect(f.api.enqueue.mock.calls.map(call => call[0])).toEqual([prompt("one"), prompt("one")]);
     expect(reopened.snapshot.entries[0]?.phase).toBe("saved");
   });
+  it("keeps a message over 8 MiB out of the journal and off the network", async () => {
+    const f = fixture();
+    const payload = { ...prompt("one"), prompt: [{ type: "text" as const, text: "é".repeat(4 * 1024 * 1024) }] };
+    await expect(f.channel.enqueue(async () => payload)).rejects.toThrow("This message is too large.");
+    await f.channel.flush();
+    expect(f.channel.snapshot.entries).toEqual([]);
+    expect(f.api.enqueue).not.toHaveBeenCalled();
+  });
+  it("explains a 413 once and never automatically resends it, even after restart", async () => {
+    const f = fixture();
+    f.api.enqueue.mockRejectedValueOnce({ status: 413 });
+    await f.channel.enqueue(async () => prompt("one"));
+    await f.channel.flush();
+    expect(f.channel.needsDelivery).toBe(false);
+    const reopened = f.make();
+    await reopened.flush();
+    expect(reopened.snapshot.entries).toMatchObject([{ phase: "refused", failure: "This message is too large." }]);
+    expect(f.api.enqueue).toHaveBeenCalledOnce();
+  });
   it("keeps a refused message visible and allows later messages to send", async () => {
     const f = fixture(); f.api.enqueue.mockRejectedValueOnce(Object.assign(new Error("private diagnostic"), { status: 409 }));
     await f.channel.enqueue(async () => prompt("one")); await f.channel.enqueue(async () => prompt("two")); await f.channel.flush();
     expect(f.channel.snapshot.entries[0]).toMatchObject({ phase: "refused", payload: prompt("one"), failure: expect.stringMatching(/retry/i) });
     expect(JSON.stringify(f.channel.snapshot)).not.toContain("private diagnostic"); expect(f.order).toEqual(["two"]);
+  });
+  it("restores a failed workspace refusal without storing diagnostics or replaying it", async () => {
+    const f = fixture();
+    f.api.enqueue.mockRejectedValueOnce(Object.assign(new Error("private diagnostic"), { status: 409, code: "workspace_unavailable" }));
+    await f.channel.enqueue(async () => prompt("one")); await f.channel.flush();
+    const restored = f.make();
+    await restored.flush();
+    expect(restored.snapshot.entries[0]).toMatchObject({ phase: "refused", refusal: { code: "workspace_unavailable" },
+      failure: "This message wasn't accepted. Retry to send it again." });
+    expect(JSON.stringify(restored.snapshot)).not.toContain("private diagnostic");
+    expect(f.api.enqueue).toHaveBeenCalledTimes(1);
+  });
+  it.each([401, 403])("keeps the access refusal for %i", async status => {
+    const f = fixture();
+    f.api.enqueue.mockRejectedValueOnce({ status, code: "workspace_unavailable" });
+    await f.channel.enqueue(async () => prompt("one")); await f.channel.flush();
+    expect(f.channel.snapshot.entries[0]?.failure).toBe("This message wasn't sent. Check your cloud access and retry.");
+    expect(f.channel.snapshot.entries[0]?.refusal).toBeUndefined();
+  });
+  it("keeps the original message for a later send when the queue is full", async () => {
+    const f = fixture();
+    f.api.enqueue.mockRejectedValueOnce({ status: 429, code: "prompt_outbox_full" });
+    await f.channel.enqueue(async () => prompt("one")); await f.channel.flush();
+    expect(f.channel.snapshot.entries[0]?.phase).toBe("uncertain");
+    await f.channel.flush();
+    expect(f.order).toEqual(["one"]);
   });
   it("keeps a shared workspace's 'connect your agent account' refusal with its agent, and never sends it", async () => {
     const f = fixture();
@@ -392,4 +438,79 @@ describe("durable cloud prompt channel", () => {
     await expect(f.channel.enqueue(async () => prompt("one"))).rejects.toThrow("storage");
     await f.channel.enqueue(async () => prompt("one")); await f.channel.flush(); expect(f.order).toEqual(["one"]);
   });
+});
+
+it("drops a private send offline and never withdraws a steer", async () => {
+  const f = fixture();
+  await f.channel.enqueue(async () => prompt("first"));
+  await f.channel.enqueue(async () => ({ ...prompt("steer"), mode: "steer" }));
+  expect(await f.channel.takeBack("first")).toBe(true);
+  expect(await f.channel.takeBack("steer")).toBe(false);
+  await f.channel.flush();
+  expect(f.order).toEqual(["steer"]);
+  expect(f.api.takeBack).not.toHaveBeenCalled();
+});
+
+it("keeps an unconfirmed send until the server agrees and never revives a withdrawal", async () => {
+  const f = fixture();
+  await f.channel.enqueue(async () => prompt("saved"));
+  await f.channel.flush();
+  f.api.takeBack.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(false);
+  await expect(f.channel.takeBack("saved")).rejects.toThrow("offline");
+  expect(await f.channel.takeBack("saved")).toBe(false);
+  expect(f.channel.snapshot.entries[0].state).toBe("queued");
+  expect(await f.channel.takeBack("saved")).toBe(true);
+  await f.channel.refresh(true);
+  expect(f.channel.snapshot.entries[0]).toMatchObject({ state: "cancelled", takeBack: "withdrawn" });
+  expect(f.api.stop).not.toHaveBeenCalled();
+});
+
+it("does not enqueue a private send that was removed before a second window claimed delivery", async () => {
+  const f = fixture(), other = f.make();
+  await f.channel.enqueue(async () => prompt("held"));
+  expect(await other.takeBack("held")).toBe(true);
+  await f.channel.flush();
+  expect(f.api.enqueue).not.toHaveBeenCalled();
+});
+
+it("requires a reply for an uncertain send and hides a withdrawal made on another device", async () => {
+  const f = fixture();
+  await f.channel.enqueue(async () => prompt("uncertain"));
+  f.api.enqueue.mockRejectedValueOnce(new Error("lost"));
+  await f.channel.flush();
+  await f.channel.takeBack("uncertain");
+  expect(f.api.takeBack).toHaveBeenCalledWith("uncertain");
+  await f.channel.enqueue(async () => prompt("second"));
+  await f.channel.flush();
+  const row = f.rows.get("second")!;
+  Object.assign(row, { state: "cancelled", cancelRequested: true, cancelCause: "user", takeBack: "withdrawn", payload: null });
+  await f.channel.refresh();
+  expect(f.channel.snapshot.entries[1].takeBack).toBe("withdrawn");
+});
+
+it("keeps a confirmed withdrawal when the original send times out afterwards", async () => {
+  const f = fixture(), started = defer<void>(), reply = defer<void>();
+  f.api.enqueue.mockImplementationOnce(async () => {
+    started.resolve();
+    await reply.promise;
+    throw new Error("timeout");
+  });
+  await f.channel.enqueue(async () => prompt("held"));
+  const delivery = f.channel.flush();
+  await started.promise;
+  expect(await f.channel.takeBack("held")).toBe(true);
+  reply.resolve();
+  await delivery;
+  expect(f.channel.snapshot.entries[0]).toMatchObject({ phase: "saved", takeBack: "withdrawn" });
+  expect(f.channel.needsDelivery).toBe(false);
+});
+
+it("hands an offline Edit to one window and removes the unsent entry", async () => {
+  const f = fixture(), other = f.make();
+  await f.channel.enqueue(async () => prompt("private"));
+  expect(await f.channel.takeBack("private", true)).toBe(true);
+  expect(await other.claimEdit("private")).toMatchObject({ userMessageId: "private" });
+  expect(await f.channel.claimEdit("private")).toBeUndefined();
+  expect(f.channel.snapshot.entries).toEqual([]);
+  expect(f.api.takeBack).not.toHaveBeenCalled();
 });

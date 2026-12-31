@@ -13,6 +13,7 @@ import {
   LocalLinksContext,
   type LocalLinksContextValue,
 } from "../local-links/context";
+import { LocalNoteRow } from "../local-links/note-row";
 import { LocalLinkPill } from "../local-links/pill";
 import { LocalLinkHtml, LocalLinkText } from "../local-links/text";
 import { TextMessage } from "../renderers/text-message";
@@ -442,11 +443,55 @@ describe("Local link identity and presentation", () => {
     expect(note).toContain("Run: tests");
     expect(note).not.toContain("The actual body");
     expect(note).not.toContain("data-role=");
+
+    for (const [status, label] of [["failed", "Chat failed"], ["start_failed", "Chat couldn’t start"], ["cancelled", "Chat stopped"]]) {
+      const html = render(h(TextMessage, { message: { ...message, localNote: { ...ref, event: "done", status,
+        link: "", reason: "Failed in zeros-dev://chat/claude" } }, ctx }));
+      expect(html).toContain(label);
+      expect(html).toContain(ref.title);
+      expect(html).toContain("Failed in zeros-dev://chat/claude");
+      expect(html).not.toContain("data-local-link-pill");
+    }
+
+    const batch = render(h(TextMessage, {
+      message: { ...message, localNote: { ...ref, event: "done", status: "failed", reason: "Usage limit",
+        alsoStopped: [{ ...ref, chatId: "other", status: "completed" }] } }, ctx,
+    }));
+    expect(batch).toContain("Chat finished");
+    expect(batch.match(/Usage limit/g)).toHaveLength(1);
+
     const linkedNote = render(h(TextMessage, {
       message: { ...message, localNote: { ...ref, event: "permission", cardTitle: "Run: zeros local chat status zeros-dev://chat/claude" } }, ctx,
     }));
     expect(linkedNote.match(/data-local-link-pill=/g)).toHaveLength(2);
     expect(linkedNote.slice(linkedNote.indexOf(">Run:"))).not.toContain("data-local-link-pill");
     expect(linkedNote).toContain("Run: zeros local chat status zeros-dev://chat/claude</span>");
+  });
+
+  const own = { kind: "chat" as const, hostScope: "local" as const, organizationId: null, workspaceId: "workspace", chatId: "chat", title: "Auto-fix", agentId: "claude", link: "zeros-dev://chat/chat" };
+  it("shows a failed check as one quiet row, and never makes a link of what GitHub sent", () => {
+    const message = { id: "message", kind: "text" as const, role: "user" as const, createdAt: 1, text: "The actual body" };
+    const ctx = { isStreaming: false, attachmentImagesActive: false } as RendererContext;
+    const row = render(h(TextMessage, {
+      message: { ...message, localNote: { ...own, event: "check", cardTitle: "zeros-dev://chat/claude [x](https://evil.example) on #42" } }, ctx,
+    }));
+    expect(row).toContain("Check failed");
+    expect(row).toContain("lucide-git-pull-request");
+    expect(row).toContain("zeros-dev://chat/claude [x](https://evil.example)</span>");
+    expect(row).not.toContain("data-local-link-pill");
+    expect(row).not.toContain("href=");
+    expect(row).not.toContain("The actual body");
+  });
+
+  it.each([
+    ["integration / on #7 / a very long name on #42", "integration / on #7 / a very long name", "on #42"],
+    ["integration / a very long name and 2 more on #42", "integration / a very long name", "and 2 more on #42"],
+    ["a name without a number", "a name without a number", null],
+  ])("shortens only the name in %s", (cardTitle, name, rest) => {
+    const row = render(h(LocalNoteRow, { note: { ...own, event: "check", cardTitle } }));
+    expect(row).toMatch(new RegExp(`<span[^>]*truncate[^>]*>${name}</span>`));
+    if (rest) expect(row).toMatch(new RegExp(`<span[^>]*shrink-0[^>]*>${rest}</span>`));
+    expect(row).toMatch(/^<div[^>]*whitespace-nowrap[^>]*>.*>Check failed<\/span>/);
+    expect(row).not.toContain("flex-wrap");
   });
 });

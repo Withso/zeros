@@ -40,10 +40,19 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("project capabilities on app resume", () => {
+  it("retains the commit state and refreshes it when only HEAD changes", async () => {
+    const project = upsertProject({ repoRoot: "/empty", isGitRepository: true, hasCommits: false });
+    expect(loadProjects()[0].hasCommits).toBe(false);
+    inspect.mockResolvedValueOnce({ ...result(true), hasCommits: true });
+    expect(await refreshProjectCapabilities(project)).toBe(true);
+    expect(loadProjects()[0].hasCommits).toBe(true);
+  });
+
   it("refreshes Git and replaces or removes an origin without renaming the project", async () => {
     const project = upsertProject({
       repoRoot: "/projects/folder",
       isGitRepository: false,
+      hasCommits: false,
     });
     inspect.mockResolvedValueOnce(
       result(true, "git@github.com:example/first.git"),

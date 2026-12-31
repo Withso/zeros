@@ -110,7 +110,7 @@ describe("chat reading type", () => {
       ["features/agent/renderers/tool-subagent.tsx", '<span className="text-fg1 text-reading leading-5">Prompt</span>'],
       ["features/agent/renderers/browser-activity-card.tsx", '<ToolName label={statusLabel}'],
       ["features/agent/workflow-activity.tsx", '<span className="text-fg1 truncate text-reading leading-5">{label}</span>'],
-      ["features/agent/local-links/note-row.tsx", '<span className="text-fg1 text-reading leading-5">{LABELS[note.event]}</span>'],
+      ["features/agent/local-links/note-row.tsx", '<span className="text-fg1 text-reading leading-5">'],
     ];
     // Running text keeps the reading size's own 22px lines.
     const text: [string, string][] = [

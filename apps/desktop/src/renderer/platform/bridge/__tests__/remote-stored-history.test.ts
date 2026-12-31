@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
-import { decodeStoredAgentMessage, isUserTurnMessage, type AgentMessage } from "@zeros/protocol/agent-messages";
+import { decodeStoredAgentMessage, isUserTurnMessage, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { RemoteHistoryChangesParams, RemoteHistoryParams } from "@zeros/protocol/remote-history";
 import { REMOTE_BASE_OPERATIONS } from "@zeros/protocol/remote-operation-catalog";
 import { closeZerosDb, setZerosDbPathForTesting } from "../../../../engine/db";
 import { clearChatMessages, truncateChatMessagesFrom, upsertChatMessagesBulk } from "../../../../engine/db/messages";
 import { CredentialTripwire } from "../../../../engine/host/credential-tripwire";
 import { StoredChatHistory } from "../../../../engine/host/stored-history";
+import { ATTACHMENT_READS, withFiles, type MessageFile } from "../../../../../shared/remote-attachment-contract";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
 import { remoteRouter, setRemoteRouter, onRemoteRouterChange } from "../remote-router";
 import { bridgeMessageSearch, bridgeMessageWindowOlder, bridgeMessageWindowSnapshot } from "../workspace-bridge";
@@ -43,25 +44,34 @@ afterEach(() => {
 });
 
 /** The host's own history store, answering this window's bridge. */
-function setup(change: Partial<RemoteHostView> = {}) {
+function setup(change: Partial<RemoteHostView> = {}, takesFiles = false) {
   const CHAT = randomUUID(), chatKey = (chatId = CHAT) => remoteScopedId(target, chatId);
-  let stream = "", sent = 0, hold: Promise<void> | undefined, member = true, held: unknown[] | undefined;
+  let stream = "", count = 0, hold: Promise<void> | undefined, member = true, held: unknown[] | undefined;
   const order = { bootId: randomUUID(), sequence: 1 };
   const deliver = (event: unknown) => {
     if (held) return void held.push(event);
-    sent += 1;
-    bridge.apply({ kind: "event", hostId: HOST, stream, seq: sent, order, event } as never);
+    count += 1;
+    bridge.apply({ kind: "event", hostId: HOST, stream, seq: count, order, event } as never);
   };
+  const interruptions = new Map<string, "restart" | "recovered">();
   const connect = () => {
     const history = new StoredChatHistory({
       resolve: (_workspace, id) => ({ localId: id, checkout: "/Users/dev/notes", home: "/Users/dev" }),
       tripwire: new CredentialTripwire(), notify: event => { if (history === store) deliver(event); },
     });
+    history.interruption = id => interruptions.get(id);
     ends.push(() => history.close());
     return history;
   };
   let store = connect();
+  /** What came with the messages of paired devices, by the operation that sent each. */
+  const sent = new Map<string, MessageFile[]>();
+  let filesFail = false, holdFiles: Promise<void> | undefined;
   const read = vi.fn(async (_host: string, operation: string, _destination: unknown, params: unknown): Promise<{ ok: boolean; reason?: string; result?: unknown }> => {
+    if (operation === "chats.attachments") await holdFiles;
+    if (operation === "chats.attachments" && !ATTACHMENT_READS[operation].params.safeParse(params).success) return { ok: false, reason: "invalid-params" };
+    if (operation === "chats.attachments" && takesFiles) return filesFail ? { ok: false, reason: "busy" } : { ok: true, result: {
+      messages: (params as { operationIds: string[] }).operationIds.flatMap(operationId => sent.has(operationId) ? [{ operationId, files: sent.get(operationId)! }] : []) } };
     if (operation !== "chats.history" && operation !== "chats.historyChanges") return { ok: false, reason: "not-on-this-placement" };
     const result = operation === "chats.history" ? store.page(hostScope, params as RemoteHistoryParams, () => member)
       : store.changes(hostScope, params as RemoteHistoryChangesParams, () => member);
@@ -81,6 +91,8 @@ function setup(change: Partial<RemoteHostView> = {}) {
       ...REMOTE_BASE_OPERATIONS.filter(operation => !["chats.history", "chats.historyChanges"].includes(operation)).map(operation => own.includes(operation)
         ? { operation, revision: 1, state: "unavailable", reason: "not-in-this-version" } : { operation, revision: 1, state: "available" }),
       ...["chats.history", "chats.historyChanges"].map(operation => ({ operation, revision: 1, state: "available" })),
+      ...["chats.attach", "chats.detach", "chats.attachment", "chats.attachments"].map(operation => takesFiles ? { operation, revision: 1, state: "available" }
+        : { operation, revision: 1, state: "unavailable", reason: "not-on-this-placement" }),
     ] } }),
     list: async () => ({ enabled: true, hosts: [view(change)] }), connect: refused,
     operate: refused, answer: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused,
@@ -92,7 +104,7 @@ function setup(change: Partial<RemoteHostView> = {}) {
   ends.push(() => { bridge.close(); client.dispose(); });
   const sync = (mode: "resynced" | "replayed" = "resynced") => {
     stream = randomUUID();
-    sent = 0;
+    count = 0;
     bridge.apply({ kind: "sync", hostId: HOST, stream, seq: 0, mode, requests: [], snapshot: mode === "replayed" ? null : {
       order, workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
     } } as never);
@@ -110,8 +122,14 @@ function setup(change: Partial<RemoteHostView> = {}) {
     return { messages: decoded(messages), opening: turnOpening && decoded([turnOpening])[0] };
   };
   return {
-    CHAT, chatKey, bridge, client, read, history, sync, write, open, told, deliver,
-    notices: () => sent,
+    CHAT, chatKey, bridge, client, read, history, sync, write, open, told, deliver, interruptions,
+    files: sent, failFiles: (fail: boolean) => { filesFail = fail; },
+    slowFiles: () => {
+      let release!: () => void;
+      holdFiles = new Promise(resolve => { release = resolve; });
+      return () => { holdFiles = undefined; release(); };
+    },
+    notices: () => count,
     focus: (ids: string[] | null) => {
       store.focus(ids ? new Set(ids.map(id => target.workspaceId + "/" + id)) : undefined);
       bridge.apply({ kind: "focus", hostId: HOST, stream, chats: ids?.map(chatId => ({ workspaceId: target.workspaceId, chatId })) ?? null });
@@ -136,6 +154,103 @@ function setup(change: Partial<RemoteHostView> = {}) {
 }
 const ids = (messages: AgentMessage[]) => messages.map(({ id }) => id);
 const texts = (messages: AgentMessage[]) => messages.map(message => (message as { text?: string }).text);
+
+it.each(["restart", "recovered"] as const)("reads a paired Mac interruption %s on a live ending and reconnect", async interruption => {
+  const host = setup();
+  host.write("p1", { role: "user" });
+  host.write("a1", { text: "Saved", turnId: "p1" });
+  expect((await host.show())[0]).not.toHaveProperty("turnSummary");
+  host.interruptions.set("p1", interruption);
+  host.deliver({ kind: "done", workspaceId: target.workspaceId, chatId: host.CHAT, turnId: randomUUID(), stopReason: "interrupted", interruption });
+  const expected = { id: "p1", turnSummary: { remoteInterruption: interruption === "restart" ? "restart-saved" : "restart" } };
+  expect.soft((await host.show())[0]).toMatchObject(expected);
+  host.reconnect();
+  host.sync();
+  expect((await host.show())[0]).toMatchObject(expected);
+});
+
+const FILE: MessageFile = { attachmentId: randomUUID(), name: "plan.png", mimeType: "image/png", size: 5 };
+/** As a shared Mac stores what a device sent. */
+const saved = (text: string, files = [FILE]) => {
+  const { attachments, segments } = withFiles({ id: "", kind: "text" as const, role: "user" as const, text, createdAt: 1 }, files) as AgentTextMessage;
+  return { role: "user", text, attachments, segments };
+};
+const file = (message: AgentMessage | undefined) => (message as AgentTextMessage).attachments?.map(({ name, attachmentId, diskPath }) => ({ name, attachmentId, diskPath }));
+const whole = [{ name: "plan.png", attachmentId: FILE.attachmentId, diskPath: `.context/attachments/${FILE.attachmentId}/plan.png` }];
+const named = [{ name: "plan.png", attachmentId: undefined, diskPath: undefined }];
+
+it("shows a message's files on a shared Mac so that they open, and asks once for each message", async () => {
+  const host = setup({}, true), [first, second, own, plain] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  host.files.set(first, [FILE]);
+  host.files.set(second, [FILE]);
+  host.write(first, saved("What is this?"));
+  // Attached on that Mac itself: its name shows, as before.
+  host.write(own, saved("From here"));
+  host.write(plain, { role: "user", text: "Only words" });
+  // As an older app of that Mac numbered it.
+  host.write("user-1", saved("Long ago"));
+  const [asked, there] = await host.show();
+  expect(file(asked)).toEqual(whole);
+  expect((asked as AgentTextMessage).segments).toEqual([{ ...(asked as AgentTextMessage).attachments![0], type: "attachment" }, { type: "text", text: "What is this?" }]);
+  expect(file(there)).toEqual(named);
+  expect(host.read.mock.calls.filter(([, operation]) => operation === "chats.attachments").map(call => call[3])).toEqual([{ operationIds: [first, own] }]);
+  host.write(second, saved(""));
+  host.write(first, { ...saved("What is this?"), turnId: "t" });
+  await host.second();
+  expect((await host.show()).map(message => file(message))).toEqual([whole, named, undefined, named, whole]);
+  expect(host.read.mock.calls.filter(([, operation]) => operation === "chats.attachments").map(call => call[3])).toEqual([{ operationIds: [first, own] }, { operationIds: [second] }]);
+});
+
+it("shows only the names while a shared Mac doesn't tell of its files, and asks again", async () => {
+  const host = setup({}, true), id = randomUUID();
+  host.files.set(id, [FILE]);
+  host.write(id, saved("Look"));
+  host.failFiles(true);
+  expect(file((await host.show())[0])).toEqual(named);
+  host.failFiles(false);
+  expect(file((await host.show())[0])).toEqual(whole);
+  expect(file((await host.show())[0])).toEqual(whole);
+  expect(host.asked().filter(operation => operation === "chats.attachments")).toHaveLength(2);
+  // A later one that nobody answers for takes nothing from those that are known.
+  const later = randomUUID();
+  host.files.set(later, [FILE]);
+  host.failFiles(true);
+  host.write(later, saved("And this"));
+  await host.second();
+  expect((await host.show()).map(message => file(message))).toEqual([whole, named]);
+});
+
+it("has the files of older messages too, and of the one its turn began with", async () => {
+  const host = setup({}, true), prompt = randomUUID();
+  host.files.set(prompt, [FILE]);
+  host.write(prompt, saved("Look"));
+  for (let n = 0; n < 210; n += 1) host.write(`a${n}`, { turnId: prompt });
+  const { opening, messages } = await host.open();
+  expect(file(opening)).toEqual(whole);
+  expect(file((await host.older(messages[0]!.id))[0])).toEqual(whole);
+});
+
+it("has the files of a message that came while it asked for another one's", async () => {
+  const host = setup({}, true), [first, second] = [randomUUID(), randomUUID()];
+  for (const id of [first, second]) host.files.set(id, [FILE]);
+  host.write(first, saved("One"));
+  const release = host.slowFiles(), early = host.show();
+  await vi.waitFor(() => expect(host.asked()).toContain("chats.attachments"));
+  host.write(second, saved("Two"));
+  await host.second();
+  const late = host.show();
+  await vi.waitFor(() => expect(host.asked()).toContain("chats.historyChanges"));
+  release();
+  await early;
+  expect((await late).map(message => file(message))).toEqual([whole, whole]);
+});
+
+it("never asks a Mac of an older version for files", async () => {
+  const host = setup(), id = randomUUID();
+  host.write(id, saved("Look"));
+  expect(file((await host.show())[0])).toEqual(named);
+  expect(host.asked()).toEqual(["chats.history"]);
+});
 
 it("opens what the other computer stored, and follows it by reading only what changed", async () => {
   const host = setup();
@@ -230,7 +345,9 @@ it("pages back from any message, and keeps the prompt of the turn the window beg
   for (let n = 1; n <= 250; n += 1) host.write(`old${n}`);
   host.write("p1", { role: "user", text: "Go" });
   for (let n = 1; n <= 300; n += 1) host.write(`a${n}`, { turnId: "p1" });
+  host.interruptions.set("p1", "recovered");
   const { messages, opening } = await host.open();
+  expect(opening).toMatchObject({ turnSummary: { remoteInterruption: "restart" } });
   expect([messages.length, messages[0]!.id, opening]).toMatchObject([200, "a101", { id: "p1", text: "Go" }]);
 
   expect(ids(await host.older("a101", 1))).toEqual(["a100"]);

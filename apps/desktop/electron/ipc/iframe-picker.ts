@@ -29,20 +29,13 @@
 // browsers cannot update one another's address/title/artwork state.
 
 import { onWindowClosed } from "../window-closed";
-import { screen, webFrameMain, type BrowserWindow, type WebFrameMain } from "electron";
+import { webFrameMain, type BrowserWindow, type WebFrameMain } from "electron";
 import { setCommand } from "./router";
 import { emitEvent } from "./events";
 import { PICKER_SCRIPT } from "../iframe-picker-script";
+import { capturePart, withCaptureBudget, type CaptureBudget, type CapturedPart } from "../page-part-capture";
 import {
-  CAPTURE_ABANDONED_MAX,
-  CapturePageTimeoutError,
-  captureWithin,
-} from "../capture-page-timeout";
-import {
-  CAPTURE_FIT_PIXELS_MAX,
   browserFrameBoundsScript,
-  captureFitScale,
-  captureFitSize,
   clampCaptureRegion,
   isBrowserFrameName,
   parseCaptureRegionArgs,
@@ -50,6 +43,7 @@ import {
   pickerAllowedForUrl,
 } from "../iframe-picker-policy";
 import { PendingIframeNavigations } from "../iframe-navigation-state";
+import { keepElsewhereTabsAway } from "./iframe-elsewhere";
 import { previewFrameAuthorizations } from "../preview-frame-authorizations";
 import {
   declaredIframeFaviconUrls,
@@ -62,8 +56,14 @@ import {
 } from "../iframe-frame-control";
 import { isOwnedMainRendererFrame } from "../preview-frame-ipc-authority";
 import { attachIframeLeaveAsks } from "./iframe-leave-asks";
+import { htmlFrameKind } from "../../shared/html-frame-name";
+import { HTML_FRAME_BACK_SCRIPT, htmlFrameAloneScript } from "../html-frame-alone-script";
+import { currentHtmlFrame, isHtmlFrame, placePickerInHtmlFrame } from "../html-frames";
 
 let mainWindowRef: BrowserWindow | null = null;
+let elsewhere: ReturnType<typeof keepElsewhereTabsAway> | null = null;
+/** A link from the menu of a page. True: the page's workspace runs elsewhere, and none of its links leads to this Mac. */
+export const openLinkElsewhere = (frame: WebFrameMain, url: string): boolean => elsewhere?.openLink(frame, url) ?? false;
 // `window.name` is page-mutable. Pin the DOM iframe's original React-assigned
 // name to Chromium's stable frame-tree id before visited code can change it.
 const browserFrameNames = new Map<number, string>();
@@ -106,6 +106,8 @@ function isTopLevelChildFrame(
 function browserFrameName(frame: WebFrameMain): string | null {
   const known = browserFrameNames.get(frame.frameTreeNodeId);
   if (known) return known;
+  // The page of an artifact can rename its own frame, and is no Browser page for it.
+  if (isHtmlFrame(frame)) return null;
   const initial = frame.name;
   if (!initial.startsWith("zeros-browser-")) return null;
   browserFrameNames.set(frame.frameTreeNodeId, initial);
@@ -374,7 +376,7 @@ function attachAutoInject(win: BrowserWindow): void {
   // this observer never cancels or redirects the navigation.
   win.webContents.on("will-frame-navigate", (event) => {
     const frame = event.frame;
-    if (!frame || !isBrowserTabFrame(frame, win.webContents.mainFrame)) return;
+    if (event.defaultPrevented || !frame || !isBrowserTabFrame(frame, win.webContents.mainFrame)) return;
     const frameName = browserFrameName(frame);
     if (!frameName) return;
     // The renderer must authorize a volatile provider origin before it mounts
@@ -569,29 +571,19 @@ function attachAutoInject(win: BrowserWindow): void {
 // Capture region — renderer-driven, for picker chip thumbnails
 // ──────────────────────────────────────────────────────────
 
-const CAPTURE_OUTPUT_BYTES_MAX = 2 * 1024 * 1024;
-interface CaptureBudget { busy: boolean; windowStart: number; captures: number; pixels: number; abandoned: number }
-const captureBudgets = new WeakMap<BrowserWindow, CaptureBudget>();
-
-async function handleCaptureRegion(win: BrowserWindow, args: unknown): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
-  let budget = captureBudgets.get(win);
-  const now = performance.now();
-  if (!budget) { budget = { busy: false, windowStart: now, captures: 0, pixels: 0, abandoned: 0 }; captureBudgets.set(win, budget); }
-  if (budget.busy) return { ok: false, error: "capture already in progress" };
-  if (budget.abandoned >= CAPTURE_ABANDONED_MAX) return { ok: false, error: "capture unavailable" };
-  if (now - budget.windowStart >= 1000) { budget.windowStart = now; budget.captures = 0; budget.pixels = 0; }
-  if (budget.captures >= 8) return { ok: false, error: "capture budget exceeded" };
-  budget.busy = true;
-  budget.captures++;
-  try { return await performCaptureRegion(win, args, budget); }
-  finally { budget.busy = false; }
+/** The app takes what lies over a closed-off frame aside for its picture, and gets it back whatever became of it. */
+async function captureFrameRegion(win: BrowserWindow, args: unknown, budget: CaptureBudget): Promise<CapturedPart> {
+  const result = await performCaptureRegion(win, args, budget);
+  if (!htmlFrameKind((args as { frameName?: unknown } | null)?.frameName) || win.isDestroyed()) return result;
+  const alone = await withTimeout(win.webContents.mainFrame.executeJavaScript(HTML_FRAME_BACK_SCRIPT, false), FRAME_SCRIPT_TIMEOUT_MS).catch(() => false);
+  return result.ok && alone !== true ? { ok: false, error: "capture covered" } : result;
 }
 
 async function performCaptureRegion(
   win: BrowserWindow,
   args: unknown,
   budget: CaptureBudget,
-): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
+): Promise<CapturedPart> {
   if (win.isDestroyed()) {
     return { ok: false, error: "main window not available" };
   }
@@ -602,7 +594,8 @@ async function performCaptureRegion(
   if (!request) {
     return { ok: false, error: "frameName/x/y/width/height required" };
   }
-  if (!currentBrowserFrame(win, request.frameName)) {
+  const closedOff = htmlFrameKind(request.frameName) !== null;
+  if (!(closedOff ? currentHtmlFrame(win.webContents, request.frameName) : currentBrowserFrame(win, request.frameName))) {
     return { ok: false, error: "browser frame not available" };
   }
   let frameBounds;
@@ -610,7 +603,7 @@ async function performCaptureRegion(
     frameBounds = parseFrameBounds(
       await withTimeout(
         win.webContents.mainFrame.executeJavaScript(
-          browserFrameBoundsScript(request.frameName),
+          closedOff ? htmlFrameAloneScript(request.frameName, request.rect) : browserFrameBoundsScript(request.frameName),
           false,
         ),
         FRAME_SCRIPT_TIMEOUT_MS,
@@ -626,55 +619,20 @@ async function performCaptureRegion(
     request.rect,
     frameBounds,
     win.getContentBounds(),
+    win.webContents.getZoomFactor?.() ?? 1,
   );
   if (!region) {
     return { ok: false, error: "clamped to empty rect" };
   }
-  const scale = Math.max(1, ...(screen?.getAllDisplays() ?? []).map(display => display.scaleFactor)) * Math.max(1, win.webContents.getZoomFactor?.() ?? 1);
-  const pixels = Math.ceil(region.width * scale) * Math.ceil(region.height * scale);
-  const fitScale = captureFitScale(pixels, request.fit === true);
-  if (fitScale === null || budget.pixels + pixels > CAPTURE_FIT_PIXELS_MAX)
-    return { ok: false, error: "capture pixel budget exceeded" };
-  budget.pixels += pixels;
-  const capture = win.webContents.capturePage(region);
-  try {
-    let img = await captureWithin(capture);
-    if (request.fit !== true) {
-      const dataUrl = img.toDataURL();
-      if (dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX) return { ok: false, error: "capture output budget exceeded" };
-      return { ok: true, dataUrl };
-    }
-    // A region: scaled to the output budget, then JPEG and smaller steps
-    // when a busy page's PNG is still too large.
-    const size = img.getSize();
-    let { width, height } = captureFitSize(size);
-    if (width < size.width) img = img.resize({ width, height, quality: "good" });
-    let dataUrl = img.toDataURL();
-    for (let step = 0; dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX && step < 4; step += 1) {
-      if (step > 0) {
-        width = Math.max(1, Math.floor(width * 0.75));
-        height = Math.max(1, Math.floor(height * 0.75));
-        img = img.resize({ width, height, quality: "good" });
-      }
-      dataUrl = `data:image/jpeg;base64,${img.toJPEG(85).toString("base64")}`;
-    }
-    if (dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX) return { ok: false, error: "capture output budget exceeded" };
-    return { ok: true, dataUrl };
-  } catch (err) {
-    if (err instanceof CapturePageTimeoutError) {
-      budget.abandoned += 1;
-      const settle = () => { budget.abandoned -= 1; };
-      capture.then(settle, settle);
-    }
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
+  return capturePart({ region, fit: request.fit === true, take: (part) => win.webContents.capturePage(part) }, budget);
 }
 
 export function registerIframePickerCommands(opts: {
   mainWindow: BrowserWindow;
+  /** The person sent this tab somewhere from outside its page. */
+  onSend?: (frameName: string) => void;
+  /** The account that is signed in. */
+  account?: () => string | null;
 }): void {
   browserFrameNames.clear();
   pendingBrowserNavigations.clear();
@@ -682,6 +640,25 @@ export function registerIframePickerCommands(opts: {
   iframeFaviconGenerationByName.clear();
   iframeFaviconUrlByName.clear();
   mainWindowRef = opts.mainWindow;
+  const account = () => {
+    try {
+      return opts.account?.() ?? null;
+    } catch {
+      // The preview opens all the same.
+      return null;
+    }
+  };
+  elsewhere = keepElsewhereTabsAway(opts.mainWindow, {
+    name: (frame) => browserTabFrameName(frame, opts.mainWindow.webContents.mainFrame),
+    allows: (frameName, url) => previewFrameAuthorizations.allows(frameName, url),
+    stays: (frame, frameName) => {
+      const frameId = frame.frameTreeNodeId;
+      if (pendingBrowserNavigations.completeFrame(frameName, frameId, frame.url)) return void emitFinishedBrowserNavigation(frame);
+      const overtaken = pendingBrowserNavigations.current(frameName);
+      if (overtaken?.frameTreeNodeId === frameId && pendingBrowserNavigations.complete(frameName, overtaken))
+        emitCancelledBrowserNavigation(frame, overtaken.requestedUrl, overtaken.previousUrl);
+    },
+  });
   attachAutoInject(opts.mainWindow);
   const leaveAsks = attachIframeLeaveAsks(opts.mainWindow, {
     frame: (frameName) => currentBrowserFrame(opts.mainWindow, frameName),
@@ -695,8 +672,15 @@ export function registerIframePickerCommands(opts: {
       ownerWebContents: opts.mainWindow.webContents, senderFrame: event.senderFrame,
       ownerMainFrame: opts.mainWindow.webContents.mainFrame,
     })) return { ok: false, error: "capture renderer authority is unavailable" };
-    return handleCaptureRegion(opts.mainWindow, args);
+    return withCaptureBudget(opts.mainWindow, (budget) => captureFrameRegion(opts.mainWindow, args, budget));
   });
+  setCommand("html-frame:place-picker", async (args, event) => ({
+    ok: isOwnedMainRendererFrame({
+      windowDestroyed: opts.mainWindow.isDestroyed(), senderWebContents: event.sender,
+      ownerWebContents: opts.mainWindow.webContents, senderFrame: event.senderFrame,
+      ownerMainFrame: opts.mainWindow.webContents.mainFrame,
+    }) && await placePickerInHtmlFrame(opts.mainWindow.webContents, args.frameName, injectPicker),
+  }));
   setCommand("browser:reinject-picker", async (args) => {
     const frameName = isBrowserFrameName(args.frameName)
       ? args.frameName
@@ -719,7 +703,7 @@ export function registerIframePickerCommands(opts: {
     return {
       ok:
         ownedRenderer &&
-        previewFrameAuthorizations.authorize(args, Date.now(), null),
+        previewFrameAuthorizations.authorize(args, Date.now(), null, account()),
     };
   });
   setCommand("browser:revoke-preview-origin", async (args, event) => {
@@ -739,11 +723,14 @@ export function registerIframePickerCommands(opts: {
     const request = parseBrowserIframeControl(args);
     if (!request) return { ok: false, frameTreeNodeId: null };
     const appOnly = request.action === "replace" || request.action === "close" || request.action === "form" || "leave" in request;
-    if (appOnly && !isOwnedMainRendererFrame({
+    const owned = isOwnedMainRendererFrame({
       windowDestroyed: opts.mainWindow.isDestroyed(), senderWebContents: event.sender,
       ownerWebContents: opts.mainWindow.webContents, senderFrame: event.senderFrame,
       ownerMainFrame: opts.mainWindow.webContents.mainFrame,
-    })) return { ok: false, frameTreeNodeId: null };
+    });
+    if (appOnly && !owned) return { ok: false, frameTreeNodeId: null };
+    // A preview that is renewed (`replace`) loads anew without the person.
+    if (owned && request.action !== "stop" && request.action !== "close" && request.action !== "replace") opts.onSend?.(request.frameName);
     const frame = currentBrowserFrame(opts.mainWindow, request.frameName);
     if (!frame) return { ok: false, frameTreeNodeId: null };
     const { frameName } = request;

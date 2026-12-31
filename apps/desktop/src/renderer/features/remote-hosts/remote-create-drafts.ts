@@ -7,7 +7,9 @@ import { createDraftNotes } from "../../state/create-draft-notes";
 // repository, branch, directories and provider are chosen again there.
 // Crossing to or from a Mac never uses the Local/Cloud draft carry.
 import { ATTACHMENT_LIMITS, MessageFileSchema, saysSomething, type MessageFile } from "../../../../shared/remote-attachment-contract";
+import { nativeListen } from "../../platform/runtime";
 import { registerAttachmentSourceOwner } from "../agent/attachment-source-retention";
+import { discardAttachmentSources } from "../agent/attachment-sources";
 
 export interface RemoteDraftScope {
   account: string;
@@ -181,6 +183,26 @@ export class RemoteCreateDrafts {
     this.removeWhere(scope => scope.account === account && scope.hostId === hostId);
   }
 
+  /** These accounts left this Mac. Their text stays for when they are back. Answers with where the bytes of their files lie. */
+  dropFiles(left: (account: string) => boolean): string[] {
+    const dropped: string[] = [];
+    for (const [key, { text, files = [], choice }] of [...this.drafts]) {
+      const scope = parseRemoteDraftKey(key);
+      if (!scope || !files.length || !left(scope.account)) continue;
+      dropped.push(...files.map(file => file.sourceRecoveryId));
+      if (text) this.drafts.set(key, { text, ...(choice && { choice }) });
+      else {
+        this.drafts.delete(key);
+        this.notes?.move(key);
+      }
+    }
+    if (dropped.length) {
+      this.emit();
+      this.flush();
+    }
+    return dropped;
+  }
+
   clear(): void {
     if (this.drafts.size === 0) return;
     for (const key of this.drafts.keys()) this.notes?.move(key);
@@ -223,3 +245,8 @@ export const createDrafts = new RemoteCreateDrafts(storage(), createDraftNotes);
 if (typeof window !== "undefined") window.addEventListener("pagehide", () => createDrafts.flush());
 // What a message still names is kept, also after the app's start.
 registerAttachmentSourceOwner(() => createDrafts.all());
+// Main tells a click on Sign out, and somebody else's sign-in, from a sign-in that only ran out.
+void nativeListen<{ signedOut: string } | { held: readonly string[] }>("message-files-left", left => {
+  const dropped = createDrafts.dropFiles(account => "held" in left ? !left.held.includes(account) : account === left.signedOut);
+  void discardAttachmentSources(dropped).catch(() => {});
+});

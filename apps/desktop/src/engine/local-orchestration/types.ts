@@ -11,6 +11,7 @@
 // ──────────────────────────────────────────────────────────
 
 import type { AgentHandoverDraft, HandoverAsk, HandoverChat, HandoverComputer, HandoverSent, HandoverStopped } from "../../../shared/agent-handover";
+import type { MessageFile } from "../../../shared/remote-attachment-contract";
 import type { InitializeResponse, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 import type { LocalMessageChatRef, LocalMessageNote } from "@zeros/protocol/agent-messages";
@@ -56,6 +57,7 @@ export interface LocalLiveChat {
   activeTurn: { turnId: string; cancelled: boolean; startedAt: number } | null;
   /** The engine-held current mode id (provider-applied), when known. */
   modeId: string | null;
+  permissionPosture?: string;
 }
 
 export interface LocalPendingCardRecord {
@@ -83,7 +85,10 @@ export type LocalStartTurnOutcome =
 
 /** How the receiving chat shows an input the provider gets as `text`. */
 export interface LocalMessagePresentation {
+  waitedForSetup?: boolean;
   displayText: string;
+  /** What another of the person's computers sent with it. The provider's `text` says where they lie. */
+  files?: readonly MessageFile[];
   localFrom?: LocalMessageChatRef;
   localNote?: LocalMessageNote;
 }
@@ -101,9 +106,12 @@ export interface LocalStartTurnInput {
   /** Composer settings env (model, effort, Fast, mode, Claude knobs). Provider
    * credentials are filled by the gateway's trusted fallback, never here. */
   env: Record<string, string>;
+  permissionPosture?: "ask" | "bypass";
   text: string;
   turnId: string;
   presentation?: LocalMessagePresentation;
+  /** Auto-fix's note: the person's switch decides instead of an earlier Stop. Asked before every step. */
+  wanted?(): boolean;
 }
 
 export interface LocalCreateWorkspaceInput {

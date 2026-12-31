@@ -18,6 +18,7 @@ import { ZerosEngine } from "../index";
 
 interface Internals {
   workspace: {
+    pendingSetup: Map<string, import("../git/setup-runner").PendingSetup>;
     submoduleFetcher: ((workspaceId: string) => Promise<void>) | null;
     isWriteOp(op: string): boolean;
     lifecycleMutationWorkspaceId(op: string, params: Record<string, unknown>): string | null;
@@ -101,9 +102,11 @@ describe("workspace.create post-create chain", () => {
     // Archive/delete drains this start like any other workspace process start.
     expect(state.workspaceProcessStarts.get("ws_sub")?.size).toBe(1);
     expect(order).toEqual([]);
+    expect(state.workspace.pendingSetup.get("ws_sub")).toEqual({ automatic: { command: "pnpm install" }, requests: 0 });
 
     finish("Submodules: 1 fetched, 0 skipped, 0 failed.\r\n\r\n");
     await vi.waitFor(() => expect(order).toHaveLength(3));
+    expect(state.workspace.pendingSetup.has("ws_sub")).toBe(false);
     expect(order).toEqual([
       "note:Submodules: 1 fetched, 0 skipped, 0 failed.\r\n\r\n",
       "setup",
@@ -142,6 +145,17 @@ describe("workspace.create post-create chain", () => {
     await create(state);
     await vi.waitFor(() => expect(order).toEqual(["setup", "run-on-create"]));
     expect(error).toHaveBeenCalled();
+  });
+
+  it("stops counting creation's setup as pending when it can't start", async () => {
+    submoduleStep.fetch.mockResolvedValue(null);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { state } = engine("pnpm install");
+    vi.mocked(state.setup.start).mockRejectedValue(new Error("No shell"));
+    await create(state);
+    expect(state.workspace.pendingSetup.has("ws_sub")).toBe(true);
+    await vi.waitFor(() => expect(error).toHaveBeenCalled());
+    expect(state.workspace.pendingSetup.has("ws_sub")).toBe(false);
   });
 
   it("starts run-on-create directly when there is no setup command and nothing to report", async () => {

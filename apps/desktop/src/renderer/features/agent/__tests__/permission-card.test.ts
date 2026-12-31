@@ -24,6 +24,7 @@ import {
   relativizePath,
 } from "../permission-card";
 import type { RequestPermissionRequest } from "../../../platform/bridge/agent-events";
+import { browserConfirmationToPermissionRequest } from "../../browser/browser-confirmation-store";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { goOnAskRequest } from "../../../../engine/agents/gateway/tool-approvals";
 import { mapApprovalToCanonical } from "../../../../engine/agents/adapters/codex/app-server-adapter";
@@ -41,6 +42,84 @@ const req = (
     toolCall: { toolCallId: "t", title, kind, status: "pending", rawInput },
     options: [],
   }) as unknown as RequestPermissionRequest;
+
+describe("what a remembered approval covers", () => {
+  const show = (request: RequestPermissionRequest, project = false) =>
+    renderToStaticMarkup(createElement(PermissionCard, {
+      request: { ...request, options: [
+        { optionId: "chat", name: "Allow for this chat", kind: "allow_always" },
+        ...(project ? [{ optionId: "project", name: "Allow for this project: pnpm vitest *", kind: "allow_always_project" as const }] : []),
+      ] },
+      onRespond: () => {},
+    }));
+
+  it.each([true, false])("names the whole Bash scope and shows the complete command once (project %s)", project => {
+    const command = "pnpm vitest " + "a".repeat(500) + "\necho done";
+    const html = show(req("other", "Bash", { command, description: "Run the tests" }), project);
+    expect(html).toContain(">Allow all commands in this chat</span>");
+    expect(html.split(command)).toHaveLength(2);
+    expect(html).toContain(command + "</pre>");
+    expect(html).toContain("overflow-auto");
+    expect(html.includes("Allow for this project: pnpm vitest *")).toBe(project);
+    expect(html).not.toContain("truncate");
+  });
+
+  it("keeps later commands visible across blank lines without changing the request", () => {
+    const command = "echo done" + "\n".repeat(61) + "echo next\n \n\t\n  echo last";
+    const request = req("other", "Bash", { command });
+    expect(show(request)).toContain("echo done\n\necho next\n\n  echo last</pre>");
+    expect(request.toolCall.rawInput).toEqual({ command });
+  });
+
+  it("wraps at word boundaries before breaking a long argument", () => {
+    const html = show(req("other", "Bash", { command: "pnpm vitest --bail=1" }));
+    expect(html).toMatch(/<pre[^>]*\bwrap-anywhere\b/);
+    expect(html).not.toContain("break-all");
+  });
+
+  it.each(["Bash", "PowerShell", "Shell"])("names the all-command scope for %s", title => {
+    expect(show(req("other", title, { command: "echo done" }))).toContain(">Allow all commands in this chat</span>");
+  });
+
+  it("does not promise all commands for a connected tool with a command argument", () => {
+    const html = show(req("other", "mcp__ssh__exec", { command: "echo done" }));
+    expect(html).toContain(">Allow for this chat</span>");
+    expect(html).not.toContain("Allow all commands");
+  });
+
+  it("keeps the chat wording for non-command tools", () => {
+    expect(show(req("other", "WebFetch", { url: "https://example.com" }))).toContain(">Allow for this chat</span>");
+  });
+
+  it("names only the saved title of a legacy command approval", () => {
+    const command = "pnpm test " + "a".repeat(80);
+    const title = command.slice(0, 59) + "…";
+    const html = show(req("execute", "Run: " + title, { command }));
+    expect(html).toContain("Yes, and don&#x27;t ask again for: " + title + "</span>");
+    expect(html).not.toContain("Allow all commands");
+  });
+});
+
+describe("a question of the browser", () => {
+  const card = (category: "download" | "external-submit") =>
+    renderToStaticMarkup(createElement(PermissionCard, {
+      request: browserConfirmationToPermissionRequest({
+        id: "confirmation-1", browserSessionId: "browser-1", workspaceId: "workspace-1", conversationId: "chat-1", category, createdAt: 1,
+        origin: "https://accounts.google.com.signin.security.check.evil.example", url: "https://accounts.google.com.signin.security.check.evil.example/",
+        label: "Download “report.csv” from …signin.security.check.evil.example",
+      }),
+      onRespond: () => {},
+      cwd: CWD,
+    }));
+
+  it("shows a download's words whole, and the end of its site beside them", () => {
+    const line = /<span class="([^"]*)">Download “report\.csv”/.exec(card("download"))![1]!;
+    expect(line).toContain("wrap-anywhere");
+    expect(line).not.toContain("truncate");
+    expect(card("download")).toContain(">…\u2060signin.security.check.evil.example</span>");
+    expect(/<span class="([^"]*)">Download “report\.csv”/.exec(card("external-submit"))![1]).toContain("truncate");
+  });
+});
 
 describe("relativizePath", () => {
   it("strips the cwd prefix to reveal the in-repo path", () => {
@@ -317,7 +396,7 @@ describe("canonical permission-card variants", () => {
         { optionId: "once", name: "Approve once", kind: "allow_once" },
         {
           optionId: "command-rule",
-          name: "Approve and remember command rule",
+          name: "Approve and remember command rule: curl https://api.example.com",
           kind: "allow_always",
         },
         {

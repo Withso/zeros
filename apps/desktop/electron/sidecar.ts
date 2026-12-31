@@ -1,4 +1,7 @@
 import { DATA_PROBLEM_MESSAGE, parseDataProblem, type DataProblem } from "../shared/data-problem";
+import { isLocalAgentNotice, type LocalAgentNotice } from "../shared/notify-user";
+import { ENGINE_DEBUG_MESSAGE, FAILED_CHECKS_MESSAGE } from "../shared/failed-checks";
+import { appendLogRecord } from "./log-store";
 import { isMacMessage } from "../shared/mac-access";
 import { installedDevProfile } from "../shared/installed-dev-profile";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -76,7 +79,7 @@ import {
   stripWorkOSApiKeys,
 } from "./desktop-engine-auth-config";
 import { desktopAuthConfig } from "./workos-desktop-config";
-import { loginShellVariables } from "./shell-path";
+import { loginShellRefresh, loginShellVariables } from "./shell-path";
 import { packageVersionAbove } from "./agent-runtime-versions";
 
 const installedProfile = installedDevProfile();
@@ -135,6 +138,15 @@ let macControl: ((message: unknown) => void) | undefined;
 let macAttached: (() => void) | undefined;
 let handoverRequest: ((message: unknown) => void) | undefined;
 let handoverWrite: ((line: string) => boolean) | undefined;
+let agentNotice: ((notice: LocalAgentNotice) => void) | undefined;
+export function onLocalAgentNotice(receive: (notice: LocalAgentNotice) => void): void { agentNotice = receive; }
+
+let engineActivity: ((agents: EngineAgents | null) => void) | undefined;
+export function onEngineActivity(receive: (agents: EngineAgents | null) => void): void { engineActivity = receive; }
+
+let failedChecks: ((message: unknown) => void) | undefined;
+/** The engine reads pull requests also with no window; main tells the person. */
+export function onFailedChecks(receive: (message: unknown) => void): void { failedChecks = receive; }
 let otherComputers = false, resultsCome = false;
 
 const tellOtherComputers = () => handoverWrite?.(`${JSON.stringify({ type: "host.handover.computers", any: otherComputers, results: resultsCome })}\n`);
@@ -740,6 +752,7 @@ async function killCurrentChild(): Promise<void> {
   state.instance = null;
   state.localToken = null;
   state.healthActivity = null;
+  engineActivity?.(null);
   if (!current || current.killed) return;
   const pid = current.pid;
 
@@ -966,10 +979,6 @@ async function reapOrphanEngines(skipPid?: number): Promise<void> {
 // could orphan a child. A failed spawn must not block the next request.
 let spawnChain: Promise<unknown> = Promise.resolve();
 
-// Cold-start PATH hydration is independent of BrowserWindow creation, but the
-// engine child must inherit the repaired PATH. main.ts installs this barrier
-// and starts spawnEngine immediately; the spawn remains single-flight behind
-// it while the renderer can paint its validated boot snapshot in parallel.
 let engineSpawnBarrier: Promise<void> = Promise.resolve();
 
 /** Private main→engine capability couriers. Kept outside process.env so shell,
@@ -1221,7 +1230,10 @@ async function doSpawnEngine(
   }
   if (secretsFile) extraEnv.ZEROS_SECRETS_FILE = secretsFile;
   // Kept apart from the engine's own environment so agent settings can still override these.
+  const refresh = loginShellRefresh();
+  if (refresh) extraEnv.ZEROS_LOGIN_SHELL_PENDING = "1";
   const shellVariables = loginShellVariables();
+  if (process.platform === "darwin") extraEnv.NODE_USE_SYSTEM_CA = "1";
   if (Object.keys(shellVariables).length > 0) extraEnv.ZEROS_LOGIN_SHELL_ENV = JSON.stringify(shellVariables);
   if (legacyAgentDb) extraEnv.ZEROS_LEGACY_AGENT_DB = legacyAgentDb;
 
@@ -1375,6 +1387,10 @@ async function doSpawnEngine(
   // its authority immediately at start; assigning later risks dropping a
   // legitimate early control message as belonging to no active generation.
   state.child = child;
+  void refresh?.then(data => {
+    if (state.child !== child || child.killed || !child.stdin?.writable) return;
+    child.stdin.write(JSON.stringify({ type: "host.loginShell", data }) + "\n");
+  });
   launchTimeline.mark("child-started");
   state.root = projectRoot;
   state.localToken = null;
@@ -1520,11 +1536,24 @@ async function doSpawnEngine(
         if (currentMcpChild()) handoverRequest?.(controlValue);
         return;
       }
+      if (isLocalAgentNotice(controlValue)) {
+        if (currentMcpChild()) agentNotice?.(controlValue);
+        return;
+      }
+      if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === FAILED_CHECKS_MESSAGE) {
+        failedChecks?.(controlValue);
+        return;
+      }
+      if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === ENGINE_DEBUG_MESSAGE) {
+        if ("text" in controlValue && typeof controlValue.text === "string") appendLogRecord({ origin: "engine", level: "debug", text: controlValue.text });
+        return;
+      }
       if (
         state.child === child &&
         state.instance !== null &&
         healthActivity.recordHeartbeat(controlValue, state.instance)
       ) {
+        engineActivity?.(healthActivity.agents());
         return;
       }
       if (
@@ -1651,6 +1680,7 @@ async function doSpawnEngine(
     if (state.child === child) {
       retireStoppedProfile(state, independentEngine, code);
       state.child = null;
+      engineActivity?.(null);
     }
     console.log(`[Zeros] engine exited code=${code} signal=${signal ?? ""}`);
     // Report genuine engine crashes to the renderer for PostHog error
@@ -1765,6 +1795,7 @@ export function shutdown(): void {
   state.instance = null;
   state.localToken = null;
   state.healthActivity = null;
+  engineActivity?.(null);
   state.root = null;
 }
 

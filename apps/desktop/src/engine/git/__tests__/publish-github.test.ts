@@ -3,7 +3,7 @@
 // `clone_url` points at a real LOCAL bare repo so the `git push` works offline.
 // We never hit github.com.
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -332,6 +332,7 @@ describe("initRepoInPlace (local-only git init)", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     try {
       await rm(workdir, { recursive: true, force: true });
     } catch {
@@ -361,6 +362,29 @@ describe("initRepoInPlace (local-only git init)", () => {
     // Local-only: no origin was added.
     const remotes = (await execFileAsync("git", ["-C", folder, "remote"])).stdout.trim();
     expect(remotes).toBe("");
+  });
+
+  it.each([false, true])("commits ordinary files and respects ignores (gitignore: %s)", async (ignored) => {
+    vi.stubEnv("HOME", workdir);
+    vi.stubEnv("XDG_CONFIG_HOME", workdir);
+    vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(workdir, "gitconfig"));
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    const folder = path.join(workdir, "recipes");
+    const ordinary = [".env", "build/output", "node_modules/package/index.js"];
+    for (const file of [...ordinary, ".zeros/settings.local.toml", ".zeros/skills/example/SKILL.md"]) {
+      await mkdir(path.dirname(path.join(folder, file)), { recursive: true });
+      await writeFile(path.join(folder, file), "fixture\n");
+    }
+    if (ignored) await writeFile(path.join(folder, ".gitignore"), ".env\nbuild/\nnode_modules/\n");
+
+    await initRepoInPlace(folder);
+    const git = async (...args: string[]) => (await execFileAsync("git", ["-C", folder, ...args])).stdout.trim();
+    expect(await git("log", "--format=%s")).toBe("Initial commit");
+    for (const key of ["user.name", "user.email"]) {
+      expect(Boolean(await git("config", "--local", "--get", key))).toBe(true);
+    }
+    expect((await git("ls-tree", "-r", "--name-only", "HEAD")).split("\n"))
+      .toEqual(ignored ? [".gitignore"] : ordinary);
   });
 
   // The three states below all left `git add -A` with an empty index, where a

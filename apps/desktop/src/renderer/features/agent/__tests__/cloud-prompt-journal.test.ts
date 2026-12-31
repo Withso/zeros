@@ -95,3 +95,14 @@ it("reads old journal entries and discards malformed optional presentation witho
   expect(restored.entries.map(row => row.payload)).toEqual([old.payload, malformed.payload]);
   expect(restored.entries.every(row => row.presentation === undefined)).toBe(true);
 });
+
+it("keeps a confirmed Edit discoverable after reload until its composer claims it", async () => {
+  const f = database(), store = createCloudPromptJournal(f.factory);
+  await store.change(owner, record => ({ ...record, entries: [
+    { ...entry("one"), phase: "saved", state: "cancelled", takeBack: "withdrawn", editRequested: true },
+  ] }));
+  const reopened = createCloudPromptJournal(f.factory);
+  expect(await reopened.owners(true)).toEqual([owner]);
+  await reopened.change(owner, record => ({ ...record, entries: record.entries.map(item => ({ ...item, editRequested: undefined })) }));
+  expect(await reopened.owners(true)).toEqual([]);
+});

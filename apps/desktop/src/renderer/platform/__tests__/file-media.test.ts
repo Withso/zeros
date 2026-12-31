@@ -25,3 +25,39 @@ it("releases native backpressure when an already-queued range arrives after its 
   await vi.waitFor(() => expect(native.invoke).toHaveBeenCalledWith("file_media_reply", { requestId: "already-queued", error: true }));
   expect(native.read).not.toHaveBeenCalled();
 });
+
+it("reports delivered ranges and cancels just the download, even with the lease held", async () => {
+  const { openWorkspaceMedia } = await import("../file-media");
+  native.invoke.mockClear();
+  const input = { cwd: "/repo", path: "clip.webm", bytes: 10, media: { version: "1:2:10", mimeType: "video/webm" } };
+  const preview = await openWorkspaceMedia(input);
+  const lease = await openWorkspaceMedia(input);
+  const sourceId = native.invoke.mock.calls[1][1].sourceId as string;
+  const controller = new AbortController(), onProgress = vi.fn();
+  let fail!: (error: Error) => void;
+  native.invoke.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+  const download = lease.download("clip.webm", { signal: controller.signal, onProgress });
+  native.read.mockResolvedValue({ bytes: 3, base64: "YWJj" });
+  native.receive!({ sourceId, requestId: "part", offset: 3, length: 3 });
+  await vi.waitFor(() => expect(native.invoke).toHaveBeenCalledWith("file_media_reply", { requestId: "part", base64: "YWJj" }));
+  expect(onProgress).toHaveBeenCalledWith(6);
+  controller.abort();
+  expect(native.invoke).toHaveBeenCalledWith("file_media_close", { sourceId });
+  fail(new Error("Media read cancelled"));
+  await expect(download).resolves.toBeNull();
+  lease.release();
+  expect(native.invoke.mock.calls.filter(([name]) => name === "file_media_close")).toHaveLength(1);
+  preview.release();
+});
+
+it("keeps a confirmed save when cancellation loses the race with rename", async () => {
+  const { openWorkspaceMedia } = await import("../file-media");
+  const lease = await openWorkspaceMedia({ cwd: "/repo", path: "clip.webm", bytes: 10,
+    media: { version: "1:2:10", mimeType: "video/webm" } });
+  const controller = new AbortController();
+  native.invoke.mockResolvedValueOnce("/saved/clip.webm");
+  const result = lease.download("clip.webm", { signal: controller.signal, onProgress: vi.fn() });
+  controller.abort();
+  await expect(result).resolves.toBe("/saved/clip.webm");
+  lease.release();
+});

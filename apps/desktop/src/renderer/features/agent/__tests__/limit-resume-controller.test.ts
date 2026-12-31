@@ -22,6 +22,7 @@ import { cloudScopedId, cloudWorkspaceKey } from "../../../platform/bridge/cloud
 import type { CloudWorkspaceDocument } from "../../../platform/cloud-workspaces";
 import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog, manageCloudWorkspace } from "../../../state/cloud-workspace-catalog";
 import { useWorkspaceStore } from "../../../state/workspace-store";
+import { askAutoFix } from "../../../shell/pr/auto-fix";
 import { LimitResumeController } from "../limit-resume-controller";
 import { getLimitResumes, LIMIT_RESUME_TICK_MS, noteCloudMessageSent } from "../limit-resume";
 import { BLANK, useSessionsStore } from "../sessions-store";
@@ -62,6 +63,13 @@ it("resumes a stopped chat without any view of it, and sends it only once", asyn
   await vi.advanceTimersByTimeAsync(60 * 60_000);
   expect(f.retry).toHaveBeenCalledOnce();
   expect(f.sessions.ensureSession).not.toHaveBeenCalled();
+});
+
+it("hands Retry the way to ask Auto-fix, for a chat that stopped at its note", async () => {
+  mount();
+  await end();
+  await vi.advanceTimersByTimeAsync(RESET - START + 3 * LIMIT_RESUME_TICK_MS);
+  expect(f.retry.mock.calls[0]![1]).toMatchObject({ askAutoFix });
 });
 
 it("starts the agent of a chat that was closed over a restart, and waits for the engine", async () => {

@@ -1,4 +1,5 @@
 import { expandVisualize } from "@zeros/protocol/visualize-tools";
+import { isNativeCommand } from "@zeros/protocol/workspace-read-tools";
 import { driveFolders } from "../drive/folders";
 import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex-providers";
 import { ProviderDeviceSession } from "./adapters/codex/provider-device";
@@ -135,7 +136,7 @@ import { resolveClaudeCli } from "./adapters/claude-sdk/binary-resolver";
 import { resolveCodexBinary } from "./adapters/codex/binary-resolver";
 import { resolveCursorHostExecutable } from "./adapters/cursor-sdk/host/host-client";
 import { LocalLaunchPathRecovery, missingExecutableError } from "./local-launch-path";
-import { cachedLoginShellPath, getLoginShellPath } from "./adapters/shared/login-shell-path";
+import { cachedLoginShellPath, getLoginShellPath, pendingLoginShellRefresh } from "./adapters/shared/login-shell-path";
 import { hostSessionPath, type AgentHostPolicy } from "./host-policy";
 import { sanitizeProbedPath } from "../env/launcher-env";
 import { applyDirenvChanges, loadDirenv } from "../env/direnv";
@@ -4269,9 +4270,22 @@ export class AgentGateway {
     }
   }
 
+  private readonly setupNotice: AgentGatewayOptions["setupNotice"];
+  private readonly executionCommands = new Map<string, readonly { name: string }[]>();
+
   constructor(opts: AgentGatewayOptions) {
+    this.setupNotice = opts.setupNotice;
     this.projectRoot = opts.projectRoot;
-    this.events = opts.events;
+    this.events = {
+      ...opts.events,
+      onSessionUpdate: (agentId, notification) => {
+        const { sessionId, executionId, update } = notification;
+        if (this.setupNotice && update.sessionUpdate === "available_commands_update" &&
+            (!executionId || executionId === sessionId) && this.sessionAgentId(sessionId) === agentId)
+          this.executionCommands.set(sessionId, update.availableCommands);
+        opts.events.onSessionUpdate(agentId, notification);
+      },
+    };
     this.executionBoundary =
       opts.executionBoundary ??
       new RoutingExecutionBoundary({
@@ -5089,6 +5103,8 @@ export class AgentGateway {
     args: string[],
     options: { timeoutMs: number },
   ): Promise<{ exitCode: number | null; stdout: string }> {
+    const refresh = pendingLoginShellRefresh();
+    if (refresh) await refresh;
     const safeProvider = providerId.replace(/[^a-z0-9_-]/gi, "-");
     // A neutral root that is STABLE per (engine process, provider) rather than
     // fresh per probe. Consecutive probes must produce the identical
@@ -5371,6 +5387,8 @@ export class AgentGateway {
   }
 
   async initializeAgent(agentId: string, executionId?: string): Promise<InitializeResponse> {
+    const refresh = pendingLoginShellRefresh();
+    if (refresh) await refresh;
     if (executionId !== undefined) {
       const adapter = this.adapters.get(agentId);
       if (adapter?.initializeSession) {
@@ -5444,6 +5462,8 @@ export class AgentGateway {
       executionBoundary: PreparedBoundary;
     }) => Promise<T>;
   }): Promise<T> {
+    const refresh = pendingLoginShellRefresh();
+    if (refresh) await refresh;
     const desktop = desktopProviderSignal();
     assertDesktopProviderAvailable(opts.agentId);
     const adapter = await this.adapterFor(opts.agentId);
@@ -5530,16 +5550,17 @@ export class AgentGateway {
 
   private readonly acpModelInventory = new AcpModelInventory();
 
-  async acpSettingsOperation(agentId: string, action: "inspect" | "refresh" | "models",
+  async acpSettingsOperation(agentId: string, action: "inspect" | "refresh" | "models" | "prepare",
     owner: string, workspaceCwd?: string, force = false) {
     const provider = findAgent(agentId)?.managedAcp;
     if (!provider) throw new Error("Unknown Local ACP provider");
     const override = applyUserProviderConfig(workspaceCwd ?? this.projectRoot, agentId, {}).cliBinary;
+    if (action === "prepare" && override) return {};
     const passive = await inspectAcpRuntime(provider, override);
-    if (action === "inspect") return passive;
+    if (action === "inspect" || (action === "prepare" && passive.executable)) return passive;
     const cwd = workspaceCwd ?? await this.providerProbeRoot("acp-inventory-" + agentId);
-    if (action === "refresh") {
-      if (!passive.executable && !override) return {};
+    if (action === "refresh" || action === "prepare") {
+      if (action === "refresh" && !passive.executable && !override) return {};
       return this.runProviderOneShot({ agentId, executionPrefix: "acp-runtime", cwd,
         operation: context => resolveAcpRuntime(provider, context.cliBinary, context) });
     }
@@ -5753,6 +5774,8 @@ export class AgentGateway {
     agentId: string,
     opts: NewAgentSessionOptions,
   ): Promise<NewSessionResponse> {
+    const refresh = pendingLoginShellRefresh();
+    if (refresh) await refresh;
     opts.admissionSignal?.throwIfAborted();
     this.assertSelectedAccountConnected(agentId);
     const sessionStartedAt = Date.now();
@@ -6099,6 +6122,8 @@ export class AgentGateway {
     bindingOrLegacyId: ProviderBinding | string,
     opts: NewAgentSessionOptions,
   ): Promise<LoadSessionResponse> {
+    const refresh = pendingLoginShellRefresh();
+    if (refresh) await refresh;
     opts.admissionSignal?.throwIfAborted();
     this.assertSelectedAccountConnected(agentId);
     const sessionStartedAt = Date.now();
@@ -6451,6 +6476,8 @@ export class AgentGateway {
     binding: ProviderBinding,
     opts: NewAgentSessionOptions & { sourceConversationId?: string },
   ): Promise<ProviderBinding> {
+    const refresh = pendingLoginShellRefresh();
+    if (refresh) await refresh;
     opts.admissionSignal?.throwIfAborted();
     assertDesktopProviderAvailable(agentId);
     const providerBinding = coerceProviderBinding(binding);
@@ -6708,6 +6735,7 @@ export class AgentGateway {
       return { ...rest, state: "revoked", checkedAt: Date.now() };
     });
     this.executionToAgent.delete(sessionId);
+    this.executionCommands.delete(sessionId);
     this.executionAuthFingerprint.delete(sessionId);
     this.executionConnectionSources.delete(sessionId);
     this.executionToActor.delete(sessionId);
@@ -7185,10 +7213,13 @@ export class AgentGateway {
     }
     if (signal.aborted || desktopSignal?.aborted) return { stopReason: "cancelled" };
     assertDesktopProviderAvailable(agentId);
+    const setup = turnId && !isNativeCommand(prompt, agentId, this.executionCommands.get(sessionId)) && this.setupNotice?.(sessionId, turnId);
+    const prefix: ContentBlock[] = [];
+    if (productInstruction) prefix.push({ type: "text", text: productInstruction });
+    if (setup) prefix.push({ type: "text", text: setup });
     const outgoing = this.withSystemInstruction(
       sessionId,
-      this.withCwdHint(sessionId, adapter.agentId, productInstruction
-        ? [{ type: "text", text: productInstruction }, ...prompt] : prompt),
+      this.withCwdHint(sessionId, adapter.agentId, prefix.length ? [...prefix, ...prompt] : prompt),
     );
     let nativeObservationActive = true;
     const observeNativeStage = (onNativePromptStage || reservation) ? (stage: NativePromptStage) => {
@@ -7920,6 +7951,7 @@ export class AgentGateway {
     this.failedBoundaryRetirements.clear();
     this.adapters.clear();
     this.executionToAgent.clear();
+    this.executionCommands.clear();
     this.executionAuthFingerprint.clear();
     this.executionConnectionSources.clear();
     this.executionToActor.clear();

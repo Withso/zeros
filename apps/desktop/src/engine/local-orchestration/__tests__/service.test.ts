@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "../../__tests__/drive-platform";
 import { LocalOrchestrationError } from "@zeros/protocol/local-orchestration";
 // Policy tests for the Zeros Local CLI service over fake engine ports and a
 // real temporary database: visibility, Local-only ownership, inheritance,
@@ -13,6 +14,7 @@ import * as path from "node:path";
 import type { RequestPermissionRequest, RequestPermissionResponse, QuestionResponse } from "@zeros/protocol/agent-events";
 import type { LocalEnvelope } from "@zeros/protocol/local-orchestration";
 import { catalogModelName } from "../../host/catalog-models";
+import { deleteChatRowsFor } from "../../db/chat-deletion";
 import { closeZerosDb, setZerosDbPathForTesting } from "../../db/index";
 import type { ChatRow } from "../../db/chats";
 import type { EngineProject } from "../../db/projects";
@@ -260,7 +262,7 @@ beforeEach(() => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-local-svc-db-"));
   setZerosDbPathForTesting(path.join(dir, "zeros.db"));
   ports = new FakePorts();
-  service = new LocalOrchestrationService(ports, { isKnownAgent: (id) => ["claude", "codex", "cursor"].includes(id) });
+  service = new LocalOrchestrationService(ports, { isKnownAgent: (id) => ["claude", "codex", "cursor", "opencode", "antigravity"].includes(id) });
   ports.upsertChat(chat("p", WS_A, { title: "Parent" }));
   ports.upsertChat(chat("s", WS_A, { title: "Sibling tab" }));
   ports.upsertChat(chat("x", WS_B, { title: "Other workspace" }));
@@ -382,6 +384,62 @@ describe("Local CLI visibility", () => {
   });
 });
 
+describe.each([["opencode", "build"], ["antigravity", "default"]])("%s chat permissions", (agentId, mode) => {
+  const caller = { ...parent, agentId };
+  beforeEach(() => {
+    ports.upsertChat(chat("p", WS_A, { agentId, lastModeId: mode }));
+    ports.setLive("p", "turn-p", mode);
+  });
+
+  it("lists beside another agent, starts a chat and messages only a shared workspace", async () => {
+    const sibling = { ...parent, chatId: "s", executionId: "exec-s" };
+    for (const scope of [caller, sibling]) {
+      expect(ok(await call(scope, "chat.list")).chats).toEqual(expect.arrayContaining([
+        expect.objectContaining({ chatId: "p", modeLevel: "ask" }),
+      ]));
+    }
+    expect(code(await call(caller, "message.send", { chat: "x", message: "hello" }))).toBe("NOT_FOUND");
+    service.onUserMessagePersisted({ chatId: "p", messageId: "m", text: "zeros-dev://chat/x", human: true });
+    ok(await call(caller, "message.send", { chat: "x", message: "hello" }));
+    ok(await call(caller, "chat.messages", { chat: "x" }));
+    expect(ok(await call(caller, "chat.create", { message: "work" }))).toMatchObject({ mode, modeLevel: "ask" });
+    expect(code(await call(caller, "chat.create", { agent: "claude", mode: "auto", message: "work" }))).toBe("MODE_FORBIDS");
+  });
+
+  it("reads the current permission choice every turn and keeps Plan read-only", async () => {
+    ports.live.get("p")!.permissionPosture = "bypass";
+    const created = ok<{ chatId: string }>(await call(caller, "chat.create", { message: "work" }));
+    expect(created).toMatchObject({ mode, modeLevel: "full" });
+    expect(ports.chats.get(created.chatId)).toMatchObject({ permissionMode: "danger", lastModeId: mode });
+    expect(ports.started[0]).toMatchObject({ permissionPosture: "bypass" });
+    expect(ok(await call(caller, "chat.create", { message: "less", mode }))).toMatchObject({ modeLevel: "ask" });
+    ports.setLive("p", "next", mode);
+    ports.live.get("p")!.permissionPosture = "ask";
+    expect(ok(await call(caller, "chat.create", { message: "again" }))).toMatchObject({ modeLevel: "ask" });
+    ports.setLive("p", "next", "plan");
+    ports.live.get("p")!.permissionPosture = "bypass";
+    ok(await call(caller, "chat.messages", { chat: "s" }));
+    expect(code(await call(caller, "chat.create", { message: "work" }))).toBe("MODE_FORBIDS");
+    expect(code(await call(caller, "message.send", { chat: "s", message: "work" }))).toBe("MODE_FORBIDS");
+  });
+
+  it("keeps unknown modes readable without granting any mutations, even with Full access", async () => {
+    ports.setLive("p", "next", "future");
+    ports.live.get("p")!.permissionPosture = "bypass";
+    expect(ok(await call(caller, "chat.list")).chats).toContainEqual(expect.objectContaining({ chatId: "p", mode: "future", modeLevel: null }));
+    ok(await call(caller, "chat.messages", { chat: "s" }));
+    expect(ok(await call(caller, "whoami"))).toMatchObject({ canMutate: false });
+    for (const [command, args] of [
+      ["chat.create", { message: "work" }], ["message.send", { chat: "s", message: "work" }],
+      ["workspace.archive", { workspace: "ws_a" }], ["card.answer", { card: "perm:p", deny: true }],
+      ["tools", { operation: "message.send", input: { sessionId: "s", text: "work" } }],
+    ] as const) {
+      expect(await call(caller, command, args, "no")).toMatchObject({ ok: false, error: { code: "MODE_FORBIDS", message: expect.stringContaining(mode) } });
+    }
+    expect(ports.started).toHaveLength(0);
+  });
+});
+
 describe("Local CLI chat creation", () => {
   it("copies the creator's agent, model, effort and exact mode", async () => {
     const created = ok<{ chatId: string; state: string }>(await call(parent, "chat.create", { message: "Write the docs", title: "Docs" }));
@@ -476,6 +534,13 @@ describe("Local CLI chat creation", () => {
     expect(ports.announced).toContain(kept);
     expect(limited.ok ? null : limited.error.details).toMatchObject({ chatId: kept });
     expect(ports.removed).toHaveLength(1);
+  });
+
+  it("refuses changes when neither the session nor the saved chat has a known level", async () => {
+    ports.upsertChat(chat("p", WS_A, { lastModeId: null, permissionMode: "" }));
+    ok(await call(parent, "chat.list"));
+    expect(code(await call(parent, "message.send", { chat: "s", message: "work" }))).toBe("MODE_FORBIDS");
+    expect(code(await call(parent, "workspace.archive", { workspace: "ws_a" }))).toBe("MODE_FORBIDS");
   });
 
   it("never gives a new chat more permission than its creator", async () => {
@@ -681,6 +746,216 @@ describe("Local CLI messages", () => {
 });
 
 describe("Local CLI waiting and following", () => {
+
+  const worker = () => call(parent, "chat.create", { message: "work", notify: true })
+    .then(result => ok<{ chatId: string; turnId: string }>(result));
+
+  it("quotes a bounded, scrubbed failure and warns against repeating scheduled work", async () => {
+    const job = await worker();
+    ports.setLive(job.chatId, null);
+    const reset = Date.now() + 60_000;
+    service.onTurnTerminal({ ...job, status: "failed", failure: { kind: "rate-limited", limitResetsAt: reset,
+      message: 'Codex rate limit: stop "now"\n/Users/private/work token=abc https://user:pass@host/path ' + "log ".repeat(200) } });
+    service.onLimitWait(job.chatId, job.turnId, reset);
+    await new Promise(resolve => setImmediate(resolve));
+    const note = ports.steered[0]!;
+    expect(note.text).toContain(JSON.stringify(note.presentation!.localNote!.reason));
+    expect(note.text).toContain(new Date(reset).toISOString());
+    expect(note.text).toContain("automatically");
+    expect(note.text).not.toMatch(/private|abc|pass@/);
+    expect(note.presentation?.localNote).toMatchObject({ status: "failed", failureKind: "usage_limit" });
+    expect(note.presentation!.localNote!.reason!.length).toBeLessThanOrEqual(400);
+  });
+
+  it("follows just the confirmed resume through repeated limits and a restart", async () => {
+    const { chatId, turnId } = await worker();
+    const reset = Date.now() + 60_000;
+    for (const id of [turnId, "resume-1-" + turnId]) {
+      service.onTurnTerminal({ chatId, turnId: id, status: "failed", failure: { message: "Usage limit", limitResetsAt: reset } });
+      service.onLimitWait(chatId, id, reset);
+    }
+    service.close();
+    const restarted = new LocalOrchestrationService(ports);
+    const end = (id: string) => restarted.onTurnTerminal({ chatId, turnId: id, status: "completed" });
+    end("unrelated");
+    expect(ports.steered.map(note => note.presentation?.localNote?.status)).toEqual(["failed", "failed"]);
+    end("resume-2-" + turnId);
+    end("resume-2-" + turnId);
+    expect(ports.steered.map(note => note.presentation?.localNote?.status)).toEqual(["failed", "failed", "completed"]);
+    expect(localFollowersOf(chatId)).toEqual([]);
+  });
+
+  it("still tells the lead when the person stops the worker", async () => {
+    const job = await worker();
+    service.onHumanStop(job.chatId);
+    service.onTurnTerminal({ ...job, status: "cancelled" });
+    expect(ports.steered[0]?.presentation?.localNote).toMatchObject({ status: "cancelled" });
+  });
+
+  it("gives a waiting lead the missing program error before removing the chat", async () => {
+    let ready!: () => void;
+    ports.workspaceReadiness = () => new Promise(resolve => { ready = () => resolve("ready"); });
+    ports.startOutcome = () => ({ kind: "failed", code: "UNAVAILABLE", message: "Agent not installed" });
+    const { chat } = ok<{ chat: { chatId: string } }>(await call(parent, "workspace.create", {
+      repo: "current", chat: { message: "work", notify: true },
+    }));
+    const wait = call(parent, "chat.wait", { targets: [{ chat: chat.chatId }], until: "done" });
+    await new Promise(resolve => setImmediate(resolve));
+    ready();
+    expect(ok(await wait)).toMatchObject({ results: [{ failure: expect.stringContaining("missing_program") }] });
+    expect(ports.steered).toEqual([]);
+  });
+
+  it("never promises a resume without confirmation for the same chat and turn", async () => {
+    const job = await worker();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const reset = Date.now() + 60_000;
+      service.onTurnTerminal({ ...job, status: "failed", failure: { message: "Usage limit", limitResetsAt: reset } });
+      service.onLimitWait("s", job.turnId, reset);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(ports.steered).toHaveLength(1);
+      expect(ports.steered[0]!.text).not.toContain("automatically");
+      expect(ports.steered[0]!.text).toContain("Do not retry");
+      expect(localFollowersOf(job.chatId)).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("reports failed setup even though no turn started", async () => {
+    vi.spyOn(ports as LocalOrchestrationPorts, "workspaceReadiness").mockResolvedValue("setup_failed");
+    ok(await call(parent, "workspace.create", { repo: "current", chat: { message: "work", notify: true } }));
+    expect(ports.started).toHaveLength(0);
+    expect(ports.steered[0]?.presentation?.localNote).toMatchObject({ status: "start_failed", reason: "Workspace setup failed" });
+  });
+
+  it.each(["message.send", "chat.create"])("reports a late %s launch failure once, without linking a removed tab", async command => {
+    const args = { ...(command === "message.send" && { chat: "s" }), message: "work", notify: true };
+    const failed = { kind: "failed", message: "Please sign in", code: "UNAVAILABLE", failureKind: "auth-required" } as const;
+    ports.startOutcome = () => failed;
+    expect((await call(parent, command, args, "fast")).ok).toBe(false);
+    expect(ports.steered).toHaveLength(0);
+    let finish!: () => void;
+    ports.startTurn = () => new Promise(resolve => { finish = () => resolve(failed); });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const request = call(parent, command, args, "slow");
+      await vi.advanceTimersByTimeAsync(6000);
+      ok(await request);
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ports.steered).toHaveLength(1);
+      const note = ports.steered[0]!;
+      expect(note.presentation?.localNote).toMatchObject({ status: "start_failed", failureKind: "sign_in", reason: "Please sign in" });
+      if (command === "chat.create") {
+        expect(note.text).not.toContain("://chat/");
+        expect(note.presentation?.localNote?.link).toBe("");
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["idle", "stopped", "foreign"])("keeps a late launch refusal through tab deletion until the busy lead is %s", async action => {
+    const start = ports.startTurn;
+    let fail!: () => void;
+    ports.startTurn = input => input.chatId === "p" ? start(input) : new Promise(resolve => {
+      fail = () => resolve({ kind: "failed", code: "UNAVAILABLE", failureKind: "auth-required", message: "Please sign in" });
+    });
+    const remove = ports.removeChat;
+    ports.removeChat = async id => { deleteChatRowsFor(id); await remove(id); };
+    const steer = vi.spyOn(ports, "steer").mockResolvedValue({ kind: "not_delivered", reason: "Busy" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const request = worker();
+      await vi.advanceTimersByTimeAsync(6000);
+      const { chatId } = await request;
+      fail();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(steer).toHaveBeenCalledOnce();
+      expect(ports.removed).toContain(chatId);
+      if (action === "stopped") service.onHumanStop("p");
+      if (action === "foreign") ports.upsertChat(chat("p", WS_ORG));
+      ports.setLive("p", null);
+      service.onTurnTerminal({ chatId: "p", turnId: "turn-p", status: "completed" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ports.started).toHaveLength(action === "idle" ? 1 : 0);
+      if (action === "idle") {
+        expect(ports.started[0]?.presentation?.localNote).toMatchObject({ chatId, link: "", reason: "Please sign in" });
+        expect(ports.started[0]?.text).not.toContain("://chat/");
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("gives the active wait the answer without also steering the lead", async () => {
+    const job = await worker();
+    const waiting = call(parent, "chat.wait", { targets: [{ chat: job.chatId }], until: "done" });
+    await new Promise(resolve => setImmediate(resolve));
+    ports.setLive(job.chatId, null);
+    service.onTurnTerminal({ ...job, status: "completed" });
+    expect(ok(await waiting)).toMatchObject({ timedOut: false });
+    expect(ports.steered).toHaveLength(0);
+  });
+
+  it("defers the real outcomes when shutdown overlaps a limit decision and terminal callbacks", async () => {
+    const limited = await worker(), finished = await worker(), failed = await worker();
+    ports.setLive("p", null);
+    ports.started.length = 0;
+    service.onTurnTerminal({ ...limited, status: "failed", failure: { kind: "rate-limited", message: "Usage limit", limitResetsAt: Date.now() + 60_000 } });
+    service.close();
+    service.onTurnTerminal({ ...finished, status: "completed" });
+    service.onTurnTerminal({ ...failed, status: "failed", failure: { message: "Please sign in" } });
+    expect(ports.started).toHaveLength(0);
+    const restarted = new LocalOrchestrationService(ports);
+    await restarted.onChatOpened("p");
+    expect(ports.started).toHaveLength(1);
+    const batch = ports.started[0]!;
+    expect(batch.text).not.toContain("Zeros closed");
+    expect(batch.text).toContain("Usage limit");
+    expect(batch.text).toContain("completed");
+    expect(batch.text).toContain("Please sign in");
+    const note = batch.presentation!.localNote!;
+    expect([note, ...note.alsoStopped!]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ chatId: limited.chatId, status: "failed", reason: "Usage limit" }),
+      expect.objectContaining({ chatId: finished.chatId, status: "completed" }),
+      expect.objectContaining({ chatId: failed.chatId, status: "failed", reason: "Please sign in" }),
+    ]));
+  });
+
+  it("defers the reported failure during shutdown without starting the lead", async () => {
+    const job = await worker();
+    ports.setLive("p", null);
+    ports.started.length = 0;
+    service.close();
+    service.onTurnTerminal({ ...job, status: "failed", failure: { message: "Transport closed" } });
+    expect(ports.started).toHaveLength(0);
+    const restarted = new LocalOrchestrationService(ports);
+    await restarted.onChatOpened("p");
+    expect(ports.started[0]?.presentation?.localNote).toMatchObject({ status: "failed", reason: "Transport closed" });
+  });
+
+  it.each(["open", "send", "stop"])("queues three interruptions across restart until %s", async action => {
+    const jobs = [await worker(), await worker(), await worker()];
+    ports.setLive("p", null);
+    ports.started.length = 0;
+    for (const job of jobs) service.onTurnInterrupted(job);
+    expect(ports.started).toHaveLength(0);
+    const restarted = new LocalOrchestrationService(ports);
+    if (action === "stop") restarted.onHumanStop("p");
+    let prompt;
+    if (action === "send") {
+      ports.setLive("p", "human");
+      restarted.onUserMessagePersisted({ chatId: "p", messageId: "human", text: "hello", human: true });
+      prompt = restarted.interruptionsForPrompt("p");
+      expect(prompt?.presentation.localNote.alsoStopped).toHaveLength(2);
+    } else await restarted.onChatOpened("p");
+    await new Promise(resolve => setImmediate(resolve));
+    const expected = action === "stop" ? 0 : 1;
+    expect(ports.started).toHaveLength(action === "open" ? 1 : 0);
+    await restarted.onChatOpened("p");
+    await new Promise(resolve => setImmediate(resolve));
+    const sent = [...ports.steered, ...ports.started, ...(prompt ? [prompt] : [])];
+    expect(sent).toHaveLength(expected);
+    if (expected) for (const job of jobs) expect(sent[0]!.text).toContain(job.chatId);
+  });
+
   it("returns when the awaited turn ends", async () => {
     const created = ok<{ chatId: string; turnId: string }>(await call(parent, "chat.create", { message: "work" }));
     const waiting = call(parent, "chat.wait", { targets: [{ chat: created.chatId }], until: "done", timeoutMs: 5_000 });
@@ -712,6 +987,29 @@ describe("Local CLI waiting and following", () => {
 
   it("refuses to wait for itself", async () => {
     expect(code(await call(parent, "chat.wait", { targets: [{ chat: "p" }], timeoutMs: 10 }))).toBe("USAGE");
+  });
+
+  it.each(["ordinary", "side"])("keeps alerts for a person's followed %s chat", async kind => {
+    if (kind === "side") insertLocalLink({ chatId: "s", parentChatId: "p" });
+    ok(await call(parent, "chat.follow", { chat: "s" }));
+    expect(localFollowersOf("s")).toMatchObject([{ followerChatId: "p" }]);
+    expect(service.reportsToAgent("s", "done", "turn")).toBe(false);
+    expect(service.reportsToAgent("s", "question")).toBe(false);
+    expect(service.localAlertHints("s", "done", "turn")).toEqual({});
+  });
+
+  it("marks an agent-started chat for grouping even without a follower", async () => {
+    const { chatId, turnId } = ok<{ chatId: string; turnId: string }>(await call(parent, "chat.create", { message: "work", notify: false }));
+    expect(service.localAlertHints(chatId, "done", turnId)).toEqual({ agentStarted: true });
+  });
+
+  it("reports only the followed turn to an eligible agent", async () => {
+    const { chatId, turnId } = ok<{ chatId: string; turnId: string }>(await call(parent, "chat.create", { message: "work", notify: true }));
+    expect(service.reportsToAgent(chatId, "done", turnId)).toBe(true);
+    expect(service.reportsToAgent(chatId, "question")).toBe(true);
+    expect(service.reportsToAgent(chatId, "done", "later")).toBe(false);
+    ports.upsertChat({ ...ports.chats.get("p")!, archived: true });
+    expect(service.reportsToAgent(chatId, "done", turnId)).toBe(false);
   });
 
   it("notifies a follower once when a followed turn ends, steering it while it works", async () => {
@@ -888,6 +1186,17 @@ describe("Local CLI cards", () => {
     ports.cards.push({ id: "perm-1", type: "permission", chatId: "c", executionId: "exec-c", agentId: "claude", permission: request });
   }
 
+  it("does not approve a plan restoring an unknown mode", async () => {
+    childWithCard({ lastModeId: "plan", prePlanModeId: "future" }, planRequest("exec-c"));
+    expect(code(await call(parent, "card.answer", { card: "perm:perm-1", option: "allow" }))).toBe("MODE_FORBIDS");
+    expect(ports.answers).toHaveLength(0);
+  });
+
+  it("refuses approvals when the target level is unknown", async () => {
+    childWithCard({ lastModeId: "future" });
+    expect(code(await call(parent, "card.answer", { card: "perm:perm-1", option: "allow" }))).toBe("MODE_FORBIDS");
+  });
+
   it("lets an Auto caller approve a card of a chat at its level, and records who did", async () => {
     childWithCard({ lastModeId: "auto" });
     const answered = ok<{ answered: string }>(await call(parent, "card.answer", { card: "perm:perm-1", option: "allow" }));
@@ -1012,6 +1321,7 @@ describe("Local CLI workspaces", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(ports.started.at(-1)).toMatchObject({ chatId: result.chat.chatId, agentId: "codex" });
     expect(ports.started.at(-1)!.text).toMatch(/\n\nFix the parser$/);
+    expect(ports.started.at(-1)!.presentation).toMatchObject({ waitedForSetup: true });
     expect(ports.chats.get(result.chat.chatId)).toMatchObject({ agentId: "codex", lastModeId: "auto-edit" });
   });
 });
@@ -1805,6 +2115,19 @@ describe("work for another computer", () => {
     service.onUserMessagePersisted({ chatId: "p", messageId: "m", text: "Test this on the server", human: true });
   });
 
+  it("allows reads but sends nothing to another computer when the live mode becomes unknown", async () => {
+    ok(await tool("session.create", input, "first"));
+    elsewhere.send.mockClear();
+    ports.setLive("p", "turn-p", "future");
+    ok(await tool("computer.list"));
+    ok(await tool("session.status", { sessionId: remote }));
+    expect(code(await tool("session.create", input, "second"))).toBe("MODE_FORBIDS");
+    expect(code(await tool("message.send", { sessionId: remote, text: "again" }, "third"))).toBe("MODE_FORBIDS");
+    expect(code(await tool("session.cancel", { sessionId: remote }))).toBe("MODE_FORBIDS");
+    expect(elsewhere.send).not.toHaveBeenCalled();
+    expect(elsewhere.stop).not.toHaveBeenCalled();
+  });
+
   it("leaves one line in the engine's log for a fault that nobody foresaw, without its words, and none for a refusal", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     onTestFinished(() => { log.mockRestore(); });
@@ -2559,7 +2882,7 @@ describe("project Drive through Local chat admission", () => {
     fs.mkdirSync(workspace);
     fs.mkdirSync(path.join(root, "data/.appdata"), { recursive: true });
     setStateRootForTesting(path.join(root, "data"));
-    vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+    setDrivePlatform("darwin");
     upsertRepoByRoot({ repoRoot: workspace });
     ports.projects = [project("one", workspace, "one")];
     ports.upsertChat(chat("p", workspace));
@@ -2627,7 +2950,7 @@ describe("project Drive through Local chat admission", () => {
     expect(code(await call({ ...parent, chatId: "x" }, "drive.list"))).toBeTruthy();
     expect(code(await call(parent, "drive.list", { workspace: "ws_b" }))).toBe("USAGE");
     expect(code(await call({ ...parent, chatId: "o" }, "drive.list"))).toBe("NOT_LOCAL");
-    vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+    setDrivePlatform("linux");
     expect(code(await call(parent, "drive.list"))).toBe("USAGE");
   });
   it("keeps refused content out of results and never follows an outside source", async () => {

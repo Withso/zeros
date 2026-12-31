@@ -7,6 +7,7 @@ import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
 import {HttpError} from "./authz.js";
 import { DatabaseAcquireTimeoutError } from "./db.js";
 
+import * as auth from "./auth.js";
 import { createApp, type CreateAppDependencies } from "./app.js";
 import { loadConfig, type Config, type GithubBackendConfig } from "./config.js";
 import { configureControlPlaneTracing, shutdownControlPlaneTracing } from "./tracing.js";
@@ -848,6 +849,39 @@ describe("app assembly — request body limits", () => {
     expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
   });
 
+  const prompts = "/v1/cloud-v2/workspaces/11111111-1111-4111-8111-111111111111/prompts";
+
+  it("requires sign-in before reading a large cloud prompt", async () => {
+    const request = new Request(`https://api.example.test${prompts}`, { method: "POST", body });
+    expect((await app.request(request)).status).toBe(401);
+    expect(request.bodyUsed).toBe(false);
+  });
+
+  it("admits signed-in sends through 8 MiB and rejects larger prompts before enqueue", async () => {
+    const enqueue = vi.fn(async () => ({ receipt: {}, replay: false }));
+    const store = { promptContext: vi.fn(), prompts: { enqueue } };
+    const cloudV2 = { routes: { store, promptOutbox: true, computers: {}, bridgeBaseUrl: "wss://api.example.test" },
+      workers: { store: {} }, proxy: { store: {}, logins: vi.fn() } };
+    const signIn = vi.spyOn(auth, "createAuthMiddleware").mockReturnValueOnce(async (c, next) => {
+      c.set("user", { id: "user" } as never);
+      await next();
+    });
+    const signedIn = createApp(config(null), pool, emailConfig as never, { cloudV2 } as unknown as CreateAppDependencies);
+    signIn.mockRestore();
+    const send = (text: string) => JSON.stringify({ chatId: "chat", userMessageId: "message", agentId: "codex",
+      startedAt: 1, prompt: [{ type: "text", text }] });
+    const limit = send("x".repeat(8 * 1024 * 1024 - send("").length));
+    expect((await signedIn.request(`${prompts}?lastStop=none`, { method: "POST", body: limit })).status).toBe(201);
+    expect((await signedIn.request(prompts, { method: "POST", body: limit + " " })).status).toBe(413);
+    expect(enqueue).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the default ceiling for Stop, other methods and neighboring paths", async () => {
+    for (const [method, path] of [["POST", `${prompts}/stop`], ["PUT", prompts], ["POST", `${prompts}/`], ["POST", `${prompts}-other`]] as const) {
+      expect((await app.request(path, { method, body })).status).toBe(413);
+    }
+  });
+
   it("keeps the 256 KiB ceiling on ordinary API routes", async () => {
     const response = await app.request("/v1/teams", {
       method: "POST",
@@ -858,7 +892,7 @@ describe("app assembly — request body limits", () => {
   });
 });
 
-it.each([false, true])("keeps remote agent sign-in out of every non-preview with plans %s", organizationPlans => {
+it("keeps remote agent sign-in out of every non-preview", () => {
   const local = { owner: "dev", runId: "local" };
   const hosted = { ...local, generation: "1", sourceSha256: "a".repeat(64), workerInputsSha256: "b".repeat(64) };
   const cloudAgentCredentials = { settingsSecretKeyV1: Buffer.alloc(32, 7).toString("base64url") };
@@ -868,7 +902,7 @@ it.each([false, true])("keeps remote agent sign-in out of every non-preview with
     { deploymentChannel: "development", development: local },
     { deploymentChannel: "development", development: hosted },
   ] as const) {
-    const app = createApp({ ...config(null), ...environment, organizationPlans, cloudAgentCredentials }, pool, emailConfig as never);
+    const app = createApp({ ...config(null), ...environment, cloudAgentCredentials }, pool, emailConfig as never);
     expect(app.routes.filter(route => route.path.startsWith("/v1/remote-agent/"))).toEqual([]);
   }
 });

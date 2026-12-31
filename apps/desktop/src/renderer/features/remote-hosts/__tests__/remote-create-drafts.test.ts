@@ -46,6 +46,46 @@ describe("remote Create drafts", () => {
     expect(new RemoteCreateDrafts(storage).get(web)).toEqual({ text: "Fix it" });
   });
 
+  it("keeps the text and gives up the files of an account that left this Mac, also on disk", () => {
+    const disk = new Map<string, string>(), storage = { getItem: (key: string) => disk.get(key) ?? null, setItem: (key: string, value: string) => { disk.set(key, value); } };
+    const file = (n: number) => ({ attachmentId: `00000000-0000-4000-8000-00000000000${n}`, name: "shot.png", mimeType: "image/png", size: 3, sourceRecoveryId: `source-${n}` });
+    const drafts = new RemoteCreateDrafts(storage), choice = { agent: "codex", modelId: null };
+    drafts.set(scope("a", "mac1", "web"), { text: "Look at this", files: [file(1)], choice });
+    drafts.set(scope("a", "mac2", null), { text: "", files: [file(2)] });
+    drafts.move(scope("a", "mac1", null), "chat", [file(3)]);
+    drafts.set(scope("a", "mac1", "docs"), { text: "Words alone" });
+    drafts.set(scope("b", "mac1", "web"), { text: "Theirs", files: [file(4)] });
+    expect(drafts.dropFiles(account => account === "c")).toEqual([]);
+    expect(drafts.dropFiles(account => account === "a")).toEqual(["source-1", "source-2", "source-3"]);
+    for (const now of [drafts, new RemoteCreateDrafts(storage)]) {
+      expect(now.get(scope("a", "mac1", "web"))).toEqual({ text: "Look at this", choice });
+      expect(now.get(scope("a", "mac1", "docs"))).toEqual({ text: "Words alone" });
+      expect(now.get(scope("b", "mac1", "web"))).toEqual({ text: "Theirs", files: [file(4)] });
+      expect(now.size()).toBe(3);
+    }
+    drafts.flush();
+  });
+
+  it("drops them when main says who left: one that signed out, or everyone who isn't signed in", async () => {
+    const heard = new Map<string, (payload: unknown) => void>(), discarded: string[][] = [];
+    vi.resetModules();
+    vi.doMock("../../../platform/runtime", async original => ({ ...await original<object>(), nativeListen: async (name: string, handler: (payload: unknown) => void) => { heard.set(name, handler); return () => {}; } }));
+    vi.doMock("../../agent/attachment-sources", () => ({ discardAttachmentSources: async (ids: string[]) => { discarded.push(ids); } }));
+    try {
+      const { createDrafts } = await import("../remote-create-drafts"), files = (id: string) => [{ attachmentId: "00000000-0000-4000-8000-000000000001", name: "shot.png", mimeType: "image/png", size: 3, sourceRecoveryId: id }];
+      for (const account of ["a", "b", "c"]) createDrafts.set(scope(account, "mac1", "web"), { text: account, files: files(account) });
+      heard.get("message-files-left")!({ signedOut: "a" });
+      expect(createDrafts.all().map(draft => !!draft.files)).toEqual([false, true, true]);
+      heard.get("message-files-left")!({ held: ["c", "d"] });
+      expect(createDrafts.all().map(draft => !!draft.files)).toEqual([false, false, true]);
+      expect(discarded).toEqual([["a"], ["b"]]);
+    } finally {
+      vi.doUnmock("../../../platform/runtime");
+      vi.doUnmock("../../agent/attachment-sources");
+      vi.resetModules();
+    }
+  });
+
   it("has the text again after a restart, until its Mac is forgotten", () => {
     vi.useFakeTimers();
     const disk = new Map<string, string>(), storage = { getItem: (key: string) => disk.get(key) ?? null, setItem: vi.fn((key: string, value: string) => { disk.set(key, value); }) };

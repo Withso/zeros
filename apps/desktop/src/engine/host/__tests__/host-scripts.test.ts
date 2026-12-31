@@ -132,6 +132,18 @@ it("runs every line of a script, with its quotes, and says how it ended", async 
   }
 }, 60_000);
 
+it.runIf(process.platform === "linux")("runs Setup and Run with the score of other work, so that the host outlives them", async () => {
+  const w = await world(), score = String(Math.max(800, Number(readFileSync("/proc/self/oom_score_adj", "utf8"))));
+  await w.permit();
+  const command = JSON.stringify("cat /proc/self/oom_score_adj");
+  w.settings(`[scripts]\nsetup=${command}\n[[scripts.run_actions]]\nid="run"\nname="Run"\ncommand=${command}\n`);
+  for (const [op, read] of [["workspace.rerunSetup", "workspace.setupInfo"], ["workspace.startRun", "workspace.runLog"]] as const) {
+    const run = w.start("arun", op);
+    expect(await run.send()).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect(JSON.stringify(await w.read("arun", read, w.id, { operationId: run.operationId, ...(op === "workspace.startRun" && { actionId: "run" }) }))).toContain(`"log":"${score}\\n"`), wait);
+  }
+}, 60_000);
+
 // Node puts a path in quotation marks only where it has a space, and Git's has none where somebody installed it for their account alone.
 it.runIf(process.platform === "win32")("starts Git's shell at a path without a space too", async () => {
   const short = spawnSync("cmd.exe", ["/d", "/s", "/c", '"for %I in ("%ProgramFiles%") do @echo %~sI"'], { encoding: "utf8", windowsVerbatimArguments: true }).stdout.trim();

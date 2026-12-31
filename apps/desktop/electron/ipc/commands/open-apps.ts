@@ -47,9 +47,9 @@ const OPEN_APPS: OpenAppSpec[] = [
   },
   {
     id: "cursor",
-    name: "Cursor",
+    name: "Grok Build",
     kind: "ide",
-    bundleNames: ["Cursor.app"],
+    bundleNames: ["Grok Build.app", "Cursor.app"],
     bundleIds: ["com.todesktop.230313mzl4w4u92"],
   },
   {

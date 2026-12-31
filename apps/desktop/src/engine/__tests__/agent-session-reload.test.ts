@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "./drive-platform";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -55,6 +56,7 @@ interface TestEngineInternals {
   ): void;
   router: MessageRouter;
   agents: {
+    setupNotice(session: string, turn: string): string;
     cancel(agentId: string, sessionId: string): Promise<void>;
     confirmGoOn(caller: { agentId: string; executionId: string }, title: string, signal: AbortSignal): Promise<boolean>;
     setMode(agentId: string, sessionId: string, modeId: string): Promise<void>;
@@ -87,7 +89,7 @@ interface TestEngineInternals {
     string,
     { agentId: string; request: RequestPermissionRequest }
   >;
-  workspace: { resolveCwd: (workspaceId: string) => string };
+  workspace: { pendingSetup: Map<string, import("../git/setup-runner").PendingSetup>; resolveCwd: (workspaceId: string) => string };
   pty: { isWithinAllowed: (dir: string) => boolean };
   agentSpawnOpts(
     message: unknown,
@@ -407,6 +409,32 @@ describe("agent session continuity across a local renderer reload", () => {
       closeZerosDb();
       setZerosDbPathForTesting(null);
       fs.rmSync(dbDir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks the chat's first stored prompt at delivery without changing it or replaying the setup note", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-setup-chat-"));
+    setZerosDbPathForTesting(path.join(root, "zeros.db"));
+    try {
+      upsertChat(persistedChat("new-chat", { folder: root }));
+      const state = internals(new ZerosEngine({ root, port: 29_904 }));
+      state.workspace.pendingSetup.set("new-workspace", { automatic: { command: "make deps" }, requests: 0 });
+      const send = (session: string, turnId: string) => {
+        state.sessionChat.set(session, "new-chat");
+        state.sessionWorkspace.set(session, "new-workspace");
+        state.activePromptContexts.set(session, { sessionId: session, chatId: "new-chat", turnId, agentId: "cursor",
+          startedAt: 1, lastActivityAt: 1, promptId: turnId });
+        state.persistUserPrompt(session, [{ type: "text", text: "run tests" }], undefined, turnId);
+        return state.agents.setupNotice(session, turnId);
+      };
+      expect(send("first", "one")).toContain("about to start");
+      expect(send("reconnected", "two")).toBe("");
+      const rows = windowChatMessages("new-chat", 10);
+      expect(rows.map(row => JSON.parse(row.payload).text)).toEqual(["run tests", "run tests"]);
+    } finally {
+      closeZerosDb();
+      setZerosDbPathForTesting(null);
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -2127,6 +2155,7 @@ describe("in-flight prompt staleness", () => {
   });
 
   it("a late settle from a released ghost leaves the live turn's state alone", async () => {
+    setDrivePlatform("darwin");
     const engine = new ZerosEngine({ root: process.cwd(), port: 29_889 });
     const state = internals(engine);
     const { client } = testClient();
@@ -2159,7 +2188,7 @@ describe("in-flight prompt staleness", () => {
       } as EngineMessage,
       client,
     );
-    await Promise.resolve();
+    await vi.waitFor(() => expect(state.agents.prompt).toHaveBeenCalledOnce());
     state.activePromptContexts.set("session-1", replacement);
     state.promptSessions.add("session-1");
     state.pendingPermissionRequests.set("permission-live", {

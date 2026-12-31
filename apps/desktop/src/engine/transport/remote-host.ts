@@ -65,6 +65,7 @@ import {
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
+import { PreviewAppFrameSchema, type PreviewHostFrame } from "@zeros/protocol/remote-previews";
 import type { HostAdapter, HostEventRouting, HostResult, RemoteHostEvent } from "../host/adapter";
 import { groupWriteIsPrivate } from "../host/private-group";
 import { principalOf, type ControllerAuthority } from "../host/controllers";
@@ -82,7 +83,7 @@ export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
  * What a session may negotiate with `session.capabilities` on this host: `relay-recovery` only with a Relay that issues
  * recovery passes, `repository-preparation` only for a controller that may bring repositories to it.
  */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus", "question-notes"]);
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus", "question-notes", "interruptions"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -96,6 +97,14 @@ const MAX_IN_FLIGHT = 32;
 const CONTROL_RESERVE = 2;
 /** A controller that stops reading is dropped rather than buffered without bound. */
 const MAX_QUEUED_WRITE_BYTES = 2 * MAX_BRIDGE_FRAME_BYTES;
+/** With this much on its way to one app, its pages wait: what a chat says there stands behind no more of them. Half of what the Relay carries unconfirmed. */
+const PREVIEW_QUEUED_BYTES = 128 * 1024;
+/** With this much on its way out of this computer to everybody together, all pages wait: a chat of whoever loads nothing goes
+ * the same way. More than one full record, so that the line stays in use while the Relay's answer to the last one is on its way. */
+const PREVIEW_SHARED_BYTES = 96 * 1024;
+/** Whether pages may send more on this line now. */
+export const previewRoom = ({ onTheWay, shared = 0, writableLength }: Pick<ControlEndpoint, "onTheWay" | "shared" | "writableLength">) =>
+  (onTheWay ?? writableLength) < PREVIEW_QUEUED_BYTES && shared < PREVIEW_SHARED_BYTES;
 /** How many times a snapshot is prepared again when membership moved before its capture. */
 const SNAPSHOT_ATTEMPTS = 4;
 /** How long an ended session's last frame may take to flush before its socket is destroyed. */
@@ -145,6 +154,7 @@ const ControllerFrameSchema = z.discriminatedUnion("type", [
    * delivered twice.
    */
   z.object({ type: z.literal("snapshot"), id: requestId }).strict(),
+  PreviewAppFrameSchema,
 ]);
 type ControllerFrame = z.infer<typeof ControllerFrameSchema>;
 
@@ -266,7 +276,7 @@ export interface RemoteHostTransportDeps {
   /** First admitted session and last disconnect of each device. */
   connectionChanged?(controllerId: string, connected: boolean): void;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "relaySlow" | "viewsChanged" | "supportsAuthority" | "eventAllowed" | "promptRecipient" | "keepsApprovals" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "relaySlow" | "viewsChanged" | "supportsAuthority" | "eventAllowed" | "promptRecipient" | "keepsApprovals" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts" | "openPreviews" | "relayed">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -319,6 +329,10 @@ type Stream = { grantEpoch: number; next: number; entries: Entry[] };
 
 interface ControlEndpoint {
   readonly writableLength: number;
+  /** With what the other side hasn't confirmed yet. */
+  readonly onTheWay?: number;
+  /** On a connection that carries several lines: what waits here to leave on all of them. */
+  readonly shared?: number;
   readonly writableEnded: boolean;
   readonly destroyed: boolean;
   write(frame: Buffer): void;
@@ -338,6 +352,8 @@ const destinationOf = (request: ControllerFrame): unknown =>
  * authenticates devices and supplies the channel-bound termination proof. */
 export interface ControllerSessionHost {
   relaySlow?(slow: boolean): void;
+  /** One more record of so many bytes went over the Relay. */
+  relayed?(bytes: number): void;
   hostId: string;
   profileId: string;
   bootId: string;
@@ -361,6 +377,8 @@ type Session = {
   history?: StoredChatHistory;
   /** Set while this app carries work for agents here. */
   handouts?: ReturnType<NonNullable<HostAdapter["openHandouts"]>>;
+  /** Set once this app asked to open pages that run here. */
+  previews?: ReturnType<NonNullable<HostAdapter["openPreviews"]>>;
   socket: Endpoint;
   principal: RemotePrincipal;
   /** The version this connection negotiated: the fixture hello's, or the signed device-key challenge's. */
@@ -396,6 +414,7 @@ type Session = {
   permissionOptions?: boolean;
   /** Negotiated `chat-rewinds`. */
   chatRewinds?: boolean;
+  interruptions?: boolean;
   chatFocus?: boolean;
   focused?: Set<string>;
   deferred?: Map<string, string>;
@@ -524,6 +543,7 @@ export class RemoteHostTransport {
             this.dailySlow = slow;
             if (!this.monthly) this.chatShare();
           },
+          relayed: bytes => this.deps.adapter.relayed?.(bytes),
           admitted: (socket, principal, accessEnded) => {
             if (!this.admitting || socket.destroyed || principal.hostId !== hostId || principal.profileId !== profileId ||
                 !remoteGrantStanding(this.deps.authority.grant(principal.controllerId), principal, this.now()).ok)
@@ -908,6 +928,8 @@ export class RemoteHostTransport {
     session.history = undefined;
     session.handouts?.close();
     session.handouts = undefined;
+    session.previews?.close();
+    session.previews = undefined;
     if (session.expiryTimer) clearTimeout(session.expiryTimer);
     session.expiryTimer = null;
     const set = this.sessions.get(session.principal.controllerId);
@@ -930,7 +952,9 @@ export class RemoteHostTransport {
     // A frame outside the protocol, an administration request included, ends the connection.
     const urgent = parsed.success && (parsed.data.type === "answer" ||
       (parsed.data.type === "operate" && (parsed.data.request as { operation?: string } | null)?.operation === "AGENT_CANCEL"));
-    if (!this.admitting || !parsed.success || session.inFlight >= MAX_IN_FLIGHT + (urgent ? CONTROL_RESERVE : 0)) {
+    // Bytes of pages are no requests: they take no request's place and wait for none.
+    const pages = parsed.success && parsed.data.type === "preview";
+    if (!this.admitting || !parsed.success || (!pages && session.inFlight >= MAX_IN_FLIGHT + (urgent ? CONTROL_RESERVE : 0))) {
       session.socket.destroy();
       return;
     }
@@ -939,6 +963,12 @@ export class RemoteHostTransport {
       return;
     }
     const request = parsed.data;
+    if (request.type === "preview") {
+      // An app that never asked to open any says nothing of them.
+      if (session.previews) session.previews.take(request.parts);
+      else session.socket.destroy();
+      return;
+    }
     if (performance.now() < this.pausedUntil) {
       this.send(session, { type: "result", id: request.id, result: { ok: false, reason: "not-available" } });
       return;
@@ -1007,7 +1037,7 @@ export class RemoteHostTransport {
   }
 
   /** Every request reaches the host adapter, which authorizes it again; the session's principal is the authenticated one. */
-  private async route(session: Session, request: Exclude<ControllerFrame, { type: "resume" | "snapshot" | "chat-focus" }>): Promise<HostResult> {
+  private async route(session: Session, request: Exclude<ControllerFrame, { type: "resume" | "snapshot" | "chat-focus" | "preview" }>): Promise<HostResult> {
     if (this.transfers && "writeControl" in session.socket && (request.type === "operate" || request.type === "read")) {
       const call = request.request as { operation?: string; params?: { maxBytes?: number; encoding?: string } } | null;
       const upload = request.type === "operate" && (call?.operation === "checkout.upload" || call?.operation === "chats.attach");
@@ -1058,7 +1088,7 @@ export class RemoteHostTransport {
             const principal = session.principal;
             const stream = this.stream(principal.controllerId, principal.grantEpoch);
             this.send(session, { type: "event", cursor: this.cursor(principal, stream.next++), event });
-          });
+          }, session.agentSessions && session.interruptions);
           session.history?.focus(session.focused);
           if (this.monthly) session.history?.pace(this.monthly);
         }
@@ -1068,6 +1098,15 @@ export class RemoteHostTransport {
             if (!session.ended && session.live && this.standing(session)) this.send(session, frame);
           });
           return Promise.resolve(session.handouts?.read(request.request) ?? { ok: false, reason: "not-available" });
+        }
+        if (!refused && session.live && name === "previews.open") {
+          // As with handouts, only an app that asks hears of them.
+          session.previews ??= this.deps.adapter.openPreviews?.(session.principal, {
+            send: parts => { if (session.live && this.standing(session)) this.send(session, { type: "preview", parts } satisfies PreviewHostFrame); },
+            room: () => previewRoom(session.socket),
+            relayed: "writeControl" in session.socket,
+          });
+          return Promise.resolve(session.previews?.read(request.request) ?? { ok: false, reason: "not-available" });
         }
         if (refused) return refused;
         const pace = name === "PTY_LIST" && "writeControl" in session.socket ? this.transfers : undefined;
@@ -1082,7 +1121,7 @@ export class RemoteHostTransport {
               if (!this.admitting || session.ended || session.socket.destroyed || !this.standing(session)) return { ok: false, reason: "not-available" };
             }
           }
-          return readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority, session.agentModes);
+          return readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority, session.agentModes, session.interruptions);
         } finally { sent?.(); }
       }
       case "answer":
@@ -1145,7 +1184,7 @@ export class RemoteHostTransport {
             ok: true,
             result: {
               bootId: this.deps.bootId, cursor: this.cursor(principal, last),
-              ...snapshotForSession((requestsForSession(captured, this.requestForms(session)) as { result: object }).result, session.structuredRefusals, session.agentSessions, session.authority, session.focused),
+              ...snapshotForSession((requestsForSession(captured, this.requestForms(session)) as { result: object }).result, session.structuredRefusals, session.agentSessions, session.authority, session.focused, session.interruptions),
             },
           },
         });
@@ -1198,6 +1237,7 @@ export class RemoteHostTransport {
     session.agentModes ||= accepted.includes("agent-modes");
     session.permissionOptions ||= accepted.includes("permission-options");
     session.chatFocus ||= accepted.includes("chat-focus");
+    session.interruptions ||= accepted.includes("interruptions");
     session.chatRewinds ||= accepted.includes("chat-rewinds");
     return { ok: true, result: { accepted } };
   }
@@ -1338,6 +1378,7 @@ export class RemoteHostTransport {
     if (isPrompt(entry.scope) && "writeControl" in session.socket &&
       !this.send(session, { type: "prompt-pending" }, true)) return false;
     // An event this session's version has no form for is skipped like one it can't see.
+    if (entry.routing.interruptionOnly && !(session.agentSessions && session.interruptions)) return false;
     const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions, session.authority, this.requestForms(session));
     if (!event) return false;
     // On a slow line the host records the whole batch before its final marker.
@@ -1389,8 +1430,8 @@ export class RemoteHostTransport {
     return open.length ? open.some(session => session.questions) : null;
   }
 
-  private requestForms({ principal, publishRequests, questions, permissionOptions, chatRewinds }: Session): RequestForms {
-    return { publishRequests, questions, chatRewinds, permissionOptions: workspaceId => !!permissionOptions && this.deps.adapter.keepsApprovals?.(principal, workspaceId) === true };
+  private requestForms({ principal, publishRequests, questions, permissionOptions, chatRewinds, interruptions }: Session): RequestForms {
+    return { publishRequests, questions, chatRewinds, interruptions, permissionOptions: workspaceId => !!permissionOptions && this.deps.adapter.keepsApprovals?.(principal, workspaceId) === true };
   }
 
   private prepares(session: Session): boolean {

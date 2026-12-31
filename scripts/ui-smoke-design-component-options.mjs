@@ -163,8 +163,11 @@ export async function runDesignComponentOptionsSmoke({ page, check }) {
   after = await once("switch", () => section.getByRole("switch", { name: "Toolbar" }).click());
   check("the switch writes once", after.includes('label="Toolbar" default="false"'));
   await expect.poll(() => frame().locator(".toolbar").count()).toBe(0);
-  after = await once("choice", () => section.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Plan" }).click());
-  check("a choice in the row writes once", after.includes('choices="ask plan" default="plan"'));
+  after = await once("choice", async () => {
+    await section.getByRole("button", { name: "Mode", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Plan" }).click();
+  });
+  check("a choice between two options writes once", after.includes('choices="ask plan" default="plan"'));
   after = await once("menu", async () => {
     await section.getByRole("button", { name: "Density" }).click();
     await page.getByRole("menuitemradio", { name: "Spacious" }).click();
@@ -184,7 +187,10 @@ export async function runDesignComponentOptionsSmoke({ page, check }) {
     await label.press("Enter");
   });
   check("text writes once", after.includes('label="Label" group="Send button" default="Go"'));
-  after = await once("easing type", () => section.getByRole("group", { name: "Easing" }).getByRole("radio", { name: "Spring" }).click());
+  after = await once("easing type", async () => {
+    await section.getByRole("button", { name: "Easing curve" }).click();
+    await page.getByRole("menuitemradio", { name: "Spring" }).click();
+  });
   check("an easing's type writes once", after.includes('label="Easing" default="spring(0.2) 150ms"'));
   const settleDuration = section.getByRole("group", { name: "Settle" }).getByRole("slider", { name: "Duration" });
   after = await once("easing duration", () => drag(settleDuration, 0.4, 0.6).then(() => {}));

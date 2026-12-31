@@ -1,5 +1,6 @@
 import { getWorkspaceMeta, SETUP_RESTORE_KEY } from "../git/state";
 import { resolveRepositorySetupCommand } from "../git/setup-hooks";
+import type { PendingSetup } from "../git/setup-runner";
 import { handleDrive } from "../drive/window";
 import { driveFolders } from "../drive/folders";
 import { TranscriptPage, readRowPart } from "./transcript-page";
@@ -11,6 +12,8 @@ import {
 } from "../db/chat-deletion";
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
 import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
+import type { AutoFix } from "../git/auto-fix";
+import type { WorkspacePullRequest } from "../git/pull-request-watch";
 import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
@@ -1900,6 +1903,24 @@ export class WorkspaceService {
   ): void {
     this.setupRunner = fn;
   }
+
+  readonly pendingSetup = new Map<string, PendingSetup>();
+
+  /** Counts a run as pending until the returned function is called: `command` for the one after creation, `cwd` for one by hand. */
+  holdSetup(workspaceId: string, run: { command: string | null } | { cwd: string }): () => void {
+    const pending: PendingSetup = this.pendingSetup.get(workspaceId) ?? { requests: 0 };
+    this.pendingSetup.set(workspaceId, pending);
+    if ("cwd" in run) {
+      pending.requests++;
+      pending.cwd = run.cwd;
+    } else pending.automatic = run;
+    return () => {
+      if ("cwd" in run) pending.requests--;
+      else pending.automatic = undefined;
+      if (!pending.requests && !pending.automatic) this.pendingSetup.delete(workspaceId);
+    };
+  }
+
   /** The engine's post-create submodule step (never rejects). Injected like
    *  the setup runner so create-from-branch shares the workspace.create order:
    *  submodules, then setup. */
@@ -2925,7 +2946,11 @@ export class WorkspaceService {
        * decides whether history changes; the engine retires its live context. */
       withConversationMutation?: ConversationBarrier;
       previewAdmission?: DesignCatalogAdmission;
-      configureDrive?: (enabled: boolean) => Promise<unknown>;
+      /** What the engine last read about each open pull request; this Mac's window only. */
+      pullRequestReadings?: (refresh: boolean) => WorkspacePullRequest[];
+      /** The Auto-fix switches; this Mac's window only. */
+      autoFix?: Pick<AutoFix, "list" | "set" | "again">;
+      setPullRequestOrganizations?: (organizationIds: readonly string[]) => void;
     } = {},
   ): Promise<unknown> {
     if (designReplyCarriesFrames(op) && !opts.designReplyShaped) {
@@ -2937,8 +2962,6 @@ export class WorkspaceService {
     const hostLocalResources = opts.hostLocalResources ?? !remote;
     if (op.startsWith("drive.")) {
       const local = !remote && hostLocalResources;
-      if (local && op === "drive.configure" && typeof params.enabled === "boolean" && opts.configureDrive)
-        return opts.configureDrive(params.enabled);
       return handleDrive(op, params, local);
     }
     const lifecycleMutationWorkspaceId = this.lifecycleMutationWorkspaceId(
@@ -3402,18 +3425,9 @@ export class WorkspaceService {
         const workspaceId = reqStr(params, "workspaceId");
         const ws = getWorkspaceById(workspaceId);
         const localRepoRoot = optStr(params, "repoRoot");
-        if (params.setupRestoreId !== undefined) {
-          const id = reqStr(params, "setupRestoreId");
-          if (!ws || ws.archivedAt != null || ws.setupState != null || this.restoreSetupStarts.has(workspaceId) ||
-              getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY) !== id) return { ok: false, hasCommand: false };
-          this.restoreSetupStarts.add(workspaceId);
-          try {
-            const started = await this.triggerWorkspaceSetup(ws, { setupRestoreId: id });
-            return { ok: started, hasCommand: started };
-          } finally {
-            this.restoreSetupStarts.delete(workspaceId);
-          }
-        }
+        const id = params.setupRestoreId === undefined ? undefined : reqStr(params, "setupRestoreId");
+        if (id !== undefined && (!ws || ws.archivedAt != null || ws.setupState != null || this.restoreSetupStarts.has(workspaceId) ||
+            getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY) !== id)) return { ok: false, hasCommand: false };
         if (remote && !ws) {
           throw new GitError({
             code: "REMOTE_RESTRICTED",
@@ -3427,10 +3441,17 @@ export class WorkspaceService {
             message: "Workspace not found.",
           });
         }
-        const started = ws
-          ? await this.triggerWorkspaceSetup(ws)
-          : await this.triggerLocalMainSetup(workspaceId, localRepoRoot!);
-        return { ok: started, hasCommand: started };
+        const settled = this.holdSetup(workspaceId, { cwd: ws?.path ?? localRepoRoot! });
+        if (id !== undefined) this.restoreSetupStarts.add(workspaceId);
+        try {
+          const started = ws
+            ? await this.triggerWorkspaceSetup(ws, { setupRestoreId: id })
+            : await this.triggerLocalMainSetup(workspaceId, localRepoRoot!);
+          return { ok: started, hasCommand: started };
+        } finally {
+          if (id !== undefined) this.restoreSetupStarts.delete(workspaceId);
+          settled();
+        }
       }
       // ── Setup tab: stop a live setup run (records "stopped", not "failed").
       // Cloud control is allowed only for a managed workspace id. ──
@@ -5762,6 +5783,25 @@ export class WorkspaceService {
         // Detect + backfill the workspace's PR from GitHub. Returns the PR (or
         // null) and stamps the row when a not-yet-recorded PR is found.
         return syncWorkspacePr(reqStr(params, "workspaceId"));
+      case "gh.prObserved":
+        if (remote || !opts.pullRequestReadings)
+          throw new GitError({ code: "REMOTE_RESTRICTED", message: "Pull request readings stay on their own computer." });
+        return opts.pullRequestReadings(params.refresh === true).filter((reading) =>
+          !Array.isArray(params.workspaceIds) || params.workspaceIds.includes(reading.workspaceId));
+      case "gh.prOrganizations":
+        if (remote || !opts.setPullRequestOrganizations)
+          throw new GitError({ code: "REMOTE_RESTRICTED", message: "Pull request readings stay on their own computer." });
+        opts.setPullRequestOrganizations(strArr(params, "organizationIds"));
+        return null;
+
+      case "gh.autoFix":
+      case "gh.setAutoFix":
+      case "gh.autoFixAgain":
+        if (remote || !opts.autoFix) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Auto-fix stays on its own computer." });
+        if (op === "gh.setAutoFix")
+          await opts.autoFix.set({ workspaceId: reqStr(params, "workspaceId"), prNumber: Number(params.prNumber), chatId: optStr(params, "chatId") ?? null, on: params.on === true });
+        if (op === "gh.autoFixAgain") opts.autoFix.again(reqStr(params, "chatId"));
+        return opts.autoFix.list();
 
       // ── The remaining database-touching operations moved off
       //    in-process Electron IPC onto the bridge. Their DB-touching handlers
@@ -6217,6 +6257,7 @@ export class WorkspaceService {
           // A bounded create-time seed scan may still be completing. Do not let
           // setup read a half-copied .env/.npmrc, and do not hold the create RPC
           // open while that uncommon cold-disk pass finishes.
+          const settled = this.holdSetup(result.workspaceId, { command: null });
           void whenSeedingSettled(result.workspaceId)
             .then(() => this.submoduleFetcher?.(result.workspaceId))
             .then(async () => {
@@ -6231,7 +6272,7 @@ export class WorkspaceService {
                   err instanceof Error ? err.message : String(err)
                 }`,
               );
-            });
+            }).finally(settled);
         }
         return result;
       }

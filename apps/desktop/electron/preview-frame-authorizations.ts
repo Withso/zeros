@@ -25,6 +25,9 @@ const CLOUD_PREVIEW_CAPABILITY_PATTERN = /^zwp_[A-Za-z0-9_-]{43}$/;
  * neither the provider hostname nor its bearer survives an app restart. */
 export class PreviewFrameAuthorizations {
   private readonly grants = new Map<string, PreviewFrameAuthorization>();
+  /** Every origin granted in this run, and who was signed in. A page can
+   * outlive its grant, and its address stays one that nobody may see. */
+  private readonly granted = new Map<string, string | null>();
 
   private purge(now: number): void {
     for (const [frameName, grant] of this.grants) {
@@ -37,6 +40,7 @@ export class PreviewFrameAuthorizations {
     input: PreviewFrameAuthorizationInput,
     now = Date.now(),
     frameTreeNodeId: number | null = null,
+    account: string | null = null,
   ): boolean {
     if (
       typeof input.frameName !== "string" ||
@@ -82,6 +86,7 @@ export class PreviewFrameAuthorizations {
         frameTreeNodeId,
         capability: null,
       });
+      this.granted.set(url.origin, account);
       return true;
     } catch {
       return false;
@@ -169,6 +174,17 @@ export class PreviewFrameAuthorizations {
       return [...this.grants.values()].some((grant) => grant.origin === origin);
     } catch {
       return false;
+    }
+  }
+
+  /** Set for an address that is or was granted, `account` when it was granted
+   * to a signed-in one. */
+  grantOf(candidateUrl: string): { account: string | null } | null {
+    try {
+      const account = this.granted.get(new URL(candidateUrl).origin);
+      return account === undefined ? null : { account };
+    } catch {
+      return null;
     }
   }
 

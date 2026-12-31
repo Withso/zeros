@@ -2798,7 +2798,7 @@ export function listWorkspaces(opts: ListWorkspacesOptions = {}): Workspace[] {
 
 // Durable visibility only: omitting an unrecoverable old owner on repo re-add
 // must not erase its chats, identity, or any surviving recovery metadata.
-const REPO_READD_HIDDEN_META = "repository.readd-hidden.v1";
+export const REPO_READD_HIDDEN_META = "repository.readd-hidden.v1";
 
 export async function reconcileReaddedRepoWorkspaces(
   repoRoot: string,

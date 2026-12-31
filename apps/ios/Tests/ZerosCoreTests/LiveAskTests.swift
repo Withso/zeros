@@ -47,12 +47,12 @@ struct LiveAskTests {
     @Test func keepsEachLastingChoiceUnderTheProvidersOwnName() throws {
         // Codex: a remembered command rule and a host rule are both "allow always", and blocking a host is no plain Deny.
         let codex = permission.replacingOccurrences(of: #"{"optionId":"a2","name":"Allow for this chat","kind":"allow_always"},"#, with:
-            #"{"optionId":"rule","name":"Approve and remember command rule","kind":"allow_always"},{"optionId":"host","name":"Approve and allow example.com","kind":"allow_always"},"#)
+            #"{"optionId":"rule","name":"Approve and remember command rule: pnpm vitest","kind":"allow_always"},{"optionId":"host","name":"Approve and allow example.com","kind":"allow_always"},"#)
             .replacingOccurrences(of: #"{"optionId":"r1","name":"Deny","kind":"reject_once"}"#,
                                   with: #"{"optionId":"block","name":"Deny and block example.com","kind":"reject_always"}"#)
         guard case .ask(.approval(let approval)) = try frame(codex) else { Issue.record("not an approval"); return }
         #expect(approval.deny == nil && approval.allowOnce?.id == "a1")
-        #expect(approval.lasting.map(\.name) == ["Approve and remember command rule", "Approve and allow example.com",
+        #expect(approval.lasting.map(\.name) == ["Approve and remember command rule: pnpm vitest", "Approve and allow example.com",
                                                  "Deny and block example.com"])
     }
 

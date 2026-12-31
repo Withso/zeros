@@ -21,8 +21,8 @@ interface KeepAwakeOptions {
 
 export class KeepAwakeController {
   private enabled: boolean;
-  private active = false;
   private activityExpiresAt = 0;
+  private engineExpiresAt = 0;
   private power: KeepAwakePower | null = null;
   private blocker: number | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -46,12 +46,17 @@ export class KeepAwakeController {
 
   reportActivity(active: boolean): void {
     if (this.disposed) return;
-    this.active = active;
     this.activityExpiresAt = active ? this.now() + KEEP_AWAKE_ACTIVITY_LEASE_MS : 0;
     this.reconcile();
   }
 
-  /** Navigation, renderer loss and suspend revoke the previous observation. */
+  reportEngineActivity(active: boolean): void {
+    if (this.disposed) return;
+    this.engineExpiresAt = active ? this.now() + KEEP_AWAKE_ACTIVITY_LEASE_MS : 0;
+    this.reconcile();
+  }
+
+  /** Navigation and renderer loss revoke only the window's observation. */
   clearActivity(): void {
     this.reportActivity(false);
   }
@@ -79,7 +84,7 @@ export class KeepAwakeController {
 
   private shouldMonitor(): boolean {
     return !this.disposed && this.options.supported && this.enabled &&
-      this.active && this.now() < this.activityExpiresAt;
+      this.now() < Math.max(this.activityExpiresAt, this.engineExpiresAt);
   }
 
   private reconcile(): void {
@@ -90,7 +95,6 @@ export class KeepAwakeController {
     if (!this.timer) {
       this.timer = setInterval(() => {
         if (!this.shouldMonitor()) {
-          this.active = false;
           this.stopMonitoring();
         } else {
           this.refreshPower();

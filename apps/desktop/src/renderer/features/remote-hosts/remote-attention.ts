@@ -5,7 +5,6 @@ import { isElectron, nativeInvoke } from "../../platform/runtime";
 import { useShellTabs } from "../../shell/shell-tabs-store";
 import { remoteProjectForFolder } from "../../state/remote-workspace-catalog";
 import { subscribeChatsInView } from "../agent/chat-unread";
-import { useInternalFeatureActive } from "../settings/internal-features";
 import { visibleRemoteChats, type VisibleRemoteChat } from "./remote-chat-focus";
 import { useComputersActive } from "./computers-gate";
 import { useRemoteMachines } from "./remote-workspaces-sync";
@@ -23,7 +22,6 @@ const watchHosts = async (hostIds: string[], focus?: VisibleRemoteChat[], hidden
 /** Tells main which computers matter now, connected or not: a visible window's, with a workspace open there or an agent at work. */
 export function RemoteAttention({ watch = watchHosts }: { watch?: (hostIds: string[], focus?: VisibleRemoteChat[], hidden?: boolean) => Promise<unknown> }) {
   const active = useComputersActive(), machines = useRemoteMachines(), { tabs } = useShellTabs();
-  const focus = useInternalFeatureActive("remoteChatFocus");
   const visible = useSyncExternalStore(subscribeVisibility, documentVisible);
   const busy = useSyncExternalStore(watchRemoteActivity, () => activeRemoteHostBridge()?.busyHosts().join(" ") ?? "");
   const open = new Set(busy.split(" "));
@@ -33,15 +31,14 @@ export function RemoteAttention({ watch = watchHosts }: { watch?: (hostIds: stri
   }
   const shown = visible ? machines.filter(({ hostId }) => open.has(hostId)) : [];
   const watched = shown.map(({ hostId }) => hostId).join(" "), online = shown.map(({ connected }) => connected).join(" ");
-  const connections = focus ? machines.map(m => m.hostId + m.connected).join(" ") : online;
+  const connections = machines.map(m => m.hostId + m.connected).join(" ");
   useEffect(() => {
     if (!active) return;
     const hosts = watched ? watched.split(" ") : [];
-    if (!focus) return void watch(hosts).catch(() => {});
     return subscribeChatsInView(() => {
       void watch(hosts, visibleRemoteChats(), !visible).catch(() => {});
     });
     // Said again with each connection: main may have started afresh.
-  }, [active, watch, watched, connections, focus, visible]);
+  }, [active, watch, watched, connections, visible]);
   return active && watched ? createElement(RemoteUsage, { hosts: watched, online }) : null;
 }

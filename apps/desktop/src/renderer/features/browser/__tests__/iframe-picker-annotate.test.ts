@@ -4,12 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ANNOTATE_PICK_COLORS } from "../../../../../shared/annotate-colors";
 import { PICKER_SCRIPT } from "../../../../../electron/iframe-picker-script";
+import { sanitizePickerSelection } from "../picker-message-guard";
 
 // jsdom has no layout: every test element gets an explicit viewport rect.
 const rects = new WeakMap<Element, DOMRect>();
 const realRect = Element.prototype.getBoundingClientRect;
 const realRects = Element.prototype.getClientRects;
 const realAttachShadow = Element.prototype.attachShadow;
+// It can't escape names either, and the picker leaves classes out of a place then.
+Object.assign(globalThis, { CSS: { escape: (name: string) => name.replace(/[^\w-]/g, "\\$&").replace(/^\d/, (digit) => `\\3${digit} `) } });
 let overlayRoot: ShadowRoot | null = null;
 let parent: { postMessage: ReturnType<typeof vi.fn> };
 
@@ -63,7 +66,7 @@ function lastSent(op: string): Record<string, unknown> {
   return all[all.length - 1];
 }
 
-type Pick = { tag: string; colorIndex: number; missing: boolean; selector: string; text?: string; hasShadowRoot: boolean };
+type Pick = { tag: string; colorIndex: number; mark: number; missing: boolean; selector: string; text?: string; hasShadowRoot: boolean };
 function lastPicks(): Pick[] {
   return lastSent("picks-changed").picks as Pick[];
 }
@@ -245,10 +248,48 @@ describe("Annotate picking: click and ⇧ click", () => {
     key("keyup", "Shift");
     const batch = lastSent("batch-selected").elements as Pick[];
     expect(batch.map((p) => [p.tag, p.colorIndex])).toEqual([["input", 0], ["form", 1]]);
+    expect(lastSent("batch-selected").page).toBe(location.href);
     // A second release without changes sends nothing more.
     key("keyup", "Shift");
     fromParent("flush-batch");
     expect(sent("batch-selected")).toHaveLength(1);
+  });
+
+  it("numbers its marks, and each keeps its number while it follows its part", async () => {
+    const marks = () => lastPicks().map((p) => p.mark);
+    click($("button"));
+    await flush();
+    const [first] = marks();
+    expect([Number.isSafeInteger(first), (lastSent("single-selected").payload as Pick).mark]).toEqual([true, first]);
+    click($("input"), { shiftKey: true });
+    await flush();
+    const [, second] = marks();
+    expect([marks()[0], second > first]).toEqual([first, true]);
+    key("keyup", "Shift");
+    expect((lastSent("batch-selected").elements as Pick[]).map((p) => p.mark)).toEqual([first, second]);
+    // Up to the form, and the page puts something before it.
+    key("keydown", "ArrowUp");
+    await flush();
+    $("form").before(document.createElement("form"));
+    await flush();
+    expect([lastPicks().map((p) => p.tag), marks()]).toEqual([["button", "form"], [first, second]]);
+    // Dropped and picked again is another one, in the same colour.
+    click($("button"), { shiftKey: true });
+    click($("button"), { shiftKey: true });
+    await flush();
+    expect([lastPicks().map((p) => p.colorIndex), marks()[0], marks()[1] > second]).toEqual([[1, 0], second, true]);
+  });
+
+  it("takes the numbers back from the window, and goes on after them", async () => {
+    const held = (selector: string, mark: unknown) => ({ selector, tag: "button", text: "Continue", colorIndex: 0, click: { x: 1, y: 1 }, mark }), later = Date.now() + 1e6;
+    fromParent("set-picks", { picks: [held("form button", later), held("#gone", 7), held("#older", undefined), held("#other", "7")] });
+    await flush();
+    const [found, gone, older, other] = lastPicks().map((p) => p.mark);
+    expect([found, gone]).toEqual([later, 7]);
+    click($("input"), { shiftKey: true });
+    await flush();
+    expect(new Set([found, gone, older, other, lastPicks()[4].mark]).size).toBe(5);
+    expect(lastPicks()[4].mark).toBeGreaterThan(later);
   });
 
   it("keeps a parent and its child picked together", async () => {
@@ -456,6 +497,43 @@ describe("Annotate Space and Escape", () => {
 });
 
 describe("Annotate page changes", () => {
+  it("marks what the app still holds from before the page loaded again, in its order and colours, and says what is gone", async () => {
+    const held = (selector: string, tag: string, text: string, colorIndex: number) =>
+      ({ selector, tag, text, colorIndex, click: { x: 51, y: 141 }, rect: { x: 1, y: 2, width: 3, height: 4 }, componentName: null, altKey: false, hasShadowRoot: false, href: "https://shop.example.test/login" });
+    click($("ul"));
+    fromParent("set-picks", { picks: [held("#gone", "h1", "Welcome", 3), held(".bz-in", "input", "", 1), held("form button", "button", "Continue", 0)] });
+    await flush();
+    expect(lastSent("picks-changed")).toMatchObject({ reason: "resolved", active: 2, page: location.href });
+    expect(lastPicks().map((p) => [p.tag, p.colorIndex, p.missing])).toEqual([["h1", 3, true], ["input", 1, false], ["button", 0, false]]);
+    // The one that is there says where it is now; the one that is gone, where it was.
+    expect((lastPicks() as unknown as Array<{ rect: object }>).map(({ rect }) => rect)).toEqual([{ x: 1, y: 2, width: 3, height: 4 }, { x: 50, y: 140, width: 300, height: 32 }, { x: 50, y: 200, width: 120, height: 32 }]);
+    expect(visibleLayers("2")).toHaveLength(2);
+    // It comes later, for example with the page's own script.
+    const late = document.createElement("h1");
+    late.id = "gone";
+    setRect(late, 40, 20, 200, 40);
+    document.body.append(late);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(lastPicks().map((p) => p.missing)).toEqual([false, false, false]);
+    // The app knows what it takes back.
+    fromParent("remove-selection-at", { index: 0 });
+    click($("button"), { shiftKey: true });
+    await flush();
+    expect(lastPicks().map((p) => p.tag)).toEqual(["input"]);
+  });
+
+  it("marks nothing that it is given while it sleeps, or that names nothing", async () => {
+    fromParent("set-picks", { picks: [null, {}, { selector: 7 }] });
+    await flush();
+    expect([lastPicks(), visibleLayers("2")]).toEqual([[], []]);
+    fromParent("deactivate");
+    parent.postMessage.mockClear();
+    fromParent("set-picks", { picks: [{ selector: ".bz-in", tag: "input", click: { x: 1, y: 1 } }] });
+    fromParent("activate");
+    await flush();
+    expect([sent("picks-changed"), visibleLayers("2")]).toEqual([[], []]);
+  });
+
   it("follows a re-rendered element by selector and reports a gone one as missing", async () => {
     click($("button"));
     await flush();
@@ -477,16 +555,17 @@ describe("Annotate page changes", () => {
     expect(visibleLayers("2")).toHaveLength(0);
   });
 
-  it("finds a moved element by its text when the selector no longer matches", async () => {
+  it.each([["Continue", true], ["Continue to the address for the delivery", false]])("finds a moved element by its text when that names it: %s", async (words, missing) => {
+    $("button").textContent = words;
     click($("button"));
     await flush();
     const moved = document.createElement("button");
-    moved.textContent = "Continue";
+    moved.textContent = words;
     setRect(moved, 10, 400, 100, 30);
     $("button").remove();
     $("ul").before(moved);
     await vi.advanceTimersByTimeAsync(1200);
-    expect(lastPicks()).toEqual([expect.objectContaining({ missing: false, tag: "button" })]);
+    expect(lastPicks()).toEqual([expect.objectContaining({ missing, tag: "button" })]);
   });
 
   it("redraws picks when the page scrolls a nested container", async () => {
@@ -598,7 +677,7 @@ describe("Annotate parent controls", () => {
     expect(pinsDrawn[0].style.getPropertyValue("min-width")).toBe("20px");
     expect(pinsDrawn[1].style.getPropertyValue("top")).toBe("885px");
     expect(lastSent("pins-status").pins).toEqual([
-      { id: "n1", found: true }, { id: "n2", found: true }, { id: "n3", found: false },
+      { id: "n1", found: true, places: [expect.stringContaining("login")] }, { id: "n2", found: true, places: [] }, { id: "n3", found: false, places: [null] },
     ]);
 
     fromParent("highlight-pin", { id: "n1" });
@@ -618,8 +697,228 @@ describe("Annotate parent controls", () => {
     $("form").remove();
     await vi.advanceTimersByTimeAsync(1200);
     expect(lastSent("pins-status").pins).toEqual([
-      { id: "n1", found: false }, { id: "n2", found: true }, { id: "n3", found: false },
+      { id: "n1", found: false, places: [null] }, { id: "n2", found: true, places: [] }, { id: "n3", found: false, places: [null] },
     ]);
+  });
+});
+
+describe("Annotate finds a part again", () => {
+  const rows = (...names: string[]) =>
+    `<table>${names.map((name) => `<tr><td>${name}</td><td>${name.length * 100 + name.charCodeAt(0)}</td><td><a>Edit</a><a>Delete</a></td></tr>`).join("")}</table>`;
+  const cards = (...names: string[]) =>
+    names.map((name) => `<section><h2>${name}</h2><div><button>Buy</button><button>More</button></div></section>`).join("");
+  const list = (...names: string[]) => `<ul>${names.map((name) => `<li>${name}</li>`).join("")}</ul>`;
+  const images = (...names: string[]) => `<div>${names.map((name) => `<img src="${name}.png?v=1">`).join("")}</div>`;
+  const figures = (...names: string[]) => names.map((name) => `<figure><img src="${name}.png"><figcaption>${name}</figcaption></figure>`).join("");
+  /** A list of orders: what it is, and how it stands. */
+  const orders = (...list: Array<[string, string]>) => `<h2>Orders</h2><table>${list.map(([name, state]) => `<tr><td>${name}</td><td><span>${state}</span> <a>Edit</a></td></tr>`).join("")}</table>`;
+  const boxes = (...list: Array<[string, string]>) => `<div>${list.map(([name, state]) => `<div><div>${name}</div><div><b>${state}</b> <i>since Monday</i></div></div>`).join("")}</div>`;
+  const steps = (...names: string[]) => names.map((name, i) => `<section id="step-${i + 1}"><h3>${name}</h3><p>About ${name}</p></section>`).join("");
+  const entries = (...states: string[]) => `<dl>${states.map((state, i) => `<dt>${["Rye", "Oat", "Spelt"][i]}</dt><dd><b>${state}</b> <a>Edit</a></dd>`).join("")}</dl>`;
+  /** A page made of plain boxes: a bar, the headline with two links, and the end of the page. */
+  const landing = (headline: string) =>
+    `<div><b>Bakery</b><a>Contact</a></div><div><h1>${headline}</h1><p>Baked at night</p><p><a>Get started</a><a>Sign in</a></p></div><div><i>Imprint</i><a>Contact</a></div>`;
+  /** The same button in the bar and under the headline. */
+  const twice = (look: string, before = "", headline = "Fresh bread", box = "hero") =>
+    `<nav class="bar"><b>Bakery</b><a class="btn">Get started</a></nav>${before}<section class="${box}"><h1>${headline}</h1><a class="${look}">Get started</a><a class="btn">Sign in</a></section>`;
+  const LONG = "Our bread sells best early on Saturday";
+  const many = (...first: string[]) => list(...first, ...Array.from({ length: 2_100 }, (_, i) => `Item ${i}`));
+
+  // What the page was, the part that was clicked, what the page is now, and where that part is now. Null: it is gone.
+  const cases: Array<[string, string, string, string, string | null]> = [
+    ["stays on a page that did not change", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td"],
+    ["moves with its row when one is added before", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Baguette", "Sourdough", "Croissant"), "tr:nth-of-type(3) td"],
+    ["is gone with its row", rows("Sourdough", "Croissant", "Lemon cake"), "tr:nth-of-type(2) td", rows("Sourdough", "Lemon cake"), null],
+    ["is gone when the words of a row changed, which may be another one", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Sourdough", "Brioche"), null],
+    ["stays on the only word like it when other words of its row changed", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>5</i></p>", "p:nth-of-type(2) b", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>6</i></p>", "p:nth-of-type(2) b"],
+    ["is gone when the only word like it stands in another row", orders(["Rye", "Open"], ["Lemon cake", "Late"], ["Oat", "Open"]), "tr:nth-of-type(2) span", orders(["Rye", "Open"], ["Lemon cake", "Open"], ["Oat", "Late"]), null],
+    ["stays at its place, also when another row took that place and the only word like it, which looks the same", orders(["Rye", "Open"], ["Lemon cake", "Late"], ["Oat", "Open"]), "tr:nth-of-type(2) span", orders(["Rye", "Open"], ["Oat", "Late"]), "tr:nth-of-type(2) span"],
+    ["is gone when a phrase that only its row had stands in another", orders(["Rye", "Open"], ["Oat", "Waiting for delivery"]), "tr:nth-of-type(2) span", orders(["Rye", "Waiting for delivery"], ["Oat", "Open"]), null],
+    ["is gone when another row, made of plain boxes, says the same with the same words beside it", boxes(["Rye", "Open"], ["Oat", "Late"], ["Spelt", "Open"]), "body > div > div:nth-of-type(2) b", boxes(["Rye", "Late"], ["Oat", "Open"], ["Spelt", "Open"]), null],
+    ["moves with its row when the only word like it moved along", orders(["Rye", "Open"], ["Lemon cake", "Late"]), "tr:nth-of-type(2) span", orders(["Spelt", "Open"], ["Rye", "Open"], ["Lemon cake", "Late"]), "tr:nth-of-type(3) span"],
+    ["moves when its words name it by themselves", `<p>Rye</p><p>${LONG}</p>`, "p:nth-of-type(2)", `<p>Spelt</p><p>Rye</p><p>${LONG}</p>`, "p:nth-of-type(3)"],
+    ["stays on the only button like it when everything around it is new", "<h1>Sales</h1><p>Bread</p><table><tr><td>Rye</td></tr></table><p><button>Order flour</button></p>", "button", "<h1>Sales, week 12</h1><p>Cakes</p><p><button>Order flour</button></p>", "button"],
+    ["stays on a link of a page whose headline changed", landing("Fresh bread"), "p:nth-of-type(2) a:nth-of-type(2)", landing("Fresh bread, every day"), "p:nth-of-type(2) a:nth-of-type(2)"],
+    ["stays on a link that is at the top and at the bottom of a page whose headline changed", landing("Fresh bread"), "div:nth-of-type(1) a", landing("Fresh bread, every day"), "div:nth-of-type(1) a"],
+    ["is gone when the same words are elsewhere, and other words of its own box changed", "<div><b>Bakery</b><a>Order</a></div><div><h1>Fresh bread</h1><a>Order</a></div>", "div:nth-of-type(2) a", "<div><b>Bakery</b><a>Order</a></div><div><h1>Cakes</h1><a>Order</a></div>", null],
+    ["is gone when the only word like it is there twice", "<p>Rye</p><p><b>Late</b></p><p>Oat</p>", "b", "<p>Rye</p><p><b>Late</b></p><p>Oat <b>Late</b></p>", null],
+    ["stays on the only picture like it when the words around it are new", `<p>Rye</p>${images("bread", "cakes")}`, "img:nth-of-type(2)", `<p>Oat</p>${images("bread", "cakes")}`, "img:nth-of-type(2)"],
+    ["is gone with its numbered step, when the next one takes its number", steps("Mix", "Knead", "Bake"), "#step-2 h3", steps("Mix", "Bake"), null],
+    ["is gone as a numbered step, when the next one takes its number", steps("Mix", "Knead", "Bake"), "#step-2", steps("Mix", "Bake"), null],
+    ["moves with its step to another number", steps("Mix", "Knead"), "#step-2 h3", steps("Weigh", "Mix", "Knead"), "#step-3 h3"],
+    ["stays in the bar when the same words are elsewhere, and the rest of the page changed", "<nav><a>Home</a><a>Shop</a></nav><p>Rye <a>Shop</a></p>", "nav a:nth-of-type(2)", "<nav><a>Home</a><a>Shop</a></nav><p>Oat</p><p>Rye <a>Shop</a></p>", "nav a:nth-of-type(2)"],
+    ["is gone when the word beside it went to another entry, whose name stands outside", entries("Late", "Open"), "dd a", entries("Open", "Late"), null],
+    ["is gone when the word beside it went to another entry, and each looks its own way", "<h3>Rye</h3><p><b>Late</b> <a>Edit</a></p><h3>Oat</h3><p>Open <a>Edit</a></p>", "a", "<h3>Rye</h3><p>Open <a>Edit</a></p><h3>Oat</h3><p><b>Late</b> <a>Edit</a></p>", null],
+    ["moves with its card when every card has the same button", cards("Bread", "Cakes"), "section:nth-of-type(2) button", cards("Offers", "Bread", "Cakes"), "section:nth-of-type(3) button"],
+    ["is gone with its card when every card has the same button", cards("Bread", "Cakes", "Drinks"), "section:nth-of-type(2) button", cards("Bread", "Drinks"), null],
+    ["is gone with its card when one card is left", cards("Bread", "Cakes"), "section:nth-of-type(1) button", cards("Cakes"), null],
+    ["is gone when a second card with the same button comes before it", cards("Cakes"), "button", cards("Bread", "Cakes"), null],
+    ["is gone with its card, though each card has one heading", cards("Bread", "Cakes", "Drinks"), "section:nth-of-type(2) h2", cards("Bread", "Drinks"), null],
+    ["moves with its row when every row has the same links", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) a:nth-of-type(2)", rows("Baguette", "Sourdough", "Croissant"), "tr:nth-of-type(3) a:nth-of-type(2)"],
+    ["stays where the same words are twice in one list", list("Milk", "Milk"), "li:nth-of-type(2)", list("Milk", "Milk"), "li:nth-of-type(2)"],
+    ["is gone when nobody can say which of two it was", list("Milk", "Milk"), "li:nth-of-type(2)", list("Egg", "Milk", "Milk"), null],
+    ["is gone from its list when another list has the same words", list("Milk", "Egg") + list("Milk", "Salt"), "ul:nth-of-type(1) li", list("Egg") + list("Milk", "Salt"), null],
+    ["stays on a picture without words", images("bread", "cakes"), "img:nth-of-type(2)", images("bread", "cakes"), "img:nth-of-type(2)"],
+    ["moves with a picture that has words beside it", figures("bread", "cakes"), "figure:nth-of-type(2) img", figures("offers", "bread", "cakes"), "figure:nth-of-type(3) img"],
+    ["is gone with a picture when nothing beside it tells which one it was", images("open", "late", "open"), "img:nth-of-type(2)", images("open", "open", "late"), null],
+    ["is gone with a picture without words", images("bread", "cakes", "drinks"), "img:nth-of-type(2)", images("bread", "drinks"), null],
+    ["stays on a heading that was only reworded", "<main><h1>Bakery</h1><p>Open</p></main>", "h1", "<main><h1>Our bakery</h1><p>Open</p></main>", "h1"],
+    ["stays on a part with an id that was only reworded", '<ul><li>Rye</li><li id="oat">Oat</li></ul>', "#oat", '<ul><li>Spelt</li><li>Rye</li><li id="oat">Oat bread</li></ul>', "#oat"],
+    ["stays on a part that got a class and a box around it", "<p>Rye</p><p>Oat</p>", "p:nth-of-type(2)", '<p>Rye</p><div><p class="red">Oat</p></div>', "p.red"],
+    ["stays when only its class changed, though the same words are elsewhere", twice("btn"), "section a", twice("lg:red"), "section a"],
+    ["stays when only the class of its box changed", twice("btn"), "section a", twice("btn", "", "Fresh bread", "wide"), "section a"],
+    ["is gone when it has another class and stands elsewhere", twice("btn"), "section a", twice("red", "<section><p>Offers</p></section>"), null],
+    ["is gone when it has another class and other words around it", twice("btn"), "section a", twice("red", "", "Cakes"), null],
+    ["is gone when a part with another class and the same words took the place of its row", rows("Rye", "Oat").replace(/<a>/g, '<a class="btn">'), "tr:nth-of-type(2) a", rows("Rye", "Spelt"), null],
+    ["is gone when its class changed and the only box around it is one of two now", '<div class="hero"><h1>Bread</h1><a class="btn">Order</a></div><p><a>Order</a></p>', "a", '<div class="hero"><h1>Bread</h1></div><div class="hero"><h1>Bread</h1><a class="red">Order</a></div><p><a>Order</a></p>', null],
+    ["stays on words with a sign that the app does not keep", "<p>Rye</p><p>Oat\u0007bread</p>", "p:nth-of-type(2)", "<p>Rye</p><p>Oat\u0007bread</p>", "p:nth-of-type(2)"],
+    ["moves with its row in a form whose fields carry the names of its own parts", `<form><input name="parentElement"><input name="contains">${rows("Rye", "Oat")}</form>`, "tr:nth-of-type(2) a", `<form><input name="parentElement"><input name="contains">${rows("Spelt", "Rye", "Oat")}</form>`, "tr:nth-of-type(3) a"],
+    ["is gone when the page changed only far below its first words", `<p>${LONG}, ${LONG}, ${LONG}, ${LONG}</p><b>Late</b><i>Rye</i>`, "b", `<p>${LONG}, ${LONG}, ${LONG}, ${LONG}</p><b>Open</b><b>Late</b><i>Rye</i>`, null],
+    ["stays on a page that is too large to compare", many("Rye", "Oat"), "li:nth-of-type(2)", many("Rye", "Oat"), "li:nth-of-type(2)"],
+    ["is gone from a page that is too large to compare", many("Rye", "Oat"), "li:nth-of-type(2)", many("Spelt", "Rye", "Oat"), null],
+  ];
+
+  function show(markup: string) {
+    html(markup);
+    document.querySelectorAll("body *").forEach((el, i) => setRect(el, 20, 40 + i * 20, 100, 16));
+  }
+
+  // As the app holds it: past its guard.
+  async function pickIn(markup: string, selector: string) {
+    show(markup);
+    await flush();
+    click($(selector));
+    await flush();
+    const viewport = { width: 100_000, height: 100_000 };
+    const pick = sanitizePickerSelection(lastPicks()[0], { origin: location.origin, viewport });
+    parent.postMessage.mockClear();
+    return pick!;
+  }
+
+  it.each(cases)("a note that is open %s", async (_name, before, selector, after, now) => {
+    const pick = await pickIn(before, selector);
+    fromParent("deactivate");
+    show(after);
+    fromParent("activate");
+    fromParent("set-picks", { picks: [pick] });
+    await flush();
+    const [found] = lastPicks() as unknown as Array<{ missing: boolean; text?: string; rect: { y: number } }>;
+    if (now) expect([found.missing, found.rect.y, found.text]).toEqual([false, rects.get($(now))!.y, $(now).textContent!.replace("\u0007", " ")]);
+    else expect([found.missing, found.rect, found.text ?? ""]).toEqual([true, pick.rect, pick.text ?? ""]);
+  });
+
+  it.each(cases)("a note on a page that draws itself again %s", async (_name, before, selector, after, now) => {
+    await pickIn(before, selector);
+    show(after);
+    await flush();
+    const [found] = lastPicks() as unknown as Array<{ missing: boolean; rect: { y: number } }>;
+    expect([found.missing, ...(now ? [found.rect.y] : [])]).toEqual([!now, ...(now ? [rects.get($(now))!.y] : [])]);
+  });
+
+  it.each(cases)("a saved note %s", async (_name, before, selector, after, now) => {
+    const { tag, text = "", around, ...pick } = await pickIn(before, selector);
+    fromParent("deactivate");
+    show(after);
+    fromParent("activate");
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector: pick.selector, tag, text, around }] }] });
+    await flush();
+    const [status] = lastSent("pins-status").pins as Array<{ id: string; found: boolean; places: Array<string | null> }>;
+    expect([status.id, status.found, status.places.map((place) => place && document.querySelector(place))]).toEqual(["n1", now !== null, [now && $(now)]]);
+    expect(visibleLayers("6").map((pin) => pin.style.getPropertyValue("top"))).toEqual(now ? [`${rects.get($(now))!.y - 15}px`] : []);
+  });
+
+  it("says where a part stands after the page put something before it, also without drawing it again", async () => {
+    const { tag, text = "", around, selector } = await pickIn(cards("Bread", "Cakes"), "section:nth-of-type(2) button");
+    fromParent("set-pins", { pins: [
+      { id: "n1", number: 1, targets: [{ selector, tag, text, around }] },
+      { id: "open", number: 2, quiet: true, targets: [{ selector, tag, text, around }, { selector: "td", tag: "td", text: "Gone", around: "|" }] },
+    ] });
+    await flush();
+    const places = () => (lastSent("pins-status").pins as Array<{ places: Array<string | null> }>).map((pin) => pin.places.map((place) => place && document.querySelector(place)));
+    const button = $("section:nth-of-type(2) button");
+    expect([places(), visibleLayers("6")]).toEqual([[[button], [button, null]], [expect.anything()]]);
+    document.body.insertAdjacentHTML("afterbegin", cards("Offers"));
+    await flush();
+    expect(places()).toEqual([[button], [button, null]]);
+    // The note that is open hears it, too, and nothing when only a class changed.
+    expect([lastSent("picks-changed").reason, document.querySelector(lastPicks()[0].selector)]).toEqual(["resolved", button]);
+    parent.postMessage.mockClear();
+    button.className = "busy";
+    $("section:nth-of-type(3)").className = "busy";
+    await flush();
+    expect(sent("picks-changed")).toEqual([]);
+  });
+
+  it("looks for a part again where it stood last, when the page moved it before", async () => {
+    const page = (...before: string[]) => `<h1>Sales</h1>${before.map((text) => `<p>${text}</p>`).join("")}<p><button>Order flour</button></p>`;
+    const { tag, text = "", around, selector } = await pickIn(page("Bread"), "button");
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector, tag, text, around }] }] });
+    await flush();
+    $("h1").insertAdjacentHTML("afterend", "<p>Rolls</p>");
+    await flush();
+    show(page("Cakes", "Tarts"));
+    await vi.advanceTimersByTimeAsync(1200);
+    expect((lastSent("pins-status").pins as Array<{ found: boolean }>).map(({ found }) => found)).toEqual([true]);
+  });
+
+  it("rests while nobody sees the page: it measures nothing of its own accord, and still says what stands elsewhere", async () => {
+    const { tag, text = "", around, selector } = await pickIn("<h1>Sales</h1><button>Order flour</button>", "button");
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector, tag, text, around }] }] });
+    await vi.advanceTimersByTimeAsync(1200);
+    let measured = 0;
+    const counted = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () { measured += 1; return counted.call(this); };
+    const during = async (ms: number) => { measured = 0; await vi.advanceTimersByTimeAsync(ms); return measured; };
+    expect(await during(2_000)).toBeGreaterThan(0);
+    fromParent("rest", { on: true });
+    expect(await during(5_000)).toBe(0);
+    $("h1").insertAdjacentHTML("afterend", "<button>Order salt</button>");
+    await flush();
+    expect(lastSent("pins-status")).toMatchObject({ page: location.href, pins: [{ id: "n1", found: true, places: [expect.stringMatching(/nth-of-type\(2\)$/)] }] });
+    fromParent("rest", { on: false });
+    expect(await during(100)).toBeGreaterThan(0);
+    // Annotate that starts anew looks again, whatever was said before.
+    fromParent("rest", { on: true });
+    fromParent("deactivate");
+    fromParent("activate");
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector: "h1", tag: "h1", text: "Sales" }] }] });
+    await flush();
+    expect(await during(2_000)).toBeGreaterThan(0);
+  });
+
+  it("says once more where its picks stand when somebody sees the page again, because nobody heard it before", async () => {
+    await pickIn(cards("Bread", "Cakes"), "section:nth-of-type(2) button");
+    fromParent("rest", { on: true });
+    $("section").insertAdjacentHTML("beforebegin", "<section><h2>Offers</h2></section>");
+    await flush();
+    const [heard, place] = [sent("picks-changed").length, lastPicks()[0]!.selector];
+    expect(place).toContain("section:nth-of-type(3)");
+    fromParent("rest", { on: false });
+    await flush();
+    expect([sent("picks-changed").length, lastSent("picks-changed").reason, lastPicks().map(({ selector }) => selector)]).toEqual([heard + 1, "resolved", [place]]);
+    // Nothing is picked, so there is nothing to say.
+    fromParent("clear-selections");
+    fromParent("rest", { on: true });
+    fromParent("rest", { on: false });
+    await flush();
+    expect(sent("picks-changed")).toHaveLength(heard + 1);
+  });
+
+  it("a note saved by an earlier version stays by its place and words, or by its words alone", async () => {
+    show(rows("Baguette", "Sourdough", "Croissant", LONG) + images("bread"));
+    const target = (selector: string, tag: string, text: string) => ({ selector, tag, text });
+    const targets = [
+      target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", "Baguette"),
+      target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", LONG),
+      target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", "Croissant"),
+      target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", "Brioche"),
+      target("tr:nth-of-type(2) > td:nth-of-type(3) > a:nth-of-type(1)", "a", "Edit"),
+      target("tr:nth-of-type(9) > td:nth-of-type(3) > a:nth-of-type(1)", "a", "Edit"),
+      target("img", "img", ""),
+    ];
+    fromParent("set-pins", { pins: targets.map((one, i) => ({ id: `n${i}`, number: i + 1, targets: [one] })) });
+    await flush();
+    expect((lastSent("pins-status").pins as Array<{ found: boolean }>).map(({ found }) => found)).toEqual([true, true, false, false, true, false, true]);
   });
 });
 
@@ -806,6 +1105,281 @@ describe("Annotate regions", () => {
     expect(sent("picks-changed")).toHaveLength(0);
     // The hover box hides while the region is drawn.
     expect(visibleLayers("3")).toHaveLength(0);
+  });
+
+  describe("on a picture that the parent shows in the page's place", () => {
+    let under: Element | null = null, own: Element | null = null;
+    const at = (from: () => Element | null) => ({ value: from, configurable: true });
+    beforeEach(() => { under = own = null; Object.defineProperty(document, "elementFromPoint", at(() => under)); setRect(document.documentElement, 0, 0, 1024, 768); });
+    afterEach(() => { delete (document as unknown as Record<string, unknown>).elementFromPoint; });
+    /** The parent takes a picture. */
+    const stand = async (still: number, bare = true) => { fromParent("stand", { still, bare }); await flush(); fromParent("stand-kept", { still }); await flush(); };
+    const press = async (el: Element | null, more: object = {}) => {
+      under = el;
+      const before = sent("single-selected").length, answers = sent("picks-changed").length + sent("pin-click").length;
+      fromParent("press-at", { x: 60, y: 210, still: 1, ...more });
+      await flush();
+      // It always answers, so that nobody waits for it.
+      expect(sent("picks-changed").length + sent("pin-click").length).toBeGreaterThan(answers);
+      return sent("single-selected").length > before;
+    };
+    const payload = () => lastSent("single-selected").payload as { tag: string; click: object; rect: object; altKey?: boolean };
+
+    it("takes a press on it like one on the page", async () => {
+      await stand(1);
+      expect([await press($("button")), lastPicks().map(({ tag }) => tag), payload().click]).toEqual([true, ["button"], { x: 60, y: 210 }]);
+      await press($("input"), { shift: true, y: 150 });
+      expect(lastPicks().map(({ tag }) => tag)).toEqual(["button", "input"]);
+      await press($("input"), { shift: true, y: 150 });
+      expect(lastPicks().map(({ tag }) => tag)).toEqual(["button"]);
+      await press($("button"), { alt: true });
+      expect(payload().altKey).toBe(true);
+      // Into an open part of the page's own, as deep as the pointer sees.
+      const outer = document.body.appendChild(document.createElement("div")), inner = outer.attachShadow({ mode: "open" }).appendChild(document.createElement("i"));
+      Object.defineProperty(outer.shadowRoot!, "elementFromPoint", at(() => inner));
+      setRect(outer, 40, 190, 100, 60);
+      setRect(inner, 40, 190, 90, 50);
+      await stand(2);
+      await press(outer, { still: 2 });
+      expect(lastPicks().map(({ tag }) => tag)).toEqual(["i"]);
+      // And what the page puts into such a part.
+      const slotted = outer.appendChild(document.createElement("em"));
+      inner.replaceWith(document.createElement("slot"));
+      setRect(slotted, 40, 190, 90, 50);
+      await stand(3);
+      await press(slotted, { still: 3 });
+      expect(lastPicks().map(({ tag }) => tag)).toEqual(["em"]);
+    });
+
+    it("notes first what is in sight, and stops when it takes too long", async () => {
+      document.body.insertAdjacentHTML("afterbegin", `<section>${"<p></p>".repeat(50)}</section>`.repeat(40));
+      for (const part of document.querySelectorAll("section, p")) setRect(part, 0, 5_000, 800, 20);
+      let ms = 0;
+      const now = vi.spyOn(performance, "now").mockImplementation(() => ms += 1), rect = Element.prototype.getBoundingClientRect;
+      const reads = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return rect.call(this); });
+      fromParent("stand", { still: 1, bare: true });
+      await flush();
+      expect(reads.mock.calls.length).toBeLessThan(1_500);
+      reads.mockRestore();
+      now.mockRestore();
+      fromParent("stand-kept", { still: 1 });
+      expect(await press($("button"))).toBe(true);
+    });
+
+    it("picks what goes on inside, turns or grows, and says where it was on the picture", async () => {
+      $("form").insertAdjacentHTML("beforeend", "<i></i><b>1</b>");
+      setRect($("i"), 200, 250, 14, 14);
+      setRect($("b"), 230, 250, 10, 14);
+      await stand(1);
+      setRect($("i"), 197, 247, 20, 20);
+      $("b").outerHTML = "<b>2</b>";
+      setRect($("b"), 230, 250, 18, 14);
+      setRect($("form"), 40, 100, 380, 240);
+      expect(await press($("form"), { x: 60, y: 280 })).toBe(true);
+      expect([payload().rect, lastSent("single-selected").still]).toEqual([{ x: 40, y: 100, width: 380, height: 200 }, 1]);
+      // The turning one itself as well, and beside it.
+      expect([await press($("i"), { x: 205, y: 255 }), await press($("form"), { x: 220, y: 255 })]).toEqual([true, true]);
+      // The number that came anew wasn't on the picture.
+      expect([await press($("b"), { x: 235, y: 255 }), await press($("b"), { x: 246, y: 255 })]).toEqual([false, false]);
+    });
+
+    it("picks nothing where something else stood on the picture", async () => {
+      const put = (markup: string, ...box: [number, number, number, number]) => { document.body.insertAdjacentHTML("beforeend", markup); const el = document.body.lastElementChild!; setRect(el, ...box); return el as HTMLElement; };
+      const toast = put("<aside>Saved</aside>", 40, 190, 200, 60), snow = put('<s style="pointer-events:none"></s>', 55, 205, 10, 10), faint = put('<u style="opacity:0"></u>', 40, 190, 200, 60);
+      await stand(1);
+      // It was under the message, which has gone since: in any of the ways in which one goes.
+      for (const [goes, back] of [
+        [() => rects.delete(toast), () => setRect(toast, 40, 190, 200, 60)], [() => setRect(toast, 40, 400, 200, 60), () => setRect(toast, 40, 190, 200, 60)],
+        [() => { toast.style.visibility = "hidden"; }, () => { toast.style.visibility = ""; }], [() => { toast.style.opacity = "0"; }, () => { toast.style.opacity = ""; }],
+        [() => { toast.style.pointerEvents = "none"; }, () => { toast.style.pointerEvents = ""; }], [() => toast.remove(), () => document.body.append(toast)],
+      ]) {
+        goes();
+        expect(await press($("button"))).toBe(false);
+        back();
+        expect(await press($("button"))).toBe(true);
+      }
+      // What lets the pointer through, or can't be seen, was never what the person pressed.
+      snow.remove();
+      expect(await press($("button"))).toBe(true);
+      expect(await press(faint)).toBe(true);
+      faint.style.opacity = "1";
+      expect(await press(faint)).toBe(false);
+      faint.remove();
+      expect(await press($("button"))).toBe(true);
+      // The page went down by a banner's height. What is under the press now was elsewhere then.
+      setRect($("button"), 50, 240, 120, 32);
+      setRect($("input"), 50, 180, 300, 32);
+      expect([await press($("input")), await press($("form"))]).toEqual([false, false]);
+      // Nor what came anew, nor anything on a picture that nobody knows.
+      setRect($("button"), 50, 200, 120, 32);
+      expect([await press(put("<dialog></dialog>", 0, 0, 800, 600)), await press($("button"), { still: 7 }), await press($("button"), { still: undefined }), await press(null)]).toEqual([false, false, false, false]);
+      expect(await press($("button"))).toBe(true);
+    });
+
+    it("knows what was cut off on the picture", async () => {
+      document.body.insertAdjacentHTML("beforeend", '<div id="log" style="overflow-x:auto;overflow-y:auto"><p>1</p><p>2</p></div><nav style="overflow-y:hidden"><a>Pay</a></nav>');
+      setRect($("#log"), 450, 520, 300, 60);
+      const [first, second] = document.querySelectorAll("p");
+      setRect(first!, 450, 470, 300, 40);
+      setRect(second!, 450, 530, 300, 40);
+      setRect($("nav"), 450, 100, 300, 0);
+      setRect($("a"), 450, 100, 300, 200);
+      await stand(1);
+      // A line above the pane that shows only the last ones covered nobody.
+      setRect(first!, 450, 410, 300, 40);
+      expect(await press($("ul"), { x: 600, y: 490 })).toBe(true);
+      expect(await press(second!, { x: 600, y: 550 })).toBe(true);
+      // What was folded together wasn't there to be pressed, although it had its size.
+      setRect($("nav"), 450, 100, 300, 200);
+      expect(await press($("a"), { x: 700, y: 250 })).toBe(false);
+    });
+
+    it("takes a thing for certain only where it was before the picture and after it", async () => {
+      fromParent("stand", { still: 1, bare: true });
+      await flush();
+      setRect($("button"), 50, 215, 120, 32);
+      fromParent("stand-kept", { still: 1 });
+      expect([await press($("button"), { y: 205 }), await press($("form"), { y: 205 }), await press($("button"), { y: 240 }), await press($("button"), { y: 225 })]).toEqual([false, false, false, true]);
+      // Its number is told only for one that the parent has.
+      fromParent("stand", { still: 2, bare: true });
+      await flush();
+      expect(await press($("button"), { y: 225 })).toBe(true);
+      expect(lastSent("single-selected").still).toBe(1);
+      // The last three are known.
+      for (const still of [2, 3, 4]) await stand(still);
+      expect([await press($("button"), { still: 1 }), await press($("button"), { still: 2, y: 225 })]).toEqual([false, true]);
+    });
+
+    it("gives a pin its press where it stood", async () => {
+      fromParent("set-pins", { pins: [{ id: "note-1", number: 1, targets: [{ selector: "button", tag: "button", text: "Continue" }] }] });
+      await flush();
+      const host = overlayRoot!.host, pin = layers().find((layer) => layer.textContent === "1")!;
+      Object.defineProperty(overlayRoot!, "elementFromPoint", at(() => own));
+      own = pin;
+      setRect(pin, 35, 185, 20, 20);
+      await stand(1);
+      await press(host, { x: 40, y: 190 });
+      expect(sent("pin-click").map(({ id }) => id)).toEqual(["note-1"]);
+      await press(host, { x: 60, y: 210 });
+      // It has moved on, and the page is under the press.
+      setRect(pin, 35, 285, 20, 20);
+      expect(await press($("form"), { x: 45, y: 190 })).toBe(false);
+      // A frame's shield is nobody's.
+      own = null;
+      await press(host, { x: 40, y: 190 });
+      expect(sent("pin-click")).toHaveLength(1);
+    });
+
+    it("takes its marks off the page while the parent shows them, and tells what they are", async () => {
+      // While they are in the picture nothing may be cut from that, and its number isn't told.
+      await stand(9, false);
+      expect([await press($("button"), { still: 9 }), lastSent("single-selected").still]).toEqual([true, undefined]);
+      fromParent("set-pins", { pins: [{ id: "note-1", number: 1, targets: [{ selector: "button", tag: "button", text: "Continue" }] }] });
+      click($("input"));
+      await flush();
+      const shows = () => (overlayRoot!.host as HTMLElement).style.getPropertyValue("opacity") || "1";
+      const box = visibleLayers("2")[0]!, pin = layers().find((layer) => layer.textContent === "1")!;
+      setRect(box, 47, 137, 306, 38);
+      setRect(pin, 35, 185, 20, 20);
+      const frame = document.body.appendChild(document.createElement("iframe"));
+      setRect(frame, 100, 320, 300, 150);
+      await flush();
+      setRect(visibleLayers("1")[0]!, 100, 320, 300, 150);
+      await stand(1, false);
+      expect([shows(), lastSent("stood").still]).toEqual(["1", 1]);
+      Object.defineProperty(window, "scrollY", { value: 40, configurable: true });
+      await stand(2);
+      const { still, scroll, marks } = lastSent("stood") as { still: number; scroll: object; marks: Array<{ box: object; look: Record<string, string>; text: string }> };
+      expect([shows(), still, scroll, marks.map(({ box, text }) => ({ box, text }))]).toEqual(["0", 2, { x: 0, y: 40 }, [{ box: { x: 47, y: 137, width: 306, height: 38 }, text: "" }, { box: { x: 35, y: 185, width: 20, height: 20 }, text: "1" }]]);
+      expect([channels(marks[0]!.look.background!), marks[0]!.look.zIndex, marks[1]!.look.color!.match(/\d+/g), marks[1]!.look.borderRadius]).toEqual([hexChannels(ANNOTATE_PICK_COLORS[0], 0.14), "2", ["255", "255", "255"], "999px"]);
+      Object.defineProperty(window, "scrollY", { value: 0, configurable: true });
+      // Space makes them faint, once the page itself is there again.
+      fromParent("space-hold", { held: true });
+      expect(shows()).toBe("0");
+      fromParent("stand", { still: 0, bare: false });
+      await flush();
+      expect(shows()).toBe("0.35");
+      fromParent("space-hold", { held: false });
+      expect([shows(), await press($("button"))]).toEqual(["1", false]);
+      await stand(3);
+      fromParent("deactivate");
+      expect(shows()).toBe("1");
+      // Outside of the mode there are none.
+      await stand(4);
+      expect(lastSent("stood")).toMatchObject({ still: 4, marks: [] });
+    });
+
+    it("names what a frame held on the picture", async () => {
+      await stand(1);
+      setRect($("input"), 50, 340, 300, 32);
+      setRect($(".bz-lbl"), 50, 145, 60, 20);
+      $("button").remove();
+      const names = async (rect: object, still?: number) => { fromParent("capture-prepare", { requestId: `r${sent("capture-ready").length}`, rect, still }); await flush(); return (lastSent("capture-ready").elements as Array<{ tag: string }>).map(({ tag }) => tag); };
+      const part = { x: 45, y: 138, width: 320, height: 100 };
+      expect([await names(part, 1), (overlayRoot!.host as HTMLElement).style.getPropertyValue("visibility")]).toEqual([["input"], ""]);
+      expect([await names(part, 9), await names(part)]).toEqual([[], ["span"]]);
+      under = $("form");
+      expect(await names({ x: 360, y: 150, width: 20, height: 20 }, 1)).toEqual(["form"]);
+    });
+
+    it("isn't any of this in a page that stands for itself, nor outside of the mode", async () => {
+      await stand(1);
+      fromParent("space-hold", { held: true });
+      under = $("button");
+      const answers = () => sent("picks-changed").length + sent("single-selected").length;
+      let before = answers();
+      fromParent("press-at", { x: 60, y: 210, still: 1 });
+      await flush();
+      expect(answers()).toBe(before);
+      fromParent("space-hold", { held: false });
+      fromParent("press-at", { x: "60", y: 210, still: 1 });
+      fromParent("deactivate");
+      before = answers();
+      fromParent("press-at", { x: 60, y: 210, still: 1 });
+      await flush();
+      expect(answers()).toBe(before);
+      expect(sent("ready").every((message) => !("still" in message))).toBe(true);
+    });
+  });
+
+  it("paints a drag's box itself where the page lies over the parent, as the parent says, and nowhere else", async () => {
+    const drag = () => { mouse("mousedown", $("form"), 60, 110); mouse("mousemove", $("form"), 200, 250, { buttons: 1 }); };
+    drag();
+    await flush();
+    expect(visibleLayers("4")).toHaveLength(0);
+    key("keydown", "Escape");
+    fromParent("activate", { dragSize: { color: "red", "font-size": "11px" } });
+    click($("input"));
+    await flush();
+    drag();
+    const [box] = visibleLayers("4"), size = box.firstElementChild as HTMLElement;
+    const at = (el: HTMLElement, ...names: string[]) => names.map((name) => el.style.getPropertyValue(name));
+    // The colour that the region gets: the pick holds the first one.
+    expect(channels(box.style.getPropertyValue("border-top-color"))).toEqual(hexChannels(ANNOTATE_PICK_COLORS[1]));
+    expect(channels(box.style.getPropertyValue("background-color"))).toEqual(hexChannels(ANNOTATE_PICK_COLORS[1], 0.06));
+    expect([at(box, "border-top-width", "border-top-style", "left", "top", "width", "height"), size.textContent, at(size, "color", "font-size", "top", "bottom")]).toEqual([
+      ["2px", "dashed", "60px", "110px", "140px", "140px"], "140 × 140", ["red", "11px", "100%", "auto"],
+    ]);
+    // At the page's foot its size stands inside. It follows at once, without another message.
+    mouse("mousemove", $("form"), 220, window.innerHeight - 10, { buttons: 1 });
+    await flush();
+    expect([visibleLayers("4").length, size.textContent, at(size, "top", "bottom")]).toEqual([1, `160 × ${window.innerHeight - 120}`, ["auto", "4px"]]);
+    mouse("mouseup", $("form"), 220, 260);
+    expect(visibleLayers("4")).toHaveLength(0);
+    // Space, Escape and the end of the mode take it away as well.
+    for (const over of [() => key("keydown", " "), () => key("keydown", "Escape"), () => fromParent("deactivate")]) {
+      drag();
+      expect(visibleLayers("4")).toHaveLength(1);
+      over();
+      await flush();
+      expect(visibleLayers("4")).toHaveLength(0);
+      key("keyup", " ");
+    }
+    // Whoever paints it itself says nothing of it.
+    fromParent("activate");
+    drag();
+    await flush();
+    expect(visibleLayers("4")).toHaveLength(0);
   });
 
   it("keeps the page from seeing a drag's moves", async () => {

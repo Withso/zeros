@@ -1,11 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ConsentDecision, DeviceQuestion } from "../../src/engine/host/admin-channel";
-import { saysSomething, type AttachmentPiece, type AttachmentRead } from "../../shared/remote-attachment-contract";
+import { saysSomething, type AttachmentPiece, type AttachmentRead, type DeviceFileAction, type MessageFile } from "../../shared/remote-attachment-contract";
 import { readPiece, readTerminal, sendPiece } from "./checkout-transfer";
+import type { PromptFileWriter, StoredPromptFiles } from "./prompt-files";
+import { PromptUploads, type FilePlace, type FileStanding } from "./prompt-uploads";
 import type { GithubDialog } from "./github-dialog";
 import type { ComputersFollow, ComputersFollowDeps } from "./computers-follow";
 import type { GithubStandings, GithubStandingsDeps } from "./github-standings";
-import { REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame } from "@zeros/protocol/remote-authority";
+import { REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import type { DeviceRegistrations } from "./device-registration";
 import type { OwnComputerAdding } from "./adding-client";
 import { WorkspaceScopeSchema, workspaceScopeKey } from "@zeros/protocol/workspace-client";
@@ -32,6 +34,9 @@ import type { ComputerHandoutCard, HandoutCard, HandoutElsewhere, HandoutGoOn } 
 import type { CloudQuestions, CloudSeat } from "./cloud-questions";
 import type { HandoutCarrier, HandoutCarrierDeps } from "./handout-carrier";
 import type { RemoteNoticeReader, RemoteNotices } from "./notices";
+import { PageRefused, type PageLine } from "./page-line";
+import type { PageTabs } from "./page-tabs";
+import type { PageView, RemotePages } from "./remote-pages";
 import type { PairedHost } from "./paired-hosts";
 import { computerName, pairingName } from "../local-commands/device-identity";
 import { WorkspaceStorageError, type SavedNames, type SavedPage, type SavedWorkspace, type StoredPromptQueue } from "./workspace-storage";
@@ -176,6 +181,8 @@ export type RemoteHostsEvent =
   | { kind: "pairing"; pairingId: string; progress: RemotePairingProgress }
   /** What this device keeps for one chat, after every change of it. */
   | ({ kind: "prompts" } & DevicePromptChat & DevicePromptsView)
+  /** A file that waits here for its computer, or is on its way there. */
+  | ({ kind: "file"; attachmentId: string } & FilePlace & FileStanding)
   /** What the window holds of these workspaces is no longer valid. The removed ones can't be seen any more. */
   /** `listed`: named again under the access it had. Only what a list says of it may differ. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
@@ -260,7 +267,7 @@ const LOCAL_CONTROLLER_NAME = "Zeros on this computer";
 /** What the app speaks on every connection. The first eight go out alone, so a host from before `questions` still takes them. */
 export const APP_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([
   "authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "relay-recovery", "publish-requests",
-  "questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus", "question-notes",
+  "questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus", "question-notes", "interruptions",
 ]);
 const LOCAL_RETRY_MS = [250, 1_000, 5_000, 15_000, 30_000] as const;
 /** Only the person can change these: a typed code, or pairing again what they chose to forget. */
@@ -309,6 +316,8 @@ export interface RemoteHostsServiceDeps {
   signedIn?: (account: string) => boolean;
   /** Removes what this app saved of the account's chats and workspace names on other computers. Needs no keychain. */
   forgetSaved?: (account: string) => void;
+  /** What pages that run on the person's computers kept on this one, and those that are open in the window. */
+  pages?: Pick<RemotePages<PageView>, "clear" | "keep"> & Pick<PageTabs, "leave" | "moved">;
   /** Main → the owner's window document only. */
   emit: (owner: RemoteHostsOwner, event: RemoteHostsEvent) => void;
   now?: () => number;
@@ -355,6 +364,9 @@ export interface RemoteHostsServiceDeps {
 const ACCESS_GONE: ReadonlySet<string> = new Set(["relay-pass-revoked", "relay-room-expired", "relay-ended"]);
 /** How long a Connect waits, each time, for the host to hear that Zeros lists this device. */
 const EXPIRY_CHECK_MS = 60_000;
+const FILES_SWEEP_MS = 60_000;
+/** How often the names of files are read again, as messages can leave meanwhile. */
+const RELEASE_TRIES = 5;
 /** Between two questions to Zeros about computers whose names are about to go. */
 const ZEROS_ASK_MS = 5 * 60_000;
 const LISTED_WAITS_MS = [500, 1_000, 2_000, 4_000];
@@ -517,7 +529,7 @@ export class RemoteHostsService {
     scope: chat => this.promptScope(chat),
     queue: () => this.current()?.openPromptQueue(),
     saved: hostId => this.promptChats(hostId),
-    connected: hostId => !!this.sessions.get(hostId) && !this.sessions.get(hostId)!.closed && !this.suspension,
+    connected: hostId => this.isLive(hostId),
     attach: async chat => {
       const caller = this.ownerCaller(), scope = this.promptScope(chat), { generation } = this;
       if (!caller || !scope) return null;
@@ -528,10 +540,129 @@ export class RemoteHostsService {
     change: ({ hostId, workspaceId, chatId }, replaces, text, files) => this.promptOperation(hostId, "AGENT_PROMPT", { kind: "workspace", hostId, workspaceId }, { chatId, prompt: text, ...(files && { attachments: files.map(file => file.attachmentId) }), replaces }),
     // Its computer takes the waiting message's own words and files, whatever is said here.
     steer: ({ hostId, workspaceId, chatId }, replaces, turnId) => this.promptOperation(hostId, "AGENT_STEER", { kind: "workspace", hostId, workspaceId }, { chatId, turnId, prompt: "Send now", replaces }),
-    changed: (chat, view) => { this.emitFrom(this.generation, { kind: "prompts", ...chat, ...view }); },
+    bring: (chat, files) => this.uploads.bring(chat, files),
+    letGo: (chat, files) => void this.releaseFiles(chat, files.map(file => file.attachmentId)),
+    missing: ({ hostId }, files) => {
+      const store = this.current()?.openPromptFiles();
+      return !!store && files.some(file => !store.has(hostId, file.attachmentId));
+    },
+    changed: (chat, view) => {
+      this.emitFrom(this.generation, { kind: "prompts", ...chat, ...view });
+      this.sweepFiles();
+    },
   });
+  private readonly uploads = new PromptUploads({
+    connected: hostId => this.isLive(hostId),
+    files: () => this.current()?.openPromptFiles(),
+    send: ({ hostId, workspaceId }, piece) => this.promptOperation(hostId, "chats.attach", { kind: "workspace", hostId, workspaceId }, piece),
+    detach: ({ hostId, workspaceId }, attachmentId) => this.promptOperation(hostId, "chats.detach", { kind: "workspace", hostId, workspaceId }, { attachmentId }),
+    show: ({ hostId, workspaceId }, attachmentId, standing) => this.emitFrom(this.generation, { kind: "file", hostId, workspaceId, attachmentId, ...standing }),
+  });
+  /** Files a window is handing over, by their place in it. */
+  private readonly writers = new Map<string, { file: MessageFile; writer: PromptFileWriter }>();
+  private filesSweep?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly deps: RemoteHostsServiceDeps) {}
+
+  /**
+   * A file goes once no message has named it for a minute: Edit takes a message
+   * back before the box has saved what it holds. Looked after a minute from a
+   * change on, however much changes meanwhile. After a quit it is done at the
+   * next start.
+   */
+  private sweepFiles(): void {
+    this.filesSweep ??= setTimeout(async () => {
+      this.filesSweep = undefined;
+      try { if (await this.current()?.openPromptFiles()?.sweep()) this.sweepFiles(); }
+      catch { /* Every file stays while a message, or their folder, can't be read. The next change tries again. */ }
+    }, FILES_SWEEP_MS);
+    this.filesSweep.unref();
+  }
+
+  private isLive(hostId: string): boolean {
+    const session = this.sessions.get(hostId);
+    return !!session && !session.closed && !this.suspension;
+  }
+
+  /** What waits here for this computer goes. */
+  private bringBack(hostId: string): Promise<void> {
+    this.uploads.connected(hostId);
+    return this.prompts.connected(hostId);
+  }
+
+  /** A message or a box named these. One that nothing else names needn't go there any more, and with `away` a whole one is deleted there too. */
+  private async releaseFiles(place: FilePlace, attachmentIds: readonly string[], away = false): Promise<void> {
+    if (!attachmentIds.length) return;
+    const { generation } = this;
+    // While a record can't be read or changes, every file stays: it is cleared here once nothing names it, and there after a week.
+    let named: Awaited<ReturnType<StoredPromptQueue["fileIds"]>> | null | undefined;
+    for (let tries = 0; tries < RELEASE_TRIES && !named?.unchanged(); tries++) named = await this.current()?.openPromptQueue()?.fileIds().catch(() => null);
+    if (!named?.unchanged() || this.generation !== generation) return;
+    for (const attachmentId of attachmentIds) if (!named.ids.has(attachmentId)) this.uploads.drop({ hostId: place.hostId, workspaceId: place.workspaceId }, attachmentId, away);
+  }
+
+  /** The files of the box and of what waits here, which a window hands over once. Needs no connection. */
+  async deviceFiles(caller: RemoteHostsCaller, { hostId, workspaceId }: FilePlace, action: DeviceFileAction): Promise<RemoteCallResult> {
+    await this.checked();
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const { generation } = this, store = this.current()?.openPromptFiles();
+    if (!store || !this.current()?.paired().some(host => host.hostId === hostId)) return refuse("not-connected");
+    const place = { hostId, workspaceId };
+    try {
+      const result = await this.fileStep(place, action, store, () => this.generation === generation);
+      return this.generation !== generation ? refuse("host-changed") : "refused" in result ? refuse(result.refused) : { ok: true, result };
+    } catch (error) {
+      const code = error instanceof WorkspaceStorageError ? error.code : "unavailable";
+      return refuse(code === "locked" ? "storage-locked" : code === "no-space" ? "no-space-here" : code);
+    }
+  }
+
+  private async fileStep(place: FilePlace, action: DeviceFileAction, store: StoredPromptFiles, live: () => boolean): Promise<object | { refused: string }> {
+    const abandoned = (attachmentId: string) => {
+      const before = this.writers.get(attachmentId);
+      this.writers.delete(attachmentId);
+      return before?.writer.abandon().catch(() => {});
+    };
+    // The account can be another one once the keychain has answered.
+    const begin = (file: MessageFile) => { if (live()) this.uploads.begin(place, file); };
+    if (action.do === "begin") {
+      const { file, source } = action;
+      await abandoned(file.attachmentId);
+      const writer = await store.begin(place.hostId, file, source);
+      if (!writer) begin(file);
+      else if (live()) this.writers.set(file.attachmentId, { file, writer });
+      else await writer.abandon();
+      return { here: !writer };
+    }
+    if (action.do === "bring") {
+      const reply = await this.uploads.bring(place, action.files);
+      return reply.ok ? {} : { refused: reply.reason ?? "file-not-sent" };
+    }
+    const { attachmentId } = action;
+    if (action.do === "remove") {
+      await abandoned(attachmentId);
+      await this.releaseFiles(place, [attachmentId], true);
+      this.sweepFiles();
+      return {};
+    }
+    if (action.do === "have" || action.do === "read") {
+      const kept = await store.open(place.hostId, attachmentId);
+      if (action.do === "read") return { base64: (await kept?.read(action.offset, action.maxBytes))?.toString("base64") ?? null, size: kept?.file.size ?? 0 };
+      if (kept) begin(kept.file);
+      return { here: !!kept, ...(kept?.source && { source: kept.source }) };
+    }
+    const going = this.writers.get(attachmentId);
+    if (!going) return { refused: "unavailable" };
+    // One that failed takes nothing more.
+    if (action.do === "write") await going.writer.write(Buffer.from(action.base64, "base64"));
+    else {
+      this.writers.delete(attachmentId);
+      await going.writer.finish();
+      begin(going.file);
+    }
+    return {};
+  }
 
   private async promptOperation(hostId: string, operation: string, destination: RemoteDestination, params: unknown): Promise<RemoteCallResult & { operationId?: string }> {
     const caller = this.ownerCaller();
@@ -585,7 +716,10 @@ export class RemoteHostsService {
     if (!account || !host || !queue) return refuse("not-connected");
     const chat = { accountId: account, hostId, profileId: host.profileId, workspaceId, chatId };
     try {
-      if (action.do === "keep-draft") await queue.keepDraft(chat, saysSomething(action.text, action.files) ? { text: action.text, files: action.files } : null, live);
+      if (action.do === "keep-draft") {
+        await queue.keepDraft(chat, saysSomething(action.text, action.files) ? { text: action.text, files: action.files } : null, live);
+        this.sweepFiles();
+      }
       const kept = action.do === "draft" ? await queue.draft(chat) : null;
       return live() ? { ok: true, result: { text: null, ...kept } } : refuse("host-changed");
     } catch (error) {
@@ -1045,6 +1179,7 @@ export class RemoteHostsService {
     this.localOnly = localOnly;
     this.history.start();
     this.names.start();
+    this.sweepFiles();
   }
 
   /**
@@ -1385,7 +1520,7 @@ export class RemoteHostsService {
     }
     this.tellHandouts();
     for (const hostId of this.sessions.keys()) {
-      void this.prompts.connected(hostId);
+      void this.bringBack(hostId);
       // Nothing could be shown meanwhile.
       void this.deps.handouts?.again(hostId).catch(() => {});
       void this.deps.github?.connected(hostId);
@@ -1479,6 +1614,11 @@ export class RemoteHostsService {
     clearInterval(this.networkTimer);
     this.networkTimer = undefined;
     clearTimeout(this.expiry);
+    clearTimeout(this.filesSweep);
+    this.filesSweep = undefined;
+    this.uploads.clear();
+    for (const { writer } of this.writers.values()) void writer.abandon().catch(() => {});
+    this.writers.clear();
     // A pairing waiting on the owner's answer is answered no; shutdown below stops every pairing at whatever step it is.
     const pairings = [...this.pairings.values()];
     this.pairings.clear();
@@ -1491,14 +1631,46 @@ export class RemoteHostsService {
     controller?.shutdown();
     this.deps.registrations?.stop();
     this.deps.notices?.clear();
+    // Another account in front is no sign-out.
+    this.deps.pages?.leave(!!owner && (this.retiring.has(identityKey(owner)) || this.deps.signedIn?.(owner.account) === false));
     // Only a document that still exists is told; a reloaded or closed one gets nothing.
     if (owner && tell) this.deps.emit(owner, { kind: "hosts", enabled: false, hosts: [] });
   }
 
   private current(): RemoteHostController | null {
     if (!this.owner) return null;
-    this.controller ??= this.deps.controller(this.owner.account);
+    this.controller ??= this.withPages(this.owner.account, this.deps.controller(this.owner.account));
     return this.controller;
+  }
+
+  private withPages(account: string, controller: RemoteHostController | null): RemoteHostController | null {
+    const { pages } = this.deps;
+    if (!controller || !pages) return controller;
+    controller.clearPages = hostId => pages.clear(account, hostId);
+    // A list of computers that can't be read says nothing about which ones are left.
+    try { pages.keep(account, controller.paired().map(host => host.hostId)); } catch { /* Tried again at the next start. */ }
+    return controller;
+  }
+
+  /** Whose pages the window's document may open and drive. Also while the account is read again: a page must still get out of the way. */
+  pageOwner(caller: RemoteHostsCaller): RemoteHostsOwner | null { return this.owns(caller) ? this.owner : null; }
+
+  /** Whether the workspace is closed off there for this person, with ports of its own. */
+  async closedOff(account: string, hostId: string, workspaceId: string): Promise<boolean> {
+    const caller = this.owner?.account === account ? this.ownerCaller() : null;
+    const answer = caller && await this.read(caller, hostId, "workspace.access", { kind: "workspace", hostId, workspaceId }, {});
+    if (answer?.ok) return (answer.result as RemoteWorkspaceAccess).may.terminal === "isolated";
+    throw new PageRefused(answer?.reason === "unknown-workspace" ? "no-workspace" : answer?.reason === "not-available" ? "unavailable" : "offline");
+  }
+
+  /** Whether this person may open pages of that workspace now, by the same answer as each connection gets. It fails with a {@link PageRefused}. */
+  async mayOpenPages(account: string, hostId: string, workspaceId: string): Promise<void> { await (await this.pageLine(account, hostId)).allowed(workspaceId); }
+
+  /** The line for pages on a computer that this account is connected to now. */
+  async pageLine(account: string, hostId: string): Promise<PageLine> {
+    const session = this.owner?.account === account ? this.sessions.get(hostId) : undefined;
+    if (!session || session.closed) throw new PageRefused("offline");
+    return session.pages();
   }
 
   private reader(hostId: string): RemoteNoticeReader {
@@ -2100,7 +2272,7 @@ export class RemoteHostsService {
     this.publish();
     // A message for a chat that was only known from what is saved here goes out under what the host says now.
     const unconfirmed = [...this.opened].some(([key, known]) => known.saved && key.startsWith(`${hostId}/`));
-    void (unconfirmed ? this.promptChats(hostId).catch(() => {}).then(() => this.prompts.connected(hostId)) : this.prompts.connected(hostId));
+    void (unconfirmed ? this.promptChats(hostId).catch(() => {}).then(() => this.bringBack(hostId)) : this.bringBack(hostId));
     void this.checkHistory(hostId);
     void this.deps.handouts?.connected(hostId).catch(() => {});
     void this.deps.github?.connected(hostId);
@@ -2160,6 +2332,8 @@ export class RemoteHostsService {
       this.shown.set(key, accessRevision);
     }
     if (!access.changed.length && !removed.length) return;
+    // A closed-off workspace had ports of its own, so its pages kept things apart from every other's.
+    if (removed.length && this.owner) try { this.deps.pages?.clear(this.owner.account, hostId, removed); } catch { /* It goes with the computer. */ }
     for (const workspaceId of [...changed, ...removed]) {
       const key = `${hostId}/${workspaceId}`;
       this.moves.set(key, (this.moves.get(key) ?? 0) + 1);
@@ -2172,6 +2346,7 @@ export class RemoteHostsService {
       this.opened.delete(`${hostId}/${workspaceId}`);
       this.shown.delete(`${hostId}/${workspaceId}`);
     }
+    this.deps.pages?.moved(hostId, changed, removed);
     void this.names.remove(hostId, removed);
     this.deps.notices?.lost(hostId, removed);
     const { generation } = this;
@@ -2370,7 +2545,7 @@ export class RemoteHostsService {
         dismissUncertain: (id: string) => guard(() => queue.dismissUncertain(scope, id, writable), false),
         failedDrafts: () => guard(() => queue.failedDrafts(scope), null),
         dismissFailedDraft: (id: string) => guard(() => queue.dismissFailedDraft(scope, id, writable), false),
-        deliver: (retryId?: string) => this.deliverQueuedPrompt(caller, queue, scope, active, retryId),
+        deliver: (retryId?: string, there?: ReadonlySet<string>) => this.deliverQueuedPrompt(caller, queue, scope, active, retryId, there),
         follow: () => this.onPrompts(caller, scope, active, (session, current) => session.followQueuedPrompts(queue, scope, current)),
       };
     } catch { return null; }
@@ -2378,9 +2553,9 @@ export class RemoteHostsService {
 
   private async deliverQueuedPrompt(
     caller: RemoteHostsCaller, queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined,
-    retryId?: string,
+    retryId?: string, there?: ReadonlySet<string>,
   ): Promise<RemoteCallResult> {
-    return this.onPrompts(caller, scope, current, (session, active) => session.deliverQueuedPrompt(queue, scope, active, retryId));
+    return this.onPrompts(caller, scope, current, (session, active) => session.deliverQueuedPrompt(queue, scope, active, retryId, there));
   }
 
   private async onPrompts(
@@ -2408,7 +2583,7 @@ export class RemoteHostsService {
     return reply;
   }
 
-  /** The window sends one piece after the other, and a piece may come again: one that got no answer is nobody's to look after. */
+  /** Pieces go one after the other, and one may come again: one that got no answer is nobody's to look after. */
   private async attachPiece(session: RemoteHostSession, destination: RemoteDestination, piece: AttachmentPiece): Promise<RemoteCallResult & { operationId?: string }> {
     const reply = await sendPiece(session, "chats.attach", destination, piece);
     if (reply.reason === "uncertain" && reply.operationId) try { this.current()?.dismissUncertain(reply.operationId); } catch { /* It stays in the list of what may have run. */ }
@@ -2661,7 +2836,7 @@ export class RemoteHostsService {
     const pairs = (input: RelayConfirmation, given: Pick<RelayPairInput, "invitation" | "source" | "label" | "pendingAlias">) => controller.pairRelay({ ...given, ...input, replace: async hostId => {
       // Anything less than the host's own word or Zeros' may pass: its messages wait here and its turns run on.
       const { state, cause } = controller.status(hostId).reading ?? {};
-      return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || this.hasNoAccess(hostId) || await this.removedAtZeros(hostId)) && this.forget(caller, hostId).ok;
+      return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || this.hasNoAccess(hostId) || await this.removedAtZeros(hostId)) && this.forgetPairing(caller, hostId).ok;
     } });
     const own = async (machineId: string): Promise<PairOutcome> => {
       const input = await named();
@@ -2672,7 +2847,7 @@ export class RemoteHostsService {
       if (!paired.ok || run.generation !== this.generation) return paired;
       // Setup there waits for the Yes, but not for ever. Then it has taken this device off again.
       const { hostId } = paired.host, reply = await this.connect(caller, hostId), { state, cause = "" } = controller.status(hostId).reading ?? {};
-      return !reply.ok && (state === "access-revoked" || ACCESS_GONE.has(cause)) && this.forget(caller, hostId).ok ? { ok: false, reason: "not-seen" } : paired;
+      return !reply.ok && (state === "access-revoked" || ACCESS_GONE.has(cause)) && this.forgetPairing(caller, hostId).ok ? { ok: false, reason: "not-seen" } : paired;
     };
     const outcome = "ssh" in request
       ? controller.pair({ ...confirmation, controllerName: request.controllerName, ssh: { ...request.ssh }, sshPin: { ...request.sshPin } })
@@ -2778,8 +2953,15 @@ export class RemoteHostsService {
     return controller.abandonPairing(alias) ? { ok: true } : refuse("not-pending");
   }
 
-  /** Forgets a paired host: its record, SSH pin and device key. The window hears the new host list. */
+  /** The person removes a computer. The files that wait here for it go too. */
   forget(caller: RemoteHostsCaller, hostId: string, pairing?: string): RemoteCallResult {
+    const reply = this.forgetPairing(caller, hostId, pairing);
+    if (reply.ok) this.current()?.clearFiles(hostId);
+    return reply;
+  }
+
+  /** Forgets a paired host: its record, SSH pin and device key. The window hears the new host list. */
+  private forgetPairing(caller: RemoteHostsCaller, hostId: string, pairing?: string): RemoteCallResult {
     const refused = this.refusal(caller);
     if (refused) return refused;
     const controller = this.current();

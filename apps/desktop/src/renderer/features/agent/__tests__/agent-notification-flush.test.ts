@@ -111,7 +111,7 @@ function harness() {
     trackAgentFirstResponse: vi.fn(), finishCloudFirstText: vi.fn(), peekAgentPromptId: () => undefined,
     notifyAgentCapabilityNotice: vi.fn(), useWorkspaceStore: { getState: () => ({ chats: [] }), subscribe: () => () => {} }, createRunningChatAdoption,
     startTransition: (callback: () => void) => callback(),
-    promptActivityRef: { current: activity }, releaseQueueRef: { current: release },
+    promptActivityRef: { current: activity }, pauseFailedQueueRef: { current: vi.fn() }, releaseQueueRef: { current: release },
     sendingChatsRef: { current: new Set() }, prebindDirtySessionsRef: { current: new Map() },
     reconcileChatMessagesRef: { current: vi.fn() }, setModelRef: { current: vi.fn() },
     updateConfigRef: { current: vi.fn() }, warnedLongWakeupsRef: { current: new Set() },

@@ -72,11 +72,12 @@ export async function runDesignPicturesSmoke({ page, check }) {
   }
 }
 
-/** A full Retina viewport nearly fills the steady image budget. Its next
- * crop must replace the old pixels without becoming permanently stale. */
+/** A 1440 × 960 Retina canvas nearly fills the steady image budget, and the
+ * tab's bars float over it, so the window is that size too. Its next crop must
+ * replace the old pixels without becoming permanently stale. */
 export async function runDesignRetinaTileHandoffSmoke({ page: parent, check }) {
   const page = await parent.context().browser().newPage({
-    viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 2,
+    viewport: { width: 1440, height: 960 }, deviceScaleFactor: 2,
   });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));

@@ -11,13 +11,17 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   const crumbs = page.getByRole("navigation", { name: "Path", exact: true });
   const filter = page.getByRole("textbox", { name: "Filter names" });
   const requests = () => page.evaluate(() => window.__drive.requests());
-  await open("today");
+  await open("windows");
+  const legacyDrive = () => page.evaluate(() => JSON.parse(localStorage.getItem("zeros.internalFeatures")).drive);
+  expect(await legacyDrive()).toBe(true);
   await expect(rail).toHaveCount(0);
   await expect(page.getByText("Drive", { exact: true })).toHaveCount(0);
   expect(await requests()).toHaveLength(0);
-  check("Drive off keeps the rail and bridge quiet", true);
+  check("A legacy opt-in on Windows keeps the rail and bridge quiet", true);
   await open("cancel");
+  expect(await legacyDrive()).toBe(false);
   await rail.click();
+  await expect(entry).toBeVisible();
   await entry.click();
   await row("notes").click();
   await expect(page.locator('header [aria-label="Actions for notes"]')).toHaveCount(0);
@@ -131,7 +135,7 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await tree("trial.md").click();
   await expect(editor).toContainText("First note");
   await expect(page.getByRole("alert")).toBeVisible();
-  await editor.press("Control+s");
+  await editor.press("Meta+s");
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect.poll(saves).toEqual(["First note", "First note"]);
   await button(page, "Show preview").click();
@@ -205,6 +209,14 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
     await row(path).click();
   const original = page.viewportSize();
   await page.setViewportSize({ width: 800, height: 640 });
+  // The sidebar gives space back on small windows. Exercise both sides of
+  // the 32rem Drive file breakpoint using the width of the file itself.
+  const filePane = page.locator('[class~="@container/drive-file"]');
+  const paneWidth = () => filePane.evaluate((element) => element.clientWidth);
+  await expect.poll(paneWidth).toBeGreaterThanOrEqual(512);
+  await expect(button(crumbs, "planning")).toBeVisible();
+  await page.setViewportSize({ width: 720, height: 640 });
+  await expect.poll(paneWidth).toBeLessThan(512);
   await expect(crumbs.getByText("…", { exact: true })).toBeVisible();
   await expect(button(crumbs, "planning")).toHaveCount(0);
   await expect(button(crumbs, "quarterly")).toBeVisible();
@@ -213,10 +225,40 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await expect(button(crumbs, "planning")).toBeVisible();
   await expect(page.locator("header")).toContainText("You · now");
   check("Narrow paths keep the last folder and file", true);
+  for (const scene of ["remote", "cloud", "organization"]) {
+    await open("scene=" + scene);
+    await expect(rail, scene).toBeVisible();
+    await expect(entry, scene).toBeVisible();
+    await entry.click();
+    await expect(row("notes")).toBeVisible();
+    const reads = await requests();
+    expect(reads.map(({ op }) => op)).toContain("drive.drives");
+    expect(reads.map(({ op }) => op)).toContain("drive.folder");
+    expect([...new Set(reads.map(({ placement }) => placement))]).toEqual(["local"]);
+    expect(JSON.stringify(reads)).not.toMatch(/cloud:|remote:|11111111-1111-4111-8111-111111111111/);
+  }
+  check("Restored Drive reads this Mac after a paired or Cloud workspace and in a unified organization", true);
   await open("scene=organization&feature-off=unified-workspaces");
-  await rail.click();
-  await expect(page.getByText("Drives for organizations come later.")).toBeVisible();
+  const later = page.getByText("Drives for organizations come later. Your own are under Local.");
+  await expect(rail).toBeVisible();
+  await expect(later).toBeVisible();
+  await expect(entry).toHaveCount(0);
   expect(await requests()).toHaveLength(0);
+  const owner = personal => page.evaluate(async (personal) => {
+    const { setActiveOrganizationSelection } = await import("/apps/desktop/src/renderer/features/team/active-team.ts");
+    const { DEFAULT_ORGANIZATION_ID, TEAM_ORGANIZATION_ID } = await import("/apps/desktop/src/renderer/harnesses/default-organization-fixture.ts");
+    setActiveOrganizationSelection(personal ? DEFAULT_ORGANIZATION_ID : TEAM_ORGANIZATION_ID, personal);
+  }, personal);
+  await owner(true);
+  await expect(entry).toBeVisible();
+  await owner(false);
+  await expect(later).toBeVisible();
+  await expect(entry).toHaveCount(0);
+  const before = await requests();
+  await page.evaluate(() => window.__drive.refreshDrive());
+  await expect(later).toBeVisible();
+  expect(await requests()).toEqual(before);
+  check("A separate organization explains where Drive is and never reads this Mac's files", true);
   await open("scene=all");
   await rail.click();
   await expect(page.locator("[data-drive-limit]")).toContainText("11 MB of 10 GB");

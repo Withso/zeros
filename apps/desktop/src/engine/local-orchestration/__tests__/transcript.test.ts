@@ -58,6 +58,20 @@ const read = (view: "full" | "summary" | "last", extra: Partial<Parameters<typeo
   readTranscript("c", { view, afterOrd: 0, limit: 50, includeTools: false, linkForChat: link, ...extra });
 
 describe("Local CLI transcripts", () => {
+
+  it("keeps partial output and explains a failed last turn", () => {
+    upsertChatMessagesBulk("c", [text("u3", "user", "try"), text("a4", "agent", "Started"), {
+      msgId: "error", kind: "error_notice", createdAt: at, payload: JSON.stringify({ kind: "error_notice", id: "error", createdAt: at++,
+        severity: "error", message: "Usage limit token=private", turnFailure: { turnId: "u3", kind: "rate-limited" } }),
+    }]);
+    startTurn({ chatId: "c", turnId: "u3", workspaceId: null, folder: "/repo", agentId: "claude", summary: null, startedAt: at, preSnapshot: null });
+    finishTurn("c", "u3", { endedAt: at + 1, stopReason: null, status: "failed", postSnapshot: null, files: [] });
+    const answer = read("last").messages[0]!.text;
+    expect(answer).toContain("Started");
+    expect(answer).toContain("Usage limit");
+    expect(answer).not.toContain("private");
+  });
+
   it("labels every row with its turn and sender, tools only on request", () => {
     const page = read("full");
     expect(page.messages.map((m) => [m.messageId, m.role, m.turnId])).toEqual([

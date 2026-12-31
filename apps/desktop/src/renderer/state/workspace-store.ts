@@ -73,6 +73,7 @@ import { localTranscriptCache, cloudTranscriptCache } from "./local-transcript-c
 import { retainCloudTranscriptSummaries } from "../features/agent/chat-transcript-summaries-cache";
 import { loadProjects, normalizeProjectRoot } from "./projects-store";
 import { peekLiveWorkspaceUnion } from "./use-projects";
+import { noteChatsDeleted } from "./deleted-chats";
 import { pruneOrganizationDestinations } from "./organization-destination-cache";
 import { getActiveTeamId } from "../features/team/active-team";
 import { getKnownPersonalOrganizationIds } from "../features/team/organization-membership-history";
@@ -2558,7 +2559,10 @@ function forgetUnsentMessages(state: WorkspaceState, chatIds: readonly string[])
  * must not leave a cached copy behind. */
 function noteChatTranscriptLifecycle(state: WorkspaceState, action: Action): void {
   const deleted = action.type === "DELETE_CHAT" ? [action.id] : action.type === "HYDRATE_CHATS" ? deletedLocalChats(state, action) : [];
-  if (deleted.length) forgetUnsentMessages(state, deleted);
+  if (deleted.length) {
+    forgetUnsentMessages(state, deleted);
+    noteChatsDeleted(chatId => deleted.includes(chatId));
+  }
   if (action.type === "ADD_CHAT") {
     const chat = action.chat;
     if (chat.kind !== "terminal" && !state.chats.some((known) => known.id === chat.id)) {
@@ -2577,9 +2581,11 @@ function noteChatTranscriptLifecycle(state: WorkspaceState, action: Action): voi
     const confirmed = new Set(action.confirmedCloudWorkspaces);
     const known = new Set(action.chats.map(chat => chat.id));
     cloudTranscriptCache.retain((chatId, folder) => !confirmed.has(folder) || known.has(chatId));
+    noteChatsDeleted((chatId, folder) => confirmed.has(folder) && !known.has(chatId));
     retainCloudTranscriptSummaries(chatId => known.has(chatId), folder => confirmed.has(folder));
   } else if (action.type === "PRUNE_CLOUD_WORKSPACES") {
     cloudTranscriptCache.retain((_chatId, folder) => !action.folders.includes(folder));
+    noteChatsDeleted((_chatId, folder) => action.folders.includes(folder));
     retainCloudTranscriptSummaries(() => false, folder => action.folders.includes(folder), true);
   }
 }

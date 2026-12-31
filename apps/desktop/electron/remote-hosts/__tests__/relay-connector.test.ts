@@ -382,6 +382,32 @@ it("routes 32 admissions and leaves all of them up when the room refuses the nex
   expect(peers.filter(peer => !peer.closed).map(peer => peer.info.passId)).toEqual(admitted);
 }, 30_000);
 
+it("tells the engine what has left this computer, once the Relay has it", async () => {
+  const { options, server, roomTicket, connect, peers, packets } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  const connector = await connect();
+  const client = await open("/stream", await server.issue("session")), hello = handshake(await client.json());
+  client.binary(hello);
+  await expect.poll(() => packets.length).toBe(1);
+  const peer = peers[0]!, bulk = (size: number) => { const record = Buffer.alloc(size); hello.copy(record); record[1] = 1; record[2] = 0; return record; };
+  peer.send(hello);
+  await peer.promote("admitted");
+  // Little of it isn't worth a question.
+  peer.send(bulk(296));
+  await client.receive(); await client.receive();
+  expect(peer.onTheWay).toBe(72 + 296);
+  peer.send(bulk(65_559)); peer.send(bulk(65_559));
+  expect(peer.onTheWay).toBe(72 + 296 + 2 * 65_559);
+  await client.receive(); await client.receive();
+  await expect.poll(() => peer.onTheWay).toBe(0);
+  expect(connector["asked"]).toEqual([]);
+  // One that is gone has nothing on its way.
+  peer.send(bulk(65_559));
+  client.socket.close();
+  await expect.poll(() => peer.closed).toBe(true);
+  expect(server.connected).toBe(true);
+});
+
 async function heldReply(scope: "pairing" | "reentry") {
   await mf.dispose();
   await start();

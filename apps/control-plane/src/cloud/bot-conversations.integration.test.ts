@@ -1830,7 +1830,8 @@ database("private Bot conversations", () => {
       await run(async () => { worker = await bootWorker(); }, id, stop);
     } finally {
       await worker?.dispose();
-      await rm(directory, { recursive: true, force: true });
+      // The native program ends a moment after dispose() and still writes here until then.
+      await rm(directory, { recursive: true, force: true, maxRetries: 5 });
     }
   }
 

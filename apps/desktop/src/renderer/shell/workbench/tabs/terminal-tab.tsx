@@ -53,7 +53,7 @@ import {
 } from "../first-panel";
 import { TerminalPanelResizer } from "../../terminal/terminal-panel-resizer";
 import { RetainedTerminalSurface } from "../../terminal/retained-terminal-surface";
-import { setTerminalRunCommands } from "../../terminal/terminal-chat-output";
+import { setTerminalRuns } from "../../terminal/terminal-chat-output";
 import { addTerminalOutputToChat } from "../../terminal/terminal-chat-attach";
 import { CloudTerminalIndicator } from "../../terminal/cloud-terminal-indicator";
 import {
@@ -67,6 +67,7 @@ import { Button } from "../../../shared/ui";
 import { Badge, Tooltip } from "../../../shared/ui/primitives";
 import { RunStream } from "../../../shared/ui/loading";
 import { resolveIcon } from "../../../shared/ui/icon-registry";
+import { useAddsToChat } from "../../../features/remote-hosts/adds-to-chat";
 import { useWorkspaceStore } from "../../../state/store";
 import { useShortcut } from "../../../state/shortcuts";
 import { useActiveWorkspace } from "../../../state/use-active-workspace";
@@ -396,9 +397,9 @@ export function TerminalPanel({
   const runControl = useRunControl(folderKey, chatCwd, surfaceActive, mainTab?.terminalId ?? panelTab?.terminalId);
   const openEnvironment = useOpenScriptsSettings("environment");
   const { actions, actionsReady, runIdFor, startRun, stopRun } = runControl;
-  // A Run tab's output goes to a chat after the command that produced it.
+  // A Run tab's output goes to a chat under its name, after the command that produced it.
   useEffect(() => {
-    setTerminalRunCommands(actions.map((action) => [runIdFor(action.id), action.command] as const));
+    setTerminalRuns(actions.map((action) => [runIdFor(action.id), action] as const));
   }, [actions, runIdFor]);
   const {
     statuses: localStatuses,
@@ -963,15 +964,7 @@ export function TerminalPanel({
                   />
                 )}
               {surfaceActive && expanded && panelEntry?.kind === "run" && (
-                <Tooltip label="Attach output">
-                  <IconButton
-                    size="standard"
-                    label={`Attach ${panelEntry.title} output to chat`}
-                    onClick={() => addTerminalOutputToChat(panelEntry.id)}
-                  >
-                    <MessageSquarePlus className="text-fg2 size-3.5" />
-                  </IconButton>
-                </Tooltip>
+                <AttachRunOutput sessionId={panelEntry.id} title={panelEntry.title} />
               )}
               <Tooltip label="Undock terminal">
                 <IconButton
@@ -1059,7 +1052,7 @@ export function TerminalPanel({
               >
                 <TerminalSessionView
                   sessionId={s.id}
-                  cwd={s.folder}
+                  cwd={s.cwd ?? s.folder}
                   visible={isActive}
                   agentId={s.agentId}
                   initialCommand={s.initialCommand ?? null}
@@ -1187,6 +1180,22 @@ export function TerminalPanel({
         );
       })}
     </>
+  );
+}
+
+/** Hands what a run wrote to the open chat, where that chat can take it. */
+export function AttachRunOutput({ sessionId, title }: { sessionId: string; title: string }) {
+  const offered = useAddsToChat(useWorkspaceStore((state) => state.activeChatId), "file", true);
+  return offered && (
+    <Tooltip label="Attach output">
+      <IconButton
+        size="standard"
+        label={`Attach ${title} output to chat`}
+        onClick={() => addTerminalOutputToChat(sessionId)}
+      >
+        <MessageSquarePlus className="text-fg2 size-3.5" />
+      </IconButton>
+    </Tooltip>
   );
 }
 
@@ -1900,7 +1909,7 @@ function SubTab({
           : WORKBENCH_TAB_PILL_INACTIVE_CLS,
       )}
     >
-      <CloudTerminalIndicator folder={folderKey} />
+      <CloudTerminalIndicator folder={folderKey} terminalId={terminalId} />
       {running && <RunStream size={12} />}
       <span className="min-w-0 truncate">
         {label}

@@ -62,6 +62,8 @@ export async function runDesignLayerRenameSmoke({ page, waitFor, check }) {
   if ((await hero.getAttribute("aria-expanded")) !== "true")
     await hero.locator("[data-layer-disclosure]").click();
   await heading.waitFor();
+  const textIcon = heading.locator("svg");
+  const originalTextIcon = await textIcon.innerHTML();
   check(
     "Layers shows frame titles and agent-authored element names",
     (await nameOf(frame)) === "Launch home" &&
@@ -157,7 +159,7 @@ export async function runDesignLayerRenameSmoke({ page, waitFor, check }) {
   check(
     "custom names retain layout and text type icons",
     (await hero.locator("[data-design-layout-icon]").count()) === 1 &&
-      (await heading.locator("svg.lucide-type").count()) === 1,
+      originalTextIcon.length > 0 && (await textIcon.innerHTML()) === originalTextIcon,
   );
 
   await hero.press("F2");

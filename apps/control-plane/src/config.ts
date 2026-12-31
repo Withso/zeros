@@ -216,9 +216,6 @@ export type Config = {
   databaseMigrationRole?: string;
   databaseMigrationsOnBoot?: boolean;
   databasePoolMax?: number;
-  organizationPlans?: boolean;
-  organizationPlanOps?: boolean;
-  organizationLimits?: "off" | "note";
   /** Combined preserves existing deployments; dedicated workers and realtime
    * replicas scale independently. */
   processRole?: "api" | "worker" | "realtime" | "combined";
@@ -1353,9 +1350,6 @@ export function loadConfig(
     ...(migrationRole ? {databaseMigrationRole: migrationRole} : {}),
     databaseMigrationsOnBoot: e.DATABASE_MIGRATIONS_ON_BOOT === "true",
     databasePoolMax: e.DATABASE_POOL_MAX,
-    organizationPlanOps: true,
-    organizationPlans: true,
-    organizationLimits: "note",
     processRole: e.CONTROL_PLANE_PROCESS_ROLE,
     shutdownDrainMs: (e.CONTROL_PLANE_DRAIN_SECONDS ?? (hosted ? 25 : 0)) * 1_000,
     workerPollIntervalsMs: loadWorkerPollIntervals(env),

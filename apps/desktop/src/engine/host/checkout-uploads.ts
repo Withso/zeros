@@ -4,8 +4,9 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { MAX_RESUMABLE_BYTES } from "../../../shared/remote-checkout-contract";
+import { MAX_RESUMABLE_BYTES, UPLOADS_PER_DEVICE } from "../../../shared/remote-checkout-contract";
 import { digestAt, fileContent, type CheckoutContent } from "./checkout";
+import { noSpaceLeft } from "./file-problem";
 
 /** What an upload delivers and to whom. Its first chunk fixes it; every later chunk must name exactly the same. */
 export type UploadDeclaration = {
@@ -20,7 +21,7 @@ export type UploadDeclaration = {
 };
 
 export const UPLOAD_LIMITS = Object.freeze({
-  perController: 4,
+  perController: UPLOADS_PER_DEVICE,
   total: 8,
   stagedBytes: 1024 * 1024 * 1024,
   /** Free space left on the volume once every staged upload is complete. */
@@ -34,6 +35,8 @@ const Declared = z.strictObject({
   expectedDigest: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
 });
 const NAME = /^([0-9a-f-]{36})\.json$/;
+type Session = z.infer<typeof Declared> | { controllerId: null; size: number; unread: unknown };
+type Sessions = Map<string, Session>;
 
 export type UploadReceipt =
   | { state: "receiving"; received: number }
@@ -58,16 +61,23 @@ export class HostCheckoutUploads {
     const part = path.join(this.root, declared.uploadId + ".part");
     const existing = sessions.get(declared.uploadId);
     if (existing) {
+      if ("unread" in existing) throw existing.unread;
       if (JSON.stringify(Declared.parse(declared)) !== JSON.stringify(existing)) return null;
     } else {
       if (offset !== 0) return { state: "restart" };
-      if (!this.room(declared.size)) throw Object.assign(new Error("There is no space left for this upload."), { code: "ENOSPC" });
-      if (this.crowded(sessions, declared)) return null;
+      const crowded = this.room(declared.size) ? this.crowded(sessions, declared) : "disk";
+      if (crowded === "disk") throw Object.assign(new Error("There is no space left for this upload."), { code: "ENOSPC" });
+      if (crowded) return null;
       const temporary = meta + ".tmp";
-      writeFileSync(temporary, JSON.stringify(Declared.parse(declared)), { flag: "wx", mode: 0o600 });
-      renameSync(temporary, meta);
-      closeSync(openSync(part, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600));
-      this.syncRoot();
+      try {
+        writeFileSync(temporary, JSON.stringify(Declared.parse(declared)), { flag: "wx", mode: 0o600 });
+        renameSync(temporary, meta);
+        closeSync(openSync(part, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600));
+        this.syncRoot();
+      } catch (error) {
+        this.drop(declared.uploadId);
+        throw error;
+      }
     }
     const fd = openSync(part, constants.O_RDWR | constants.O_NOFOLLOW);
     let outcome: "keep" | "close" | "drop" = "close";
@@ -100,6 +110,10 @@ export class HostCheckoutUploads {
           this.drop(declared.uploadId);
         },
       };
+    } catch (error) {
+      // It would hold a place, and room that is missing. Its controller begins again once there is some.
+      if (!existing || noSpaceLeft(error)) outcome = "drop";
+      throw error;
     } finally {
       // Closed before any deletion: Windows may refuse to delete a file that is still open.
       if (outcome !== "keep") closeSync(fd);
@@ -107,42 +121,48 @@ export class HostCheckoutUploads {
     }
   }
 
-  /** Whose uploads leave no room for this new one: its own device's, or everybody's together. */
-  full(upload: Pick<UploadDeclaration, "controllerId" | "size">): "theirs" | "all" | null {
-    return this.ensureRoot() ? this.crowded(this.sweep(), upload) : null;
+  /** Whose uploads leave no room for this new one: its own device's, or everybody's together. `disk`: they are few enough, but the disk can't hold them all. */
+  full(upload: Pick<UploadDeclaration, "uploadId" | "controllerId" | "size">): "theirs" | "all" | "disk" | null {
+    const sessions = this.ensureRoot() ? this.sweep() : null;
+    return sessions && !sessions.has(upload.uploadId) ? this.crowded(sessions, upload) : null;
   }
 
-  private crowded(sessions: Map<string, z.infer<typeof Declared>>, { controllerId, size }: Pick<UploadDeclaration, "controllerId" | "size">): "theirs" | "all" | null {
+  private crowded(sessions: Sessions, { controllerId, size }: Pick<UploadDeclaration, "controllerId" | "size">): "theirs" | "all" | "disk" | null {
     const uploads = [...sessions.values()], staged = uploads.reduce((sum, entry) => sum + entry.size, size);
     if (uploads.filter(entry => entry.controllerId === controllerId).length >= UPLOAD_LIMITS.perController) return "theirs";
-    return uploads.length >= UPLOAD_LIMITS.total || staged > UPLOAD_LIMITS.stagedBytes || !this.room(staged) ? "all" : null;
+    if (uploads.length >= UPLOAD_LIMITS.total || staged > UPLOAD_LIMITS.stagedBytes) return "all";
+    return this.room(staged) ? null : "disk";
   }
 
   /** For an upload whose file nobody wants any more. */
   discard(uploadId: string): void { this.drop(uploadId); }
 
-  /** Every readable upload of this host, by id. Unreadable and idle ones are deleted. */
-  private sweep(): Map<string, z.infer<typeof Declared>> {
-    const sessions = new Map<string, z.infer<typeof Declared>>();
+  /** Every upload of this host, by id. Idle ones and those with a broken note are deleted. */
+  private sweep(): Sessions {
+    const sessions: Sessions = new Map();
     for (const name of readdirSync(this.root)) {
       const id = NAME.exec(name)?.[1];
       if (!id) {
         if (/\.(?:json\.tmp|part)$/.test(name) && !this.recordExists(name)) this.remove(name);
         continue;
       }
-      let declared: z.infer<typeof Declared> | null = null;
-      try {
-        const parsed = Declared.safeParse(JSON.parse(readFileSync(path.join(this.root, name), "utf8")));
-        declared = parsed.success && parsed.data.uploadId === id ? parsed.data : null;
-      } catch { /* unreadable */ }
       const part = lstatSync(path.join(this.root, id + ".part"), { throwIfNoEntry: false });
-      if (!declared || !part || this.now() - part.mtimeMs > UPLOAD_LIMITS.idleMs) {
-        this.drop(id);
-        continue;
-      }
-      sessions.set(id, declared);
+      const declared = part && this.now() - part.mtimeMs <= UPLOAD_LIMITS.idleMs ? this.note(id, part.size) : null;
+      if (declared) sessions.set(id, declared);
+      else this.drop(id);
     }
     return sessions;
+  }
+
+  /** What an upload declared. Null for a note that is broken or gone. One that can't be read just now says nothing about its upload, which keeps its place. */
+  private note(id: string, size: number): Session | null {
+    let text: string;
+    try { text = readFileSync(path.join(this.root, id + ".json"), "utf8"); }
+    catch (unread) { return (unread as NodeJS.ErrnoException).code === "ENOENT" ? null : { controllerId: null, size, unread }; }
+    try {
+      const declared = Declared.parse(JSON.parse(text));
+      return declared.uploadId === id ? declared : null;
+    } catch { return null; }
   }
 
   private recordExists(name: string): boolean {
@@ -150,12 +170,13 @@ export class HostCheckoutUploads {
     return !!lstatSync(path.join(this.root, id + ".json"), { throwIfNoEntry: false });
   }
 
+  /** Where the volume doesn't say, the writing finds out. */
   private room(bytes: number): boolean {
     try {
       const stat = statfsSync(this.root);
       return stat.bavail * stat.bsize >= bytes + UPLOAD_LIMITS.reserveBytes;
     } catch {
-      return false;
+      return true;
     }
   }
 
@@ -171,6 +192,7 @@ export class HostCheckoutUploads {
     try {
       mkdirSync(this.root, { mode: 0o700 });
     } catch (error) {
+      if (noSpaceLeft(error)) throw error;
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
     }
     const stat = lstatSync(this.root, { throwIfNoEntry: false });

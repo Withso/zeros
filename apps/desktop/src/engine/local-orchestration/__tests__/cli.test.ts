@@ -388,3 +388,11 @@ it("reads shared tool input from stdin and returns just the cross-placement enve
   });
   expect(h.envelope()).toEqual(receipt);
 });
+
+it("an inherited Drive rollout setting alone cannot advertise commands", async () => {
+  const h = harness();
+  h.io.env = { ZEROS_DRIVE_ENABLED: "1", ZEROS_LOCAL_DRIVE: "1" };
+  await runLocalCli(["--help"], h.io);
+  expect(h.stdout.join("")).not.toContain("drive list");
+  expect(h.fetch).not.toHaveBeenCalled();
+});
