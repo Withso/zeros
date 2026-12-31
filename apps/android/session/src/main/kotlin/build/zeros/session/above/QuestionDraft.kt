@@ -86,7 +86,6 @@ public class QuestionDraft(
     }
 
     private fun save() {
-        if (items.size == 1) return
         val partial =
             items.filterNot { it.isSecret }.mapNotNull { item ->
                 val pick = picks.getValue(item.id)
@@ -98,8 +97,6 @@ public class QuestionDraft(
 
     internal fun submitted() {
         revision++
-        written.clear()
-        if (items.size > 1) remember(question, emptyMap())
     }
 
     internal fun editingInField() {

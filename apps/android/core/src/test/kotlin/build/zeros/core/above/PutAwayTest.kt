@@ -11,8 +11,10 @@ import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.WorkspaceListResponse
+import build.zeros.core.asks.Answer
 import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Delivery
+import build.zeros.core.asks.FieldValue
 import build.zeros.core.asks.Form
 import build.zeros.core.asks.Frames
 import build.zeros.core.asks.Pick
@@ -134,7 +136,7 @@ class PutAwayTest {
         assertEquals(emptyMap(), restored.keepForms("a", listOf(changed)).of("a").forms)
         val returned = mutableListOf<String>()
         val next = form.copy(host = "other.example")
-        val sent = restored.submitted(form)
+        val sent = restored.consume(form, Answer.Values(mapOf("title" to FieldValue.Words("Bug"))))
         sent.keepForms("a", listOf(next.copy(id = "next")), returned::add)
         assertEquals(emptyList(), returned)
         val removed = restored.keepForms("a", listOf(next), returned::add)

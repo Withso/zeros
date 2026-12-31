@@ -26,7 +26,7 @@ internal class FollowUpSends(
     /** What the next message of [AgentId] runs with, or one that joins the turn. */
     private val options: (AgentId?, joinsTurn: Boolean) -> SendOptions?,
     /** True if the original card is still holding this answer for retry. */
-    private val undelivered: (followUpId: String) -> Boolean,
+    private val keepForRetry: (followUpId: String) -> Boolean,
     /** Nothing else keeps these words. */
     private val returned: (text: String) -> Unit,
 ) {
@@ -86,29 +86,48 @@ internal class FollowUpSends(
 
     /** It goes before everything else, because any other message would drop the plan. */
     private suspend fun decide(
-        decision: Decision,
+        proposed: Decision,
         text: String,
         options: SendOptions,
         review: PlanReview? = null,
     ) {
+        val pending = putAway.restored().of(chatId).deciding[proposed.askId]
+        val decision = proposed.copy(request = pending?.takeIf { it.id == proposed.id }?.request)
         val others =
-            sender.state.value.decisions
-                .filter { it.decision.askId == decision.askId }
+            sender.state.value.decisions.filter {
+                it.decision.askId == decision.askId &&
+                    (it.decision.request == null || it.decision.request == decision.request)
+            }
         // One from an earlier start of the app can be on its way.
         if (others.any { !it.isStuck }) return giveUp(decision)
-        others.find { it.decision.id == decision.id }?.let { return retry(it) }
+        others.find { it.decision.id == decision.id }?.let { queued ->
+            putAway.changeLoaded { it.handedOff(chatId, decision.id) }
+            return retry(queued)
+        }
         // The person changed the answer that didn't go.
         for (other in others) {
-            for (id in listOfNotNull(other.messageId, other.stuckNote)) if (sender.delete(id)) sender.forgetDeleted()
+            // Deleting the row can notify the card that the old decision has gone.
             val words = other.decision.words.takeIf { it != decision.words && other.decision.id !in given }
+            for (id in listOfNotNull(other.messageId, other.stuckNote)) if (sender.delete(id)) sender.forgetDeleted()
             words?.let(returned)
         }
         val content = decision.mark(MessageContent(text))
-        if (!send(content, options, SendPlace.First, review, decision.id)) giveUp(decision)
+        if (send(content, options, SendPlace.First, review, decision.id)) {
+            putAway.changeLoaded { it.handedOff(chatId, decision.id) }
+        } else {
+            giveUp(decision)
+        }
+    }
+
+    private fun undelivered(id: String) {
+        if (!keepForRetry(id)) given -= id
     }
 
     private fun giveUp(decision: Decision) {
-        if (!undelivered(decision.id)) decision.words?.let(returned)
+        if (keepForRetry(decision.id)) return
+        given -= decision.id
+        putAway.changeLoaded { it.handedOff(chatId, decision.id) }
+        decision.words?.let(returned)
     }
 
     suspend fun retry(queued: QueuedDecision) {

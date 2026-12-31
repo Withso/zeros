@@ -405,7 +405,7 @@ internal class OpenSession(
     }
 
     /** The person goes to another organization, and no card shows any more that an answer didn't arrive. */
-    fun end(): Unit = desk.unconfirmed.forEach { giveBack(Draft(Words(it))) }
+    fun end(): Unit = desk.takeUnconfirmed().forEach { giveBack(Draft(Words(it))) }
 
     /** What couldn't go stands in the field again, before what was written since. */
     fun giveBack(message: Draft) {
