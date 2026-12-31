@@ -95,6 +95,7 @@ internal class RoomLines(
                 lines[id]?.revision ?: UNREAD,
                 live = text,
                 settled = text,
+                isPrompt = true,
                 at = at.toEpochMilli(),
                 completedAt = lines[id]?.completedAt,
             ),
@@ -215,7 +216,20 @@ internal class RoomLines(
         // A long stretch of thoughts and helpers says nothing new, so what was said before that still counts.
         val live = line.live ?: before?.live.takeIf { messages.isNotEmpty() }
         val settled = line.settled ?: before?.settled.takeIf { messages.isNotEmpty() }
-        take(id, line.copy(live = live, settled = settled, completedAt = maxOf(seen ?: 0L, end ?: 0L)))
+        val isPrompt = if (line.live == null) before?.isPrompt == true else line.isPrompt
+        take(
+            id,
+            line.copy(
+                live = live,
+                settled = settled,
+                isPrompt = isPrompt,
+                completedAt =
+                    maxOf(
+                        seen ?: 0L,
+                        end ?: 0L,
+                    ),
+            ),
+        )
     }
 
     private fun take(
