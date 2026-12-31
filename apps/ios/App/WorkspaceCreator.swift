@@ -82,10 +82,14 @@ final class WorkspaceDraft: AttachmentComposer {
     var branch: String? { didSet { changed() } }
     // UIKit reports words and selection in the same turn. Both belong to the live field,
     // including when a save or the initial read finishes between keystrokes.
-    var selection = NSRange()
+    @ObservationIgnored private var editorRevision = 0
+    var selection = NSRange() {
+        didSet { if selection != oldValue { editorRevision += 1 } }
+    }
     var fieldText = ComposerText() {
         didSet {
             guard fieldText != oldValue else { return }
+            editorRevision += 1
             editedText = true
             changed()
         }
@@ -791,8 +795,35 @@ final class WorkspaceDraft: AttachmentComposer {
     }
 
     /// The creator screen on display, so a create finishing after you left doesn't move a later one.
-    var presenting: UUID?
+    var presenting: UUID? {
+        didSet { if presenting != nil, presenting != oldValue { editorRevision += 1 } }
+    }
 
+    @discardableResult
+    func finishDictation(_ voice: VoiceInput, on screen: UUID, in scope: OrganizationStores) -> Task<Void, Never>? {
+        // VoiceBar may already be finishing. In that case its tick alone owns the result.
+        guard let finishing = voice.leave() else { return nil }
+        let keep = dictationInsertion(on: screen, in: scope)
+        return Task { keep(await finishing.value) }
+    }
+
+    /// Capture the insertion before the tick awaits recognition or Close clears the presentation.
+    func dictationInsertion(on screen: UUID, in scope: OrganizationStores) -> (String) -> Void {
+        let revision = editorRevision, insertion = selection, ownsEditor = presenting == screen
+        let round = rounds, target = destination
+        return { [self] words in
+            let unchanged = ownsEditor && editorRevision == revision
+            guard !words.isEmpty, valid, scope.newWorkspace === self, scope.canStartWorkspace,
+                  scope.authorizes(.createWorkspace(scope.key)), rounds == round, destination == target else { return }
+
+            // A reopened editor may already have closed again. Append without replacing its selection.
+            let range = unchanged ? insertion : NSRange(location: text.utf16.count, length: 0)
+            let edit = ComposerSpeech(words, in: fieldText, at: range).edit
+            fieldText = edit.text
+            if unchanged { selection = NSRange(location: edit.cursor, length: 0) }
+            if !attachments.isEmpty { refit() }
+        }
+    }
 }
 
 extension OrganizationStores {
@@ -872,13 +903,13 @@ struct WorkspaceCreator: View {
                 } else {
                     notices
                 }
-                if voice.active {
+                if allowed && voice.active {
                     ScrollView {
-                        NewSessionVoice(voice: voice, keep: keep)
+                        NewSessionVoice(voice: voice, keep: draft.dictationInsertion(on: screen, in: scope))
                     }
                     .defaultScrollAnchor(.bottom)
                     .scrollBounceBehavior(.basedOnSize)
-                } else {
+                } else if !organization.viewOnly {
                     field.disabled(!allowed)
                 }
             }
@@ -916,8 +947,8 @@ struct WorkspaceCreator: View {
             if listening { dictate() } else { focused = true }
         }
         .onDisappear {
+            finishDictation()
             if draft.presenting == screen { draft.presenting = nil }
-            if let leaving = voice.leave() { Task { keep(await leaving.value) } }
         }
         .onChange(of: allowed) {
             if !allowed {
@@ -928,7 +959,7 @@ struct WorkspaceCreator: View {
             }
         }
         .onChange(of: voice.active) {
-            if !voice.active, draft.presenting == screen { focused = true }
+            if !voice.active, allowed, draft.presenting == screen { focused = true }
         }
         .onChange(of: draft.opened) { _, chat in
             guard let chat, draft.presenting == screen, !draft.pendingShown else { return }
@@ -1066,14 +1097,8 @@ struct WorkspaceCreator: View {
         }
     }
 
-    private func keep(_ words: String) {
-        guard allowed, !words.isEmpty, scope.authorizes(.createWorkspace(scope.key)) else { return }
-        // A finish after Close can arrive while another editor is already working on newer words.
-        let range = draft.presenting == screen ? draft.selection : NSRange(location: draft.text.utf16.count, length: 0)
-        let edit = ComposerSpeech(words, in: draft.fieldText, at: range).edit
-        draft.fieldText = edit.text
-        draft.selection = NSRange(location: edit.cursor, length: 0)
-        focused = draft.presenting == screen
+    private func finishDictation() {
+        draft.finishDictation(voice, on: screen, in: scope)
     }
 
     private func create() {
