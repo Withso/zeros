@@ -112,21 +112,23 @@ class FormCardTest {
             val required = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, requirement)
             field(name).assert(required).performTextReplacement("Private value")
             field(name).assert(required)
-            val exposed = SemanticsMatcher("exposes private input") { node ->
-                node.config.any { "Private value" in it.value.toString() }
-            }
+            val exposed =
+                SemanticsMatcher("exposes private input") { node ->
+                    node.config.any { "Private value" in it.value.toString() }
+                }
             compose.onAllNodes(exposed, useUnmergedTree = true).assertCountEquals(0)
         }
     }
 
     @Test
     fun emptyToolValuesAnnounceTheirRequirement() {
-        val fields = listOf(
-            Field("day", "Day", null, true, Input.Text(null, false, true, "date")),
-            Field("at", "Time", null, false, Input.Text(null, false, true, "time")),
-            Field("size", "Size", null, true, Input.Number(null)),
-            Field("team", "Team", null, false, Input.OneOf(TEAMS, null)),
-        )
+        val fields =
+            listOf(
+                Field("day", "Day", null, true, Input.Text(null, false, true, "date")),
+                Field("at", "Time", null, false, Input.Text(null, false, true, "time")),
+                Field("size", "Size", null, true, Input.Number(null)),
+                Field("team", "Team", null, false, Input.OneOf(TEAMS, null)),
+            )
         show(ISSUE.copy(fields = fields))
         val required = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Required")
         val optional = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Optional")
