@@ -89,6 +89,9 @@ import build.zeros.session.chat.Opened
 import build.zeros.session.chat.OpenedChat
 import build.zeros.session.chat.noticeOf
 import build.zeros.session.chat.rememberLiveChat
+import build.zeros.session.newchat.LocalNewChats
+import build.zeros.session.newchat.NewChats
+import build.zeros.session.newchat.rememberNewChats
 import build.zeros.session.workspace.Over
 import build.zeros.session.workspace.WorkspaceDesk
 import build.zeros.session.workspace.WorkspaceDeskRequests
@@ -236,14 +239,15 @@ private fun WorkspaceSession(
         return
     }
     // Going back to a session shows it where it was left.
-    SessionContent(room.id, around.around?.sleep) {
+    val newChats = rememberNewChats(around, fields)
+    SessionContent(room, around.around?.sleep, newChats) {
         val chat = remember(home, workspaceId, room.id) { home.chats.open(workspaceId, room.id) }
         if (!room.isNew) StayCurrent(home, workspaceId, room.id, chat)
         val app = LocalContext.current.packageName
         val scope = rememberCoroutineScope()
         val requests =
             remember(app, onBack, rooms, fields, chat) {
-                Requests(app, onBack, chat.address, rooms, scope)
+                Requests(app, onBack, chat.address, rooms, scope, newChats)
             }
         val desk = remember(home, chat) { home.desk(workspaceId, room.id) }
         val sending by desk.sender.state.collectAsState()
@@ -341,6 +345,7 @@ private fun WorkspaceSession(
         }
         if (field != null) ShowOpened(field, live, around) { onChat(room.id, it, live) }
         front.Follow(live, field?.composer)
+        if (newChats.Page(room, field, sending)) return@SessionContent
         val missing = live.state as? ChatContentState.Nothing
         val isMaking = workspace?.state?.known == WorkspaceState.Creating
         val deskNotice = around.notice()
@@ -420,12 +425,16 @@ private fun WorkspaceSession(
 
 @Composable
 private fun SessionContent(
-    id: String,
+    room: Room,
     sleep: WorkspaceSleep?,
+    newChats: NewChats,
     content: @Composable () -> Unit,
 ) {
-    CompositionLocalProvider(LocalWorkspaceSleep provides sleep) {
-        rememberSaveableStateHolder().SaveableStateProvider(id, content)
+    CompositionLocalProvider(
+        LocalWorkspaceSleep provides sleep.takeUnless { newChats.editing(room) },
+        LocalNewChats provides newChats,
+    ) {
+        rememberSaveableStateHolder().SaveableStateProvider(room.id, content)
     }
 }
 
@@ -681,6 +690,7 @@ private class Requests(
     private val source: ChatAddress,
     private val rooms: WorkspaceRooms,
     private val scope: CoroutineScope,
+    private val newChats: NewChats,
 ) : ChatRequests {
     var field: SessionField? = null
     lateinit var opened: OpenedChat
@@ -726,7 +736,7 @@ private class Requests(
                     ?: return@launch
             val now = rooms.state.value
             if (now.current?.id != source.chatId || !now.rights.canStart || this@Requests.field == null) return@launch
-            field.session.startSideChat(handoff)
+            newChats.begin(handoff)
         }
     }
 
