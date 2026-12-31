@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -231,6 +233,13 @@ class CreateSendFlowTest {
             app.cloud.prompts.sent
                 .isNotEmpty()
         }
+        await("New library")
+        val bubble = compose.onNode(hasText(words) and !hasSetTextAction())
+        val stop = compose.onNodeWithContentDescription("Stop the agent")
+        app.waitUntil { bubble.isDisplayed() && stop.isDisplayed() }
+        text("New workspace").assertDoesNotExist()
+        compose.onNode(hasText("Creating the workspace…", substring = true)).assertDoesNotExist()
+        assertTrue(checkNotNull(saved()).pending.isEmpty())
         assertEquals(
             words,
             app.cloud.prompts.sent
@@ -346,6 +355,130 @@ class CreateSendFlowTest {
                 if (count != null) put("unreadableSubmoduleCount", count)
             }
         }
+    }
+
+    @Test
+    fun aWorkspaceThatFinishedOnHomeShowsItsNoteOnlyOnTheOpeningChat() {
+        receipt(1)
+        open()
+        send().performClick()
+        await("New workspace")
+        compose.onNodeWithContentDescription("Back").performClick()
+        await("Setting up…")
+        compose.runOnIdle { workspace.state = WorkspaceState.Running }
+        app.waitUntil {
+            app.cloud.prompts.sent
+                .isNotEmpty()
+        }
+        await("New library")
+        compose.mainClock.advanceTimeBy(500)
+        text("New library").performClick()
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val rooms = home.rooms.open(workspace.id)
+        app.waitUntil { field().isDisplayed() }
+        app.waitUntil { rooms.state.value.current != null && !rooms.state.value.isLoading }
+        val opening =
+            app.cloud.prompts.sent
+                .single()
+                .chat
+        assertEquals(
+            opening.id,
+            rooms.state.value.current
+                ?.id,
+        )
+        await("Skipped 1 submodule it can’t read")
+        field().performTextInput("/clear")
+        ready()
+        send().performClick()
+        app.waitUntil {
+            rooms.state.value.current
+                ?.let { it.id != opening.id } == true
+        }
+        val picked = checkNotNull(rooms.state.value.current).id
+        field().performTextInput("Keep this chat")
+        app.waitUntil {
+            app.drafts.unsent.value.keys
+                .any { it.chatId == picked }
+        }
+        app.closeKeyboard()
+        compose.onNodeWithContentDescription("Back").performClick()
+        await("Plan, ask, build…")
+        text("New library").performClick()
+        app.waitUntil { field().isDisplayed() }
+        assertEquals(
+            picked,
+            rooms.state.value.current
+                ?.id,
+        )
+        field().assertTextContains("Keep this chat")
+        compose.onNode(hasText("Skipped", substring = true)).assertDoesNotExist()
+        app.closeKeyboard()
+        compose.onNodeWithContentDescription("Back").performClick()
+        await("Plan, ask, build…")
+        val owner = SavedReadOwner.Workspace(rooms.address)
+        app.waitUntil {
+            runBlocking {
+                val copy = app.store.read(account, owner, "rooms") ?: return@runBlocking false
+                WireJson.parseToJsonElement(copy.value).jsonObject["currentId"] == JsonPrimitive(picked) &&
+                    checkNotNull(app.disk).drafts(account).keys.any { it.chatId == picked }
+            }
+        }
+        val reopened = AccountStore(compose.activity)
+        app.resetPhone {
+            app.disk = reopened
+            app.queue = DeliveryWork(reopened) { scheduled++ }
+        }
+        await("New library")
+        text("New library").performClick()
+        app.waitUntil { field().isDisplayed() }
+        val restored = (app.home.place.value as AccountPlace.Inside).home.rooms.open(workspace.id)
+        assertEquals(
+            picked,
+            restored.state.value.current
+                ?.id,
+        )
+        field().assertTextContains("Keep this chat")
+        compose.onNode(hasText("Skipped", substring = true)).assertDoesNotExist()
+        app.closeKeyboard()
+        compose.onNodeWithContentDescription("Back").performClick()
+        await("Plan, ask, build…")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(app.cloud.running.name))
+        text(app.cloud.running.name).assertIsDisplayed().performClick()
+        app.waitUntil { field().isDisplayed() }
+        compose.onNode(hasText("Skipped", substring = true)).assertDoesNotExist()
+    }
+
+    @Test
+    fun aHeldStartOnHomeOpensItsUnsentDraftWithoutPosting() {
+        receipt()
+        open()
+        send().performSemanticsAction(SemanticsActions.OnLongClick)
+        text("Create without sending").performClick()
+        await("New workspace")
+        app.closeKeyboard()
+        compose.onNodeWithContentDescription("Back").performClick()
+        await("Setting up…")
+        compose.runOnIdle { workspace.state = WorkspaceState.Running }
+        await("New library")
+        val expected =
+            checkNotNull(saved())
+                .made.values
+                .single()
+                .chat
+        text("New library").performClick()
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val rooms = home.rooms.open(workspace.id)
+        app.waitUntil { field().isDisplayed() }
+        assertEquals(
+            expected.chatId,
+            rooms.state.value.current
+                ?.id,
+        )
+        field().assertTextContains(words)
+        assertTrue(
+            app.cloud.prompts.sent
+                .isEmpty(),
+        )
     }
 
     @Test
@@ -830,6 +963,52 @@ class CreateSendFlowTest {
             app.cloud.prompts.sent
                 .isEmpty(),
         )
+    }
+
+    @Test
+    fun aWorkspaceThatStartsOnHomeCanUploadBeforeOpeningItsChat() {
+        receipt()
+        val other = OtherApp(compose.activity.cacheDir)
+        app.resolver = other.resolver
+        val file = other.offer("Notes".toByteArray(), "notes.txt", "text/plain")
+        setup.windows = FakeWindows(compose.activity).apply { chosen = listOf(file.uri) }
+        val answer = app.cloud.answers.getValue("WORKSPACE_REQUEST")
+        var release: (() -> Unit)? = null
+        app.cloud.answers["WORKSPACE_REQUEST"] = { frame ->
+            if (frame["op"] == JsonPrimitive("attachment.write")) {
+                release = { answer(frame) }
+            } else {
+                answer(frame)
+            }
+        }
+        open()
+        compose.onNodeWithContentDescription("Add photos or files").performClick()
+        text("Files").performClick()
+        app.waitUntil {
+            val draft = saved()?.draft ?: return@waitUntil false
+            draft.field.tiles.size == 1
+        }
+        ready()
+        send().performClick()
+        await("New workspace")
+        app.closeKeyboard()
+        compose.onNodeWithContentDescription("Back").performClick()
+        await("Setting up…")
+        compose.runOnIdle { workspace.state = WorkspaceState.Running }
+        app.waitUntil { release != null }
+        val sent = app.cloud.prompts.sent
+        assertTrue(sent.isEmpty())
+        compose.runOnIdle {
+            app.cloud.answers["WORKSPACE_REQUEST"] = answer
+            checkNotNull(release)()
+        }
+        app.waitUntil { sent.isNotEmpty() }
+        val prompt = sent.single()
+        assertEquals(words, prompt.shown)
+        assertEquals(1, prompt.attachments?.jsonArray?.size)
+        val made = checkNotNull(saved()).made.values.single()
+        assertEquals(made.chat.chatId, prompt.chat.id)
+        await("Plan, ask, build…")
     }
 
     @Test
