@@ -5,11 +5,11 @@ import android.app.Instrumentation.ActivityResult
 import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasStateDescription
@@ -23,6 +23,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performFirstLinkClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.runner.intent.IntentStubberRegistry
@@ -63,11 +64,11 @@ import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import java.time.Instant
 
-private const val BRANCHES = "run-stream into main"
+private const val HEADING = "Workspace status"
 private const val QUESTION = "Merge #412 into main?"
-private const val FIX = "Let the agent fix it"
+private const val FIX = "Fix checks"
 private const val BUSY = "You can do this when the agent is done."
-private const val BOX = "#412 Working rows use the run stream"
+private const val TURN = "Edited 5 files"
 private const val LINE = "Pull request #412 merged"
 private const val BEHAVIOR = "GET /v1/cloud-v2/organizations/{id}/repository-behavior"
 private const val GITHUB = "POST /v1/cloud-v2/workspaces/{id}/github"
@@ -133,6 +134,8 @@ class PullsAppTest {
         waitFor(row)
         tap(row)
         waitWithout(row)
+        waitFor(HEADING)
+        button("Show more").performSemanticsAction(SemanticsActions.Expand)
     }
 
     /** The page reads the checks again by itself while one of them runs, and at last everything. */
@@ -188,7 +191,7 @@ class PullsAppTest {
     @Test
     fun joinedBackToChatChecksForAnExternalMerge() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         button("More").performClick()
         waitFor("Changes, 5")
         tap("Changes, 5")
@@ -198,7 +201,7 @@ class PullsAppTest {
         waitForSession()
         compose.mainClock.advanceTimeBy(5_000)
         text(LINE).assertIsDisplayed()
-        text("Merged").assertIsDisplayed()
+        text(TURN).assertIsDisplayed()
     }
 
     @Test
@@ -219,20 +222,20 @@ class PullsAppTest {
         tap(running.name)
         waitForSession()
         openPage("#413 · Open")
-        waitFor("run-stream into release")
-        tap("5 files changed")
+        waitFor("#413")
+        tap("Files changed")
         waitFor("ActivityLead.swift")
         assertEquals(other, request?.text("repository"))
         assertEquals("release", request?.text("base"))
-        text("This turn").assertIsDisplayed()
+        text("This turn").assertDoesNotExist()
         save("session-109-second")
         request = null
         app.restorePhone(restoration)
         waitFor("ActivityLead.swift")
         assertEquals(other, request?.text("repository"))
-        text("This turn").assertIsDisplayed()
+        text("This turn").assertDoesNotExist()
         compose.pressBack()
-        waitFor("run-stream into release")
+        waitFor("#413")
         compose.pressBack()
         waitForSession()
         button("More").performClick()
@@ -275,7 +278,7 @@ class PullsAppTest {
         letTimePass()
         compose.waitForIdle()
         assertEquals(1, count("gh.prSync"))
-        waitFor(BRANCHES)
+        waitFor(HEADING)
     }
 
     @Test
@@ -343,8 +346,12 @@ class PullsAppTest {
         pull.failOnSimulator()
         open()
         openPage()
-        waitFor("3 of 5")
-        compose.onNode(hasText(SamplePull.SIMULATOR) and hasText("Optional · failed after 3m 12s")).performClick()
+        waitFor("3/5")
+        tap("Checks")
+        compose
+            .onNode(
+                hasText(SamplePull.SIMULATOR) and hasStateDescription("Optional · failed after 3m 12s"),
+            ).performClick()
         waitFor("Error: Process completed with exit code 1.")
         text("Optional · 2 of 51 tests failed.").assertIsDisplayed()
     }
@@ -375,7 +382,7 @@ class PullsAppTest {
         pull.start(SamplePull.SIMULATOR)
         open()
         openPage()
-        waitFor("4 of 5")
+        waitFor("4/5")
         text("Merge").assertIsEnabled()
         save("session-113-running")
         merge()
@@ -390,9 +397,12 @@ class PullsAppTest {
         pull.failOnSimulator()
         open()
         openPage()
-        waitFor("4 of 5")
+        waitFor("4/5")
         text("Merge").assertIsEnabled()
-        text("1 check failed").assertIsDisplayed()
+        text("Ready to merge").assertIsDisplayed()
+        tap("Checks")
+        compose.onNode(hasStateDescription("Optional · failed after 3m 12s")).assertIsDisplayed()
+        compose.pressBack()
         save("session-113-optional")
         merge()
         waitForSession()
@@ -436,7 +446,7 @@ class PullsAppTest {
         save("session-015")
         for (line in listOf("Review $url", "See the change.")) {
             text(line).performFirstLinkClick()
-            waitFor(BRANCHES)
+            waitFor(HEADING)
             compose.pressBack()
             waitForSession()
         }
@@ -504,9 +514,9 @@ class PullsAppTest {
             }
         }
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         letTimePass()
-        text("Pull request #411 merged").assertIsDisplayed()
+        compose.onNodeWithText("Pull request #411 merged", substring = true).assertIsDisplayed()
     }
 
     // Looking.
@@ -515,24 +525,26 @@ class PullsAppTest {
     fun theDetailsLeadToThePageAndBackLeadsHome() {
         open()
         openPage()
-        waitFor("5 files changed")
-        waitFor("3 of 5")
+        waitFor("Files changed")
+        waitFor("3/5")
         text("Working rows use the run stream").assertIsDisplayed()
-        text(BRANCHES).assertIsDisplayed()
+        text(HEADING).assertIsDisplayed()
+        tap("Activity")
         compose.onNode(hasText("Maya") and hasText("Asked")).assertIsDisplayed()
+        compose.pressBack()
         text("Merge").assertDoesNotExist()
         text("zeros · Working rows").assertDoesNotExist()
         save("open")
 
-        tap("5 files changed")
+        tap("Files changed")
         waitFor("ActivityLead.swift")
-        text(BRANCHES).assertDoesNotExist()
+        text(HEADING).assertDoesNotExist()
 
         compose.pressBack()
-        waitFor(BRANCHES)
+        waitFor(HEADING)
         compose.pressBack()
         waitForSession()
-        text(BRANCHES).assertDoesNotExist()
+        text(HEADING).assertDoesNotExist()
         compose.pressBack()
         waitForHome()
     }
@@ -541,14 +553,16 @@ class PullsAppTest {
     fun checksThatPassWhileThePageIsOpenMakeItReady() {
         open()
         openPage()
-        waitFor("3 of 5")
+        waitFor("3/5")
         becomeReady()
         letTimePass()
         waitFor("Ready to merge")
-        waitFor("5 of 5")
-        text("All checks passed").assertIsDisplayed()
+        waitFor("5/5")
+
         text("Merge").assertIsEnabled()
+        tap("Activity")
         app.waitUntil { isThere(hasText("Maya") and hasText("Approved")) }
+        compose.pressBack()
         save("ready")
     }
 
@@ -556,20 +570,21 @@ class PullsAppTest {
     fun aFailedCheckShowsWhyAndBackClosesOnlyThat() {
         open()
         openPage()
-        waitFor("3 of 5")
+        waitFor("3/5")
         pull.failOnSimulator()
         letTimePass()
-        waitFor("Needs attention")
+        waitFor("1 check failed")
         text(FIX).assertIsEnabled()
 
-        compose.onNode(hasText(SamplePull.SIMULATOR) and hasText("failed after 3m 12s")).performClick()
+        tap("Checks")
+        compose.onNode(hasText(SamplePull.SIMULATOR) and hasStateDescription("failed after 3m 12s")).performClick()
         waitFor("2 of 51 tests failed.")
         waitFor("Error: Process completed with exit code 1.")
-        text(BRANCHES).assertDoesNotExist()
+        text(HEADING).assertDoesNotExist()
         save("log")
         compose.pressBack()
         waitWithout("Error: Process completed with exit code 1.")
-        text(BRANCHES).assertIsDisplayed()
+        text(HEADING).assertIsDisplayed()
         compose.pressBack()
         waitForSession()
     }
@@ -581,7 +596,7 @@ class PullsAppTest {
         open(place = "zeros · Asleep")
         openPage()
         waitFor("Ready to merge")
-        waitFor("5 of 5")
+        waitFor("5/5")
     }
 
     @Test
@@ -610,7 +625,7 @@ class PullsAppTest {
 
         github.isConnected = true
         tap("Try again")
-        waitFor("3 of 5")
+        waitFor("3/5")
         text("Connect GitHub again in Zeros on your Mac").assertDoesNotExist()
     }
 
@@ -628,12 +643,12 @@ class PullsAppTest {
         Screenshots.save(dialog.captureToImage().asAndroidBitmap(), "app-pulls-question")
         compose.pressBack(dialog)
         waitWithout(QUESTION)
-        text(BRANCHES).assertIsDisplayed()
+        text(HEADING).assertIsDisplayed()
         assertEquals(0, count("gh.prMerge"))
 
         merge()
         waitForSession()
-        text(BRANCHES).assertDoesNotExist()
+        text(HEADING).assertDoesNotExist()
         assertEquals("squash", pull.mergedBy)
 
         openDetails()
@@ -653,11 +668,11 @@ class PullsAppTest {
         waitFor("Merge")
         button("More ways to merge").performClick()
         waitFor("Create a merge commit")
-        text(BRANCHES).assertDoesNotExist()
+        text(HEADING).assertDoesNotExist()
         save("ways")
         compose.pressBack()
         waitWithout("Create a merge commit")
-        text(BRANCHES).assertIsDisplayed()
+        text(HEADING).assertIsDisplayed()
 
         button("More ways to merge").performClick()
         waitFor("Rebase and merge")
@@ -677,7 +692,7 @@ class PullsAppTest {
         waitFor("Merge")
         merge()
         waitFor(REFUSED)
-        text(BRANCHES).assertIsDisplayed()
+        text(HEADING).assertIsDisplayed()
         assertNull(pull.mergedBy)
         save("refused")
 
@@ -705,7 +720,7 @@ class PullsAppTest {
         pull.push()
         confirm()
         waitFor(CHANGED)
-        waitFor("0 of 5")
+        waitFor("0/5")
         assertEquals(0, count("gh.prMerge"))
         assertNull(pull.mergedBy)
     }
@@ -722,7 +737,7 @@ class PullsAppTest {
         pull.baseBranch = "release"
         confirm()
         waitFor(CHANGED)
-        waitFor("run-stream into release")
+        waitFor("#412")
         assertNull(pull.mergedBy)
 
         tap("Merge")
@@ -777,11 +792,11 @@ class PullsAppTest {
         pull.becomeReady()
         open()
         openPage()
-        waitFor("5 of 5")
+        waitFor("5/5")
         waitFor("Commit and push the local changes first.")
         text("Ready to merge").assertDoesNotExist()
-        text("Merge").assertIsNotEnabled()
-        button("More ways to merge").assertIsNotEnabled()
+        text("Merge").assertDoesNotExist()
+        button("More ways to merge").assertDoesNotExist()
         save("uncommitted")
 
         // The agent commits, and doesn't push yet.
@@ -791,7 +806,7 @@ class PullsAppTest {
         }
         app.cloud.git.commit(running)
         waitFor("Push the local commits first.")
-        text("Merge").assertIsNotEnabled()
+        text("Merge").assertDoesNotExist()
 
         app.cloud.operations["git.status"] = status
         app.cloud.git.commit(running)
@@ -819,12 +834,14 @@ class PullsAppTest {
         becomeReady()
         open()
         openPage()
-        waitFor("4 of 4")
+
         waitFor("Ready to merge")
+        tap("Checks")
         waitForPart("Some checks may be missing. This GitHub token can’t read every check.")
         waitForPart("Required but not shown: Android build.")
         text("All checks passed").assertDoesNotExist()
         save("partial")
+        compose.pressBack()
         merge()
         waitForSession()
         assertEquals("squash", pull.mergedBy)
@@ -841,7 +858,7 @@ class PullsAppTest {
         waitFor("Only people who can edit this workspace see its checks and reviews")
         text("Merge").assertDoesNotExist()
         text("All checks passed").assertDoesNotExist()
-        text(BRANCHES).assertIsDisplayed()
+        text(HEADING).assertIsDisplayed()
     }
 
     // The line about it between the messages.
@@ -852,13 +869,13 @@ class PullsAppTest {
         sayAsDrawn(chat)
         becomeReady()
         open()
-        waitFor(BOX)
-        compose.onNode(hasText(BOX) and hasText("Open")).performClick()
+        waitFor(TURN)
+        openPage()
         waitFor("Merge")
         merge()
         waitForSession()
         waitFor(LINE)
-        compose.onNode(hasText(BOX) and hasText("Merged")).assertIsDisplayed()
+        text(TURN).assertIsDisplayed()
 
         app.cloud.say(
             chat,
@@ -867,7 +884,7 @@ class PullsAppTest {
             at = Instant.now().plusSeconds(5),
         )
         waitFor("thanks, archive it tomorrow")
-        assertTrue(top(BOX) < top(LINE) && top(LINE) < top("thanks, archive it tomorrow"))
+        assertTrue(top(TURN) < top(LINE) && top(LINE) < top("thanks, archive it tomorrow"))
         save("line")
         save("session-115-line")
     }
@@ -903,7 +920,7 @@ class PullsAppTest {
     @Test
     fun githubMergeAppearsWhenTheAppReturnsWithoutPolling() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         val first = count("gh.prGet")
         letTimePass(180)
         assertEquals(first, count("gh.prGet"))
@@ -911,46 +928,46 @@ class PullsAppTest {
         pull.merge()
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         waitFor(LINE)
-        waitFor("Merged")
+        text(TURN).assertIsDisplayed()
         save("session-115-foreground")
     }
 
     @Test
     fun githubMergeAppearsWhenTheChatReturns() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         compose.pressBack()
         waitForHome()
         pull.merge()
         tap(running.name)
         waitForSession()
         waitFor(LINE)
-        waitFor("Merged")
+        text(TURN).assertIsDisplayed()
         save("session-115-chat")
     }
 
     @Test
     fun githubMergeAppearsWhenTheStreamReturns() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         app.cloud.isOnline = false
         letTimePass()
         pull.merge()
         app.cloud.isOnline = true
         letTimePass()
         waitFor(LINE)
-        waitFor("Merged")
+        text(TURN).assertIsDisplayed()
         save("session-115-reconnect")
     }
 
     @Test
     fun aMergeOnTheMacAppearsInTheOpenChat() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         text(LINE).assertDoesNotExist()
         mergeOnTheMac()
         waitFor(LINE)
-        waitFor("Merged")
+        text(TURN).assertIsDisplayed()
         assertEquals(0, count("gh.prMerge"))
 
         compose.pressBack()
@@ -965,9 +982,9 @@ class PullsAppTest {
         mergeOnTheMac()
         open()
         waitFor(LINE)
-        assertTrue(top(BOX) < top(LINE))
+        assertTrue(top(TURN) < top(LINE))
         // The page wasn't opened for it.
-        text(BRANCHES).assertDoesNotExist()
+        text(HEADING).assertDoesNotExist()
     }
 
     private fun mergeOnTheMac() {
@@ -985,19 +1002,19 @@ class PullsAppTest {
         open()
         show(chat)
         openPage()
-        waitFor("3 of 5")
+        waitFor("3/5")
         pull.failOnSimulator()
         pull.hasConflicts = true
         app.cloud.operations["git.status"] = { _, _ -> conflicts("ios/App/ActivityLead.swift") }
         letTimePass(seconds = 61)
         waitFor("Conflicts with main")
         waitFor("ActivityLead.swift was changed on both sides.")
-        waitFor("Needs attention")
+        waitFor("Merge conflicts")
         save("attention")
 
-        tap(FIX)
+        tap("Resolve")
         waitForSession("zeros · ${chat.title}")
-        text(BRANCHES).assertDoesNotExist()
+        text(HEADING).assertDoesNotExist()
         app.waitUntil { sent.isNotEmpty() }
         val job = sent.single()
         assertSame(chat, job.chat)
@@ -1009,12 +1026,12 @@ class PullsAppTest {
 
         // One job at a time.
         openPage()
-        waitFor(FIX)
+
         waitFor(BUSY)
-        text(FIX).assertIsNotEnabled()
+        text("Resolve").assertDoesNotExist()
         app.cloud.status(chat, LiveState.Idle)
         waitWithout(BUSY)
-        text(FIX).assertIsEnabled()
+        text("Resolve").assertIsEnabled()
     }
 
     @Test
@@ -1026,8 +1043,8 @@ class PullsAppTest {
         app.cloud.routes[BEHAVIOR] = { request -> behavior(request).also { answer.await() } }
         open()
         openPage()
-        waitFor(FIX)
-        tap(FIX)
+        waitFor("Resolve")
+        tap("Resolve")
         waitForSession()
         compose.pressBack()
         waitForHome()
@@ -1055,7 +1072,7 @@ class PullsAppTest {
         waitFor(FIX)
         app.cloud.status(running.chats[2], LiveState.Working)
         waitFor(BUSY)
-        text(FIX).assertIsNotEnabled()
+        text(FIX).assertDoesNotExist()
         app.cloud.status(running.chats[2], LiveState.Idle)
         waitWithout(BUSY)
         text(FIX).assertIsEnabled()
@@ -1073,8 +1090,8 @@ class PullsAppTest {
         ask()
         waitWithout(QUESTION)
         waitFor(BUSY)
-        text("Merge").assertIsNotEnabled()
-        button("More ways to merge").assertIsNotEnabled()
+        text("Merge").assertDoesNotExist()
+        button("More ways to merge").assertDoesNotExist()
         save("agent-asks")
 
         goOn()
@@ -1092,7 +1109,7 @@ class PullsAppTest {
         waitFor(FIX)
         ask()
         waitFor(BUSY)
-        text(FIX).assertIsNotEnabled()
+        text(FIX).assertDoesNotExist()
         goOn()
         waitWithout(BUSY)
         text(FIX).assertIsEnabled()
@@ -1195,8 +1212,8 @@ class PullsAppTest {
         val behavior = hold(BEHAVIOR)
         open()
         openPage()
-        waitFor(FIX)
-        tap(FIX)
+        waitFor("Resolve")
+        tap("Resolve")
         waitForSession()
         turn()
         // What is open by then stays open.
@@ -1224,7 +1241,7 @@ class PullsAppTest {
         running.fields["archivedAt"] = JsonPrimitive("2026-01-15T09:12:01.000Z")
         app.cloud.change(running)
         waitWithout(FIX)
-        text("Needs attention").assertIsDisplayed()
+        text("1 check failed").assertIsDisplayed()
         assertEquals(0, sent.size)
     }
 
@@ -1234,8 +1251,8 @@ class PullsAppTest {
         pull.failOnSimulator()
         open()
         openPage()
-        waitFor("Needs attention")
-        waitFor("3 of 5")
+        waitFor("1 check failed")
+        waitFor("3/5")
         text(FIX).assertDoesNotExist()
         save("no-sending")
 

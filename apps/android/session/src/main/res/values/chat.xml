@@ -24,7 +24,6 @@
     <string name="chat_made_room">Context compacted</string>
     <string name="chat_switched">Switched to %1$s</string>
     <string name="chat_mode_full_access">Full access</string>
-    <string name="chat_plan_approved_in">Plan approved · %1$s</string>
     <string name="chat_update">Update Zeros to see this message</string>
 
     <!-- A message of a person. -->

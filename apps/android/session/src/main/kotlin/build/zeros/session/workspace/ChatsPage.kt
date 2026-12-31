@@ -60,6 +60,7 @@ import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosLoader
 import build.zeros.design.ZerosPill
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 import java.time.ZonedDateTime
 
@@ -77,7 +78,7 @@ public class ChatsActions(
     public val follow: suspend (id: String) -> Unit,
 )
 
-/** Every chat of the workspace with its last line, the closed ones folded below, and a field that looks into all. */
+/** Every chat of the workspace, the closed ones folded below, and a field that looks into all. */
 @Composable
 public fun ChatsPage(
     workspace: String,
@@ -270,12 +271,11 @@ private fun ChatRow(
     val shown = draft?.takeIf { room.state == RoomState.Read && !room.isClosed && !isCurrent }
     ChatRow(
         room = room,
-        line = shown?.line() ?: room.line.takeUnless { room.isClosed },
+        line = room.line.takeIf { room.state == RoomState.NeedsYou && !room.isClosed },
         age = room.age(now),
         isCurrent = isCurrent,
         hasDraft = shown != null,
         onClick = { actions.onOpen(room, null) },
-        modifier = if (room.isClosed) Modifier else Modifier.heightIn(min = 56.dp),
     )
 }
 
@@ -303,7 +303,7 @@ private fun ChatRow(
                 if (isCurrent) selected = true
                 if (state.isNotEmpty()) stateDescription = state
             },
-        note = line,
+        note = line?.withShortWords(),
         color = if (room.isClosed) ZerosColors.fg2 else ZerosColors.fg1,
         isChosen = isCurrent,
         onClick = onClick,

@@ -107,6 +107,8 @@ public class OpenedChat internal constructor(
             return state.copy(isMissingOlder = state.hasOlder && isMissingOlder)
         }
 
+    internal var showsWork by mutableStateOf(false)
+
     internal val held = HeldMessage()
     private val drawn = DrawnPictures(scope)
 

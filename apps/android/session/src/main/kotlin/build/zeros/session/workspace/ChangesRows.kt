@@ -59,12 +59,7 @@ internal fun Comparisons(
     ) {
         for (comparison in comparisons) {
             val isChosen = comparison == chosen
-            val name =
-                when (comparison) {
-                    Comparison.ThisTurn -> R.string.workspace_changes_turn
-                    Comparison.WholeBranch -> R.string.workspace_changes_branch
-                    Comparison.NotSaved -> R.string.workspace_changes_not_saved
-                }
+            val name = comparison.label
             Box(
                 Modifier
                     .clip(ChipShape)
@@ -200,3 +195,10 @@ private val ChipShape = RoundedCornerShape(8.dp)
 /** With the exact width of every letter. Rounded to whole pixels, they add up to chips that are too narrow. */
 private val ChipText = ZerosType.smallLabel.copy(textMotion = TextMotion.Animated)
 private val LetterStyle = ZerosType.note.copy(fontWeight = FontWeight.Medium)
+
+internal val Comparison.label get() =
+    when (this) {
+        Comparison.ThisTurn -> R.string.workspace_changes_turn
+        Comparison.WholeBranch -> R.string.workspace_changes_branch
+        Comparison.NotSaved -> R.string.workspace_changes_not_saved
+    }

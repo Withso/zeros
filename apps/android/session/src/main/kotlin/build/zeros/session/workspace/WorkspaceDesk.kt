@@ -31,9 +31,9 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import build.zeros.core.Workspace
+import build.zeros.core.changes.ChangedFile
 import build.zeros.core.changes.TurnChanges
 import build.zeros.core.changes.TurnChangesReader
-import build.zeros.core.changes.turnPullRequest
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.TileContent
@@ -45,7 +45,6 @@ import build.zeros.core.home.hasOpenTurn
 import build.zeros.core.live.LiveState
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
-import build.zeros.core.pulls.PullRequestPageState
 import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsLinks
 import build.zeros.core.rooms.Room
@@ -234,33 +233,30 @@ public class WorkspaceDesk internal constructor(
 
     // For the messages.
 
-    /** What the turn changed that the message [turnId] began. Nothing for one that changed nothing. */
     @Composable
-    public fun TurnEnd(
-        turnId: String,
-        /** Only the last one tells about the pull request, which belongs to the whole branch. */
-        isLast: Boolean,
-        modifier: Modifier = Modifier,
-    ) {
-        val chat = chat ?: return
+    internal fun changesOf(turnId: String): TurnChanges? {
+        val chat = chat ?: return null
         val transcript =
             chat.state
                 .collectAsState()
                 .value.transcript
         // It began before the first loaded message.
         val opening = transcript?.opening?.takeIf { it.id == turnId }?.payload
-        val payload = transcript?.messages?.find { it.id == turnId }?.payload ?: opening ?: return
+        val payload = transcript?.messages?.find { it.id == turnId }?.payload ?: opening ?: return null
         val chatId = chat.address.chatId
-        var changes by remember(turnId, payload) { mutableStateOf(turns.known(chatId, turnId, payload)) }
-        LaunchedEffect(turnId, payload) { changes = turns.read(chatId, turnId, payload) }
-        val turn = changes ?: return
-        TurnChangesBox(
-            files = turn.files,
-            pullRequest = if (isLast) workspace?.turnPullRequest(pull()) else null,
-            onChanges = { openChanges(turn) },
-            onPullRequest = ::openPullRequest,
-            modifier = modifier,
-        )
+        var changes by remember(chatId, turnId, payload) { mutableStateOf(turns.known(chatId, turnId, payload)) }
+        LaunchedEffect(chatId, turnId, payload) { changes = turns.read(chatId, turnId, payload) }
+        return changes
+    }
+
+    internal fun openTurnFile(
+        turn: TurnChanges,
+        file: ChangedFile,
+    ) {
+        val changes = around?.changes ?: return
+        if (chat?.address?.chatId != turn.chatId || !changes.state.value.opensFiles) return
+        openChanges(turn)
+        changes.openFile(file)
     }
 
     @Composable
@@ -297,16 +293,6 @@ public class WorkspaceDesk internal constructor(
         }
     }
 
-    @Composable
-    private fun pull(): PullRequestPageState? =
-        around
-            ?.pullRequest
-            ?.collectAsState()
-            ?.value
-            ?.state
-            ?.collectAsState()
-            ?.value
-
     /** For the page of a file while the workspace sleeps. */
     @Composable
     public fun Asleep() {
@@ -326,7 +312,9 @@ public class WorkspaceDesk internal constructor(
         return true
     }
 
-    public fun openPullRequest(): Unit = openPullRequestFor(null)
+    public fun openWorkspaceStatus(): Unit = openPullRequestFor(null)
+
+    public fun openPullRequest(): Unit = openWorkspaceStatus()
 
     internal fun openPullRequestFor(
         repository: String?,
@@ -384,6 +372,10 @@ public class WorkspaceDesk internal constructor(
 
     internal fun closePage() {
         if (opened.pages.lastOrNull() == DeskPage.PullRequest) visit.clear()
+        if (visit.filesFromOverview) {
+            visit.repository = null
+            visit.filesFromOverview = false
+        }
         opened.pages = opened.pages.dropLast(1)
     }
 
@@ -448,21 +440,23 @@ public class WorkspaceDesk internal constructor(
 
     /** Null where nothing can be sent. */
     internal val createPullRequest: (() -> Unit)?
-        get() {
-            val send = requests.send ?: return null
-            val around = around ?: return null
-            return {
-                // The server takes a while, and the person can be somewhere else by then.
-                val asked = sessions.current
-                val checkout = around.changes.state.value.checkout
-                around.carryOut {
-                    if (checkout == null) return@carryOut
-                    around.changes.createPullRequest(checkout) { job ->
-                        send(agentSession(asked?.let { sessions.room(it.id) }), job)
-                    }
+        get() = around?.changes?.let(::createFor)
+
+    internal fun createFor(reader: build.zeros.core.changes.WorkspaceChanges): (() -> Unit)? {
+        val send = requests.send ?: return null
+        val around = around ?: return null
+        return {
+            // The server takes a while, and the person can be somewhere else by then.
+            val asked = sessions.current
+            val checkout = reader.state.value.checkout
+            around.carryOut {
+                if (checkout == null) return@carryOut
+                reader.createPullRequest(checkout) { job ->
+                    send(agentSession(asked?.let { sessions.room(it.id) }), job)
                 }
             }
         }
+    }
 
     internal fun give(job: suspend (OpenWorkspace) -> AgentJob) {
         val around = around ?: return
@@ -475,7 +469,11 @@ public class WorkspaceDesk internal constructor(
     /** Shows what became of a job. The phone can have been turned since the person asked for it. */
     internal fun tell(outcome: JobOutcome) {
         around?.changes?.forgetOutcome()
-        if (outcome.createsPullRequest && DeskPage.Changes in opened.pages) closeAll()
+        if (outcome.createsPullRequest &&
+            opened.pages.any { it == DeskPage.Changes || it == DeskPage.PullRequest }
+        ) {
+            closeAll()
+        }
         if (!outcome.isGiven) notices.say(SessionNotice.NotGiven)
     }
 

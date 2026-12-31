@@ -17,7 +17,6 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,6 +45,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +66,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -78,11 +79,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import build.zeros.core.changes.TurnChanges
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Group
 import build.zeros.core.turns.Helpers
 import build.zeros.core.turns.Said
 import build.zeros.core.turns.TurnEnd
+import build.zeros.core.turns.Working
 import build.zeros.core.turns.plain
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosLoader
@@ -141,8 +144,7 @@ public fun ChatContent(
     answer: @Composable (Said, SelectionState?) -> Unit,
     helpers: @Composable (Helpers) -> Unit,
     modifier: Modifier = Modifier,
-    /** What a turn changed, between its answer and the buttons. */
-    changes: @Composable (TurnEnd) -> Unit = {},
+    changes: @Composable (String) -> TurnChanges? = { null },
     /** The message that the person wants to see. */
     goal: Goal? = null,
     /** Above the first line and below the last one. The sides belong to the lines. */
@@ -170,7 +172,7 @@ private class ChatParts(
     val pictures: Pictures,
     val answer: @Composable (Said, SelectionState?) -> Unit,
     val helpers: @Composable (Helpers) -> Unit,
-    val changes: @Composable (TurnEnd) -> Unit,
+    val changes: @Composable (String) -> TurnChanges?,
     val canChange: Boolean,
     val clock: () -> Long,
 )
@@ -225,6 +227,21 @@ private fun BoxScope.Messages(
     val chat = state.chat
     val place = rememberReadingPlace(chat)
     val start = place.start(chat)
+    if (actions is OpenedChat) {
+        val work = chat.lines.lastOrNull()?.takeIf { it.item is Working }
+        val above = with(LocalDensity.current) { gap(work?.gap ?: Gap.None).roundToPx() }
+        DisposableEffect(actions) { onDispose { actions.showsWork = false } }
+        LaunchedEffect(actions, place, work?.key, above) {
+            snapshotFlow {
+                val layout = place.list.layoutInfo
+                work != null &&
+                    layout.visibleItemsInfo.any {
+                        it.key == work.key && it.offset + it.size > layout.viewportStartOffset &&
+                            it.offset + above < layout.viewportEndOffset - layout.afterContentPadding
+                    }
+            }.collect { actions.showsWork = it }
+        }
+    }
     // Before the new lines are measured, so nothing is ever drawn at the wrong place.
     DisposableEffect(place, chat, start) {
         place.show(chat, start)
@@ -391,18 +408,18 @@ private fun Line(
         }
 
         is TurnEnd -> {
-            Column {
-                if (item.hasChanges) {
-                    Box(
-                        Modifier.padding(start = 16.dp, end = 16.dp, bottom = gap(Gap.BeforeEnd)),
-                    ) { parts.changes(item) }
-                }
-                if (item.answer.isNotBlank()) TurnFooter(item.answer, { actions.share(item.answer) })
+            TurnFooter(item.answer, { actions.share(item.answer) })
+        }
+
+        is Group -> {
+            val turn = item.changedTurn?.let { parts.changes(it) }
+            if (turn != null || item.steps.isNotEmpty() || item.counts.isNotEmpty()) {
+                WorkLine(item, parts.clock, actions::openGroup, files = turn?.files)
             }
         }
 
         else -> {
-            WorkItem(item, actions, parts.clock, parts.helpers)
+            WorkItem(item, actions, parts.clock, line.notes, parts.helpers)
         }
     }
 }

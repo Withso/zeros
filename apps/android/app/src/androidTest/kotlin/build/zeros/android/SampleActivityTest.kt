@@ -193,7 +193,7 @@ class SampleActivityTest {
     fun turnWithAFileOpen() = turnWhileOpen("@run-stream", "run-stream.tsx", "run-stream.tsx")
 
     @Test
-    fun turnWithAReviewOpen() = turnWhileOpen("#412", "#412", "run-stream into main")
+    fun turnWithAReviewOpen() = turnWhileOpen("#412", "#412", "Workspace status")
 
     @Test
     fun aTurnedPhoneKeepsTheSizeOfCode() {

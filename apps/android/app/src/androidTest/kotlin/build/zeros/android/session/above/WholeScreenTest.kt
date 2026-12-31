@@ -167,8 +167,7 @@ class WholeScreenTest : AboveFlow() {
         save("session-065-screen")
         waitUntilGone(hasText("Send answer"))
         waitUntilGone(hasText("Answered on another device"))
-        // What was asked and answered stays in the chat.
-        compose.onNodeWithText("Which loader should a working row show?").assertIsDisplayed()
+        compose.onNodeWithText("Which loader should a working row show?").assertDoesNotExist()
         compose.onNodeWithText("Run stream").assertIsDisplayed()
     }
 
@@ -179,7 +178,7 @@ class WholeScreenTest : AboveFlow() {
         press("Agent puzzle")
         press("Send answer")
         waitUntilGone(hasText("Send answer"))
-        waitFor(hasText("Which loader should a working row show?"))
+        waitFor(hasText("Agent puzzle"))
         compose.onNodeWithText("Agent puzzle").assertIsDisplayed()
         compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
         app.closeKeyboard()

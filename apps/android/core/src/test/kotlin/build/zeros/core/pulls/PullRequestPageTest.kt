@@ -29,7 +29,81 @@ import kotlin.time.Duration.Companion.seconds
 class PullRequestPageTest {
     private val github = FakeGithub()
 
-    private val everything = mapOf("gh.prGet" to 1, "gh.prChecks" to 1, "gh.prReviews" to 1, "gh.prInlineReview" to 1)
+    private val everything =
+        mapOf(
+            "gh.prCommits" to 1,
+            "gh.prGet" to 1,
+            "gh.prChecks" to 1,
+            "gh.prReviews" to 1,
+            "gh.prInlineReview" to 1,
+        )
+
+    @Test
+    fun readyUsesTheDisplayedRevisionOnce() =
+        runTest {
+            github.pull = pull(""""state":"draft","body":"Details"""")
+            github.commits = """[{"abbreviatedSha":"abcdefg","message":"Add tests","date":123}]"""
+            val page = github.page(backgroundScope)
+            page.refresh()
+            assertEquals("Details", page.pull.description)
+            assertEquals(
+                "Add tests",
+                page.pull.commits
+                    ?.single()
+                    ?.message,
+            )
+            val draft = checkNotNull(page.pull.revision)
+            repeat(2) { page.markReady(draft) }
+            runCurrent()
+            assertEquals(1, github.asked.count { it == "gh.prMarkReady" })
+            assertFalse(page.pull.canMarkReady)
+            assertFalse(page.state.value.readyFailed)
+        }
+
+    @Test
+    fun anotherHeadCannotBeMarkedReady() =
+        runTest {
+            github.pull = pull(""""state":"draft"""")
+            val page = github.page(backgroundScope)
+            page.refresh()
+            github.pull = pull(""""state":"draft","headSha":"$NEW_HEAD"""")
+            page.markReady(checkNotNull(page.pull.revision))
+            runCurrent()
+            assertTrue(page.state.value.readyFailed)
+            assertEquals(NEW_HEAD, page.pull.revision?.head)
+            assertTrue(page.pull.canMarkReady)
+        }
+
+    @Test
+    fun queuedAndBlockedReviewsKeepTheirDetails() =
+        runTest {
+            github.pull = pull(""""mergeQueue":{"position":3}""")
+            val page = github.page(backgroundScope)
+            page.refresh()
+            assertEquals(PullStatus.Queued, page.pull.status)
+            assertEquals(3, page.pull.queuePosition)
+            github.pull = pull(""""mergeableState":"blocked","reviewDecision":"changes_requested"""")
+            page.refresh()
+            assertEquals(PullStatus.Blocked, page.pull.status)
+            assertEquals("changes_requested", page.pull.reviewDecision)
+            assertNull(page.pull.queuePosition)
+        }
+
+    @Test
+    fun optionalFailureStaysVisibleAndDoesNotDemoteAReadyReview() =
+        runTest {
+            github.pull = pull(""""mergeableState":"unstable"""")
+            github.checks = checks(check("Preview", "failure", fields = ""","required":false"""), failed = 1)
+            val page = github.page(backgroundScope)
+            page.refresh()
+            assertEquals(PullStatus.Ready, page.pull.status)
+            assertTrue(assertNotNull(page.pull.checks).all.single().isOptional)
+            assertNull(page.pull.fix)
+            assertTrue(PullStatus.Failed.priority < page.pull.status.priority)
+            assertTrue(page.pull.status.priority < PullStatus.Open.priority)
+            assertTrue(PullStatus.Open.priority < PullStatus.Merged.priority)
+        }
+
     private val onlyChecks = mapOf("gh.prChecks" to 1)
     private val nothing = emptyMap<String, Int>()
 
@@ -54,6 +128,7 @@ class PullRequestPageTest {
                     """{"op":"gh.prGet","params":{"prNumber":412}}""",
                     """{"op":"gh.prChecks","params":{"prNumber":412}}""",
                     """{"op":"gh.prInlineReview","params":{"prNumber":412}}""",
+                    """{"op":"gh.prCommits","params":{"prNumber":412}}""",
                     """{"op":"gh.prReviews","params":{"prNumber":412}}""",
                 ),
                 github.bodies.map { it.toString() }.toSet(),
@@ -179,7 +254,12 @@ class PullRequestPageTest {
             val plain = "workspace-title-code-points"
             val features = github.features.filterKeys { it in everything }
             val asks =
-                mapOf<String, String?>("gh.prGet" to plain, "gh.prReviews" to plain, "gh.prInlineReview" to plain)
+                mapOf<String, String?>(
+                    "gh.prGet" to plain,
+                    "gh.prCommits" to plain,
+                    "gh.prReviews" to plain,
+                    "gh.prInlineReview" to plain,
+                )
             assertEquals(asks + ("gh.prChecks" to "$plain, partial-checks-v1"), features)
             assertNotNull(page.pull.checks?.missing)
             github.news()

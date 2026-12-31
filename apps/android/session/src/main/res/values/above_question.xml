@@ -44,6 +44,5 @@
 
     <string name="above_answered_declined">Declined</string>
     <string name="above_answered_late">Not answered in time</string>
-    <string name="above_answered_secret">Value sent</string>
     <string name="above_answered_stopped">Stopped before an answer</string>
 </resources>

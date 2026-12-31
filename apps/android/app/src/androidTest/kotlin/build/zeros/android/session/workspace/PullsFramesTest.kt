@@ -25,8 +25,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.OnPhone
 import build.zeros.android.Screenshots
 import build.zeros.android.session.SessionSamples
-import build.zeros.core.changes.TurnPullRequest
-import build.zeros.core.home.PullRequestState
 import build.zeros.core.pulls.CheckOutcome
 import build.zeros.core.pulls.MergeFailure
 import build.zeros.core.pulls.MergeOffer
@@ -37,7 +35,6 @@ import build.zeros.core.pulls.PullRequestStanding
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
 import build.zeros.session.SessionFrame
-import build.zeros.session.workspace.TurnChangesBox
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -110,6 +107,7 @@ class PullsFramesTest {
     fun logOfACheck() {
         pulls.show(PullsSamples.needsAttention)
         show { pulls.Page() }
+        compose.onNodeWithText("Checks").performClick()
         compose.onNodeWithText("Simulator UI").performClick()
         stage.save("pull-log")
     }

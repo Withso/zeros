@@ -7,11 +7,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -46,6 +44,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import build.zeros.core.changes.ChangedFiles
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.ChatItem
 import build.zeros.core.turns.Decided
@@ -64,6 +63,7 @@ import build.zeros.design.ZerosType
 import build.zeros.design.ZerosWorkingMark
 import build.zeros.design.withShortWords
 import build.zeros.session.R
+import build.zeros.session.workspace.changedLines
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -75,14 +75,15 @@ internal fun WorkItem(
     item: ChatItem,
     actions: ChatActions,
     clock: () -> Long,
+    notes: List<Turning.Change> = listOfNotNull((item as? Turning)?.what),
     helpers: @Composable (Helpers) -> Unit,
 ) {
     when (item) {
         is Group, is Working -> WorkLine(item, clock, actions::openGroup)
         is Helpers -> Box(Modifier.padding(horizontal = 16.dp)) { helpers(item) }
-        is Turning -> ThinLines(item.what.words)
-        is StoppedTurn -> ThinLines(item.stopped.words)
-        is Decided -> Box(Modifier.padding(horizontal = 16.dp)) { Decision(item, actions::openPlan) }
+        is Turning -> Note(notes.map { it.words(notes.size > 1) }.joinToString())
+        is StoppedTurn -> Note(item.stopped.words)
+        is Decided -> Decision(item, actions::openPlan)
         is Unreadable -> UnreadableLine(actions::updateApp)
         is Asked, is Said, is TurnEnd -> Unit
     }
@@ -95,6 +96,7 @@ internal fun WorkLine(
     clock: () -> Long,
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
+    files: ChangedFiles? = null,
 ) {
     AnimatedContent(
         targetState = item,
@@ -105,7 +107,7 @@ internal fun WorkLine(
     ) {
         when (it) {
             is Working -> LiveLine(it, clock, onOpen)
-            is Group -> GroupLine(it, onOpen)
+            is Group -> GroupLine(it, onOpen, files)
             else -> Unit
         }
     }
@@ -115,9 +117,13 @@ internal fun WorkLine(
 private fun GroupLine(
     group: Group,
     onOpen: (String) -> Unit,
+    files: ChangedFiles?,
 ) {
     PressedLine({ onOpen(group.id) }) {
-        LineWords(LocalResources.current.words(group), ZerosColors.fg2)
+        LineWords(LocalResources.current.words(group, files), ZerosColors.fg2)
+        if (files != null && (files.additions != null || files.deletions != null)) {
+            Text(changedLines(files.additions, files.deletions), Modifier.padding(start = 8.dp), style = ZerosType.text)
+        }
         LineArrow()
     }
 }
@@ -161,8 +167,9 @@ private fun LiveLine(
 
 /** The whole width can be pressed, but only the words show it. */
 @Composable
-private fun PressedLine(
+internal fun PressedLine(
     onClick: (() -> Unit)?,
+    label: String = stringResource(R.string.chat_open_steps),
     content: @Composable RowScope.() -> Unit,
 ) {
     val touches = remember { MutableInteractionSource() }
@@ -177,7 +184,7 @@ private fun PressedLine(
                     Modifier.clickable(
                         interactionSource = touches,
                         indication = null,
-                        onClickLabel = stringResource(R.string.chat_open_steps),
+                        onClickLabel = label,
                         role = Role.Button,
                         onClick = onClick,
                     )
@@ -197,7 +204,7 @@ private fun PressedLine(
 }
 
 @Composable
-private fun RowScope.LineWords(
+internal fun RowScope.LineWords(
     text: String,
     color: Color,
     modifier: Modifier = Modifier,
@@ -213,7 +220,7 @@ private fun RowScope.LineWords(
 }
 
 @Composable
-private fun LineArrow() {
+internal fun LineArrow() {
     val isLarge = isLargeText()
     Icon(
         painter = painterResource(DesignR.drawable.ic_chevron_right),
@@ -253,66 +260,41 @@ private fun FooterButton(
     ) { Icon(painterResource(icon), null, Modifier.size(17.dp), ZerosColors.fg3) }
 }
 
-/** A thin line with [words] in its middle. */
 @Composable
-private fun ThinLines(
-    words: String,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 24.dp),
-        Arrangement.spacedBy(12.dp),
-        Alignment.CenterVertically,
-    ) {
-        ThinLine()
-        Text(words, color = ZerosColors.fg3, textAlign = TextAlign.Center, style = TurningStyle)
-        ThinLine()
+private fun Note(words: String) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 24.dp), Alignment.Center) {
+        Text(words.withShortWords(), color = ZerosColors.fg3, textAlign = TextAlign.Center, style = TurningStyle)
     }
 }
 
 @Composable
-private fun RowScope.ThinLine() {
-    Box(Modifier.weight(1f).height(1.dp).background(ZerosColors.border2))
-}
-
-private val Turning.Change.words: String
-    @Composable
-    @ReadOnlyComposable
-    get() =
-        when (this) {
-            is Turning.Change.Merged -> {
-                stringResource(R.string.chat_merged, "#$number")
-            }
-
-            Turning.Change.ChatFinished -> {
-                stringResource(R.string.chat_finished)
-            }
-
-            Turning.Change.MadeRoom -> {
-                stringResource(R.string.chat_made_room)
-            }
-
-            is Turning.Change.ToMode -> {
-                stringResource(R.string.chat_switched, mode.word)
-            }
-
-            is Turning.Change.ToModel -> {
-                stringResource(R.string.chat_switched, name)
-            }
-
-            is Turning.Change.ToAgent -> {
-                stringResource(R.string.chat_switched, name)
-            }
-
-            is Turning.Change.PlanApproved -> {
-                val mode = mode?.word
-                if (mode == null) {
-                    stringResource(R.string.chat_plan_approved)
-                } else {
-                    stringResource(R.string.chat_plan_approved_in, mode)
-                }
-            }
+@ReadOnlyComposable
+private fun Turning.Change.words(joined: Boolean): String =
+    when (this) {
+        is Turning.Change.Merged -> {
+            stringResource(R.string.chat_merged, "#$number")
         }
+
+        Turning.Change.ChatFinished -> {
+            stringResource(R.string.chat_finished)
+        }
+
+        Turning.Change.MadeRoom -> {
+            stringResource(R.string.chat_made_room)
+        }
+
+        is Turning.Change.ToMode -> {
+            if (joined) mode.word else stringResource(R.string.chat_switched, mode.word)
+        }
+
+        is Turning.Change.ToModel -> {
+            if (joined) name else stringResource(R.string.chat_switched, name)
+        }
+
+        is Turning.Change.ToAgent -> {
+            if (joined) name else stringResource(R.string.chat_switched, name)
+        }
+    }
 
 private val Turning.Mode.word: String
     @Composable

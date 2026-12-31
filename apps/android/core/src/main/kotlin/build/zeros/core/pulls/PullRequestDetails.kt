@@ -3,6 +3,8 @@ package build.zeros.core.pulls
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.WorkspacePullRequest
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import java.time.Instant
 
 /** Which pull request a page is about. */
@@ -59,6 +61,16 @@ public data class PullRequestDetails(
     val mergedAt: Instant? = null,
     val revision: PullRequestRevision? = null,
     val comments: PullComments? = null,
+    val commits: List<PullCommit>? = null,
+    val description: String? = null,
+    val author: String? = null,
+    val inMergeQueue: Boolean = false,
+    val blocked: Boolean = false,
+    val queuePosition: Int? = null,
+    val autoMerge: Boolean = false,
+    val behind: Boolean = false,
+    val reviewDecision: String? = null,
+    val canMarkReady: Boolean = false,
 )
 
 public data class MergedPullRequest(
@@ -111,6 +123,15 @@ internal fun PullRequestPlace.details(
         // It isn't called ready while a merge would leave work behind.
         standing = if (isReady && gap != null) PullRequestStanding.Open else standing,
         title = pull.title,
+        author = pull.authorLogin,
+        description = pull.body,
+        inMergeQueue = pull.mergeQueue != null,
+        blocked = pull.mergeableState == "blocked",
+        queuePosition = (pull.mergeQueue?.get("position") as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 },
+        autoMerge = pull.autoMerge != null,
+        behind = pull.mergeableState == "behind",
+        reviewDecision = pull.reviewDecision,
+        canMarkReady = standing == PullRequestStanding.Draft && pull.canMerge == true,
         url = pull.url.takeIf { it.isWebAddress },
         branch = pull.headBranch,
         base = pull.baseBranch,

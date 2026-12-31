@@ -4,6 +4,10 @@
         <item quantity="one">%1$d queued message</item>
         <item quantity="other">%1$d queued messages</item>
     </plurals>
+    <plurals name="above_queue_more_count">
+        <item quantity="one">%1$d more</item>
+        <item quantity="other">%1$d more</item>
+    </plurals>
     <string name="above_queue_next">Next: %1$s</string>
     <string name="above_queue_open">Open the list</string>
     <string name="above_queue_fold">Close the list</string>
