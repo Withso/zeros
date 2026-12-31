@@ -1,6 +1,7 @@
 // Mermaid blocks in the production AgentChat and, with ?file, in the real file
 // viewer beside it. ?cloud runs both for a cloud workspace, ?many=N adds N
-// older turns with a diagram each, ?kinds shows code blocks, ?cards shows visualization cards, ?theme=light.
+// older turns with a diagram each, ?kinds shows code blocks, ?cards shows visualization cards,
+// ?cards=colors shows the pie and author colors, ?theme=light.
 // `window.diagrams` streams a reply and changes the file.
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
@@ -61,7 +62,12 @@ const older = Array.from({ length: Number(params.get("many") ?? 0) }, (_, index)
   user(`old-user-${index}`, `Question ${index}`),
   say(`old-${index}`, `Answer ${index}. ${paragraph}\n\n${fence(signIn.replace("Login page", `Login page ${index}`))}\n\nAfter diagram ${index}. ${paragraph}`),
 ]).flat();
-const cards = {
+const colors = params.get("cards") === "colors";
+const cards = colors ? {
+  Pie: 'pie title Time by task\n"Design" : 20\n"Build" : 18\n"Review" : 15\n"Test" : 12\n"Plan" : 10\n"Research" : 9\n"Support" : 7\n"Docs" : 5\n"Other" : 4',
+  "Grey on white": "flowchart TD\n  A[Start<br/>here] --> B[Review] --> C[Publish]\n  classDef step fill:white,color:grey\n  class A,B,C step",
+  "White on steelblue": "flowchart TD\n  A[Build] --> B{Tests pass?}\n  B -- Yes --> C[Ship]\n  B -- No --> D[Revise]\n  classDef step fill:steelblue,color:white\n  class A,B,C,D step",
+} : {
   "Mind map": kinds["Mind map"], Pie: kinds.Pie, Timeline: kinds.Timeline, Plan: kinds.Plan, Flowchart: signIn,
   Journey: kinds.Journey, Sequence: kinds.Sequence, State: "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Running: start", Class: "classDiagram\n  Shape <|-- Circle", Entities: kinds.Entities,
   Git: kinds.Git, Quadrant: kinds.Quadrant, Chart: kinds.Chart, Kanban: "kanban\n  Todo\n    [Write docs]\n  Done\n    [Ship it]",
@@ -71,8 +77,8 @@ const messages: AgentMessage[] = params.has("cards")
     id: "report", kind: "tool", toolCallId: "report", toolKind: "mcp", status: "completed",
     title: "mcp__zeros_workspace__visualize_present", rawInput: {}, ...at(),
     rawOutput: visualizationPrefix + JSON.stringify({
-      version: 1, title: "Diagrams", columns: [], rows: [],
-      blocks: Object.entries(cards).map(([title, source]) => ({ kind: "mermaid", title, source, width: "half" })),
+      version: 1, title: "Diagrams", columns: [], rows: [], layout: colors ? "dashboard" : "report",
+      blocks: Object.entries(cards).map(([title, source]) => ({ kind: "mermaid", title, source, width: colors ? "third" : "half" })),
     }),
   } as AgentMessage]
   : params.has("kinds")

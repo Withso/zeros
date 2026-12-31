@@ -328,31 +328,33 @@ async function diagram(parent, block, index) {
     const view = globalThis.diagramTheme.parse(svg);
     scroll.append(view);
     const natural = parseFloat(view.style.maxWidth) || view.viewBox.baseVal.width;
-    let zoom = 1;
-    const scale = value => {
-      zoom = Math.min(4, Math.max(0.4, value));
+    const scale = factor => {
+      const width = view.getBoundingClientRect().width;
+      const fitted = Math.min(natural, scroll.clientWidth);
+      const minimum = Math.min(width, fitted * 0.4);
       view.style.maxWidth = "none";
-      view.style.width = natural * zoom + "px";
+      view.style.width = Math.min(natural * 4, Math.max(minimum, width * factor)) + "px";
     };
-    view.style.maxWidth = "100%";
-    view.style.width = natural + "px";
-    finishDiagram(view);
-    button(tools, "−", () => scale(zoom / 1.25)).setAttribute("aria-label", "Zoom out");
-    button(tools, "Fit", () => {
-      zoom = 1;
+    const fit = () => {
       view.style.maxWidth = "100%";
       view.style.width = natural + "px";
-    });
-    button(tools, "+", () => scale(zoom * 1.25)).setAttribute("aria-label", "Zoom in");
+    };
+    fit();
+    finishDiagram(view);
+    button(tools, "−", () => scale(1 / 1.25)).setAttribute("aria-label", "Zoom out");
+    button(tools, "Fit", fit);
+    button(tools, "+", () => scale(1.25)).setAttribute("aria-label", "Zoom in");
+    const normalize = text => text.replace(/<br\s*\/?>/gi, " ").replace(/\s+/g, " ").trim();
     for (const node of view.querySelectorAll(".node")) {
       node.setAttribute("role", "button");
       node.setAttribute("tabindex", "0");
       const pick = () => {
         view.querySelectorAll(".node").forEach(n => n.setAttribute("aria-pressed", String(n === node)));
-        const name = node.textContent.trim();
+        const rows = [...node.querySelectorAll(".text-outer-tspan")];
+        const name = normalize(rows.length ? rows.map(row => row.textContent).join(" ") : node.textContent);
         info.replaceChildren();
         element(info, "strong", name);
-        block.source.split("\n").filter(line => name && line.includes(name)).slice(0, 4).forEach(line => element(info, "span", line.trim()));
+        block.source.split("\n").map(normalize).filter(line => name && line.includes(name)).slice(0, 4).forEach(line => element(info, "span", line));
       };
       node.onclick = pick;
       node.onkeydown = event => {

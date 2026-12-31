@@ -93,6 +93,14 @@ function configure(variant, overrides, ground = "bg1") {
     themeVariables["gitInv" + index] = color.bg1;
     themeVariables["gitBranchLabel" + index] = color.bg1;
   }
+  const card = ground === "bg1-raised";
+  if (card) {
+    const mix = (a, b) => hex(over(colors[a], colors[b], 0.5));
+    themeVariables.pie9 = mix("red-text", "violet-text");
+    themeVariables.pie10 = mix("green-text", "accent-text");
+    themeVariables.pie11 = color.fg1;
+    themeVariables.pie12 = mix("yellow-text", "green-text");
+  }
   window.mermaid.initialize({
     startOnLoad: false, securityLevel: "strict", htmlLabels: false, theme: "base", themeVariables, fontFamily: font,
     suppressErrorRendering: true, maxTextSize: 50_000, maxEdges: 500,
@@ -102,7 +110,7 @@ function configure(variant, overrides, ground = "bg1") {
     // Close together, so the text stays readable in a narrow chat.
     flowchart: { curve: "basis", padding: 14, rankSpacing: 25, nodeSpacing: 40 },
   });
-  return (drawing, face = "") => finish(drawing, variant, colors, face);
+  return (drawing, face = "") => finish(drawing, variant, colors, face, card ? 4.5 : 3);
 }
 
 /** Mends what Mermaid leaves unreadable once labels are not HTML. */
@@ -121,7 +129,7 @@ function mend(svg) {
 }
 
 /** Text the author's colours made unreadable gets a colour that reads. */
-function readable(svg, colors) {
+function readable(svg, colors, minimum) {
   const inks = Object.values(colors);
   const shapes = [];
   const groundAt = ({ x, y }) => shapes.reduce((ground, { node, box, paint, alpha, inverse }) =>
@@ -159,12 +167,11 @@ function readable(svg, colors) {
     const least = color => Math.min(...grounds.map(ground => contrast(color, ground)));
     const letters = [node, ...node.querySelectorAll("tspan")];
     const ink = channels(getComputedStyle(letters.at(-1)).fill);
-    // Small text needs 4.5; a pair the author chose stays while it can be read.
-    const floor = inks.some(color => hex(color) === hex(ink)) ? 4.5 : 3;
+    const floor = inks.some(color => hex(color) === hex(ink)) ? 4.5 : minimum;
     if (least(ink) >= floor) continue;
     let best = [colors.fg1, colors.bg1].find(color => least(color) >= 4.5)
       ?? [[255, 255, 255], [0, 0, 0]].sort((a, b) => least(b) - least(a))[0];
-    if (least(best) < 3) {
+    if (least(best) < minimum) {
       // No colour reads on all of them, so it brings a ground of its own.
       best = colors.fg1;
       node.style.cssText += `;paint-order:stroke;stroke:${hex(colors.bg1)};stroke-width:4px;stroke-linejoin:round`;
@@ -192,7 +199,7 @@ function parse(svg) {
   return drawing;
 }
 
-function finish(drawing, variant, colors, face) {
+function finish(drawing, variant, colors, face, minimum) {
   const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
   // A half see-through label would let its line run through the words, and the
   // lines of a plan would take the colour of text.
@@ -203,7 +210,7 @@ function finish(drawing, variant, colors, face) {
   if (!face) style.textContent = "@scope (#" + drawing.id + "){" + style.textContent + "}";
   drawing.prepend(style);
   mend(drawing);
-  readable(drawing, colors);
+  readable(drawing, colors, minimum);
 }
 
 globalThis.diagramTheme = { configure, parse };

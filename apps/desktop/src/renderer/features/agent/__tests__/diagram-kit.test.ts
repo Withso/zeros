@@ -208,13 +208,57 @@ describe.each(looks)("a diagram in %s", (variant) => {
   });
 });
 
+async function savedDiagram(source: string, colorScheme: Look = "dark") {
+  const saved = await browser.newPage({ colorScheme });
+  const doc = visualizationSchema.parse({
+    version: 1, title: "Report", columns: [], rows: [], blocks: [{ kind: "mermaid", source }],
+  });
+  await saved.setContent(await visualizationHtml(doc));
+  await saved.locator(".diagram svg").waitFor();
+  return saved;
+}
+
+it("matches a multiline box to its source when picked", async () => {
+  const saved = await savedDiagram("flowchart LR\nA[Start<br/>here] --> B[Next]");
+  const node = saved.locator(".node").first();
+  await node.click();
+  const detail = saved.locator(".detail");
+  expect.soft(await detail.locator("strong").textContent()).toBe("Start here");
+  expect(await detail.locator("span").allTextContents()).toEqual(["A[Start here] --> B[Next]"]);
+  await saved.close();
+});
+
+it("zooms from the displayed width of a fitted wide diagram", async () => {
+  const source = Array.from({ length: 36 }, (_, i) => `N${i}[Checkpoint ${i}]`).join(" --> ");
+  const saved = await savedDiagram("flowchart LR\n" + source);
+  const width = () => saved.locator(".diagram svg").evaluate(svg => svg.getBoundingClientRect().width);
+  const click = (name: string) => saved.getByRole("button", { name }).click();
+  const fitted = await width();
+  await click("Zoom out");
+  expect(await width()).toBeCloseTo(fitted / 1.25, 1);
+  await click("Zoom out");
+  expect(await width()).toBeCloseTo(fitted / 1.25 ** 2, 1);
+  await click("Fit");
+  expect(await width()).toBe(fitted);
+  await click("Zoom in");
+  expect(await width()).toBeCloseTo(fitted * 1.25, 1);
+  await saved.close();
+});
+
 describe.each(looks)("a visualization in %s", (variant) => {
-  it("shows the full pie with readable labels and a matching legend", async () => {
-    const saved = await browser.newPage({ colorScheme: variant });
-    await saved.setContent(await visualizationHtml({
-      version: 1, title: "Report", columns: [], rows: [],
-      blocks: [{ kind: "mermaid", source: 'pie title Pets\n"Dogs" : 38\n"Cats" : 30\n"Birds" : 12\n"Fish" : 9' }],
+  it("corrects author text below 4.5 against each box", async () => {
+    const saved = await savedDiagram("flowchart LR\nA[Start] --> B[End]\nstyle A fill:white,color:grey\nstyle B fill:steelblue,color:white", variant);
+    const colors = await saved.locator(".node").evaluateAll(nodes => nodes.map(node => {
+      const fill = (selector: string) => getComputedStyle(node.querySelector(selector)!).fill.slice(4, -1);
+      return [fill("rect"), fill(".text-inner-tspan")];
     }));
+    await saved.close();
+    expect(colors).toHaveLength(2);
+    for (const pair of colors) expect.soft(contrast(...pair)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("shows nine distinct slices with readable labels and a matching legend", async () => {
+    const saved = await savedDiagram('pie title Pets\n"Dogs" : 38\n"Cats" : 30\n"Birds" : 12\n"Fish" : 9\n"Mice" : 8\n"Rabbits" : 7\n"Snakes" : 6\n"Turtles" : 5\n"Other" : 4', variant);
     const { ground, slices, separators, legend, labels, words, fits } = await saved.locator(".diagram svg").evaluate(svg => {
       const context = new OffscreenCanvas(1, 1).getContext("2d")!;
       const color = (value: string) => {
@@ -233,11 +277,11 @@ describe.each(looks)("a visualization in %s", (variant) => {
     });
     await saved.close();
     expect(fits).toBe(true);
-    expect(new Set(slices).size).toBe(4);
+    expect(new Set(slices).size).toBe(9);
     expect(legend).toEqual(slices);
     expect(separators).toEqual(slices.map(() => ground));
-    expect(labels).toHaveLength(4);
-    expect(words).toHaveLength(5);
+    expect(labels).toHaveLength(9);
+    expect(words).toHaveLength(10);
     for (const [index, slice] of slices.entries()) {
       expect(contrast(slice, ground)).toBeGreaterThanOrEqual(3);
       expect(contrast(labels[index], slice)).toBeGreaterThanOrEqual(4.5);
@@ -247,12 +291,7 @@ describe.each(looks)("a visualization in %s", (variant) => {
 });
 
 it("keeps the second box in place when removing a fragment link", async () => {
-  const saved = await browser.newPage();
-  const doc = visualizationSchema.parse({
-    version: 1, title: "Report", columns: [], rows: [],
-    blocks: [{ kind: "mermaid", source: 'flowchart LR; A[Start] --> B[End]; click B "#end"' }],
-  });
-  await saved.setContent(await visualizationHtml(doc));
+  const saved = await savedDiagram('flowchart LR; A[Start] --> B[End]; click B "#end"');
   const drawing = saved.locator(".diagram svg");
   await drawing.locator(".node").first().waitFor();
   expect(await drawing.locator("a").count()).toBe(0);
