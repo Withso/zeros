@@ -96,6 +96,7 @@ it("resumes the agent's own saved conversation after a restart", async () => {
   await mount();
   await pass(3 * LIMIT_RESUME_TICK_MS);
   expect(agent()).toEqual(RESUMED);
+  expect(asked.find(request => request.type === "AGENT_PROMPT")?.userMessageId).toBe("resume-1-turn");
   await pass(60 * 60_000);
   expect(agent()).toHaveLength(2);
 });

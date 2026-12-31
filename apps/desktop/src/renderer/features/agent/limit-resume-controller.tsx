@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { legacyProviderBinding } from "@zeros/protocol/identities";
+import { localLimitWait } from "../../state/local-chat-notifications";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canReadCloudWorkspace, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
@@ -39,6 +40,7 @@ export function LimitResumeController() {
     const resumes = new LimitResumes({
       now: Date.now,
       settingOn: getResumeAtLimitReset,
+      localWait: localLimitWait,
       chat: getChat,
       session: (id) => useSessionsStore.getState().sessions[id],
       sessions: () => useSessionsStore.getState().sessions,

@@ -42,6 +42,9 @@ export interface LocalFollowRow {
 
 export type LocalNotificationState = "pending" | "delivered" | "unknown" | "retired";
 
+/** A terminal callback during shutdown waits for a deliberate open, regardless of its status. */
+type StoredNote = LocalMessageNote & { deferred?: boolean };
+
 export interface LocalNotificationRow {
   id: string;
   followerChatId: string;
@@ -51,7 +54,7 @@ export interface LocalNotificationRow {
   state: LocalNotificationState;
   text: string;
   /** How the follower's transcript shows it; null on rows from before v42. */
-  note: LocalMessageNote | null;
+  note: StoredNote | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -294,6 +297,13 @@ export function deleteLocalFollows(followerChatId: string, targetChatId: string)
     .run(followerChatId, targetChatId).changes;
 }
 
+/** Move the original follow in place. An unfollow or reset during confirmation must win. */
+export function resumeLocalTurnFollow(follow: LocalFollowRow, turnId: string): boolean {
+  return openZerosDb().prepare(
+    "UPDATE OR REPLACE local_orchestration_follows SET turn_id = ? WHERE follower_chat_id = ? AND target_chat_id = ? AND turn_id = ?",
+  ).run(turnId, follow.followerChatId, follow.targetChatId, follow.turnId).changes > 0;
+}
+
 export function deleteLocalTurnFollow(followerChatId: string, targetChatId: string, turnId: string): void {
   openZerosDb()
     .prepare("DELETE FROM local_orchestration_follows WHERE follower_chat_id = ? AND target_chat_id = ? AND turn_id = ?")
@@ -371,7 +381,8 @@ export function insertLocalNotification(input: {
   event: LocalNotificationRow["event"];
   eventKey: string;
   text: string;
-  note?: LocalMessageNote;
+  note?: StoredNote;
+  state?: "pending" | "retired";
   now?: number;
 }): LocalNotificationRow | null {
   const now = input.now ?? Date.now();
@@ -380,7 +391,7 @@ export function insertLocalNotification(input: {
     .prepare(
       `INSERT OR IGNORE INTO local_orchestration_notifications
          (id, follower_chat_id, source_chat_id, event, event_key, state, text, note_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -388,6 +399,7 @@ export function insertLocalNotification(input: {
       input.sourceChatId,
       input.event,
       input.eventKey,
+      input.state ?? "pending",
       input.text,
       input.note ? JSON.stringify(input.note) : null,
       now,
@@ -400,7 +412,7 @@ export function insertLocalNotification(input: {
     sourceChatId: input.sourceChatId,
     event: input.event,
     eventKey: input.eventKey,
-    state: "pending",
+    state: input.state ?? "pending",
     text: input.text,
     note: input.note ?? null,
     createdAt: now,
@@ -408,10 +420,10 @@ export function insertLocalNotification(input: {
   };
 }
 
-function noteFrom(json: string | null): LocalMessageNote | null {
+function noteFrom(json: string | null): StoredNote | null {
   if (!json) return null;
   try {
-    const note = JSON.parse(json) as LocalMessageNote;
+    const note = JSON.parse(json) as StoredNote;
     return note && typeof note.chatId === "string" && typeof note.event === "string" ? note : null;
   } catch {
     return null;

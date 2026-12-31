@@ -151,7 +151,7 @@ export interface LocalMessageChatRef {
   title: string;
   /** The chat's agent (`claude`, `codex`, `cursor`, …), for its logo. */
   agentId: string | null;
-  /** `<scheme>://chat/<chatId>` for this channel. */
+  /** `<scheme>://chat/<chatId>` for this channel, empty after a refused launch removed the chat. */
   link: string;
 }
 
@@ -161,6 +161,10 @@ export interface LocalMessageNote extends LocalMessageChatRef {
   event: "done" | "question" | "permission" | "continue" | "check";
   /** `done`: how the turn ended (`completed`, `failed`, `cancelled`, …). */
   status?: string;
+  reason?: string;
+  failureKind?: "sign_in" | "usage_limit" | "missing_program" | "other";
+  /** Other Local outcomes deferred until the same open. Older entries share the first row's status. */
+  alsoStopped?: (LocalMessageChatRef & Pick<LocalMessageNote, "status" | "reason" | "failureKind">)[];
   /** `question`/`permission`: the waiting card. `check`: the title says which checks, on which pull request. */
   cardId?: string;
   cardKind?: string;
@@ -533,6 +537,10 @@ function isTurnUsage(value: unknown): boolean {
       isRecord(model) && isString(model.model) && optionalNumbers(model, [...tokenFields, "costUsd"]));
 }
 
+function isLocalChatRef(ref: unknown): boolean {
+  return isRecord(ref) && isString(ref.chatId) && isString(ref.title) && isString(ref.link) && optionalStrings(ref, ["agentId"]);
+}
+
 function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource): message is AgentMessage {
   if (!isRecord(message) || !isString(message.id) || !message.id || !isNumber(message.createdAt) ||
       message.updatedAt != null && !isNumber(message.updatedAt) ||
@@ -552,8 +560,9 @@ function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource
       (message.wakeupNotice == null || isRecord(message.wakeupNotice) && optionalStrings(message.wakeupNotice, ["source", "reason"]) &&
         (message.wakeupNotice.scheduledFor == null || isNumber(message.wakeupNotice.scheduledFor))) &&
       (message.turnSummary == null || isTurnSummary(message.turnSummary)) &&
-      [message.localFrom, message.localNote].every(ref => ref == null || isRecord(ref) &&
-        isString(ref.chatId) && isString(ref.title) && isString(ref.link) && optionalStrings(ref, ["agentId", "status", "cardId", "cardKind", "cardTitle"]));
+      [message.localFrom, message.localNote].every(ref => ref == null || isRecord(ref) && isLocalChatRef(ref) &&
+        optionalStrings(ref, ["status", "reason", "failureKind", "cardId", "cardKind", "cardTitle"]) &&
+        optionalArray(ref.alsoStopped, item => isRecord(item) && isLocalChatRef(item) && optionalStrings(item, ["status", "reason", "failureKind"])));
     case "thinking": return isString(message.text);
     case "tool": return isString(message.title) &&
       (source === "local" ? optionalStrings(message, ["toolCallId", "status"]) :

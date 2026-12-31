@@ -146,6 +146,7 @@ export interface SessionsActions {
     /** Durable cloud journal committed and its bubble published; not HTTPS acceptance. */
     onCommitted?: () => void,
     admitEdit?: () => Promise<string>,
+    localResumeId?: string,
   ): Promise<void>;
   cancel(chatId: string): Promise<void>;
   /** Observe the original cloud command before an explicit Retry. False means

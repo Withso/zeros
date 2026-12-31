@@ -35,6 +35,7 @@ function window_(options: { on?: boolean } = {}) {
   const w = {
     on: options.on ?? false, reachable: true, account: "person" as string | undefined, lastStop: STOPPED as string | null | undefined, busy: new Set<string>(), closed: new Set<string>(),
     chats: new Map<string, ChatThread>(), sessions: {} as Record<string, AgentSessionState>, sent: [] as Array<{ chatId: string; turnId: string; as: string; at: number }>,
+    localWait: vi.fn(),
     prepare: vi.fn(async (_chat: ChatThread, _turnId: string) => true),
     retry: vi.fn(async (chatId: string, stop: { prompt: AgentTextMessage }, as: { id: string; lastStop?: string | null }) => { w.sent.push({ chatId, turnId: stop.prompt.id, as: as.id, at: now }); }),
     resumes: undefined as unknown as InstanceType<typeof module.LimitResumes>,
@@ -58,7 +59,7 @@ function window_(options: { on?: boolean } = {}) {
   w.resumes = new module.LimitResumes({
     now: () => now, settingOn: () => w.on, chat: (id) => w.chats.get(id), session: (id) => w.sessions[id], sessions: () => w.sessions,
     idle: (id) => !w.busy.has(id), closed: (chat) => !!chat.archived || w.closed.has(chat.folder), account: () => w.account, lastStop: () => w.lastStop, reachable: () => w.reachable,
-    prepare: w.prepare, retry: w.retry as never,
+    localWait: w.localWait, prepare: w.prepare, retry: w.retry as never,
   }, 3_000);
   w.resumes.settingChanged();
   return w;
@@ -77,6 +78,13 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe.each(Object.keys(PLACES) as Place[])("a chat that stopped at a usage limit (%s)", (place) => {
+  it("confirms only saved Local waits for the failed turn", () => {
+    const w = window_({ on: true });
+    const id = w.stop(place);
+    if (place === "Cloud") expect(w.localWait).not.toHaveBeenCalled();
+    else expect(w.localWait).toHaveBeenCalledWith(w.chats.get(id), "turn", RESET);
+  });
+
   it("sends the message again once, a few seconds after the reset, when the person asked for it", async () => {
     const w = window_(), id = w.stop(place);
     await w.until(START + MINUTE);

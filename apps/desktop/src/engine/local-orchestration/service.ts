@@ -15,6 +15,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { createWorkspaceDelegation, ELSEWHERE_WAITED_FOR, WORKSPACE_CHAIN_LIMITS, WORKSPACE_TASK_TEXT_MAX, WorkspaceToolError, workspaceOperations, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { resumedMessageId } from "../../../shared/resumed-message";
 import { goOnQuestion } from "../../../shared/agent-handover";
 import { localPromptState, localTaskDestination, localTaskScope } from "./delegation";
 import { localTools, localPage, workspaceInfo, sessionInfo, sessionMessages, waitForSessionEvent } from "./workspace-tools";
@@ -65,6 +66,7 @@ import {
   type LocalWorkspaceSummary,
 } from "@zeros/protocol/local-orchestration";
 import { logCallFault } from "../agents/call-fault";
+import { failureDetails, quotedFailure, type WorkerFailure } from "./failure";
 import type { ChatRow } from "../db/chats";
 import {
   LOCAL_FOLLOW_HELD,
@@ -101,6 +103,7 @@ import {
   recordHumanStop,
   recordLocalMessageOrigin,
   retireLocalNotifications,
+  resumeLocalTurnFollow,
   setLocalNotificationState,
   updateLocalRequest,
   upsertLocalFollow,
@@ -136,6 +139,7 @@ const UNNAMED_CHAT_TITLES = new Set(["Untitled", "New chat"]);
 
 const PROVISIONING_STATES = new Set(["accepted", "provisioning", "ready", "dispatching"]);
 const CURSOR_TOOL_WAIT_MAX_MS = 50_000;
+const LIMIT_CONFIRMATION_MS = 2_000;
 const WAIT_RECHECK_MS = 1_000;
 const PERSON_FIRST_MS = 1_000;
 /** Ranked message hits read per search before grouping them by chat. */
@@ -198,6 +202,14 @@ export interface LocalOrchestrationServiceOptions {
   skillFile?: () => string | null;
   /** Agent ids the registry can start (claude, codex, cursor, …). */
   isKnownAgent?: (agentId: string) => boolean;
+}
+
+interface WorkerEnd {
+  chatId: string;
+  turnId: string;
+  status: string;
+  failure?: WorkerFailure;
+  removed?: boolean;
 }
 
 export class LocalOrchestrationService {
@@ -1145,9 +1157,21 @@ export class LocalOrchestrationService {
       timedOut,
       results: states.map((s) => {
         const chat = this.ports.getChat(s.chatId);
+        const turnId = s.turn?.turnId ?? s.turnId;
+        const request = s.done && turnId && !s.turn ? localRequestForTurn(ctx.scope.chatId, s.chatId, turnId) : null;
+        const error = request?.error as { message?: string; removed?: boolean } | null;
+        const message = s.reason === "setup_failed" ? "Workspace setup failed" : error?.message;
+        // A wait can observe the durable end before the terminal callback.
+        // Reserve the same receipt so it cannot also steer its caller.
+        if (s.done && turnId && !signal?.aborted && localFollowersOf(s.chatId).some(follow =>
+          follow.followerChatId === ctx.scope.chatId && follow.events.includes("done") && (!follow.turnId || follow.turnId === turnId))) {
+          insertLocalNotification({ followerChatId: ctx.scope.chatId, sourceChatId: error?.removed ? ctx.scope.chatId : s.chatId,
+            event: "done", eventKey: turnId, text: "", state: "retired" });
+        }
         return {
+          ...(message ? { failure: quotedFailure(failureDetails({ message })) } : {}),
           chatId: s.chatId,
-          link: this.chatLink(s.chatId),
+          link: error?.removed ? "" : this.chatLink(s.chatId),
           turnId: s.turnId,
           met: s.met,
           condition: s.reason,
@@ -1428,6 +1452,7 @@ export class LocalOrchestrationService {
       turnId,
       result: { ...base, state: input.readiness ? "provisioning" : "starting" },
     });
+    let returned = !!input.readiness;
     const dispatch = async () => {
       if (input.readiness) {
         const ready = await input.readiness;
@@ -1437,6 +1462,7 @@ export class LocalOrchestrationService {
             result: { ...base, state: ready === "setup_failed" ? "setup_failed" : "idle" },
           });
           this.changed(chatId);
+          this.startFailed(chatId, turnId, { message: ready === "setup_failed" ? "Workspace setup failed" : "Workspace unavailable" });
           return;
         }
         // The user may have stopped the new tab while its workspace was set up.
@@ -1470,18 +1496,19 @@ export class LocalOrchestrationService {
         updateLocalRequest(ctx.scope.chatId, input.requestId, { state: "dispatched", result: { ...base, state: "working" } });
         announce();
       } else if (outcome.kind === "failed" && neverConnected(outcome)) {
-        // The agent never started (signed out, not installed, could not
-        // launch): remove the tab instead of leaving an empty one behind.
-        await this.ports.removeChat(chatId);
-        forgetLocalChat(chatId);
+        // Waiters must see the refusal while they still have access to the tab.
         const authRequired = outcome.failureKind === "auth-required" || outcome.failureKind === "verification-required";
         // No result: a retry answers with this failure, never a removed tab.
         updateLocalRequest(ctx.scope.chatId, input.requestId, {
           state: "refused",
-          targetChatId: null,
           result: null,
           error: { code: authRequired ? "AUTH_REQUIRED" : "UNAVAILABLE", message: outcome.message, removed: true },
         });
+        this.changed(chatId);
+        this.startFailed(chatId, turnId, outcome, returned ? undefined : ctx.scope.chatId, true);
+        updateLocalRequest(ctx.scope.chatId, input.requestId, { targetChatId: null });
+        await this.ports.removeChat(chatId);
+        forgetLocalChat(chatId);
       } else {
         updateLocalRequest(ctx.scope.chatId, input.requestId, {
           state: outcome.kind === "failed" && outcome.code === "OUTCOME_UNKNOWN" ? "unknown" : "refused",
@@ -1489,6 +1516,11 @@ export class LocalOrchestrationService {
           error: outcome.kind === "failed" ? { code: outcome.code ?? "UNAVAILABLE", message: outcome.message } : { code: "BUSY", message: "busy" },
         });
         announce();
+        if (outcome.kind === "failed" && outcome.code !== "OUTCOME_UNKNOWN") {
+          this.changed(chatId);
+          this.startFailed(chatId, turnId, outcome, returned ? undefined : ctx.scope.chatId);
+          return;
+        }
       }
       this.changed(chatId);
     };
@@ -1499,8 +1531,12 @@ export class LocalOrchestrationService {
     });
     if (input.readiness) return { ...base, state: "provisioning" };
     // A cold provider can take a while to start; the chat exists either way.
-    if (!(await settlesWithin(dispatching, LOCAL_ACCEPT_WAIT_MS))) return { ...base, state: "starting" };
+    const settled = await settlesWithin(dispatching, LOCAL_ACCEPT_WAIT_MS);
     const request = getLocalRequest(ctx.scope.chatId, input.requestId);
+    if (!settled && request?.state !== "refused") {
+      returned = true;
+      return { ...base, state: "starting" };
+    }
     if (request?.state === "refused" || request?.state === "unknown") {
       const error = request.error as { code?: string; message?: string; removed?: boolean } | null;
       const message = error?.message ?? "The agent could not start.";
@@ -1716,6 +1752,7 @@ export class LocalOrchestrationService {
         ...(outcome.backgroundRestart ? { reason: "background-restart" } : {}),
       },
     });
+    let returned = false;
     const starting = this.handOns.hold(ctx.scope.chatId, chat.id, this.ports
       .startTurn({
         chatId: chat.id,
@@ -1752,6 +1789,9 @@ export class LocalOrchestrationService {
           });
         }
         this.changed(chat.id);
+        if (outcome.kind === "failed" && outcome.code !== "OUTCOME_UNKNOWN") {
+          this.startFailed(chat.id, messageId, outcome, returned ? undefined : ctx.scope.chatId);
+        }
         return outcome;
       })
       .catch((): LocalStartTurnOutcome => {
@@ -1760,7 +1800,10 @@ export class LocalOrchestrationService {
         return { kind: "failed", message: "Zeros could not confirm the start.", code: "OUTCOME_UNKNOWN" };
       });
     const outcome = await withinOrNull(starting, LOCAL_ACCEPT_WAIT_MS);
-    if (!outcome) return result({ delivery: "starting", turnId: messageId, steered: false });
+    if (!outcome) {
+      returned = true;
+      return result({ delivery: "starting", turnId: messageId, steered: false });
+    }
     if (outcome.kind === "busy") {
       const { code, message, ...options } = busyError(outcome);
       throw new LocalOrchestrationError(code, message, options);
@@ -2115,7 +2158,8 @@ export class LocalOrchestrationService {
 
   /** A turn reached a terminal state. Followers get one note per event, and a
    * turn that only delivered a Zeros note never notifies anyone. */
-  onTurnTerminal(input: { chatId: string; turnId: string; status: string }): void {
+  onTurnTerminal(input: WorkerEnd): void {
+    if (this.closed) return this.deferEnd(input);
     this.changed(input.chatId);
     void this.flushPending(input.chatId);
     // What the person has written meanwhile goes first, and its turn begins in this moment.
@@ -2146,28 +2190,132 @@ export class LocalOrchestrationService {
     }
   }
 
-  private notifyDone(input: { chatId: string; turnId: string; status: string }, follows: readonly LocalFollowRow[]): void {
+  private startFailed(chatId: string, turnId: string, error: { message: string; failureKind?: string }, answered?: string, removed = false): void {
+    const failure = { message: error.message, kind: error.failureKind };
+    const end = { chatId, turnId, status: "start_failed", failure, removed };
     try {
-      const chat = this.ports.getChat(input.chatId);
+      this.notifyDone(end, this.followsDone(chatId, turnId), answered);
+    } catch {
+      /* a missed note must not prevent cleanup of a refused tab */
+    }
+  }
+
+  private closed = false;
+  private readonly limitDecisions = new Map<string, { reset: number; finish: (scheduled: boolean) => void }>();
+
+  onLimitWait(chatId: string, turnId: string, reset: number): void {
+    const decision = this.limitDecisions.get(JSON.stringify([chatId, turnId]));
+    if (decision?.reset === reset) decision.finish(true);
+  }
+
+  private notifyDone(input: WorkerEnd, follows: readonly LocalFollowRow[], answered?: string): void {
+    if (!follows.length) return;
+    const reset = input.failure?.limitResetsAt;
+    // The renderer can confirm a saved wait only after it sees this turn end.
+    // Older renderers send nothing. A reset time alone promises no retry.
+    if (reset && reset > Date.now()) {
+      const key = JSON.stringify([input.chatId, input.turnId]);
+      if (this.limitDecisions.has(key)) return;
+      const timer = setTimeout(() => finish(false), LIMIT_CONFIRMATION_MS);
+      timer.unref?.();
+      const finish = (scheduled: boolean) => {
+        clearTimeout(timer);
+        this.limitDecisions.delete(key);
+        this.recordDone(input, follows, answered, scheduled ? reset : undefined);
+      };
+      this.limitDecisions.set(key, { reset, finish });
+    } else this.recordDone(input, follows, answered);
+  }
+
+  private recordDone(input: WorkerEnd, follows: readonly LocalFollowRow[], answered?: string, resumeAt?: number): void {
+    try {
+      const deferred = this.closed || input.status === "interrupted";
+      const ref = this.chatRef(input.chatId);
+      if (input.removed) ref.link = "";
+      const failure = input.failure ?? (input.status === "cancelled" ? { message: "The turn was cancelled" }
+        : input.status === "failed" ? { message: "The agent stopped before confirming completion" } : undefined);
+      const details = failure && failureDetails(failure);
+      const status = input.status === "start_failed" ? "couldn’t start" : input.status === "interrupted" ? "stopped" : input.status;
+      const subject = `${LOCAL_NOTE_PREFIX} Chat ${JSON.stringify(ref.title)}${ref.link ? " (" + ref.link + ")" : ""}`;
+      const text = details ? `${subject} ${status}.\n${quotedFailure(details, resumeAt)}`
+        : `${subject} finished its turn: ${input.status}.\nRead it with: zeros local chat messages ${ref.link} --last --json`;
       for (const follow of follows) {
-        if (!this.noteAllowed(follow.followerChatId, input.chatId)) continue;
-        const text =
-          `${LOCAL_NOTE_PREFIX} Chat "${chat?.title ?? input.chatId}" (${this.chatLink(input.chatId)}) finished its turn: ${input.status}.\n` +
-          `Read it with: zeros local chat messages ${this.chatLink(input.chatId)} --last --json`;
+        const followerChatId = follow.followerChatId;
+        const skip = followerChatId === answered || isHumanStopped(followerChatId);
+        if (follow.turnId && resumeAt && !skip) {
+          if (!resumeLocalTurnFollow(follow, resumedMessageId(input.turnId))) continue;
+        } else if (follow.turnId) deleteLocalTurnFollow(followerChatId, input.chatId, follow.turnId);
+        if (skip) continue;
+        // At boot the renderer has not supplied the feature gate. Recheck
+        // visibility and the gate when the user actually asks for the chat.
+        if ((!deferred || input.removed) && !this.noteAllowed(followerChatId, input.chatId)) continue;
+        // Deleting a refused tab erases its notifications. Once authorized, the
+        // linkless refusal belongs to the lead alone, like its wait receipt.
         const row = insertLocalNotification({
-          followerChatId: follow.followerChatId,
-          sourceChatId: input.chatId,
-          event: "done",
-          eventKey: input.turnId,
-          text,
-          note: { ...this.chatRef(input.chatId), event: "done", status: input.status },
+          followerChatId, sourceChatId: input.removed ? followerChatId : input.chatId,
+          event: "done", eventKey: input.turnId, text,
+          note: { ...ref, event: "done", status: input.status, ...details, ...(deferred && { deferred }) },
         });
-        if (follow.turnId) deleteLocalTurnFollow(follow.followerChatId, input.chatId, follow.turnId);
-        if (row) void this.deliverNotification(row);
+        if (row && !deferred) void this.deliverNotification(row);
       }
     } catch {
       /* notifications are best-effort */
     }
+  }
+
+  onTurnInterrupted(turn: { chatId: string; turnId: string }): void {
+    this.deferEnd({ ...turn, status: "interrupted", failure: { message: "Zeros closed during the turn" } });
+  }
+
+  private deferEnd(end: WorkerEnd): void {
+    try {
+      this.recordDone(end, this.followsDone(end.chatId, end.turnId));
+    } catch {
+      /* a missed note must not block startup or shutdown */
+    }
+  }
+
+  private takeInterruptions(chatId: string) {
+    if (this.closed || !this.ports.featureOpen() || isHumanStopped(chatId)) return;
+    const rows = pendingLocalNotifications(chatId).filter(row => {
+      if (!deferredNote(row)) return false;
+      if (this.noteAllowed(chatId, row.sourceChatId)) return claimLocalNotification(row.id);
+      setLocalNotificationState(row.id, "retired");
+      return false;
+    });
+    if (!rows.length) return;
+    const [first, ...others] = rows.map(row => {
+      const { deferred: _deferred, ...note } = row.note!;
+      return note;
+    });
+    const note: LocalMessageNote = { ...first!, alsoStopped: others };
+    return {
+      text: rows.map(row => row.text).join("\n"),
+      presentation: { displayText: noteSummary(note), localNote: note },
+      settle: (delivered: boolean) => {
+        for (const row of rows) settleLocalNotification(row.id, delivered ? "delivered" : "pending");
+      },
+    };
+  }
+
+  interruptionsForPrompt(chatId: string) {
+    try {
+      const batch = this.takeInterruptions(chatId);
+      if (!batch) return;
+      const messageId = newTurnId();
+      recordLocalMessageOrigin({ chatId, messageId, kind: "zeros", senderChatId: null });
+      return { ...batch, messageId };
+    } catch {
+      /* a missed note must never block the person's own message */
+      return;
+    }
+  }
+
+  async onChatOpened(chatId: string): Promise<void> {
+    const batch = this.takeInterruptions(chatId);
+    if (!batch) return;
+    const outcome = await this.deliverText(null, chatId, batch.text, "zeros", batch.presentation);
+    if (outcome !== "unknown") batch.settle(outcome === "delivered");
   }
 
   /** The app heard a turn end in a chat on a computer. */
@@ -2182,7 +2330,11 @@ export class LocalOrchestrationService {
   /** Whatever ended without a turn, as before a restart or once Zeros has switched it off. The rest is over after a day at the latest. */
   elsewhereSettled(): void { this.results.arm(); for (const chatId of localHeldTargets()) this.overWithoutTurn(chatId); }
 
-  close(): void { this.results.close(); }
+  close(): void {
+    this.closed = true;
+    for (const decision of this.limitDecisions.values()) decision.finish(false);
+    this.results.close();
+  }
 
   private readyForResult(chatId: string): "now" | "later" | "never" {
     const chat = this.ports.getChat(chatId);
@@ -2238,7 +2390,9 @@ export class LocalOrchestrationService {
 
   private async flushPending(followerChatId: string): Promise<void> {
     try {
-      for (const row of pendingLocalNotifications(followerChatId)) await this.deliverNotification(row);
+      for (const row of pendingLocalNotifications(followerChatId)) {
+        if (!deferredNote(row)) await this.deliverNotification(row);
+      }
     } catch {
       /* retried on the next state change */
     }
@@ -2297,7 +2451,7 @@ export class LocalOrchestrationService {
   }
 
   private async deliverNotificationOnce(row: LocalNotificationRow): Promise<void> {
-    if (!this.ports.featureOpen()) return; // stays pending until the gate opens again
+    if (this.closed || !this.ports.featureOpen()) return; // stays pending until the gate opens again
     if (isHumanStopped(row.followerChatId) || !this.noteAllowed(row.followerChatId, row.sourceChatId)) {
       setLocalNotificationState(row.id, "retired");
       this.overWithoutTurn(row.followerChatId);
@@ -2311,7 +2465,7 @@ export class LocalOrchestrationService {
         row.text,
         "zeros",
         row.note ? { displayText: noteSummary(row.note), localNote: row.note } : undefined,
-        row.sourceChatId,
+        row.note?.chatId ?? row.sourceChatId,
       );
       // Settled only from the claim: a Stop that retired the note meanwhile wins.
       if (outcome === "delivered") settleLocalNotification(row.id, "delivered");
@@ -2393,6 +2547,10 @@ function neverConnected(outcome: Extract<LocalStartTurnOutcome, { kind: "failed"
   return outcome.code === "UNAVAILABLE" && outcome.failureKind !== "rate-limited";
 }
 
+function deferredNote(row: LocalNotificationRow): boolean {
+  return row.note?.deferred === true || row.note?.status === "interrupted";
+}
+
 /** The plain summary a follower's transcript keeps for a note. */
 export function noteSummary(note: LocalMessageNote): string {
   if (note.event === "continue") return "You said continue.";
@@ -2400,6 +2558,11 @@ export function noteSummary(note: LocalMessageNote): string {
     const [one, ...more] = note.elsewhere;
     return more.length ? `Work in ${note.elsewhere.length} chats elsewhere is over.` : `Work elsewhere${one!.title ? ` in "${one!.title}"` : ""} is over: ${one!.ended}.`;
   }
+  if (note.event === "done" && note.alsoStopped?.length) {
+    return [note, ...note.alsoStopped].map(ref =>
+      `${JSON.stringify(ref.title)}: ${ref.reason ?? ref.status ?? note.reason ?? "ended"}`).join("\n");
+  }
+  if (note.event === "done" && note.reason) return `${JSON.stringify(note.title)}: ${note.reason}`;
   if (note.event === "done") return `Chat "${note.title}" finished its turn: ${note.status ?? "ended"}.`;
   const kind = (note.cardKind ?? note.event).replace("_", " ");
   return `Chat "${note.title}" is waiting on ${withArticle(kind)} card${note.cardTitle ? `: ${note.cardTitle}` : "."}`;

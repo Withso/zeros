@@ -12,6 +12,7 @@
 // or a Zeros note. Long text is truncated with an explicit flag.
 // ──────────────────────────────────────────────────────────
 
+import { failureDetails, quotedFailure } from "./failure";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import type { LocalMessageRow } from "@zeros/protocol/local-orchestration";
 import { LOCAL_MAX_PAGE } from "@zeros/protocol/local-orchestration";
@@ -92,6 +93,8 @@ export function readTranscript(chatId: string, options: TranscriptOptions): Tran
       : { kind: "zeros" };
   };
 
+  const last = options.view === "last" ? (options.turnId ? turns.find(t => t.turnId === options.turnId) : turns.at(-1)) : null;
+  let failure: ReturnType<typeof failureDetails> | undefined;
   const project = (rows: PersistedMessageRow[], startTurn: string | null) => {
     const out: Array<LocalMessageRow & { ord: number }> = [];
     let current = startTurn;
@@ -146,6 +149,10 @@ export function readTranscript(chatId: string, options: TranscriptOptions): Tran
         });
       } else if (msg.kind === "error_notice") {
         const body = clip(msg.message ?? "", TEXT_LIMIT);
+        const id = msg.turnFailure?.turnId ?? current;
+        if (last?.status === "failed" && last.turnId === id && msg.severity === "error" && !msg.parentToolId && !msg.recoverable) {
+          failure = failureDetails({ message: msg.message ?? "", kind: msg.turnFailure?.kind });
+        }
         out.push({
           ord: row.ord,
           messageId: msg.id,
@@ -207,10 +214,14 @@ export function readTranscript(chatId: string, options: TranscriptOptions): Tran
   }
 
   // last: the final answer of the named or latest turn.
-  const turn = options.turnId ? turns.find((t) => t.turnId === options.turnId) : turns.at(-1);
+  const turn = last;
   if (!turn) return { messages: [], nextCursor: null, turnStatus: null };
   const inTurn = projected.filter((m) => m.turnId === turn.turnId && (m.role === "agent" || m.role === "notice"));
   const finals = inTurn.filter((m) => m.role === "agent" && m.phase === "final_answer");
   const answer = finals.at(-1) ?? inTurn.filter((m) => m.role === "agent").at(-1) ?? inTurn.at(-1);
+  if (failure && answer) {
+    const partial = answer.role === "agent" ? answer.text + "\n" : "";
+    answer.text = partial + quotedFailure(failure);
+  }
   return { messages: answer ? strip([answer]) : [], nextCursor: null, turnStatus: turn.status };
 }
