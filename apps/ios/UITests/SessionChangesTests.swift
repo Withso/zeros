@@ -27,12 +27,17 @@ final class SessionChangesTests: SessionCase {
         XCTAssertTrue(pill.label.contains("1598"), pill.label)
         XCTAssertFalse(step(app).exists, "An open pull request has no next step here")
         XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
+        let steps = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Edited 4 files'")).firstMatch
+        XCTAssertTrue(steps.waitForExistence(timeout: 5))
+        XCTAssertEqual(steps.label, "Edited 4 files, 149 lines added, 105 removed")
+        XCTAssertGreaterThan(app.buttons["copy-answer"].frame.minY, steps.frame.minY)
+        shoot(app, "finished-turn", settled: pill)
+        steps.tap()
         let first = row(app, "ActivityLead.swift"), more = app.buttons["turn-changes-more"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         XCTAssertTrue(words(app, "4 changed files").exists)
         XCTAssertEqual(app.buttons.matching(identifier: "turn-change").count, 3)
-        XCTAssertGreaterThan(app.buttons["copy-answer"].frame.minY, more.frame.minY, "The buttons stand under the files")
-        shoot(app, "session-108-changes", settled: pill)
+        shoot(app, "finished-turn-steps", settled: more)
 
         first.tap()
         XCTAssertTrue(app.navigationBars["ActivityLead.swift"].waitForExistence(timeout: 5))

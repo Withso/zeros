@@ -525,7 +525,8 @@ actor FixtureTransport: ShellTransport {
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
         let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
-        let sample: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview",
+        let run = Self.slow.contains("-fixture-chat-decisions") ? "FixtureChatDecisions" : "FixtureAgentRun"
+        let sample: [CloudMessageRow] = try decode(["chat-5": run, "chat-6": "FixturePlanReview",
                                                      "chat-7": "FixtureNeedsYou"][key.chatID]
             ?? (Self.slow.contains("-fixture-recorded-files") ? "FixtureRecordedFiles" : "FixtureTranscript"))
         let longTurn = key.chatID == "chat-2" && Self.slow.contains("-fixture-recorded-files")
@@ -623,9 +624,9 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "notes-\(index)", "kind": "text", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
-            if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) || longTurn && (1...3).contains(index) {
+            if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) || longTurn && ((1...3).contains(index) || index == 501) {
                 if key.chatID == "chat-1", let row = try sideChatRow(index) { return row }
-                let offset = longTurn ? index - 1 : index
+                let offset = longTurn ? (index == 501 ? 4 : index - 1) : index
                 guard sample.indices.contains(offset) else { throw ShellError.missingFixture }
                 if Self.changeCount, key.chatID == "chat-1", index == 4 { return Self.editRow(index) }
                 if FixtureBridge.liveRows, key.chatID == "chat-7" {

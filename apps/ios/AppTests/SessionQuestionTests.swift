@@ -217,7 +217,16 @@ struct SessionQuestionTests {
         let row = try Self.row(#"""
         {"rawOutput":{"zerosQuestion":{"outcome":"answered","answers":[{"prompt":"Enter the key","value":"(secret answer hidden)"}]}}}
         """#)
-        #expect(SessionAnsweredQuestion.all(in: row) == [.init(prompt: "Enter the key", answer: "Hidden")])
+        let redacted = try #require(SessionAnsweredQuestion.all(in: row).first)
+        #expect(redacted.bubble == "Answered" && redacted.spoken == "Answered")
+        #expect(redacted.answer == "Hidden")
+        let marked = try Self.row(#"""
+        {"rawInput":{"questions":[{"question":"Private input","secret":true}]},
+         "rawOutput":{"zerosQuestion":{"outcome":"answered","answers":[{"prompt":"Private input","value":"example"}]}}}
+        """#)
+        let flagged = try #require(SessionAnsweredQuestion.all(in: marked).first)
+        #expect(flagged.bubble == "Answered" && flagged.spoken == "Answered")
+        #expect(flagged.answer == "Hidden")
     }
 
     @Test func aSkippedQuestionKeepsWhatWasAsked() throws {

@@ -107,6 +107,13 @@ import ZerosCore
 
     // MARK: The list
 
+    @Test func onlyTheWorkingTitleMarkYieldsToTheRunningLine() {
+        #expect(SessionTitleLabel.mark(.working, liveVisible: true) == .idle)
+        #expect(SessionTitleLabel.mark(.working, liveVisible: false) == .working)
+        #expect(SessionTitleLabel.mark(.needsYou, liveVisible: true) == .needsYou)
+        #expect(SessionChatWords.word(.working) == "Working")
+    }
+
     @Test func theChatsStandWithTheirStatesTheLastOneFirst() async throws {
         let place = try await Place("chats"), model = place.model
         #expect(place.open == [SessionSample.chatID, "bottom-bar", "search-field", "release-notes", "first-look-at-the-code"])

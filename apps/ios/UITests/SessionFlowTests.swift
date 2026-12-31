@@ -79,6 +79,13 @@ final class SessionFlowTests: SessionUploadCase {
         let app = try open("Planning session", in: Self.own, "-fixture-asleep", "-fixture-recorded-files")
         for visit in 1...2 {
             XCTAssertTrue(app.buttons["copy-answer"].waitForExistence(timeout: 10))
+            let steps = app.buttons["work-examples"]
+            XCTAssertTrue(steps.waitForExistence(timeout: 5))
+            XCTAssertEqual(steps.label, "Edited 4 files, 29 lines added, 9 removed")
+            XCTAssertGreaterThanOrEqual(steps.frame.height, 44)
+            XCTAssertFalse(app.buttons["turn-change"].firstMatch.exists)
+            if visit == 1 { shoot(app, "turn-totals", settled: steps) }
+            press(steps)
             let more = app.buttons["turn-changes-more"]
             XCTAssertTrue(more.waitForExistence(timeout: 5))
             XCTAssertEqual(more.label, "1 more")
@@ -88,6 +95,13 @@ final class SessionFlowTests: SessionUploadCase {
             XCTAssertTrue(files.element(boundBy: 1).label.hasPrefix("Left/Sources/Glyph.swift,"))
             XCTAssertTrue(files.element(boundBy: 2).label.hasPrefix("Right/Sources/Glyph.swift,"))
             if visit == 1 {
+                shoot(app, "turn-files-in-steps", settled: more)
+                press(files.element(boundBy: 0))
+                XCTAssertTrue(element(app, "session-asleep").waitForExistence(timeout: 10))
+                press(app.navigationBars["Lead.swift"].buttons["Close"])
+                XCTAssertTrue(more.waitForExistence(timeout: 5))
+                press(app.buttons["Close"].firstMatch)
+                goes(app, "steps-sheet")
                 choose("Empty session", app)
                 XCTAssertTrue(more.waitForNonExistence(timeout: 5))
                 choose("Planning session", app)
@@ -95,15 +109,37 @@ final class SessionFlowTests: SessionUploadCase {
         }
     }
 
+    @MainActor func testRecordedTotalsAtLargestText() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-asleep", "-fixture-recorded-files",
+                           "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        let steps = app.buttons["work-examples"]
+        XCTAssertTrue(steps.waitForExistence(timeout: 10))
+        for _ in 0..<3 where !steps.isHittable { element(app, "session-timeline").swipeDown() }
+        XCTAssertEqual(steps.label, "Edited 4 files, 29 lines added, 9 removed")
+        XCTAssertLessThanOrEqual(steps.frame.maxX, app.frame.maxX)
+        shoot(app, "turn-totals-largest", settled: steps)
+        press(steps)
+        let first = app.buttons.matching(identifier: "turn-change").firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(first.frame.height, 44)
+        shoot(app, "turn-files-largest", settled: first)
+    }
+
     @MainActor func testRecordedChangesLoadTheOpeningOfALongTurn() throws {
         let app = try open("Long session", in: Self.own, "-fixture-asleep", "-fixture-recorded-files")
         XCTAssertTrue(words(app, "Notebook entry 503").waitForExistence(timeout: 15))
+        let steps = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Edited 4 files'")).firstMatch
+        XCTAssertTrue(steps.waitForExistence(timeout: 10))
+        press(steps)
         XCTAssertTrue(app.buttons["turn-changes-more"].waitForExistence(timeout: 10))
     }
 
     @MainActor func testRecordedChangesStayOutOfAViewOnlyChat() throws {
         let app = try open("Planning session", in: Self.readOnly, "-fixture-recorded-files")
         XCTAssertTrue(app.buttons["copy-answer"].waitForExistence(timeout: 10))
+        XCTAssertFalse(words(app, "Edited 4 files").exists)
+        press(app.buttons["work-examples"])
+        XCTAssertTrue(app.buttons["step-examples"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["turn-changes-more"].exists)
         XCTAssertFalse(app.buttons["turn-change"].firstMatch.exists)
     }
@@ -117,6 +153,69 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertLessThan(words(app, "Ready.").frame.maxY, line.frame.midY)
         XCTAssertLessThan(line.frame.midY, message(app, "Build it").frame.minY)
         shoot(app, "session-44-model", settled: line)
+    }
+
+    @MainActor func testOnlyNewestAnswerHasButtonsAndOlderMenuStillOpens() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-model-change")
+        let older = words(app, "Ready."), last = words(app, "Checked.")
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        for action in ["copy-answer", "share-answer"] {
+            let matches = app.buttons.matching(identifier: action)
+            XCTAssertTrue(matches.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertEqual(matches.count, 1)
+            XCTAssertGreaterThan(matches.firstMatch.frame.midY, last.frame.midY)
+        }
+        shoot(app, "latest-answer-actions", settled: last)
+        hold(older)
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Share…"].exists)
+    }
+
+    @MainActor func testPlanAnswersAndSwitchesInHistory() throws {
+        let app = try open("List every MCP", in: Self.own, "-fixture-chat-decisions")
+        let plan = app.buttons["plan-record"]
+        XCTAssertTrue(plan.waitForExistence(timeout: 10))
+        XCTAssertEqual(plan.label, "Plan approved")
+        XCTAssertGreaterThanOrEqual(plan.frame.height, 44)
+        let notes = element(app, "session-timeline").descendants(matching: .any).matching(identifier: "chat-line")
+        XCTAssertTrue(eventually { notes.count == 2 })
+        XCTAssertEqual(notes.element(boundBy: 0).label, "Full access, Sonnet 5.6")
+        XCTAssertEqual(notes.element(boundBy: 1).label, "Context compacted")
+        let answers = app.staticTexts.matching(identifier: "question-answer")
+        XCTAssertEqual(answers.count, 3)
+        let first = answers.element(boundBy: 0), second = answers.element(boundBy: 1)
+        XCTAssertTrue(first.label.contains("Notebook") && second.label.contains("Both"))
+        XCTAssertLessThan(first.frame.maxY, second.frame.minY)
+        XCTAssertEqual(first.frame.maxX, second.frame.maxX, accuracy: 2)
+        XCTAssertGreaterThan(first.frame.midX, app.frame.midX)
+        shoot(app, "plan-answers-and-notes", settled: second)
+        let privateAnswer = answers.element(boundBy: 2)
+        XCTAssertEqual(privateAnswer.label, "Answered")
+        hold(privateAnswer)
+        XCTAssertFalse(app.buttons["Copy"].exists || app.buttons["Share…"].exists)
+        XCTAssertFalse(words(app, "Private input").exists)
+        press(plan)
+        XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
+        let detail = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Check the examples'")).firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        shoot(app, "recorded-plan-open")
+    }
+
+    @MainActor func testWorkingTitleWhileScrollingAwayFromTheRunningLine() throws {
+        let app = try open("Long session", in: Self.own, "-fixture-stop-pending")
+        XCTAssertTrue(words(app, "Notebook entry 503").waitForExistence(timeout: 15))
+        say("Check the notebook", app)
+        let line = element(app, "session-live"), timeline = element(app, "session-timeline")
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertTrue(eventually { (self.title(app).value as? String)?.hasSuffix("Working") == true })
+        shoot(app, "working-line-visible", settled: line)
+        for _ in 0..<3 where line.exists && line.frame.minY < timeline.frame.maxY { timeline.swipeDown() }
+        XCTAssertTrue(eventually { !line.exists || line.frame.minY >= timeline.frame.maxY })
+        XCTAssertTrue((title(app).value as? String)?.hasSuffix("Working") == true)
+        shoot(app, "working-line-away")
+        press(app.buttons["jump-latest"])
+        XCTAssertTrue(eventually { line.exists && line.frame.midY < timeline.frame.maxY })
+        shoot(app, "working-line-returned", settled: line)
     }
 
     // MARK: Sending
@@ -557,13 +656,14 @@ final class SessionFlowTests: SessionUploadCase {
         let fresh = try open("Plan review", in: Self.own, "-fixture-codex-plan", id)
         let kept = fresh.buttons["plan-record"]
         XCTAssertTrue(kept.waitForExistence(timeout: 10))
-        XCTAssertTrue(kept.label.contains(decision) && kept.label.contains("One loader for working rows"))
+        XCTAssertEqual(kept.label, decision)
         XCTAssertFalse(element(fresh, "ask-plan").exists)
         shoot(fresh, "session-61-\(button)", settled: kept)
         press(kept)
         XCTAssertTrue(fresh.navigationBars["Plan"].waitForExistence(timeout: 5))
         let step = fresh.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Use the run stream.'")).firstMatch
         XCTAssertTrue(step.waitForExistence(timeout: 5))
+        XCTAssertTrue(words(fresh, "One loader for working rows").exists)
         XCTAssertFalse(fresh.buttons["plan-approve"].exists || fresh.buttons["plan-reject"].exists)
     }
 

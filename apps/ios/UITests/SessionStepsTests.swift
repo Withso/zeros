@@ -46,8 +46,11 @@ final class SessionStepsTests: SessionCase {
 
     @MainActor func testAGroupOpensAndCloses() {
         let app = launch("steps-32")
-        let close = open(line(app, "edited 2 files, ran 2 commands"), in: app)
-        XCTAssertTrue(step(app, "Thought for 8s").exists)
+        let close = open(line(app, "Edited 2 files"), in: app)
+        XCTAssertTrue(app.buttons["turn-change"].firstMatch.waitForExistence(timeout: 5))
+        let thought = step(app, "Thought for 8s")
+        XCTAssertTrue(thought.waitForExistence(timeout: 5))
+        XCTAssertLessThan(app.buttons["turn-change"].firstMatch.frame.midY, thought.frame.midY)
         shoot(app, "session-32-steps", settled: close)
         pullUp(app, by: close)
         shoot(app, "session-32-steps-up", settled: close)
@@ -58,7 +61,7 @@ final class SessionStepsTests: SessionCase {
 
     @MainActor func testAChangeUnfoldsInItsPlaceAndFoldsAgain() {
         let app = launch("change-33")
-        let close = open(line(app, "edited 2 files, ran 2 commands"), in: app)
+        let close = open(line(app, "Edited 2 files"), in: app)
         pullUp(app, by: close)
         let edit = step(app, "Edited ActivityLead.swift")
         XCTAssertTrue(edit.waitForExistence(timeout: 5))

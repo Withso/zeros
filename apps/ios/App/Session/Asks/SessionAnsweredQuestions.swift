@@ -5,11 +5,15 @@ import ZerosCore
 nonisolated struct SessionAnsweredQuestion: Equatable, Sendable {
     let prompt: String
     let answer: String
+    var isSecret = false
+
+    var bubble: String { isSecret ? String(localized: "Answered") : answer }
+    var spoken: String { isSecret ? bubble : String(localized: "\(prompt), \(answer)") }
 
     /// Reads them from a history row, whose `rawOutput.zerosQuestion` says how the question ended. Empty while it waits.
     static func all(in fields: [String: CloudJSONValue]) -> [SessionAnsweredQuestion] {
         guard let end = fields["rawOutput"]?.objectValue?["zerosQuestion"]?.objectValue else { return [] }
-        let asked = (fields["rawInput"]?.objectValue?["questions"]?.arrayValue ?? []).compactMap(\.objectValue)
+        let asked = (fields["rawInput"]?.objectValue?["questions"]?.arrayValue ?? fields["questions"]?.arrayValue ?? []).compactMap(\.objectValue)
         switch end["outcome"]?.text {
         case "answered": return (end["answers"]?.arrayValue ?? []).compactMap { answered($0, of: asked) }
         case "declined": return open(asked, String(localized: "Declined"))
@@ -22,8 +26,11 @@ nonisolated struct SessionAnsweredQuestion: Equatable, Sendable {
         guard let fields = value.objectValue, let prompt = fields["prompt"]?.text, let answer = fields["value"]?.text
         else { return nil }
         // A form's field is asked with the tool's whole introduction before it; its name is enough here.
-        let field = asked.first { $0["question"]?.text == prompt }.flatMap(name)
-        return SessionAnsweredQuestion(prompt: field ?? words(prompt), answer: shown(answer))
+        let questions = asked.filter { $0["question"]?.text == prompt || $0["prompt"]?.text == prompt }
+        let field = questions.first.flatMap(name)
+        let hidden = answer == secret || questions.contains { $0["secret"] == .bool(true) }
+        return SessionAnsweredQuestion(prompt: field ?? words(prompt),
+                                       answer: hidden ? String(localized: "Hidden") : shown(answer), isSecret: hidden)
     }
 
     /// Nobody answered: one line for each question, and one for a whole form, whose first field begins with who asked.
@@ -48,7 +55,6 @@ nonisolated struct SessionAnsweredQuestion: Equatable, Sendable {
 
     /// The picked labels stand in one text, each with its "(Recommended)", which said something only before you chose.
     private static func shown(_ answer: String) -> String {
-        if answer == secret { return String(localized: "Hidden") }
         return answer.components(separatedBy: ", ").map { SessionQuestionWords.label($0).words }.joined(separator: ", ")
     }
 }
@@ -57,28 +63,22 @@ nonisolated struct SessionAnsweredQuestion: Equatable, Sendable {
 struct SessionAnsweredQuestions: View {
     let items: [SessionAnsweredQuestion]
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                if index > 0 { SessionHairline() }
-                row(item)
+        VStack(alignment: .trailing, spacing: SessionChatMetrics.gap) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                Text(verbatim: item.bubble)
+                    .font(.body).lineSpacing(2.7).foregroundStyle(ZerosColor.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(Text(verbatim: item.spoken))
+                    .accessibilityIdentifier("question-answer")
+                    .modifier(SessionBubble(isLarge: typeSize.isAccessibilitySize))
+                    .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : SessionChatMetrics.bubbleWidth, alignment: .trailing)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
-        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(ZerosColor.ink.opacity(0.08), lineWidth: 0.5) }
+        .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("answered-questions")
-    }
-
-    private func row(_ item: SessionAnsweredQuestion) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: item.prompt).boardFont(15).foregroundStyle(ZerosColor.secondary)
-            Text(verbatim: item.answer).font(.callout).foregroundStyle(ZerosColor.ink)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 }

@@ -3,29 +3,60 @@ import SwiftUI
 /// A finished group of steps: one grey line that opens the sheet.
 struct SessionWorkLine: View {
     let work: SessionWork
+    let changes: SessionTurnFiles?
     let model: SessionModel
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button { model.open(steps: work) } label: {
-            HStack(spacing: 6) {
-                Text(verbatim: work.title).boardFont(16, relativeTo: .callout)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                    .multilineTextAlignment(.leading)
-                SessionLineArrow()
-            }
-            .foregroundStyle(ZerosColor.quiet)
-            .modifier(SessionLineTarget(height: 28))
+            SessionDisclosureLine(title: changes?.title ?? work.title, changes: changes)
         }
         .modifier(SessionLineButton(height: 28))
+        .accessibilityLabel(Text(verbatim: changes?.spoken ?? work.title))
         .accessibilityHint("Shows the steps")
         .accessibilityIdentifier("work-" + work.id)
+    }
+}
+
+struct SessionDisclosureLine: View {
+    let title: String
+    var changes: SessionTurnFiles?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        HStack(spacing: changes == nil ? 6 : 8) {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                Text(verbatim: title)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .multilineTextAlignment(.leading)
+                if let changes, changes.added != nil || changes.removed != nil {
+                    counts(changes).monospacedDigit().layoutPriority(1)
+                }
+            }
+            SessionLineArrow()
+        }
+        .boardFont(16, relativeTo: .callout).boardLine(.body)
+        .foregroundStyle(ZerosColor.quiet)
+        .modifier(SessionLineTarget(height: 28))
+    }
+
+    private func counts(_ changes: SessionTurnFiles) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 5))
+        return layout {
+            if let plus = changes.added { Text(verbatim: "+\(plus)").foregroundStyle(ZerosColor.additionText) }
+            if let minus = changes.removed { Text(verbatim: "−\(minus)").foregroundStyle(ZerosColor.deletionText) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
 /// What the agent does now. It keeps its place and its mark while its words change.
 struct SessionLiveLine: View {
     let live: SessionLive
+    var isMain = true
+    @State private var visibilityID = UUID()
     let model: SessionModel
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -51,6 +82,10 @@ struct SessionLiveLine: View {
         .accessibilityRemoveTraits(live.work == nil ? .isButton : [])
         .accessibilityHint(live.work == nil ? Text(verbatim: "") : Text("Shows the steps"))
         .accessibilityIdentifier("session-live")
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            if isMain { model.liveLine(visibilityID, visible: visible) }
+        }
+        .onDisappear { if isMain { model.liveLine(visibilityID, visible: false) } }
     }
 }
 
@@ -92,7 +127,7 @@ private struct SessionLineTarget: ViewModifier {
     }
 }
 
-private struct SessionLineButton: ViewModifier {
+struct SessionLineButton: ViewModifier {
     let height: CGFloat
 
     func body(content: Content) -> some View {
