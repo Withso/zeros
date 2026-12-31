@@ -115,6 +115,30 @@ class CreateCatalogTest {
             assertNull(choice?.effort)
         }
 
+    @Test fun `connection models must also work before runtime discovery`() =
+        runTest {
+            val source =
+                CreateCatalog(
+                    CloudClient("https://api.example.com") {
+                        val body = """{"connections":[
+                {"provider":"claude","connected":true,"models":["claude-opus-5-6[1m]","claude-opus-5-5[1m]",
+                    "claude-sonnet-5-6[1m]","claude-haiku-4-5"]},
+                {"provider":"cursor","connected":true,"models":["gpt-6.1-sol","grok-4.7","grok-4.5","default"]},
+                {"provider":"codex","connected":true,"models":["gpt-6.1-sol","gpt-daybreak-blue-latest",
+                    "gpt-daybreak-red-latest","unlisted"]}]}"""
+                        HttpResponse(200, emptyMap(), body.encodeToByteArray())
+                    },
+                    "org",
+                )
+            val options = source.agents("me", emptyList())
+            val models = options.offered.associate { it.id to it.models.map { model -> model.id } }
+            assertEquals(listOf("claude-opus-5-5[1m]", "claude-haiku-4-5"), models["claude"])
+            assertEquals(listOf("grok-4.7", "default"), models["cursor"])
+            assertEquals(listOf("gpt-6.1-sol"), models["codex"])
+            val offered = options.offered.flatMap { it.models }
+            assertTrue(offered.all { it.effortLevels.isEmpty() && it.supportsFast == false })
+        }
+
     @Test fun `only an explicit refusal can mark a branch gone`() =
         runTest {
             val names = (1..100).map { """{"name":"topic$it","isDefault":false}""" }
