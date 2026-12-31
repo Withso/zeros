@@ -134,6 +134,94 @@ class PullRequestPageTest {
         }
 
     @Test
+    fun aRefusedRepositoryClearsOnlyThePassiveReadAtEveryBoundary() =
+        runTest {
+            val refusals = listOf(
+                404 to "not_found",
+                409 to "github_pr_identity_changed",
+                409 to "github_authorization_changed",
+            )
+            for ((status, code) in refusals) {
+                for (boundary in 1..3) {
+                    val server = FakeGithub()
+                    val page = server.page(backgroundScope)
+                    val original = page.state.value
+                    val visible = backgroundScope.launch { page.followSummary(place, checkout) }
+                    runCurrent()
+                    assertEquals(PullStatus.Ready, page.summary.value?.details?.status)
+                    visible.cancel()
+                    runCurrent()
+                    server.news()
+                    val wait = CompletableDeferred<Unit>()
+                    if (boundary == 3) server.holds["gh.prChecks"] = wait
+                    if (boundary < 3) server.refuse(if (boundary == 1) "gh.prGet" else "gh.prChecks", status, code)
+                    val resumed = backgroundScope.launch { page.followSummary(place, checkout) }
+                    runCurrent()
+                    if (boundary == 3) {
+                        server.refuse("gh.prGet", status, code)
+                        wait.complete(Unit)
+                        runCurrent()
+                    }
+                    assertEquals(boundary, server.asked.size)
+                    assertNull(page.summary.value)
+                    assertTrue(resumed.isCompleted)
+                    assertEquals(original, page.state.value)
+                }
+            }
+        }
+
+    @Test
+    fun aDraftOnTheSameHeadSupersedesReadyEvenIfChecksAreOffline() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val visible = backgroundScope.launch { page.followSummary(place, checkout) }
+            runCurrent()
+            assertEquals(PullStatus.Ready, page.summary.value?.details?.status)
+            visible.cancel()
+            github.pull = pull(""""state":"draft"""")
+            github.refuse("gh.prChecks", null)
+            backgroundScope.launch { page.followSummary(place, checkout) }
+            runCurrent()
+            assertEquals(PullStatus.Draft, page.summary.value?.details?.status)
+        }
+
+    @Test
+    fun aNewHeadRetiresThePreviousVerdictBeforeChecksReturn() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val visible = backgroundScope.launch { page.followSummary(place, checkout) }
+            runCurrent()
+            assertEquals(PullStatus.Ready, page.summary.value?.details?.status)
+            visible.cancel()
+            val wait = CompletableDeferred<Unit>()
+            github.pull = pull(""""headSha":"$NEW_HEAD"""")
+            github.holds["gh.prChecks"] = wait
+            val resumed = backgroundScope.launch { page.followSummary(place, checkout) }
+            runCurrent()
+            assertNull(page.summary.value)
+            github.refuse("gh.prGet", null)
+            wait.complete(Unit)
+            runCurrent()
+            assertNull(page.summary.value)
+            assertTrue(resumed.isActive)
+        }
+
+    @Test
+    fun aMissedCheckIsNotAWorkspaceRemoval() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val visible = backgroundScope.launch { page.followSummary(place, checkout) }
+            runCurrent()
+            val snapshot = checkNotNull(page.summary.value)
+            visible.cancel()
+            github.refuse("gh.prChecks", 404, "github_check_unavailable")
+            val resumed = backgroundScope.launch { page.followSummary(place, checkout) }
+            runCurrent()
+            assertEquals(snapshot, page.summary.value)
+            assertTrue(resumed.isActive)
+        }
+
+    @Test
     fun aConfirmedReadySurvivesAnOfflineRefreshButNotAnAccessRefusal() =
         runTest {
             github.pull = pull(""""state":"draft"""")
