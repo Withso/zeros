@@ -40,10 +40,11 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class AskFlowTest : AboveFlow() {
-    private fun picture(name: String) {
+    private fun picture(vararg names: String) {
         compose.mainClock.advanceTimeBy(600)
         val suffix = if (app.fontScale == 2f) "-large" else ""
-        Screenshots.save(compose.pictureWithDialogs(), "card-$name$suffix")
+        val bitmap = compose.pictureWithDialogs()
+        for (name in names) Screenshots.save(bitmap, "$name$suffix")
     }
 
     private fun row(text: String) = compose.onNode(hasText(text, substring = true) and hasClickAction())
@@ -85,16 +86,16 @@ class AskFlowTest : AboveFlow() {
             app.cloud.ask(chat, WireJson.parseToJsonElement(request).jsonObject)
         }
         waitFor(hasText("Send answer"))
-        picture("question")
+        picture("above-023", "clutter-006")
         if (app.fontScale != 2f) checkTargets(row("List Recommended"), row("Board"), row("Calendar"))
         row("List Recommended").assertIsSelected()
         row("Board").performScrollTo().performClick().assertIsSelected()
         row("List Recommended").assertIsNotSelected()
-        picture("choice")
+        picture("card-choice")
         write("Keep the last view")
         app.keyboard = 281.dp
         waitUntilGone(hasText("Send answer"))
-        picture("writing")
+        picture("above-026")
         field.assertTextContains("Keep the last view")
         press("Send")
         app.waitUntil { app.cloud.frames.any { it.text("questionId") == "layout" } }
@@ -207,7 +208,7 @@ class AskFlowTest : AboveFlow() {
         """
         compose.runOnIdle { app.cloud.ask(chat, WireJson.parseToJsonElement(request).jsonObject) }
         waitFor(hasText("Mobile"))
-        picture("form")
+        picture("clutter-007")
         val note =
             compose.onNode(
                 hasSetTextAction() and SemanticsMatcher.expectValue(SemanticsProperties.HintText, "Note"),
@@ -222,11 +223,11 @@ class AskFlowTest : AboveFlow() {
         compose.waitForIdle()
         row("Mobile").performScrollTo().assertIsDisplayed().performClick()
         waitFor(hasContentDescription("Web") or hasText("Web"))
-        picture("form-menu")
+        picture("card-form-menu")
         press("Web")
         waitFor(hasContentDescription("Team, Web"))
         compose.onNodeWithText("Restore the view").performScrollTo().assertIsDisplayed()
-        picture("form-writing")
+        picture("card-form-writing")
         val decline = compose.onNodeWithText("Decline")
         decline.assertIsDisplayed()
         assertTrue(decline.getUnclippedBoundsInRoot().top >= 0.dp)
@@ -266,7 +267,7 @@ class AskFlowTest : AboveFlow() {
         play("question")
         waitFor(hasText("1 of 2"))
         compose.onNodeWithText("Send answer").assertDoesNotExist()
-        picture("two")
+        picture("card-two")
         press("Deny")
         waitFor(hasText("Send answer"))
         compose.onNodeWithText("1 of 2").assertDoesNotExist()
@@ -300,12 +301,12 @@ class AskFlowTest : AboveFlow() {
             app.cloud.ask(chat, WireJson.parseToJsonElement(command).jsonObject)
         }
         waitFor(hasContentDescription("More choices"))
-        picture("command")
+        picture("above-024")
         press("Deny")
         waitUntilGone(hasText("Deny"))
         play("plan")
         waitFor(hasText("Reject"))
-        picture("plan")
+        picture("above-025")
         compose.onNodeWithText("Say what to change").assertIsDisplayed()
         if (app.fontScale != 2f) {
             press("More")
@@ -338,9 +339,9 @@ class AskFlowTest : AboveFlow() {
         waitFor(hasText("The agent stopped"))
         compose.onNodeWithText("2 messages wait").assertIsDisplayed()
         compose.onNodeWithText("2 queued").assertDoesNotExist()
-        picture("stopped-waiting")
+        picture("above-019")
         compose.runOnIdle { app.fontScale = 2f }
-        picture("stopped-waiting")
+        picture("above-019")
         press("2 messages wait")
         waitFor(hasText("Also check the board"))
         compose.onNodeWithText("Check dates").assertIsDisplayed()
@@ -371,13 +372,13 @@ class AskFlowTest : AboveFlow() {
         setup.end(workspace, SampleSetup.State.Failed, exitCode = 1)
         open()
         waitFor(hasText("Some work was lost"))
-        picture("rebuild")
+        picture("above-021")
         compose.onNodeWithText("The workspace was rebuilt.", substring = true).assertIsDisplayed()
         compose.onNodeWithText("The setup failed").assertDoesNotExist()
         press("Got it")
         app.waitUntil { "lostWork" !in workspace.fields }
         waitFor(hasText("The setup failed"))
-        picture("setup")
+        picture("above-022")
         compose.onNodeWithText("Show").assertIsDisplayed()
         press("Try again")
         waitFor(hasText("Setup"))

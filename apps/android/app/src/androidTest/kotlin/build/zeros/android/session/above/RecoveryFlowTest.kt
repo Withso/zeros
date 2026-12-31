@@ -50,10 +50,10 @@ class RecoveryFlowTest : AboveFlow() {
     private fun card(name: String) {
         val scale = app.fontScale
         compose.mainClock.advanceTimeBy(600)
-        Screenshots.save(compose.pictureWithDialogs(), "card-$name")
+        Screenshots.save(compose.pictureWithDialogs(), name)
         compose.runOnIdle { app.fontScale = 2f }
         compose.mainClock.advanceTimeBy(600)
-        Screenshots.save(compose.pictureWithDialogs(), "card-$name-large")
+        Screenshots.save(compose.pictureWithDialogs(), "$name-large")
         compose.runOnIdle { app.fontScale = scale }
     }
 
@@ -61,7 +61,7 @@ class RecoveryFlowTest : AboveFlow() {
     fun continueWhenTheLimitResets() {
         limit()
         waitFor(hasText("Continue then"))
-        card("limit")
+        card("above-018")
         press("Continue then")
         waitFor(hasText("Continue then") and isSelected())
     }
@@ -73,7 +73,7 @@ class RecoveryFlowTest : AboveFlow() {
         open()
         waitFor(hasText("The agent stopped"))
         compose.onNodeWithText("Something went wrong").assertIsDisplayed()
-        card("stopped")
+        card("above-017")
         press("Try again")
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals(1, prompts.size)
@@ -486,7 +486,7 @@ class RecoveryFlowTest : AboveFlow() {
         open()
         waitFor(hasText(title))
         save("126")
-        card("sign-in")
+        card("above-020")
         press("Close")
         waitUntilGone(hasText(title))
         app.cloud.say(
