@@ -113,6 +113,7 @@ private fun Choice(
 ) {
     val home = inside.home
     val picker = remember(home) { ChatPicker(home) }
+    val full by share.full.collectAsState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val chats =
         if (inside.eligible) {
@@ -123,6 +124,7 @@ private fun Choice(
     ShareScreen(
         shared = look,
         onNewSession = onNewSession,
+        sessionFull = full,
         chats = chats.shown(home.organizationId, clock()),
         onClose = {
             share.close()

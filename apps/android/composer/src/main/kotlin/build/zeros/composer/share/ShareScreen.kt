@@ -76,6 +76,7 @@ public fun ShareScreen(
     modifier: Modifier = Modifier,
     /** Something new begins with it. None where that isn't possible. */
     onNewSession: (() -> Unit)? = null,
+    sessionFull: Boolean = false,
     /** Keeps the last line of a chat up to date, as long as its row is on the screen. */
     follow: suspend (ChatAddress) -> Unit = {},
 ) {
@@ -98,6 +99,14 @@ public fun ShareScreen(
             TitleBar(title, onClose)
             SearchField(search)
             SharedTop(shared)
+            if (sessionFull) {
+                Text(
+                    stringResource(R.string.composer_share_full),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    ZerosColors.fg2,
+                    style = ZerosType.body,
+                )
+            }
             if (groups.isNullOrEmpty()) {
                 onNew?.let { NewSessionRow(it) }
                 NoChats(chats, words, onTryAgain)

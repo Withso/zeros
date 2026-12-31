@@ -5,6 +5,7 @@
     <string name="composer_share_search">Chats and workspaces…</string>
     <string name="composer_share_clear">Clear</string>
     <string name="composer_share_new_session">New session</string>
+    <string name="composer_share_full">Couldn’t save this share. Try again or choose a chat.</string>
     <!-- "1.2 MB · PNG" -->
     <string name="composer_share_file">%1$s · %2$s</string>
     <string name="composer_share_failed">Couldn’t load your chats</string>

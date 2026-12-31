@@ -3,6 +3,7 @@ package build.zeros.android
 import android.content.Intent
 import android.content.pm.ShortcutManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -34,12 +35,16 @@ import build.zeros.android.cloud.SampleProject
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.session.composer.ComposerSamples
 import build.zeros.android.session.composer.OtherApp
+import build.zeros.composer.intake.ShareTarget
+import build.zeros.composer.intake.ShareTargets
 import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.Words
 import build.zeros.core.create.CreateDraft
 import build.zeros.core.home.AccountPlace
+import build.zeros.core.home.HomeContent
+import build.zeros.core.rooms.SessionRights
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
@@ -49,6 +54,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -248,11 +254,17 @@ class OutsideFlowTest {
         assertEquals(2, pending.size)
         send.assertIsNotEnabled()
         writing.complete(Unit)
-        app.waitUntil { app.share.pending().isEmpty() }
+        app.waitUntil {
+            compose.waitForIdle()
+            app.share.pending().isEmpty()
+        }
         field.assertTextContains("First\nSecond")
         app.resetPhone()
         compose.runOnUiThread { app.share.restore(pending) }
-        app.waitUntil { app.share.pending().isEmpty() }
+        app.waitUntil {
+            compose.waitForIdle()
+            app.share.pending().isEmpty()
+        }
         app.waitUntil { text("First Second").isDisplayed() }
         text("First Second").performClick()
         app.waitUntil { field.isDisplayed() }
@@ -428,8 +440,7 @@ class OutsideFlowTest {
         field.assertTextContains("Read this")
     }
 
-    @Test
-    fun aTargetFromThePreviousOrganizationCannotSwitchBack() {
+    private fun anotherOrganization(unavailable: Boolean = false): String {
         val team = "44444444-4444-4444-8444-444444444444"
         val response = SampleAccount.me(team)
         val organizations = response.getValue("organizations").jsonArray
@@ -442,11 +453,18 @@ class OutsideFlowTest {
         app.cloud.routes[route] = { request ->
             val rows = list(request)
             if (request.query["organizationId"] == team) {
+                if (unavailable) throw SampleRefusal(503, "unavailable")
                 JsonObject(rows + ("workspaces" to JsonArray(emptyList())))
             } else {
                 rows
             }
         }
+        return team
+    }
+
+    @Test
+    fun aTargetFromThePreviousOrganizationCannotSwitchBack() {
+        val team = anotherOrganization()
         start()
         val pending =
             compose.runOnIdle {
@@ -477,6 +495,137 @@ class OutsideFlowTest {
         app.waitUntil { text("Add to a chat").isDisplayed() }
         assertEquals(team, (app.home.place.value as AccountPlace.Inside).organization.id)
         assertTrue(!app.cloud.isConnected(workspace))
+    }
+
+    private val launcher get() = compose.activity.getSystemService(ShortcutManager::class.java)
+
+    private fun recentTarget(): String {
+        val workspace = app.cloud.running
+        text(workspace.name).performClick()
+        app.waitUntil { field.isDisplayed() }
+        compose.onNodeWithContentDescription("Back").performClick()
+        app.waitUntil { text(placeholder).isDisplayed() && launcher.dynamicShortcuts.size == 2 }
+        return launcher.dynamicShortcuts.single { it.shortLabel == workspace.name }.id
+    }
+
+    @Test
+    fun aFailedListCannotKeepThePreviousOrganizationsTargets() {
+        val team = anotherOrganization(unavailable = true)
+        start()
+        val target = recentTarget()
+        compose.onNodeWithContentDescription("Account and organization").performClick()
+        text("Team").performClick()
+        app.waitUntil {
+            val inside = app.home.place.value as? AccountPlace.Inside
+            inside?.organization?.id == team && inside.home.state.value.content == HomeContent.Unavailable
+        }
+        assertTrue(launcher.dynamicShortcuts.none { it.id == target })
+    }
+
+    @Test
+    fun aPinnedWorkspaceLosesItsNameWithWriteAccess() {
+        assumeTrue(Build.FINGERPRINT == "robolectric")
+        start()
+        val target = recentTarget()
+        assertTrue(launcher.requestPinShortcut(launcher.dynamicShortcuts.single { it.id == target }, null))
+        val row = app.cloud.running
+        assertEquals(row.name, launcher.pinnedShortcuts.single().shortLabel)
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        row.canWrite = false
+        app.cloud.change(row)
+        // Pinning alone may have taken the shortcut out of the dynamic list.
+        app.waitUntil {
+            compose.waitForIdle()
+            val workspace = home.currentWorkspace(row.id) ?: return@waitUntil false
+            !SessionRights.of(workspace, home.viewerId).mayWrite
+        }
+        assertTrue(launcher.dynamicShortcuts.none { it.id == target })
+        val pinned = launcher.pinnedShortcuts.single { it.id == target }
+        val context = compose.activity
+        assertEquals(context.applicationInfo.loadLabel(context.packageManager), pinned.shortLabel)
+    }
+
+    @Test
+    fun sharingToAClosedOrUnconfirmedChatKeepsThePicker() {
+        start()
+        val target = recentTarget()
+        val chat =
+            app.cloud.running.chats
+                .single { target.endsWith("/" + it.id) }
+        chat.isArchived = true
+        chat.closedAt = System.currentTimeMillis()
+        for (online in listOf(true, false)) {
+            app.cloud.isOnline = online
+            receive(
+                Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_SHORTCUT_ID, target)
+                    .putExtra(Intent.EXTRA_TEXT, "Review"),
+            )
+            app.waitUntil { app.share.named.value == null }
+            text("Add to a chat").assertIsDisplayed()
+            assertTrue(app.share.waiting != null)
+            compose.onNodeWithContentDescription("Close").performClick()
+        }
+    }
+
+    @Test
+    fun bothAcceptedSharesSurviveRestartWhenSavingFailed() {
+        start()
+        app.store.creations.beforeWrite = { throw IOException() }
+        val messages = listOf("First ".repeat(10000), "Other ".repeat(10000))
+        for (message in messages) {
+            share(message)
+            assertTrue(app.share.waiting == null)
+        }
+        val saved = compose.runOnIdle { app.share.pending() }
+        assertEquals(2, saved.size)
+        app.resetPhone { app.store.creations.beforeWrite = {} }
+        compose.runOnUiThread { app.share.restore(saved) }
+        app.waitUntil { app.share.pending().isEmpty() }
+        val inside = app.home.place.value as AccountPlace.Inside
+        val owner = inside.home.creates(app.store.creations, app.drafts)
+        app.waitUntil { owner.state.value != null }
+        val tiles = requireNotNull(owner.state.value).draft.field.tiles
+        assertTrue(tiles.map { (it.content as TileContent.PastedText).text } == messages)
+    }
+
+    @Test
+    fun aShareBeyondSavedStateStaysInTheChooser() {
+        start()
+        app.store.creations.beforeWrite = { throw IOException() }
+        val piece = "Later ".repeat(9000)
+        repeat(4) { share(piece) }
+        text("Couldn’t save this share. Try again or choose a chat.").assertIsDisplayed()
+        val waiting = compose.runOnIdle { requireNotNull(app.share.waiting) }
+        val accepted = compose.runOnIdle { app.share.pending() }
+        assertEquals(3, accepted.size)
+        app.resetPhone { app.store.creations.beforeWrite = {} }
+        compose.runOnUiThread {
+            app.share.restore(accepted)
+            app.share.takeAgain(waiting)
+        }
+        app.waitUntil { app.share.pending().isEmpty() }
+        text("New session").performClick()
+        app.waitUntil { app.share.pending().isEmpty() }
+        val inside = app.home.place.value as AccountPlace.Inside
+        val owner = inside.home.creates(app.store.creations, app.drafts)
+        val tiles = requireNotNull(owner.state.value).draft.field.tiles
+        assertEquals(4, tiles.size)
+        assertTrue(tiles.all { (it.content as TileContent.PastedText).text == piece })
+    }
+
+    @Test
+    fun aLinkShowsBuildGuidanceWhenTheComputerNeedsRebuilding() {
+        start()
+        app.cloud.routes[SampleCreation.PROJECTS] = { throw SampleRefusal(404, "not_found") }
+        val installed = "GET /v1/cloud-v2/organizations/{id}/computer/repositories"
+        app.cloud.routes[installed] = { throw SampleRefusal(409, "cloud_computer_rebuild_required") }
+        link("sample/library&prompt=Read")
+        app.waitUntil { app.cloud.requests.any { it.route.endsWith("/computer/repositories") } }
+        text("No Cloud Computer yet. Ask an admin to build it.").assertIsDisplayed()
+        field.assertTextContains("Read")
+        send.assertIsNotEnabled()
     }
 
     @Test
@@ -555,6 +704,11 @@ class OutsideFlowTest {
 
     @Test
     fun anIneligibleAccountPublishesNothingAndIgnoresExplicitLaunches() {
+        if (Build.FINGERPRINT == "robolectric") {
+            val old = ShareTarget("cloud/old/workspace/chat", "Earlier workspace")
+            ShareTargets(compose.activity).show(listOf(old))
+            assertTrue(launcher.requestPinShortcut(launcher.dynamicShortcuts.single(), null))
+        }
         val response = SampleAccount.me()
         val first =
             response
@@ -567,6 +721,7 @@ class OutsideFlowTest {
         setup.install(app.cloud)
         app.start()
         app.waitUntil { text(app.cloud.running.name).isDisplayed() }
+        assertTrue(launcher.pinnedShortcuts.none { it.shortLabel == "Earlier workspace" })
         link("sample/library&prompt=Read")
         receive(Intent(Intent.ACTION_MAIN).putExtra(Intent.EXTRA_SHORTCUT_ID, "new-session"))
         text("New session").assertDoesNotExist()

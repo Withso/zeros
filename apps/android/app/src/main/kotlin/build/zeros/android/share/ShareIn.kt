@@ -17,6 +17,7 @@ import build.zeros.core.composer.homeOf
 import build.zeros.core.composer.lastChats
 import build.zeros.core.home.AccountHome
 import build.zeros.core.home.AccountPlace
+import build.zeros.core.home.HomeContent
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.rooms.SessionRights
 import build.zeros.home.create.NewSessions
@@ -31,12 +32,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.withContext
 import java.util.WeakHashMap
 import kotlin.time.Duration.Companion.seconds
@@ -62,9 +65,12 @@ class ShareIn(
     /** The person tapped on this chat already, and it is being looked up. */
     val named: StateFlow<ChatAddress?> = mutableNamed.asStateFlow()
 
+    private var publishedBy: Pair<String, String>? = null
     private var last: Intent? = null
+    private var overflow: SessionArrival? = null
     internal val arrival = MutableStateFlow<SessionArrival?>(null)
     private val queue = mutableListOf<SessionArrival>()
+    internal val full = MutableStateFlow(false)
     private var acceptsSessions = true
     private var delivering: SessionArrival? = null
     private val seen = WeakHashMap<Intent, Unit>()
@@ -74,36 +80,35 @@ class ShareIn(
      * start, and that can be another one. Null when nothing waits, or when it is more than Android keeps for an app.
      */
     val waiting: Intent?
-        get() = last?.takeIf { (sharing.look.value != null || named.value != null) && it.size <= MOST_KEPT }
+        get() =
+            (overflow?.save()?.putExtra(OVERFLOW, true) ?: last)?.takeIf {
+                (sharing.look.value != null || named.value != null) && it.size <= MOST_KEPT
+            }
 
-    internal fun pending(): ArrayList<Intent> {
-        val saved = arrayListOf<Intent>()
-        var bytes = 0
-        for (item in queue) {
-            val intent = item.save()
-            bytes += intent.size
-            if (bytes > MOST_KEPT) break
-            saved.add(intent)
-        }
-        return saved
-    }
+    internal fun pending(): ArrayList<Intent> = queue.mapTo(arrayListOf()) { it.save() }
+
+    private fun fits(request: SessionArrival): Boolean =
+        request.save().size + queue.sumOf { it.save().size } <= MOST_KEPT
 
     internal fun restore(items: List<Intent>) {
         if (!enabled) return
-        items.mapNotNull { SessionArrival.read(it, channel, restored = true) }.forEach(::enqueue)
+        items.mapNotNull { SessionArrival.read(it, channel, restored = true) }.forEach {
+            if (!enqueue(it)) it.received?.close()
+        }
     }
 
-    private fun enqueue(request: SessionArrival) {
-        if (!acceptsSessions || !request.bind(account()) || queue.any { it.id == request.id }) {
-            request.received?.close()
-            return
+    private fun enqueue(request: SessionArrival): Boolean {
+        if (!acceptsSessions || !request.bind(account()) || queue.any { it.id == request.id } || !fits(request)) {
+            return false
         }
         queue.add(request)
         arrival.value = queue.first()
+        return true
     }
 
     private fun finish(request: SessionArrival) {
         queue.remove(request)
+        full.value = false
         if (delivering === request) delivering = null
         arrival.value = queue.firstOrNull()
     }
@@ -121,7 +126,19 @@ class ShareIn(
     }
 
     /** Android ended the app before the person chose a chat for what this [intent] brought. */
-    fun takeAgain(intent: Intent) = accept(intent)
+    fun takeAgain(intent: Intent) {
+        if (intent.action == Intent.ACTION_SEND_MULTIPLE && intent.getBooleanExtra(OVERFLOW, false)) {
+            val request = SessionArrival.read(intent, channel, restored = true) ?: return
+            if (!request.bind(account())) return
+            close()
+            last = intent
+            overflow = request
+            full.value = true
+            sharing.take(request.received ?: return)
+            return
+        }
+        accept(intent)
+    }
 
     private fun accept(intent: Intent) {
         val request =
@@ -148,11 +165,22 @@ class ShareIn(
     }
 
     internal fun chooseSession(home: AccountHome) {
-        if (home !== account() || sharing.look.value == null) return
+        if (home !== account() || sharing.look.value == null || overflow?.bind(home) == false) return
         val intent = last ?: return
-        val received = sharing.release() ?: return
-        last = null
-        enqueue(SessionArrival(intent, null, received))
+        // Never dismiss the chooser for a share that wouldn't survive Android ending this process.
+        sharing.release { held ->
+            val request = SessionArrival(intent, null, held)
+            if (enqueue(request)) {
+                last = null
+                overflow = null
+                full.value = false
+                true
+            } else {
+                overflow = request
+                full.value = true
+                false
+            }
+        }
     }
 
     internal fun deliver(
@@ -195,15 +223,24 @@ class ShareIn(
         if (inside.home !== home || !inside.eligible || chat.workspace.organizationId != home.organizationId) return
         val workspace = home.currentWorkspace(chat.workspace.workspaceId) ?: return
         if (workspace.address != chat.workspace || !SessionRights.of(workspace, home.viewerId).mayWrite) return
+        val rooms = home.rooms.open(chat.workspace.workspaceId)
+        if (rooms.state.value.open
+                ?.none { it.id == chat.chatId && !it.isClosed } != false
+        ) {
+            return
+        }
         sharing.give(chat, composers)
+        overflow = null
         last = null
-        home.rooms.open(chat.workspace.workspaceId).arriveAt(chat.chatId) {
+        rooms.arriveAt(chat.chatId) {
             if (account()?.place?.value == inside) opened.trySend(chat.workspace)
         }
         window.sent(chat.shareTarget("").chat)
     }
 
     fun close() {
+        overflow = null
+        full.value = false
         last = null
         mutableNamed.value = null
         sharing.close()
@@ -229,6 +266,7 @@ class ShareIn(
                 false -> {
                     if (active) close()
                     active = false
+                    publishedBy = null
                     queue.toList().forEach {
                         if (it !== delivering) it.received?.close()
                         finish(it)
@@ -246,6 +284,7 @@ class ShareIn(
     private suspend fun keepWindow(home: AccountHome) {
         home.place
             .onEach {
+                if (overflow?.bind(home) == false) close()
                 queue.toList().filter { !it.bind(home) }.forEach { request ->
                     if (request !== delivering) request.received?.close()
                     finish(request)
@@ -256,20 +295,43 @@ class ShareIn(
                     withContext(io) { window.show(emptyList()) }
                     return@collectLatest
                 }
-                place.home
-                    .lastChats(byWorkspace = enabled)
-                    .filterNotNull()
-                    .conflate()
-                    .collect { chats ->
-                        withContext(io) { window.show(chats.map { it.address.shareTarget(it.name) }, enabled) }
+                val owner = home.accountId to place.organization.id
+                if (publishedBy != null && publishedBy != owner) {
+                    withContext(io) { window.show(emptyList()) }
+                }
+                publishedBy = owner
+                val allowed =
+                    place.home.state
+                        .map { state ->
+                            if (state.content == HomeContent.Loading || state.content == HomeContent.Unavailable) {
+                                return@map null
+                            }
+                            state.rows.mapNotNullTo(mutableSetOf()) {
+                                val workspace = it.workspace
+                                workspace.address?.takeIf { SessionRights.of(workspace, place.home.viewerId).mayWrite }
+                            }
+                        }.filterNotNull()
+                        .distinctUntilChanged()
+                // Slow down changes of order, never a loss of access.
+                val recent =
+                    place.home.lastChats(byWorkspace = enabled).filterNotNull().conflate().transform {
+                        emit(it)
                         delay(PAUSE)
                     }
+                combine(recent, allowed) { chats, writable ->
+                    chats.filter { it.address.workspace in writable } to writable
+                }.distinctUntilChanged().conflate().collect { (chats, writable) ->
+                    withContext(io) {
+                        window.show(chats.map { it.address.shareTarget(it.name) }, enabled, writable)
+                    }
+                }
             }
     }
 
     private companion object {
         /** In bytes. An app that leaves about a megabyte crashes. */
         const val MOST_KEPT = 200_000
+        const val OVERFLOW = "shareDidNotFit"
 
         /** An agent at work changes the order all the time. */
         val PAUSE = 5.seconds

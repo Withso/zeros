@@ -40,13 +40,34 @@ internal class SessionArrival(
         }
     }
 
+    // Keep just the chosen files and the text once, without the provider's extras or duplicate ClipData.
+    private val contents by lazy {
+        if (received == null) {
+            Intent(intent)
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE)
+                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(received.files.map { it.uri }))
+                .apply {
+                    val text = received.text ?: return@apply
+                    val bytes = text.encodeToByteArray()
+                    if (bytes.size < text.length * 2 && bytes.decodeToString() == text) {
+                        putExtra(TEXT, bytes)
+                    } else {
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                }
+        }
+    }
+
     fun save(): Intent =
-        Intent(intent)
+        Intent(contents)
             .putExtra("arrival", id)
             .putExtra("account", account)
             .putExtra("organization", organization)
 
     companion object {
+        private const val TEXT = "sharedText"
+
         fun read(
             intent: Intent,
             channel: Channel,
@@ -76,7 +97,10 @@ internal class SessionArrival(
             if (!restored) return SessionArrival(clean, link)
             val received =
                 if (link == null && intent.action != Intent.ACTION_MAIN) {
-                    shared(intent)?.received ?: return null
+                    val text = intent.getByteArrayExtra(TEXT)
+                    val original =
+                        text?.let { Intent(intent).putExtra(Intent.EXTRA_TEXT, it.decodeToString()) } ?: intent
+                    shared(original)?.received ?: return null
                 } else {
                     null
                 }

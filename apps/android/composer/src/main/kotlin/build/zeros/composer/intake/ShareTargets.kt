@@ -7,6 +7,8 @@ import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
 import androidx.annotation.DrawableRes
 import build.zeros.composer.R
+import build.zeros.composer.share.address
+import build.zeros.core.WorkspaceAddress
 
 /** A chat as it stands in Android's share window. */
 public data class ShareTarget(
@@ -29,6 +31,7 @@ public class ShareTargets(
     public fun show(
         chats: List<ShareTarget>,
         canCreate: Boolean = false,
+        writable: Set<WorkspaceAddress>? = null,
     ) {
         val targets =
             if (canCreate) {
@@ -38,16 +41,26 @@ public class ShareTargets(
             }
         val shown = targets.take(minOf(MOST, shortcuts.maxShortcutCountPerActivity))
         val gone = shortcuts.getShortcuts(ShortcutManager.FLAG_MATCH_DYNAMIC or ShortcutManager.FLAG_MATCH_CACHED)
+        // A pin can outlast the recent list, but not the right to use its workspace.
+        if (shown.isEmpty() || writable != null) {
+            blankPinned { id ->
+                shown.isEmpty() || (id != NEW_SESSION && address(id)?.workspace !in writable.orEmpty())
+            }
+        }
         shortcuts.removeLongLivedShortcuts(gone.map { it.id } - shown.map { it.chat }.toSet())
         // One that was pinned before a sign-out is off since then.
         shortcuts.enableShortcuts(shown.map { it.chat })
         shortcuts.dynamicShortcuts = shown.mapIndexed(::shortcut)
-        if (shown.isEmpty()) blankPinned()
     }
 
     /** No app can take away what the person pinned, and Android goes on to show its name. So it gets that of the app. */
-    private fun blankPinned() {
-        val pinned = shortcuts.getShortcuts(ShortcutManager.FLAG_MATCH_PINNED).filter { it.isEnabled }.map { it.id }
+    private fun blankPinned(gone: (String) -> Boolean) {
+        val pinned =
+            shortcuts
+                .getShortcuts(ShortcutManager.FLAG_MATCH_PINNED)
+                .filter { it.isEnabled && gone(it.id) }
+                .map { it.id }
+        if (pinned.isEmpty()) return
         shortcuts.updateShortcuts(pinned.map { shortcut(0, ShareTarget(it, "")) })
         shortcuts.disableShortcuts(pinned)
     }

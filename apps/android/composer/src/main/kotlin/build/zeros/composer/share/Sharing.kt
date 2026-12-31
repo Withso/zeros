@@ -67,8 +67,8 @@ public class Sharing(
     }
 
     /** Transfer the held files to the chosen field, which closes them after copying. */
-    public fun release(): Received? {
-        val held = received
+    public fun release(accept: (Received) -> Boolean = { true }): Received? {
+        val held = received?.takeIf(accept) ?: return null
         received = null
         close()
         return held
