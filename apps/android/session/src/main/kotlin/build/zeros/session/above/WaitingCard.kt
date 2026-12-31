@@ -38,10 +38,10 @@ public fun WaitingCard(
     line: String,
     running: Boolean,
     modifier: Modifier = Modifier,
-    tiles: (@Composable () -> Unit)? = null,
     button: WaitingButton? = null,
     isError: Boolean = false,
     onHold: (() -> Unit)? = null,
+    content: (@Composable () -> Unit)? = null,
 ) {
     // The elapsed time in the line can change every second.
     AboveLines(button?.label, modifier) {
@@ -52,8 +52,8 @@ public fun WaitingCard(
             button,
             isError,
             Modifier,
-            tiles,
             onHold,
+            content,
         )
     }
 }
@@ -66,8 +66,8 @@ internal fun WaitingContent(
     button: WaitingButton?,
     isError: Boolean,
     modifier: Modifier,
-    tiles: (@Composable () -> Unit)? = null,
     onHold: (() -> Unit)? = null,
+    content: (@Composable () -> Unit)? = null,
 ) {
     val large = isLargeType()
     Column(
@@ -78,7 +78,7 @@ internal fun WaitingContent(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
     ) {
-        tiles?.invoke()
+        content?.invoke()
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 for (text in words) {

@@ -206,9 +206,9 @@ class QueueCardTest {
                 words = "Check the layout",
                 line = "Preparing files",
                 running = false,
-                tiles = { Text("notes.txt") },
                 button = WaitingButton("Cancel") { did("cancel") },
                 onHold = { did("hold") },
+                content = { Text("notes.txt") },
             )
         }
         seen("Check the layout", "Preparing files", "notes.txt")

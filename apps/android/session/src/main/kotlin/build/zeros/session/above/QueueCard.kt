@@ -147,7 +147,8 @@ private fun FilledCard(
     if (!isOpen && (!automatic || isFull)) {
         val preview = rows.take(PREVIEW).map { it.message.content.words() }
         val more = rows.size - preview.size
-        val words = if (more == 0) preview else preview + stringResource(R.string.above_queue_more_count, more)
+        val words =
+            if (more == 0) preview else preview + pluralStringResource(R.plurals.above_queue_more_count, more, more)
         AboveLines(key, announcement = "$count, $reason") {
             key(only?.message?.id) {
                 val choices = if (only == null) emptyList() else actions.choices(only, state.editing)
