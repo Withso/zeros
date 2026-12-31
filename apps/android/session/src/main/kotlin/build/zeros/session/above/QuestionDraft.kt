@@ -83,6 +83,14 @@ public class QuestionDraft(
      */
     public var isWriting: Boolean by mutableStateOf(false)
 
+    /** Send can wait on an earlier save. Later choices belong to the next answer. */
+    internal fun unchanged(): () -> Boolean {
+        val at = page
+        val selected = picks.toMap()
+        val fields = secrets.mapValues { it.value.text }
+        return { page == at && selected == picks && secrets.all { (id, field) -> fields[id] == field.text } }
+    }
+
     /** The person writes a secret in the card. The screen leaves the message field out for that long. */
     public var isTypingSecret: Boolean by mutableStateOf(false)
         internal set

@@ -13,6 +13,7 @@ import build.zeros.core.above.DeskEvent
 import build.zeros.core.above.DeskState
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Plan
+import build.zeros.core.asks.Question
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Draft
@@ -246,19 +247,25 @@ internal class OpenSession(
                 .room(chat.chatId)
                 ?.isClosed == true
         val target = if (unavailable) choice?.options else options(choice)
+        // A previous draft save can finish after the card has left the screen.
+        val ask = desk.state.value.asks.waiting.firstOrNull()?.ask?.takeIf { it.id == asked }
+        val question = (ask as? Question)?.let { above.drafts.of(it) }
+        val unchanged = question?.unchanged()
+        val answering = ask is Plan || question?.takesFieldWords == true
         return { message, rest ->
             var answered = false
             val accepted =
                 unlessLeft(false) {
                     val content = message.message(checkoutPath())
-                    val front =
-                        desk.state.value.asks.waiting
-                            .firstOrNull()
-                            ?.takeIf { it.mayAnswer && it.ask.id == asked && it.delivery !is Delivery.Answering }
                     val answer = content.answer
-                    if (front != null && answer != null &&
-                        above.take(answer, front) { desk.answer(front.ask.id, it) }
-                    ) {
+                    if (answering && answer != null) {
+                        val front = desk.state.value.asks.waiting.firstOrNull() ?: return@unlessLeft false
+                        if (front.ask != ask || !front.mayAnswer || front.delivery is Delivery.Answering ||
+                            (ask is Question && above.drafts.of(ask) !== question) || unchanged?.invoke() == false
+                        ) {
+                            return@unlessLeft false
+                        }
+                        if (!above.answer(answer, front) { desk.answer(front.ask.id, it) }) return@unlessLeft false
                         answered = true
                         composers.letGo(message)
                         return@unlessLeft true
