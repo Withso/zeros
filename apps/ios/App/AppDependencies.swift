@@ -106,6 +106,7 @@ struct AppDependencies {
 
     #if DEBUG
     static func fixture() -> Self {
+        prepareSessionPaste()
         var counter: UInt32 = 0
         let cache = FixtureTransport.openingCache == nil ? GRDBChatCache.inMemory() : GRDBChatCache(), fixture = FixtureTransport()
         let sample = SessionSample.chosen

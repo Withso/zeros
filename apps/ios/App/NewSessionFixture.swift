@@ -1,7 +1,17 @@
 #if DEBUG
 import Foundation
 import Observation
+import UIKit
 import ZerosCore
+
+@MainActor func prepareSessionPaste() {
+    let arguments = ProcessInfo.processInfo.arguments
+    guard arguments.contains("-fixture-account"), arguments.contains("-fixture-new-paste") else { return }
+    UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 30)).image {
+        UIColor.systemOrange.setFill()
+        $0.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+    }
+}
 
 /// Only in the relaunch fixture. Record every transport result, even a repeated or refused post.
 @MainActor @Observable final class TransferProbe {
@@ -42,6 +52,9 @@ import ZerosCore
 
 actor CreationReplies: ShellTransport {
     let server: FixtureTransport
+    private(set) var posts: [Data] = []
+    private var membership: CloudMeResponse?
+    func serve(_ identity: CloudMeResponse) { membership = identity }
     private var atCreate = false
     private var action: (@MainActor @Sendable () async -> Void)?
     private var disconnected: CloudAgentID?
@@ -79,7 +92,10 @@ actor CreationReplies: ShellTransport {
     }
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await server.detail(key) }
     func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing { try await server.repositories(owner) }
-    func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse { try await server.identity(for: account) }
+    func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse {
+        if let membership { return membership }
+        return try await server.identity(for: account)
+    }
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {
         try await server.workspaces(owner, query: query)
     }
@@ -90,6 +106,7 @@ actor CreationReplies: ShellTransport {
         try await server.prompts(key, query: query)
     }
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+        posts.append(body)
         let outcome = await server.send(key, body: body)
         if let probe { await probe.observe(outcome) }
         return outcome

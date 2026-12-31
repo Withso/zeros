@@ -319,3 +319,165 @@ struct NewSessionDraftTests {
         #expect(await server.sentAttachments.isEmpty)
     }
 }
+
+private extension NewSessionDraftTests {
+    /// Disconnect after the journal accepts the prompt, before the first dispatch.
+    func queuedFirstMessage(_ transport: CreationReplies, photo: Bool = false) async throws -> (ChatCacheKey, String) {
+        let scope = try await launch(transport)
+        let draft = scope.newWorkspace
+        let saved = scope.chats.savedQueue
+        scope.chats.savedQueue = { sender in
+            saved(sender)
+            if sender.queue.entries.first?.state == .waiting { sender.pathOnline = false }
+        }
+        draft.choose(try projects(scope)[0])
+        draft.pendingShown = true
+        draft.text = "first message"
+        if photo {
+            draft.restore([PromptAttachment(id: "photo", name: "Photo.jpg",
+                                            content: .image(Data(count: 400 * 1024), mimeType: "image/jpeg"))])
+        }
+        #expect(draft.send(in: scope))
+        let original = try #require(draft.pending?.messages.first?.id)
+        let chat = try #require(await draft.attempt?.value)
+        let store = try #require(scope.chats.store(for: chat))
+        if photo {
+            let composer = store.composer
+            #expect(composer.isLeaving)
+            composer.text = ComposerText("first message plus later words")
+            try await composer.files.save(try #require(composer.lastDraft), for: chat)
+            let beforeCleanup = try #require(try await composer.files.draft(chat))
+            composer.place(ComposerItem(id: "photo", kind: .photo, name: "Photo.jpg", detail: "400 KB",
+                                        mimeType: "image/jpeg", size: 400 * 1024, file: "photo",
+                                        state: .uploaded(path: ".zeros/photo.jpg", absolutePath: "/workspace/.zeros/photo.jpg")))
+            let deadline = ContinuousClock.now + .seconds(5)
+            while composer.isLeaving && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(!composer.isLeaving)
+            await composer.settled()
+            // Recreate the last durable field if the process died before the debounced cleanup.
+            try await composer.files.save(beforeCleanup, for: chat)
+        }
+        await store.sender.posting?.value
+        await draft.settled()
+        let queue = try await cache.sendQueue(chat)
+        #expect(queue.entries.map(\.id) == [original])
+        #expect(queue.entries.first?.state == .waiting)
+        #expect(await transport.posts.isEmpty)
+        return (chat, original)
+    }
+}
+
+extension NewSessionDraftTests {
+    @Test func uploadedFirstPhotoBelongsToTheQueueAcrossTwoLaunches() async throws {
+        let transport = CreationReplies(server)
+        let (chat, original) = try await queuedFirstMessage(transport, photo: true)
+        let row = try #require(try await cache.sendQueue(chat).entries.first)
+        #expect(row.upload?.id == original)
+        #expect(row.upload?.items.map(\.id) == ["photo"])
+        #expect(row.upload?.text.string == "first message")
+        let again = try await launch(transport)
+        await again.chats.restoreDrafts()
+        await again.chats.resumeSaved()
+        let store = try #require(again.chats.store(for: chat))
+        await store.sender.refreshDelivered()
+        #expect(try await cache.sendQueue(chat).unsettled.isEmpty)
+        let field = try #require(try await cache.attachments.draft(chat))
+        #expect(field.items.isEmpty && field.text.string == " plus later words")
+        let twice = try await launch(transport)
+        await twice.chats.restoreDrafts()
+        await twice.chats.resumeSaved()
+        let next = try #require(twice.chats.store(for: chat))
+        await next.composer.load()
+        #expect(next.composer.text.string == " plus later words" && next.composer.items.isEmpty)
+        #expect(await transport.posts == [row.body])
+        #expect(await server.sentAttachments == [["Photo.jpg"]])
+    }
+
+    @Test func failedInitialReadThenTypingAndRetryKeepsWaitingMessagesAndFiles() async throws {
+        let scope = try await launch()
+        let draft = scope.newWorkspace
+        let project = try #require(try projects(scope).first { $0.repository == "example/notes" })
+        draft.choose(project)
+        draft.pendingShown = true
+        draft.text = "first"
+        draft.restore([PromptAttachment(id: "one", name: "one.txt", content: .text("one"))])
+        #expect(draft.send(in: scope))
+        draft.text = "second"
+        draft.queue(in: scope)
+        draft.text = "unsent"
+        draft.restore([PromptAttachment(id: "two", name: "two.txt", content: .text("two"))])
+        let ids = try #require(draft.pending?.messages.map(\.id))
+        #expect(await draft.attempt?.value == nil)
+        await draft.settled()
+        let key = scope.key, owner = SavedReadScope.organization(key.organizationID)
+        let intent = try await cache.createIntent(key.account, organizationID: key.organizationID)
+        let saved = try #require(try await cache.savedRead("newSession.v1", in: owner, of: key.account))
+        try await cache.save([SavedReadChange("newSession.v1", in: owner, value: Data())], of: key.account, at: Date())
+        let next = try await launch().newWorkspace
+        #expect(next.storageProblem && !next.loadedDraft)
+        next.text = "typed while unreadable"
+        next.restore([PromptAttachment(id: "three", name: "three.txt", content: .text("three"))])
+        try await cache.save([SavedReadChange("newSession.v1", in: owner, value: saved.value)], of: key.account, at: Date())
+        next.retrySaving()
+        await next.settled()
+        #expect(!next.storageProblem && next.loadedDraft)
+        let restored = try await launch()
+        let back = restored.newWorkspace
+        #expect(back.text == "first\n\nsecond\n\nunsent\n\ntyped while unreadable")
+        #expect(back.attachments.compactMap { $0.ready?.id } == ["one", "two", "three"])
+        let record = try #require(try await NewSessionStorage(cache: cache, owner: key).load())
+        #expect(record.waiting.map(\.id) == ids)
+        #expect(record.repository == project.id)
+        #expect(try await cache.createIntent(key.account, organizationID: key.organizationID).key == intent.key)
+        #expect(await server.sentAttachments.isEmpty)
+    }
+
+    @Test(arguments: ["hold", "cloudOff", "duringLookup", "duringSave"])
+    func restartChecksAccessThroughDispatch(_ change: String) async throws {
+        let transport = CreationReplies(server)
+        let (chat, original) = try await queuedFirstMessage(transport)
+        let body = try #require(try await cache.sendQueue(chat).entries.first?.body)
+        let identity = try await server.identity(for: FixtureTransport.account)
+        var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(identity)) as? [String: Any])
+        var organizations = try #require(fields["organizations"] as? [[String: Any]])
+        if change == "cloudOff" { organizations[0]["workspaceCapabilities"] = ["cloud": false, "local": true] }
+        else { organizations[0]["seat"] = "hold" }
+        fields["organizations"] = organizations
+        let denied = try JSONDecoder().decode(CloudMeResponse.self, from: JSONSerialization.data(withJSONObject: fields))
+        let app = AppDependencies(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                  now: Date.init, uuid: UUID.init)
+        let atStart = change == "hold" || change == "cloudOff"
+        await transport.serve(atStart ? denied : identity)
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        if change == "duringLookup" {
+            await transport.serve(denied)
+            await transport.interrupt(atCreate: false) { await app.session.open(fresh: true) }
+        } else if change == "duringSave" {
+            let saved = scope.chats.savedQueue
+            scope.chats.savedQueue = { sender in
+                saved(sender)
+                if sender.queue.entries.first?.state == .sending { scope.organization = { denied.organizations.first } }
+            }
+        }
+        await scope.chats.restoreDrafts()
+        await scope.chats.resumeSaved()
+        let store = try #require(scope.chats.store(for: chat))
+        #expect(!scope.canStartWorkspace)
+        #expect(await transport.posts.isEmpty)
+        let kept = try #require(try await cache.sendQueue(chat).entries.first)
+        #expect(kept.id == original && kept.body == body && kept.state == .waiting)
+
+        await transport.interrupt(atCreate: false) {}
+        if change == "duringSave" {
+            scope.chats.savedQueue = { _ in }
+            scope.organization = { identity.organizations.first }
+        }
+        await transport.serve(identity)
+        await app.session.open(fresh: true)
+        await store.sender.connectivityReturned()
+        await store.sender.posting?.value
+        #expect(await transport.posts == [body])
+        #expect(store.sender.queue.delivered?.id == original)
+    }
+}

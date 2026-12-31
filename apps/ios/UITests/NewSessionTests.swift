@@ -220,6 +220,34 @@ final class NewSessionTests: SessionCase {
         XCTAssertEqual(entry.frame.height, height, accuracy: 1)
     }
 
+    @MainActor func testPastePhotoPreservesWordsAndRemoval() {
+        let app = home(["-fixture-new-paste"])
+        let field = open(app)
+        chooseProject(app)
+        field.press(forDuration: 1.2)
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste'")).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        let remove = app.buttons["remove-attachment"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        field.tap()
+        field.typeText("keep these words")
+        shoot(app, "new-pasted-photo")
+        close(app)
+        XCTAssertEqual(open(app).value as? String, "keep these words")
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "keep these words")
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey("c", modifierFlags: .command)
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey("v", modifierFlags: .command)
+        XCTAssertEqual(field.value as? String, "keep these wordskeep these words")
+        XCTAssertFalse(remove.exists)
+    }
+
     @MainActor func testFilesAndWordsBelongToTheirOrganization() {
         let app = home(["-fixture-new-attachments"])
         let field = open(app)
