@@ -11,6 +11,8 @@ import { executionFixture, type ExecutionFixture } from "./execution/test-fixtur
 import { CloudProjects } from "./projects.js";
 import { CloudRepositoryLevels } from "./repository-levels.js";
 import { createCloudGithubServices } from "./github-composition.js";
+import { PostgresGithubVerificationStore } from "./github-verification-store.js";
+import { CloudV2SourceAuthority } from "./source-authority.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const ids = (count: number) => Array.from({ length: count }, (_, index) => String(500 + index));
@@ -159,7 +161,7 @@ d("a project create's GitHub checks", () => {
 d("public project creation replies", () => {
   let pool: pg.Pool, f: ExecutionFixture;
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
-  afterEach(async () => { await f.close(); vi.unstubAllGlobals(); });
+  afterEach(async () => { vi.restoreAllMocks(); await f.close(); vi.unstubAllGlobals(); });
   afterAll(() => pool.end());
 
   const repositories = [{ repository: "example/project", repositoryId: "42", fetchSubmodules: true },
@@ -204,6 +206,50 @@ d("public project creation replies", () => {
     const denied = await f.call("/v1/cloud-v2/workspaces", "POST", body, f.viewer);
     expect(denied.status).toBe(404);
     expect((await denied.json()).error.details).toEqual({ repository: "example/snapshot" });
+  });
+
+  it.each(["reading", "committing"])("keeps a named denial when its notification reaches a sibling still %s", async stage => {
+    const { organizationId, projectId } = await prepare();
+    const viewer = f.viewer;
+    viewer.authentication.clientKind = "web";
+    f.denied.add(`${viewer.id}:43`);
+    const sibling = Promise.withResolvers<void>(), notified = Promise.withResolvers<void>();
+    const invalidate = CloudV2SourceAuthority.prototype.invalidate;
+    vi.spyOn(CloudV2SourceAuthority.prototype, "invalidate").mockImplementation(function (this: CloudV2SourceAuthority, ...args) {
+      invalidate.apply(this, args);
+      if (args[0]?.organizationId === organizationId && args[0].userId === viewer.id) notified.resolve();
+    });
+    const fetch = f.fetcher.getMockImplementation()!;
+    f.fetcher.mockImplementation(async (value, init) => {
+      if (stage === "reading" && new URL(String(value)).pathname === "/repositories/42") {
+        sibling.resolve();
+        await notified.promise;
+      }
+      return fetch(value, init);
+    });
+    const finish = PostgresGithubVerificationStore.prototype.finish;
+    vi.spyOn(PostgresGithubVerificationStore.prototype, "finish").mockImplementation(async function (this: PostgresGithubVerificationStore, ...args) {
+      const [scope] = args;
+      if (scope.userId !== viewer.id) return finish.apply(this, args);
+      if (scope.repositoryId === "43") await sibling.promise;
+      const result = await finish.apply(this, args);
+      if (scope.repositoryId === "42") sibling.resolve();
+      // Hold the actual transaction result until the LISTEN connection has processed its commit.
+      await notified.promise;
+      return result;
+    });
+
+    const response = await f.call("/v1/cloud-v2/workspaces", "POST", { organizationId, projectId }, viewer);
+    const answer = await response.json();
+    expect.soft({ status: response.status, error: answer.error }).toEqual({ status: 404, error: {
+      code: "github_repository_unavailable", details: { repository: "example/snapshot" },
+      message: "You can't read example/snapshot on GitHub, so this workspace can't be created. Ask for access or remove it from the project." } });
+    const rows = await pool.query(`SELECT repository_id::text AS id, failure_code, failure_status, claim_id FROM cloud_github_source_verifications
+      WHERE org_id=$1 AND owner_user_id=$2 ORDER BY repository_id`, [organizationId, viewer.id]);
+    expect(rows.rows).toEqual([
+      { id: "42", failure_code: null, failure_status: null, claim_id: null },
+      { id: "43", failure_code: "github_repository_unavailable", failure_status: 404, claim_id: null },
+    ]);
   });
 
   it.each([
