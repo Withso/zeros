@@ -17,11 +17,25 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 
+internal interface TileDraft {
+    val now: Draft
+    val chat: ChatAddress? get() = null
+
+    fun change(change: (Draft) -> Draft)
+
+    fun replace(
+        id: String,
+        others: List<Tile>,
+    ) = change { it.replace(id, others) }
+
+    fun find(id: String): Placed? = now.find(id)
+}
+
 /** What stands in the field: the draft of its chat, or in the meantime a message that is being changed. */
 internal class OpenDraft(
-    val chat: ChatAddress,
+    override val chat: ChatAddress,
     private val drafts: Drafts,
-) {
+) : TileDraft {
     data class Changing(
         val asked: MessageToChange,
         val draft: Draft = asked.message,
@@ -40,7 +54,7 @@ internal class OpenDraft(
 
     suspend fun restored(): Unit = drafts.restored()
 
-    val now: Draft get() = changing.value?.draft ?: drafts[chat]
+    override val now: Draft get() = changing.value?.draft ?: drafts[chat]
 
     val all: Flow<Draft> = combine(drafts.all, changing) { _, _ -> now }.distinctUntilChanged()
 
@@ -95,7 +109,7 @@ internal class OpenDraft(
         drafts.change(chat) { it.copy(revision = revision) }
     }
 
-    fun change(change: (Draft) -> Draft) {
+    override fun change(change: (Draft) -> Draft) {
         val changing = changing.value
         if (changing == null) {
             drafts.change(chat, change)
@@ -110,7 +124,7 @@ internal class OpenDraft(
     fun changeOwn(change: (Draft) -> Draft): Unit = drafts.change(chat, change)
 
     /** A tile can be on its way in one of the two while the other one is shown. */
-    fun replace(
+    override fun replace(
         id: String,
         others: List<Tile>,
     ) {
@@ -126,5 +140,5 @@ internal class OpenDraft(
 
     fun at(address: ChatAddress): OpenDraft = OpenDraft(address, drafts)
 
-    fun find(id: String): Placed? = now.find(id) ?: drafts[chat].find(id)
+    override fun find(id: String): Placed? = now.find(id) ?: drafts[chat].find(id)
 }
