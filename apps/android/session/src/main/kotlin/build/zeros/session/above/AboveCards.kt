@@ -142,11 +142,11 @@ internal fun SelectedCard(
             }
 
             AboveCard.NotSaved -> {
-                NotSavedCard(actions::saveAgain)
+                NotSavedCard(actions::saveAgain, waitingCount = state.send.rows.size)
             }
 
             AboveCard.NotSureIfStopped -> {
-                NotSureIfStoppedCard(actions::checkStop)
+                NotSureIfStoppedCard(actions::checkStop, waitingCount = state.send.rows.size)
             }
 
             AboveCard.Trouble -> {

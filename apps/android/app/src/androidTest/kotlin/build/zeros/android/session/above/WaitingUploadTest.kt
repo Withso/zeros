@@ -719,7 +719,7 @@ class WaitingUploadTest : AboveFlow() {
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
         send("Queued")
-        waitFor(hasText("Queued") and !hasSetTextAction())
+        waitFor(hasText("1 queued"))
         val finish = upload(quote = true, retry = true)
         press("Stop the agent")
         app.waitUntil { chat.state == LiveState.Idle }
@@ -742,8 +742,9 @@ class WaitingUploadTest : AboveFlow() {
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
         send("Queued")
-        waitFor(hasText("Queued") and !hasSetTextAction())
+        waitFor(hasText("1 queued"))
         val finish = upload()
+        press("1 queued")
         press("More for this message")
         press("Send now")
         app.waitUntil { prompts.size == 2 }

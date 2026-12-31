@@ -8,7 +8,6 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.sp
@@ -57,7 +56,7 @@ public fun TroubleCard(
     clock: () -> ZonedDateTime = ZonedDateTime::now,
 ) {
     if (trouble is Trouble.WorkLost) {
-        WorkLostCard(trouble, onAction, modifier, clock)
+        WorkLostCard(trouble, onAction, modifier, clock, waitingWords(waitingCount))
         return
     }
     val words = trouble.words(names, clock) ?: return
@@ -88,12 +87,7 @@ public fun TroubleCard(
                 action.word
             }
         }
-    val note =
-        if (!isTool && waitingCount > 0) {
-            pluralStringResource(R.plurals.session_waiting, waitingCount, waitingCount)
-        } else {
-            words.note
-        }
+    val note = if (isTool) words.note else waitingWords(waitingCount) ?: words.note
     AboveLines(trouble, modifier, listOfNotNull(words.title, note).joinToString()) {
         if (waitingCount == 0 && words.isOfMessage && names.message != null) {
             CardLine(
@@ -137,6 +131,7 @@ private fun WorkLostCard(
     onAction: (Action) -> Unit,
     modifier: Modifier,
     clock: () -> ZonedDateTime,
+    waiting: String?,
 ) {
     val time = trouble.stoppedAt?.let { time(it, clock(), "MMMd") }
     val isBackup = trouble.restored.known == LostWork.Restored.Earlier
@@ -159,7 +154,13 @@ private fun WorkLostCard(
     ) {
         // More to read than in any other card, so its lines stand a little further apart.
         val style = ZerosType.small.copy(lineHeight = 22.sp)
-        CardTitle(title, color = ZerosColors.redText, note = note, noteColor = ZerosColors.fg2, noteStyle = style)
+        CardTitle(
+            title,
+            color = ZerosColors.redText,
+            note = listOfNotNull(waiting, note).joinToString("\n"),
+            noteColor = ZerosColors.fg2,
+            noteStyle = style,
+        )
     }
 }
 
