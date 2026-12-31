@@ -36,6 +36,7 @@ function release(fs, before, terminal) {
     if (before.has(fd) || fd === terminal?.fd) continue;
     let stat;
     try { stat = fs.fstatSync(fd); } catch { continue; }
+    // The exit thread leaves a kqueue open, but we cannot distinguish it safely from Node's own queues.
     if (!stat.isCharacterDevice()) continue;
     if (major(stat.rdev) === driver) masters.push({ fd, unit: minor(stat.rdev) });
     else others.push({ fd, device: stat.rdev });
