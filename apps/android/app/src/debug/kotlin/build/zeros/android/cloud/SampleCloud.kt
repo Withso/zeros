@@ -92,6 +92,7 @@ internal class SampleCloud(
     private val pacing = mutableSetOf<SampleChat>()
 
     val composer = SampleComposer()
+    var creation: SampleCreation? = null
 
     /** The messages that the app sent. */
     val prompts = SamplePrompts(this)

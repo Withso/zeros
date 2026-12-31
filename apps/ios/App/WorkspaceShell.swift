@@ -60,28 +60,39 @@ struct WorkspaceShell: View {
         places
         #if DEBUG
         .overlay(alignment: .topTrailing) { OpeningControl(online: scope.chats.online) }
+        .overlay(alignment: .top) {
+            if let probe = (scope.recovery as? CreationReplies)?.probe, !probe.report.isEmpty {
+                Text(verbatim: probe.report).font(.caption2).accessibilityIdentifier("new-session-transfer")
+                    .allowsHitTesting(false)
+            }
+        }
         #endif
         .sheet(item: $sheet) { item in
             switch item {
             case .status(let key): if let row = scope.workspaces.document(key) { WorkspaceStatus(row: row) { sheet = nil } }
             }
         }
-        // As on the board: the composer rises over Home, and sending opens the new session underneath.
-        .sheet(item: $entry) { start in
-            WorkspaceCreator(scope: scope, presentation: .sheet, listening: start == .speaking) { next in
-                guard entry == start, scope.authorizes(next) else { return false }
-                entry = nil
-                path.append(next)
-                return true
+        .fullScreenCover(item: $entry) { start in
+            NavigationStack {
+                WorkspaceCreator(scope: scope, listening: start == .speaking) { next in
+                    guard entry == start, scope.authorizes(next) else { return false }
+                    entry = nil
+                    path.append(next)
+                    return true
+                }
             }
-            .presentationDragIndicator(.visible)
         }
         .onChange(of: link, initial: true) { _, destination in
             guard let destination, destination.organizationID == scope.key.organizationID else { return }
+            entry = nil
             sheet = nil
             replaces = !path.isEmpty
             path = [.workspace(scope.key.workspace(destination.workspaceID))]
             link = nil
+        }
+        .onChange(of: scope.newWorkspace.returnToField) {
+            guard path.last == .creating(scope.key), scope.organization() != nil else { return }
+            path[path.count - 1] = .createWorkspace(scope.key)
         }
         .onChange(of: path) { routed(from: $0, to: $1) }
         // A shell made again starts with an empty path, which no change reports.

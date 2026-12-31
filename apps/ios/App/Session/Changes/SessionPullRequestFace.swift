@@ -13,8 +13,6 @@ nonisolated struct SessionPullRequestFace: Equatable {
     let words: String
     var number: Int?
     var step: Step?
-    /// Beside Merge the button already says that it's ready. VoiceOver keeps the full words.
-    var shortWords: String?
 
     /// There are changes and no pull request.
     static func changes(_ count: Int) -> Self {
@@ -28,13 +26,11 @@ nonisolated struct SessionPullRequestFace: Equatable {
         let words = words(for: stage, base: base, checks: checks, mergeableState: mergeableState)
         return switch stage {
         case .merged: Self(icon: "lucide-git-merge", tone: .merged, words: words, number: number, step: newWork ? .create : .archive)
-        case .closed: Self(icon: "lucide-git-pull-request-closed", words: words, number: number, step: .archive)
+        case .closed: Self(icon: "lucide-git-pull-request-closed", tone: .bad, words: words, number: number, step: .archive)
         case .draft: Self(icon: "lucide-git-pull-request-draft", words: words, number: number)
-        case .ready(let allowed): Self(icon: open, tone: .good, words: words, number: number, step: allowed ? .merge : nil,
-                                       shortWords: shortWarning(checks, mergeableState))
-        // The number makes room for the button.
-        case .failed: Self(icon: open, tone: .bad, words: words, step: .fix)
-        case .conflicts: Self(icon: open, tone: .bad, words: words, step: .resolve)
+        case .ready(let allowed): Self(icon: open, tone: .good, words: words, number: number, step: allowed ? .merge : nil)
+        case .failed: Self(icon: open, tone: .bad, words: words, number: number, step: .fix)
+        case .conflicts: Self(icon: open, tone: .bad, words: words, number: number, step: .resolve)
         case .notMergeable: Self(icon: open, tone: .bad, words: words, number: number)
         default: Self(icon: open, words: words, number: number)
         }
@@ -65,15 +61,10 @@ nonisolated struct SessionPullRequestFace: Equatable {
         count == 1 ? String(localized: "1 check failed") : String(localized: "\(count) checks failed")
     }
 
-    private static func shortWarning(_ checks: CloudPullRequestChecks?, _ mergeableState: String?) -> String? {
-        let failed = checks?.checks.count { $0.outcome == .failed } ?? 0
-        return failed > 0 ? failure(failed) : partialWarning(checks, mergeableState)
-    }
-
     private static func partialWarning(_ checks: CloudPullRequestChecks?, _ mergeableState: String?) -> String? {
         guard let checks, checks.partial != nil, mergeableState?.lowercased() == "unstable" else { return nil }
         let visible = checks.total == nil || checks.total == checks.checks.count
-            ? checks.checks.contains { $0.outcome != .passed }
+            ? checks.checks.contains { $0.outcome != .passed && $0.outcome != .skipped }
             : (checks.failed ?? 0) + (checks.pending ?? 0) > 0
         return visible ? String(localized: "Some checks may be missing") : String(localized: "A check hasn't passed")
     }
@@ -112,15 +103,13 @@ nonisolated struct SessionPullRequestFace: Equatable {
         return parts.joined(separator: " · ")
     }
 
-    /// The same in the pull request's own sheet, after the word that says whether it is open.
     static func line(_ stage: PullRequestStage, base: String, checks: CloudPullRequestChecks? = nil, mergeableState: String? = nil) -> String {
         switch stage {
-        case .merged, .closed: words(for: stage, base: base, checks: checks, mergeableState: mergeableState)
         case .draft: String(localized: "Draft")
         case .open, .checking: String(localized: "Open")
-        case .queued(let position?): String(localized: "Open, number \(position) in the merge queue")
-        case .autoMerge: String(localized: "Open, merges by itself")
-        default: String(localized: "Open, \(lowered(words(for: stage, base: base, checks: checks, mergeableState: mergeableState)))")
+        case .queued(let position?): String(localized: "Number \(position) in the merge queue")
+        case .pending(let count): count == 1 ? String(localized: "1 check running") : String(localized: "\(count) checks running")
+        default: words(for: stage, base: base, checks: checks, mergeableState: mergeableState)
         }
     }
 
@@ -167,15 +156,20 @@ nonisolated struct SessionCheckLine: Equatable, Identifiable {
     let seconds: TimeInterval?
     /// Its page on the web.
     let page: URL?
+    var job: Int?
+    var reason: String?
 
     /// The checks that began or came to something, then those GitHub still waits for.
     static func all(_ checks: CloudPullRequestChecks?, now: Date) -> [Self] {
         guard let checks else { return [] }
-        let known = checks.ordered.map { check in
-            (check.name, check.outcome, check.duration(now: now), check.detailsUrl.flatMap(PullRequestWork.web))
+        var lines = checks.ordered.enumerated().map { index, check in
+            Self(id: index, name: check.name, outcome: check.outcome, seconds: check.duration(now: now),
+                 page: check.detailsUrl.flatMap(PullRequestWork.web), job: check.rerunnable == true ? check.checkRunId : nil, reason: check.reason)
         }
-        let missing = (checks.expected ?? []).map { ($0.name, CloudPullRequestChecks.Check.Outcome.queued, TimeInterval?.none, URL?.none) }
-        return (known + missing).enumerated().map { Self(id: $0.offset, name: $0.element.0, outcome: $0.element.1, seconds: $0.element.2, page: $0.element.3) }
+        for item in checks.expected ?? [] {
+            lines.append(Self(id: lines.count, name: item.name, outcome: .queued, seconds: nil, page: nil))
+        }
+        return lines
     }
 
     /// Short enough for a row's end: seconds, from one minute on only minutes, and hours for the very long ones.
@@ -190,6 +184,7 @@ nonisolated struct SessionCheckLine: Equatable, Identifiable {
     /// For VoiceOver: "Build, passed, 6 minutes".
     var spoken: String {
         let state = switch outcome {
+        case .skipped: String(localized: "skipped")
         case .passed: String(localized: "passed")
         case .failed: String(localized: "failed")
         case .running: String(localized: "running")

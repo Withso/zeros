@@ -56,7 +56,7 @@ nonisolated struct SessionStatusPill {
     init(_ stage: PullRequestStage, number: Int?, base: String, lines: SessionPillLines, afterMerge: SessionPillLines = .none) {
         self.number = number
         let face = SessionPullRequestFace.of(stage, number: number, base: base)
-        tone = stage == .closed ? .bad : face.tone
+        tone = face.tone
         words = switch stage {
         case .draft: String(localized: "Draft")
         case .open, .checking: String(localized: "Open")
@@ -86,16 +86,21 @@ struct SessionPullRequestPill: SessionDockCard {
     }
 
     static func isShown(_ model: SessionModel) -> Bool {
-        // A receipt can reach the phone before the account stream reports the running turn.
-        !model.store.sender.canStop && model.pullRequestFace != nil
+        let sender = model.store.sender
+        // Stop covers the live turn and an accepted send before the account stream catches up.
+        guard !sender.canStop else { return false }
+        if !sender.queue.entries.isEmpty && model.desk.outgoing.contains(where: \.sending) { return false }
+        return model.pullRequestFace != nil
     }
 
-    private var status: SessionStatusPill? {
+    var status: SessionStatusPill? {
         guard let row = model.row else { return nil }
         if let work = model.work.pull, let stage = work.stage {
-            let pull = work.pull
+            let pull = work.missed ? nil : work.pull
             let lines = SessionPillLines(added: pull?.additions, removed: pull?.deletions)
-            return SessionStatusPill(stage, number: work.number, base: model.base(of: work, row), lines: lines)
+            // Only the verified comparison after the merged head can describe later edits.
+            let afterMerge = work.newWork ? SessionPillLines(work.submission?.changes) : .none
+            return SessionStatusPill(stage, number: work.number, base: model.base(of: work, row), lines: lines, afterMerge: afterMerge)
         }
         guard let count = model.changedFiles, count > 0 else { return nil }
         return SessionStatusPill(files: count, lines: model.work.changes.pillLines)
@@ -103,12 +108,13 @@ struct SessionPullRequestPill: SessionDockCard {
 
     var body: some View {
         if let status, let face = model.pullRequestFace {
-            Button { model.work.pull?.stage == nil ? model.showChanges() : model.showPullRequest() } label: {
+            Button { model.showPullRequest() } label: {
                 label(status, face, counts: fit == .full)
             }
             .buttonStyle(SessionPillStyle())
             .accessibilityLabel(status.number.map { Text("\(face.words), number \(String($0))") } ?? Text(verbatim: face.words))
             .accessibilityValue(Text(verbatim: status.lines.spoken))
+            .accessibilityHint("Shows workspace status")
             .accessibilityIdentifier("session-pull-request")
         }
     }

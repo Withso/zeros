@@ -1,84 +1,330 @@
 import SwiftUI
 import ZerosCore
 
-/// The pull request: where it stands, its checks, and the way to GitHub, where the rest is. A workspace with several
-/// repositories has a part for each.
 struct SessionPullRequestSheet: View {
     let model: SessionModel
+    @State private var path: [Route]
+    @State private var detent: PresentationDetent
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var size
+
+    private enum Route: Hashable {
+        case repository(String)
+        case file(String?, String)
+        case activity(String?), checks(String?), description(String?), files(String?)
+    }
+
+    init(model: SessionModel, files: Bool = false) {
+        self.model = model
+        _path = State(initialValue: files ? [.files(nil)] : [])
+        _detent = State(initialValue: files || model.work.pulls.count > 1 ? .large : .medium)
+    }
 
     var body: some View {
-        let pulls = model.work.pulls
-        SessionSheet(title: pulls.count > 1 ? String(localized: "Pull requests") : String(localized: "Pull request")) {
-            content(pulls)
-                .navigationSubtitle(pulls.count == 1 ? pulls[0].number.map { Text(verbatim: "#\($0)") } ?? Text(verbatim: "") : Text(verbatim: ""))
+        NavigationStack(path: $path) {
+            summary(model.work.orderedPulls)
+                .navigationTitle("Workspace status")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) { Button(role: .close) { dismiss() } }
+                }
+                .navigationDestination(for: Route.self) { destination($0) }
         }
-        .task { await read(pulls) }
-        .onChange(of: pulls.map { $0.loading ? nil : $0.reviewRevision }) {
-            for pull in pulls where !pull.loading {
+        .presentationDetents([.medium, .large], selection: $detent)
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Color(uiColor: .systemGroupedBackground))
+        .onChange(of: path) { if !path.isEmpty { detent = .large } }
+        .onChange(of: size, initial: true) { if size.isAccessibilitySize { detent = .large } }
+        .task(id: model.scope.chats.online) { await read() }
+        .onChange(of: model.work.pulls.map { $0.loading ? nil : $0.reviewRevision }) {
+            for pull in model.work.pulls where !pull.loading && model.scope.chats.online {
                 Task { await model.work.reviews.read(pull, transport: model.store.transport, ifChanged: true) }
             }
         }
         .sessionQuestions(model, inSheet: true)
     }
 
-    @ViewBuilder private func content(_ pulls: [PullRequestWork]) -> some View {
-        if pulls.count == 1, pulls[0].stage == nil {
-            SessionNoPullRequest(model: model, pull: pulls[0], create: create, retry: { await read(pulls) })
+    private func pull(_ name: String?) -> PullRequestWork? { model.work.pulls.first { $0.repository == name } }
+
+    @ViewBuilder private func destination(_ route: Route) -> some View {
+        switch route {
+        case .repository(let name):
+            if let pull = pull(name) { summary([pull]).navigationTitle(Text(verbatim: name)) }
+        case .files(let name):
+            SessionChangesPage(model: model, pull: pull(name))
+        case .file(let name, let path):
+            if let pull = pull(name) { SessionFilePage(model: model, path: path, pull: pull) }
+        case .activity(let name):
+            if let pull = pull(name) { SessionReviewComments(model: model, pull: pull).navigationTitle("Activity") }
+        case .checks(let name):
+            if let pull = pull(name) { SessionChecks(model: model, pull: pull).navigationTitle("Checks") }
+        case .description(let name):
+            if let pull = pull(name) {
+                PullDescription(model: model, pull: pull) { path.append(.file(name, $0)) }
+                    .navigationTitle("Description")
+            }
+        }
+    }
+
+    @ViewBuilder private func summary(_ pulls: [PullRequestWork]) -> some View {
+        if let only = pulls.first, pulls.count == 1, only.stage == nil, !model.hasChanges(only) {
+            if !model.scope.chats.online {
+                QuietScreen(line: "You’re offline")
+            } else if only.missed {
+                QuietScreen(line: "Couldn’t ask GitHub", button: "Try again", busy: only.loading) { Task { await read(again: true) } }
+            } else if !only.none { SessionSheetLoader() }
+            else { QuietScreen(line: "No pull request yet") }
         } else {
             List {
+                if !model.scope.chats.online {
+                    Text("You’re offline").foregroundStyle(ZerosColor.secondary)
+                }
                 ForEach(pulls, id: \.repository) { pull in
-                    SessionPullRequestParts(model: model, pull: pull, several: pulls.count > 1, create: create)
+                    if pulls.count > 1, let name = pull.repository {
+                        Section {
+                            status(pull, several: true)
+                            if let number = pull.number {
+                                NavigationLink(value: Route.repository(name)) {
+                                    LabeledContent("Pull request") { Text(verbatim: "#\(number)") }
+                                }
+                                .accessibilityIdentifier("status-repository")
+                            }
+                            files(pull, compact: true)
+                            actions(pull, inline: true)
+                        } header: { SessionListHeader(title: name.split(separator: "/").last.map(String.init) ?? name) }
+                    } else {
+                        Section { status(pull, several: false) }
+                        if let number = pull.number { details(pull, number: number) }
+                        Section { files(pull, compact: false) }
+                    }
                 }
             }
             .listStyle(.insetGrouped)
             .listSectionSpacing(14)
             .contentMargins(.top, 0, for: .scrollContent)
-            .environment(\.defaultMinListRowHeight, 46)
-            .refreshable { await read(pulls, again: true) }
+            .environment(\.defaultMinListRowHeight, 52)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                if pulls.count == 1, let single = pulls.first {
+                    actions(single, inline: false)
+                        .padding(.horizontal, 24).padding(.vertical, 10)
+                        .background { Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .bottom) }
+                }
+            }
+            .refreshable { await read(again: true) }
         }
     }
 
-    private func read(_ pulls: [PullRequestWork], again: Bool = false) async {
+    @ViewBuilder private func status(_ pull: PullRequestWork, several: Bool) -> some View {
+        if pull.missed && model.scope.chats.online {
+            Button("Couldn’t ask GitHub. Try again") { Task { await read(again: true) } }
+        }
+        LabeledContent("Status") {
+            if let stage = pull.stage {
+                let base = model.row.map { model.base(of: pull, $0) } ?? ""
+                let face = SessionPullRequestFace.of(stage, number: pull.number, base: base, checks: pull.checks,
+                                                     mergeableState: pull.pull?.mergeableState)
+                Text(verbatim: statusWords(pull, stage, base)).foregroundStyle(face.tone.color)
+            } else if !several, let count = model.changedFiles, count > 0 {
+                Text(verbatim: count == 1 ? String(localized: "1 file changed") : String(localized: "\(count) files changed"))
+            } else if pull.none { Text("No pull request yet") }
+            else if !pull.missed && model.scope.chats.online { Text("Asking GitHub…") }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("pull-request-state")
+    }
+
+    private func statusWords(_ pull: PullRequestWork, _ stage: PullRequestStage, _ base: String) -> String {
+        if pull.newWork { return String(localized: "Merged, new changes") }
+        if stage == .blocked, pull.pull?.reviewDecision?.lowercased() == "changes_requested" { return String(localized: "Changes requested") }
+        return SessionPullRequestFace.line(stage, base: base, checks: pull.checks, mergeableState: pull.pull?.mergeableState)
+    }
+
+    @ViewBuilder private func details(_ pull: PullRequestWork, number: Int) -> some View {
+        Section {
+            if let title = pull.pull?.title, !title.isEmpty {
+                Text(verbatim: title).fixedSize(horizontal: false, vertical: true)
+            }
+            if let author = pull.pull?.authorLogin, !author.isEmpty {
+                LabeledContent("Author") {
+                    HStack(spacing: 9) {
+                        Text(verbatim: String(author.prefix(1)).uppercased()).font(.caption.bold())
+                            .frame(width: 24, height: 24).background(Color("bg5"), in: .circle).accessibilityHidden(true)
+                        Text(verbatim: author)
+                    }
+                }
+            }
+            if let url = pull.url {
+                Button { Task { await UIApplication.shared.open(url) } } label: {
+                    LabeledContent("Pull request") {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(verbatim: "#\(number)")
+                            Image(systemName: "arrow.up.right").font(.footnote).accessibilityHidden(true)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Open on GitHub")
+                .accessibilityIdentifier("pull-request-github")
+            } else { LabeledContent("Pull request") { Text(verbatim: "#\(number)") } }
+        }
+        Section {
+            NavigationLink(value: Route.activity(pull.repository)) {
+                LabeledContent("Activity") {
+                    if let page = model.work.reviews.page(pull), let count = page.count {
+                        Text(verbatim: String(count) + (page.inline?.result.threadsTruncated == true ? "+" : ""))
+                    }
+                }
+            }
+            .accessibilityIdentifier("status-activity")
+            NavigationLink("Description", value: Route.description(pull.repository)).accessibilityIdentifier("status-description")
+            NavigationLink(value: Route.checks(pull.repository)) {
+                LabeledContent("Checks") {
+                    if let checks = pull.checks, checks.partial == nil, let total = checks.total, total == checks.checks.count {
+                        let good = checks.checks.count { $0.outcome == .passed || $0.outcome == .skipped }
+                        Text(verbatim: "\(good)/\(total + (checks.expected?.count ?? 0))")
+                            .foregroundStyle(checks.checks.contains { $0.outcome == .failed } ? ZerosColor.deletionText : ZerosColor.secondary)
+                    }
+                }
+            }
+            .accessibilityIdentifier("status-checks")
+        }
+    }
+
+    @ViewBuilder private func files(_ pull: PullRequestWork, compact: Bool) -> some View {
+        let work = model.work.changes.files(for: pull)
+        let count = work?.files.count ?? savedCount(pull)
+        let added = work?.knownAdditions
+        let removed = work?.knownDeletions
+        NavigationLink(value: Route.files(pull.repository)) {
+            LabeledContent("Files changed") {
+                if let count { Text(verbatim: String(count)) }
+            }
+        }
+        .accessibilityHint("Shows workspace changes")
+        .accessibilityIdentifier("status-files")
+        if !compact, (added ?? 0) > 0 || (removed ?? 0) > 0 {
+            LabeledContent("Lines changed") { SessionLineCounts(added: added, removed: removed, rowStyle: true) }
+        }
+    }
+
+    private func savedCount(_ pull: PullRequestWork) -> Int? {
+        guard !model.isViewOnly, let counts = model.work.changes.counts, counts.comparison.checkout(of: pull.repository) != nil else { return nil }
+        return pull.repository.map { counts.files[$0, default: 0] } ?? counts.total
+    }
+
+    @ViewBuilder private func actions(_ pull: PullRequestWork, inline: Bool) -> some View {
+        let step = next(pull)
+        let ready = pull.stage == .draft && pull.pull?.canMerge == true && model.allows(.merge)
+        if !model.isViewOnly && !pull.missed && (step != nil || ready) {
+            VStack(spacing: 10) {
+                if ready {
+                    action(String(localized: "Ready for review"), bright: !inline) {
+                        let revision = pull.reviewRevision
+                        Task {
+                            let sent = await pull.markReady {
+                                model.allows(.merge) && model.workspace == pull.workspace && pull.reviewRevision == revision &&
+                                    model.work.pulls.contains { $0 === pull }
+                            }
+                            if !sent { model.work.problem = pull.refusal }
+                        }
+                    }
+                } else if let step {
+                    action(step.title, bright: !inline) {
+                        model.take(step, of: pull)
+                        if step != .archive && step != .merge { dismiss() }
+                    }
+                    if step == .create, pull.newWork, model.allows(.archive) {
+                        action(SessionPullRequestFace.Step.archive.title, bright: false, id: "status-archive") {
+                            model.take(.archive, of: pull)
+                        }
+                    }
+                }
+            }
+            .disabled(pull.giving || pull.merging || pull.loading)
+        }
+    }
+
+    private func action(_ title: String, bright: Bool, id: String = "session-pull-request-step", perform: @escaping () -> Void) -> some View {
+        let button = Button(action: perform) {
+            Text(verbatim: title).font(.body.weight(.semibold))
+                .foregroundStyle(bright ? ZerosColor.canvas : ZerosColor.ink)
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 34)
+        }
+        .buttonBorderShape(.capsule)
+        .tint(bright ? ZerosColor.ink : ZerosColor.quietButton)
+        .accessibilityIdentifier(id)
+        return Group {
+            if bright { button.buttonStyle(.borderedProminent) }
+            else { button.buttonStyle(.bordered) }
+        }
+    }
+
+    private func next(_ pull: PullRequestWork) -> SessionPullRequestFace.Step? {
+        guard let stage = pull.stage else { return pull.none && model.hasChanges(pull) && model.allows(.create) ? .create : nil }
+        let step = SessionPullRequestFace.of(stage, number: pull.number, base: "", newWork: pull.newWork && model.allows(.create)).step
+        return step.flatMap { model.allows($0) ? $0 : nil }
+    }
+
+    private func read(again: Bool = false) async {
+        guard model.scope.chats.online else { return }
         await withTaskGroup(of: Void.self) { group in
-            for pull in pulls {
+            if model.canWrite, !model.isWorking, model.row?.state == .known(.running) {
+                group.addTask { [model] in
+                    if again { await model.work.changes.load(again: true) }
+                    else { await model.work.changes.refresh() }
+                }
+            }
+            for pull in model.work.pulls {
                 let before = pull.reviewRevision
                 group.addTask { [model] in
-                    await pull.read(again: again)
+                    await pull.read(again: again, details: true)
                     await model.work.reviews.read(pull, transport: model.store.transport, ifChanged: before != pull.reviewRevision)
                 }
             }
         }
     }
-
-    /// The task goes to the chat, which stands behind the sheet.
-    private func create(_ pull: PullRequestWork) {
-        model.take(.create, of: pull)
-        dismiss()
-    }
 }
 
-/// In place of the one pull request: that there is none, or that GitHub couldn't be asked.
-private struct SessionNoPullRequest: View {
+private struct PullDescription: View {
     let model: SessionModel
     let pull: PullRequestWork
-    let create: (PullRequestWork) -> Void
-    let retry: () async -> Void
+    let openChange: (String) -> Void
+    @State private var blocks: [SessionBlock] = []
 
     var body: some View {
-        if pull.missed {
-            QuietScreen(line: "Couldn’t ask GitHub", button: "Try again", busy: pull.loading) { Task { await retry() } }
-        } else if !pull.none {
-            SessionSheetLoader()
-        } else if model.allows(.create), model.hasChanges(pull) {
-            QuietScreen(line: "No pull request yet", button: "Create PR", busy: pull.giving) { create(pull) }
-        } else {
-            QuietScreen(line: "No pull request yet")
+        Group {
+            if blocks.isEmpty { QuietScreen(line: "No description") }
+            else {
+                ScrollView {
+                    SessionBlocks(blocks: blocks, model: model)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 22).padding(.vertical, 14)
+                        .tint(Color("accent-text"))
+                        .environment(\.openURL, OpenURLAction { url in
+                            if let file = SessionFileReference(url: url), model.canWrite, model.scope.chats.online,
+                               !model.isAsleep, let work = model.work.changes.files(for: pull),
+                               let change = work.files.first(where: { $0.repositoryPath == file.path }) {
+                                openChange(change.path)
+                                return .handled
+                            }
+                            return ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host != nil ? .systemAction : .discarded
+                        })
+                }
+            }
+        }
+        .task(id: pull.pull?.body) {
+            let result = await Self.parse(pull.pull?.body ?? "")
+            if !Task.isCancelled { blocks = result }
         }
     }
+
+    @concurrent private nonisolated static func parse(_ body: String) async -> [SessionBlock] { ReviewRow.blocks(body) }
 }
 
-/// The loader in the middle of a sheet that waits for its first answer.
 struct SessionSheetLoader: View {
     var body: some View {
         SessionQueueLoader(side: 20)
@@ -88,154 +334,31 @@ struct SessionSheetLoader: View {
     }
 }
 
-private struct SessionPullRequestParts: View {
-    let model: SessionModel
-    let pull: PullRequestWork
-    let several: Bool
-    let create: (PullRequestWork) -> Void
-    @Environment(\.openURL) private var openURL
-
-    var body: some View {
-        if let stage = pull.stage {
-            Section {
-                ForEach(SessionCheckLine.all(pull.checks, now: Date())) { SessionCheckRow(line: $0) }
-            } header: {
-                // Not a row: a list cuts what stands near the round corners of its first and last one.
-                VStack(alignment: .leading, spacing: 8) {
-                    name
-                    SessionPullRequestHead(pull: pull, stage: stage, base: model.row.map { model.base(of: pull, $0) } ?? "main")
-                }
-                .textCase(nil)
-                .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 12, trailing: 6))
-            }
-            SessionReviewComments(model: model, pull: pull)
-            if pull.newWork, model.allows(.create) {
-                Section {
-                    SessionCardButton(title: Text("Create PR")) { create(pull) }.disabled(pull.giving).bareRow()
-                }
-                if model.allows(.archive), model.work.pulls.first(where: \.newWork) === pull {
-                    Section {
-                        SessionCardButton(title: Text("Archive")) { model.take(.archive, of: pull) }.bareRow()
-                    }
-                }
-            }
-            if let url = pull.url {
-                Section {
-                    SessionCardButton(title: Text("Open on GitHub"), id: "pull-request-github") { openURL(url) }.bareRow()
-                }
-            }
-        } else {
-            Section { none } header: { name }
-        }
-    }
-
-    @ViewBuilder private var name: some View {
-        if several, let repository = pull.repository { SessionListHeader(title: repository) }
-    }
-
-    @ViewBuilder private var none: some View {
-        Text(pull.missed ? "Couldn’t ask GitHub" : pull.none ? "No pull request yet" : "Asking GitHub…")
-            .font(.callout).foregroundStyle(ZerosColor.secondary)
-        if pull.none, model.allows(.create), model.hasChanges(pull) {
-            SessionCardButton(title: Text("Create PR")) { create(pull) }.disabled(pull.giving).bareRow()
-        }
-    }
-}
-
-/// The title, and in one line whether it is open, what it waits for, and how much it changes.
-private struct SessionPullRequestHead: View {
-    let pull: PullRequestWork
-    let stage: PullRequestStage
-    let base: String
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        let face = SessionPullRequestFace.of(stage, number: pull.number, base: base)
-        VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: pull.pull?.title ?? pull.number.map { "#\($0)" } ?? "")
-                .boardFont(18, weight: .semibold, relativeTo: .headline).foregroundStyle(ZerosColor.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-            layout {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(face.icon).font(.subheadline).foregroundStyle(face.tone.color).accessibilityHidden(true)
-                    Text(verbatim: SessionPullRequestFace.line(stage, base: base, checks: pull.checks, mergeableState: pull.pull?.mergeableState))
-                        .font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                SessionLineCounts(added: pull.pull?.additions, removed: pull.pull?.deletions)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("pull-request-state")
-    }
-}
-
-/// A check with what it came to and how long it took. A tap opens its page.
-private struct SessionCheckRow: View {
-    let line: SessionCheckLine
-    @Environment(\.openURL) private var openURL
-
-    var body: some View {
-        Group {
-            if let page = line.page {
-                Button { openURL(page) } label: { words }.accessibilityHint("Opens its page")
-            } else {
-                words
-            }
-        }
-        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-        // The line starts at the mark, not at the words.
-        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-    }
-
-    private var words: some View {
-        HStack(spacing: 12) {
-            SessionCheckMark(outcome: line.outcome).frame(minWidth: 20)
-            Text(verbatim: line.name).font(.callout).foregroundStyle(ZerosColor.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let time = line.time {
-                Text(verbatim: time).font(.subheadline).foregroundStyle(ZerosColor.secondary).monospacedDigit().fixedSize()
-            }
-        }
-        .contentShape(.rect)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: line.spoken))
-    }
-}
-
-private struct SessionCheckMark: View {
-    let outcome: CloudPullRequestChecks.Check.Outcome
-
-    var body: some View {
-        switch outcome {
-        case .passed: Image("lucide-check").font(.body).foregroundStyle(Color("green-text"))
-        case .failed: Image("lucide-x").font(.body).foregroundStyle(Color("red-text"))
-        case .running: SessionQueueLoader(side: 15)
-        case .queued: Image("lucide-circle").boardFont(14).foregroundStyle(ZerosColor.quiet)
-        case .waiting: Image("lucide-clock-4").font(.subheadline).foregroundStyle(Color("yellow-text"))
-        }
-    }
-}
-
 /// "+6 −2" in green and red; a side with nothing is left out.
 struct SessionLineCounts: View {
     let added: Int?
     let removed: Int?
+    var rowStyle = false
+
+    private var spoken: String {
+        if let added, let removed { return String(localized: "\(added) lines added, \(removed) removed") }
+        if let added { return String(localized: "\(added) lines added") }
+        if let removed { return String(localized: "\(removed) lines removed") }
+        return ""
+    }
 
     var body: some View {
-        HStack(spacing: 6) {
+        let counts = HStack(spacing: 6) {
             if let added, added > 0 { Text(verbatim: "+\(added)").foregroundStyle(ZerosColor.additionText) }
             if let removed, removed > 0 { Text(verbatim: "−\(removed)").foregroundStyle(ZerosColor.deletionText) }
         }
-        .boardFont(13, design: .monospaced, relativeTo: .footnote)
+        Group {
+            if rowStyle { counts.font(.body) }
+            else { counts.boardFont(13, design: .monospaced, relativeTo: .footnote) }
+        }
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("\(added ?? 0) lines added, \(removed ?? 0) removed"))
+        .accessibilityLabel(Text(verbatim: spoken))
         .accessibilityHidden((added ?? 0) + (removed ?? 0) == 0)
     }
 }
@@ -247,14 +370,5 @@ struct SessionListHeader: View {
     var body: some View {
         Text(verbatim: title).boardFont(14).foregroundStyle(ZerosColor.secondary).textCase(nil)
             .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-private extension View {
-    /// A row of a grouped list without its card.
-    func bareRow() -> some View {
-        listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
     }
 }

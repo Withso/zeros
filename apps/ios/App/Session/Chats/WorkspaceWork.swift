@@ -33,7 +33,8 @@ final class WorkspaceWork {
     var useEnded: CloudWakesOnUse?
 
     init(workspace: ChatCacheKey.Workspace, transport: any ShellTransport, now: @escaping () -> Date, saved: SavedCopy?, saves: SerialSaves,
-         document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
+         document: @escaping () -> CloudWorkspaceDocument?, mayReadGit: @escaping () -> Bool,
+         ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
         self.workspace = workspace
         let all = document()?.repositories ?? []
         let names: [String?] = all.count > 1 ? all.map(\.repository) : [nil]
@@ -44,26 +45,31 @@ final class WorkspaceWork {
                 return row.repositories?.first { $0.repository == name }?.github
             }
         }
-        changes = ChangesWork(workspaceID: workspace.workspaceID, saved: saved, saves: saves, document: document, ask: ask)
+        changes = ChangesWork(workspaceID: workspace.workspaceID, saved: saved, saves: saves,
+                              document: { mayReadGit() ? document() : nil }, ask: ask)
         setup = SetupWork(workspaceID: workspace.workspaceID, saved: saved, document: document, ask: ask)
         for pull in pulls { pull.changes = changes }
     }
 
+    /// The one whose next step counts most, for the line above the message field.
+    var pull: PullRequestWork? { orderedPulls.first }
+
+    /// Stable sorting keeps the workspace's own order for repositories with the same priority.
+    var orderedPulls: [PullRequestWork] {
+        func weight(_ pull: PullRequestWork) -> Int { Self.priority(pull.stage, newWork: pull.newWork) }
+        return pulls.sorted { weight($0) > weight($1) }
+    }
+
     static func priority(_ stage: PullRequestStage?, newWork: Bool) -> Int {
         switch stage {
-        case .conflicts: 6
-        case .failed, .notMergeable: 5
+        case .conflicts: 7
+        case .failed, .notMergeable: 6
+        case .closed: 5
         case .ready: 4
         case .merged: newWork ? 2 : 1
-        case .closed: 1
         case nil: 0
         default: 3
         }
-    }
-
-    var pull: PullRequestWork? {
-        func weight(_ pull: PullRequestWork) -> Int { Self.priority(pull.stage, newWork: pull.newWork) }
-        return pulls.enumerated().max { (weight($0.element), -$0.offset) < (weight($1.element), -$1.offset) }?.element
     }
 
     /// Shows for a while that a chat was closed.
@@ -84,7 +90,7 @@ nonisolated enum WorkspaceQuestion: Equatable, Identifiable, Sendable {
     /// The agent works in it, and closing stops it.
     case close(WorkspaceChat)
     /// The pull request's repository, in a workspace with several.
-    case merge(repository: String?)
+    case merge(repository: String?, revision: ReviewRevision? = nil)
     case archive
 
     var id: String {

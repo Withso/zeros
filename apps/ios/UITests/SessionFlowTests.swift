@@ -699,7 +699,7 @@ final class SessionFlowTests: SessionLaunchCase {
         let app = try open("Long session", in: Self.own, "-fixture-pull", "draft", "-fixture-opening-long")
         let pill = app.buttons["session-pull-request"], jump = app.buttons["jump-latest"]
         XCTAssertTrue(pill.waitForExistence(timeout: 15))
-        XCTAssertTrue(eventually(10) { pill.value as? String == "180 lines added, 3 lines removed" })
+        XCTAssertTrue(eventually(10) { pill.value as? String == "149 lines added, 105 lines removed" })
         XCTAssertTrue(words(app, "You said: Notebook entry 503").waitForExistence(timeout: 15))
         waitUntilStill(pill)
         XCTAssertFalse(app.buttons["session-pull-request-step"].exists)
@@ -738,12 +738,24 @@ final class SessionFlowTests: SessionLaunchCase {
     }
 
     @MainActor func testMergedStatusNeverBorrowsTheOldDiff() throws {
-        let app = try open("Planning session", in: Self.own, "-fixture-pull", "later")
-        let status = app.buttons["session-pull-request"]
-        XCTAssertTrue(eventually(15) { status.exists && status.label.hasPrefix("Merged") })
-        XCTAssertFalse((status.value as? String ?? "").contains("180"))
-        XCTAssertFalse(app.buttons["session-pull-request-step"].exists)
-        shoot(app, "dock-merged", settled: status)
+        for scenario in ["later", "merged"] {
+            let app = try open("Planning session", in: Self.own, "-fixture-pull", scenario)
+            let status = app.buttons["session-pull-request"]
+            XCTAssertTrue(eventually(15) { status.exists && status.label == "Merged, number 12" })
+            let expected = scenario == "later" ? "20 lines added, 4 lines removed" : ""
+            XCTAssertTrue(eventually { (status.value as? String ?? "") == expected })
+            XCTAssertFalse(app.buttons["session-pull-request-step"].exists)
+            shoot(app, scenario == "later" ? "dock-merged" : "dock-merged-no-changes", settled: status)
+            press(status)
+            XCTAssertTrue(app.navigationBars["Workspace status"].waitForExistence(timeout: 5))
+            let state = element(app, "pull-request-state")
+            XCTAssertTrue(state.waitForExistence(timeout: 5))
+            let spoken = state.label + " " + (state.value as? String ?? "")
+            XCTAssertEqual(spoken.contains("new changes"), scenario == "later")
+            press(app.buttons["Close"].firstMatch)
+            XCTAssertTrue(eventually { status.isHittable && (status.value as? String ?? "") == expected })
+            app.terminate()
+        }
     }
 
     @MainActor func testSleepingWorkspaceStatusAtLargestText() throws {

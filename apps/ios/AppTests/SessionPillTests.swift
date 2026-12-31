@@ -43,8 +43,11 @@ import ZerosCore
     }
 
     @Test func conflictWinsAcrossRepositoriesRegardlessOfOrder() {
-        let stages: [PullRequestStage] = [.merged, .draft, .ready(allowed: true), .failed(1), .conflicts]
+        let stages: [PullRequestStage] = [.merged, .open, .ready(allowed: true), .closed, .failed(1), .conflicts]
         let scores = stages.map { WorkspaceWork.priority($0, newWork: false) }
         #expect(scores.sorted() == scores && Set(scores).count == stages.count)
+        #expect(WorkspaceWork.priority(.draft, newWork: false) == WorkspaceWork.priority(.open, newWork: false))
+        #expect(WorkspaceWork.priority(.closed, newWork: false) < WorkspaceWork.priority(.notMergeable, newWork: false))
+        #expect(WorkspaceWork.priority(.merged, newWork: true) < WorkspaceWork.priority(.open, newWork: false))
     }
 }

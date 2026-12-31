@@ -107,10 +107,12 @@ final class SessionDockFlowTests: SessionLaunchCase {
         XCTAssertTrue(eventually(15) { status.exists && status.label.contains("12") && status.label.hasPrefix("Draft") })
         XCTAssertTrue(wake.waitForExistence(timeout: 5))
         XCTAssertEqual(wake.label, "Wake workspace")
+        XCTAssertTrue(eventually { status.value as? String == "149 lines added, 105 lines removed" })
         checkPair(app, wake, status)
         XCTAssertGreaterThan(wake.frame.width, 135, "Wake workspace fits beside the draft")
         shoot(app, "dock-wake-draft", settled: status)
         press(status)
+        XCTAssertTrue(app.navigationBars["Workspace status"].waitForExistence(timeout: 5))
         XCTAssertTrue(element(app, "pull-request-state").waitForExistence(timeout: 10))
         press(app.buttons["Close"].firstMatch)
         XCTAssertTrue(wake.waitForExistence(timeout: 5))
@@ -122,7 +124,8 @@ final class SessionDockFlowTests: SessionLaunchCase {
                            "-fixture-dock-lines", "-fixture-stop-cancelled", "-fixture-dock-question")
         let agents = app.buttons["background-head"], files = app.buttons["session-pull-request"], queue = app.buttons["queue-card"]
         XCTAssertTrue(eventually(15) { files.exists && files.label == "4 changed files" && agents.exists })
-        say("Run the notebook tests", app)
+        let request = "Run the notebook tests"
+        say(request, app)
         XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
         let messages = ["Update the examples", "Check the links", "Write a short summary"]
         say(messages[0], app)
@@ -136,7 +139,14 @@ final class SessionDockFlowTests: SessionLaunchCase {
         say(messages[2], app)
         XCTAssertTrue(eventually { queue.label == "3 queued messages" })
         closeDockKeyboard(app)
+        // Dismissing the keyboard can also scroll back through the answer.
+        let jump = app.buttons["jump-latest"]
+        if jump.waitForExistence(timeout: 1) { press(jump) }
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 5))
+        let latest = message(app, request)
+        XCTAssertTrue(eventually { latest.isShown })
         checkPair(app, agents, queue)
+        XCTAssertLessThanOrEqual(latest.frame.maxY, queue.frame.minY)
         XCTAssertEqual(agents.label, "2 background agents")
         XCTAssertFalse(files.exists)
         shoot(app, "dock-agents-queued", settled: agents)

@@ -7,6 +7,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import build.zeros.android.share.ShareIn
 import build.zeros.android.share.ShareOver
+import build.zeros.android.waitingDrafts
 import build.zeros.cloud.AccountStore
 import build.zeros.composer.Composers
 import build.zeros.core.auth.AccountKey
@@ -18,9 +19,8 @@ import build.zeros.core.auth.SignOutScope
 import build.zeros.core.composer.Drafts
 import build.zeros.core.home.AccountHome
 import build.zeros.core.send.SavedSends
-import build.zeros.core.send.asDraft
-import build.zeros.core.send.unsent
 import build.zeros.home.AccountScreen
+import build.zeros.home.create.NewSessions
 import build.zeros.session.SessionFields
 import build.zeros.session.SessionScreen
 import kotlinx.coroutines.CoroutineDispatcher
@@ -76,6 +76,9 @@ internal class SamplePhone(
         Composers(
             context = context,
             resolver = resolver,
+            ears =
+                cloud.creation?.ears ?: build.zeros.composer.voice
+                    .PhoneEars(context),
             account = account,
             folder =
                 context.noBackupFilesDir.resolve("accounts/sample").apply {
@@ -86,8 +89,12 @@ internal class SamplePhone(
             savedDrafts = disk ?: store,
             savedReads = disk ?: store,
             scope = scope,
-            waiting = { queue.unsent(account)?.map { it.asDraft } },
+            waiting = { waitingDrafts(account, disk ?: store.creations, queue) },
         )
+    private val sessions =
+        cloud.creation?.let { setup ->
+            NewSessions(home, composers, disk ?: store.creations, scope, submit = setup.submit ?: { _, _, _ -> null })
+        }
     val fields = SessionFields(composers, home.place, scope)
 
     /** What stands in the message fields. */
@@ -100,11 +107,24 @@ internal class SamplePhone(
 
     @Composable
     fun Screen(onLeave: () -> Unit = {}) {
+        val windows = cloud.creation?.windows
+        if (windows == null) {
+            Content(onLeave)
+        } else {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.activity.compose.LocalActivityResultRegistryOwner provides windows,
+            ) { Content(onLeave) }
+        }
+    }
+
+    @Composable
+    private fun Content(onLeave: () -> Unit) {
         val state by session.state.collectAsState()
         val signedIn = state as? SignInState.SignedIn ?: return
         ShareOver(share, home, { fields.composers }, onLeave) {
             AccountScreen(
                 home = home,
+                sessions = sessions,
                 person = signedIn.me.user,
                 isSigningOut = false,
                 onSignOut = { scope.launch { session.signOut(SignOutScope.Current) } },

@@ -297,6 +297,47 @@ public actor AttachmentFiles {
         guard rename(source.path, target.path) == 0 else { throw AttachmentFilesError.failed }
     }
 
+    // New sessions have no workspace or chat yet. The extension keeps these files out of chat enumeration.
+    private func newSessionFolder(_ account: ChatCacheKey.Account, _ organizationID: String) throws -> URL {
+        try admit(account)
+        let organization = folder(account, organizationID: organizationID)
+        guard members[account]?.contains(organization) ?? true else { throw ChatCacheError.workspacePurged }
+        return organization.appending(path: "new-session", directoryHint: .isDirectory)
+    }
+
+    public func saveNewSessionFile(_ bytes: Data, id: String, account: ChatCacheKey.Account,
+                                   organizationID: String) throws {
+        guard Self.isID(id) else { throw AttachmentFilesError.failed }
+        let folder = try newSessionFolder(account, organizationID)
+        try prepare(folder, of: account)
+        try bytes.write(to: folder.appending(path: id + ".tile"), options: .atomic)
+    }
+
+    public func newSessionFile(_ id: String, account: ChatCacheKey.Account, organizationID: String) throws -> Data {
+        guard Self.isID(id) else { throw AttachmentFilesError.failed }
+        let folder = try newSessionFolder(account, organizationID)
+        let file = try AttachmentFile(folder.appending(path: id + ".tile"))
+        guard file.size <= AttachmentPolicy.maxBytes else { throw AttachmentFilesError.tooLarge }
+        return try file.read(at: 0, count: file.size)
+    }
+
+    public func pruneNewSessionFiles(keeping ids: Set<String>, account: ChatCacheKey.Account,
+                                     organizationID: String) throws {
+        let folder = try newSessionFolder(account, organizationID)
+        for url in try Self.contents(folder) where url.pathExtension == "tile" {
+            if !ids.contains(url.deletingPathExtension().lastPathComponent) { try Self.remove(url) }
+        }
+    }
+
+    /// Read and write in one turn on the file owner, preserving later typing and other files.
+    public func finishFirstUpload(_ upload: WaitingUpload, in chat: ChatCacheKey) throws {
+        let ids = Set(upload.items.map(\.id))
+        guard var field = try draft(chat), field.items.contains(where: { ids.contains($0.id) }) else { return }
+        field.items.removeAll { ids.contains($0.id) }
+        field.text = field.text.behind(upload.text) ?? field.text
+        try save(field, for: chat)
+    }
+
     // MARK: Folders
 
     // Account, organization, workspace and chat, one inside the other. Ids are hashed: a server's id never becomes a
