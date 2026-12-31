@@ -6,6 +6,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -138,16 +139,19 @@ class ScreenFlowTest : AboveFlow() {
         text(workspace.name).performClick()
         press("All chats")
         waitFor(hasText("Chats and messages…"))
-        waitFor(hasText(old.title) and hasStateDescription("Working"))
+        val working = hasText(old.title) and hasStateDescription("Working")
+        waitFor(working)
         save("session-138")
         assertTrue(bounds(old.title).top < bounds(chat.title).top)
-        compose.onNode(hasText(old.title) and hasText("now")).assertIsDisplayed()
+        compose.onNode(working).assertIsDisplayed().assertTextEquals(old.title)
         compose.runOnIdle { app.cloud.status(old, LiveState.Idle) }
         // The last message is a few seconds after the start, right at the two-hour boundary.
         val age = hasText("1 hour ago") or hasText("2 hours ago")
         waitFor(hasText(old.title) and age)
         assertTrue(bounds(chat.title).top < bounds(old.title).top)
+        compose.onNode(working).assertDoesNotExist()
         compose.onNode(hasText(old.title) and age).assertIsDisplayed()
+        save("chats-stopped")
     }
 
     @Test
