@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudV2Lifecycle, type CloudV2LifecycleDeps, type CloudV2LifecycleWorkspace } from "./lifecycle.js";
+import { CloudV2StartQueue } from "./start-queue.js";
 import type { CloudV2SweepDue } from "./sweep-probe.js";
 
 const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false, bases: false, sharedBase: false, leases: false, heal: false,
@@ -65,6 +66,22 @@ describe("lifecycle sweep gate", () => {
     try {
       await vi.advanceTimersByTimeAsync(2_000);
       expect(f.counts()).toEqual({ probe: 0, ...FULL });
+    } finally { await stop(); }
+  });
+
+  it("still claims while a start waits for a place at Boat, which writes down who came since", async () => {
+    vi.useFakeTimers();
+    const queue = new CloudV2StartQueue();
+    const f = setup(async () => NONE, [], () => null, { startQueue: queue });
+    const stop = f.lifecycle.start();
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      queue.refused({ id: "w", updatedAt: "now" }, Date.now(), 60 * 60_000);
+      const before = f.store.claimPending.mock.calls.length;
+      f.lifecycle.notice();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(f.store.claimPending.mock.calls.slice(before).map(call => (call as unknown[])[4])).toContainEqual({ starts: 0, served: [] });
+      expect(f.store.idleSince).toHaveBeenCalledTimes(1);
     } finally { await stop(); }
   });
 
