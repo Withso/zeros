@@ -738,8 +738,17 @@ private extension SessionSampleTransport {
         #expect(SessionDiffWords.spoken(lead[0].lines[2]) == "Line 26, removed, let waiting: Bool")
     }
 
-    @Test func theAnswerShowsWhatItsTurnChanged() async throws {
-        let model = try await opened("changes"), files = model.turnChanges
+    private func recordedFiles(_ model: SessionModel) async throws -> [TurnChange] {
+        let source = try #require(SessionPageSource(model, model.chat))
+        let page = await SessionPageMaker().make(source.snapshot, source.inputs)
+        let files = try #require(page.changes.values.first?.files)
+        #expect(files == model.page?.changes)
+        return files
+    }
+
+    @Test func theStepsShowWhatTheirTurnChanged() async throws {
+        let model = try await opened("changes")
+        let files = try await recordedFiles(model)
         #expect(files.map(\.file).prefix(3) == ["ActivityLead.swift", "PuzzleGlyph.swift", "DesignGallery.swift"] && files.count == 4)
         #expect(files.reduce(0) { $0 + $1.added } == 149 && files.reduce(0) { $0 + $1.removed } == 105)
         #expect(SessionChangeWords.spoken(try #require(files.first).changed) == "ActivityLead.swift, changed, 6 lines added, 2 removed")
@@ -754,7 +763,8 @@ private extension SessionSampleTransport {
         #expect(model.isAsleep)
         await read(model)
         #expect(model.work.changes.asleep && model.work.changes.list.value == nil)
-        #expect(model.turnChanges.count == 4 && model.changedFiles == nil && model.pullRequestFace == nil)
+        let recorded = try await recordedFiles(model)
+        #expect(recorded.count == 4 && model.changedFiles == nil && model.pullRequestFace == nil)
         #expect(await model.wake())
         await model.work.changes.load(again: true)
         #expect(!model.isAsleep && model.work.changes.list.value?.files.count == 4)
@@ -768,7 +778,8 @@ private extension SessionSampleTransport {
         sample.answers["git.status"] = ["untracked": ["c"]]
         let awake = try await opened(sample, cache: cache)
         await read(awake)
-        #expect(awake.changedFiles == 3 && awake.turnChanges.count == 1)
+        let first = try await recordedFiles(awake)
+        #expect(awake.changedFiles == 3 && first.count == 1)
         await awake.workspaces.savesSettled()
         awake.scope.invalidate()
 
@@ -779,7 +790,8 @@ private extension SessionSampleTransport {
             throw WorkspaceRequestFailure.asleep
         }
         await read(asleep)
-        #expect(asleep.work.changes.list.value == nil && asleep.turnChanges.count == 1)
+        let restored = try await recordedFiles(asleep)
+        #expect(asleep.work.changes.list.value == nil && restored.count == 1)
         #expect(asleep.changedFiles == 3 && asleep.pullRequestFace?.words == "3 changed files")
         asleep.scope.invalidate()
 

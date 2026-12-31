@@ -11,21 +11,24 @@ nonisolated struct SessionTimelineRow: Identifiable, Equatable, Sendable {
     /// What an answer took, for its details.
     var turn: SessionTurn?
     /// The files its turn changed.
-    var changes: [TurnChange] = []
+    var changes: SessionTurnFiles?
+    var showsFooter = false
 
     var id: String { item.id }
 
     /// The chat's rows and, after them, your messages that it doesn't have yet. A message keeps its id on the way into
     /// the chat, so its bubble stays the same one. `files`: what this iPhone sent along, which it can show at once.
     /// `above`: helpers that stand over the message field while they go on. The chat has their card once they are done.
-    /// `changes`: the files of the last turn, which stand under its answer.
-    static func all(_ items: [SessionItem], turns: [String: SessionTurn] = [:], changes: [TurnChange] = [], outgoing: [OutgoingMessage],
+    static func all(_ items: [SessionItem], turns: [String: SessionTurn] = [:], changes: [String: SessionTurnFiles] = [:], outgoing: [OutgoingMessage],
                     files: [String: [SessionAttachment]] = [:], stopped: [String: String] = [:],
                     above: Set<String> = []) -> [SessionTimelineRow] {
-        var rows = (above.isEmpty ? items : items.compactMap { $0.without(above) }).map { item -> SessionTimelineRow in
+        var rows = (above.isEmpty ? items : items.compactMap { $0.without(above) }).compactMap { item -> SessionTimelineRow? in
             var row = SessionTimelineRow(item: item)
             if !stopped.isEmpty { row.stopped = stopped[item.id] }
             switch item {
+            case .work(let work):
+                row.changes = changes[work.id]
+                if work.steps.isEmpty && row.changes == nil { return nil }
             case .words(let words) where words.isAnswer:
                 row.turn = words.turn.flatMap { turns[$0] }
             case .message(let message) where !files.isEmpty:
@@ -34,8 +37,8 @@ nonisolated struct SessionTimelineRow: Identifiable, Equatable, Sendable {
             }
             return row
         }
-        if !changes.isEmpty, let answer = rows.lastIndex(where: { if case .words(let words) = $0.item { words.isAnswer } else { false } }) {
-            rows[answer].changes = changes
+        if let answer = rows.lastIndex(where: { if case .words(let words) = $0.item { words.isAnswer } else { false } }) {
+            rows[answer].showsFooter = true
         }
         guard !outgoing.isEmpty else { return rows }
         let ids = Set(items.map(\.id))
