@@ -564,7 +564,7 @@ class ChangesPullRequestTest {
             phone.answer("git.log", """{"commits":[{"parents":["original"]}]}""")
             changes.refresh()
             assertTrue(changes.state.value.offersPullRequest)
-            assertEquals("original", phone.fields.last().text("base"))
+            assertEquals("original", phone.fields.last { it.text("base") != null }.text("base"))
             phone.change { copy(github = pullRequest(413)) }
             assertFalse(changes.state.value.offersPullRequest)
         }

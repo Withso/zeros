@@ -255,10 +255,10 @@ public fun PullRequestPage(
                                 StatusButton(
                                     stringResource(R.string.workspace_details_archive),
                                     onArchive,
-                                    quiet = offer,
+                                    quiet = offer || changes?.isAskingForPullRequest == true,
                                 )
                             }
-                            PullBottom(
+                            if (pull.standing != PullRequestStanding.Draft) PullBottom(
                                 pull,
                                 state.isMerging,
                                 state.mergeFailure,
@@ -285,7 +285,7 @@ public fun PullRequestPage(
                 }
             }
         }
-        if (pull != null) {
+        if (ways != null) {
         ZerosMenu(
             page = if (isMenuShown) Unit else null,
             name = { stringResource(R.string.workspace_pull_merge_more) },
@@ -293,18 +293,17 @@ public fun PullRequestPage(
             anchor = anchor,
             hasChecks = { false },
         ) {
-            for (method in ways?.others.orEmpty()) {
+            for (method in ways.others) {
                 ZerosMenuItem(
                     text = stringResource(method.words),
                     onClick = {
                         isMenuOpen = false
-                        if (ways != null) question = MergeQuestion(pull, method, ways.revision, isNamed = true)
+                        question = MergeQuestion(pull, method, ways.revision, isNamed = true)
                     },
                 )
             }
         }
 
-        CommentOver(active, reading, commentRows, actions::open)
         }
     }
     question?.let { asks ->
@@ -345,6 +344,7 @@ internal fun StatusButton(
             text,
             onClick,
             modifier,
+            busy = busy,
             height = 40.dp,
         )
     } else {

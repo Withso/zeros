@@ -175,7 +175,7 @@ internal fun StateRow(
             }
 
             PullStatus.Open -> {
-                stringResource(R.string.chat_text_open_picture)
+                stringResource(R.string.status_open)
             }
 
             PullStatus.Merged -> {

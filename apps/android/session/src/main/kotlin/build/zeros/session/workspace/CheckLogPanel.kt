@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -98,10 +97,12 @@ private fun Log(
         }
 
         log is CheckLog.Lines && log.lines.isNotEmpty() -> {
-            val list = rememberLazyListState(initialFirstVisibleItemIndex = if (failed) log.lines.lastIndex else 0)
             val height = LocalWindowInfo.current.containerDpSize.height * MOST_HEIGHT
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = height), list) {
-                items(log.lines) { Text(it.text.withShortWords(), color = it.tone.color, style = LogText) }
+            // Keep the last failure visible even when a font change makes lines wrap again.
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = height), reverseLayout = failed) {
+                items(if (failed) log.lines.asReversed() else log.lines) {
+                    Text(it.text.withShortWords(), color = it.tone.color, style = LogText)
+                }
             }
         }
 

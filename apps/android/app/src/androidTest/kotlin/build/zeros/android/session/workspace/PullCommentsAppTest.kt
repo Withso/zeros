@@ -336,9 +336,11 @@ class PullCommentsAppTest {
         val picked = workspace.chats[1]
         tap(picked.title)
         waitFor("Added to chat")
-        compose.pressBack()
-        compose.pressBack()
-        waitFor("zeros · ${picked.title}")
+        save("activity-other-chat")
+        // The new session opens with the workspace overview above it.
+        compose.onNodeWithText("Workspace status").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Close").performClick()
+        compose.onNodeWithText("zeros · ${picked.title}").assertIsDisplayed()
         compose.onNode(hasContentDescription(PLACE, substring = true)).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextInput("read this")
         compose.onNodeWithContentDescription("Send").performClick()
@@ -577,7 +579,8 @@ class PullCommentsAppTest {
         val edited = JsonObject(messages.first().jsonObject + ("body" to JsonPrimitive("the newer words")))
         pull.threads[0] = JsonObject(row + ("comments" to JsonArray(listOf(edited) + messages.drop(1))))
         tile.performClick()
-        waitFor(LAST)
+        save("activity-attached-thread")
+        compose.onNodeWithText(LAST).assertIsDisplayed()
         assertSavedWords()
     }
 
