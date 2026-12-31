@@ -352,13 +352,17 @@ class AnswerFlowTest : AboveFlow() {
         assertEquals("How about this?", prompt.shown)
     }
 
+    private fun choosePlan() {
+        press("Opus 5.6")
+        press("Full access")
+        press("Plan, Reads and plans, changes nothing")
+    }
+
     @Test
     fun aSideChatCanBranchAgainWithoutRepeatingTheEarlierHandoff() {
         open()
         field.performClick()
-        waitFor(hasText("Full access"))
-        compose.onNodeWithText("Full access").performClick()
-        compose.onAllNodesWithText("Reads and plans, changes nothing", useUnmergedTree = true).onFirst().performClick()
+        choosePlan()
         app.closeKeyboard()
         hold("Cycle:")
         press("Side chat from here")
@@ -600,9 +604,7 @@ class AnswerFlowTest : AboveFlow() {
     fun bothOfflineQuestionsKeepPlan() {
         open()
         field.performClick()
-        waitFor(hasText("Full access"))
-        compose.onNodeWithText("Full access").performClick()
-        compose.onAllNodesWithText("Reads and plans, changes nothing", useUnmergedTree = true).onFirst().performClick()
+        choosePlan()
         app.closeKeyboard()
         branch()
         compose.runOnIdle { app.cloud.isOnline = false }
@@ -780,9 +782,7 @@ class AnswerFlowTest : AboveFlow() {
         press("Edit and send again")
         field.performTextReplacement("Revision of the first turn")
         field.performClick()
-        waitFor(hasText("Full access"))
-        compose.onNodeWithText("Full access").performClick()
-        compose.onAllNodesWithText("Reads and plans, changes nothing", useUnmergedTree = true).onFirst().performClick()
+        choosePlan()
         waitFor(hasText("Plan"))
         app.closeKeyboard()
         compose.mainClock.advanceTimeBy(1500)
@@ -1009,7 +1009,8 @@ class AnswerFlowTest : AboveFlow() {
         val quote = compose.onNodeWithText("Quote from this chat").getUnclippedBoundsInRoot()
         assertTrue("Both lines must fit inside the tile", quote.bottom - quote.top > 64.dp)
         compose.onNodeWithText("Full access").assertIsNotDisplayed()
-        press("Add photos or files")
+        press("Opus 5.6")
+        compose.onNodeWithText("Full access").performScrollTo().performClick()
         val mode = hasText("Full access") and hasAnySibling(hasText("Changes files and runs commands"))
         compose
             .onNode(mode, useUnmergedTree = true)
@@ -1028,9 +1029,7 @@ class AnswerFlowTest : AboveFlow() {
     fun editingOnlyTheWordingKeepsTheModeChosenWhenSent() {
         open()
         field.performClick()
-        waitFor(hasText("Full access"))
-        compose.onNodeWithText("Full access").performClick()
-        compose.onAllNodesWithText("Reads and plans, changes nothing", useUnmergedTree = true).onFirst().performClick()
+        choosePlan()
         app.closeKeyboard()
         branch()
         compose.runOnIdle { app.cloud.isOnline = false }

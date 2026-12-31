@@ -45,8 +45,8 @@ internal fun FieldLayout(
     hasStop: Boolean,
     /** Whether [send] is there at rest, too. */
     isSendAtRest: Boolean,
-    /** Whether the row has no room for the mode. */
-    onNarrow: (Boolean) -> Unit,
+    showMicrophone: Boolean,
+    showSend: Boolean,
     head: @Composable () -> Unit,
     tiles: @Composable () -> Unit,
     words: @Composable () -> Unit,
@@ -54,8 +54,7 @@ internal fun FieldLayout(
     restLine: @Composable () -> Unit,
     grow: @Composable () -> Unit,
     plus: @Composable () -> Unit,
-    agent: @Composable () -> Unit,
-    mode: @Composable () -> Unit,
+    controls: @Composable () -> Unit,
     microphone: @Composable () -> Unit,
     stop: @Composable () -> Unit,
     send: @Composable () -> Unit,
@@ -69,8 +68,7 @@ internal fun FieldLayout(
             restLine,
             grow,
             plus,
-            agent,
-            mode,
+            controls,
             microphone,
             stop,
             send,
@@ -87,12 +85,13 @@ internal fun FieldLayout(
         val all = found.map { it.single() }
         val open = way.open()
         val (headPart, tilesPart, wordsPart, linePart, growPart) = all
-        val (plusPart, agentPart, modePart, micPart, stopPart) = all.drop(PARTS_ABOVE)
-        val sendPart = all.last()
+        val (plusPart, controlsPart, micPart, stopPart, sendPart) = all.drop(PARTS_ABOVE)
         val edge = 1.dp.roundToPx()
         val width = room.maxWidth - 2 * edge
         val free = Constraints(maxWidth = width)
-        val buttons = Buttons(this, open, hasStop, isSendAtRest)
+
+        fun buttonsAt(progress: Float) = Buttons(this, progress, hasStop, isSendAtRest, showMicrophone, showSend)
+        val buttons = buttonsAt(open)
         val plusPlace = plusPart.measure(buttons.of(buttons.plus))
         val micPlace = micPart.measure(buttons.of(buttons.microphone))
         val stopPlace = stopPart.measure(buttons.of(buttons.stop))
@@ -101,7 +100,7 @@ internal fun FieldLayout(
         val line = 24.sp.roundToPx()
         val restHeight = maxOf(48.dp.roundToPx(), line + 2 * PADDING.roundToPx())
         val restStart = edge + Buttons.PLUS_AT_REST.roundToPx()
-        val restRoom = maxOf(width - Buttons.PLUS_AT_REST.roundToPx() - Buttons(this, 0f, hasStop, isSendAtRest).end, 0)
+        val restRoom = maxOf(width - Buttons.PLUS_AT_REST.roundToPx() - buttonsAt(0f).end, 0)
         val linePlace = linePart.measure(Constraints.fixed(restRoom, line))
 
         /** From the end, one after the other. */
@@ -134,17 +133,13 @@ internal fun FieldLayout(
 
         val top = listOf(headPart, tilesPart).map { it.measure(free) }
         val growPlace = growPart.measure(free)
-        val rowRoom = width - Buttons.PLUS_OPEN.roundToPx() - Buttons(this, 1f, hasStop, isSendAtRest).end
-        val modeWidth = modePart.maxIntrinsicWidth(Constraints.Infinity)
-        val isNarrow = agentPart.maxIntrinsicWidth(Constraints.Infinity) + modeWidth > rowRoom
-        onNarrow(isNarrow && modeWidth > 0)
-        val modePlace = if (isNarrow) null else modePart.measure(free)
-        val agentPlace = agentPart.measure(Constraints(maxWidth = maxOf(rowRoom - (modePlace?.width ?: 0), 0)))
+        val rowRoom = width - Buttons.PLUS_OPEN.roundToPx() - buttonsAt(1f).end
+        val controlsPlace = controlsPart.measure(Constraints(maxWidth = maxOf(rowRoom, 0)))
         // Larger words keep the room above and below them, and the buttons keep their size.
         val rowHeight =
             maxOf(
                 48.dp.roundToPx(),
-                agentPlace.height,
+                controlsPlace.height,
                 ZerosType.small.lineHeight.roundToPx() + 2 * PADDING.roundToPx(),
             )
 
@@ -195,11 +190,10 @@ internal fun FieldLayout(
             if (open < 1f) linePlace.placeRelativeWithLayer(textStart, textTop) { alpha = 1 - open }
 
             plusPlace.placeRelative(edge, middle - plusPlace.height / 2)
-            var x = edge + Buttons.PLUS_OPEN.roundToPx()
-            for (part in listOfNotNull(agentPlace, modePlace)) {
-                part.placeRelativeWithLayer(x, middle - part.height / 2) { alpha = late }
-                x += part.width
-            }
+            controlsPlace.placeRelativeWithLayer(
+                edge + Buttons.PLUS_OPEN.roundToPx(),
+                middle - controlsPlace.height / 2,
+            ) { alpha = late }
             placeEnd(middle, if (isSendAtRest) 1f else late)
         }
     }
@@ -211,11 +205,13 @@ private class Buttons(
     private val open: Float,
     hasStop: Boolean,
     isSendAtRest: Boolean,
+    showMicrophone: Boolean,
+    showSend: Boolean,
 ) {
     val plus = between(PLUS_AT_REST, PLUS_OPEN)
-    val microphone = between(44.dp, 40.dp)
+    val microphone = if (showMicrophone) between(44.dp, 40.dp) else 0
     val stop = if (hasStop) between(44.dp, 42.dp) else 0
-    val send = between(if (isSendAtRest) SEND else 0.dp, SEND)
+    val send = if (showSend) between(if (isSendAtRest) SEND else 0.dp, SEND) else 0
 
     /** The microphone alone leaves 2 more. */
     val behind = between(if (isSendAtRest) 0.dp else 2.dp, 0.dp)

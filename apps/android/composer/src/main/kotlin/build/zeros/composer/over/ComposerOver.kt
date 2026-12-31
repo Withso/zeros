@@ -57,7 +57,7 @@ public fun ComposerOver(
         }
     // Such as with a message that waited for its files and went.
     LaunchedEffect(isGone) { if (isGone) state.over = null }
-    PlusMenu(look, state, actions, windows)
+    PlusMenu(state, actions, windows)
     AgentMenu(look.agent, state, actions)
     ModeMenu(look.agent, state, actions)
     TileMenu(look, state, actions)
@@ -117,7 +117,6 @@ private fun AskForNotice() {
 /** The first three bring something from the phone. The last three are the same as typing @, # and /. */
 @Composable
 private fun PlusMenu(
-    look: ComposerLook,
     state: ComposerState,
     actions: ComposerActions,
     windows: IntakeWindows,
@@ -178,10 +177,6 @@ private fun PlusMenu(
             { type("/") },
             icon = R.drawable.ic_composer_book,
         )
-        if (state.isModeInMenu && look.agent.choice != null) {
-            ZerosMenuLine()
-            ModeRows(look.agent, state, actions)
-        }
     }
 }
 

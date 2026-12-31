@@ -49,20 +49,32 @@ import build.zeros.design.ZerosType
 import build.zeros.design.zerosMenuButton
 import build.zeros.design.R as DesignR
 
-/** The model with its effort. It opens the menu of both. */
 @Composable
-internal fun AgentButton(
+internal fun AgentControls(
     agent: AgentLook,
     state: ComposerState,
 ) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        AgentButton(agent, state, Modifier.weight(1f, fill = false))
+        if (agent.choice?.isPlan == true) PlanButton(state)
+    }
+}
+
+@Composable
+private fun AgentButton(
+    agent: AgentLook,
+    state: ComposerState,
+    modifier: Modifier,
+) {
     val name =
         agent.unavailable?.let { AgentNames.agent(it) }
-            ?: AgentNames.button(agent.choice, agent.offered.options) ?: stringResource(R.string.composer_no_agent)
+            ?: agent.choice?.let { AgentNames.model(it, agent.offered.options) }
+            ?: stringResource(R.string.composer_no_agent)
     ChoiceButton(
         text = name,
         label = stringResource(R.string.composer_agent_label),
         onClick = { state.over = if (agent.unavailable != null) Over.Agent(AgentPage.Agents) else Over.Agent() },
-        modifier = Modifier.zerosMenuButton(state.agentMenu),
+        modifier = modifier.zerosMenuButton(state.agentMenu),
         end = {
             if (agent.choice?.speed?.isOn == true || agent.isFast == true) {
                 Icon(
@@ -76,23 +88,16 @@ internal fun AgentButton(
     )
 }
 
-/** Plan is white with its sign, so a person sees before sending that nothing will be changed. */
 @Composable
-internal fun ModeButton(
-    agent: AgentLook,
-    state: ComposerState,
-) {
-    val isPlan = agent.choice?.isPlan == true
+private fun PlanButton(state: ComposerState) {
     ChoiceButton(
-        text = stringResource(if (isPlan) R.string.composer_plan else R.string.composer_full_access),
+        text = stringResource(R.string.composer_plan),
         label = stringResource(R.string.composer_mode_label),
         onClick = { state.over = Over.Mode },
         modifier = Modifier.zerosMenuButton(state.modeMenu),
-        color = if (isPlan) ZerosColors.fg1 else ZerosColors.fg2,
+        color = ZerosColors.fg1,
         start = {
-            if (isPlan) {
-                Icon(painterResource(R.drawable.ic_composer_plan), null, Modifier.size(15.dp), ZerosColors.fg1)
-            }
+            Icon(painterResource(R.drawable.ic_composer_plan), null, Modifier.size(15.dp), ZerosColors.fg1)
         },
     )
 }

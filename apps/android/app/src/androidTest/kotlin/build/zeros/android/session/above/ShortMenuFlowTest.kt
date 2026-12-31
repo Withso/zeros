@@ -88,7 +88,7 @@ class ShortMenuFlowTest : AboveFlow() {
     @Test
     fun modelActionsScrollAboveTheKeyboard() {
         begin()
-        compose.onNodeWithText("Opus 5.6 High").performClick()
-        checkMenu("model", "Claude Code", "Effort")
+        compose.onNodeWithText("Opus 5.6").performClick()
+        checkMenu("model", "Claude Code", "Effort", "Full access")
     }
 }
