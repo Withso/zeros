@@ -13,14 +13,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import build.zeros.core.changes.Comparison
 import build.zeros.core.changes.FileChange
+import build.zeros.core.changes.Wakefulness
 import build.zeros.core.changes.checkout
+import build.zeros.core.home.Connection
 import build.zeros.core.home.OpenWorkspace
 import build.zeros.core.known
 import build.zeros.core.pulls.CheckLog
 import build.zeros.core.pulls.ConflictFiles
 import build.zeros.core.pulls.MergeMethod
 import build.zeros.core.pulls.PullRequestCheck
+import build.zeros.core.pulls.PullRequestFailure
 import build.zeros.core.pulls.PullRequestFix
 import build.zeros.core.pulls.PullRequestRevision
 import build.zeros.core.pulls.pullRequestPlace
@@ -43,18 +47,44 @@ import build.zeros.core.pulls.PullRequestPage as CorePullRequestPage
 public fun WorkspaceDesk.Over() {
     val pages = opened.pages
     val top = pages.lastOrNull()
-    ZerosBack(
-        current = Layer(top),
-        behind = if (top == null) null else Layer(pages.getOrNull(pages.size - 2)),
-        onBack = ::closePage,
-        isEnabled = opened.menu == null && opened.sheet == null,
-        isMoving = true,
-    ) { layer ->
-        // Nothing stands for the session, which shows through.
-        layer.page?.let {
-            // What isn't a button here must not reach the session below.
-            Box(Modifier.fillMaxSize().pointerInput(Unit) {}) { Page(it) }
+    val status = top == DeskPage.PullRequest || top == DeskPage.Changes
+    val pagesContent = @Composable {
+        ZerosBack(
+            current = Layer(top),
+            behind = if (top == null) null else Layer(pages.getOrNull(pages.size - 2)),
+            onBack = ::closePage,
+            isEnabled = opened.menu == null && opened.sheet == null,
+            isMoving = !status,
+        ) { layer ->
+            // Nothing stands for the session, which shows through.
+            layer.page?.let {
+                // What isn't a button here must not reach the session below.
+                Box(Modifier.pointerInput(Unit) {}) { Page(it) }
+            }
         }
+    }
+    if (status) {
+        val changes =
+            around
+                ?.changes
+                ?.state
+                ?.collectAsState()
+                ?.value
+        val pagesByRepo =
+            around
+                ?.pullRequests
+                ?.collectAsState()
+                ?.value
+                .orEmpty()
+        val page = pagesByRepo[visit.repository?.lowercase()] ?: pagesByRepo.values.firstOrNull()
+        val state = page?.state?.collectAsState()?.value
+        val compact =
+            top == DeskPage.PullRequest && pagesByRepo.size == 1 &&
+                state?.failure == PullRequestFailure.NotFound && changes?.files != null &&
+                !isLargeType()
+        StatusSheet(::closeAll, compact = compact, expanded = top == DeskPage.Changes) { pagesContent() }
+    } else {
+        pagesContent()
     }
     Menus()
     Sheets()
@@ -133,10 +163,23 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
             around.changes.latest(current.address.chatId, transcript)
         }
     }
+    val changes by around.changes.state.collectAsState()
+    if (review != null && changes.wakefulness == Wakefulness.Asleep &&
+        changes.comparison == Comparison.WholeBranch && changes.file == null &&
+        (DeskPage.PullRequest in opened.pages || changes.files == null)
+    ) {
+        val state by review.state.collectAsState()
+        if (state.pull != null && !state.isViewOnly) {
+            val start = if (rights?.mayStart == true && connection != Connection.Offline) around.sleep::start else null
+            ReviewChanges(review, state.pull?.revision, textSize, start, ::closePage)
+            return
+        }
+    }
     ChangesScreen(
         opened = around,
         workspace = workspace,
         textSize = textSize,
+        fromReview = DeskPage.PullRequest in opened.pages,
         onCreatePullRequest = createPullRequest,
         onCopy = ::copy,
         onLink = ::browse,
@@ -165,6 +208,28 @@ private fun WorkspaceDesk.FollowChanges(
 @Composable
 private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
     val pages by around.pullRequests.collectAsState()
+    if (pages.size > 1 && (visit.repository == null || visit.fromOverview)) {
+        val back = {
+            visit.repository = null
+            visit.fromOverview = false
+        }
+        ZerosBack(
+            current = visit.repository != null,
+            behind = false.takeIf { visit.fromOverview },
+            onBack = back,
+        ) { detail ->
+            if (detail) Review(around, pages) else Repositories(around, pages)
+        }
+    } else {
+        Review(around, pages)
+    }
+}
+
+@Composable
+private fun WorkspaceDesk.Review(
+    around: OpenWorkspace,
+    pages: Map<String, CorePullRequestPage>,
+) {
     val repository = visit.repository
     val page = if (repository == null) pages.values.firstOrNull() else pages[repository.lowercase()]
     val link = opened.reviewLink
@@ -214,11 +279,28 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
         if (revision != null) {
             WhileStarted(page, revision, changes.wakefulness) { preview = page.conflicts(revision) }
         }
-        FollowChanges(around, repository = repository)
     }
+    if (!state.isViewOnly) FollowChanges(around, repository = repository)
+    val progress by around.details.state.collectAsState()
     PullRequestPage(
         state = state,
+        nested = visit.fromOverview,
         comments = comments,
+        changes = changes.takeIf { it.checkout?.repository.equals(repository ?: workspace?.repository, true) },
+        offline = connection == Connection.Offline,
+        onCreate = createPullRequest.takeIf { rights?.mayWrite == true },
+        onReady = page::markReady,
+        onArchive =
+            if (rights?.mayArchive == true && progress.running == null) {
+                (
+                    {
+                        workspace?.let { around.details.ask(DetailsChange.Archive, it) }
+                        closeAll()
+                    }
+                )
+            } else {
+                null
+            },
         actions = remember(this, page) { PageActions(this, page) },
         conflictingFiles = preview?.paths ?: conflicts,
         conflictsTruncated = preview?.truncated == true,
@@ -233,7 +315,14 @@ private class PageActions(
     private val desk: WorkspaceDesk,
     private val page: CorePullRequestPage,
 ) : PullRequestActions {
-    override fun back() = desk.closePage()
+    override fun back() {
+        if (desk.visit.fromOverview) {
+            desk.visit.repository = null
+            desk.visit.fromOverview = false
+        } else {
+            desk.closePage()
+        }
+    }
 
     override fun open(url: String) = desk.browse(url)
 
@@ -248,11 +337,21 @@ private class PageActions(
         saw: PullRequestRevision,
     ) = page.merge(method, saw)
 
-    override fun fix(fix: PullRequestFix) =
+    override fun fix(fix: PullRequestFix) {
+        val repository =
+            page.state.value.pull
+                ?.repository ?: return
+        val several =
+            desk.workspace
+                ?.repositories
+                .orEmpty()
+                .size > 1
         desk.give { around ->
-            val instructions = around.instructions
-            fix.job(instructions.resolveConflicts(), instructions.fixErrors())
+            val instructions = around.instructions.forRepository(repository)
+            val job = fix.job(instructions.resolveConflicts(), instructions.fixErrors())
+            if (several) job.copy(text = "Repository: $repository\n\n${job.text}") else job
         }
+    }
 
     /** The line about it stands below the messages. */
     override fun merged() = desk.closeAll()
@@ -316,6 +415,7 @@ private fun WorkspaceDesk.menuActions(room: Room?) =
         onNew = ::start,
         onMessages = if (requests.goTo == null) null else ({ open(DeskSheet.Messages) }),
         onChanges = if (rights?.isViewOnly == true) null else ({ openChanges() }),
+        onPullRequest = if (around != null) ::openWorkspaceStatus else null,
         onContext = requests.openContext,
         onTools = requests.openTools.takeIf { rights?.mayReadTools == true },
         onRename = { opened.renaming = room?.id },

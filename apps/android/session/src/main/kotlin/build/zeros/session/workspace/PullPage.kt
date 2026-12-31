@@ -5,18 +5,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -26,7 +21,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,11 +35,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import build.zeros.core.changes.ChangesState
 import build.zeros.core.pulls.CheckLog
+import build.zeros.core.pulls.CheckOutcome
 import build.zeros.core.pulls.ConflictFiles
 import build.zeros.core.pulls.MergeMethod
 import build.zeros.core.pulls.MergeOffer
@@ -56,6 +51,8 @@ import build.zeros.core.pulls.PullRequestFix
 import build.zeros.core.pulls.PullRequestPageState
 import build.zeros.core.pulls.PullRequestRevision
 import build.zeros.core.pulls.PullRequestStanding
+import build.zeros.design.ZerosBack
+import build.zeros.design.ZerosButton
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosLoader
@@ -112,6 +109,12 @@ public fun PullRequestPage(
     conflictsTruncated: Boolean = false,
     now: () -> Instant = Instant::now,
     comments: PullCommentActions? = null,
+    changes: ChangesState? = null,
+    offline: Boolean = false,
+    nested: Boolean = false,
+    onCreate: (() -> Unit)? = null,
+    onReady: ((PullRequestRevision) -> Unit)? = null,
+    onArchive: (() -> Unit)? = null,
 ) {
     val reading = comments?.reading ?: remember { CommentReading() }
     val active = reading.active.takeUnless { state.isViewOnly }
@@ -123,10 +126,10 @@ public fun PullRequestPage(
     var isMenuOpen by remember { mutableStateOf(false) }
     var question by rememberSaveable(stateSaver = MergeQuestion.Saver) { mutableStateOf(null) }
     var isAsked by rememberSaveable { mutableStateOf(false) }
-    var opened by rememberSaveable(stateSaver = checkSaver(pull)) { mutableStateOf(null) }
-    val canMerge = ways != null && !isAgentWorking && pull.gap == null
+    val initial = if (comments?.opensComment == true) StatusSection.Activity else StatusSection.Overview
+    var section by rememberSaveable { mutableStateOf(initial) }
+    val canMerge = !offline && !state.hasReason && ways != null && !isAgentWorking && pull.gap == null
     val isMenuShown = isMenuOpen && canMerge
-    val github = stringResource(R.string.workspace_open_on_github)
 
     val isMerged = isAsked && pull?.standing == PullRequestStanding.Merged
     LaunchedEffect(isMerged, state.mergeFailure) {
@@ -140,58 +143,149 @@ public fun PullRequestPage(
             question = null
         }
     }
-    Box(modifier.fillMaxSize()) {
-        WorkspacePage(
-            title = stringResource(R.string.workspace_pull),
-            onBack = actions::back,
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (isMenuShown || opened != null ||
-                            active != null
-                        ) {
-                            Modifier.clearAndSetSemantics { }
-                        } else {
-                            Modifier
-                        },
-                    ),
-            note =
-                pull?.let {
-                    val repository = it.repository.substringAfterLast('/')
-                    AnnotatedString(
-                        stringResource(R.string.workspace_pull_place, repository, it.number).withShortWords(),
-                    )
-                },
-            buttons = {
-                pull?.url?.let { url ->
-                    ZerosIconButton(R.drawable.ic_workspace_browser, github, { actions.open(url) }, size = 20.dp)
+    Box(modifier.fillMaxWidth()) {
+        val back = { section = StatusSection.Overview }
+        val known = pull != null && !state.isViewOnly && !state.hasReason
+        val available = !offline && !state.isViewOnly && !state.hasReason
+        val overview = StatusSection.Overview
+        val current = if (known) section else overview
+        val scope = rememberCoroutineScope()
+        var refreshing by remember { mutableStateOf(false) }
+        val retry = {
+            if (!refreshing && !state.isViewOnly) {
+                scope.launch {
+                    refreshing = true
+                    try {
+                        actions.refresh()
+                    } finally {
+                        refreshing = false
+                    }
                 }
-            },
-        ) {
-            val conflicts = conflictingFiles?.let { ConflictFiles(it, conflictsTruncated) }
-            PullBody(
-                shown,
-                conflicts,
-                now,
-                actions,
-                commentRows,
-                onFailed = { opened = it },
-                modifier = Modifier.weight(1f),
-            )
-            if (pull != null) {
-                PullBottom(
-                    pull = pull,
-                    isMerging = state.isMerging,
-                    failure = state.mergeFailure,
-                    isAgentWorking = isAgentWorking,
-                    anchor = anchor,
-                    onFix = if (isFixHidden) null else actions::fix,
-                    onMerge = { method -> if (ways != null) question = MergeQuestion(pull, method, ways.revision) },
-                    onMore = { isMenuOpen = true },
-                )
+            }
+            Unit
+        }
+        val list = rememberLazyListState()
+        val conflicts = conflictingFiles?.let { ConflictFiles(it, conflictsTruncated) }
+        ZerosBack(
+            current = current,
+            behind = overview.takeIf { current != it },
+            onBack = back,
+            isEnabled = active == null && !isMenuShown,
+        ) { page ->
+            Column(
+                Modifier.fillMaxWidth().then(
+                    if (isMenuShown ||
+                        active != null
+                    ) {
+                        Modifier.clearAndSetSemantics {}
+                    } else {
+                        Modifier
+                    },
+                ),
+            ) {
+                val items = pull?.comments?.items.orEmpty()
+                StatusTitle(
+                    stringResource(page.title),
+                    if (page ==
+                        overview
+                    ) {
+                        actions::back
+                    } else {
+                        back
+                    },
+                    close = page == overview && !nested,
+                ) {
+                    if (page == StatusSection.Activity && items.isNotEmpty() && comments?.canAdd == true) {
+                        ZerosIconButton(
+                            R.drawable.ic_status_comment,
+                            stringResource(R.string.status_add_all),
+                            { comments.addAll(items) },
+                        )
+                    }
+                }
+                if (offline) {
+                    StatusNote(stringResource(R.string.chat_offline))
+                } else if (shown.isMissed && !shown.hasReason) {
+                    ZerosPill(stringResource(R.string.workspace_not_up_to_date), onClick = retry)
+                }
+                when (page) {
+                    StatusSection.Overview -> {
+                        val create =
+                            onCreate?.takeIf {
+                                available && !isAgentWorking &&
+                                    (
+                                        (pull == null && shown.failure == PullRequestFailure.NotFound) ||
+                                            pull?.standing == PullRequestStanding.Merged
+                                    )
+                            }
+                        val offer = changes?.offersPullRequest == true && create != null
+                        val noPull = pull == null && shown.failure == PullRequestFailure.NotFound
+                        ZerosRefresh(
+                            refreshing,
+                            retry,
+                            stringResource(R.string.workspace_refreshing),
+                            Modifier.weight(1f, fill = !noPull),
+                        ) {
+                            Overview(shown, changes, conflicts, list, actions, offline, refreshing, retry) {
+                                section =
+                                    it
+                            }
+                        }
+                        if (changes != null && create != null &&
+                            (offer || changes.isAskingForPullRequest || changes.refusal != null)
+                        ) {
+                            PullRequestAction(changes, create)
+                        }
+                        if (available && pull != null) {
+                            if (shown.readyFailed) StatusNote(stringResource(R.string.status_ready_failed))
+                            val revision = pull.revision
+                            if (pull.canMarkReady && onReady != null && revision != null && !isAgentWorking) {
+                                StatusButton(
+                                    stringResource(R.string.status_mark_ready),
+                                    { onReady(revision) },
+                                    busy = shown.markingReady,
+                                )
+                            }
+                            if (onArchive != null && !isAgentWorking &&
+                                (
+                                    pull.standing == PullRequestStanding.Merged ||
+                                        pull.standing == PullRequestStanding.Closed
+                                )
+                            ) {
+                                StatusButton(
+                                    stringResource(R.string.workspace_details_archive),
+                                    onArchive,
+                                    quiet = offer,
+                                )
+                            }
+                            PullBottom(
+                                pull,
+                                state.isMerging,
+                                state.mergeFailure,
+                                isAgentWorking,
+                                anchor,
+                                if (isFixHidden || pull.inMergeQueue) null else actions::fix,
+                                { method -> if (ways != null) question = MergeQuestion(pull, method, ways.revision) },
+                                { isMenuOpen = true },
+                            )
+                        }
+                    }
+
+                    StatusSection.Activity -> {
+                        if (pull != null) ActivityRows(pull, commentRows, now)
+                    }
+
+                    StatusSection.Description -> {
+                        if (pull != null) Description(pull, actions::open)
+                    }
+
+                    StatusSection.Checks -> {
+                        if (pull != null) CheckList(pull, actions, now)
+                    }
+                }
             }
         }
+        if (pull != null) {
         ZerosMenu(
             page = if (isMenuShown) Unit else null,
             name = { stringResource(R.string.workspace_pull_merge_more) },
@@ -209,8 +303,9 @@ public fun PullRequestPage(
                 )
             }
         }
-        CheckLogSheet(opened, actions::log, actions::open, onClose = { opened = null })
+
         CommentOver(active, reading, commentRows, actions::open)
+        }
     }
     question?.let { asks ->
         MergeDialog(
@@ -228,134 +323,32 @@ public fun PullRequestPage(
     }
 }
 
-/** Finds the check again among those of [pull], which are still known after the phone was turned. */
-private fun checkSaver(pull: PullRequestDetails?) =
-    listSaver<PullRequestCheck?, Any?>(
-        save = { listOf(it?.name, it?.startedAt?.toEpochMilli()) },
-        restore = { (name, startedAt) ->
-            pull?.checks?.all?.find { it.name == name && it.startedAt?.toEpochMilli() == startedAt }
-        },
-    )
-
-/** Everything between the bar and the button. */
-@Composable
-private fun PullBody(
-    state: PullRequestPageState,
-    conflictingFiles: ConflictFiles?,
-    now: () -> Instant,
-    actions: PullRequestActions,
-    commentRows: CommentRows,
-    onFailed: (PullRequestCheck) -> Unit,
-    modifier: Modifier = Modifier,
+private enum class StatusSection(
+    val title: Int,
 ) {
-    val scope = rememberCoroutineScope()
-    var isPulled by remember { mutableStateOf(false) }
-    var isTrying by remember { mutableStateOf(false) }
-    val list = rememberLazyListState()
-    val pull = {
-        scope.launch {
-            isPulled = true
-            try {
-                actions.refresh()
-            } finally {
-                isPulled = false
-            }
-        }
-        Unit
-    }
-    val tryAgain = {
-        scope.launch {
-            isTrying = true
-            try {
-                actions.refresh()
-            } finally {
-                isTrying = false
-            }
-        }
-        Unit
-    }
-    val time = rememberTime(now, isRunning = state.pull?.checks.hasRunning)
-    val content = @Composable {
-        if (state.isMissed && !state.hasReason && !isPulled) {
-            Box(Modifier.fillMaxWidth(), Alignment.Center) {
-                ZerosPill(stringResource(R.string.workspace_not_up_to_date), onClick = pull)
-            }
-        }
-        PullList(list, state, isTrying, tryAgain) { details ->
-            item { PullHead(details) }
-            if (details.hasConflicts) item { Conflicts(details, conflictingFiles) }
-            details.changedFiles?.let { item { ChangedFiles(it, details, actions::openChanges) } }
-            details.checks?.let { checks(it, time, onOpen = actions::open, onFailed) }
-            details.reviews?.let(::reviews)
-            details.comments?.let { comments(it, commentRows) }
-        }
-    }
-    if (state.isViewOnly) {
-        // There is nothing to read again.
-        Column(modifier) { content() }
-        return
-    }
-    val refresh = stringResource(R.string.workspace_refresh)
-    ZerosRefresh(
-        isRefreshing = isPulled,
-        onRefresh = pull,
-        label = stringResource(R.string.workspace_refreshing),
-        modifier =
-            modifier.fillMaxSize().semantics {
-                customActions =
-                    listOf(
-                        CustomAccessibilityAction(refresh) {
-                            pull()
-                            true
-                        },
-                    )
-            },
-        content = content,
-    )
+    Overview(R.string.workspace_status),
+    Activity(R.string.status_activity),
+    Description(R.string.status_description),
+    Checks(R.string.workspace_pull_checks),
 }
 
-/** The pull request with a last line about what is missing, or only that line. */
 @Composable
-private fun PullList(
-    list: LazyListState,
-    state: PullRequestPageState,
-    isTrying: Boolean,
-    onTryAgain: () -> Unit,
-    rows: LazyListScope.(PullRequestDetails) -> Unit,
+internal fun StatusButton(
+    text: String,
+    onClick: () -> Unit,
+    quiet: Boolean = false,
+    busy: Boolean = false,
 ) {
-    val details = state.pull
-    val missing = state.missing?.let { stringResource(it) }
-    val tryAgain = if (state.isViewOnly) null else stringResource(R.string.chat_try_again)
-    LazyColumn(Modifier.fillMaxSize(), list) {
-        if (details != null) rows(details)
-        when {
-            missing != null && details != null -> {
-                item { MissingLine(missing, tryAgain, isTrying, onTryAgain) }
-            }
-
-            missing != null -> {
-                // It doesn't scroll, but as a list it can be pulled down.
-                item {
-                    PageQuiet(
-                        text = missing,
-                        modifier = Modifier.fillParentMaxSize(),
-                        action = tryAgain,
-                        busy = isTrying,
-                        onAction = onTryAgain,
-                    )
-                }
-            }
-
-            details == null || details.isIncomplete -> {
-                item {
-                    val loading = stringResource(R.string.workspace_pull_loading)
-                    Box(
-                        if (details == null) Modifier.fillParentMaxSize() else Modifier.fillMaxWidth().padding(24.dp),
-                        Alignment.Center,
-                    ) { ZerosLoader(Modifier.semantics { contentDescription = loading }) }
-                }
-            }
-        }
+    val modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
+    if (quiet) {
+        ZerosSmallButton(
+            text,
+            onClick,
+            modifier,
+            height = 40.dp,
+        )
+    } else {
+        ZerosButton(text, onClick, modifier, height = 40.dp, busy = busy)
     }
 }
 
@@ -397,82 +390,6 @@ private fun MissingLine(
     ) {
         Text(text, color = ZerosColors.fg2, style = ZerosType.small)
         if (tryAgain != null) ZerosSmallButton(tryAgain, onTryAgain, Modifier.padding(top = 4.dp), busy = isTrying)
-    }
-}
-
-/** What it is, how it stands and where it goes. */
-@Composable
-private fun PullHead(pull: PullRequestDetails) {
-    Column(
-        Modifier.fillMaxWidth().padding(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 12.dp),
-        Arrangement.spacedBy(10.dp),
-    ) {
-        pull.title?.let {
-            Text(
-                it.withShortWords(),
-                Modifier.semantics { heading() },
-                ZerosColors.fg1,
-                style = PullTitle,
-            )
-        }
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            StandingChip(pull.standing)
-            val branch = pull.branch
-            val base = pull.base
-            if (branch != null && base != null) {
-                Text(
-                    stringResource(R.string.workspace_pull_branches, branch, base).withShortWords(),
-                    color = ZerosColors.fg3,
-                    style = ZerosType.small,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StandingChip(standing: PullRequestStanding) {
-    val (words, ground, color) =
-        when (standing) {
-            PullRequestStanding.Open -> {
-                Triple(R.string.chat_text_open_picture, ZerosColors.bg2, ZerosColors.fg2)
-            }
-
-            PullRequestStanding.Draft -> {
-                Triple(R.string.workspace_pull_draft, ZerosColors.bg2, ZerosColors.fg3)
-            }
-
-            PullRequestStanding.NeedsAttention -> {
-                Triple(R.string.workspace_pull_needs_attention, ZerosColors.yellowBg, ZerosColors.yellowText)
-            }
-
-            PullRequestStanding.ReadyToMerge -> {
-                Triple(R.string.workspace_pull_ready, ZerosColors.greenBg, ZerosColors.greenText)
-            }
-
-            PullRequestStanding.Merged -> {
-                Triple(R.string.workspace_pull_merged, ZerosColors.violetBg, ZerosColors.violetText)
-            }
-
-            PullRequestStanding.Closed -> {
-                Triple(R.string.workspace_pull_closed, ZerosColors.redBg, ZerosColors.redText)
-            }
-        }
-    Row(
-        Modifier
-            .clip(CircleShape)
-            .background(ground)
-            .heightIn(min = 26.dp)
-            .padding(start = 8.dp, end = 10.dp),
-        Arrangement.spacedBy(5.dp),
-        Alignment.CenterVertically,
-    ) {
-        Icon(painterResource(R.drawable.ic_workspace_pull_request), null, Modifier.size(14.dp), color)
-        Text(stringResource(words), color = color, style = ChipText)
     }
 }
 
@@ -531,22 +448,118 @@ private fun conflictWords(files: ConflictFiles): String {
     }
 }
 
+private val ConflictTitle = ZerosType.text.copy(lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+private val ConflictShape = RoundedCornerShape(14.dp)
+
 @Composable
-private fun ChangedFiles(
-    count: Int,
-    pull: PullRequestDetails,
-    onOpen: () -> Unit,
+private fun Overview(
+    state: PullRequestPageState,
+    changes: ChangesState?,
+    conflicts: ConflictFiles?,
+    list: LazyListState,
+    actions: PullRequestActions,
+    offline: Boolean,
+    refreshing: Boolean,
+    retry: () -> Unit,
+    show: (StatusSection) -> Unit,
 ) {
-    WorkspaceBox(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
-        WorkspaceBoxRow(
-            text = AnnotatedString(pluralStringResource(R.plurals.workspace_pull_files, count, count)),
-            icon = R.drawable.ic_workspace_changes,
-            onClick = onOpen,
-        ) { ChangedLines(pull.additions, pull.deletions) }
+    val refresh = stringResource(R.string.workspace_refresh)
+    val pull = state.pull
+    val noPull = pull == null && state.failure == PullRequestFailure.NotFound
+    val missing = state.missing?.takeUnless { noPull || offline }
+    val modifier =
+        if (state.isViewOnly) {
+            Modifier
+        } else {
+            Modifier.semantics {
+                customActions =
+                    listOf(
+                        CustomAccessibilityAction(refresh) {
+                            retry()
+                            true
+                        },
+                    )
+            }
+        }
+    LazyColumn(modifier, list) {
+        if (missing != null) {
+            item {
+                MissingLine(
+                    stringResource(missing),
+                    if (state.isViewOnly) null else stringResource(R.string.chat_try_again),
+                    state.isLoading || refreshing,
+                    retry,
+                )
+            }
+        }
+        if (pull != null || noPull) {
+            item { StateRow(pull, changes) }
+            if (pull != null) {
+                item {
+                    pull.title?.let {
+                        Text(
+                            it.withShortWords(),
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .semantics { heading() },
+                            style = ZerosType.body,
+                        )
+                    }
+                    pull.author?.let {
+                        StatusRow(stringResource(R.string.status_author), it) { FirstLetter(it) }
+                    }
+                    StatusRow(
+                        stringResource(R.string.workspace_pull),
+                        "#${pull.number}",
+                        onClick = pull.url?.let { { actions.open(it) } },
+                        external = pull.url != null,
+                    )
+                }
+                if (!state.isViewOnly && !state.hasReason) {
+                    item { StatusLine() }
+                    item { StatusLinks(pull, show) }
+                }
+            }
+            item { StatusLine() }
+            item { FileRows(pull, changes, if (state.isViewOnly) null else actions::openChanges) }
+            if (pull?.hasConflicts == true) item { Conflicts(pull, conflicts) }
+            if (noPull) item { Box(Modifier.size(16.dp)) }
+        }
+        if (state.isLoading && (pull == null || pull.isIncomplete)) {
+            item {
+                val label = stringResource(R.string.workspace_pull_loading)
+                Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
+                    ZerosLoader(Modifier.semantics { contentDescription = label })
+                }
+            }
+        }
     }
 }
 
-private val PullTitle = ZerosType.title.copy(lineHeight = 25.sp)
-private val ChipText = ZerosType.small.copy(fontSize = 13.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
-private val ConflictTitle = ZerosType.text.copy(lineHeight = 22.sp, fontWeight = FontWeight.Medium)
-private val ConflictShape = RoundedCornerShape(14.dp)
+@Composable
+private fun StatusLinks(
+    pull: PullRequestDetails,
+    show: (StatusSection) -> Unit,
+) {
+    val comments = pull.comments
+    val commits = pull.commits
+    val count =
+        if (comments?.inlineKnown == true && pull.reviews != null && commits != null) {
+            (comments.items.size + commits.size).toString() + if (comments.threadsTruncated) "+" else ""
+        } else {
+            null
+        }
+    StatusRow(stringResource(R.string.status_activity), count, onClick = { show(StatusSection.Activity) })
+    StatusRow(stringResource(R.string.status_description), onClick = { show(StatusSection.Description) })
+    val checks = pull.checks
+    val counted = checks?.all?.filterNot { it.isSkipped }
+    val passed = counted?.count { it.outcome == CheckOutcome.Passed }
+    val failed = counted?.any { it.outcome == CheckOutcome.Failed } == true
+    StatusRow(
+        stringResource(R.string.workspace_pull_checks),
+        if (counted != null && checks.missing == null) "$passed/${counted.size}" else null,
+        if (failed) ZerosColors.redText else ZerosColors.fg2,
+        onClick = { show(StatusSection.Checks) },
+    )
+}
