@@ -30,7 +30,7 @@ public class PullComment internal constructor(
     public val number: Int,
     public val first: CommentMessage,
     public val url: String?,
-    internal val createdAt: Long,
+    public val createdAt: Long,
     private val bot: Boolean,
     private val canonical: String,
     public val path: String? = null,
@@ -276,3 +276,5 @@ private fun List<Block>.readingText(): List<Span> =
         }
         words(this@readingText)
     }.map { Span(it.text, isCode = it.isCode) }
+
+public fun PullRequestDetails.descriptionBlocks(): List<Block> = commentBlocks(visibleReview(description.orEmpty()))
