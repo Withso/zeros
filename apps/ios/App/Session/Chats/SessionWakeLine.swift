@@ -4,7 +4,6 @@ import ZerosCore
 /// Right above the message field while the workspace sleeps: the button that wakes it, then that it wakes, or why it didn't.
 struct SessionWakeLine: SessionDockCard {
     let model: SessionModel
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// The list of "@", "/" and "#" has the button itself.
     static func isShown(_ model: SessionModel) -> Bool {
@@ -22,15 +21,18 @@ struct SessionWakeLine: SessionDockCard {
         VStack(spacing: 0) {
             switch model.wakeStage {
             case .asleep: button
-            case .waiting: words(waiting, ZerosColor.secondary)
+            case .waiting:
+                Text(verbatim: waiting).boardFont(15).foregroundStyle(ZerosColor.secondary)
+                    .lineLimit(1).padding(.horizontal, 15).frame(minHeight: 40)
+                    .background { SessionCardGlass(radius: 20) }.frame(minHeight: 44)
+                    .accessibilityIdentifier("session-wake-words")
             case .failed:
-                SessionLargeWords { words(failure, ZerosColor.deletionText) }.padding(.bottom, 8)
+                SessionFailureLabel { SessionLargeWords { words(failure, ZerosColor.deletionText) } }.padding(.bottom, 8)
                 button
-            case .closed: SessionLargeWords { words(failure, ZerosColor.deletionText) }
+            case .closed: SessionFailureLabel { SessionLargeWords { words(failure, ZerosColor.deletionText) } }
             case nil: EmptyView()
             }
         }
-        .frame(maxWidth: .infinity)
         .onChange(of: spoken, initial: true) { _, spoken in
             if let spoken { AccessibilityNotification.Announcement(spoken).post() }
         }
@@ -49,12 +51,14 @@ struct SessionWakeLine: SessionDockCard {
 
     private var button: some View {
         Button { Task { _ = await model.wake(alerts: false) } } label: {
-            Text(model.wakeTitle).font(.callout.weight(.semibold)).foregroundStyle(ZerosColor.ink)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 18).padding(.vertical, 6)
+            ViewThatFits(in: .horizontal) {
+                Text(model.wakeTitle).fixedSize()
+                Text("Wake")
+            }
+            .fontWeight(.semibold)
         }
         .buttonStyle(SessionPillStyle())
-        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
+        .accessibilityLabel(model.wakeTitle)
         .accessibilityIdentifier("session-wake")
     }
 

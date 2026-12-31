@@ -320,7 +320,7 @@ final class SessionAsksLabTests: SessionAsksCase {
         says(app, "Setting up the workspace…")
 
         app = open("composer-86", "ask-question-small", picture: "two-cards", keyboard: true)
-        XCTAssertTrue(app.buttons["queue-card"].exists)
+        XCTAssertFalse(app.buttons["queue-card"].exists)
         try audit(app)
 
         app = open("composer-87", "ask-question-small", picture: "answer-with-a-picture", keyboard: true)

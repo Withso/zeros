@@ -54,10 +54,12 @@ struct SessionStopCard: View {
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
-                Text(verbatim: message).boardFont(16, weight: .medium, relativeTo: .callout)
-                    .foregroundStyle(ZerosColor.deletionText)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                SessionFailureLabel {
+                    Text(verbatim: message).boardFont(16, weight: .medium, relativeTo: .callout)
+                        .foregroundStyle(ZerosColor.deletionText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 SessionQueueButton(title: String(localized: "Check"), busy: checking, id: "check-stop", action: check)
             }
         }

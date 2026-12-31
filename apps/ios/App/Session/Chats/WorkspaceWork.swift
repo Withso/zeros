@@ -49,18 +49,20 @@ final class WorkspaceWork {
         for pull in pulls { pull.changes = changes }
     }
 
-    /// The one whose next step counts most, for the line above the message field.
-    var pull: PullRequestWork? {
-        func weight(_ pull: PullRequestWork) -> Int {
-            switch pull.stage {
-            case .failed, .conflicts, .notMergeable: 5
-            case .ready: 4
-            case .merged: pull.newWork ? 2 : 1
-            case .closed: 1
-            case nil: 0
-            default: 3
-            }
+    static func priority(_ stage: PullRequestStage?, newWork: Bool) -> Int {
+        switch stage {
+        case .conflicts: 6
+        case .failed, .notMergeable: 5
+        case .ready: 4
+        case .merged: newWork ? 2 : 1
+        case .closed: 1
+        case nil: 0
+        default: 3
         }
+    }
+
+    var pull: PullRequestWork? {
+        func weight(_ pull: PullRequestWork) -> Int { Self.priority(pull.stage, newWork: pull.newWork) }
         return pulls.enumerated().max { (weight($0.element), -$0.offset) < (weight($1.element), -$1.offset) }?.element
     }
 

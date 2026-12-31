@@ -627,6 +627,10 @@ actor FixtureTransport: ShellTransport {
                 if key.chatID == "chat-1", let row = try sideChatRow(index) { return row }
                 let offset = longTurn ? index - 1 : index
                 guard sample.indices.contains(offset) else { throw ShellError.missingFixture }
+                if key.chatID == "chat-1", index == 4, Self.slow.contains("-fixture-dock-tasks") {
+                    let payload = #"{"toolCallId":"run","toolKind":"background_task","title":"Run tests","status":"in_progress","rawInput":{"taskId":"run","taskType":"local_bash","name":"Run tests"}}"#
+                    return ["index": index, "msgId": "plan-5", "kind": "tool", "createdAt": sample[offset].createdAt, "payload": payload]
+                }
                 if Self.changeCount, key.chatID == "chat-1", index == 4 { return Self.editRow(index) }
                 if FixtureBridge.liveRows, key.chatID == "chat-7" {
                     return FixtureBridge.checks(finished: false)[index].merging(["index": index]) { $1 }
@@ -1013,6 +1017,11 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
                   "result": ["messages": Self.checks(finished: true), "messageFeed": ["epoch": "run", "sequence": 4]]])
             feed.finish()
+        case "AGENT_LOAD_SESSION" where chat == "chat-1" && ProcessInfo.processInfo.arguments.contains("-fixture-dock-tasks"):
+            let task = ["taskId": "run", "taskType": "local_bash", "name": "Run tests"]
+            push(["type": "AGENT_SESSION_LOADED", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
+                  "executionId": "run", "sessionId": "run", "promptActive": true,
+                  "response": ["backgroundTasks": ["tasks": [task], "waiting": false] as [String: Any]]])
         case "AGENT_LOAD_SESSION" where FixtureTransport.toolsExample != nil:
             push(["type": "AGENT_ERROR", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
                   "code": "session-expired", "message": "No live execution for this conversation."])

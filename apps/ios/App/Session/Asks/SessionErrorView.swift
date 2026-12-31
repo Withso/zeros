@@ -12,6 +12,7 @@ struct SessionTroubleCard: View {
     var models: SessionModelChoice?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.sessionCardForm) private var form
+    @Environment(\.sessionQueueLink) private var queueLink
 
     var body: some View {
         // Once a limit's time has come, the card offers to try again.
@@ -69,16 +70,18 @@ struct SessionTroubleCard: View {
 
     private func words(now: Date, title: CGFloat, weight: Font.Weight, detail: CGFloat, spacing: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: spacing) {
-            Text(verbatim: trouble.title).boardFont(title, weight: weight, relativeTo: .callout)
-                .foregroundStyle(trouble.isHint ? ZerosColor.ink : ZerosColor.deletionText)
-                .fixedSize(horizontal: false, vertical: true)
-            if form != .line, let line = trouble.detail(now: now) {
+            SessionFailureLabel {
+                Text(verbatim: trouble.title).boardFont(title, weight: weight, relativeTo: .callout)
+                    .foregroundStyle(trouble.isHint ? ZerosColor.ink : ZerosColor.deletionText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if form != .line, queueLink == nil || trouble.kind != .stopped, let line = trouble.detail(now: now) {
                 Text(verbatim: line).boardFont(detail).foregroundStyle(ZerosColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: queueLink == nil ? .combine : .contain)
     }
 
     /// The button keeps its room while the loader stands in it, so the words don't move.

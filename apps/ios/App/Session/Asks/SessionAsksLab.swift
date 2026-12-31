@@ -204,7 +204,7 @@ private struct SessionLabCards: View {
 
 extension SessionDesk {
     /// The dock's plan with only the desk's own cards.
-    func plan(writing: Bool) -> SessionDockPlan { SessionDockPlan(shown: shown, writing: writing) }
+    func plan(writing: Bool) -> SessionDockPlan { SessionDockPlan(shown: shown, writing: writing, desk: self) }
 }
 
 private struct SessionLabField: View {

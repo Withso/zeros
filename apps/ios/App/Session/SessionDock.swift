@@ -5,7 +5,6 @@ enum SessionCardForm: Equatable {
     case full
     /// While you write: what it asks and one line more.
     case small
-    /// Under another card: one line.
     case line
 }
 
@@ -20,23 +19,13 @@ extension EnvironmentValues {
     }
 }
 
-/// One card of the place above the message field. The dock asks each whether it has something to show, so that it can
-/// keep the order and the limit.
 protocol SessionDockCard: View {
     init(model: SessionModel)
     static func isShown(_ model: SessionModel) -> Bool
 }
 
-/// Which cards stand above the message field, from top to bottom, and in which form: what needs you on top, what waits
-/// to be sent next to the field, never more than two.
 struct SessionDockPlan: Equatable {
-    enum Slot: CaseIterable {
-        case ask, error, background, queue
-        /// Quiet lines, which wait until nothing asks and you don't write.
-        case setup, pullRequest
-        /// Next to the field, whatever else stands there.
-        case wake
-    }
+    enum Slot: CaseIterable { case ask, error, background, queue, setup, limit, wake, pullRequest }
 
     struct Item: Equatable, Identifiable {
         let slot: Slot
@@ -45,64 +34,233 @@ struct SessionDockPlan: Equatable {
     }
 
     let items: [Item]
+    let card: Slot?
 
-    init(shown: Set<Slot>, writing: Bool) {
-        // Who goes first when there are more than two, and then who stands on top.
-        let important = [Slot.ask, .error, .queue, .background].filter(shown.contains).prefix(2)
-        let cards = [Slot.ask, .error, .background, .queue].filter(important.contains)
-        var items = cards.enumerated().map { place, slot in
-            Item(slot: slot, form: place > 0 ? .line : writing ? .small : .full)
+    init(shown: Set<Slot>, writing: Bool, waiting: Bool = false, errorIsHint: Bool = false,
+         failure: Slot? = nil, opened: Slot? = nil) {
+        if shown.contains(.ask) {
+            card = .ask
+        } else if shown.contains(.error), !errorIsHint {
+            card = .error
+        } else if let failure, shown.contains(failure) {
+            card = failure
+        } else if waiting, shown.contains(.queue) {
+            card = .queue
+        } else if shown.contains(.error) {
+            card = .error
+        } else if let opened, shown.contains(opened), !writing {
+            card = opened
+        } else {
+            card = nil
         }
-        if !writing, cards.count < 2, !cards.contains(.ask), let line = [Slot.setup, .pullRequest].first(where: shown.contains) {
-            items.append(Item(slot: line, form: .full))
+        if let card {
+            items = [Item(slot: card, form: writing && card == .ask ? .small : .full)]
+        } else {
+            let order: [Slot] = writing ? [.queue] : [.background, .queue, .setup, .limit, .wake, .pullRequest]
+            items = order.filter(shown.contains).prefix(2).map { Item(slot: $0, form: .full) }
         }
-        if shown.contains(.wake) { items.append(Item(slot: .wake, form: .full)) }
-        self.items = items
+    }
+}
+
+extension SessionDockPlan {
+    @MainActor init(shown: Set<Slot>, writing: Bool, desk: SessionDesk, failure: Slot? = nil, opened: Slot? = nil) {
+        let hint = shown.contains(.error) && !desk.asksAboutStop && desk.trouble?.isHint == true
+        self.init(shown: shown, writing: writing, waiting: desk.queueBlocks, errorIsHint: hint,
+                  failure: failure, opened: opened)
     }
 }
 
 struct SessionDock: View {
     let model: SessionModel
+    @State private var managing: String?
+    @State private var opened: SessionDockPlan.Slot?
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var plan: SessionDockPlan {
-        SessionDockPlan(shown: Set(SessionDockPlan.Slot.allCases.filter { card($0).isShown(model) }), writing: model.isWriting)
+        var shown = model.desk.shown
+        if SessionBackgroundCard.isShown(model) { shown.insert(.background) }
+        if SessionSetupLine.isShown(model) { shown.insert(.setup) }
+        if SessionWakeLine.isShown(model) { shown.insert(.wake) }
+        if !model.isWriting, SessionPullRequestPill.isShown(model) { shown.insert(.pullRequest) }
+        let failure: SessionDockPlan.Slot? = model.setupStage == .failed ? .setup :
+            model.wakeStage == .failed || model.wakeStage == .closed ? .wake : nil
+        return SessionDockPlan(shown: shown, writing: model.isWriting, desk: model.desk, failure: failure, opened: opened)
     }
 
-    private func card(_ slot: SessionDockPlan.Slot) -> any SessionDockCard.Type {
-        switch slot {
-        case .ask: SessionAskCards.self
-        case .error: SessionErrorCard.self
-        case .background: SessionBackgroundCard.self
-        case .queue: SessionQueueCard.self
-        case .setup: SessionSetupLine.self
-        case .pullRequest: SessionPullRequestPill.self
-        case .wake: SessionWakeLine.self
+    private func failureID(_ plan: SessionDockPlan) -> String? {
+        let desk = model.desk
+        guard desk.sender.editing == nil, desk.queue != nil else { return nil }
+        switch plan.card {
+        case .setup: return "setup"
+        case .wake: return "wake"
+        case .error:
+            if desk.asksAboutStop { return "stop" }
+            guard let trouble = desk.trouble, !trouble.isHint else { return nil }
+            return trouble.id
+        default: return nil
         }
     }
 
     var body: some View {
         let plan = plan
-        VStack(spacing: SessionMetrics.dockGap) {
-            ForEach(plan.items) { item in
-                view(item.slot)
-                    .environment(\.sessionCardForm, item.form)
+        let failure = failureID(plan)
+        let arrow = !model.atEnd && SessionTimelineState.current(model) == .chat
+        let pills = plan.card == nil && !plan.items.isEmpty
+        VStack(spacing: 0) {
+            if let failure, managing == failure {
+                SessionQueueCard(desk: model.desk, onFold: { managing = nil })
                     .transition(.sessionCard)
+            } else if let card = plan.card, let item = plan.items.first {
+                cardView(card)
+                    .environment(\.sessionCardForm, item.form)
+                    .environment(\.sessionQueueLink, link(failure))
+                    .geometryGroup()
+                    .transition(.sessionCard)
+            } else if pills {
+                SessionPillRow(arrow: arrow) {
+                    HStack(spacing: 8) {
+                        ForEach(plan.items) { item in
+                            pill(item.slot)
+                        }
+                    }
+                }
+                .transition(.sessionCard)
             }
         }
-        .animation(.snappy(duration: 0.25), value: plan)
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: pills ? .trailing : .topTrailing) {
+            if arrow {
+                SessionJumpButton(isNews: model.unseen) { model.jumpToEnd += 1 }
+                    .offset(y: pills ? 0 : -54)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.bottom, plan.items.isEmpty ? 0 : pills ? 10 : 12)
+        .animation(reduced ? nil : .snappy(duration: 0.25), value: plan)
+        .animation(reduced ? nil : .snappy(duration: 0.25), value: managing)
+        .onChange(of: failure) { managing = nil }
+        .onChange(of: plan.card) { _, card in
+            if card != opened { opened = nil }
+        }
+        .onChange(of: model.isWriting) { if model.isWriting { opened = nil } }
         .modifier(SessionCardsSpoken(desk: model.desk))
         .task(id: model.row?.wakesOnUseUntil) { await model.waitForUseToEnd() }
+        .task(id: model.setupStage) {
+            if case .running = model.setupStage { await model.work.setup.followRetry() }
+        }
     }
 
-    @ViewBuilder private func view(_ slot: SessionDockPlan.Slot) -> some View {
+    private func link(_ failure: String?) -> SessionQueueLink? {
+        guard let failure, let count = model.desk.queue?.count else { return nil }
+        return SessionQueueLink(count: count) {
+            model.showCards()
+            managing = failure
+        }
+    }
+
+    @ViewBuilder private func cardView(_ slot: SessionDockPlan.Slot) -> some View {
         switch slot {
         case .ask: SessionAskCards(model: model)
         case .error: SessionErrorCard(model: model)
-        case .background: SessionBackgroundCard(model: model)
-        case .queue: SessionQueueCard(model: model)
+        case .background: SessionBackgroundCard(model: model) { opened = nil }
+        case .queue:
+            if opened == .queue {
+                SessionQueueCard(desk: model.desk, onFold: { opened = nil })
+            } else {
+                SessionQueueCard(model: model)
+            }
         case .setup: SessionSetupLine(model: model)
+        case .wake: SessionWakeLine(model: model)
+        case .limit, .pullRequest: EmptyView()
+        }
+    }
+
+    @ViewBuilder private func pill(_ slot: SessionDockPlan.Slot) -> some View {
+        switch slot {
+        case .background:
+            SessionBackgroundPill(rows: model.backgroundRows, moving: model.animatesDock) { opened = .background }
+        case .queue:
+            if let face = model.desk.queue {
+                Button {
+                    model.showCards()
+                    opened = .queue
+                } label: {
+                    HStack(spacing: 6) {
+                        Image("lucide-clock").font(.system(size: 15)).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
+                        ViewThatFits(in: .horizontal) {
+                            Text("\(face.count) queued").fixedSize()
+                            Text(verbatim: face.count.formatted())
+                        }
+                    }
+                }
+                .buttonStyle(SessionPillStyle())
+                .accessibilityLabel(Text(verbatim: sessionCounted("^[\(face.count) queued message](inflect: true)")))
+                .accessibilityValue("Collapsed")
+                .accessibilityIdentifier("queue-card")
+            }
+        case .setup: SessionSetupLine(model: model)
+        case .limit:
+            if let warning = model.desk.hints.warning {
+                Button { model.desk.close(warning) } label: {
+                    HStack(spacing: 8) {
+                        ViewThatFits(in: .horizontal) {
+                            Text(verbatim: warning.title).fixedSize()
+                            if case .planUsage(let percent, let weekly) = warning.kind {
+                                if weekly { Text("\(percent)% weekly") } else { Text("\(percent)% of 5h") }
+                            }
+                        }
+                        Image("lucide-x").font(.footnote).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
+                    }
+                }
+                .buttonStyle(SessionPillStyle())
+                .accessibilityLabel(Text(verbatim: warning.title))
+                .accessibilityHint("Dismisses this warning")
+                .accessibilityIdentifier("trouble-close")
+            }
         case .pullRequest: SessionPullRequestPill(model: model)
         case .wake: SessionWakeLine(model: model)
+        case .ask, .error: EmptyView()
+        }
+    }
+}
+
+struct SessionQueueLink: Sendable {
+    let count: Int
+    let open: @MainActor @Sendable () -> Void
+}
+
+private struct SessionQueueLinkKey: EnvironmentKey {
+    static let defaultValue: SessionQueueLink? = nil
+}
+
+extension EnvironmentValues {
+    var sessionQueueLink: SessionQueueLink? {
+        get { self[SessionQueueLinkKey.self] }
+        set { self[SessionQueueLinkKey.self] = newValue }
+    }
+}
+
+struct SessionFailureLabel<Title: View>: View {
+    @Environment(\.sessionQueueLink) private var link
+    @ViewBuilder let title: Title
+
+    var body: some View {
+        if let link {
+            Button(action: link.open) {
+                VStack(alignment: .leading, spacing: 1) {
+                    title
+                    Text(verbatim: link.count == 1 ? String(localized: "1 message waits") : String(localized: "\(link.count) messages wait"))
+                        .boardFont(14).foregroundStyle(ZerosColor.secondary)
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows queued messages")
+            .accessibilityIdentifier("waiting-messages")
+        } else {
+            title
         }
     }
 }

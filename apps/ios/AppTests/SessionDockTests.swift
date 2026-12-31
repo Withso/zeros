@@ -1,7 +1,6 @@
 import Testing
 @testable import Zeros
 
-/// The place above the message field: its order, its limit of two cards, and how they fold.
 @MainActor struct SessionDockTests {
     private func plan(_ shown: Set<SessionDockPlan.Slot>, writing: Bool = false) -> [String] {
         SessionDockPlan(shown: shown, writing: writing).items.map { "\($0.slot) \($0.form)" }
@@ -11,34 +10,42 @@ import Testing
         #expect(plan([]).isEmpty)
     }
 
-    @Test func whatNeedsYouStandsOnTopAndTheQueueNextToTheField() {
-        #expect(plan([.queue, .ask]) == ["ask full", "queue line"])
-        #expect(plan([.queue, .background]) == ["background full", "queue line"])
-        #expect(plan([.queue, .error]) == ["error full", "queue line"])
+    @Test func oneCardStandsAlone() {
+        #expect(plan([.queue, .ask]) == ["ask full"])
+        #expect(plan(Set(SessionDockPlan.Slot.allCases)) == ["ask full"])
+        #expect(plan([.error, .background, .queue, .pullRequest, .wake]) == ["error full"])
+        #expect(plan([.ask, .queue], writing: true) == ["ask small"])
+        #expect(plan([.error, .wake], writing: true) == ["error full"])
     }
 
-    @Test func neverMoreThanTwoCards() {
-        #expect(plan(Set(SessionDockPlan.Slot.allCases)) == ["ask full", "error line", "wake full"])
-        #expect(plan([.error, .background, .queue, .pullRequest]) == ["error full", "queue line"])
+    @Test func onlyTwoPillsInPriorityOrder() {
+        let order: [SessionDockPlan.Slot] = [.background, .queue, .setup, .limit, .wake, .pullRequest]
+        for mask in 0..<(1 << order.count) {
+            let slots = order.indices.filter { mask & (1 << $0) != 0 }.map { order[$0] }
+            #expect(plan(Set(slots)) == slots.prefix(2).map { "\($0) full" })
+            #expect(plan(Set(slots), writing: true) == (slots.contains(.queue) ? ["queue full"] : []))
+        }
     }
 
-    @Test func cardsFoldWhileYouWrite() {
-        #expect(plan([.ask], writing: true) == ["ask small"])
-        #expect(plan([.ask, .queue], writing: true) == ["ask small", "queue line"])
-        #expect(plan([.queue], writing: true) == ["queue small"])
+    @Test func aBlockInterruptsAnOpenListAndPrecedesToolSignIn() {
+        let shown: Set<SessionDockPlan.Slot> = [.background, .error, .queue, .setup, .wake]
+        func first(_ priority: SessionDockPlan.Slot?, waiting: Bool = true) -> [SessionDockPlan.Slot] {
+            SessionDockPlan(shown: shown, writing: false, waiting: waiting, errorIsHint: true,
+                            failure: priority, opened: .background).items.map(\.slot)
+        }
+        #expect(first(.setup) == [.setup])
+        #expect(first(.wake) == [.wake])
+        #expect(first(nil) == [.queue])
+        #expect(first(nil, waiting: false) == [.error])
+        for slot in [SessionDockPlan.Slot.background, .queue] {
+            let plan = SessionDockPlan(shown: [.background, .queue, .pullRequest], writing: false, opened: slot)
+            #expect(plan.card == slot && plan.items.map(\.slot) == [slot])
+        }
     }
 
-    @Test func quietLinesWaitUntilNothingAsksAndYouDontWrite() {
-        #expect(plan([.pullRequest]) == ["pullRequest full"])
-        #expect(plan([.pullRequest, .setup]) == ["setup full"])
-        #expect(plan([.pullRequest, .ask]) == ["ask full"])
-        #expect(plan([.pullRequest, .queue]) == ["queue full", "pullRequest full"])
-        #expect(plan([.pullRequest], writing: true).isEmpty)
-    }
-
-    @Test func theWakeButtonStandsNextToTheFieldAlsoWhileYouWrite() {
-        #expect(plan([.wake], writing: true) == ["wake full"])
-        #expect(plan([.wake, .pullRequest]) == ["pullRequest full", "wake full"])
-        #expect(plan([.wake, .error, .background]) == ["error full", "background line", "wake full"])
+    @Test func arrowOnlyMovesPillsWhenTheyWouldTouch() {
+        #expect(SessionPillRow.leading(width: 358, pills: 180, arrow: true) == 89)
+        #expect(SessionPillRow.leading(width: 358, pills: 300, arrow: true) == 6)
+        #expect(SessionPillRow.leading(width: 358, pills: 300, arrow: false) == 29)
     }
 }

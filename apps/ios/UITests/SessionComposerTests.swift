@@ -251,11 +251,14 @@ final class SessionComposerTests: SessionUploadCase {
 
     @MainActor func testClosedFieldWithBackgroundWork() {
         let app = launch("background-agents-40")
-        let row = app.buttons["background-agent-mac"]
+        let row = app.buttons["background-head"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(closed(app).waitForExistence(timeout: 5))
         waitUntilStill(row)
         shoot(app, "field-background", settled: composer(app))
+        row.tap()
+        XCTAssertTrue(app.buttons["background-agent-mac"].waitForExistence(timeout: 5))
+        XCTAssertTrue(closed(app).isHittable)
     }
 
     @MainActor func testChatFieldAtLargestText() {

@@ -17,6 +17,7 @@ struct SessionQueueBody: View {
     var oneLine = false
     /// What "Choose an agent" opens; `act` hears of it once you chose.
     var agents: SessionModelChoice?
+    var onFold: (() -> Void)?
     let act: (SendQueueFace.Action) -> Void
     let row: (SessionQueueRowAction) -> Void
     /// Opened or closed by you.
@@ -26,7 +27,7 @@ struct SessionQueueBody: View {
     private var form: SessionQueueHead.Form {
         // Several messages held by a pause stand open by themselves, as the frame draws them: Resume sends the first one.
         let paused = !small && !oneLine && messages.count > 1 && face.action == .resume
-        if chosen ?? paused { return .opened }
+        if onFold != nil || (chosen ?? paused) { return .opened }
         return oneLine ? .line : small ? .small : .closed
     }
     private var words: SessionQueueWords { SessionQueueWords(face, why: why, isFull: isFull) }
@@ -77,7 +78,7 @@ struct SessionQueueBody: View {
         .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
             let way = drag.translation
             guard form == .opened, way.height > 40, abs(way.width) < way.height else { return }
-            withAnimation(.snappy) { chosen = false }
+            if let onFold { onFold() } else { withAnimation(.snappy) { chosen = false } }
         })
     }
 
@@ -119,6 +120,7 @@ struct SessionQueueBody: View {
     }
 
     private func toggle() {
+        if let onFold { return onFold() }
         let opening = form != .opened
         withAnimation(.snappy) { chosen = opening }
         // The list needs the keyboard's room.

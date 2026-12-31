@@ -561,7 +561,7 @@ import ZerosCore
         worker.refuse("plan", "invalid-params", "Not now")
         try await sessionWait { screen.desk.state == .refused("Not now") }
         await sessionSettle()
-        #expect(await server.accepted.isEmpty && screen.cards == [.ask, .queue])
+        #expect(await server.accepted.isEmpty && screen.cards == [.ask] && screen.desk.queue != nil)
         screen.desk.again()
         try await sessionWait { worker.answers.count == 2 }
         worker.take("plan")
@@ -1379,7 +1379,7 @@ import ZerosCore
         await server.end(id, "failed", ["begun": true])
         await server.append(.said("one", id: id, more: #","turnSummary":{"status":"failed"}"#))
         await screen.sender.refreshDelivered()
-        #expect(screen.cards == [.error, .queue] && screen.desk.queue?.wait == .pausedByError)
+        #expect(screen.cards == [.error] && screen.desk.queue?.wait == .pausedByError)
         await screen.journal.fill(true)
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { !screen.said.isEmpty }
@@ -1528,6 +1528,10 @@ import ZerosCore
             return try JSONDecoder().decode(CloudAgentOptions.Usage.self, from: Data(json.utf8))
         }
         let first = SessionCardHints(key, settings: settings)
+        first.update(try reading(94, "future"), now: Date(timeIntervalSince1970: 0))
+        #expect(first.warning == nil)
+        first.update(try reading(91, "expired"), now: Date(timeIntervalSince1970: 300))
+        #expect(first.warning == nil)
         first.update(try reading(89, "first"), now: now)
         #expect(first.warning == nil)
         first.update(try reading(95, nil), now: now)
@@ -1717,23 +1721,23 @@ import ZerosCore
         #expect(screen.sender.queue.stops?.isEmpty != false)
     }
 
-    @Test(.timeLimit(.minutes(1))) func atMostTwoCardsStandInTheirOrder() async throws {
+    @Test(.timeLimit(.minutes(1))) func onlyTheHighestPriorityCardStandsAboveTheField() async throws {
         let screen = try await screen([.said("Read the issue"), .signIn("linear")])
         screen.sender.live = .working
         try await screen.listen()
         try await screen.sender.send("later", options: SendOptions())
-        #expect(screen.cards == [.error, .queue])
+        #expect(screen.cards == [.error] && screen.desk.queue != nil)
         await server.loseNextStop()
         await screen.sender.stopTurn()
-        #expect(screen.sender.stop == .unconfirmed(throughEpoch: "0") && screen.cards == [.error, .queue])
+        #expect(screen.sender.stop == .unconfirmed(throughEpoch: "0") && screen.cards == [.error] && screen.desk.queue != nil)
         worker.ask(.approval("a"))
         try await sessionWait { screen.desk.front != nil }
-        #expect(screen.cards == [.ask, .error])
+        #expect(screen.cards == [.ask] && screen.desk.asksAboutStop)
         worker.settle("a", nil)
         try await sessionWait { screen.desk.front == nil }
         screen.desk.checkStop()
         try await sessionWait { screen.sender.stop == .idle && !screen.sender.checkingStop }
-        #expect(screen.cards == [.error, .queue])
+        #expect(screen.cards == [.queue] && screen.desk.queue?.action == .resume)
         screen.desk.close(try trouble(screen))
         #expect(screen.cards == [.queue])
     }
@@ -2060,7 +2064,7 @@ private extension SessionTestItem {
 
     var desk: SessionDesk { shown! }
     /// The desk's cards from the top down, as the dock puts them.
-    var cards: [SessionDockPlan.Slot] { SessionDockPlan(shown: desk.shown, writing: false).items.map(\.slot) }
+    var cards: [SessionDockPlan.Slot] { SessionDockPlan(shown: desk.shown, writing: false, desk: desk).items.map(\.slot) }
     var sender: ChatSender { store.sender }
     var asks: LiveAskConnection { store.asks }
 

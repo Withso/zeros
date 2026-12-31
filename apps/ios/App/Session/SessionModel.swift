@@ -51,6 +51,8 @@ final class SessionModel {
     var dropping: Bool { field.hover != nil }
     /// The chat shows its newest message.
     var atEnd = true
+    var unseen = false
+    var jumpToEnd = 0
     /// The id of a message the chat should go to. The timeline clears it once it is there.
     var jumpTarget: String? {
         didSet { if jumpTarget == nil { quotePreview = nil } }
@@ -108,6 +110,7 @@ final class SessionModel {
 
     /// The agent works on this chat, or your message is on its way to it.
     var isWorking: Bool { store.sender.atWork }
+    var animatesDock: Bool { !isWorking && chat.page?.live == nil && !store.transcript.loading }
 
     /// The cards above the field fold while this is true.
     var isWriting: Bool {

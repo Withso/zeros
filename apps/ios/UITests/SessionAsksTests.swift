@@ -76,7 +76,7 @@ final class SessionAsksTests: SessionAsksCase {
         app = open("composer-86", "ask-question")
         write(app)
         XCTAssertTrue(element(app, "ask-question-small").waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["queue-card"].exists, "The queue stays under the question")
+        XCTAssertFalse(app.buttons["queue-card"].exists, "Only the question stands above the field")
         shoot(app, "composer-86-two-cards", settled: element(app, "ask-question-small"))
         try audit(app, from: element(app, "ask-question-small"))
 
@@ -188,7 +188,7 @@ final class SessionAsksTests: SessionAsksCase {
         goes(app, "queue-card")
 
         app = open("composer-86", "ask-question", picture: "composer-86-two-cards")
-        XCTAssertTrue(app.buttons["queue-card"].exists, "The queue stays under the question")
+        XCTAssertFalse(app.buttons["queue-card"].exists, "Only the question stands above the field")
     }
 
     // MARK: What went wrong

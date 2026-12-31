@@ -27,9 +27,7 @@ struct SessionSetupLine: SessionDockCard {
     var body: some View {
         switch model.setupStage {
         case .running(let since):
-            running(since).task(id: since) {
-                await model.work.setup.followRetry()
-            }
+            running(since)
         case .failed: failed
         case nil: EmptyView()
         }
@@ -37,31 +35,29 @@ struct SessionSetupLine: SessionDockCard {
 
     private func running(_ since: Date) -> some View {
         Button { model.showSetup() } label: {
-            HStack(spacing: 10) {
-                RunStream(phase: 0, since: since, side: 14).accessibilityHidden(true)
-                Text("Setting up the workspace…").boardFont(16, relativeTo: .callout).foregroundStyle(ZerosColor.ink)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 6) {
+                RunStream(phase: 0, since: model.animatesDock && model.backgroundRows.isEmpty ? since : nil, side: 14)
+                Text("Setup")
                 TimelineView(.periodic(from: since, by: 1)) { context in
                     let elapsed = Duration.seconds(max(0, context.date.timeIntervalSince(since).rounded(.down)))
                     Text(elapsed, format: .time(pattern: elapsed < .seconds(3_600) ? .minuteSecond : .hourMinuteSecond))
                         .boardFont(13, design: .monospaced, relativeTo: .footnote).foregroundStyle(ZerosColor.secondary)
                 }
                 .accessibilityHidden(true)
-                Image("lucide-chevron-right").boardFont(12, relativeTo: .footnote).foregroundStyle(ZerosColor.secondary)
-                    .accessibilityHidden(true)
             }
-            .padding(.horizontal, 16).padding(.vertical, 15)
         }
-        .buttonStyle(SessionPillStyle(radius: 25))
+        .buttonStyle(SessionPillStyle())
+        .accessibilityLabel("Setting up the workspace…")
         .accessibilityHint("Shows what the setup prints")
         .accessibilityIdentifier("session-setup")
     }
 
     private var failed: some View {
         SessionSmallCard {
-            Text("The setup failed").boardFont(16, weight: .medium, relativeTo: .callout).foregroundStyle(ZerosColor.deletionText)
-                .fixedSize(horizontal: false, vertical: true)
+            SessionFailureLabel {
+                Text("The setup failed").boardFont(16, weight: .medium, relativeTo: .callout).foregroundStyle(ZerosColor.deletionText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         } button: {
             SessionCardActions {
                 SessionCardButton(title: Text("Show"), small: true, id: "setup-show") { model.showSetup() }

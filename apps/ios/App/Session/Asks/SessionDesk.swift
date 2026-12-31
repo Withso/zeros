@@ -139,7 +139,17 @@ final class SessionDesk {
     var shown: Set<SessionDockPlan.Slot> {
         var shown: Set<SessionDockPlan.Slot> = []
         if hasAsk { shown.insert(.ask) }
-        if asksAboutStop || trouble != nil { shown.insert(.error) }
+        if asksAboutStop {
+            shown.insert(.error)
+        } else if let trouble {
+            if case .planUsage = trouble.kind {
+                if planUsage != nil { shown.insert(.limit) }
+            } else {
+                shown.insert(.error)
+            }
+        } else if hints.warning != nil, planUsage != nil {
+            shown.insert(.limit)
+        }
         // Nothing goes while you change a waiting message; the field is all there is of the queue then.
         if queue != nil, sender.editing == nil { shown.insert(.queue) }
         return shown
@@ -882,6 +892,11 @@ final class SessionDesk {
         SendQueueFace(sender.queue, surroundings) { id in
             replacement(for: id)?.offers.agents.isEmpty == false
         }
+    }
+
+    var queueBlocks: Bool {
+        guard let queue else { return false }
+        return SessionQueueWords(queue, why: nil, isFull: sender.queue.isFull).isReason
     }
 
     var messages: [SessionQueuedMessage] { SessionQueuedMessage.waiting(in: sender.queue, surroundings) }
