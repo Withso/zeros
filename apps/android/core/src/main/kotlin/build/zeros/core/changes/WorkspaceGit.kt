@@ -126,7 +126,7 @@ internal class WorkspaceGit(
         baseBranch: String,
         turn: TurnChanges?,
     ): FileContent {
-        if (file.change.known == FileChange.Untracked) return newFile(file.path)
+        if (turn == null && file.change.known == FileChange.Untracked) return newFile(file.path)
         val patch =
             try {
                 if (comparison == Comparison.ThisTurn) {

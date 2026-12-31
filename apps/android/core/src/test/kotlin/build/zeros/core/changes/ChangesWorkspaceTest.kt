@@ -487,6 +487,40 @@ class ChangesWorkspaceTest {
         }
 
     @Test
+    fun `a new file in a past turn is read from the patch and never from the checkout`() =
+        runTest {
+            val phone = phone()
+            phone.answer("turns.diff turn.kt", ChangesPhone.patch("@@ -0,0 +1 @@", "+original"))
+            val changes = phone.changes()
+            val file = TURN.files.files.single().copy(change = ServerValue.Known(FileChange.Untracked))
+            changes.open(TURN.copy(files = ChangedFiles(listOf(file))))
+            changes.openFile(file)
+            runCurrent()
+            assertEquals("original", changes.lastLine())
+            assertEquals("message", phone.fields.last { "turnId" in it }.text("turnId"))
+        }
+
+    @Test
+    fun `identical turn and file names in another chat read their own patch`() =
+        runTest {
+            val phone = phone()
+            phone.answer("turns.diff turn.kt", ChangesPhone.patch("@@ -1 +1 @@", "-old", "+first"))
+            val changes = phone.changes()
+            changes.open(TURN)
+            changes.openFile(changes.file("turn.kt"))
+            runCurrent()
+            phone.answer("turns.diff turn.kt", ChangesPhone.patch("@@ -1 +1 @@", "-old", "+second"))
+            changes.open(TURN.copy(chatId = "other"))
+            changes.openFile(changes.file("turn.kt"))
+            assertNull(
+                changes.state.value.file
+                    ?.content,
+            )
+            runCurrent()
+            assertEquals("other", phone.fields.last { "turnId" in it }.text("chatId"))
+        }
+
+    @Test
     fun `an open file waits for the workspace`() =
         runTest {
             val phone = phone()
