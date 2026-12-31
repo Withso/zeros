@@ -83,11 +83,15 @@ final class WorkspaceDraft: AttachmentComposer {
     var text = "" { didSet { editedText = true; changed() } }
     var attachments: [DraftAttachment] = [] { didSet { changed() } }
     var picked: AgentChoice? { didSet { changed() } }
+    private(set) var correctionSource: ChatCacheKey.Workspace?
+    private(set) var returnToField = 0
     private(set) var loadedDraft = false
     var storageProblem = false
     @ObservationIgnored private var editedText = false
+    @ObservationIgnored private(set) var restoredPrefix = 0
     @ObservationIgnored private var applying = false
     @ObservationIgnored private let persistence: NewSessionPersistence?
+    @ObservationIgnored private var returned: [PendingMessage] = []
     @ObservationIgnored private var transferring: [PendingMessage] = []
     @ObservationIgnored private var destination: ChatCacheKey?
     @ObservationIgnored private var completedReceipt: String?
@@ -116,6 +120,8 @@ final class WorkspaceDraft: AttachmentComposer {
     @ObservationIgnored private var handedTo: [Int: ChatCacheKey] = [:]
     /// Photos and files still being read when they moved to that session's composer, where they land once read.
     @ObservationIgnored private var moved: [String: ComposerModel] = [:]
+    @ObservationIgnored private var arriving: [DraftAttachment] = []
+    @ObservationIgnored private weak var handoffScope: OrganizationStores?
     private var intent = CloudCreateIntent()
     /// Whether `intent` holds what was saved for this organization yet.
     private var restored = false
@@ -124,7 +130,7 @@ final class WorkspaceDraft: AttachmentComposer {
     private let owner: OrganizationKey?
     private let uuid: () -> UUID
 
-    init(journal: (any CreateJournal)? = nil, owner: OrganizationKey? = nil, writes: SerialSaves = SerialSaves(),
+    init(journal: (any CreateJournal)? = nil, owner: OrganizationKey? = nil, writes: NewSessionWrites = NewSessionWrites(),
          uuid: @escaping () -> UUID = UUID.init) {
         self.journal = journal
         self.owner = owner
@@ -153,11 +159,17 @@ final class WorkspaceDraft: AttachmentComposer {
         applying = true
         if let saved {
             completedReceipt = saved.completedReceipt
-            text = saved.text
+            let inFlight = Set(pending?.messages.map(\.id) ?? [])
+            returned = saved.waiting.filter { !inFlight.contains($0.id) }
+            let current = text
+            text = (returned.map(\.text) + [saved.text]).filter { !$0.isEmpty }.joined(separator: "\n\n")
+            restoredPrefix = current.isEmpty || text.hasSuffix(current) ? text.utf16.count - current.utf16.count : 0
             repositoryID = saved.repository
             branch = saved.branch
             picked = saved.choice
-            attachments = saved.attachments
+            attachments = []
+            restore(returned.flatMap(\.attachments))
+            attachments += saved.attachments
             refit()
         }
         loadedDraft = true
@@ -165,12 +177,30 @@ final class WorkspaceDraft: AttachmentComposer {
         applying = false
     }
 
+    /// Keep the original prompts distinct from text typed under the card, including across a second launch.
+    private func parts() -> (messages: [PendingMessage], tail: String, files: [DraftAttachment]) {
+        guard !returned.isEmpty else { return ([], text, attachments) }
+        let words = returned.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let ids = Set(returned.flatMap { $0.attachments.map(\.id) })
+        let present = Set(attachments.compactMap { $0.ready?.id })
+        if ids.isSubset(of: present), words.isEmpty || text == words || text.hasPrefix(words + "\n\n") {
+            let tail = words.isEmpty ? text : String(text.dropFirst(words.count + 2))
+            return (returned, tail, attachments.filter { !ids.contains($0.id) })
+        }
+        // An explicit edit to the interrupted request replaces its contents under its original identity.
+        guard let first = returned.first, canQueue else { return ([], text, attachments) }
+        let edited = PendingMessage(id: first.id, text: text, attachments: attachments.compactMap(\.ready))
+        return ([edited], "", attachments.filter { $0.ready == nil })
+    }
+
     private func changed() {
         guard valid, !applying, let persistence else { return }
-        let snapshot = NewSessionSnapshot(text: text, attachments: attachments, repository: repositoryID,
+        let content = parts()
+        let snapshot = NewSessionSnapshot(text: content.tail, attachments: content.files + arriving, repository: repositoryID,
                                           branch: branch, choice: picked,
-                                          waiting: transferring + (pending?.messages ?? []), destination: destination,
-                                          receipt: destination == nil ? nil : intent.key, completedReceipt: completedReceipt)
+                                          waiting: transferring + (pending?.messages ?? []) + content.messages,
+                                          destination: destination, receipt: destination == nil ? nil : intent.key,
+                                          completedReceipt: completedReceipt)
         persistence.save(snapshot, editedText: editedText, draft: self)
     }
 
@@ -208,7 +238,10 @@ final class WorkspaceDraft: AttachmentComposer {
 
     func choose(_ choice: RepositoryChoice) {
         guard valid else { return }
-        if repositoryID != choice.id { branch = nil }
+        if repositoryID != choice.id {
+            branch = nil
+            correctionSource = nil
+        }
         repositoryID = choice.id
         repository = choice
         changed()
@@ -216,8 +249,8 @@ final class WorkspaceDraft: AttachmentComposer {
 
     /// What the new workspace is likely to offer, from one you made here; its own list decides once it exists.
     fileprivate func agentChoice(in store: WorkspaceStore) -> (options: CloudAgentOptions, choice: AgentChoice)? {
-        guard let source = store.agentSource, case .options(let options) = store.agentOptions(source)?.value,
-              let choice = options.choice(preferring: picked) else { return nil }
+        guard let source = correctionSource ?? store.agentSource, case .options(let options) = store.agentOptions(source)?.value,
+              let choice = options.requested(picked, keeping: nil) else { return nil }
         return (options, choice)
     }
 
@@ -225,7 +258,7 @@ final class WorkspaceDraft: AttachmentComposer {
     /// while the workspace is made and the agent starts. False when nothing was sent.
     @discardableResult
     func send(in scope: OrganizationStores, agentName: String? = nil) -> Bool {
-        guard valid, scope.newWorkspace === self, scope.organization()?.viewOnly != true, !scope.isCloudOff,
+        guard valid, scope.newWorkspace === self, scope.canStartWorkspace,
               canCreate, let repository else { return false }
         let request = CloudWorkspaceCreateRequest(organizationId: scope.key.organizationID, repository: repository.repository,
                                                   baseBranch: branch)
@@ -238,7 +271,10 @@ final class WorkspaceDraft: AttachmentComposer {
         opened = nil
         opening = nil
         rounds += 1
-        if let choice = agentChoice(in: scope.workspaces)?.choice { picked = choice }
+        if let (options, choice) = agentChoice(in: scope.workspaces) {
+            guard options.missing(agent: choice.agent, model: choice.model) == nil else { return false }
+            picked = choice
+        }
         pending = PendingWorkspace(round: rounds, request: request, branch: branch ?? repository.defaultBranch,
                                    agentName: agentName, agent: agentChoice(in: scope.workspaces)?.choice ?? picked)
         enqueue()
@@ -263,7 +299,7 @@ final class WorkspaceDraft: AttachmentComposer {
 
     /// Tries again with the same create, so a workspace the last try made isn't made twice.
     func retry(in scope: OrganizationStores) {
-        guard valid, scope.newWorkspace === self, scope.organization()?.viewOnly != true, !scope.isCloudOff,
+        guard valid, scope.newWorkspace === self, scope.canStartWorkspace,
               var next = pending, !next.running, !next.made, !next.messages.isEmpty else { return }
         next.running = true
         // The real clock, as the card's timer counts from it.
@@ -303,6 +339,7 @@ final class WorkspaceDraft: AttachmentComposer {
 
     /// Messages that never reached a session go back into the composer, ahead of anything written there since.
     private func giveBack(_ messages: [PendingMessage]) {
+        returned = messages
         let texts = messages.map(\.text).filter { !$0.isEmpty }
         if !texts.isEmpty { text = (texts + (text.isEmpty ? [] : [text])).joined(separator: "\n\n") }
         restore(messages.flatMap(\.attachments))
@@ -311,9 +348,13 @@ final class WorkspaceDraft: AttachmentComposer {
     /// What the composer holds joins the waiting messages. One that doesn't fit stays for the next message, as in a
     /// chat; the rest went with it or can't go at all.
     private func enqueue() {
-        let files = attachments.compactMap(\.ready)
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
-        pending?.messages.append(PendingMessage(id: uuid().uuidString.lowercased(), text: text, attachments: files))
+        let content = parts()
+        returned = []
+        pending?.messages += content.messages
+        let files = content.files.compactMap(\.ready)
+        if !content.tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty {
+            pending?.messages.append(PendingMessage(id: uuid().uuidString.lowercased(), text: content.tail, attachments: files))
+        }
         text = ""
         attachments.removeAll { if case .wontFit = $0.state { false } else { true } }
         refit()
@@ -327,6 +368,20 @@ final class WorkspaceDraft: AttachmentComposer {
         pending?.failure = holding ? reason : nil
         // Nobody is looking at its session: the messages wait in the New workspace composer instead.
         if !pendingShown { leftPending() }
+    }
+
+    private func refuseHandoff(scopeDenied: Bool = true) {
+        pending?.messages.insert(contentsOf: transferring, at: 0)
+        transferring = []
+        destination = nil
+        pending?.made = false
+        if scopeDenied {
+            fail(.refused("cloud_unavailable"))
+        } else {
+            pending?.running = false
+            if !pendingShown { leftPending() }
+        }
+        if pendingShown { returnToField += 1 }
     }
 
     /// Creates the workspace, starts a session in it and hands the waiting messages to that session's own durable
@@ -361,8 +416,8 @@ final class WorkspaceDraft: AttachmentComposer {
             }
         }
         guard valid else { return nil }
-        guard scope.organization()?.viewOnly != true, !scope.isCloudOff else {
-            fail(.refused("cloud_unavailable"))
+        guard scope.canStartWorkspace else {
+            refuseHandoff()
             return nil
         }
         let workspace: ChatCacheKey.Workspace
@@ -376,6 +431,10 @@ final class WorkspaceDraft: AttachmentComposer {
             return nil
         }
         guard valid else { return nil }
+        guard scope.mayWrite(in: workspace) else {
+            refuseHandoff()
+            return nil
+        }
         pending?.made = true
         Task { await scope.workspaces.load() }
         guard let chat = scope.workspaces.startSession(in: workspace), let store = scope.chats.store(for: chat) else {
@@ -398,23 +457,42 @@ final class WorkspaceDraft: AttachmentComposer {
         store.picked = pending?.agent
         await scope.workspaces.loadAgentOptions(workspace)
         guard valid else { return nil }
+        guard scope.mayWrite(in: workspace) else {
+            refuseHandoff()
+            return nil
+        }
         let read = scope.workspaces.agentOptions(workspace)?.value
         // The destination decides what can be sent, even when the source offered a different model.
         switch read {
         case .options(let list):
-            store.picked = list.choice(preferring: store.picked)
-            if let choice = store.picked { picked = choice }
+            store.picked = list.requested(store.picked, keeping: nil)
+            if let choice = store.picked {
+                if list.missing(agent: choice.agent, model: choice.model) != nil {
+                    correctionSource = workspace
+                    refuseHandoff(scopeDenied: false)
+                    return nil
+                }
+                picked = choice
+            }
+            correctionSource = nil
         case .notServed:
-            store.picked = AgentChoice(agent: CloudAgentID.claude.rawValue, model: "", permissionMode: "")
+            if store.picked == nil {
+                store.picked = AgentChoice(agent: CloudAgentID.claude.rawValue, model: "", permissionMode: "")
+            }
         case nil: store.picked = nil
         }
         let options = store.sendOptions(read)
+        if options != nil { await store.sender.load() }
         var left: [PendingMessage] = []
         // Photos rarely fit inside a message: then they go up first, from the session's composer, and it goes by itself.
         var goes = options != nil
         // Messages added while this ran go too, after the ones before them. After one that couldn't go, the rest wait
         // with it, so none goes ahead of it.
         while valid, let message = pending?.messages.first {
+            guard scope.mayWrite(in: workspace) else {
+                refuseHandoff()
+                return nil
+            }
             transferring.append(message)
             pending?.messages.removeFirst()
             if left.isEmpty, let options {
@@ -440,10 +518,24 @@ final class WorkspaceDraft: AttachmentComposer {
         let files = left.flatMap(\.attachments)
         let held = !words.isEmpty || !files.isEmpty
         if held {
+            guard scope.mayWrite(in: workspace) else {
+                refuseHandoff()
+                return nil
+            }
             await store.composer.load()
             guard valid else { return nil }
-            for file in files { await store.composer.bring(file) }
+            for file in files {
+                guard scope.mayWrite(in: workspace) else {
+                    refuseHandoff()
+                    return nil
+                }
+                await store.composer.bring(file)
+            }
             guard valid else { return nil }
+            guard scope.mayWrite(in: workspace) else {
+                refuseHandoff()
+                return nil
+            }
             store.composer.restore(words.joined(separator: "\n\n"), [])
             do {
                 guard files.allSatisfy({ file in store.composer.items.contains { $0.id == file.id && $0.file != nil } })
@@ -471,29 +563,24 @@ final class WorkspaceDraft: AttachmentComposer {
             try? await journal.save(intent, account: owner.account, organizationID: owner.organizationID)
         }
         guard valid else { return nil }
-        let showing = pendingShown
-        goes = goes && !(showing && (!text.isEmpty || !attachments.isEmpty))
-        // What the composer under the waiting session holds, typed, edited back out of its card or still being read,
-        // goes where that composer goes: into the session while its screen shows, otherwise it stays in the New
-        // workspace composer, which shows the same words.
-        if showing {
-            handOver(to: store)
-            opened = chat
-            handedTo[round] = chat
-        } else if !held, presenting != nil {
-            // You left its screen for the New workspace one, which waited for it: the session opens there instead,
-            // with what that composer holds. Words still being read from the screen you left follow them there.
-            handOver(to: store)
-            opened = chat
-            handedTo[round] = chat
-            opening = chat
+        let openingHere = pendingShown || (!held && presenting != nil)
+        if openingHere, scope.mayWrite(in: workspace) {
+            if !text.isEmpty || !attachments.isEmpty {
+                goes = false
+                await handOver(to: store.composer, in: scope)
+            }
+            guard valid else { return nil }
+            if pendingShown || (!held && presenting != nil) {
+                opened = chat
+                handedTo[round] = chat
+                if !pendingShown { opening = chat }
+            }
         }
-        // Saved from here on, also while no screen shows it.
-        if !store.composer.isEmpty { Task { await store.composer.load() } }
-        if held, goes, let options {
-            store.composer.send { [weak store] content in
-                guard let store else { throw SendError.notSaved }
-                try await store.sender.send(content, options: options, waits: true)
+        if held, goes, !storageProblem, let options, scope.mayWrite(in: workspace) {
+            let id = left.first?.id
+            store.composer.send { [weak store, weak scope] content in
+                guard let store, scope?.mayWrite(in: workspace) == true else { throw SendError.notSaved }
+                try await store.sender.send(content, options: options, waits: true, id: id)
             }
         }
         // Nothing lists the session until the server takes a message there, and one only saved on this iPhone may
@@ -502,21 +589,80 @@ final class WorkspaceDraft: AttachmentComposer {
         if Self.waits(in: store) { keepWayBack(to: chat, store: store) }
         pending?.running = false
         // The screen that shows it turns into the session, then lets it go; with no screen it goes now.
-        if !showing { pending = nil }
+        if !pendingShown { pending = nil }
         return chat
     }
 
-    /// The composer's words and files move into the session's composer, after any words already there. A photo or
-    /// file still being read moves too, and lands there once read.
-    private func handOver(to store: ChatStore) {
-        for attachment in attachments where attachment.state == .preparing { moved[attachment.id] = store.composer }
-        store.composer.add(text, attachments)
-        text = ""
-        attachments = []
+    /// Keep the origin until the chat owns both the words and each local file. A change while copying
+    /// starts another pass, never clearing a newer edit from the waiting field.
+    private func handOver(to composer: ComposerModel, in scope: OrganizationStores) async {
+        await composer.load()
+        let before = composer.text
+        var staged = Set<String>()
+        while valid, scope.mayWrite(in: composer.key.workspace), pendingShown || presenting != nil {
+            let words = text, tiles = attachments
+            for id in staged.subtracting(tiles.map(\.id)) { composer.remove(id) }
+            staged = Set(tiles.map(\.id))
+            composer.text = before
+            composer.add(words, [])
+            for tile in tiles {
+                guard valid, scope.mayWrite(in: composer.key.workspace) else { return }
+                if let file = tile.prepared {
+                    if !composer.items.contains(where: { $0.id == file.id && $0.file != nil }) {
+                        await composer.bring(file)
+                    }
+                } else if !composer.items.contains(where: { $0.id == tile.id }) {
+                    composer.add("", [tile])
+                }
+            }
+            guard valid, scope.mayWrite(in: composer.key.workspace) else { return }
+            do {
+                try await verifyDraft(composer, tiles: tiles)
+            } catch {
+                guard valid else { return }
+                for id in staged { composer.remove(id) }
+                composer.text = before
+                storageProblem = true
+                return
+            }
+            guard valid, scope.mayWrite(in: composer.key.workspace), pendingShown || presenting != nil else { return }
+            guard words == text, tiles == attachments else { continue }
+            handoffScope = scope
+            for tile in tiles where tile.state == .preparing { moved[tile.id] = composer }
+            text = ""
+            attachments = []
+            return
+        }
+    }
+
+    private func verifyDraft(_ composer: ComposerModel, tiles: [DraftAttachment]) async throws {
+        try await composer.keepAsDraft([])
+        guard let saved = try await composer.files.draft(composer.key), saved.text == composer.text,
+              tiles.allSatisfy({ tile in
+                  saved.items.contains { $0.id == tile.id && (tile.prepared == nil || $0.file == tile.id) }
+              }) else { throw SendError.notSaved }
     }
 
     func imported(_ attachment: DraftAttachment) {
-        if let composer = moved.removeValue(forKey: attachment.id) { composer.arrived(attachment) } else { place(attachment) }
+        guard valid else { return }
+        guard let composer = moved.removeValue(forKey: attachment.id) else { return place(attachment) }
+        guard let file = attachment.prepared else { return composer.arrived(attachment) }
+        arriving.append(attachment)
+        changed()
+        Task {
+            guard valid else { return }
+            do {
+                guard handoffScope?.mayWrite(in: composer.key.workspace) == true else { throw SendError.notSaved }
+                await composer.bring(file)
+                try await verifyDraft(composer, tiles: [attachment])
+            } catch {
+                guard valid else { return }
+                attachments.append(attachment)
+                refit()
+            }
+            arriving.removeAll { $0.id == attachment.id }
+            changed()
+        }
     }
 
     /// Whether the session made for this send took its waiting screen's place.
@@ -603,6 +749,7 @@ final class WorkspaceDraft: AttachmentComposer {
     /// The account or organization changed: nothing here belongs to the next one.
     func invalidate() {
         valid = false
+        returned = []
         transferring = []
         destination = nil
         repositoryID = nil
@@ -616,6 +763,7 @@ final class WorkspaceDraft: AttachmentComposer {
         opening = nil
         handedTo = [:]
         moved = [:]
+        arriving = []
         pending = nil
         opened = nil
         pendingShown = false
@@ -627,6 +775,13 @@ final class WorkspaceDraft: AttachmentComposer {
     /// The creator screen on display, so a create finishing after you left doesn't move a later one.
     var presenting: UUID?
 
+}
+
+extension OrganizationStores {
+    var canStartWorkspace: Bool {
+        guard let organization = organization(), organization.id == key.organizationID else { return false }
+        return organization.workspaceCapabilities.cloud && !organization.viewOnly
+    }
 }
 
 struct WorkspaceCreator: View {
@@ -648,10 +803,19 @@ struct WorkspaceCreator: View {
 
     private var draft: WorkspaceDraft { scope.newWorkspace }
     private var store: WorkspaceStore { scope.workspaces }
-    private var allowed: Bool { scope.organization()?.viewOnly == false && !scope.isCloudOff }
+    private var allowed: Bool { scope.canStartWorkspace }
 
     private var agentChoice: (options: CloudAgentOptions, choice: AgentChoice)? {
         draft.agentChoice(in: store)
+    }
+
+    private var source: ChatCacheKey.Workspace? { draft.correctionSource ?? store.agentSource }
+
+    private var missingChoice: String? {
+        guard let (options, choice) = agentChoice,
+              let reason = options.missing(agent: choice.agent, model: choice.model) else { return nil }
+        if reason == ChatSendQueue.missingModel { return AgentNames.model(id: choice.model) }
+        return AgentNames.product(agentID: choice.agent, name: options.agent(choice.agent)?.name ?? choice.agent)
     }
 
     private var models: ComposerAgentMenu? {
@@ -673,9 +837,9 @@ struct WorkspaceCreator: View {
             guard let branches = store.branches(repository.id), branches.value != nil, !branches.failed,
                   !branches.loading else { return false }
         }
-        if let source = store.agentSource {
+        if let source {
             switch store.agentOptions(source)?.value {
-            case .options: return agentChoice != nil
+            case .options: return agentChoice != nil && missingChoice == nil
             case .notServed: break
             case nil: return false
             }
@@ -685,8 +849,12 @@ struct WorkspaceCreator: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if allowed {
-                notices
+            if let organization = scope.organization() {
+                if !allowed {
+                    blocked(organization)
+                } else {
+                    notices
+                }
                 if voice.active {
                     ScrollView {
                         NewSessionVoice(voice: voice, keep: keep)
@@ -694,7 +862,7 @@ struct WorkspaceCreator: View {
                     .defaultScrollAnchor(.bottom)
                     .scrollBounceBehavior(.basedOnSize)
                 } else {
-                    field
+                    field.disabled(!allowed)
                 }
             }
         }
@@ -722,7 +890,12 @@ struct WorkspaceCreator: View {
             if let leaving = voice.leave() { Task { keep(await leaving.value) } }
         }
         .onChange(of: allowed) {
-            if !allowed { voice.cancel(); dismiss() }
+            if !allowed {
+                voice.cancel()
+                focused = false
+                sheet = nil
+                if scope.organization() == nil { dismiss() }
+            }
         }
         .onChange(of: voice.active) {
             if !voice.active, draft.presenting == screen { focused = true }
@@ -734,7 +907,7 @@ struct WorkspaceCreator: View {
         }
         .onChange(of: store.repositories.ended) { reconcile() }
         .onChange(of: draft.loadedDraft) {
-            if selection == NSRange() { selection.location = draft.text.utf16.count }
+            selection.location = min(draft.text.utf16.count, selection.location + draft.restoredPrefix)
             reconcile()
         }
         .task {
@@ -742,8 +915,8 @@ struct WorkspaceCreator: View {
             await store.loadRepositories()
             reconcile()
         }
-        .task(id: store.agentSource) {
-            if let source = store.agentSource { await store.loadAgentOptions(source) }
+        .task(id: source) {
+            if let source { await store.loadAgentOptions(source) }
         }
         .task(id: draft.repository?.id) {
             if let repository = draft.repository, draft.branch != nil {
@@ -769,13 +942,52 @@ struct WorkspaceCreator: View {
         draft.reconcile(listing.repositories ?? [])
     }
 
+    private func blocked(_ organization: CloudOrganizationSummary) -> some View {
+        Group {
+            if !organization.workspaceCapabilities.cloud {
+                Text("Cloud workspaces are off")
+            } else if organization.seat == "hold" {
+                Text("You’re on hold in \(organization.name). Ask an owner to free a seat.")
+            } else {
+                Text("New workspaces need Pro.")
+            }
+        }
+        .font(.subheadline).foregroundStyle(ZerosColor.secondary).multilineTextAlignment(.center)
+    }
+
     @ViewBuilder private var notices: some View {
-        if draft.storageProblem {
+        if let missingChoice, let (options, choice) = agentChoice, let organization = scope.organization() {
+            Text("\(missingChoice) isn’t set up for \(organization.name).")
+                .font(.subheadline).foregroundStyle(ZerosColor.secondary).multilineTextAlignment(.center)
+            Menu("Pick another") {
+                ForEach(options.offeredAgents, id: \.id) { agent in
+                    let name = AgentNames.product(agentID: agent.id, name: agent.name)
+                    if agent.id == choice.agent {
+                        ForEach(agent.models, id: \.id) { model in
+                            Button(AgentNames.model(model.label, agentName: agent.name)) {
+                                var replacement = choice
+                                replacement.model = model.id
+                                draft.picked = options.requested(replacement, keeping: nil)
+                            }
+                        }
+                    } else {
+                        Button(name) {
+                            let pick = AgentChoice(agent: agent.id, model: "", permissionMode: "")
+                            draft.picked = options.requested(pick, keeping: nil)
+                        }
+                    }
+                }
+                ForEach(options.unofferedAgents, id: \.id) { agent in
+                    Button(AgentNames.product(agentID: agent.id, name: agent.name)) {}.disabled(true)
+                }
+            }
+            .buttonStyle(.glass).frame(minHeight: 44)
+        } else if draft.storageProblem {
             Button("Couldn’t save draft. Try again") { draft.retrySaving() }
                 .frame(minHeight: 44)
         } else if let failure = draft.shownFailure {
             Text(failure.message).font(.subheadline).multilineTextAlignment(.center)
-        } else if let source = store.agentSource, store.agentOptions(source)?.failed == true {
+        } else if let source, store.agentOptions(source)?.failed == true {
             Button("Couldn’t load models. Try again") {
                 Task { await store.loadAgentOptions(source, again: true) }
             }.frame(minHeight: 44)
@@ -807,7 +1019,7 @@ struct WorkspaceCreator: View {
                               suffix: draft.branch == draft.repository?.defaultBranch ? nil : draft.branch,
                               models: models, pickProject: { sheet = .repositories }, pickBranch: { sheet = .branches }) { choice in
                 guard let models, let agentChoice else { return }
-                draft.picked = agentChoice.options.choice(preferring: models.pick(choice))
+                draft.picked = agentChoice.options.requested(models.pick(choice), keeping: nil)
             }
         } add: {
             AttachmentAddMenu(composer: draft, plain: true)

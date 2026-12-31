@@ -112,6 +112,8 @@ struct AppDependencies {
         let transport: any ShellTransport
         if let probe = TransferProbe() {
             transport = CreationReplies(fixture, probe: probe)
+        } else if ProcessInfo.processInfo.arguments.contains("-fixture-new-provider-gone") {
+            transport = CreationReplies(fixture, removeOnCreate: true)
         } else {
             transport = OfflineLaunchTransport.enabled
                 ? OfflineLaunchTransport(saving: fixture, into: cache)
@@ -190,7 +192,7 @@ final class SessionStore {
     @ObservationIgnored private var checkAfter: (key: OrganizationKey, name: String?)?
     /// Who the account is, kept for a launch without a connection, in the order it was read.
     @ObservationIgnored private let identitySaves = SerialSaves()
-    @ObservationIgnored private let sessionDraftWrites = SerialSaves()
+    @ObservationIgnored private var sessionDraftWrites = NewSessionWrites()
 
     init(transport: any ShellTransport, credentials: @escaping () -> ChatCacheKey.Account, cache: any AppCache,
          now: @escaping () -> Date, uuid: @escaping () -> UUID) {
@@ -319,6 +321,7 @@ final class SessionStore {
         // The server's complete membership list: chats, queued messages and creates of an organization it no longer
         // names go before any of this account's queues can resume, and stay refused until a later list names it.
         if answered, reading || scope == nil {
+            sessionDraftWrites.keep(Set(organizations.map(\.id)))
             try? await cache.purgeOrganizations(of: current, keeping: Set(organizations.map(\.id)))
         }
         // After an organization's access ended, the next one waits for you to pick it.
@@ -345,6 +348,7 @@ final class SessionStore {
     private func resetScope() {
         if let account { SessionCardHints.clear(account) }
         choices.removeAll()
+        sessionDraftWrites = NewSessionWrites()
         scope?.invalidate()
         scope = nil
         removed = nil
@@ -376,7 +380,7 @@ final class SessionStore {
         let next = OrganizationStores(key: key, generation: uuid(), transport: transport, cache: cache,
                                       isPersonal: organization.isPersonal, now: now, views: views, settings: settings,
                                       draftWrites: sessionDraftWrites)
-        next.organization = { [weak self] in self?.organizations.first { $0.id == id } }
+        next.organization = { [identity] in identity.value?.organizations.first { $0.id == id } }
         if let saved = choices.removeValue(forKey: key) { next.chats.allowances.choices = saved }
         next.workspaces.accessRefused = { [weak self] in
             Task { await self?.accessMayHaveEnded(key) }
@@ -413,7 +417,7 @@ final class OrganizationStores {
 
     init(key: OrganizationKey, generation: UUID, transport: any ShellTransport, cache: any AppCache,
          isPersonal: Bool, now: @escaping () -> Date, views: ViewPreferences? = nil, settings: UserDefaults? = nil,
-         draftWrites: SerialSaves = SerialSaves()) {
+         draftWrites: NewSessionWrites = NewSessionWrites()) {
         self.key = key
         self.generation = generation
         self.cache = cache

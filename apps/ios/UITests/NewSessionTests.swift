@@ -139,6 +139,34 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(options.label.contains("Codex") && options.label.contains("GPT-5.5"))
     }
 
+    @MainActor func testUnavailableAgentNeedsAnExplicitReplacement() {
+        let app = home(["-fixture-new-provider-gone"])
+        let field = open(app)
+        chooseProject(app)
+        field.tap()
+        field.typeText("keep my choice")
+        let options = app.buttons["session-options"]
+        options.tap()
+        row(app, "Model").tap()
+        row(app, "Other agents").tap()
+        row(app, "Codex").tap()
+        XCTAssertTrue(options.label.contains("Codex"))
+        let send = app.buttons["create-workspace"]
+        send.tap()
+        let pick = app.buttons["Pick another"]
+        XCTAssertTrue(pick.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Codex isn’t set up for Example organization."].exists)
+        XCTAssertEqual(field.value as? String, "keep my choice")
+        XCTAssertFalse(send.isEnabled)
+        shoot(app, "new-unavailable-agent", settled: pick)
+        pick.tap()
+        row(app, "Claude Code").tap()
+        XCTAssertTrue(options.label.contains("Claude Code"))
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
+    }
+
     @MainActor func testTransferredPromptStaysGoneAcrossTwoRelaunches() throws {
         let app = home(["-fixture-new-transfer"])
         let field = open(app)

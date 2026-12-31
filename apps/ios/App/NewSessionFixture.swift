@@ -43,16 +43,18 @@ import ZerosCore
 actor CreationReplies: ShellTransport {
     let server: FixtureTransport
     private var atCreate = false
-    private var action: (@MainActor @Sendable () -> Void)?
+    private var action: (@MainActor @Sendable () async -> Void)?
     private var disconnected: CloudAgentID?
+    private let removeOnCreate: Bool
 
     nonisolated let probe: TransferProbe?
 
-    init(_ server: FixtureTransport, probe: TransferProbe? = nil) {
+    init(_ server: FixtureTransport, probe: TransferProbe? = nil, removeOnCreate: Bool = false) {
+        self.removeOnCreate = removeOnCreate
         self.server = server
         self.probe = probe
     }
-    func interrupt(atCreate: Bool, action: @escaping @MainActor @Sendable () -> Void) {
+    func interrupt(atCreate: Bool, action: @escaping @MainActor @Sendable () async -> Void) {
         self.atCreate = atCreate
         self.action = action
     }
@@ -61,6 +63,7 @@ actor CreationReplies: ShellTransport {
     func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
         -> CloudWorkspaceCreateReply {
         let response = try await server.createWorkspace(owner, request, key: key)
+        if removeOnCreate { disconnected = .codex }
         if atCreate { await action?() }
         return response
     }

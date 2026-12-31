@@ -90,6 +90,10 @@ struct WorkspaceShell: View {
             path = [.workspace(scope.key.workspace(destination.workspaceID))]
             link = nil
         }
+        .onChange(of: scope.newWorkspace.returnToField) {
+            guard path.last == .creating(scope.key), scope.organization() != nil else { return }
+            path[path.count - 1] = .createWorkspace(scope.key)
+        }
         .onChange(of: path) { routed(from: $0, to: $1) }
         // A shell made again starts with an empty path, which no change reports.
         .onAppear {

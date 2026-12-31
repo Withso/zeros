@@ -163,7 +163,56 @@ struct NewSessionDraftTests {
         let saved = try #require(try await cache.attachments.draft(chat))
         #expect(saved.text.string == "keep this")
         #expect(saved.items.map(\.file) == ["notes"])
+        let file = try #require(cache.attachments.url("notes", in: chat))
+        #expect(try Data(contentsOf: file) == Data("copy me".utf8))
         #expect(draft.attachments.isEmpty && draft.text.isEmpty)
+    }
+
+    @Test func failedFollowUpFileStaysWithTheOrganization() async throws {
+        let transport = CreationReplies(server)
+        let scope = try await launch(transport)
+        let workspace = scope.key.workspace("99999999-aaaa-4999-8999-000000000001")
+        await transport.interrupt(atCreate: false) {
+            try? await cache.attachments.purge(workspace)
+        }
+        let draft = scope.newWorkspace
+        draft.choose(try projects(scope)[0])
+        draft.pendingShown = true
+        draft.text = "first prompt"
+        #expect(draft.send(in: scope))
+        draft.text = "follow up"
+        draft.restore([PromptAttachment(id: "notes", name: "notes.txt", content: .text("keep me"))])
+        _ = await draft.attempt?.value
+        await draft.settled()
+        #expect(draft.text == "follow up" && draft.attachments.first?.ready?.content == .text("keep me"))
+        let back = try await launch()
+        #expect(back.newWorkspace.text == "follow up")
+        #expect(back.newWorkspace.attachments.first?.ready?.content == .text("keep me"))
+    }
+
+    @Test func failedWriteSurvivesSwitchingAwayAndBack() async throws {
+        let app = AppDependencies(transport: server, credentials: { FixtureTransport.account }, cache: cache,
+                                  now: Date.init, uuid: UUID.init)
+        await app.session.open()
+        let first = try #require(app.session.scope)
+        await first.newWorkspace.settled()
+        first.newWorkspace.text = "the updated words"
+        first.newWorkspace.restore([PromptAttachment(id: "notes", name: "notes.txt", content: .text("saved locally")),
+                                    PromptAttachment(id: "../bad", name: "broken.txt", content: .text("cannot save"))])
+        await first.newWorkspace.settled()
+        #expect(first.newWorkspace.storageProblem)
+        app.session.select(app.session.organizations[1].id)
+        #expect(app.session.scope?.newWorkspace.text == "")
+        app.session.select(first.key.organizationID)
+        let again = try #require(app.session.scope?.newWorkspace)
+        await again.settled()
+        #expect(again.text == "the updated words" && again.attachments.count == 2)
+        again.removeAttachment("../bad")
+        await again.settled()
+        #expect(!again.storageProblem)
+        let after = try await launch()
+        #expect(after.newWorkspace.attachments.first?.ready?.content == .text("saved locally"))
+        #expect(after.newWorkspace.text == "the updated words")
     }
 
     @Test func missingMembershipNeverCreates() async throws {
@@ -212,6 +261,17 @@ struct NewSessionDraftTests {
             #expect(draft.text == "ask the selected agent")
         }
         #expect(draft.picked?.agent == "codex" && draft.picked?.model == "gpt-5.5")
+        #expect(await server.sentAttachments.isEmpty)
+    }
+
+    @Test func missingModelDoesNotPostTheDefault() async throws {
+        let scope = try await launch()
+        let draft = scope.newWorkspace
+        draft.choose(try projects(scope)[0])
+        draft.text = "keep this model"
+        draft.picked = AgentChoice(agent: "claude", model: "claude-retired", permissionMode: "bypass")
+        #expect(await draft.create(in: scope) == nil)
+        #expect(draft.text == "keep this model" && draft.picked?.model == "claude-retired")
         #expect(await server.sentAttachments.isEmpty)
     }
 

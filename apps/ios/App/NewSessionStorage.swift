@@ -11,6 +11,11 @@ nonisolated struct NewSessionSnapshot: Sendable {
     var destination: ChatCacheKey?
     var receipt: String?
     var completedReceipt: String?
+    var needsCleanup = false
+
+    var fileIDs: Set<String> {
+        Set(attachments.compactMap { $0.prepared?.id } + waiting.flatMap { $0.attachments.map(\.id) })
+    }
 }
 
 /// The same cache owns the file copies and the organization record. Only ids and names enter the database.
@@ -51,27 +56,57 @@ nonisolated struct NewSessionStorage: Sendable {
         guard let read = try await cache.savedRead(name, in: .organization(owner.organizationID), of: owner.account)
         else { return nil }
         let record = try JSONDecoder().decode(Record.self, from: read.value)
-        // Termination can leave the same message in this draft and in the session's durable queue.
-        var transferred = Set<String>()
-        if let chat = record.destination, chat.workspace == owner.workspace(chat.workspace.workspaceID) {
-            let queue = try await cache.sendQueue(chat)
-            transferred = Set(queue.entries.map(\.id) + queue.unsettled.map(\.id))
-            if let delivered = queue.delivered { transferred.insert(delivered.id) }
-        }
+        let transferred = try await transferredIDs(in: record.destination, receipt: record.receipt,
+                                                   waiting: record.waiting.map(\.id))
         var attachments: [DraftAttachment] = []
+        var files: [String: [PromptAttachment]] = [:]
         for tile in record.tiles {
             if let message = tile.message, transferred.contains(message) { continue }
-            attachments.append(await restore(tile))
+            let item = await restore(tile)
+            if let id = tile.message, let file = item.prepared { files[id, default: []].append(file) }
+            else { attachments.append(item) }
         }
         var choice: AgentChoice?
         if let agent = record.agent, let model = record.model {
             choice = AgentChoice(agent: agent, model: model, effort: record.effort, speed: record.speed, permissionMode: "")
         }
-        let waiting = record.waiting.filter { !transferred.contains($0.id) }.map(\.text)
+        let waiting = record.waiting.filter { !transferred.contains($0.id) }.map {
+            PendingMessage(id: $0.id, text: $0.text, attachments: files[$0.id] ?? [])
+        }
         let completed = waiting.isEmpty && record.destination != nil ? record.receipt : record.completedReceipt
-        let words = (waiting + [record.text]).filter { !$0.isEmpty }.joined(separator: "\n\n")
-        return NewSessionSnapshot(text: words, attachments: attachments, repository: record.repository,
-                                  branch: record.branch, choice: choice, completedReceipt: completed)
+        return NewSessionSnapshot(text: record.text, attachments: attachments, repository: record.repository,
+                                  branch: record.branch, choice: choice, waiting: waiting, completedReceipt: completed,
+                                  needsCleanup: record.destination != nil)
+    }
+
+    /// An organization switch can also interrupt a write after a prompt was transferred.
+    @concurrent func recover(_ unsaved: NewSessionSnapshot) async throws -> NewSessionSnapshot {
+        guard unsaved.destination != nil else { return unsaved }
+        let ids = try await transferredIDs(in: unsaved.destination, receipt: unsaved.receipt,
+                                           waiting: unsaved.waiting.map(\.id))
+        var next = unsaved
+        next.waiting.removeAll { ids.contains($0.id) }
+        if next.waiting.isEmpty { next.completedReceipt = next.receipt }
+        next.receipt = nil
+        next.destination = nil
+        next.needsCleanup = true
+        return next
+    }
+
+    private func transferredIDs(in destination: ChatCacheKey?, receipt: String?, waiting: [String]) async throws -> Set<String> {
+        guard let chat = destination, chat.workspace == owner.workspace(chat.workspace.workspaceID) else { return [] }
+        var ids = Set<String>()
+        if let receipt, let saved = try await cache.savedRead("newSession.sent.v1", in: .organization(owner.organizationID),
+                                                             of: owner.account) {
+            ids = try JSONDecoder().decode([String: Set<String>].self, from: saved.value)[receipt] ?? []
+        }
+        // Older records can predate the durable transfer marker.
+        if waiting.contains(where: { !ids.contains($0) }) {
+            let queue = try await cache.sendQueue(chat)
+            ids.formUnion(queue.entries.map(\.id) + queue.unsettled.map(\.id))
+            if let delivered = queue.delivered { ids.insert(delivered.id) }
+        }
+        return ids
     }
 
     private func restore(_ tile: Tile) async -> DraftAttachment {
@@ -129,7 +164,7 @@ nonisolated struct NewSessionStorage: Sendable {
                             completedReceipt: draft.completedReceipt)
         let change = SavedReadChange(name, in: .organization(owner.organizationID), value: try JSONEncoder().encode(record))
         try await cache.save([change], of: owner.account, at: Date())
-        if keep != copied {
+        if keep != copied || draft.needsCleanup {
             try? await cache.attachments.pruneNewSessionFiles(keeping: keep, account: owner.account,
                                                             organizationID: owner.organizationID)
         }
