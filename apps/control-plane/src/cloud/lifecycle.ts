@@ -294,6 +294,7 @@ export type CloudV2LifecycleDeps = {
    * stopped, set-up machine; their builds run beside Cloud Computer builds. */
   readyCopies?: Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "prepare" | "fetchBase">
     & Partial<Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "verify" | "verifyMachine" | "needs" | "look" | "bring">>;
+  waitForReplacement?(id: string, organizationId: string, buildId: string): Promise<boolean>;
   readyCopyBuilds?: { tick(options?: { ifDue?: boolean }): Promise<void>; close?(): void };
   runtimeUpdates?: { tick(): Promise<void>; close(): void };
   recovery?: { start(): () => Promise<void> };
@@ -1051,8 +1052,10 @@ export class CloudV2Lifecycle {
         const brings = this.deps.fastWake && !workspace.executionIntent && copies?.needs && copies.look && copies.bring ? copies : undefined;
         // The newest commit of a continued branch says nothing about its base.
         let needs: Promise<ReadyCopyForkNeeds | null> | undefined;
-        const forked = copies ? await this.measure(workspace, "boat_create", () => brings
-          ? copies.prepare(workspace, () => { needs = brings.needs!(workspace, workspace.sourceExisting ? undefined : baseCommit ?? undefined); }) : copies.prepare(workspace), undefined, true) : null;
+        const missing = !!(this.deps.waitForReplacement && "missingPrivateBase" in image && image.missingPrivateBase);
+        const onFork = brings ? () => { needs = brings.needs!(workspace, workspace.sourceExisting ? undefined : baseCommit ?? undefined); } : undefined;
+        const forked = copies ? await this.measure(workspace, "boat_create", () => missing ? copies.prepare(workspace, onFork, true)
+          : onFork ? copies.prepare(workspace, onFork) : copies.prepare(workspace), undefined, true) : null;
         if (forked && "waitMs" in forked) { await store.defer(workspace.id, "creating", forked.waitMs); return; }
         if (forked) {
           this.deps.starts?.kind(workspace, "ready_copy");
@@ -1065,6 +1068,12 @@ export class CloudV2Lifecycle {
             }
             sandboxId = forked.sandboxId;
           }
+        }
+        if (!sandboxId && missing && workspace.computerBuildId) {
+          if (await this.deps.waitForReplacement!(workspace.id, workspace.organizationId, workspace.computerBuildId))
+            await store.defer(workspace.id, "creating", 0);
+          else await store.transition(workspace.id, ["creating"], "failed", { errorCode: "cloud_computer_preparation_failed" });
+          return;
         }
         if (!sandboxId) {
           const renewedAt = new Date(this.deps.now?.() ?? Date.now());

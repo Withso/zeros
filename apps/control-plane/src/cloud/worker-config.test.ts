@@ -32,7 +32,7 @@ const previousSettings = Object.fromEntries(Object.entries({
     CLOUD_V2_DEVICE_TOPIC_HEARTBEAT CLOUD_V2_FILE_LINKS CLOUD_V2_RELAY_CLIENT_LEASE CLOUD_V2_WORKER_SESSION_CACHE
     REMOTE_MACHINES_ENABLED REMOTE_USAGE_ENABLED SECURITY_EVENT_SCOPED_WAKES SIGN_IN_NOTICES WORKER_EVENT_SCHEDULING`,
   "false": `CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED CLOUD_V2_ACTOR_COMMITS_ENABLED CLOUD_V2_CHECKPOINT_RETRY_ENABLED
-    CLOUD_V2_READY_COPY_VERIFY_FORK CLOUD_V2_SMALL_BACKUP_ENABLED CLOUD_V2_SYNC_REPOSITORIES_ENABLED
+    CLOUD_V2_READY_COPY_VERIFY_FORK CLOUD_V2_REPAIR_MISSING_BASES_ENABLED CLOUD_V2_SMALL_BACKUP_ENABLED CLOUD_V2_SYNC_REPOSITORIES_ENABLED
     CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED`,
   "true": `CLOUD_V2_ACCOUNT_STREAM_ENABLED CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED
     CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED CLOUD_V2_AGENT_PROGRESS_ENABLED
@@ -87,7 +87,7 @@ it.each(["alpha", "production"])("ignores all retired settings in %s, including 
       devicePresenceRenew: true, deviceSyncHints: true, deviceTokenHandoff: true, deviceTopic: true, deviceTopicHeartbeat: true,
       personalCloud: true, asyncCreate: true, checkoutUpstream: true, relayClientLease: true, environmentReloadQuiet: true,
       deployDrain: true, historyCadence: "conductor", historyGzip: true, historyTailRange: true, actorCommits: false,
-      workspaceCommands: false, syncRepositories: false, weeklyBaseRefresh: false,
+      workspaceCommands: false, syncRepositories: false, weeklyBaseRefresh: true, repairMissingBases: true,
     },
   });
   expect(loadConfig({ ...base, ...previousSettings })).toEqual(config);
