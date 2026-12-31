@@ -1,8 +1,17 @@
 import { toast } from "@/renderer/shared/ui/primitives/elements";
-import { turnUndoReset } from "@/renderer/platform/turns";
+import { forgetEditorDraft } from "@/renderer/shell/workbench/tabs/code-editor/draft-journal";
+import { triggerGitRefresh } from "@/renderer/shell/use-git-refresh-key";
+import { turnUndoReset, type ResetFileOutcome } from "@/renderer/platform/turns";
 import { invalidateTurnRows } from "@/renderer/state/read-caches";
 import { useSessionsStore } from "./sessions-store";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
+
+export function reconcileResetFiles(folder: string | null | undefined, outcomes: ResetFileOutcome[]) {
+  if (!folder) return;
+  const changed = outcomes.filter(file => file.result === "restored" || file.result === "deleted" || file.result === "merged");
+  for (const file of changed) forgetEditorDraft(folder, file.path);
+  if (changed.length) triggerGitRefresh(folder);
+}
 
 export function offerEditUndo(chatId: string, folder: string | null | undefined, resetId: string,
   replacementId: string, later: number, hydrate: () => Promise<void>, sequence?: string) {
@@ -36,6 +45,7 @@ export function offerEditUndo(chatId: string, folder: string | null | undefined,
     try {
       const result = await turnUndoReset({ resetId, ...(sequence && { sequence }) });
       if (!action.isCurrent()) return;
+      reconcileResetFiles(folder, result.restored);
       if (!result.transcriptRestored) {
         toast.error("Couldn’t undo the reset");
         return;

@@ -5,7 +5,7 @@ vi.mock("@/renderer/features/team/team-store", () => ({ getTeamStoreState: () =>
 vi.mock("@/renderer/features/team/control-plane", () => ({ CONTROL_PLANE_URL: "https://control.example.test" }));
 
 import {
-  consumeForgottenEditorDraft,
+  onEditorDraftDiscard,
   createIndexedDbDraftJournal,
   editorDraftKey,
   forgetEditorDraft,
@@ -94,16 +94,18 @@ describe("editor draft journal", () => {
     team.account = "account-a";
   });
 
-  it("forgets a discarded file's draft and tells the next editor to remove a late flush", async () => {
+  it("forgets a discarded file's draft and notifies mounted editors before a late flush", async () => {
     const journal = createMemoryDraftJournal();
     setEditorDraftJournalForTests(journal);
     const key = editorDraftKey("/personal/a", "f.ts")!;
     await journal.write({ key, base: "a", draft: "a1", updatedAt: 1 });
+    const discard = vi.fn();
+    const stop = onEditorDraftDiscard(discard);
     forgetEditorDraft("/personal/a", "f.ts");
+    expect(discard).toHaveBeenCalledExactlyOnceWith("/personal/a", "f.ts");
+    stop();
     await Promise.resolve();
     expect(await journal.read(key)).toBeUndefined();
-    expect(consumeForgottenEditorDraft(key)).toBe(true);
-    expect(consumeForgottenEditorDraft(key)).toBe(false);
     setEditorDraftJournalForTests(null);
   });
 });

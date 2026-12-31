@@ -1,16 +1,12 @@
 export type DiskContentSyncResult = {
-  kind: "unchanged" | "acknowledge-save" | "adopt-disk";
+  kind: "unchanged" | "acknowledge-save" | "keep-draft" | "adopt-disk";
   baseline: string;
   draft: string;
   pendingSave: string | null;
 };
 
-/** Resolve a fresh file read against the in-memory editor state.
- *
- * Disk content is authoritative: a genuine external update replaces the local
- * draft immediately. The only exception is an echo of this editor's own save;
- * acknowledging that write must not erase keystrokes entered while the save was
- * in flight. */
+/** An echo advances the saved baseline without replacing newer edits. Only
+ * adopt a different disk revision when it leaves no unsaved text behind. */
 export function resolveDiskContentSync(args: {
   incoming: string;
   lastSeen: string;
@@ -45,6 +41,10 @@ export function resolveDiskContentSync(args: {
       pendingSave:
         args.incoming === args.pendingSave ? null : args.pendingSave,
     };
+  }
+
+  if (args.draft !== args.baseline && args.draft !== args.incoming) {
+    return { kind: "keep-draft", baseline: args.incoming, draft: args.draft, pendingSave: null };
   }
 
   return {

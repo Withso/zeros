@@ -1,11 +1,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { BLANK, useSessionsStore } from "../sessions-store";
-import { offerEditUndo } from "../edit-undo";
+import { offerEditUndo, reconcileResetFiles } from "../edit-undo";
 
-const { toast, undo } = vi.hoisted(() => ({
+const { toast, undo, discard, refresh } = vi.hoisted(() => ({
+  discard: vi.fn(), refresh: vi.fn(),
   toast: { success: vi.fn(), error: vi.fn(), dismiss: vi.fn() }, undo: vi.fn(),
 }));
 vi.mock("@/renderer/shared/ui/primitives/elements", () => ({ toast }));
+vi.mock("@/renderer/shell/workbench/tabs/code-editor/draft-journal", () => ({ forgetEditorDraft: discard }));
+vi.mock("@/renderer/shell/use-git-refresh-key", () => ({ triggerGitRefresh: refresh }));
 vi.mock("@/renderer/platform/turns", () => ({ turnUndoReset: undo }));
 vi.mock("@/renderer/state/read-caches", () => ({ invalidateTurnRows: vi.fn() }));
 
@@ -51,4 +54,13 @@ it("keeps Undo through a failed start before the first answer", () => {
   state().patchSession("chat", { messages: [prompt, { id: "error", kind: "error_notice", message: "failed",
     severity: "error", recoverable: false, createdAt: 4, turnFailure: { turnId: "edit", kind: "unknown" } }] });
   expect(toast.dismiss).not.toHaveBeenCalled();
+});
+
+it.each(["/personal/a", "/organization/a", "cloud://organization/a"])("retires only files replaced by a reset or undo in %s", folder => {
+  reconcileResetFiles(folder, [
+    { path: "a", result: "restored" }, { path: "b", result: "merged" }, { path: "c", result: "deleted" },
+    { path: "d", result: "conflict" }, { path: "e", result: "skipped" },
+  ]);
+  expect(discard.mock.calls).toEqual([[folder, "a"], [folder, "b"], [folder, "c"]]);
+  expect(refresh).toHaveBeenCalledExactlyOnceWith(folder);
 });

@@ -107,18 +107,17 @@ export function setEditorDraftJournalForTests(next: EditorDraftJournal | null): 
   journal = next;
 }
 
-const forgotten = new Set<string>();
+const discardListeners = new Set<(cwd: string, path: string) => void>();
 
-/** An explicit discard of the file itself retires any kept draft for it. The
- * editor it replaces may still flush that draft while unmounting, so the next
- * editor for the path removes it again instead of offering it back. */
-export function forgetEditorDraft(cwd: string, path: string): void {
-  const key = editorDraftKey(cwd, path);
-  if (!key) return;
-  forgotten.add(key);
-  void editorDraftJournal().remove(key).catch(() => {});
+export function onEditorDraftDiscard(listener: (cwd: string, path: string) => void): () => void {
+  discardListeners.add(listener);
+  return () => { discardListeners.delete(listener); };
 }
 
-export function consumeForgottenEditorDraft(key: string): boolean {
-  return forgotten.delete(key);
+/** A refresh can arrive either side of the discard reply. Retire every open
+ * copy before an unmount can flush the discarded text back into the journal. */
+export function forgetEditorDraft(cwd: string, path: string): void {
+  for (const discard of discardListeners) discard(cwd, path);
+  const key = editorDraftKey(cwd, path);
+  if (key) void editorDraftJournal().remove(key).catch(() => {});
 }

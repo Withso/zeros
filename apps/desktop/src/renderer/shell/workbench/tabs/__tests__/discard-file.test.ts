@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const gitMocks = vi.hoisted(() => ({
+  forgetEditorDraft: vi.fn(),
   gitStatus: vi.fn(),
   gitClean: vi.fn(),
   gitUnstage: vi.fn(),
   gitDiscard: vi.fn(),
 }));
 
+vi.mock("../code-editor/draft-journal", () => ({ forgetEditorDraft: gitMocks.forgetEditorDraft }));
 vi.mock("@/renderer/platform/git", () => gitMocks);
 
 import type { StatusResult } from "@/renderer/platform/git";
@@ -100,7 +102,7 @@ describe("planDiscard", () => {
       status({ staged: [{ path: "new.ts", status: "added" }] }),
     );
 
-    await expect(discardPath("workspace", "new.ts")).resolves.toBe("removed");
+    await expect(discardPath("workspace", "new.ts", { cwd: "/repo" })).resolves.toBe("removed");
     expect(gitMocks.gitStatus).toHaveBeenCalledWith("workspace", {
       paths: ["new.ts"],
       includeTracking: false,
@@ -126,7 +128,8 @@ describe("planDiscard", () => {
       }),
     );
 
-    await expect(discardPath("workspace", "new.ts")).resolves.toBe("removed");
+    await expect(discardPath("workspace", "new.ts", { cwd: "/repo" })).resolves.toBe("removed");
+    expect(gitMocks.forgetEditorDraft.mock.calls).toEqual([["/repo", "old.ts"], ["/repo", "new.ts"]]);
     expect(gitMocks.gitDiscard).toHaveBeenCalledWith({
       workspaceId: "workspace",
       paths: ["old.ts", "new.ts"],
@@ -141,8 +144,8 @@ describe("planDiscard", () => {
       }),
     );
 
-    const first = discardPath("workspace", "scratch.txt");
-    const second = discardPath("workspace", "scratch.txt");
+    const first = discardPath("workspace", "scratch.txt", { cwd: "/repo" });
+    const second = discardPath("workspace", "scratch.txt", { cwd: "/repo" });
     resolveStatus(status({ untracked: ["scratch.txt"] }));
 
     await expect(Promise.all([first, second])).resolves.toEqual([
@@ -160,6 +163,7 @@ describe("planDiscard", () => {
 
     await expect(
       discardPath("workspace", "changed-while-dialog-was-open.txt", {
+        cwd: "/repo",
         expectedNew: false,
       }),
     ).rejects.toThrow(/changed since the confirmation opened/i);

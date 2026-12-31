@@ -20,7 +20,7 @@ describe("resolveDiskContentSync", () => {
     });
   });
 
-  it("adopts an external update even when the editor has a local draft", () => {
+  it("advances the disk baseline while keeping a local draft", () => {
     expect(
       resolveDiskContentSync({
         incoming: "agent update",
@@ -30,9 +30,9 @@ describe("resolveDiskContentSync", () => {
         pendingSave: null,
       }),
     ).toEqual({
-      kind: "adopt-disk",
+      kind: "keep-draft",
       baseline: "agent update",
-      draft: "agent update",
+      draft: "local draft",
       pendingSave: null,
     });
   });
@@ -75,10 +75,10 @@ describe("resolveDiskContentSync", () => {
       draft: "typed after second save", pendingSave: "second save" });
   });
 
-  it("adopts an external revert to a previous save once the latest save was acknowledged", () => {
+  it("keeps edits on an external revert to a previous save once the latest save was acknowledged", () => {
     expect(resolveDiskContentSync({
       incoming: "first save", lastSeen: "second save", baseline: "second save",
       draft: "new draft", pendingSave: null, saveEchoes: ["first save", "second save"],
-    })).toEqual({ kind: "adopt-disk", baseline: "first save", draft: "first save", pendingSave: null });
+    })).toEqual({ kind: "keep-draft", baseline: "first save", draft: "new draft", pendingSave: null });
   });
 });

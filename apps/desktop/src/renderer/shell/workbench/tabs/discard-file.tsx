@@ -24,6 +24,7 @@ import {
   gitUnstage,
   type StatusResult,
 } from "@/renderer/platform/git";
+import { forgetEditorDraft } from "./code-editor/draft-journal";
 
 function baseName(p: string): string {
   const i = p.lastIndexOf("/");
@@ -95,6 +96,7 @@ export function planDiscard(
 async function performDiscard(
   workspaceId: string,
   path: string,
+  cwd: string,
   expectedNew?: boolean,
 ): Promise<DiscardOutcome> {
   const status = await gitStatus(workspaceId, {
@@ -122,21 +124,23 @@ async function performDiscard(
       });
       break;
   }
+  for (const file of plan.restorePaths ?? [path]) forgetEditorDraft(cwd, file);
   return plan.outcome;
 }
 
 export function discardPath(
   workspaceId: string,
   path: string,
-  options: { expectedNew?: boolean } = {},
+  options: { cwd: string; expectedNew?: boolean },
 ): Promise<DiscardOutcome> {
-  const key = JSON.stringify([workspaceId, path, options.expectedNew]);
+  const key = JSON.stringify([workspaceId, options.cwd, path, options.expectedNew]);
   const pending = discardRequests.get(key);
   if (pending) return pending;
 
   const request = performDiscard(
     workspaceId,
     path,
+    options.cwd,
     options.expectedNew,
   ).finally(() => {
     if (discardRequests.get(key) === request) discardRequests.delete(key);
