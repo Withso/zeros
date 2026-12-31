@@ -1,7 +1,7 @@
 import Foundation
 import ZerosCore
 
-/// The thin lines of a chat: what changed about the agent, and when room was made.
+/// Changes of mode or model and compaction notices.
 nonisolated enum SessionLineReader {
     /// An unanswered failed or cancelled attempt leaves the last answer in place. Unknown history breaks the comparison.
     struct Switches {
@@ -34,21 +34,25 @@ nonisolated enum SessionLineReader {
                 if let to = row.input.words("toModel"), let model, AgentNames.model(id: to) != model { continue }
                 return nil
             }
-            return SessionLine(id: "switch-" + id, text: SessionLineReader.now(name))
+            return SessionLineReader.now(name, id: "switch-" + id)
         }
     }
 
-    /// Nil for a row that is no such line. `working`: the turn it stands in runs now.
-    static func text(_ row: SessionRow) -> String? {
-        if row.kind == "mode_switch" { return row.fields["to"]?.text.map { switched(to: $0) } }
+    static func change(_ row: SessionRow, afterApproval: Bool) -> SessionLine? {
+        if let mode = row.kind == "mode_switch" ? row.fields["to"]?.text
+            : row.toolKind == "harness_switch" ? row.input["toModeId"]?.text : nil {
+            let from = row.fields["from"]?.text ?? row.input["fromModeId"]?.text
+            if afterApproval, from == nil || from == "plan", fullAccess.contains(mode) || mode == "execute" { return nil }
+            return switched(to: mode, id: row.id)
+        }
         if let fallback = row.fields["modelFallback"]?.objectValue {
-            return fallback["toModel"]?.text.map { now(AgentNames.model(id: $0)) }
+            return fallback["toModel"]?.text.map { now(AgentNames.model(id: $0), id: row.id) }
         }
         guard row.kind == "tool" else { return nil }
         switch row.toolKind {
-        case "harness_switch": return changed(row)
-        case "model_switch": return now(label(row))
-        default: return row.title == "EnterPlanMode" && !row.hasFailed ? switched(to: "plan") : nil
+        case "harness_switch": return now(changed(row), id: row.id)
+        case "model_switch": return now(label(row), id: row.id)
+        default: return row.title == "EnterPlanMode" && !row.hasFailed ? switched(to: "plan", id: row.id) : nil
         }
     }
 
@@ -63,11 +67,10 @@ nonisolated enum SessionLineReader {
     }
 
     private static func changed(_ row: SessionRow) -> String {
-        if let mode = row.input["toModeId"]?.text { return switched(to: mode) }
         let label = label(row)
-        guard row.input["harnessChanged"] == .bool(true), let agent = row.input["toAgentId"]?.text else { return now(label) }
+        guard row.input["harnessChanged"] == .bool(true), let agent = row.input["toAgentId"]?.text else { return label }
         let name = AgentNames.product(agentID: agent, name: label)
-        return row.input["toModel"]?.text == nil || label == name ? now(name) : now("\(name), \(label)")
+        return row.input["toModel"]?.text == nil || label == name ? name : "\(name), \(label)"
     }
 
     /// The name that the app which switched put into the title, "Switched to Claude Sonnet 5.6", else the model's id.
@@ -78,17 +81,34 @@ nonisolated enum SessionLineReader {
         return AgentNames.model(name.hasPrefix("claude-") ? AgentNames.model(id: name) : name, agentName: "Claude")
     }
 
-    private static func now(_ name: String) -> String { String(localized: "Now with \(name)") }
+    private static func now(_ name: String, id: String) -> SessionLine {
+        SessionLine(id: id, text: String(localized: "Now with \(name)"), switchName: name)
+    }
 
-    /// "Switched to Plan", by the names in the message field.
-    private static func switched(to mode: String) -> String {
-        switch mode {
-        case "plan": String(localized: "Switched to Plan")
-        case "bypass", "bypassPermissions", "danger", "full-access", "agent": String(localized: "Switched to Full access")
-        case "default", "ask": String(localized: "Switched to Ask")
-        case "acceptEdits", "accept-edits": String(localized: "Switched to Accept edits")
-        case "auto": String(localized: "Switched to Auto")
-        default: String(localized: "Switched to \(SessionStepWords.tool(mode))")
+    private static let fullAccess = ["bypass", "bypassPermissions", "danger", "full-access", "agent"]
+
+    private static func switched(to mode: String, id: String) -> SessionLine {
+        let name = switch mode {
+        case "plan": String(localized: "Plan")
+        case _ where fullAccess.contains(mode): String(localized: "Full access")
+        case "default", "ask": String(localized: "Ask")
+        case "acceptEdits", "accept-edits": String(localized: "Accept edits")
+        case "auto": String(localized: "Auto")
+        default: SessionStepWords.tool(mode)
+        }
+        return SessionLine(id: id, text: String(localized: "Switched to \(name)"), switchName: name)
+    }
+}
+
+nonisolated extension SessionRow {
+    var planApproval: Bool? {
+        if permission == "allowed" { return true }
+        if permission == "denied" { return false }
+        if output["zerosInputDismissal"] != nil { return nil }
+        switch status {
+        case "completed": return true
+        case "failed": return false
+        default: return nil
         }
     }
 }

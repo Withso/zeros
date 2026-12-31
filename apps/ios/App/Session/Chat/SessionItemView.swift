@@ -25,13 +25,13 @@ struct SessionItemView: View, Equatable {
     @ViewBuilder private var item: some View {
         switch row.item {
         case .message(let message): SessionMessageView(message: message, isOnItsWay: row.isOnItsWay, model: model)
-        case .words(let words): SessionWordsView(words: words, turn: row.turn, changes: row.changes, model: model, isInChat: isInChat)
-        case .work(let work): SessionWorkLine(work: work, model: model)
+        case .words(let words): SessionWordsView(words: words, turn: row.turn, showsFooter: row.showsFooter, model: model, isInChat: isInChat)
+        case .work(let work): SessionWorkLine(work: work, changes: row.changes, model: model)
         case .helpers(let helpers): SessionHelpersCard(helpers: helpers, model: model)
+        case .line(let line) where line.working && isInChat:
+            SessionThinLine(line: line).modifier(SessionRunningVisibility(model: model))
         case .line(let line): SessionThinLine(line: line)
-        case .answered(let row):
-            let questions = SessionAnsweredQuestion.all(in: row.fields)
-            if !questions.isEmpty { SessionAnsweredQuestions(items: questions) }
+        case .answered(_, let questions): SessionAnsweredQuestions(items: questions)
         case .plan(let row): plan(row)
         case .note(_, let text): SessionQuietLine(text: text)
         case .unknown:
@@ -44,7 +44,7 @@ struct SessionItemView: View, Equatable {
             SessionPlanRecord(plan: SessionPlan(markdown: row.words), approved: model.store.planDecisions.approved(row.id))
         } else {
             SessionPlanRecord(plan: SessionPlan(markdown: row.fields["rawInput"]?.objectValue?["plan"]?.text ?? ""),
-                              approved: row.fields["status"]?.text == "completed")
+                              approved: row.planApproval)
         }
     }
 }

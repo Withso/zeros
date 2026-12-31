@@ -21,7 +21,6 @@ import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.ChatTools
 import build.zeros.core.composer.CommandAct
-import build.zeros.core.composer.CommandTab
 import build.zeros.core.composer.ConnectedTool
 import build.zeros.core.composer.ContextUse
 import build.zeros.core.composer.Draft
@@ -549,8 +548,6 @@ public class Composer internal constructor(
         write(picked.edited)
         picked.act?.let(::act)
     }
-
-    override fun show(tab: CommandTab): Unit = suggestions.show(tab)
 
     override fun loadListAgain(): Unit = suggestions.tryAgain()
 

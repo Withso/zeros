@@ -29,15 +29,8 @@ struct SessionMessageView: View {
     }
 
     private func bubble(isLarge: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: isLarge ? SessionChatMetrics.bubbleRadiusLarge : SessionChatMetrics.bubbleRadius)
-        return SessionFoldedText(text: message.text, sender: sender)
-            // The board's lines are higher than the font's own: half of that stands above the first and under the last.
-            .padding(.vertical, isLarge ? 14 : 11.35).padding(.horizontal, isLarge ? 18 : 14)
-            .background {
-                // Drawn over the chat's own ground, because the menu lifts the bubble off it.
-                shape.fill(ZerosColor.canvas).overlay { shape.fill(ZerosColor.ink.opacity(0.06)) }
-            }
-            .contentShape(.contextMenuPreview, shape)
+        SessionFoldedText(text: message.text, sender: sender)
+            .modifier(SessionBubble(isLarge: isLarge))
             .contextMenu { SessionMessageMenu(message: message, model: model) }
     }
 
@@ -52,6 +45,22 @@ struct SessionMessageView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("message-sender")
+    }
+}
+
+struct SessionBubble: ViewModifier {
+    let isLarge: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: isLarge ? SessionChatMetrics.bubbleRadiusLarge : SessionChatMetrics.bubbleRadius)
+        return content
+            // Half the extra line spacing belongs above the first line and below the last.
+            .padding(.vertical, isLarge ? 14 : 11.35).padding(.horizontal, isLarge ? 18 : 14)
+            .background {
+                // Drawn over the chat's own ground, because the menu lifts the bubble off it.
+                shape.fill(ZerosColor.canvas).overlay { shape.fill(ZerosColor.ink.opacity(0.06)) }
+            }
+            .contentShape(.contextMenuPreview, shape)
     }
 }
 

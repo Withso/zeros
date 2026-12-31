@@ -21,12 +21,7 @@ import java.time.Duration
 public data class SuggestionMenu(
     val typed: Typed,
     val list: SuggestionList,
-    /** Only commands and skills have tabs. */
-    val tab: CommandTab?,
 )
-
-/** In the order of the Mac. */
-public enum class CommandTab { All, Commands, Skills }
 
 public sealed interface SuggestionList {
     public data object Loading : SuggestionList
@@ -113,7 +108,6 @@ public class Suggestions(
 
     private val door = ListDoor()
     private var typed: Typed? = null
-    private var tab = CommandTab.All
 
     /** Files that some answer named, for a first list while the next answer is on its way. */
     private val known = LinkedHashMap<String, PathEntry>()
@@ -211,7 +205,6 @@ public class Suggestions(
                 ?.takeUnless { it.sign == Sign.Hash && place.repositories.isNotEmpty() }
         val before = typed
         typed = now.takeIf(door::admits)
-        if (typed?.sign != before?.sign) tab = CommandTab.All
         if (typed == before) return
         ask()
     }
@@ -221,11 +214,6 @@ public class Suggestions(
         typed?.let { door.close(it, byHand = true) }
         typed = null
         ask()
-    }
-
-    public fun show(tab: CommandTab) {
-        this.tab = tab
-        show()
     }
 
     public fun tryAgain(): Unit = ask()
@@ -265,7 +253,7 @@ public class Suggestions(
             if (typed == null || list == null || isOver) {
                 null
             } else {
-                SuggestionMenu(typed, list, tab.takeIf { typed.sign == Sign.Slash })
+                SuggestionMenu(typed, list)
             }
     }
 
@@ -284,13 +272,9 @@ public class Suggestions(
                 val answer = skills[agent]
                 val rows =
                     slashCommands(agent, answer.value.orEmpty(), found)
-                        .filter {
-                            tab == CommandTab.All ||
-                                (it.kind == SlashCommand.Kind.Skill) == (tab == CommandTab.Skills)
-                        }.matching(typed.query)
+                        .matching(typed.query)
                         .map { it.row(agent, typed.query) }
-                val isKnown = tab == CommandTab.Commands || agent.isEmpty()
-                if (isKnown) rows(rows, KNOWN, false) else rows(rows, answer)
+                if (agent.isEmpty()) rows(rows, KNOWN, false) else rows(rows, answer)
             }
 
             Sign.Hash -> {

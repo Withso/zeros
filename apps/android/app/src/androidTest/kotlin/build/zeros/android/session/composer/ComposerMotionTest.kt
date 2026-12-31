@@ -56,10 +56,10 @@ class ComposerMotionTest {
         rule.goOn(HALFWAY)
         assertBetween(rule.places(), writing, atRest)
         // They go with the field, and not before it.
-        rule.onNodeWithText("Full access").assertExists()
+        rule.onNodeWithText("Opus 5.6").assertExists()
         rule.goOn(REST)
         assertEquals(atRest, rule.places())
-        rule.onNodeWithText("Full access").assertDoesNotExist()
+        rule.onNodeWithText("Opus 5.6").assertDoesNotExist()
         rule.onNodeWithContentDescription("Send").assertDoesNotExist()
     }
 
