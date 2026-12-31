@@ -8,11 +8,12 @@ struct NewSessionDraftTests {
     private let cache = GRDBChatCache.inMemory()
     private let server = FixtureTransport()
 
-    private func launch() async throws -> OrganizationStores {
-        let app = AppDependencies(transport: server, credentials: { FixtureTransport.account }, cache: cache,
+    private func launch(_ transport: (any ShellTransport)? = nil) async throws -> OrganizationStores {
+        let app = AppDependencies(transport: transport ?? server, credentials: { FixtureTransport.account }, cache: cache,
                                   now: Date.init, uuid: UUID.init)
         await app.session.open()
         let scope = try #require(app.session.scope)
+        scope.organization = { [identity = app.session.identity] in identity.value?.organizations.first }
         await scope.newWorkspace.settled()
         await scope.workspaces.loadRepositories()
         return scope
@@ -109,9 +110,109 @@ struct NewSessionDraftTests {
         let back = try await launch()
         #expect(back.newWorkspace.text == "newer" && back.newWorkspace.attempt == nil)
         #expect(await server.sentAttachments.count == 1)
-        back.newWorkspace.reconcile(try projects(back))
-        let next = try #require(await back.newWorkspace.create(in: back))
+        await store.sender.refreshDelivered()
+        #expect(try await cache.sendQueue(chat).unsettled.isEmpty)
+        let twice = try await launch()
+        #expect(twice.newWorkspace.text == "newer" && twice.newWorkspace.attempt == nil)
+        #expect(await server.sentAttachments.count == 1)
+        twice.newWorkspace.reconcile(try projects(twice))
+        let next = try #require(await twice.newWorkspace.create(in: twice))
         #expect(next.workspace != chat.workspace)
+    }
+
+    @Test func waitingMessagesPrecedeTypingDuringRestoreAndKeepTheirIDs() async throws {
+        let scope = try await launch()
+        let draft = scope.newWorkspace
+        draft.choose(try projects(scope)[1])
+        draft.pendingShown = true
+        draft.text = "original"
+        draft.restore([PromptAttachment(id: "first", name: "first.txt", content: .text("contents"))])
+        #expect(draft.send(in: scope))
+        draft.text = "second"
+        draft.queue(in: scope)
+        let ids = try #require(draft.pending?.messages.map(\.id))
+        #expect(await draft.attempt?.value == nil)
+        await draft.settled()
+
+        let app = AppDependencies(transport: server, credentials: { FixtureTransport.account }, cache: cache,
+                                  now: Date.init, uuid: UUID.init)
+        await app.session.open()
+        let back = try #require(app.session.scope)
+        let next = back.newWorkspace
+        next.text = "new typing"
+        await next.settled()
+        #expect(next.text == "original\n\nsecond\n\nnew typing")
+        #expect(next.attachments.first?.ready?.content == .text("contents"))
+        next.reconcile(try projects(scope))
+        #expect(next.send(in: back))
+        #expect(Array(next.pending?.messages.prefix(2).map(\.id) ?? []) == ids)
+        #expect(next.pending?.messages.map(\.text) == ["original", "second", "new typing"])
+        #expect(await next.attempt?.value != nil)
+    }
+
+    @Test func followUpIsDurableWhenTheSessionOpens() async throws {
+        let scope = try await launch()
+        let draft = scope.newWorkspace
+        draft.choose(try projects(scope)[0])
+        draft.pendingShown = true
+        draft.text = "send this"
+        #expect(draft.send(in: scope))
+        draft.text = "keep this"
+        draft.restore([PromptAttachment(id: "notes", name: "notes.txt", content: .text("copy me"))])
+        let chat = try #require(await draft.attempt?.value)
+        let saved = try #require(try await cache.attachments.draft(chat))
+        #expect(saved.text.string == "keep this")
+        #expect(saved.items.map(\.file) == ["notes"])
+        #expect(draft.attachments.isEmpty && draft.text.isEmpty)
+    }
+
+    @Test func missingMembershipNeverCreates() async throws {
+        let scope = try await launch()
+        scope.organization = { nil }
+        let draft = scope.newWorkspace
+        draft.choose(try projects(scope)[0])
+        draft.text = "keep me"
+        #expect(!draft.send(in: scope))
+        #expect(draft.text == "keep me" && draft.attempt == nil)
+    }
+
+    @Test func rightsLostDuringCreateOrOptionsKeepTheMessage() async throws {
+        for atCreate in [true, false] {
+            let transport = CreationReplies(server)
+            let scope = try await launch(transport)
+            let identity = try await server.identity(for: FixtureTransport.account)
+            let original = try #require(identity.organizations.first)
+            var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
+            if atCreate { fields["seat"] = "hold" }
+            else { fields["workspaceCapabilities"] = ["cloud": false, "local": true] }
+            let denied = try JSONDecoder().decode(CloudOrganizationSummary.self, from: JSONSerialization.data(withJSONObject: fields))
+            await transport.interrupt(atCreate: atCreate) { scope.organization = { denied } }
+            let draft = scope.newWorkspace
+            draft.choose(try projects(scope)[0])
+            draft.text = "do not post"
+            #expect(await draft.create(in: scope) == nil)
+            #expect(draft.text == "do not post")
+            #expect(await server.sentAttachments.isEmpty)
+        }
+    }
+
+    @Test func missingExplicitChoiceNeverPostsWithADifferentProvider() async throws {
+        let transport = CreationReplies(server)
+        await transport.disconnect()
+        let scope = try await launch(transport)
+        let draft = scope.newWorkspace
+        draft.choose(try projects(scope)[0])
+        draft.text = "ask the selected agent"
+        draft.picked = AgentChoice(agent: "codex", model: "gpt-5.5", effort: "high", permissionMode: "bypass")
+        if let chat = await draft.create(in: scope) {
+            let store = try #require(scope.chats.store(for: chat))
+            await store.sender.posting?.value
+            #expect(store.picked?.agent == "codex")
+        } else {
+            #expect(draft.text == "ask the selected agent")
+        }
+        #expect(draft.picked?.agent == "codex" && draft.picked?.model == "gpt-5.5")
+        #expect(await server.sentAttachments.isEmpty)
     }
 
     @Test func switchingOwnersDoesNotLeakAndPurgeFencesLateEdits() async throws {
@@ -156,5 +257,52 @@ struct NewSessionDraftTests {
         #expect(await draft.create(in: scope) == nil)
         #expect(draft.failure == .notSaved && draft.text == "do not lose this")
         #expect(await server.sentAttachments.isEmpty)
+    }
+}
+
+private actor CreationReplies: ShellTransport {
+    let server: FixtureTransport
+    private var atCreate = false
+    private var action: (@MainActor @Sendable () -> Void)?
+    private var disconnected: CloudAgentID?
+
+    init(_ server: FixtureTransport) { self.server = server }
+    func interrupt(atCreate: Bool, action: @escaping @MainActor @Sendable () -> Void) {
+        self.atCreate = atCreate
+        self.action = action
+    }
+    func disconnect() { disconnected = .codex }
+
+    func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
+        -> CloudWorkspaceCreateReply {
+        let response = try await server.createWorkspace(owner, request, key: key)
+        if atCreate { await action?() }
+        return response
+    }
+    func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? {
+        if !atCreate { await action?() }
+        return try await server.agentOptions(key, disconnected: disconnected)
+    }
+    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
+        try await server.range(key, request: request)
+    }
+    func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        try await server.since(key, revision: revision)
+    }
+    func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await server.detail(key) }
+    func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing { try await server.repositories(owner) }
+    func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse { try await server.identity(for: account) }
+    func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {
+        try await server.workspaces(owner, query: query)
+    }
+    func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
+        try await server.sessions(workspace)
+    }
+    func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
+        try await server.prompts(key, query: query)
+    }
+    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome { await server.send(key, body: body) }
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
+        try await server.stop(key, stop)
     }
 }

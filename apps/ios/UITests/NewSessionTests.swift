@@ -117,6 +117,59 @@ final class NewSessionTests: SessionCase {
         shoot(app, "new-empty", settled: empty)
     }
 
+    @MainActor func testChangeModelAndAgentFromHome() {
+        let app = home()
+        _ = open(app)
+        chooseProject(app)
+        let options = app.buttons["session-options"]
+        options.tap()
+        row(app, "Model").tap()
+        row(app, "Sonnet 5.5").tap()
+        XCTAssertTrue(options.label.contains("Sonnet 5.5"))
+        options.tap()
+        row(app, "Model").tap()
+        row(app, "Other agents").tap()
+        row(app, "Codex").tap()
+        XCTAssertTrue(options.label.contains("Codex") && options.label.contains("GPT-5.5"))
+        close(app)
+        app.terminate()
+        app.launchForTest()
+        _ = open(app)
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertTrue(options.label.contains("Codex") && options.label.contains("GPT-5.5"))
+    }
+
+    @MainActor func testTransferredPromptStaysGoneAcrossTwoRelaunches() throws {
+        let app = home(["-fixture-new-transfer"])
+        let field = open(app)
+        chooseProject(app)
+        field.tap()
+        field.typeText("send this once")
+        app.buttons["create-workspace"].tap()
+        let report = app.staticTexts["new-session-transfer"]
+        let done = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
+            "new-session-transfer", "completed ")).firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 15))
+        let parts = done.label.split(separator: " ")
+        XCTAssertEqual(parts.count, 3)
+        let original = try XCTUnwrap(parts.dropFirst().first)
+        XCTAssertNotNil(UUID(uuidString: String(original)))
+        XCTAssertEqual(done.label, "completed \(original) \(original)")
+        for _ in 0..<2 {
+            app.terminate()
+            app.launchForTest()
+            XCTAssertTrue(report.waitForExistence(timeout: 10))
+            XCTAssertEqual(report.label, "completed \(original) \(original)")
+            XCTAssertFalse(app.buttons["Continue draft"].exists)
+            let empty = open(app)
+            XCTAssertTrue(app.buttons["session-options"].waitForExistence(timeout: 5))
+            XCTAssertEqual(empty.value as? String, "")
+            XCTAssertFalse(app.buttons["create-workspace"].isEnabled)
+            close(app)
+            XCTAssertEqual(report.label, "completed \(original) \(original)")
+        }
+    }
+
     @MainActor func testLongMessageExpandsAndCollapses() {
         let app = home()
         let entry = open(app)

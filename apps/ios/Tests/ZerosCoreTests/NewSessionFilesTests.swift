@@ -28,4 +28,34 @@ struct NewSessionFilesTests {
             try await again.newSessionFile("photo", account: account, organizationID: "Org")
         }
     }
+
+    @Test func queueCommitKeepsTransferAfterTheQueueForgetsTheTurn() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chat = ChatCacheKey(environment: "fixture", accountID: "person", organizationID: "org",
+                                workspaceID: "workspace", chatID: "chat")
+        let account = chat.workspace.account
+        let scope = SavedReadScope.organization("org")
+        let cache = GRDBChatCache(directory: root)
+        let destination = try JSONSerialization.jsonObject(with: JSONEncoder().encode(chat))
+        let source = try JSONSerialization.data(withJSONObject: [
+            "destination": destination, "receipt": "create", "waiting": [["id": "first"], ["id": "next"]]
+        ])
+        try await cache.save([SavedReadChange("newSession.v1", in: scope, value: source)], of: account, at: Date())
+        for id in ["first", "next"] {
+            let request = CloudPromptRequest(chatId: "chat", userMessageId: id, agentId: .claude,
+                                             prompt: [.text(text: "hello", annotations: nil)], startedAt: 1_790_000_000_000)
+            var queue = ChatSendQueue()
+            queue.enqueue(QueuedSend(try CloudPendingSend(request), id: id, text: "hello", createdAt: Date()))
+            try await cache.save(queue, for: chat)
+            try await cache.save(ChatSendQueue(), for: chat)
+        }
+        let reopened = GRDBChatCache(directory: root)
+        let marker = try #require(try await reopened.savedRead("newSession.sent.v1", in: scope, of: account))
+        let ids = try JSONDecoder().decode([String: Set<String>].self, from: marker.value)
+        #expect(ids == ["create": ["first", "next"]])
+        try await reopened.purgeOrganizations(of: account, keeping: [])
+        try await reopened.purgeOrganizations(of: account, keeping: ["org"])
+        #expect(try await reopened.savedRead("newSession.sent.v1", in: scope, of: account) == nil)
+    }
 }
