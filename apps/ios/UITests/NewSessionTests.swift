@@ -490,9 +490,9 @@ extension NewSessionTests {
         XCTAssertGreaterThan(collapsed.offset, 0)
         let title = app.descendants(matching: .any)["new-session-title"].firstMatch
         let dismiss = app.buttons["close-new-session"]
-        let scale = XCUIScreen.main.screenshot().image.scale
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         let header = title.frame
+        let closeFrame = dismiss.frame
         for step in 0...2 {
             let expanded = step == 1
             XCTAssertEqual(title.label, "New session")
@@ -500,7 +500,8 @@ extension NewSessionTests {
             XCTAssertTrue(app.frame.contains(header))
             XCTAssertLessThanOrEqual(header.height, 26)
             XCTAssertTrue(dismiss.isHittable && expand.isHittable)
-            XCTAssertGreaterThanOrEqual((dismiss.frame.height * scale).rounded(), 44 * scale)
+            XCTAssertEqual(dismiss.frame, closeFrame)
+            XCTAssertTrue(app.frame.contains(closeFrame))
             XCTAssertLessThanOrEqual(dismiss.frame.maxY, entry.frame.minY)
             XCTAssertEqual(expand.label, expanded ? "Collapse message" : "Expand message")
             let current = try checkEditor(app, entry, words)
@@ -516,6 +517,30 @@ extension NewSessionTests {
             }
             expand.tap()
             waitUntilStill(entry)
+        }
+
+        // The toolbar reports the glass face. Tap one point inside each edge of the
+        // 44 pt target in screen coordinates so every tap must actually reach Close.
+        let edge: CGFloat = 44 / 2 - 1
+        let offsets = [CGVector(dx: -edge, dy: 0), CGVector(dx: edge, dy: 0),
+                       CGVector(dx: 0, dy: -edge), CGVector(dx: 0, dy: edge)]
+        for offset in offsets {
+            if offset.dy != 0 {
+                expand.tap()
+                XCTAssertTrue(expand.wait(for: \.label, toEqual: "Collapse message", timeout: 5))
+            }
+            XCTAssertTrue(dismiss.isHittable)
+            XCTAssertEqual(dismiss.frame, closeFrame)
+            let point = CGVector(dx: closeFrame.midX - app.frame.minX + offset.dx,
+                                 dy: closeFrame.midY - app.frame.minY + offset.dy)
+            app.coordinate(withNormalizedOffset: .zero).withOffset(point).tap()
+            guard dismiss.waitForNonExistence(timeout: 5) else {
+                return XCTFail("Close missed at offset (\(offset.dx), \(offset.dy))")
+            }
+            XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 5))
+            let reopened = open(app)
+            try checkEditor(app, reopened, words)
+            XCTAssertTrue(expand.wait(for: \.label, toEqual: "Expand message", timeout: 5))
         }
         close(app)
     }
