@@ -5,7 +5,9 @@ import build.zeros.core.CloudFailure
 import build.zeros.core.SavedReads
 import build.zeros.core.ServerValue
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.changes.ReviewFiles
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -23,6 +25,7 @@ import java.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import build.zeros.core.changes.reviewFiles as parseReviewFiles
 
 public data class PullRequestPageState(
     /** Null while nothing is known. Without checks and reviews, it is only what the workspace itself tells. */
@@ -95,6 +98,7 @@ public class PullRequestPage internal constructor(
     private var number = place.known?.number
     private var pull: GithubReply<GithubPull>? = null
     private var checks: GithubChecks? = null
+    private var publishedFiles: ReviewFiles? = null
     private var commits: List<PullCommit>? = null
     private var reviews: List<GithubReview>? = null
     private var inline: GithubInlineReview? = null
@@ -200,23 +204,23 @@ public class PullRequestPage internal constructor(
         }
     }
 
-    public suspend fun reviewFiles(saw: PullRequestRevision): build.zeros.core.changes.ReviewFiles? {
+    public suspend fun reviewFiles(saw: PullRequestRevision): ReviewFiles? {
         val seen = pull?.takeIf { it.revision == saw } ?: return null
         if (state.value.isViewOnly) return null
-        val answer = ask { github.diff(saw.number) }.value ?: return null
+        publishedFiles?.let { return it }
+        val reply = ask { github.diff(saw.number) }
+        if (pull?.authority != seen.authority || pull?.revision != saw) return null
+        if (reply.failure?.let(::lostAccess) == true) return null
+        val answer = reply.value ?: return null
         if (answer.authority != seen.authority || answer.result.headSha != saw.head ||
             answer.result.baseSha != saw.base
         ) {
             return null
         }
-        val files =
-            withContext(
-                kotlinx.coroutines.Dispatchers.Default,
-            ) {
-                build.zeros.core.changes
-                    .reviewFiles(answer.result.patch)
-            }
-        return files.takeIf { pull?.revision == saw && pull?.authority == answer.authority }
+        val files = withContext(Dispatchers.Default) { parseReviewFiles(answer.result.patch) }
+        if (pull?.revision != saw || pull?.authority != answer.authority) return null
+        publishedFiles = files
+        return files
     }
 
     public suspend fun conflicts(revision: PullRequestRevision): ConflictFiles? {
@@ -430,6 +434,7 @@ public class PullRequestPage internal constructor(
         if (last?.number != new.number || pull?.authority != next.authority) {
             clearComments()
         } else if (last.headSha != new.headSha || last.baseSha != new.baseSha) {
+            publishedFiles = null
             commits = null
             inline = null
             comments = comments(place.repository, new.number, reviews, null, next.repositoryName)
@@ -464,6 +469,7 @@ public class PullRequestPage internal constructor(
     }
 
     private fun clearComments() {
+        publishedFiles = null
         commits = null
         reviews = null
         inline = null
