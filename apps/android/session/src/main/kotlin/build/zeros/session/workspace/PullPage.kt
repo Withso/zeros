@@ -139,7 +139,7 @@ public fun PullRequestPage(
     }
     LaunchedEffect(canMerge, ways?.revision, question) {
         // Nothing that was asked before comes back when it is ready again.
-        if (!canMerge || (question != null && question?.revision != ways?.revision)) {
+        if (!canMerge || (question != null && question?.revision != ways.revision)) {
             isMenuOpen = false
             question = null
         }
@@ -326,12 +326,13 @@ public fun PullRequestPage(
         }
     }
     question?.let { asks ->
+        val canConfirm = canMerge && !state.isLoading && ways.revision == asks.revision
         MergeDialog(
             question = asks,
-            canConfirm = canMerge && !state.isLoading && ways?.revision == asks.revision,
+            canConfirm = canConfirm,
             onMerge = {
                 // A second tap can come before the question is gone from the screen.
-                if (question === asks && canMerge) {
+                if (question === asks && canConfirm) {
                     question = null
                     isAsked = true
                     actions.merge(asks.method, asks.revision)
