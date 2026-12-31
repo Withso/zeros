@@ -59,7 +59,7 @@ struct SessionTurnChanges: View {
             if change.hasLineCounts { SessionLineCounts(added: change.added, removed: change.removed) }
         }
         .padding(.vertical, 6)
-        .frame(minHeight: 44)
+        .frame(minHeight: 48)
     }
 }
 
