@@ -328,6 +328,7 @@ private fun FormValue(
 
         is Form.Input.SomeOf -> {
             val chosen = (value as? FieldValue.Chosen)?.ids.orEmpty()
+            val requirement = formRequirement(field.isRequired)
             ChoiceList {
                 for (option in input.options) {
                     val isChosen = option.id in chosen
@@ -335,13 +336,22 @@ private fun FormValue(
                         val next = chosen.with(option.id, !isChosen)
                         draft.set(field, if (next.isEmpty() && !field.isRequired) null else FieldValue.Chosen(next))
                     }
-                    ChoiceRow(option.label, isChosen, { change() }, several = true, note = option.note)
+                    ChoiceRow(
+                        option.label,
+                        isChosen,
+                        { change() },
+                        Modifier.semantics { stateDescription = requirement },
+                        several = true,
+                        note = option.note,
+                    )
                 }
             }
         }
 
         is Form.Input.YesOrNo -> {
-            SwitchField(name, (value as? FieldValue.Yes)?.isOn == true) { draft.set(field, FieldValue.Yes(it)) }
+            SwitchField(name, (value as? FieldValue.Yes)?.isOn == true, field.isRequired) {
+                draft.set(field, FieldValue.Yes(it))
+            }
         }
 
         Form.Input.Unknown -> {
@@ -445,13 +455,16 @@ private fun MenuField(
 private fun SwitchField(
     name: String,
     isOn: Boolean,
+    required: Boolean,
     onChange: (Boolean) -> Unit,
 ) {
+    val requirement = formRequirement(required)
     Row(
         Modifier
             .offOnItsWay()
             .fillMaxWidth()
             .toggleable(isOn, role = Role.Switch, onValueChange = onChange)
+            .semantics { stateDescription = requirement }
             .heightIn(min = 48.dp)
             .padding(start = 4.dp),
         Arrangement.spacedBy(12.dp),

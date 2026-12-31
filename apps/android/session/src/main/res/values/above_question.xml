@@ -30,7 +30,7 @@
     <string name="above_form_not_a_number">Write a number, such as 12 or 3.5</string>
     <string name="above_form_not_allowed">This can’t be sent</string>
     <!-- The name of a field that may stay empty. -->
-    <string name="above_form_optional">%1$s, not needed</string>
+    <string name="above_form_optional">%1$s, optional</string>
     <string name="above_form_skip">Skip the form</string>
     <string name="above_form_title">%1$s needs a few details</string>
     <string name="above_form_title_unknown">A tool needs a few details</string>
