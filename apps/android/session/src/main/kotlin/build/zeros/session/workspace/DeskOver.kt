@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -194,9 +195,15 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
     }
     val changes by around.changes.state.collectAsState()
     var publishedPath by rememberSaveable(review) { mutableStateOf<String?>(null) }
-    var cached by rememberSaveable(review) { mutableStateOf(false) }
+    var cached by rememberSaveable(around, changes.checkout) { mutableStateOf(false) }
+    // Sleep must not replace an open branch list with the published diff, even after Back from a file.
+    if (!cached && publishedPath == null && changes.wakefulness == Wakefulness.Awake &&
+        changes.comparison == Comparison.WholeBranch && changes.files != null
+    ) {
+        SideEffect { cached = true }
+    }
     val sleeping = changes.wakefulness == Wakefulness.Asleep || changes.wakefulness == Wakefulness.Closed
-    if (review != null && (sleeping || publishedPath != null) && !cached &&
+    if (review != null && (sleeping || publishedPath != null) && (!cached || changes.files == null) &&
         changes.comparison == Comparison.WholeBranch && changes.file == null
     ) {
         val state by review.state.collectAsState()
