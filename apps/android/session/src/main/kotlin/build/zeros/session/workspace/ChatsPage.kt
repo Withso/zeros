@@ -198,9 +198,11 @@ private fun AllChats(
     drafts: Map<String, UnsentDraft>,
 ) {
     val open =
-        remember(state.open) {
+        remember(state.open, drafts) {
             state.open.orEmpty().sortedWith(
-                compareByDescending<Room> { it.state == RoomState.Working }.thenByDescending { it.at },
+                compareByDescending<Room> { it.isNew && it.id in drafts }
+                    .thenByDescending { it.state == RoomState.Working }
+                    .thenByDescending { it.at },
             )
         }
     var choice by rememberSaveable { mutableStateOf<Boolean?>(null) }
@@ -267,15 +269,15 @@ private fun ChatRow(
     // Older servers need the last message even for a closed chat.
     LaunchedEffect(actions, room.id) { if (!room.isNew) actions.follow(room.id) }
     val isCurrent = room.id == state.current?.id
-    // As on the Mac: the one on screen has its words in the field, and what an agent does or needs comes first.
+    val unsent = draft?.takeIf { room.isNew && !room.isClosed }
     val waiting = room.state == RoomState.NeedsYou && !room.isClosed
-    val shown = draft?.takeIf { room.state == RoomState.Read && !room.isClosed && !isCurrent }
     ChatRow(
         room = room,
+        title = unsent?.line()?.takeIf { it.isNotBlank() }?.withShortWords() ?: room.name(),
         line = if (waiting) room.line ?: stringResource(R.string.workspace_chats_needs_you) else null,
-        age = room.age(now),
+        age = if (unsent == null) room.age(now) else null,
         isCurrent = isCurrent,
-        hasDraft = shown != null,
+        hasDraft = unsent != null || (draft != null && room.state == RoomState.Read && !room.isClosed && !isCurrent),
         onClick = { actions.onOpen(room, null) },
     )
 }
@@ -289,6 +291,7 @@ private fun ChatRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     hasDraft: Boolean = false,
+    title: String = room.name(),
 ) {
     val state =
         listOfNotNull(
@@ -298,7 +301,7 @@ private fun ChatRow(
             R.string.workspace_chats_draft.takeIf { hasDraft },
         ).map { stringResource(it) }.joinToString()
     WorkspaceRow(
-        text = room.name(),
+        text = title,
         modifier =
             modifier.semantics {
                 if (isCurrent) selected = true

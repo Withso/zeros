@@ -46,6 +46,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -246,6 +247,34 @@ class ChatsAppTest {
     }
 
     @Test
+    fun aDraftBeforeTheFirstSendLeadsEvenAWorkingChat() {
+        val words = "Write a note about the change"
+        open()
+        tapMore("New chat")
+        waitForChat("New chat")
+        compose.onNode(hasSetTextAction()).performTextInput(words)
+        app.waitUntil {
+            app.drafts.unsent.value.values
+                .any { it.words == words }
+        }
+        openMenu()
+        tap(rows.title)
+        waitForChat(rows.title)
+        openChatsWithActivity()
+        save("first-draft")
+        val draft = compose.onNode(hasText(words) and hasStateDescription("Unsent draft"))
+        draft.assertIsDisplayed()
+        assertTrue(draft.fetchSemanticsNode().boundsInRoot.top < text(rows.title).fetchSemanticsNode().boundsInRoot.top)
+        text("New chat").assertDoesNotExist()
+        compose.runOnIdle { app.fontScale = 2f }
+        draft.assertIsDisplayed()
+        save("first-draft-large")
+        draft.performClick()
+        waitForChat("New chat")
+        compose.onNode(hasSetTextAction() and hasText(words)).assertIsDisplayed()
+    }
+
+    @Test
     fun aPendingPlanShowsWhatNeedsReview() {
         open()
         openAllChats()
@@ -272,6 +301,14 @@ class ChatsAppTest {
     @Test
     fun workingAndFinishedChatsShowTheirStates() {
         open()
+        openChatsWithActivity()
+        save("all")
+        text(LAST_OF_NOTE).assertDoesNotExist()
+        compose.runOnIdle { app.fontScale = 2f }
+        save("all-large")
+    }
+
+    private fun openChatsWithActivity() {
         openAllChats()
         waitFor(note.title)
         val question =
@@ -304,10 +341,6 @@ class ChatsAppTest {
         app.waitUntil { compose.onNode(hasText(easing.title) and hasStateDescription("Done")).isDisplayed() }
         app.waitUntil { compose.onNode(hasText(snapshots.title) and hasStateDescription("Needs input")).isDisplayed() }
         waitFor("Which screen first?")
-        save("all")
-        text(LAST_OF_NOTE).assertDoesNotExist()
-        compose.runOnIdle { app.fontScale = 2f }
-        save("all-large")
     }
 
     @Test
