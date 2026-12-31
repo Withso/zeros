@@ -238,8 +238,11 @@ private fun FormField(
     modifier: Modifier,
 ) {
     val name =
-        if (field.isRequired || field.input.namesItself) field.label
-        else stringResource(R.string.above_form_optional, field.label)
+        if (field.isRequired || field.input.namesItself) {
+            field.label
+        } else {
+            stringResource(R.string.above_form_optional, field.label)
+        }
     val wrong = problem?.let { stringResource(it.words) }
     Column(modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
         val input = field.input

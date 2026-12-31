@@ -409,7 +409,13 @@ public class ChatDesk internal constructor(
             val asks = state.value.asks
             val queued = queuedPlans(asks)
             val stored = putAway.state.value?.of(chat.chatId)
-            val kept = stored?.questions.orEmpty().keys + stored?.deciding.orEmpty().filterValues { it.id != null }.keys
+            val kept =
+                stored?.questions.orEmpty().keys +
+                    stored
+                        ?.deciding
+                        .orEmpty()
+                        .filterValues { it.id != null }
+                        .keys
             return asks.unconfirmed
                 .filterKeys { it !in queued && it !in kept }
                 .values

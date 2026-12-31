@@ -104,13 +104,18 @@ internal data class PutAway(
         plan: Plan,
         id: String?,
         words: String?,
-    ): PutAway = changed(plan.chatId) { chat ->
-        if (id == null && words == null) return@changed chat
-        val pending = PendingDecision(id, plan.identity(), words)
-        chat.copy(deciding = chat.deciding + (plan.id to pending))
-    }
+    ): PutAway =
+        changed(plan.chatId) { chat ->
+            if (id == null && words == null) return@changed chat
+            val pending = PendingDecision(id, plan.identity(), words)
+            chat.copy(deciding = chat.deciding + (plan.id to pending))
+        }
 
-    fun clearDecision(chatId: String, askId: String, note: PendingDecision): PutAway =
+    fun clearDecision(
+        chatId: String,
+        askId: String,
+        note: PendingDecision,
+    ): PutAway =
         changed(chatId) { chat ->
             if (chat.deciding[askId] != note) return@changed chat
             chat.copy(deciding = chat.deciding - askId)
@@ -133,6 +138,7 @@ internal data class PutAway(
                     if (pending.request != ask.identity() || pending.words != ask.wordsIn(answer)) return@changed chat
                     chat.copy(deciding = chat.deciding - ask.id)
                 }
+
                 is Form -> {
                     val draft = chat.forms[ask.id]?.forForm(ask) ?: return@changed chat
                     val values = (answer as? Answer.Values)?.values
