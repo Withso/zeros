@@ -348,20 +348,24 @@ internal class SampleCloud(
     ) {
         val sent =
             JsonObject(frame + mapOf("agentId" to JsonPrimitive(chat.agentId), "chatId" to JsonPrimitive(chat.id)))
-        if ("questionId" in sent || "permissionId" in sent) asks += sent
+        val key = if ("questionId" in sent) "questionId" else "permissionId"
+        if (key in sent) {
+            val index = asks.indexOfFirst { it[key] == sent[key] && it["chatId"] == sent["chatId"] }
+            if (index < 0) asks += sent else asks[index] = sent
+        }
         links(workspace(chat)).forEach { it.tell(sent) }
     }
 
     /** The person answers what [chat] asks on another device. */
     fun declineElsewhere(chat: SampleChat) {
         val decline = buildJsonObject { put("outcome", "declined") }
-        asks.filter { it.text("chatId") == chat.id }.forEach { settle(chat, it, decline) }
+        asks.filter { it.text("chatId") == chat.id }.forEach { settle(chat, it, decline, "elsewhere") }
     }
 
     var loseNextApprovalReceipt = false
 
     fun answerElsewhere(chat: SampleChat) {
-        asks.filter { it.text("chatId") == chat.id }.forEach { settle(chat, it, ANSWERED) }
+        asks.filter { it.text("chatId") == chat.id }.forEach { settle(chat, it, ANSWERED, "elsewhere") }
         status(chat, LiveState.Working)
     }
 
@@ -899,7 +903,13 @@ internal class SampleCloud(
         key: String,
     ) {
         val ask = asks.find { it[key] == frame[key] && it["chatId"] == frame["chatId"] }
-        if (ask == null) {
+        val pending = ask?.get("request")?.jsonObject
+        val execution = pending?.text("executionId") ?: pending?.text("sessionId")
+        val native = frame.text("nativeRequestId")
+        if (ask == null ||
+            (execution != null && frame.text("executionId") != execution) ||
+            (native != null && pending?.text("nativeRequestId") != native)
+        ) {
             tell("AGENT_ERROR", to = frame) {
                 put("code", "session-expired")
                 put("message", "This is no longer open.")
@@ -908,7 +918,7 @@ internal class SampleCloud(
         }
         val chat = workspace(request).chats.first { it.id == ask.text("chatId") }
         val loseReceipt = key == "permissionId" && loseNextApprovalReceipt
-        val winning = frame.text("id").takeIf { loseReceipt }
+        val winning = frame.text("id")
         settle(chat, ask, frame.getValue("response").jsonObject["outcome"] ?: CANCELLED, winning)
         if (loseReceipt) {
             loseNextApprovalReceipt = false
