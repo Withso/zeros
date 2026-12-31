@@ -38,7 +38,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,6 +65,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -257,16 +262,22 @@ private fun BoxScope.Messages(
     // There is no screen behind a selection that a swipe could show.
     BackHandler(held.selecting != null) { held.stopSelecting() }
 
+    val bottom = remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
+    val covered = with(LocalDensity.current) { padding.calculateBottomPadding().toPx() }
     val news = animateFloatAsState(if (state.isGettingNews) 1f else 0f, tween(MOVE))
     val hasLoader by remember(news) { derivedStateOf { news.value > 0f } }
     Layout(
         content = {
             LoaderRow(R.string.chat_busy, hasLoader, Modifier.graphicsLayer { alpha = news.value })
-            CompositionLocalProvider(LocalTextSelectionColors provides ChatSelection) {
+            CompositionLocalProvider(
+                LocalTextSelectionColors provides ChatSelection,
+                LocalChatBottom provides (bottom.floatValue - covered),
+            ) {
                 LazyColumn(
                     modifier =
                         Modifier
                             .fillMaxSize()
+                            .onGloballyPositioned { bottom.floatValue = it.positionInRoot().y + it.size.height }
                             .endsSelection(held, place.list)
                             .messageGround(held, chat, place.list)
                             .lights(goal, chat, place.list)
@@ -298,6 +309,20 @@ private fun BoxScope.Messages(
     if (!LocalUnderControls.current && place.isAway) {
         Box(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 4.dp)) { ToEnd(place) }
     }
+}
+
+private val LocalChatBottom = compositionLocalOf { Float.POSITIVE_INFINITY }
+
+/** A message can still be visible after a button or attachment in it has scrolled under the field. */
+@Composable
+internal fun ChatAction(content: @Composable () -> Unit) {
+    val edge = rememberUpdatedState(LocalChatBottom.current)
+    val top = remember { mutableFloatStateOf(Float.NEGATIVE_INFINITY) }
+    val hidden by remember { derivedStateOf { top.floatValue >= edge.value } }
+    Box(
+        Modifier.onGloballyPositioned { top.floatValue = it.positionInRoot().y }
+            .then(if (hidden) Modifier.clearAndSetSemantics {} else Modifier),
+    ) { content() }
 }
 
 private fun LazyListScope.lines(
@@ -663,14 +688,16 @@ internal fun ToEnd(place: ReadingPlace) {
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.floats().size(40.dp), Alignment.Center) {
-            Icon(painterResource(R.drawable.ic_chat_to_end), null, Modifier.size(20.dp), ZerosColors.fg1)
+            Icon(painterResource(R.drawable.ic_chat_to_end), null, Modifier.size(19.dp), ZerosColors.fg1)
         }
         if (place.hasNews) {
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
-                    .padding(7.dp)
-                    .size(6.dp)
+                    .padding(5.dp)
+                    .size(10.dp)
+                    .background(ZerosColors.bg1, CircleShape)
+                    .padding(2.dp)
                     .background(ZerosColors.fg1, CircleShape),
             )
         }
