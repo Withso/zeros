@@ -12,16 +12,18 @@ interface RevisionedStatus {
 export type UpdaterStatus = RevisionedStatus &
   (
     | { kind: "idle" }
-    | { kind: "checking" }
-    | { kind: "available"; version: string; notes?: string }
+    /** `installing`: Restart was chosen and Zeros closes by itself, also while main downloads the update again for it;
+     * the toast stays in its restarting state. */
+    | { kind: "checking"; installing?: true }
+    | { kind: "available"; version: string; notes?: string; installing?: true }
     | {
         kind: "downloading";
         version: string;
         downloaded: number;
         total?: number;
+        installing?: true;
       }
-    /** `installing`: main is installing after Restart; the toast stays in its restarting state.
-     * `onlyByHand`: macOS wanted an administrator and none was there, so nothing restarts by itself any more. */
+    /** `onlyByHand`: macOS wanted an administrator and none was there, so nothing restarts by itself any more. */
     | { kind: "ready"; version: string; installing?: true; onlyByHand?: true; agentsWorking?: true }
     | { kind: "error"; message: string }
   );
@@ -45,10 +47,12 @@ function parseUpdaterState(payload: unknown): UpdaterStatus | null {
   ) {
     return null;
   }
+  const installing = raw.installing === true ? { installing: true as const } : {};
   switch (raw.kind) {
     case "idle":
+      return { kind: "idle", revision };
     case "checking":
-      return { kind: raw.kind, revision };
+      return { kind: "checking", revision, ...installing };
     case "available":
       if (typeof raw.version !== "string") return null;
       return {
@@ -56,6 +60,7 @@ function parseUpdaterState(payload: unknown): UpdaterStatus | null {
         revision,
         version: raw.version,
         ...(typeof raw.notes === "string" ? { notes: raw.notes } : {}),
+        ...installing,
       };
     case "downloading":
       if (
@@ -73,10 +78,11 @@ function parseUpdaterState(payload: unknown): UpdaterStatus | null {
         ...(typeof raw.total === "number" && Number.isFinite(raw.total)
           ? { total: raw.total }
           : {}),
+        ...installing,
       };
     case "ready":
       return typeof raw.version === "string"
-        ? { kind: "ready", revision, version: raw.version, ...(raw.agentsWorking === true ? { agentsWorking: true } : {}), ...(raw.installing === true ? { installing: true } : {}), ...(raw.onlyByHand === true ? { onlyByHand: true } : {}) }
+        ? { kind: "ready", revision, version: raw.version, ...(raw.agentsWorking === true ? { agentsWorking: true } : {}), ...installing, ...(raw.onlyByHand === true ? { onlyByHand: true } : {}) }
         : null;
     case "error":
       return typeof raw.message === "string"

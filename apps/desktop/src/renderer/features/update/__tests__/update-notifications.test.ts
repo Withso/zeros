@@ -637,6 +637,15 @@ describe("optional automatic update restarts", () => {
     expect(fixture.showToast.mock.lastCall![0]).toMatchObject({ title: "Restarting to update", progress: 40 });
   });
 
+  it("shows how far the download is when main has to fetch the update again for the restart", () => {
+    for (const status of [{ kind: "checking" }, { kind: "available", version: "1.2.3" }, { kind: "downloading", version: "1.2.3", downloaded: 30, total: 100 }] as const) {
+      fixture.status = { ...status, revision: fixture.status.revision + 1, installing: true };
+      render();
+      expect(fixture.showToast.mock.lastCall![0]).toMatchObject({ title: "Restarting to update", progress: status.kind === "downloading" ? 30 : null });
+    }
+    expect(fixture.dismissToast).not.toHaveBeenCalled();
+  });
+
   it("says that the app restarts also when nobody pressed the notice's button", () => {
     fixture.status = { kind: "ready", revision: 1, version: "1.2.3", installing: true };
     render();
