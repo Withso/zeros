@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import build.zeros.session.R
 
@@ -51,8 +52,9 @@ public enum class AboveNotice(
 public fun NotSureIfStoppedCard(
     onCheck: () -> Unit,
     modifier: Modifier = Modifier,
+    waitingCount: Int = 0,
 ) {
-    WrongCard(R.string.above_not_sure_stopped, R.string.above_trouble_check, onCheck, modifier)
+    WrongCard(R.string.above_not_sure_stopped, R.string.above_trouble_check, onCheck, modifier, waitingCount)
 }
 
 /** The message couldn't be kept, so it wasn't sent either. Its words are still in the field. */
@@ -60,8 +62,9 @@ public fun NotSureIfStoppedCard(
 public fun NotSavedCard(
     onTryAgain: () -> Unit,
     modifier: Modifier = Modifier,
+    waitingCount: Int = 0,
 ) {
-    WrongCard(R.string.above_not_saved, R.string.chat_try_again, onTryAgain, modifier)
+    WrongCard(R.string.above_not_saved, R.string.chat_try_again, onTryAgain, modifier, waitingCount)
 }
 
 @Composable
@@ -70,9 +73,15 @@ private fun WrongCard(
     @StringRes action: Int,
     onAction: () -> Unit,
     modifier: Modifier,
+    waitingCount: Int,
 ) {
     val words = stringResource(title)
-    AboveLines(title, modifier, announcement = words) {
-        CardLine(words, red = RedPart.Title, action = stringResource(action), onAction = onAction)
+    val note = waitingWords(waitingCount)
+    AboveLines(title, modifier, announcement = listOfNotNull(words, note).joinToString()) {
+        CardLine(words, note = note, red = RedPart.Title, action = stringResource(action), onAction = onAction)
     }
 }
+
+@Composable
+internal fun waitingWords(count: Int): String? =
+    if (count > 0) pluralStringResource(R.plurals.session_waiting, count, count) else null

@@ -76,8 +76,10 @@ public fun BackgroundCard(
             .padding(1.dp),
     ) {
         val sleep = sleepingWorkspace()
-        if (sleep == null) BackgroundHeading(background, isOpen, onToggle) else SleepingLine(sleep, isAboveField = true)
-        if (isOpen || sleep != null) {
+        BackgroundHeading(background, isOpen, onToggle)
+        if (isOpen) {
+            // The open list occupies the place of the wake button.
+            if (sleep != null) SleepingLine(sleep)
             Box(Modifier.fillMaxWidth().height(1.dp).background(ZerosColors.border2))
             Column(
                 // More than this would push the chat away.
@@ -119,7 +121,7 @@ private fun BackgroundHeading(
         Modifier
             .fillMaxWidth()
             .unfolds(isOpen, onToggle)
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 14.dp, vertical = 6.dp),
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,

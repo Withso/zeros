@@ -84,6 +84,9 @@ class ScreenFlowTest : AboveFlow() {
         app.cloud.sleep(workspace)
         waitFor(hasText("The workspace is asleep"))
         backgroundGap()
+        press("1 background task")
+        waitFor(hasText("1 task"))
+        text("pnpm dev").assertDoesNotExist()
     }
 
     @Test
