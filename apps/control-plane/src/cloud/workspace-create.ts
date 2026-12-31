@@ -7,7 +7,7 @@ import { CloudSourceTargetSchema } from "./source-authority.js";
 import { refuseRuntimeCanary } from "./runtime-canary.js";
 import { projectFolderName, repositoryFolderNames } from "./workspace-layout.js";
 import { executionWorkerRequired } from "./execution/errors.js";
-import { workspaceSubmoduleNotice } from "./workspace-submodules.js";
+import { unreadableSubmoduleCount, workspaceSubmoduleNotice } from "./workspace-submodules.js";
 import type { CloudV2BaseState } from "./computer.js";
 import type { RemoteBranchHead } from "./pending-create.js";
 
@@ -50,6 +50,7 @@ export const CloudWorkspaceCreateSchema = z.object({
 
 export type CloudWorkspaceCreateInput = z.infer<typeof CloudWorkspaceCreateSchema>;
 type CreateOptions = {
+  phoneCreate?: boolean;
   key?: string | undefined;
   canary?: string | undefined;
   requestHash?: string;
@@ -142,9 +143,11 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       await options.authorize?.();
       if (options.parent) return { status: 201 as const, response: await options.parent(create) };
       const repositories = create.repositories && create.repositories.length > 1 ? create.repositories.map(entry => entry.repository) : undefined;
-      // The one message naming submodules this create skipped; a replayed receipt says it again.
-      const notice = workspaceSubmoduleNotice(create.submodules ?? []);
-      const noticed = (document: Record<string, unknown>) => notice ? { ...document, submoduleNotice: notice } : document;
+      const rows = create.submodules ?? [];
+      const count = options.phoneCreate ? unreadableSubmoduleCount(rows) : 0;
+      const notice = workspaceSubmoduleNotice(rows);
+      const noticed = (document: Record<string, unknown>) => notice
+        ? { ...document, submoduleNotice: notice, ...(count > 0 && { unreadableSubmoduleCount: count }) } : document;
       if (options.initialPrompt) create = { ...create, initialPrompt: options.initialPrompt };
       if (options.within) create = { ...create, within: options.within };
       if (options.workspaceTokenCreate) create = { ...create, workspaceTokenCreate: true };
@@ -232,7 +235,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
         const branchFor = (entry: (typeof project.repositories)[number], index: number) => (index === 0 ? input.sourceBranch ?? input.baseBranch : undefined)
           ?? input.repositories?.find(requested => requested.repository.toLowerCase() === entry.repository)?.baseBranch ?? entry.defaultBranch ?? null;
         const checked = await deps.projectAccess(input.organizationId, userId, project.repositories.map((entry, index) => ({
-          repository: entry.repository, repositoryId: entry.repositoryId, baseBranch: branchFor(entry, index) })));
+          repository: entry.repository, repositoryId: entry.repositoryId, baseBranch: branchFor(entry, index) })), options.phoneCreate === true);
         if (runtimeCanary && runtimeCanary.repositoryId !== first.repositoryId) throw refuseRuntimeCanary();
         // Bounded in time, never failing the create: the plan for each base commit, as this creator can read it.
         const submodules = !options.parent && deps.projectSubmodules && project.repositories.some(entry => entry.fetchSubmodules)

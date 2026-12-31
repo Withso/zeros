@@ -4,6 +4,10 @@ import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
+    nonisolated let chatEvents = AsyncStream<AccountStreamEffect>.makeStream()
+    private static let workingAfterSend = ProcessInfo.processInfo.arguments.contains("-fixture-working-after-send")
+    private static let compacting = ProcessInfo.processInfo.arguments.contains("-fixture-compacting")
+
     /// Typing the next message releases the write, even if the request hasn't started yet.
     static let uploadAfterNext = ProcessInfo.processInfo.arguments.contains("-fixture-upload-after-next")
     static let stopDuringUpload = ProcessInfo.processInfo.arguments.contains("-fixture-stop-during-upload")
@@ -125,6 +129,9 @@ actor FixtureTransport: ShellTransport {
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
         if Self.changeCount { revisited["github"] = nil }
         listWorkspace(&revisited)
+        if listScenario == "waiting-error" {
+            revisited["lostWork"] = ["restored": "backup", "stoppedAt": "2026-12-24T10:00:00.000Z"]
+        }
         var archived = template
         archived["id"] = Self.archivedID
         archived["name"] = "Archived workspace"
@@ -411,6 +418,10 @@ actor FixtureTransport: ShellTransport {
             chats = ["empty", "retry"].contains(scenario) ? [] : chats.filter { $0["id"] as? String == "chat-5" }
         }
         openingChats(&chats)
+        if Self.workingAfterSend || Self.compacting, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-2" }) {
+            chats[index]["agentId"] = "claude"
+            chats[index]["model"] = "claude-opus-5-5"
+        }
         if let trouble = FixtureTrouble.chosen, workspace.workspaceID == Self.writableID, !chats.isEmpty {
             chats[0] = trouble.chat(compacted: answeredAsks.contains("compact"))
         }
@@ -525,12 +536,19 @@ actor FixtureTransport: ShellTransport {
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
         let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
-        let sample: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview",
+        let run = Self.slow.contains("-fixture-chat-decisions") ? "FixtureChatDecisions" : "FixtureAgentRun"
+        let sample: [CloudMessageRow] = try decode(["chat-5": run, "chat-6": "FixturePlanReview",
                                                      "chat-7": "FixtureNeedsYou"][key.chatID]
             ?? (Self.slow.contains("-fixture-recorded-files") ? "FixtureRecordedFiles" : "FixtureTranscript"))
         let longTurn = key.chatID == "chat-2" && Self.slow.contains("-fixture-recorded-files")
         let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
+        let compaction = Self.compacting && key.chatID == "chat-2"
+        if compaction { chatEvents.continuation.yield(.live([key.workspace.workspaceID: [key.chatID: .working]])) }
         func row(_ index: Int) throws -> [String: Any] {
+            if compaction, index == history.messageCount - 1 {
+                return ["index": index, "msgId": "compact", "kind": "tool", "createdAt": index,
+                        "payload": #"{"toolCallId":"compact","toolKind":"compaction","status":"in_progress","title":"Compact","rawInput":{"trigger":"auto"}}"#]
+            }
             if Self.remoteStop, key.chatID == "chat-1", index == 0 {
                 return ["index": 0, "msgId": "plan-1", "kind": "text", "createdAt": 1700000000000,
                         "payload": #"{"role":"user","text":"What changed in the notebook?","turnSummary":{"status":"cancelled","endedAt":1700000000020}}"#]
@@ -623,9 +641,9 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "notes-\(index)", "kind": "text", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
-            if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) || longTurn && (1...3).contains(index) {
+            if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) || longTurn && ((1...3).contains(index) || index == 501) {
                 if key.chatID == "chat-1", let row = try sideChatRow(index) { return row }
-                let offset = longTurn ? index - 1 : index
+                let offset = longTurn ? (index == 501 ? 4 : index - 1) : index
                 guard sample.indices.contains(offset) else { throw ShellError.missingFixture }
                 if Self.changeCount, key.chatID == "chat-1", index == 4 { return Self.editRow(index) }
                 if FixtureBridge.liveRows, key.chatID == "chat-7" {
@@ -788,7 +806,8 @@ actor FixtureTransport: ShellTransport {
             return try decode(["epoch": "1", "items": [item], "nextAfter": NSNull(), "queueRevision": 2])
         }
         if mine.isEmpty && epoch == 0 {
-            guard key.chatID == "chat-1", query.after == "0" else { throw ShellError.mismatchedOwner }
+            guard key.chatID == "chat-1" || ((Self.workingAfterSend || Self.compacting) && key.chatID == "chat-2"),
+                  query.after == "0" else { throw ShellError.mismatchedOwner }
             if let count = stopCount ?? (Self.stopDuringUpload ? Self.uploadStopped.withLock({ $0 ? "0.1.0" : "0.0.0" }) : nil) {
                 return try decode(["epoch": "0", "items": [], "nextAfter": NSNull(), "queueRevision": 0, "stopCount": count])
             }
@@ -804,14 +823,22 @@ actor FixtureTransport: ShellTransport {
         return try decode(["epoch": String(epoch), "items": items, "nextAfter": NSNull(), "queueRevision": sent.count])
     }
 
+    private var refusedForRetry: Data?
     private var refusedForLogin: Data?
     private var reportedMissingLogin = false
 
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
-        if listScenario == "refused" { return .refused("model_unavailable") }
+        if listScenario == "refused" || listScenario == "waiting-error" { return .refused("model_unavailable") }
         if Self.openingDeleted, key.chatID == "chat-1" { return .neverLeft }
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
+        if listScenario == "retry-once" {
+            guard let refusedForRetry else {
+                self.refusedForRetry = body
+                return .refused("model_unavailable")
+            }
+            guard body == refusedForRetry else { return .refused("prompt_conflict") }
+        }
         if Self.fieldCase == "refusal" {
             let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
             if fields?["speed"] as? String == "fast" { return CloudSendOutcome(status: 503, code: "prompt_speed_unavailable") }
@@ -840,6 +867,9 @@ actor FixtureTransport: ShellTransport {
             "workspaceState": "running",
         ]) else { return .lost }
         sent.append(receipt)
+        if Self.workingAfterSend {
+            chatEvents.continuation.yield(.live([key.workspace.workspaceID: [key.chatID: .working]]))
+        }
         let text = prompt.bubble?.displayText ?? PromptAttachment.recover(prompt).text
         if !text.isEmpty {
             written.append((key.workspace.workspaceID, key.chatID, prompt.userMessageId, text, prompt.bubble?.retryText))

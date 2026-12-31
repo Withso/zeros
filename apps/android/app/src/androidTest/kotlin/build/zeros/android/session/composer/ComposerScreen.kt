@@ -77,6 +77,7 @@ internal class ComposerScreen(
     /** As on a phone in Arabic or Hebrew. */
     var isFromRight by mutableStateOf(false)
     var canWrite by mutableStateOf(true)
+    var controls by mutableStateOf<(@Composable () -> Unit)?>(null)
 
     /** The repository of the chat. */
     var home by mutableStateOf("")
@@ -124,7 +125,12 @@ internal class ComposerScreen(
             veil = Modifier.dropVeil(state.drop),
             notice = if (canWrite) look.notice?.let { { ComposerPill(it, actions) } } else ({ ZerosPill("View only") }),
             above = { ComposerAbove(look, actions, dictation) },
-            field = if (canWrite) ({ ComposerField(look, state, actions, dictation, home = home) }) else null,
+            field =
+                if (canWrite) {
+                    { ComposerField(look, state, actions, dictation, home = home, content = controls) }
+                } else {
+                    null
+                },
             low = { state.photosHeight },
             isWriting = state.isFocused || state.hasPhotos,
             over = {

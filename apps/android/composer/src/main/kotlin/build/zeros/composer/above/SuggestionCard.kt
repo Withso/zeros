@@ -3,7 +3,6 @@ package build.zeros.composer.above
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,11 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,7 +48,6 @@ import build.zeros.composer.R
 import build.zeros.composer.field.FileKind
 import build.zeros.composer.field.FileSign
 import build.zeros.composer.field.size
-import build.zeros.core.composer.CommandTab
 import build.zeros.core.composer.Lettered
 import build.zeros.core.composer.Sign
 import build.zeros.core.composer.SlashCommand
@@ -75,7 +69,6 @@ internal fun SuggestionCard(
     modifier: Modifier = Modifier,
 ) {
     ZerosCard(modifier, padding = 1.dp) {
-        menu.tab?.let { Tabs(it, actions::show) }
         val sleep = sleepingWorkspace()?.takeUnless { menu.typed.sign == Sign.Hash }
         if (sleep != null) {
             SleepingLine(sleep)
@@ -283,43 +276,6 @@ private val Lettered.bold: AnnotatedString
             text,
             typed.map { AnnotatedString.Range(SpanStyle(fontWeight = FontWeight.SemiBold), it.first, it.last + 1) },
         )
-
-@Composable
-private fun Tabs(
-    tab: CommandTab,
-    onTab: (CommandTab) -> Unit,
-) {
-    Row(
-        Modifier.padding(start = 10.dp, top = 10.dp, end = 10.dp, bottom = 4.dp).selectableGroup(),
-        Arrangement.spacedBy(4.dp),
-    ) {
-        for (other in CommandTab.entries) {
-            val isChosen = other == tab
-            Box(
-                Modifier
-                    .clip(CircleShape)
-                    .background(if (isChosen) ZerosColors.border2 else Color.Transparent)
-                    .selectable(isChosen, role = Role.Tab) { onTab(other) }
-                    .heightIn(min = 30.dp)
-                    .padding(horizontal = 12.dp),
-                Alignment.Center,
-            ) {
-                Text(
-                    stringResource(
-                        when (other) {
-                            CommandTab.All -> R.string.composer_list_all
-                            CommandTab.Commands -> R.string.composer_list_commands
-                            CommandTab.Skills -> R.string.composer_list_skills
-                        },
-                    ),
-                    color = if (isChosen) ZerosColors.fg1 else ZerosColors.fg3,
-                    style = ZerosType.small,
-                )
-            }
-        }
-    }
-    HorizontalDivider(Modifier.padding(top = 2.dp), 1.dp, ZerosColors.border2)
-}
 
 /** Quiet rows in the size of the real ones. */
 @Composable

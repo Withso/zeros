@@ -39,7 +39,7 @@ struct SessionStepsSheet: View {
 
     var body: some View {
         let work = model.chat.page?.work(last.id) ?? last
-        SessionSheet(title: work.title) {
+        SessionSheet(title: model.turnChanges[work.id]?.title ?? work.title) {
             SessionStepsList(work: work, model: model, state: state)
         }
         .presentationBackground(Color("bg3"))
@@ -71,6 +71,10 @@ private struct SessionStepsList: View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    if let totals = model.turnChanges[work.id] {
+                        SessionTurnChanges(totals: totals, model: model)
+                            .padding(.horizontal, SessionMetrics.margin).padding(.vertical, 8)
+                    }
                     ForEach(work.steps) { step in
                         row(step).id(step.id)
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { reveal(step.id, $0, reader) }

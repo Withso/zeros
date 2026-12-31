@@ -24,6 +24,9 @@ import build.zeros.core.chat.Writers
 import build.zeros.core.composer.ComposerLink
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Drafts
+import build.zeros.core.create.CreateCatalog
+import build.zeros.core.create.SavedCreates
+import build.zeros.core.create.WorkspaceCreates
 import build.zeros.core.instantOf
 import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.link.takeOut
@@ -89,7 +92,7 @@ public class OrganizationHome internal constructor(
     private val saves: OrderedSaves,
     edits: AccountEdits,
     private val scope: CoroutineScope,
-    clock: Clock,
+    private val clock: Clock,
     /** Someone turned cloud workspaces off for the organization. */
     isCloudOff: Flow<Boolean>,
     /** Tracks even interruptions too short to put a reconnecting notice on screen. */
@@ -126,6 +129,31 @@ public class OrganizationHome internal constructor(
 
     /** The account whose home it is. */
     public val viewerId: String get() = account.accountId
+
+    public val createCatalog: CreateCatalog by lazy { CreateCatalog(client, organizationId) }
+
+    public fun createSources(): List<Workspace> = lists.state.value.known
+
+    private var creating: WorkspaceCreates? = null
+
+    /** Delivery borrows the same owner as the visible screen. */
+    @Synchronized
+    public fun creates(
+        saved: SavedCreates,
+        fields: Drafts,
+    ): WorkspaceCreates =
+        creating ?: WorkspaceCreates(
+            account,
+            organizationId,
+            client,
+            saved,
+            isOnline,
+            scope,
+            senders,
+            fields,
+            links,
+            clock,
+        ).also { creating = it }
 
     public val icons: RepositoryIcons =
         RepositoryIcons(account, organizationId, client, accountPictures, saved, saves, scope, clock)
@@ -307,6 +335,12 @@ public class OrganizationHome internal constructor(
         combine(lists.state, agents) { lists, agents ->
             lists.find(workspaceId)?.let(agents::at).orEmpty()
         }.distinctUntilChanged()
+
+    /** Only what this live subscription confirms, without the last known state of a disconnected workspace. */
+    public fun currentAgents(workspaceId: String): Flow<Map<String, LiveState>> {
+        val id = workspaceId.lowercase()
+        return agents.map { if (id in it.current) it.chats[id].orEmpty() else emptyMap() }.distinctUntilChanged()
+    }
 
     /** One workspace as it was read last, also once it is archived. Null while no list has it. */
     public fun currentWorkspace(id: String): Workspace? = lists.state.value.find(id)

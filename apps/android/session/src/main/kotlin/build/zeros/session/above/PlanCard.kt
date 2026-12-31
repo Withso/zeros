@@ -109,10 +109,16 @@ internal fun PlanButtons(
 
                 else -> {
                     val newChat = stringResource(R.string.above_plan_new_chat)
-                    val more =
-                        AboveChoice(newChat, R.drawable.ic_above_edit) { onAnswer(Answer.ImplementInNewChat) }
+                    val label = stringResource(yes)
+                    val canOffer =
+                        plan.canApprove && plan.source != Plan.Source.Parked && delivery !is Delivery.Answering
+                    val choices =
+                        buildList {
+                            if (canOffer) add(AboveChoice(label, R.drawable.ic_above_tick, onClick = onApprove))
+                            add(AboveChoice(newChat, R.drawable.ic_above_chat) { onAnswer(Answer.ImplementInNewChat) })
+                        }
                     ButtonAndSplit(reject) {
-                        SplitButton(stringResource(yes), onApprove, listOf(more), menu, it, plan.canApprove, true)
+                        SplitButton(label, onApprove, choices, menu, it, plan.canApprove, true)
                     }
                 }
             }

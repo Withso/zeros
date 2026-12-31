@@ -25,11 +25,37 @@ public suspend fun ChatPage.sideChat(
     title: String,
     choice: AgentChoice?,
     hasOlder: Boolean,
+): Handoff? = handoff(answerId, title, choice, hasOlder)
+
+/** A failed turn can end with the person's question and no answer. */
+public suspend fun ChatPage.continueChat(
+    title: String,
+    choice: AgentChoice?,
+    hasOlder: Boolean,
+): Handoff? = handoff(null, title, choice, hasOlder)
+
+private suspend fun ChatPage.handoff(
+    answerId: String?,
+    title: String,
+    choice: AgentChoice?,
+    hasOlder: Boolean,
 ): Handoff? =
     withContext(Dispatchers.Default) {
-        val end = items.indexOfFirst { it.id == answerId }
-        val answer = items.getOrNull(end) as? Said ?: return@withContext null
-        if (!answer.isAnswer || answer.isBeingWritten) return@withContext null
+        val end = if (answerId == null) items.lastIndex else items.indexOfFirst { it.id == answerId }
+        val anchor =
+            if (answerId == null) {
+                items.asReversed().firstNotNullOfOrNull {
+                    when (it) {
+                        is Asked -> it.text
+                        is Said -> it.text
+                        else -> null
+                    }
+                } ?: return@withContext null
+            } else {
+                val answer = items.getOrNull(end) as? Said ?: return@withContext null
+                if (!answer.isAnswer || answer.isBeingWritten) return@withContext null
+                answer.text
+            }
         val sections = ArrayDeque<String>()
         var length = 0
         var omitted = hasOlder
@@ -41,7 +67,8 @@ public suspend fun ChatPage.sideChat(
                     is Asked -> {
                         val files = item.attachments.joinToString(", ") { it.name }
                         val words = item.text.ifEmpty { "_(empty message)_" }
-                        "## User\n\n" + prose(words) + if (files.isEmpty()) "" else "\n\nAttachments: " + prose(files)
+                        val body = if (index == end) words else prose(words)
+                        "## User\n\n" + body + if (files.isEmpty()) "" else "\n\nAttachments: " + prose(files)
                     }
 
                     is Said -> {
@@ -81,7 +108,8 @@ public suspend fun ChatPage.sideChat(
                 if (index == end) {
                     val start = section.length - MOST_CONTEXT
                     val offset = if (section[start].isLowSurrogate()) start + 1 else start
-                    sections.addFirst("## Assistant\n\n…" + section.substring(offset))
+                    val author = section.substringBefore('\n')
+                    sections.addFirst("$author\n\n…" + section.substring(offset))
                 }
                 omitted = true
                 break
@@ -89,7 +117,7 @@ public suspend fun ChatPage.sideChat(
             sections.addFirst(section)
             length += section.length + 2
         }
-        val words = answer.text.trim().replace(MANY_LINES, "\n\n")
+        val words = anchor.trim().replace(MANY_LINES, "\n\n")
         val quote = if (words.length <= QUOTE) words else TranscriptClipping.start(words, QUOTE - 1).trimEnd() + "…"
         val prefix =
             buildString {

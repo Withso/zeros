@@ -180,17 +180,19 @@ public object AgentNames {
             else -> id
         }
 
-    /**
-     * The words of the button, "Opus 5.6 High". A chat keeps its model while the list of models can't load, so these
-     * words never need it. Null when no agent is set up.
-     */
+    public fun model(
+        choice: AgentChoice,
+        options: AgentOptions?,
+    ): String {
+        val listed = options?.model(choice) ?: return model(choice.model)
+        return model(listed.label, options.agent(choice)?.name.orEmpty())
+    }
+
     public fun button(
         choice: AgentChoice?,
         options: AgentOptions?,
     ): String? {
         if (choice == null) return null
-        val listed = options?.model(choice)
-        val model = listed?.let { model(it.label, options.agent(choice)?.name.orEmpty()) } ?: model(choice.model)
-        return listOfNotNull(model, choice.effort?.let { effort(it, choice.agent) }).joinToString(" ")
+        return listOfNotNull(model(choice, options), choice.effort?.let { effort(it, choice.agent) }).joinToString(" ")
     }
 }

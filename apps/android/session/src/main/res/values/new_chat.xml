@@ -1,0 +1,4 @@
+<resources>
+    <string name="chat_same_files">“%1$s” works in the same files.</string>
+    <string name="chat_cannot_continue">This chat can’t go on</string>
+</resources>

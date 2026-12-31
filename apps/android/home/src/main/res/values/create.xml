@@ -1,0 +1,34 @@
+<resources>
+    <string name="create_title">New session</string>
+    <string name="create_choose">Choose project</string>
+    <string name="create_without">Create without sending</string>
+    <string name="create_project">Project</string>
+    <string name="create_projects">Projects</string>
+    <string name="create_all">All projects</string>
+    <string name="create_personal">Only you</string>
+    <string name="create_start">Start from</string>
+    <string name="create_merge">Merge into</string>
+    <string name="create_default">Default</string>
+    <string name="create_branches">Branches</string>
+    <string name="create_no_pulls">Nothing found.</string>
+    <string name="create_no_branches">No branch found.</string>
+    <string name="create_no_projects">No project found.</string>
+    <string name="create_empty">No project</string>
+    <string name="create_first">No project yet. Add one in Zeros on your Mac.</string>
+    <string name="create_forks">Pull requests from forks aren’t supported yet.</string>
+    <string name="create_branch_gone">Branch %1$s is gone.</string>
+    <string name="create_missing">The branch is gone.</string>
+    <string name="create_another">Pick another</string>
+    <string name="create_projects_failed">Couldn’t load projects.</string>
+    <string name="create_branches_failed">Couldn’t load branches.</string>
+    <string name="create_pulls_failed">Couldn’t load pull requests.</string>
+    <string name="create_search_projects">Search projects</string>
+    <string name="create_search">Search by name</string>
+    <string name="create_save_failed">Couldn’t save the draft.</string>
+    <string name="create_access">No access</string>
+    <plurals name="create_repositories">
+        <item quantity="one">%1$d repository</item>
+        <item quantity="other">%1$d repositories</item>
+    </plurals>
+    <string name="create_loading">Loading projects</string>
+</resources>

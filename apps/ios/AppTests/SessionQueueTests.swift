@@ -55,6 +55,40 @@ import ZerosCore
         #expect(words.line == "Paused after Stop" && words.button == "Resume" && !words.isBad && !words.loads)
     }
 
+    @Test func aPausePreviewsTheFirstThreeInOrderIncludingFiles() throws {
+        var stopped = try queue("a", "b")
+        stopped.enqueue(try send("photo", text: "", attachments: ["photo.png"]))
+        stopped.enqueue(try send("d"))
+        stopped.enqueue(try send("e"))
+        stopped.stopSeen()
+        let rows = SessionQueuedMessage.waiting(in: stopped, .init())
+        let preview = SessionWaitingPreview(rows.map(\.words))
+        #expect(preview.lines == ["a", "b", "photo.png"])
+        #expect(preview.more == "2 more")
+        #expect(SessionWaitingPreview(["a", "a", "b"]).more == nil)
+        #expect(SessionWaitingPreview(["a", "a"]).lines == ["a", "a"])
+        #expect(rows.count == 5)
+    }
+
+    @Test func aBlockingQueueStandsAloneWhileTheAgentQueueStillSharesTheDock() throws {
+        let shown: Set<SessionDockPlan.Slot> = [.queue, .background, .setup, .pullRequest]
+        let sends = try queue("a")
+        let offline = try words(sends) { $0.online = false }
+        let agent = try words(sends)
+        for writing in [true, false] {
+            let plan = SessionDockPlan(shown: shown, writing: writing, waiting: offline.isReason)
+            #expect(plan.items == [.init(slot: .queue, form: writing ? .small : .full)])
+        }
+        let shared = SessionDockPlan(shown: shown, writing: false, waiting: agent.isReason)
+        #expect(shared.items.map(\.slot) == [.background, .queue])
+        let hint = SessionDockPlan(shown: shown.union([.error]), writing: false, waiting: true, errorIsHint: true)
+        #expect(hint.items.map(\.slot) == [.queue])
+        for priority in [SessionDockPlan.Slot.ask, .error] {
+            let plan = SessionDockPlan(shown: shown.union([priority]), writing: false, waiting: true)
+            #expect(plan.items.map(\.slot) == [priority])
+        }
+    }
+
     @Test func whatNeedsYouIsRedWithItsButton() throws {
         var lost = try queue("a")
         lost.begin("a")

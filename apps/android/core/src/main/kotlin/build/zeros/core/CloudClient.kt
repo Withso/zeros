@@ -13,6 +13,7 @@ import build.zeros.core.chat.SendersReply
 import build.zeros.core.composer.AgentOptions
 import build.zeros.core.composer.ChatToolList
 import build.zeros.core.composer.ConnectedTool
+import build.zeros.core.create.Connections
 import build.zeros.core.link.LinkTicket
 import build.zeros.core.pulls.MERGED_PULLS
 import build.zeros.core.pulls.MergedPage
@@ -48,6 +49,8 @@ public class CloudFailure internal constructor(
     /** The same in words for the person, from a workspace. It can name what is theirs, so it is no part of [message]. */
     public val explanation: String? = null,
     internal val mayHaveArrived: Boolean = false,
+    internal val repository: String? = null,
+    internal val branch: String? = null,
 ) : Exception(listOfNotNull(reason.name, status, code).joinToString(" ")) {
     public enum class Reason {
         /** No answer, or one that only says "not now". It proves nothing, so what was read before stays. */
@@ -77,10 +80,38 @@ public class CloudClient internal constructor(
 ) {
     public constructor(api: String, send: suspend (HttpRequest) -> HttpResponse) : this(api, false, send)
 
-    private val workspaces = "$api/v1/cloud-v2/workspaces"
+    private val cloud = "$api/v1/cloud-v2"
+    private val workspaces = "$cloud/workspaces"
     private val organizations = "$api/v1/cloud-v2/organizations"
     private val accounts = "$api/v1/organizations"
     private val chatTitles = "$api/v1/chat-titles"
+
+    internal suspend fun warm(
+        organizationId: String,
+        projectId: String,
+    ): JsonObject =
+        post(
+            "$organizations/${encoded(organizationId)}/cloud-projects/${encoded(projectId)}/warm",
+            "{}",
+            JsonObject.serializer(),
+            null,
+        )
+
+    internal suspend fun githubConnection(organizationId: String): JsonObject =
+        get("$cloud/github/connection?organizationId=${encoded(organizationId)}", JsonObject.serializer())
+
+    internal suspend fun connections(organizationId: String): Connections =
+        get("$accounts/${encoded(organizationId)}/agent-connections", Connections.serializer())
+
+    internal suspend fun createWorkspace(
+        body: String,
+        key: String,
+    ): WorkspaceResponse {
+        val headers = JSON + SEVERAL_REPOSITORIES + ("Idempotency-Key" to key)
+        return ask(HttpRequest("POST", workspaces, headers, body.encodeToByteArray()), WorkspaceResponse.serializer())
+    }
+
+    internal suspend fun stopCreation(workspaceId: String): Workspace = change(workspaceId, "stop")
 
     public suspend fun workspaces(query: WorkspaceListQuery): WorkspaceListResponse {
         val parameters = query.parameters.joinToString("&") { (name, value) -> "$name=${encoded(value)}" }
@@ -416,7 +447,13 @@ public class CloudClient internal constructor(
                     answer.status == 401 -> CloudFailure.Reason.SignIn
                     else -> CloudFailure.Reason.Refused
                 }
-            throw CloudFailure(reason, answer.status, answer.code)
+            throw CloudFailure(
+                reason,
+                answer.status,
+                answer.code,
+                repository = answer.repository,
+                branch = answer.branch,
+            )
         } catch (_: ReplyTooLong) {
             throw CloudFailure(CloudFailure.Reason.Unreadable, code = CloudFailure.TOO_LONG)
         } catch (failure: IOException) {

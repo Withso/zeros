@@ -19,6 +19,22 @@ class SideChatTest {
     private val choice = AgentChoice("codex", "model", "high", "plan")
 
     @Test
+    fun `a long unanswered question keeps its author and hides earlier context when continued`() =
+        runTest {
+            val text = "x".repeat(598) + "🌱" + "x".repeat(4096) + "🌱" + "y".repeat(128 * 1024 - 5) + "end!"
+            val failed = question.copy(text = text, handoff = Handoff("private earlier history"))
+            val page = ChatPage(listOf(answer, failed), null)
+            val prefix = assertNotNull(page.continueChat("Review", choice, hasOlder = true)).prefix
+            assertTrue("## User\n\n…y" in prefix)
+            assertTrue("end!" in prefix)
+            assertTrue(Handoff.OMITTED in prefix)
+            assertFalse("## Assistant" in prefix)
+            assertFalse("private earlier history" in prefix)
+            assertEquals(prefix, prefix.encodeToByteArray().decodeToString())
+            assertEquals("Continue", (prefix + "Continue").withoutHandoff())
+        }
+
+    @Test
     fun `a side chat of a side chat stops at the held message and quotes only visible conversation`() =
         runTest {
             val previous = question.copy(handoff = Handoff("an earlier transcript"))

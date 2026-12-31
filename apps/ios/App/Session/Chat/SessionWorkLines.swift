@@ -3,29 +3,57 @@ import SwiftUI
 /// A finished group of steps: one grey line that opens the sheet.
 struct SessionWorkLine: View {
     let work: SessionWork
+    let changes: SessionTurnFiles?
     let model: SessionModel
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button { model.open(steps: work) } label: {
-            HStack(spacing: 6) {
-                Text(verbatim: work.title).boardFont(16, relativeTo: .callout)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                    .multilineTextAlignment(.leading)
-                SessionLineArrow()
-            }
-            .foregroundStyle(ZerosColor.quiet)
-            .modifier(SessionLineTarget(height: 28))
+            SessionDisclosureLine(title: changes?.title ?? work.title, changes: changes)
         }
         .modifier(SessionLineButton(height: 28))
+        .accessibilityLabel(Text(verbatim: changes?.spoken ?? work.title))
         .accessibilityHint("Shows the steps")
         .accessibilityIdentifier("work-" + work.id)
+    }
+}
+
+struct SessionDisclosureLine: View {
+    let title: String
+    var changes: SessionTurnFiles?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let hasCounts = changes?.added != nil || changes?.removed != nil
+        let layout = typeSize.isAccessibilitySize && hasCounts ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: changes == nil ? 6 : 8))
+        layout {
+            Text(verbatim: title)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .multilineTextAlignment(.leading)
+            HStack(spacing: 8) {
+                if let changes, hasCounts { counts(changes).monospacedDigit() }
+                SessionLineArrow()
+            }
+            .layoutPriority(1)
+        }
+        .boardFont(16, relativeTo: .callout).boardLine(.body)
+        .foregroundStyle(ZerosColor.quiet)
+        .modifier(SessionLineTarget(height: 28))
+    }
+
+    private func counts(_ changes: SessionTurnFiles) -> some View {
+        HStack(spacing: 5) {
+            if let plus = changes.added { Text(verbatim: "+\(plus)").foregroundStyle(ZerosColor.additionText) }
+            if let minus = changes.removed { Text(verbatim: "−\(minus)").foregroundStyle(ZerosColor.deletionText) }
+        }
+        .lineLimit(1).minimumScaleFactor(0.6)
     }
 }
 
 /// What the agent does now. It keeps its place and its mark while its words change.
 struct SessionLiveLine: View {
     let live: SessionLive
+    var isMain = true
     let model: SessionModel
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -51,6 +79,23 @@ struct SessionLiveLine: View {
         .accessibilityRemoveTraits(live.work == nil ? .isButton : [])
         .accessibilityHint(live.work == nil ? Text(verbatim: "") : Text("Shows the steps"))
         .accessibilityIdentifier("session-live")
+        .modifier(SessionRunningVisibility(model: isMain ? model : nil))
+    }
+}
+
+/// Compaction draws its own running mark in place of the usual live line.
+struct SessionRunningVisibility: ViewModifier {
+    let model: SessionModel?
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        if let model {
+            content
+                .onScrollVisibilityChange(threshold: 0.01) { model.liveLine(id, visible: $0) }
+                .onDisappear { model.liveLine(id, visible: false) }
+        } else {
+            content
+        }
     }
 }
 
@@ -92,7 +137,7 @@ private struct SessionLineTarget: ViewModifier {
     }
 }
 
-private struct SessionLineButton: ViewModifier {
+struct SessionLineButton: ViewModifier {
     let height: CGFloat
 
     func body(content: Content) -> some View {

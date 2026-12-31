@@ -37,6 +37,7 @@ import androidx.compose.ui.zIndex
 import build.zeros.composer.ComposerActions
 import build.zeros.composer.ComposerLook
 import build.zeros.composer.ComposerState
+import build.zeros.composer.LocalField
 import build.zeros.composer.Over
 import build.zeros.composer.R
 import build.zeros.core.composer.Tile
@@ -83,6 +84,7 @@ internal fun TileRow(
                 tile = look.tiles.firstOrNull { it.id == tile.id } ?: tile,
                 waitsFor = look.waitsFor,
                 explains = tile.id == first,
+                local = actions is LocalField,
                 modifier =
                     Modifier
                         .then(

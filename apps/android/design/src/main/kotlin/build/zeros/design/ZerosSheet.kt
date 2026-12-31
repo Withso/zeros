@@ -78,6 +78,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
@@ -110,6 +111,8 @@ public fun <T : Any> ZerosSheet(
     /** Stays at the end of the screen, such as the button that ends a choice. */
     foot: (@Composable (T) -> Unit)? = null,
     titleOverflow: TextOverflow = TextOverflow.Ellipsis,
+    backLabel: String? = null,
+    searching: Boolean = false,
     content: LazyListScope.(T) -> Unit,
 ) {
     var footHeight by remember { mutableIntStateOf(0) }
@@ -119,6 +122,8 @@ public fun <T : Any> ZerosSheet(
         onClose = onClose,
         canGrow = true,
         titleOverflow = titleOverflow,
+        backLabel = backLabel,
+        searching = searching,
         opensAt = opensAt,
         raises = raises,
         foot = foot?.let { { item -> Box(Modifier.onSizeChanged { footHeight = it.height }) { it(item) } } },
@@ -167,6 +172,8 @@ private fun <T : Any> SheetLayer(
     raises: Int = 0,
     foot: (@Composable (T) -> Unit)? = null,
     titleOverflow: TextOverflow = TextOverflow.Ellipsis,
+    backLabel: String? = null,
+    searching: Boolean = false,
     content: @Composable (T) -> Unit,
 ) {
     val state = rememberBottomSheetState(SheetValue.Hidden, if (canGrow) GROWING else FIXED)
@@ -224,7 +231,7 @@ private fun <T : Any> SheetLayer(
         ) {
             Box((if (canGrow) Modifier.height(height) else Modifier.heightIn(max = height)).topEdge()) {
                 content(item)
-                SheetTitle(name, state, onClose, titleOverflow)
+                SheetTitle(name, state, onClose, titleOverflow, backLabel, searching)
             }
         }
         if (foot != null) {
@@ -259,12 +266,32 @@ private fun SheetTitle(
     state: SheetState,
     onClose: () -> Unit,
     overflow: TextOverflow,
+    backLabel: String?,
+    searching: Boolean,
 ) {
     Column {
         Handle(state)
+        if (searching && backLabel == null) {
+            Box(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 16.dp), Alignment.CenterStart) {
+                Text(
+                    title,
+                    Modifier.semantics {
+                        heading()
+                        dismiss {
+                            onClose()
+                            true
+                        }
+                    },
+                    overflow = overflow,
+                    maxLines = 1,
+                    style = ZerosType.sheetTitle,
+                )
+            }
+            return@Column
+        }
         TitleRow(
             Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp),
-            { CloseButton(onClose) },
+            { CloseButton(onClose, backLabel) },
         ) {
             Text(
                 title,
@@ -300,8 +327,12 @@ private fun TitleRow(
 }
 
 @Composable
-private fun CloseButton(onClose: () -> Unit) {
-    val label = stringResource(R.string.design_close)
+private fun CloseButton(
+    onClose: () -> Unit,
+    backLabel: String?,
+) {
+    val label = backLabel ?: stringResource(R.string.design_close)
+    val icon = if (backLabel == null) R.drawable.ic_clear else R.drawable.ic_back
     Box(
         Modifier
             .size(40.dp)
@@ -310,7 +341,7 @@ private fun CloseButton(onClose: () -> Unit) {
             .clickable(role = Role.Button, onClick = onClose)
             .semantics { contentDescription = label },
         Alignment.Center,
-    ) { Icon(painterResource(R.drawable.ic_clear), null, Modifier.size(19.dp), ZerosColors.fg1) }
+    ) { Icon(painterResource(icon), null, Modifier.size(19.dp), ZerosColors.fg1) }
 }
 
 /** Shows that the sheet moves, and moves it for those who can't pull. */
