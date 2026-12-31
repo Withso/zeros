@@ -106,19 +106,21 @@ nonisolated struct SessionWords: Identifiable, Equatable, Sendable {
     let blocks: [SessionBlock]
     /// Your message this answers, for the answer's details.
     let turn: String?
-    /// The last words of a finished turn: copy and share stand under them.
+    /// The last words of a finished turn.
     let isAnswer: Bool
     /// They are being written now.
     let isWriting: Bool
 }
 
-/// A thin line across the chat.
+/// A status note in the chat.
 nonisolated struct SessionLine: Identifiable, Equatable, Sendable {
     let id: String
     /// "Context compacted", "Switched to Plan", "Now with Sonnet 5.6".
     let text: String
     /// It is under way: the loader stands before the words.
     var working = false
+    var switchName: String?
+    var sourceIDs: [String]?
 }
 
 /// A helper agent.
@@ -154,7 +156,7 @@ nonisolated enum SessionItem: Identifiable, Equatable, Sendable {
     case helpers(SessionHelpers)
     case line(SessionLine)
     /// Questions the agent asked that are over, and a plan you answered: `SessionAnsweredQuestion.all(in:)`, `SessionPlan`.
-    case answered(SessionRow)
+    case answered(id: String, items: [SessionAnsweredQuestion])
     case plan(SessionRow)
     /// A quiet word of the workspace itself.
     case note(id: String, text: String)
@@ -168,7 +170,8 @@ nonisolated enum SessionItem: Identifiable, Equatable, Sendable {
         case .work(let work): "work-" + work.id
         case .helpers(let helpers): "helpers-" + helpers.id
         case .line(let line): line.id
-        case .answered(let row), .plan(let row): row.id
+        case .plan(let row): row.id
+        case .answered(let id, _): id
         case .note(let id, _), .unknown(let id): id
         }
     }
@@ -192,7 +195,8 @@ nonisolated struct SessionTurn: Equatable, Sendable {
 /// A chat as the new screen shows it, worked out of its stored rows away from the screen.
 nonisolated struct SessionPage: Equatable, Sendable {
     var items: [SessionItem] = []
-    var changes: [TurnChange] = []
+    /// By the id of the last group of steps in each finished turn.
+    var changes: [String: SessionTurnFiles] = [:]
     /// The request still open in stored history, for readers without a live connection.
     var pendingAsk: SessionStoredAsk?
     var pendingID: String?
@@ -229,6 +233,8 @@ nonisolated struct SessionPageInputs: Equatable, Sendable {
     var waitsForYou = false
     /// The Codex plan that already stands in the dock.
     var waitingPlan: String?
+    var approvedPlans: Set<String> = []
+    var partialTurns: Set<String> = []
     var stopping = false
 }
 

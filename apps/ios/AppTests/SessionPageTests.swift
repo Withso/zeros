@@ -14,6 +14,32 @@ struct SessionPageTests {
 
     // MARK: Finished turns
 
+    @Test func switchesJoinOnlyWhenAdjacentAndKeepTheirFirstIdentity() {
+        let mode = Script.Stored(id: "access", kind: "mode_switch", fields: ["from": "plan", "to": "bypass"])
+        let model = Script.Stored.tool("Switched to Sonnet 5.6", "model_switch", ["toModel": "claude-sonnet-5-6"])
+        let compact = Script.Stored.tool("Compact", "compaction")
+        let page = Script.page([ask, mode, model, compact])
+        #expect(page.items[1].id == "access")
+        #expect(Script.lines(page).dropFirst() == ["line: Full access, Sonnet 5.6", "line: Context compacted"])
+        let separate = Script.page([ask, mode, .read("a"), model])
+        #expect(Script.lines(separate).dropFirst() == ["line: Switched to Full access", "work: Read 1 file", "line: Now with Sonnet 5.6"])
+    }
+
+    @Test func approvalOnlyExplainsTheSwitchOutOfPlanMode() {
+        let mode = Script.Stored(kind: "mode_switch", fields: ["from": "plan", "to": "bypass"])
+        let model = Script.Stored.tool("Switched to Sonnet 5.6", "model_switch", ["toModel": "claude-sonnet-5-6"])
+        let plan = Script.Stored.tool("ExitPlanMode", "other", ["plan": "Check it"])
+        #expect(Script.lines(Script.page([ask, plan, mode, model])).dropFirst() == ["plan", "line: Now with Sonnet 5.6"])
+        let rejected = Script.Stored.tool("ExitPlanMode", "other", ["plan": "Check it"], status: "failed")
+        #expect(Script.lines(Script.page([ask, rejected, mode])).last == "line: Switched to Full access")
+        let written = Script.Stored.agent("Check it", id: "proposal", ["codexPlanReady": true])
+        let approved = Script.page([ask, written, mode]) { $0.approvedPlans = ["proposal"] }
+        #expect(Script.lines(approved).last == "plan")
+        #expect(Script.lines(Script.page([ask, written, mode])).last == "line: Switched to Full access")
+        let other = Script.Stored(kind: "mode_switch", fields: ["from": "default", "to": "plan"])
+        #expect(Script.lines(Script.page([ask, plan, other])).last == "line: Switched to Plan")
+    }
+
     @Test("01: a question, one line for the work, and the answer") func finishedChat() {
         let page = Script.page([ask, .read("App/A.swift"), .read("App/B.swift"), .search("style: .agent"),
                                 .tool("Glob", "search", ["pattern": "**/*.swift"]), .agent("It draws the same pattern.")])
