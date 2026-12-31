@@ -208,7 +208,7 @@ d("public project creation replies", () => {
     expect((await denied.json()).error.details).toEqual({ repository: "example/snapshot" });
   });
 
-  it.each(["reading", "committing"])("keeps a named denial when its notification reaches a sibling still %s", async stage => {
+  it.each(["claiming", "reading", "committing"])("keeps a named denial when its notification reaches a sibling still %s", async stage => {
     const { organizationId, projectId } = await prepare();
     const viewer = f.viewer;
     viewer.authentication.clientKind = "web";
@@ -218,6 +218,15 @@ d("public project creation replies", () => {
     vi.spyOn(CloudV2SourceAuthority.prototype, "invalidate").mockImplementation(function (this: CloudV2SourceAuthority, ...args) {
       invalidate.apply(this, args);
       if (args[0]?.organizationId === organizationId && args[0].userId === viewer.id) notified.resolve();
+    });
+    const claim = PostgresGithubVerificationStore.prototype.backoffThenClaim;
+    vi.spyOn(PostgresGithubVerificationStore.prototype, "backoffThenClaim").mockImplementation(async function (this: PostgresGithubVerificationStore, ...args) {
+      const result = await claim.apply(this, args);
+      if (stage === "claiming" && args[0].userId === viewer.id && args[0].repositoryId === "42") {
+        sibling.resolve();
+        await notified.promise;
+      }
+      return result;
     });
     const fetch = f.fetcher.getMockImplementation()!;
     f.fetcher.mockImplementation(async (value, init) => {
@@ -250,6 +259,55 @@ d("public project creation replies", () => {
       { id: "42", failure_code: null, failure_status: null, claim_id: null },
       { id: "43", failure_code: "github_repository_unavailable", failure_status: 404, claim_id: null },
     ]);
+  });
+
+  it("does not pass a delayed denial to a replacement connection sharing the same revision", async () => {
+    const { organizationId, projectId } = await prepare();
+    const { viewer } = f, scope = { organizationId, userId: viewer.id };
+    f.denied.add(`${viewer.id}:43`);
+    const connections = f.github.connections.store, original = await connections.fingerprint(scope);
+    const notices: (() => void)[] = [];
+    const ready = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const invalidate = CloudV2SourceAuthority.prototype.invalidate;
+    vi.spyOn(CloudV2SourceAuthority.prototype, "invalidate").mockImplementation(function (this: CloudV2SourceAuthority, ...args) {
+      if (args[0]?.organizationId !== organizationId || args[0].userId !== viewer.id) return invalidate.apply(this, args);
+      notices.push(() => invalidate.apply(this, args));
+      if (notices.length === 2) ready.resolve();
+    });
+    const store = PostgresGithubVerificationStore.prototype, finish = store.finish, read = store.read;
+    const committed = Promise.withResolvers<void>(), reading = Promise.withResolvers<void>();
+    vi.spyOn(store, "finish").mockImplementation(async function (this: PostgresGithubVerificationStore, ...args) {
+      const result = await finish.apply(this, args);
+      if (args[0].repositoryId === "43") {
+        committed.resolve();
+        await resume.promise;
+      }
+      return result;
+    });
+    const reads = new Set<string>();
+    vi.spyOn(store, "read").mockImplementation(async function (this: PostgresGithubVerificationStore, ...args) {
+      const result = await read.apply(this, args);
+      if (args[0].fingerprint !== original) {
+        reads.add(args[0].repositoryId);
+        if (reads.size === 2) reading.resolve();
+        await resume.promise;
+      }
+      return result;
+    });
+    const create = () => f.call("/v1/cloud-v2/workspaces", "POST", { organizationId, projectId }, viewer);
+    const first = create();
+    await committed.promise;
+    await connections.save(scope, original, { id: "12", login: "fixture" },
+      { method: "pat", accessToken: "synthetic-replacement", expiresAt: null });
+    const second = create();
+    await Promise.all([ready.promise, reading.promise]);
+    // Apply the committed denial then the login notice before either request resumes.
+    for (const deliver of notices) deliver();
+    resume.resolve();
+    for (const response of await Promise.all([second, first])) {
+      const { error } = await response.json();
+      expect.soft([response.status, error.code, error.details]).toEqual([409, "github_authorization_changed", undefined]);
+    }
   });
 
   it.each([
