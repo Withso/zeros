@@ -601,6 +601,18 @@ final class SessionComposerTests: SessionUploadCase {
         XCTAssertTrue(send(app).isEnabled)
     }
 
+    /// The simulator can consume the first hardware keystrokes. Once the list closes, Return would send.
+    @MainActor private func chooseWithReturn(_ app: XCUIApplication, draft: String) {
+        let row = rows(app).firstMatch
+        waitFor("the command is selected") { rows(app).count == 1 && row.isSelected && row.isShown }
+        waitUntilStill(row)
+        for _ in 0..<5 {
+            guard words(app) == draft, rows(app).count == 1, row.isSelected, row.isShown else { return }
+            app.typeKey(.return, modifierFlags: [])
+            if eventually(1, { rows(app).count == 0 || words(app) != draft }) { return }
+        }
+    }
+
     @MainActor func testAdvertisedCommandsAndExplicitSend() {
         let app = writableChat("-fixture-commands")
         type("/co", into: text(app))
@@ -615,15 +627,28 @@ final class SessionComposerTests: SessionUploadCase {
         waitFor("tap keeps the provider command") { words(app) == "/cost /compact " && rows(app).count == 0 }
         type("/fast", into: text(app))
         waitFor("fast command") { rows(app).count == 1 && rows(app).firstMatch.label.hasPrefix("/fast") }
-        app.typeKey(.upArrow, modifierFlags: [])
-        app.typeKey(.return, modifierFlags: [])
+        chooseWithReturn(app, draft: "/cost /compact /fast")
         waitFor("Return keeps the provider command") { words(app) == "/cost /compact /fast " && rows(app).count == 0 }
         type("/compact", into: text(app))
         waitFor("compact is selected") { rows(app).count == 1 && rows(app).firstMatch.isSelected }
-        app.typeKey(.return, modifierFlags: [])
+        chooseWithReturn(app, draft: "/cost /compact /fast /compact")
         waitFor("Return on compact keeps the draft") { words(app) == "/cost /compact /fast /compact " && rows(app).count == 0 }
         XCTAssertTrue(send(app).isEnabled)
         shoot(app, "composer-provider-commands", settled: composer(app))
+    }
+
+    @MainActor func testSendAdvertisedProviderCommand() {
+        let app = writableChat("-fixture-commands")
+        type("/fast", into: text(app))
+        let row = rows(app).firstMatch
+        waitFor("advertised command") { rows(app).count == 1 && row.label.hasPrefix("/fast") }
+        press(row)
+        waitFor("fast waits for Send") { rows(app).count == 0 && words(app) == "/fast " && send(app).isEnabled }
+        let sent = message(app, "/fast")
+        XCTAssertFalse(sent.exists)
+        press(send(app))
+        XCTAssertTrue(sent.waitForExistence(timeout: 10))
+        shoot(app, "composer-provider-sent", settled: sent)
     }
 
     @MainActor func testToolsAdoptionDropsPreviousCommands() {
@@ -634,6 +659,8 @@ final class SessionComposerTests: SessionUploadCase {
         XCTAssertTrue(cost.label.hasPrefix("/cost"))
         press(cost)
         waitFor("cost inserted") { words(app) == "/cost " && rows(app).count == 0 }
+        putKeyboardAway(app)
+        XCTAssertEqual(closed(app).value as? String, "/cost ")
 
         press(app.buttons["More"].firstMatch)
         openDetailsMenu(app)
@@ -679,15 +706,32 @@ final class SessionComposerTests: SessionUploadCase {
     @MainActor func testDictationNearStartOfLongDraft() {
         let app = writableChat()
         let suffix = String(repeating: "keep these words ", count: 22) + "at the end"
-        type(suffix, into: text(app))
-        app.typeKey(.upArrow, modifierFlags: .command)
-        app.typeKey(.upArrow, modifierFlags: .command)
+        let field = text(app), size = app.buttons["composer-size"]
+        type(suffix, into: field)
+        waitFor("the draft overflows") { words(app) == suffix && size.isShown }
+        waitUntilStill(field)
+        let small = field.frame.height
+        press(size)
+        waitFor("the whole draft is open") { field.frame.height > small + 80 }
+        waitUntilStill(field)
+        // Verify the insertion point with an edit before returning to the scrolling field.
+        field.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 4, dy: 12)).tap()
+        type("1", into: field)
+        waitFor("the caret was before the first word") { words(app) == "1" + suffix }
+        type(XCUIKeyboardKey.delete.rawValue, into: field)
+        waitFor("the draft is restored") { words(app) == suffix }
+        press(size)
+        waitFor("the draft is compact again") { abs(field.frame.height - small) < 1 && words(app) == suffix }
+        waitUntilStill(composer(app))
         press(app.buttons["composer-dictate"])
         let said = app.staticTexts["dictation-words"]
-        waitFor("speech comes before the draft") { said.exists && said.label.hasPrefix("Yes, switch them, and make the timing match the desktop") }
-        XCTAssertTrue(said.label.hasSuffix(suffix))
+        let speech = "Yes, switch them, and make the timing match the desktop "
+        waitFor("speech comes before the draft") { said.exists && said.label == speech + suffix }
         shoot(app, "composer-speaking-at-start", settled: composer(app))
         XCTAssertGreaterThanOrEqual(said.frame.minY, composer(app).frame.minY)
+        // Leave at least three lines for the spoken phrase above the controls, with the old ending below the fold.
+        XCTAssertLessThan(said.frame.minY + small / 2, app.buttons["dictation-cancel"].frame.minY)
+        XCTAssertGreaterThan(said.frame.maxY, composer(app).frame.maxY)
         press(app.buttons["dictation-cancel"])
         waitFor("original draft unchanged") { closed(app).exists && closed(app).value as? String == suffix }
     }

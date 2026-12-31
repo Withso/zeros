@@ -64,14 +64,21 @@ final class ComposerVoiceTests: XCTestCase {
         let app = launch("voice-talk")
         XCTAssertTrue(field(app).waitForExistence(timeout: 20))
         let started = field(app).value as? String
+        XCTAssertEqual(started, "match this layout, please")
+        func startSpeaking() {
+            let mic = app.buttons["lab-speak"]
+            XCTAssertTrue(wait { field(app).isShown && mic.isShown && mic.isEnabled })
+            waitUntilStill(mic)
+            mic.tap()
+        }
 
-        app.buttons["lab-speak"].tap()
+        startSpeaking()
         XCTAssertTrue(wait { words(app).exists && words(app).label.contains("yes, switch") }, words(app).debugDescription)
         app.buttons["dictation-cancel"].tap()
         XCTAssertTrue(field(app).waitForExistence(timeout: 5))
         XCTAssertEqual(field(app).value as? String, started)
 
-        app.buttons["lab-speak"].tap()
+        startSpeaking()
         XCTAssertTrue(wait { words(app).exists && words(app).label.contains("yes, switch them, and make") })
         XCTAssertTrue(words(app).label.hasPrefix("match this layout, yes, switch them, and make"))
         XCTAssertTrue(words(app).label.hasSuffix(" please"), words(app).label)
