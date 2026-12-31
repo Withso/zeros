@@ -236,12 +236,20 @@ public class WorkspaceChanges(
     private var mutableOutcome = MutableStateFlow<JobOutcome?>(null)
     private val comparisonsByRepo = mutableMapOf<String, WorkspaceChanges>()
 
+    /** An offline session can still show a confirmed comparison without opening a new reader. */
+    public fun cachedComparison(repository: String): ChangesState? =
+        comparisonsByRepo[repository.lowercase()]?.state?.value
+
     /** Independent readers keep simultaneous repository comparisons from changing each other's checkout. */
     public fun forRepository(repository: String): WorkspaceChanges {
         require(
-            workspace.value.repositories
-                .orEmpty()
-                .any { it.repository.equals(repository, true) },
+            workspace.value.repositories.orEmpty().let { all ->
+                if (all.isEmpty()) {
+                    workspace.value.repository.equals(repository, true)
+                } else {
+                    all.any { it.repository.equals(repository, true) }
+                }
+            },
         )
         return comparisonsByRepo.getOrPut(repository.lowercase()) {
             WorkspaceChanges(workspace, sleep, client, computer, isWorking, instructions, scope, parsing).also {
