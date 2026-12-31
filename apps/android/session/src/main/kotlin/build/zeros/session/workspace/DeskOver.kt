@@ -362,7 +362,7 @@ private fun WorkspaceDesk.Review(
         conflictsTruncated = preview?.truncated == true,
         isAgentWorking = isAgentWorking,
         // A job for a workspace that can't work, such as an archived one, would wait where nobody sees it.
-        isFixHidden = !canFix,
+        isFixHidden = fixCheckout(pull) == null,
     )
 }
 

@@ -1036,11 +1036,23 @@ class PullsAppTest {
     }
 
     @Test
+    fun aPendingFixCannotMoveToAnotherSession() {
+        pull.failOnSimulator()
+        val instructions = hold(BEHAVIOR)
+        open()
+        openPage()
+        tap(FIX)
+        waitForSession()
+        show(running.chats[1])
+        instructions.complete(Unit)
+        waitFor(NOT_GIVEN)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
     fun aResolvedConflictCannotSendAnEarlierJob() {
         pull.hasConflicts = true
-        val answer = CompletableDeferred<Unit>()
-        val behavior = app.cloud.routes.getValue(BEHAVIOR)
-        app.cloud.routes[BEHAVIOR] = { request -> behavior(request).also { answer.await() } }
+        val answer = hold(BEHAVIOR)
         open()
         openPage()
         tap("Resolve")

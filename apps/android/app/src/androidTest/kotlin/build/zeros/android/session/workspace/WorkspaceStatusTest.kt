@@ -148,7 +148,14 @@ class WorkspaceStatusTest {
 
     @Test
     fun failedCheckOpensInline() {
-        pull.failOnSimulator()
+        val log =
+            buildString {
+                repeat(997) { appendLine("Run layout test ${it + 1}") }
+                appendLine("LayoutTest.kt:42: error: expected 24 dp")
+                appendLine("1 test failed.")
+                appendLine("##[error]Process completed with exit code 1.")
+            }
+        pull.fail("Simulator UI", Duration.ofSeconds(192), log = log)
         pull.start("Formatting")
         pull.fail("Formatting", Duration.ofSeconds(40))
         pull.start("Packages")
@@ -163,6 +170,7 @@ class WorkspaceStatusTest {
         text("Skipped").performClick()
         save("checks")
         text("Simulator UI").performClick()
+        app.waitUntil { text("1000 lines").isDisplayed() }
         text("Error: Process completed with exit code 1.").assertIsDisplayed()
         save("log")
         text("Failed").performClick()
@@ -313,6 +321,7 @@ class WorkspaceStatusTest {
         open("zeros · Asleep")
         expand()
         text("Files changed").performClick()
+        app.waitUntil { text("Try again").isDisplayed() }
         app.cloud.routes[route] = answer
         text("Try again").performClick()
         app.waitUntil { text("App.kt").isDisplayed() }
@@ -425,6 +434,21 @@ class WorkspaceStatusTest {
         app.waitUntil { pull.mergedBy != null }
         assertEquals("rebase", pull.mergedBy)
         assertTrue(other.mergedBy == null)
+    }
+
+    @Test
+    fun aDifferentCheckoutTargetHasNoResolveAction() {
+        val other = SamplePull(413, running, "Tools review", repository = "example/tools")
+        other.hasConflicts = true
+        app.cloud.github.open(running, other)
+        other.baseBranch = "release"
+        open()
+        expand()
+        text("Merge conflicts").assertIsDisplayed()
+        text("Resolve").assertDoesNotExist()
+        text("#413").performClick()
+        text("Tools review").assertIsDisplayed()
+        text("Resolve").assertDoesNotExist()
     }
 
     @Test
