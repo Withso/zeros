@@ -1,16 +1,23 @@
 import SwiftUI
 import ZerosCore
 
-/// Every file the workspace changed against the branch it began with, under its folder. A tap opens its lines.
-struct SessionChangesSheet: View {
+struct SessionChangesPage: View {
     let model: SessionModel
+    let pull: PullRequestWork?
 
     var body: some View {
-        SessionSheet(title: String(localized: "Changes"), detents: [.large]) {
-            SessionChangesContent(model: model, failed: "Couldn’t load the changes") { SessionChangesList(model: model, changes: $0) }
-                .navigationDestination(for: ChangedFile.self) { SessionFilePage(model: model, path: $0.path) }
+        SessionChangesContent(model: model, failed: "Couldn’t load the changes") { list in
+            SessionChangesList(model: model, changes: pull?.submission?.changes ?? list.only(pull?.repository), pull: pull)
         }
-        .sessionQuestions(model, inSheet: true)
+        .navigationTitle("Changes")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+extension WorkspaceChanges {
+    func only(_ repository: String?) -> WorkspaceChanges {
+        guard let repository else { return self }
+        return WorkspaceChanges(files.filter { $0.repository == repository })
     }
 }
 
@@ -23,7 +30,7 @@ struct SessionChangesContent<Content: View>: View {
     var body: some View {
         let changes = model.work.changes
         ZStack {
-            if let list = changes.list.value {
+            if let list = changes.list.value, !model.isArchived, !model.isViewOnly, !model.isAsleep {
                 content(list)
             } else if model.isArchived {
                 QuietScreen(line: "The workspace is archived")
@@ -31,14 +38,16 @@ struct SessionChangesContent<Content: View>: View {
                 QuietScreen(line: "Only people who can write here see the changes")
             } else if model.isAsleep || changes.asleep && !changes.list.loading {
                 SessionAsleep(model: model) { await changes.load(again: true) }
-            } else if changes.list.failed {
+            } else if !model.scope.chats.online {
+                QuietScreen(line: "You’re offline")
+            } else if changes.list.failed || !model.canWrite || model.row?.state != .known(.running) {
                 QuietScreen(line: failed, button: "Try again") { Task { await changes.load(again: true) } }
             } else {
                 SessionSheetLoader()
             }
         }
         .task {
-            guard model.canWrite, !model.isAsleep else { return }
+            guard model.canWrite, model.scope.chats.online, model.row?.state == .known(.running) else { return }
             await changes.refresh()
         }
     }
@@ -47,6 +56,7 @@ struct SessionChangesContent<Content: View>: View {
 private struct SessionChangesList: View {
     let model: SessionModel
     let changes: WorkspaceChanges
+    let pull: PullRequestWork?
 
     var body: some View {
         if changes.files.isEmpty {
@@ -56,7 +66,11 @@ private struct SessionChangesList: View {
                 ForEach(changes.folders) { folder in
                     Section {
                         ForEach(folder.files) { file in
-                            NavigationLink(value: file) { SessionChangedFileRow(file: file) }
+                            NavigationLink {
+                                SessionFilePage(model: model, path: file.path, pull: pull)
+                            } label: { SessionChangedFileRow(file: file) }
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
                                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                                 .accessibilityIdentifier("changed-file")
                         }
@@ -65,10 +79,14 @@ private struct SessionChangesList: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(12)
+            .listStyle(.plain)
+            .listSectionSeparator(.hidden)
             .environment(\.defaultMinListRowHeight, 48)
-            .refreshable { await model.work.changes.load(again: true) }
+            .refreshable {
+                guard model.scope.chats.online, model.canWrite else { return }
+                await model.work.changes.load(again: true)
+                if pull?.newWork == true { await pull?.read(again: true) }
+            }
             .navigationSubtitle(Text(verbatim: SessionChangeWords.total(changes)))
         }
     }

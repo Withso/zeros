@@ -5,6 +5,7 @@ import Foundation
 public struct CloudGithubCall: Encodable, Equatable, Sendable {
     public enum Op: String, Encodable, Sendable {
         case sync = "gh.prSync", get = "gh.prGet", checks = "gh.prChecks", merge = "gh.prMerge"
+        case commits = "gh.prCommits", log = "gh.prCheckLog", annotations = "gh.prCheckAnnotations", markReady = "gh.prMarkReady"
         case inlineReview = "gh.prInlineReview", reviews = "gh.prReviews"
     }
 
@@ -14,6 +15,7 @@ public struct CloudGithubCall: Encodable, Equatable, Sendable {
         var prNumber: Int?
         var headSha: String?
         var baseSha: String?
+        var checkRunId: Int?
         var method: MergeMethod?
     }
 
@@ -42,6 +44,26 @@ public struct CloudGithubCall: Encodable, Equatable, Sendable {
         Self(op: .reviews, params: Params(prNumber: number), expected: nil, repository: repository)
     }
 
+    public static func commits(_ number: Int, repository: String? = nil) -> Self {
+        Self(op: .commits, params: Params(prNumber: number), expected: nil, repository: repository)
+    }
+
+    public static func log(_ number: Int, job: Int, repository: String? = nil) -> Self {
+        Self(op: .log, params: Params(prNumber: number, checkRunId: job), expected: nil, repository: repository)
+    }
+
+    public static func annotations(_ number: Int, job: Int, repository: String? = nil) -> Self {
+        Self(op: .annotations, params: Params(prNumber: number, checkRunId: job), expected: nil, repository: repository)
+    }
+
+    public static func markReady(_ pull: CloudPullRequest, expected: CloudGithubAuthority, repository: String? = nil) -> Self? {
+        guard let head = pull.headSha, let base = pull.baseSha, pull.state == .known(.draft), !pull.isMerged,
+              pull.canMerge == true, expected.complete else { return nil }
+        if let repository, expected.fields["repository"] != .string(repository) { return nil }
+        return Self(op: .markReady, params: Params(prNumber: pull.number, headSha: head, baseSha: base),
+                    expected: expected, repository: repository)
+    }
+
     public static func merge(_ pull: CloudPullRequest, method: MergeMethod, expected: CloudGithubAuthority, repository: String? = nil) -> Self? {
         guard let head = pull.headSha, let base = pull.baseSha else { return nil }
         return Self(op: .merge, params: Params(prNumber: pull.number, headSha: head, baseSha: base, method: method),
@@ -52,6 +74,14 @@ public struct CloudGithubCall: Encodable, Equatable, Sendable {
 /// Which connection, branch and commit an answer was read with. A merge sends it back as it came.
 public struct CloudGithubAuthority: Codable, Equatable, Sendable {
     public let fields: [String: CloudJSONValue]
+
+    var complete: Bool {
+        ["connectionGeneration", "repositoryId", "repository", "branch", "baseBranch", "contextRevision"].allSatisfy {
+            guard case .string(let value) = fields[$0] else { return false }
+            return !value.isEmpty
+        }
+    }
+
     public init(from decoder: Decoder) throws { fields = try decoder.singleValueContainer().decode([String: CloudJSONValue].self) }
     public func encode(to encoder: Encoder) throws {
         var value = encoder.singleValueContainer()
@@ -63,11 +93,14 @@ public struct CloudGithubReply<Answer: Decodable & Sendable>: Decodable, Sendabl
     public let authority: CloudGithubAuthority
     public let result: Answer
 
-    private enum Keys: CodingKey { case authority, result }
+    public let authorityCurrent: Bool
+
+    private enum Keys: CodingKey { case authority, authorityCurrent, result }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Keys.self)
         authority = try values.decode(CloudGithubAuthority.self, forKey: .authority)
+        authorityCurrent = try values.decodeIfPresent(Bool.self, forKey: .authorityCurrent) ?? true
         if Answer.self == CloudReviewThreads.self || Answer.self == [CloudReviewEvent].self {
             guard case .string = authority.fields["repository"] else {
                 throw DecodingError.dataCorruptedError(forKey: .authority, in: values, debugDescription: "Missing review repository")
@@ -78,6 +111,7 @@ public struct CloudGithubReply<Answer: Decodable & Sendable>: Decodable, Sendabl
 
     public init(authority: CloudGithubAuthority, result: Answer) {
         self.authority = authority
+        authorityCurrent = true
         self.result = result
     }
 }
@@ -92,6 +126,9 @@ public struct CloudPullRequest: Codable, Equatable, Sendable {
     public let number: Int
     public let url: String?
     public let title: String?
+    public let authorLogin: String?
+    public let authorAvatarUrl: String?
+    public let body: String?
     public let state: CloudResponseValue<State>
     public let baseBranch: String?
     public let headSha: String?
@@ -121,6 +158,8 @@ public struct CloudPullRequest: Codable, Equatable, Sendable {
 public struct CloudPullRequestChecks: Codable, Equatable, Sendable {
     public struct Check: Codable, Equatable, Sendable {
         public let name: String
+        public let rerunnable: Bool?
+        public let reason: String?
         public let checkRunId: Int?
         public let status: String?
         public let conclusion: String?
@@ -129,12 +168,13 @@ public struct CloudPullRequestChecks: Codable, Equatable, Sendable {
         public let completedAt: Double?
         public let required: Bool?
 
-        public enum Outcome: Sendable, Equatable { case passed, failed, running, queued, waiting }
+        public enum Outcome: Sendable, Equatable { case passed, failed, running, queued, waiting, skipped }
 
         /// What a check came to. One that waits for somebody's approval on GitHub neither runs nor failed.
         public var outcome: Outcome {
             switch conclusion?.lowercased() {
-            case "success", "neutral", "skipped": return .passed
+            case "success", "neutral": return .passed
+            case "skipped": return .skipped
             case "action_required": return .waiting
             case "failure", "cancelled", "timed_out", "startup_failure", "stale", "error": return .failed
             default: break
@@ -251,4 +291,19 @@ public enum PullRequestStage: Equatable, Sendable {
 
     /// Nothing about it changes any more.
     public var isFinal: Bool { self == .merged || self == .closed }
+}
+
+public struct CloudPullCommit: Decodable, Sendable {
+    public let sha: String
+    public let message: String
+    public let date: Double
+}
+
+public struct CloudCheckLog: Decodable, Sendable {
+    public let log: String?
+    public let truncated: Bool
+}
+
+public struct CloudCheckAnnotations: Decodable, Sendable {
+    public let reason: String?
 }

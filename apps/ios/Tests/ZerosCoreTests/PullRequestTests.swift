@@ -21,6 +21,12 @@ struct PullRequestStageTests {
               "expected": .array(expected)] as CloudJSONValue).decoded()
     }
 
+    @Test func skippedChecksAreSeparateFromPassingChecks() throws {
+        let result = try checks(run("Build", "completed", "skipped"), run("Tests", "completed", "success"))
+        #expect(result.checks[0].outcome != result.checks[1].outcome)
+        #expect(PullRequestStage.of(try pull("clean"), checks: result) == .ready(allowed: true))
+    }
+
     @Test func mergedAndClosedWinOverEverything() throws {
         #expect(PullRequestStage.of(try pull("dirty", state: "merged"), checks: nil) == .merged)
         // GitHub's state can be a moment behind its own time of the merge.
@@ -128,7 +134,7 @@ struct PullRequestCheckTests {
     }
 
     @Test(arguments: [
-        ("success", "completed", Check.Outcome.passed), ("neutral", "completed", .passed), ("skipped", "completed", .passed),
+        ("success", "completed", Check.Outcome.passed), ("neutral", "completed", .passed), ("skipped", "completed", .skipped),
         ("SUCCESS", "COMPLETED", .passed), ("failure", "completed", .failed), ("cancelled", "completed", .failed), ("timed_out", "completed", .failed),
         ("startup_failure", "completed", .failed), ("stale", "completed", .failed), ("error", "completed", .failed),
         ("action_required", "completed", .waiting), (nil, "waiting", .waiting), (nil, "failure", .failed), (nil, "in_progress", .running),
@@ -164,6 +170,19 @@ struct PullRequestCheckTests {
 struct PullRequestCallTests {
     private func json(_ call: CloudGithubCall) throws -> CloudJSONValue {
         try JSONDecoder().decode(CloudJSONValue.self, from: JSONEncoder().encode(call))
+    }
+
+    @Test func markingReadyBindsBothCommitsAndTheRepository() throws {
+        let draft: CloudPullRequest = try (["number": 7, "state": "draft", "headSha": "a", "baseSha": "b", "canMerge": true] as CloudJSONValue).decoded()
+        let receipt: CloudJSONValue = ["repositoryId": "1", "repository": "example/api", "branch": "topic",
+                                       "baseBranch": "main", "connectionGeneration": "2", "contextRevision": "3"]
+        let authority: CloudGithubAuthority = try receipt.decoded()
+        let call = try #require(CloudGithubCall.markReady(draft, expected: authority, repository: "example/api"))
+        #expect(try json(call) == ["op": "gh.prMarkReady", "repository": "example/api", "expected": receipt,
+                                   "params": ["prNumber": 7, "headSha": "a", "baseSha": "b"]])
+        #expect(CloudGithubCall.markReady(draft, expected: authority, repository: "example/web") == nil)
+        let partial: CloudGithubAuthority = try (["repositoryId": "1"] as CloudJSONValue).decoded()
+        #expect(CloudGithubCall.markReady(draft, expected: partial) == nil)
     }
 
     @Test func readsNameOnlyWhatTheyNeed() throws {

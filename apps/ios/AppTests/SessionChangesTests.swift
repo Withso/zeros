@@ -18,18 +18,18 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
 
     @Test func eachStageHasItsWordsAndItsStep() {
         let all: [(PullRequestStage, String, String, Face.Step?, Face.Tone)] = [
-            (.merged, "Merged", "Merged", .archive, .merged), (.closed, "Closed", "Closed", .archive, .quiet),
+            (.merged, "Merged", "Merged", .archive, .merged), (.closed, "Closed", "Closed", .archive, .bad),
             (.draft, "Draft pull request", "Draft", nil, .quiet), (.open, "Pull request open", "Open", nil, .quiet),
-            (.checking, "Pull request open", "Open", nil, .quiet), (.queued(position: 3), "In merge queue", "Open, number 3 in the merge queue", nil, .quiet),
-            (.queued(position: nil), "In merge queue", "Open, in merge queue", nil, .quiet), (.autoMerge, "Auto-merge on", "Open, merges by itself", nil, .quiet),
-            (.ready(allowed: true), "Ready to merge", "Open, ready to merge", .merge, .good), (.ready(allowed: false), "Ready to merge", "Open, ready to merge", nil, .good),
-            (.failed(1), "1 check failed", "Open, 1 check failed", .fix, .bad), (.failed(2), "2 checks failed", "Open, 2 checks failed", .fix, .bad),
-            (.notMergeable, "Can’t be merged yet", "Open, can’t be merged yet", nil, .bad),
-            (.waitingForApproval(1), "1 check waits for approval", "Open, 1 check waits for approval", nil, .quiet),
-            (.waitingForApproval(2), "2 checks wait for approval", "Open, 2 checks wait for approval", nil, .quiet),
-            (.pending(1), "1 check pending", "Open, 1 check pending", nil, .quiet), (.pending(3), "3 checks pending", "Open, 3 checks pending", nil, .quiet),
-            (.conflicts, "Merge conflicts", "Open, merge conflicts", .resolve, .bad), (.behind, "Behind main", "Open, behind main", nil, .quiet),
-            (.waitingForReview, "Waiting for review", "Open, waiting for review", nil, .quiet), (.blocked, "Blocked from merging", "Open, blocked from merging", nil, .quiet),
+            (.checking, "Pull request open", "Open", nil, .quiet), (.queued(position: 3), "In merge queue", "Number 3 in the merge queue", nil, .quiet),
+            (.queued(position: nil), "In merge queue", "In merge queue", nil, .quiet), (.autoMerge, "Auto-merge on", "Auto-merge on", nil, .quiet),
+            (.ready(allowed: true), "Ready to merge", "Ready to merge", .merge, .good), (.ready(allowed: false), "Ready to merge", "Ready to merge", nil, .good),
+            (.failed(1), "1 check failed", "1 check failed", .fix, .bad), (.failed(2), "2 checks failed", "2 checks failed", .fix, .bad),
+            (.notMergeable, "Can’t be merged yet", "Can’t be merged yet", nil, .bad),
+            (.waitingForApproval(1), "1 check waits for approval", "1 check waits for approval", nil, .quiet),
+            (.waitingForApproval(2), "2 checks wait for approval", "2 checks wait for approval", nil, .quiet),
+            (.pending(1), "1 check pending", "1 check running", nil, .quiet), (.pending(3), "3 checks pending", "3 checks running", nil, .quiet),
+            (.conflicts, "Merge conflicts", "Merge conflicts", .resolve, .bad), (.behind, "Behind main", "Behind main", nil, .quiet),
+            (.waitingForReview, "Waiting for review", "Waiting for review", nil, .quiet), (.blocked, "Blocked from merging", "Blocked from merging", nil, .quiet),
         ]
         for (stage, words, line, step, tone) in all {
             let face = face(stage)
@@ -38,8 +38,8 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         }
     }
 
-    @Test func theNumberMakesRoomForTheButton() {
-        #expect(face(.failed(2)).number == nil && face(.conflicts).number == nil)
+    @Test func theNumberStaysWithTheStatus() {
+        #expect(face(.failed(2)).number == 1598 && face(.conflicts).number == 1598)
         #expect(face(.ready(allowed: true)).number == 1598 && face(.open).number == 1598 && face(.merged).number == 1598)
     }
 
@@ -148,6 +148,18 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
                    "prUrl": number.map { .string("https://example.invalid/\($0)") } ?? .null])
     }
 
+    @Test func finalDetailsComeFromTheFullRead() async throws {
+        let merged = pull(["state": "merged"])
+        let full = pull(["state": "merged", "body": "Changes", "authorLogin": "example", "changedFiles": 9])
+        let server = GithubScript(["gh.prSync": [merged], "gh.prGet": [full], "gh.prChecks": [["checks": []]]])
+        let work = work(server)
+        await work.read()
+        #expect(work.pull?.body == nil)
+        await work.read(details: true)
+        #expect(work.pull?.body == "Changes" && work.pull?.authorLogin == "example" && work.pull?.changedFiles == 9)
+        #expect(work.checks?.checks.isEmpty == true)
+    }
+
     @Test func aNewPullRequestIsFoundAndThenRead() async throws {
         let server = GithubScript(["gh.prSync": [["number": 7, "state": "ready"]], "gh.prGet": [pull()], "gh.prChecks": [["checks": [], "total": 0]]])
         let work = work(server)
@@ -253,6 +265,37 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(work.stage == .merged)
     }
 
+    @Test(arguments: ["headSha", "baseSha", "number", "permission", "unchanged"])
+    func readyRequiresTheSameDraftAndPermission(_ change: String) async throws {
+        let draft = pull(["state": "draft"])
+        let fresh = pull(["state": "draft", change: change == "number" ? 8 : "different"])
+        let server = GithubScript(["gh.prSync": [draft], "gh.prGet": [draft, draft, fresh], "gh.prChecks": [["checks": []]],
+                                   "gh.prMarkReady": [pull()]], authority: [
+            "repositoryId": "1", "repository": "example/api", "branch": "topic", "baseBranch": "main",
+            "connectionGeneration": "2", "contextRevision": "3",
+        ])
+        let work = work(server)
+        await work.read()
+        var looked = false
+        let sent = await work.markReady {
+            defer { looked = true }
+            return !looked || change != "permission"
+        }
+        #expect(sent == (change == "unchanged"))
+        #expect(await server.count("gh.prMarkReady") == (sent ? 1 : 0))
+    }
+
+    @Test func logsOnlyOpenForActionsAndDropTheTimestamp() throws {
+        let checks: CloudPullRequestChecks = try value(["checks": [
+            ["name": "External", "checkRunId": 8], ["name": "Missing", "rerunnable": true],
+            ["name": "Test", "checkRunId": 9, "rerunnable": true],
+        ]])
+        #expect(SessionCheckLine.all(checks, now: Date()).compactMap(\.job) == [9])
+        let log = CheckOutput("2026-01-01T12:34:56.1234567Z ##[error]Failed\r\nnext\n")
+        #expect(log.text == "##[error]Failed\nnext")
+        #expect(log.lines.first?.error == true)
+    }
+
     @Test func mergingSendsWhatWasJustRead() async throws {
         let merged = pull(["state": "merged"])
         let server = GithubScript(["gh.prSync": [pull(), merged], "gh.prGet": [pull()], "gh.prChecks": [["checks": []]], "gh.prMerge": [["merged": true]]])
@@ -342,6 +385,17 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         ["path": "logo.png", "status": "added", "binary": true],
     ]]
     private static let hunks: CloudJSONValue = ["hunks": [["filePath": "App/Row.swift", "oldStart": 3, "newStart": 3, "body": "-a\n+b"]]]
+
+    @Test func newWorkExcludesTheMergedDiffAndNeverReadsWhileAsleep() async throws {
+        let computer = Computer(["git.changeCounts": ["uncommitted": 1], "git.status": ["untracked": []], "git.diff": Self.list])
+        let asleep = work(computer, try await document(["state": "stopped"]))
+        #expect(await asleep.submission(after: "merged", in: nil, base: "main") == nil)
+        #expect(computer.asked.isEmpty)
+        let awake = work(computer, try await document(["state": "running"]))
+        let new = await awake.submission(after: "merged", in: nil, base: "main")
+        #expect(new?.changes.additions == 1)
+        #expect(computer.asked.last?.params["mode"] == "worktree-vs-head")
+    }
 
     @Test func theListAndItsFiles() async throws {
         let computer = Computer(["git.diff": Self.list, "git.status": ["untracked": ["notes.txt"]], "git.diff App/Row.swift": Self.hunks,
@@ -512,8 +566,8 @@ private extension SessionSampleTransport {
     }
 
     @Test(arguments: [
-        ("changes", "Pull request open", 1598, nil), ("pull-pending", "3 checks pending", 1598, nil), ("pull-failed", "2 checks failed", nil, .fix),
-        ("pull-conflicts", "Merge conflicts", nil, .resolve), ("pull-ready", "Ready to merge", 1598, .merge), ("pull-merged", "Merged", 1598, .archive),
+        ("changes", "Pull request open", 1598, nil), ("pull-pending", "3 checks pending", 1598, nil), ("pull-failed", "2 checks failed", 1598, .fix),
+        ("pull-conflicts", "Merge conflicts", 1598, .resolve), ("pull-ready", "Ready to merge", 1598, .merge), ("pull-merged", "Merged", 1598, .archive),
         ("no-pull-request", "4 changed files", nil, .create), ("changes-list", "7 changed files", nil, .create),
     ] as [(String, String, Int?, SessionPullRequestFace.Step?)])
     func theSamplesSayWhatTheFramesDo(_ name: String, _ words: String, _ number: Int?, _ step: SessionPullRequestFace.Step?) async throws {
@@ -979,7 +1033,7 @@ private extension SessionSampleTransport {
         let ready = try await opened("pull-ready")
         await read(ready)
         ready.takeNextStep()
-        #expect(ready.work.question == .merge(repository: nil))
+        #expect(ready.work.question == .merge(repository: nil, revision: ready.work.pull?.reviewRevision))
         let merged = try await opened("pull-merged")
         await read(merged)
         merged.takeNextStep()
@@ -1032,6 +1086,8 @@ private extension SessionSampleTransport {
         // The sample answers the same for both, so each has changes: the sheet asks which.
         #expect(model.work.pulls.map(\.repository) == ["example/app", "example/api"])
         #expect(model.work.pulls.allSatisfy(model.hasChanges))
+        #expect(model.work.orderedPulls.map(\.repository) == ["example/app", "example/api"])
+        #expect(model.work.pull === model.work.orderedPulls.first)
         model.takeNextStep()
         #expect(model.sheet?.id == "pull-request" && !model.work.pulls.contains(where: \.giving))
     }
@@ -1043,7 +1099,12 @@ private actor GithubScript: ShellTransport {
     private var refusals: [String: CloudRefusal] = [:]
     private(set) var calls: [CloudGithubCall] = []
 
-    init(_ answers: [String: [CloudJSONValue]]) { self.answers = answers }
+    private let authority: CloudJSONValue
+
+    init(_ answers: [String: [CloudJSONValue]], authority: CloudJSONValue = ["repositoryId": "1"]) {
+        self.answers = answers
+        self.authority = authority
+    }
 
     var ops: [String] { calls.map(\.op.rawValue) }
     func count(_ op: String) -> Int { calls.count { $0.op.rawValue == op } }
@@ -1056,7 +1117,7 @@ private actor GithubScript: ShellTransport {
         guard let next = answers[op]?.first else { throw ShellError.missingFixture }
         if answers[op]!.count > 1 { answers[op]!.removeFirst() }
         if next.objectValue?["changed"] == true { throw CloudRefusal(status: 409, code: "github_pr_changed") }
-        return CloudGithubReply(authority: try value(["repositoryId": "1"]), result: try value(next))
+        return CloudGithubReply(authority: try value(authority), result: try value(next))
     }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> { throw ShellError.missingFixture }

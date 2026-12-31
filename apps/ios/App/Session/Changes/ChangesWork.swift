@@ -49,6 +49,7 @@ final class ChangesWork {
             list.invalidate()
             list = Resource()
             pages.removeAll()
+            revisions.removeAll()
             fresh.removeAll()
             cameAt = nil
         }
@@ -67,6 +68,7 @@ final class ChangesWork {
                 let all = row.repositories ?? []
                 let checkouts: [CloudWorkspaceRepository?] = all.count > 1 ? all : [nil]
                 for checkout in checkouts {
+                    guard document()?.state == .known(.running) else { throw CancellationError() }
                     let repository = checkout?.repository
                     let folder = checkout?.checkoutPath.split(separator: "/").last.map(String.init)
                     guard let base = key.base(of: repository) else { throw CancellationError() }
@@ -75,6 +77,7 @@ final class ChangesWork {
                     let diff = try await ask("git.diff", common.merging(
                         ["mode": .string("worktree-vs-base"), "base": .string(base), "summaryLimit": .integer(0)]) { $1 })
                     // Files git doesn't know yet are only in its status.
+                    guard document()?.state == .known(.running) else { throw CancellationError() }
                     let status = try await ask("git.status", common)
                     files += try WorkspaceChangeAnswers.files(diff: diff, status: status, repository: repository, prefix: folder)
                 }
@@ -100,9 +103,18 @@ final class ChangesWork {
         await load(again: true)
     }
 
-    func page(_ file: ChangedFile) -> Resource<FileChange>? { pages[file.path] }
+    private var revisions: [String: [String: CloudJSONValue]] = [:]
 
-    func load(_ file: ChangedFile, again: Bool = false) async {
+    func page(_ file: ChangedFile, comparison: [String: CloudJSONValue]? = nil) -> Resource<FileChange>? {
+        revisions[file.path] == comparison ? pages[file.path] : nil
+    }
+
+    func load(_ file: ChangedFile, again: Bool = false, comparison paramsForRevision: [String: CloudJSONValue]? = nil) async {
+        guard document()?.state == .known(.running) else { return }
+        if revisions[file.path] != paramsForRevision {
+            pages.removeValue(forKey: file.path)?.invalidate()
+            revisions[file.path] = paramsForRevision
+        }
         let page = pages[file.path] ?? Resource()
         if pages[file.path] == nil { pages[file.path] = page }
         guard again || page.value == nil || !fresh.contains(file.path) else { return }
@@ -118,10 +130,15 @@ final class ChangesWork {
                 guard let base = comparison?.base(of: file.repository) else { throw CancellationError() }
                 params.merge(["mode": .string("worktree-vs-base"), "base": .string(base), "filePath": .string(file.repositoryPath),
                               "summaryLimit": .integer(1)]) { $1 }
+                if let paramsForRevision {
+                    params = paramsForRevision
+                    params["filePath"] = .string(file.repositoryPath)
+                    params["summaryLimit"] = 1
+                }
                 if let old = file.oldPath { params["oldFilePath"] = .string(old) }
                 let change = try FileChange(diff: await ask("git.diff", params), binary: file.binary)
                 // Git has no lines for a picture; the file itself is one.
-                guard change == .binary, file.kind != .deleted, Self.isPicture(file.path) else { return change }
+                guard document()?.state == .known(.running), change == .binary, file.kind != .deleted, Self.isPicture(file.path) else { return change }
                 var read: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID), "path": .string(file.repositoryPath)]
                 if let repository = file.repository { read["repository"] = .string(repository) }
                 return try FileChange(file: await ask("file.read", read))
@@ -150,7 +167,14 @@ final class ChangesWork {
 
     /// A squash can leave the old diff behind. Conversely, updating from the target can add descendants
     /// of the merged head with no new files to submit. Require both kinds of evidence in this checkout.
-    func submission(after head: String?, in repository: String?, base: String) async -> AgentTask.Checkout? {
+    struct Submission {
+        let checkout: AgentTask.Checkout
+        let changes: WorkspaceChanges
+        let comparison: [String: CloudJSONValue]
+    }
+
+    func submission(after head: String?, in repository: String?, base: String) async -> Submission? {
+        guard document()?.state == .known(.running) else { return nil }
         var common: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]
         if let repository { common["repository"] = .string(repository) }
         guard let counts = try? await ask("git.changeCounts", common),
@@ -174,21 +198,34 @@ final class ChangesWork {
             diff["base"] = target
             diff["head"] = .string(tip)
         } else {
-            diff["mode"] = "worktree-vs-base"
+            diff["mode"] = "worktree-vs-head"
+            diff["base"] = nil
         }
         guard document()?.state == .known(.running), let status = try? await ask("git.status", common) else { return nil }
         let checkout = AgentTask.Checkout(status: status, counts: counts)
-        if uncommitted > 0, status.objectValue?["untracked"]?.arrayValue?.isEmpty == false { return checkout }
-        guard document()?.state == .known(.running), let answer = try? await ask("git.diff", diff),
-              answer.objectValue?["files"]?.arrayValue?.isEmpty == false else { return nil }
-        return checkout
+        guard document()?.state == .known(.running), var answer = try? await ask("git.diff", diff) else { return nil }
+        if uncommitted == 0 {
+            guard answer.objectValue?["files"]?.arrayValue?.isEmpty == false, let head,
+                  document()?.state == .known(.running) else { return nil }
+            diff["mode"] = "range"
+            diff["base"] = .string(head)
+            guard let range = try? await ask("git.diff", diff) else { return nil }
+            answer = range
+        }
+        let folder = repository.flatMap { name in
+            document()?.repositories?.first { $0.repository == name }?.checkoutPath.split(separator: "/").last.map(String.init)
+        }
+        guard let files = try? WorkspaceChangeAnswers.files(diff: answer, status: status, repository: repository, prefix: folder),
+              !files.isEmpty else { return nil }
+        return Submission(checkout: checkout, changes: WorkspaceChanges(files), comparison: diff)
     }
 
     /// What git says of the open checkout now, for the agent's task. While the workspace sleeps nothing is known.
     func checkout(_ repository: String?) async -> AgentTask.Checkout {
         var params: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]
         if let repository { params["repository"] = .string(repository) }
-        guard let status = try? await ask("git.status", params) else { return AgentTask.Checkout() }
+        guard document()?.state == .known(.running), let status = try? await ask("git.status", params),
+              document()?.state == .known(.running) else { return AgentTask.Checkout() }
         return AgentTask.Checkout(status: status, counts: try? await ask("git.changeCounts", params))
     }
 

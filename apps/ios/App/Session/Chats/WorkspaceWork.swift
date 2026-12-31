@@ -50,7 +50,9 @@ final class WorkspaceWork {
     }
 
     /// The one whose next step counts most, for the line above the message field.
-    var pull: PullRequestWork? {
+    var pull: PullRequestWork? { orderedPulls.first }
+
+    var orderedPulls: [PullRequestWork] {
         func weight(_ pull: PullRequestWork) -> Int {
             switch pull.stage {
             case .failed, .conflicts, .notMergeable: 5
@@ -61,7 +63,7 @@ final class WorkspaceWork {
             default: 3
             }
         }
-        return pulls.enumerated().max { (weight($0.element), -$0.offset) < (weight($1.element), -$1.offset) }?.element
+        return pulls.sorted { weight($0) > weight($1) }
     }
 
     /// Shows for a while that a chat was closed.
@@ -82,7 +84,7 @@ nonisolated enum WorkspaceQuestion: Equatable, Identifiable, Sendable {
     /// The agent works in it, and closing stops it.
     case close(WorkspaceChat)
     /// The pull request's repository, in a workspace with several.
-    case merge(repository: String?)
+    case merge(repository: String?, revision: ReviewRevision? = nil)
     case archive
 
     var id: String {

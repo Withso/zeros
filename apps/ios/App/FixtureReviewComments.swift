@@ -42,6 +42,9 @@ extension FixtureTransport {
                 ["name": "Tests", "status": "completed", "conclusion": "success", "startedAt": 1, "completedAt": 660001],
                 ["name": "Secret scan", "status": "completed", "conclusion": "success", "startedAt": 1, "completedAt": 20001],
             ]]
+        case .commits:
+            result = [["sha": .string(head), "message": "Adjust spacing", "date": 0],
+                      ["sha": .string(base), "message": "Check row height", "date": 8]]
         case .reviews:
             let reviewOnly = ProcessInfo.processInfo.arguments.contains("-fixture-threads-unavailable")
             result = [

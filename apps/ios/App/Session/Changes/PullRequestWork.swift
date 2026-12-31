@@ -18,7 +18,7 @@ final class PullRequestWork {
     private struct Evidence {
         let branch: ChangesWork.Branch
         let at: Date
-        let checkout: AgentTask.Checkout?
+        let submission: ChangesWork.Submission?
     }
     private var workAfterMerge: Evidence?
     /// A push interrupted a read. Keep the number, never the old verdict or checks.
@@ -30,6 +30,11 @@ final class PullRequestWork {
                 checks = nil
                 workAfterMerge = nil
             }
+        }
+    }
+    private(set) var authority: CloudGithubAuthority? {
+        didSet {
+            if authority != oldValue { checks = nil }
         }
     }
     private(set) var checks: CloudPullRequestChecks?
@@ -85,19 +90,21 @@ final class PullRequestWork {
 
     var newWork: Bool {
         guard stage == .merged, !missed, let workAfterMerge else { return false }
-        return workAfterMerge.branch == recorded.branch && workAfterMerge.checkout != nil
+        return workAfterMerge.branch == recorded.branch && workAfterMerge.submission != nil
     }
+
+    var submission: ChangesWork.Submission? { newWork ? workAfterMerge?.submission : nil }
 
     /// A sheet opened from the pill can reuse its Git read. A new turn, explicit refresh or send always asks again.
     private func checkForNewWork(again: Bool) async -> AgentTask.Checkout? {
         guard let pull, pull.isMerged, let branch = recorded.branch else { workAfterMerge = nil; return nil }
         if !again, let previous = workAfterMerge, previous.branch == branch, now().timeIntervalSince(previous.at) < 10 {
-            return previous.checkout
+            return previous.submission?.checkout
         }
-        let checkout = await changes?.submission(after: pull.headSha, in: repository, base: branch.base)
+        let submission = await changes?.submission(after: pull.headSha, in: repository, base: branch.base)
         guard self.pull == pull, recorded.branch == branch else { return nil }
-        workAfterMerge = Evidence(branch: branch, at: now(), checkout: checkout)
-        return checkout
+        workAfterMerge = Evidence(branch: branch, at: now(), submission: submission)
+        return submission?.checkout
     }
 
     func confirmNewWork() async -> AgentTask.Checkout? {
@@ -110,13 +117,16 @@ final class PullRequestWork {
     nonisolated static func web(_ address: String) -> URL? { URL(string: address).flatMap { $0.scheme?.lowercased() == "https" ? $0 : nil } }
 
     /// Reads it again. A read on its way is waited for instead.
-    func read(again: Bool = false) async {
-        if let flight { return await flight.value }
+    func read(again: Bool = false, details: Bool = false) async {
+        if let flight {
+            await flight.value
+            guard details, stage?.isFinal == true, checks == nil, self.flight == nil else { return }
+        }
         let task = Task { [self] in
             loading = true
             defer { (loading, flight) = (false, nil) }
             do {
-                try await ask()
+                try await ask(details: details)
                 _ = await checkForNewWork(again: again)
                 missed = false
             } catch is CancellationError {
@@ -126,22 +136,26 @@ final class PullRequestWork {
         await task.value
     }
 
-    private func ask() async throws {
+    private func ask(details: Bool) async throws {
         // The branch can have another pull request by now, so GitHub is asked for the branch's own unless one is open.
         if number == nil || stage?.isFinal == true {
             let reply: CloudGithubReply<CloudPullRequest?> = try await transport.github(workspace, .sync(repository: repository))
             guard let found = reply.result else {
+                authority = nil
                 gone = documented()?.prNumber
                 (pull, checks, none) = (nil, nil, true)
                 return
             }
             none = false
+            authority = reply.authority
             // This answer is shorter than a full read's, which stays while both name the same pull request.
             // Merged is for good: an answer from just before the merge doesn't take it back.
             let another = pull?.number != found.number
-            if another || found.isMerged || pull?.isMerged != true && (found.isClosed || pull?.isClosed == true) { pull = found }
+            if another || found.isMerged && pull?.isMerged != true || pull?.isMerged != true && found.isClosed != pull?.isClosed {
+                pull = found
+            }
         }
-        guard let number, stage?.isFinal != true else { return }
+        guard let number, details || stage?.isFinal != true else { return }
         // Checks have no revision in their reply. The two reads around them must name the same commits.
         for attempt in 0...1 {
             var before = pull
@@ -163,9 +177,13 @@ final class PullRequestWork {
                 }
                 let last: CloudGithubReply<CloudPullRequest> = try await transport.github(workspace, .get(number, repository: repository))
                 guard pull == before else { return }
-                guard first.result.headSha != nil, first.result.headSha == last.result.headSha,
+                guard first.result.number == number, last.result.number == number, first.authority == last.authority,
+                      runs == nil || runs?.authority == last.authority,
+                      first.result.headSha != nil, first.result.headSha == last.result.headSha,
                       first.result.baseSha == last.result.baseSha else { throw CloudRefusal(status: 409, code: "github_pr_changed") }
+                guard before?.isMerged != true || last.result.isMerged else { return }
                 changing = nil
+                authority = last.authority
                 pull = last.result
                 if let runs { checks = runs.result }
                 return
@@ -200,28 +218,48 @@ final class PullRequestWork {
         }
     }
 
-    /// Merges it as it stands on GitHub now, never as it stood when the button was drawn.
-    func merge() async -> Bool {
-        guard !merging, changing == nil, let number else { return false }
+    func markReady(allowed: () -> Bool) async -> Bool {
+        await change(ready: true, allowed: allowed)
+    }
+
+    func merge(allowed: () -> Bool = { true }) async -> Bool {
+        await change(ready: false, allowed: allowed)
+    }
+
+    private func change(ready: Bool, allowed: () -> Bool) async -> Bool {
+        guard !merging, !missed, changing == nil, let before = pull, let authority, allowed() else { return false }
         merging = true
         refusal = nil
         defer { merging = false }
         do {
-            let fresh: CloudGithubReply<CloudPullRequest> = try await transport.github(workspace, .get(number, repository: repository))
-            let before = pull
+            let fresh: CloudGithubReply<CloudPullRequest> = try await transport.github(workspace, .get(before.number, repository: repository))
+            guard allowed(), self.authority == authority, authority == fresh.authority, pull == before,
+                  before.number == fresh.result.number, before.headSha == fresh.result.headSha, before.baseSha == fresh.result.baseSha,
+                  before.baseBranch == fresh.result.baseBranch, !Task.isCancelled else {
+                throw CloudRefusal(status: 409, code: "github_pr_changed")
+            }
             pull = fresh.result
-            guard fresh.result.headSha == before?.headSha || before?.headSha == nil else { throw CloudRefusal(status: 409, code: "github_pr_changed") }
-            guard case .ready(allowed: true) = PullRequestStage.of(fresh.result, checks: checks), let method = fresh.result.mergeMethod,
-                  let call = CloudGithubCall.merge(fresh.result, method: method, expected: fresh.authority, repository: repository)
-            else { throw CloudRefusal(status: 409, code: "github_merge_blocked") }
-            let _: CloudGithubReply<Merged> = try await transport.github(workspace, call)
-            if let merged = fresh.result.asMerged(at: now()) { pull = merged }
+            if ready {
+                guard before.state == .known(.draft), before.canMerge == true,
+                      let call = CloudGithubCall.markReady(fresh.result, expected: fresh.authority, repository: repository)
+                else { throw CloudRefusal(status: 409, code: "github_pr_changed") }
+                let answer: CloudGithubReply<CloudPullRequest> = try await transport.github(workspace, call)
+                guard answer.result.number == before.number, answer.authority == fresh.authority,
+                      answer.result.state == .known(.ready) else { throw CloudRefusal(status: 409, code: "github_pr_changed") }
+                if answer.authorityCurrent, pull == fresh.result { pull = answer.result }
+            } else {
+                guard case .ready(allowed: true) = PullRequestStage.of(fresh.result, checks: checks), let method = fresh.result.mergeMethod,
+                      let call = CloudGithubCall.merge(fresh.result, method: method, expected: fresh.authority, repository: repository)
+                else { throw CloudRefusal(status: 409, code: "github_merge_blocked") }
+                let answer: CloudGithubReply<Merged> = try await transport.github(workspace, call)
+                if answer.authorityCurrent, pull == fresh.result, let merged = fresh.result.asMerged(at: now()) { pull = merged }
+            }
             await read()
             return true
         } catch is CancellationError {
             return false
         } catch {
-            refusal = Self.words(for: error)
+            refusal = ready ? String(localized: "Couldn’t mark this pull request ready. Check it on GitHub.") : Self.words(for: error)
             await read()
             return false
         }
