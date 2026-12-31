@@ -250,15 +250,21 @@ public class WorkspaceChanges(
 
     /** Independent readers keep simultaneous repository comparisons from changing each other's checkout. */
     public fun forRepository(repository: String): WorkspaceChanges {
-        require(workspace.value.checkoutFor(repository) != null)
-        return comparisonsByRepo.getOrPut(repository.lowercase()) {
-            WorkspaceChanges(workspace, sleep, client, computer, isWorking, instructions, scope, parsing).also {
-                it.selected = repository
-                it.repositoryOwner = repository
-                it.mutableOutcome = mutableOutcome
-                it.merged(records)
-            }
+        val key = repository.lowercase()
+        val registered = workspace.value.checkoutFor(repository) != null
+        if (registered) comparisonsByRepo[key]?.let { return it }
+        // A composition may still ask for a repository just removed from the workspace.
+        val reader = WorkspaceChanges(workspace, sleep, client, computer, isWorking, instructions, scope, parsing)
+        reader.selected = repository
+        reader.repositoryOwner = repository
+        reader.mutableOutcome = mutableOutcome
+        if (registered) {
+            reader.merged(records)
+            comparisonsByRepo[key] = reader
+        } else {
+            reader.retire()
         }
+        return reader
     }
 
     /**
@@ -495,6 +501,7 @@ public class WorkspaceChanges(
         preparingFix = true
         try {
             val owner = workspace.value
+
             fun accepts(current: Workspace): Boolean =
                 current.id == owner.id && current.organizationId == owner.organizationId &&
                     current.checkoutFor(expected.repository) == expected && !isWorking.value &&
@@ -510,8 +517,9 @@ public class WorkspaceChanges(
                 } else {
                     null
                 }
-            val given = request != null && refreshed != null && accepts(refreshed) &&
-                accepts(workspace.value) && send(request)
+            val given =
+                request != null && refreshed != null && accepts(refreshed) &&
+                    accepts(workspace.value) && send(request)
             mutableOutcome.value = JobOutcome(given, createsPullRequest = false)
         } finally {
             preparingFix = false
@@ -579,7 +587,8 @@ public class WorkspaceChanges(
         if (!same) {
             // A new target changes the lines of the same file. Another checkout can have a different file there.
             if (fileTurn == null) {
-                file = if (hasGit && checkout.copy(baseBranch = next.baseBranch) == next) file?.withoutCounts() else null
+                file =
+                    if (hasGit && checkout.copy(baseBranch = next.baseBranch) == next) file?.withoutCounts() else null
             }
             fileFailure = null
             if (refusal != PullRequestRefusal.NotVerified) refusal = null

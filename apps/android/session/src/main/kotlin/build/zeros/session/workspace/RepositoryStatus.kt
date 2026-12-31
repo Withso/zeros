@@ -20,19 +20,19 @@ import androidx.compose.ui.res.stringResource
 import build.zeros.core.changes.WorkspaceChanges
 import build.zeros.core.home.Connection
 import build.zeros.core.home.OpenWorkspace
+import build.zeros.core.pulls.MergeMethod
 import build.zeros.core.pulls.MergeOffer
 import build.zeros.core.pulls.PullRequestFailure
 import build.zeros.core.pulls.PullRequestPage
 import build.zeros.core.pulls.PullRequestPageState
 import build.zeros.core.pulls.PullStatus
-import build.zeros.core.pulls.status
 import build.zeros.core.pulls.details
 import build.zeros.core.pulls.pullRequestPlace
+import build.zeros.core.pulls.status
 import build.zeros.core.rooms.DetailsChange
 import build.zeros.design.ZerosMenu
 import build.zeros.design.ZerosMenuAnchor
 import build.zeros.design.ZerosMenuItem
-import build.zeros.core.pulls.MergeMethod
 import build.zeros.session.R
 import build.zeros.session.WhileStarted
 
@@ -70,9 +70,11 @@ internal fun WorkspaceDesk.Repositories(
                         }
                     WhileStarted(page) { page.stayCurrent() }
                     val reader = remember(around, name) { around.changes.forRepository(name) }
-                    DisposableEffect(reader, state.isViewOnly) {
-                        if (!state.isViewOnly) reader.open(repository = name)
-                        onDispose { reader.close() }
+                    if (!state.isViewOnly) {
+                        DisposableEffect(reader) {
+                            reader.open(repository = name)
+                            onDispose { reader.close() }
+                        }
                     }
                     Repository(name, page, state, reader)
                 }
@@ -191,9 +193,11 @@ private fun WorkspaceDesk.RepositoryRows(
             MergeButton(ways, pull, false, !state.isLoading, anchor, {
                 question = MergeQuestion(pull, it, ways.revision)
             }) {
-                showMenu(MergeOptions(row.page, ways, anchor) {
-                    question = MergeQuestion(pull, it, ways.revision, isNamed = true)
-                })
+                showMenu(
+                    MergeOptions(row.page, ways, anchor) {
+                        question = MergeQuestion(pull, it, ways.revision, isNamed = true)
+                    },
+                )
             }
             question?.let { shown ->
                 MergeDialog(shown, {
@@ -217,7 +221,9 @@ private fun WorkspaceDesk.RepositoryRows(
             )
         }
 
-        archive -> Archive(around)
+        archive -> {
+            Archive(around)
+        }
     }
     current?.refusal?.let { StatusNote(it.words) }
 }

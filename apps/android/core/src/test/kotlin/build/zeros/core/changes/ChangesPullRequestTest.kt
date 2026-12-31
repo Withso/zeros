@@ -169,12 +169,22 @@ class ChangesPullRequestTest {
             changes.changed()
             advanceTimeBy(501)
             runCurrent()
-            assertEquals(8, second.state.value.files?.additions)
+            assertEquals(
+                8,
+                second.state.value.files
+                    ?.additions,
+            )
             phone.change { copy(repositories = repositories?.take(1)) }
             assertNull(second.state.value.files)
             assertNull(second.state.value.checkout)
             assertFalse(second.state.value.opensFiles)
+            val afterRemoval = changes.forRepository(other)
+            afterRemoval.open(repository = other)
+            runCurrent()
+            assertNull(afterRemoval.state.value.checkout)
+            assertNull(afterRemoval.state.value.files)
             phone.change { copy(repositories = repositories.orEmpty() + tools) }
+            assertNull(afterRemoval.state.value.checkout)
             assertTrue(changes.forRepository(other) !== second)
         }
 
@@ -188,6 +198,7 @@ class ChangesPullRequestTest {
                 val held = CompletableDeferred<Unit>()
                 var attempts = 0
                 var sent = 0
+
                 suspend fun ask() {
                     changes.giveFix(checkout, ChangesPhone.ME, {
                         attempts++
