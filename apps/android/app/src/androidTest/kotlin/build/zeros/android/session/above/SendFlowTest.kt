@@ -222,7 +222,10 @@ class SendFlowTest : AboveFlow() {
     fun wordsInTheFieldAnswerAQuestion() {
         open()
         play("question")
-        press("Type something…")
+        waitFor(hasText(QUESTION))
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Type something…").assertDoesNotExist()
+        field.performClick()
         waitFor(hasText("Your answer"))
         send("The stream, but slower")
         waitFor(hasText("The stream, but slower") and !hasSetTextAction())
@@ -249,6 +252,26 @@ class SendFlowTest : AboveFlow() {
         val answer = app.cloud.frames.last { it.text("type") == "AGENT_QUESTION_RESPONSE" }
         assertEquals(true, "Like this" in "$answer" && place in "$answer")
         assertEquals(0, prompts.size)
+    }
+
+    @Test
+    fun aMessageCarryingAQuoteStaysAMessageBesideAQuestion() {
+        open()
+        play("question")
+        waitFor(hasText(QUESTION))
+        compose.mainClock.advanceTimeBy(600)
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val address = home.chats.open(workspace.id, chat.id).address
+        val quote = Tile("quote", TileContent.Quote("answer", "Check this"), TileState.Ready())
+        compose.runOnIdle { app.drafts.change(address) { Draft(Words("Later"), listOf(quote)) } }
+        press("Send")
+        val desk = home.desk(workspace.id, chat.id)
+        app.waitUntil {
+            desk.sender.state.value.rows
+                .any { it.message.content.text == "Later" }
+        }
+        assertEquals(0, app.cloud.frames.count { it.text("type") == "AGENT_QUESTION_RESPONSE" })
+        compose.onNodeWithText(QUESTION).assertIsDisplayed()
     }
 
     @Test

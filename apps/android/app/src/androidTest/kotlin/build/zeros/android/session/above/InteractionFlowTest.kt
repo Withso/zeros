@@ -13,6 +13,8 @@ import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.text
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
+import build.zeros.core.home.AccountPlace
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -203,7 +205,7 @@ class InteractionFlowTest : AboveFlow() {
     @Test
     fun aDeclineWhileEditingDoesNotReturnTheAnswerTwice() = declineElsewhere(edit = true)
 
-    private fun declineElsewhere(edit: Boolean) {
+    private fun secondPage() {
         openShared()
         owner(SampleAccount.ID)
         frame(
@@ -218,6 +220,35 @@ class InteractionFlowTest : AboveFlow() {
         compose.mainClock.advanceTimeBy(650)
         send("Keep these words")
         waitFor(hasText("Second part"))
+    }
+
+    @Test
+    fun anAnswerCannotMoveToThePreviousPageWhileASaveFinishes() {
+        secondPage()
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val address = home.chats.open(workspace.id, chat.id).address
+        val release = CompletableDeferred<Unit>()
+        compose.runOnIdle {
+            app.drafts.submit(address, app.drafts[address]) {
+                release.await()
+                false
+            }
+        }
+        send("For the second part")
+        field.assertTextContains("")
+        app.closeKeyboard()
+        press("Back")
+        waitFor(hasText("First part"))
+        compose.runOnIdle { release.complete(Unit) }
+        compose.mainClock.advanceTimeBy(600)
+        field.assertTextContains("For the second part")
+        compose.onNodeWithText("Keep these words").assertIsDisplayed()
+        assertTrue(app.cloud.frames.none { it.text("type") == "AGENT_QUESTION_RESPONSE" })
+        assertTrue(prompts.isEmpty())
+    }
+
+    private fun declineElsewhere(edit: Boolean) {
+        secondPage()
         if (edit) {
             compose.mainClock.advanceTimeBy(650)
             compose.onNodeWithText("Back").performClick()

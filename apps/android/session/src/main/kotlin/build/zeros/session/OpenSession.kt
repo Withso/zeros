@@ -11,7 +11,6 @@ import build.zeros.core.WorkspaceState
 import build.zeros.core.above.ChatDesk
 import build.zeros.core.above.DeskEvent
 import build.zeros.core.above.DeskState
-import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Plan
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.AgentChoice
@@ -233,13 +232,14 @@ internal class OpenSession(
                 .speedSoFar(room?.recordedSpeed, room?.recordedAt)
         }
 
-    override val asked: String? get() = above.seen
+    override val asked: String? get() = above.seen?.ask?.id
 
     override fun delivery(
         choice: AgentChoice?,
         asked: String?,
         unavailable: Boolean,
     ): suspend (Draft, String?) -> Boolean {
+        val expected = above.answerAtTap(asked)
         val stopNumber = desk.sender.state.value.stopNumber
         val reopen =
             rooms.state.value
@@ -251,14 +251,13 @@ internal class OpenSession(
             val accepted =
                 unlessLeft(false) {
                     val content = message.message(checkoutPath())
-                    val front =
-                        desk.state.value.asks.waiting
-                            .firstOrNull()
-                            ?.takeIf { it.mayAnswer && it.ask.id == asked && it.delivery !is Delivery.Answering }
                     val answer = content.answer
-                    if (front != null && answer != null &&
-                        above.take(answer, front) { desk.answer(front.ask.id, it) }
-                    ) {
+                    if (expected != null && answer != null) {
+                        val front =
+                            desk.state.value.asks.waiting
+                                .firstOrNull() ?: return@unlessLeft false
+                        val taken = expected.take(answer, front) { desk.answer(front.ask.id, it, front) }
+                        if (!taken) return@unlessLeft false
                         answered = true
                         composers.letGo(message)
                         return@unlessLeft true

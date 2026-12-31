@@ -28,6 +28,7 @@ import build.zeros.core.above.DeskState
 import build.zeros.core.asks.Answer
 import build.zeros.core.asks.AskNotice
 import build.zeros.core.asks.Form
+import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.AgentNames
 import build.zeros.core.composer.Draft
@@ -158,17 +159,25 @@ internal class SessionCards(
     }
 
     override fun answer(
-        askId: String,
+        waiting: WaitingAsk,
         answer: Answer,
     ) {
+        if (session.cards !== this || waiting !in desk.state.value.asks.waiting) return
+        val askId = waiting.ask.id
         if (answer is Answer.Picks) above.drafts.submitted(askId)
-        desk.answer(askId, answer)
+        desk.answer(askId, answer, waiting)
         val words = (answer as? Answer.Approve)?.note ?: (answer as? Answer.Reject)?.change
         // They go with the answer.
-        if (words != null) composer.state.words.show(Words())
+        if (words != null && composer.state.words.words.written
+                .trim() == words
+        ) {
+            composer.state.words.show(Words())
+        }
     }
 
-    override fun answerAgain(askId: String): Unit = desk.retry(askId)
+    override fun answerAgain(waiting: WaitingAsk) {
+        if (session.cards === this) desk.retry(waiting.ask.id, waiting)
+    }
 
     override fun act(
         trouble: Trouble,
