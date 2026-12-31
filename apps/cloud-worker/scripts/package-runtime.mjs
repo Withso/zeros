@@ -13,6 +13,8 @@ const SOURCE_ROOTS = ["apps/cloud-worker/src/", "apps/cloud-worker/bin/", "apps/
   "packages/design-core/src/", "packages/design-web/src/", "packages/design-runtime/src/", "catalogs/", "patches/"];
 /** The desktop Design engine the worker bundles (scripts/design-engine.mjs), without its tests, and its one dependency-free leaf. */
 const DESIGN_ENGINE_SOURCE = /^apps\/desktop\/src\/engine\/design\/(?!(?:.*\/)?__tests__\/)[^]+\.ts$/;
+// Only the machine half of the small backup and its existing byte-envelope implementation.
+const BACKUP_SOURCE = /^apps\/control-plane\/src\/(?:cloud\/small-backup\/(?:archive|capture|deadline|files|format|git|inventory|machine|object|objects|retention|transfer)|agent-credentials\/agent-credential-envelope)\.ts$/;
 const DESIGN_ENGINE_LEAVES = new Set(["apps/desktop/src/engine/git/errors.ts"]);
 
 /** Docker receives a source copy, never the checkout, its credentials, its
@@ -21,7 +23,7 @@ const DESIGN_ENGINE_LEAVES = new Set(["apps/desktop/src/engine/git/errors.ts"]);
 export function runtimeSourcePaths(files) {
   return [...new Set(files)].filter(file => typeof file === "string" && !file.includes("\\") &&
     file.split("/").every(part => part && !part.startsWith(".") && part !== "node_modules") &&
-    (ROOT_INPUTS.has(file) || SOURCE_ROOTS.some(prefix => file.startsWith(prefix)) || DESIGN_ENGINE_SOURCE.test(file) || DESIGN_ENGINE_LEAVES.has(file) ||
+    (ROOT_INPUTS.has(file) || SOURCE_ROOTS.some(prefix => file.startsWith(prefix)) || DESIGN_ENGINE_SOURCE.test(file) || BACKUP_SOURCE.test(file) || DESIGN_ENGINE_LEAVES.has(file) ||
       /^packages\/[^/]+\/package\.json$/.test(file) || file === "packages/protocol/tsconfig.json" || file === "apps/marketing/package.json" ||
       /^apps\/cloud-worker\/(package|tsconfig)\.json$/.test(file))).sort();
 }

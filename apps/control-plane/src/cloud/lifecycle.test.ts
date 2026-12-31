@@ -58,7 +58,7 @@ const vmCommand = (f: { compute: CloudV2Compute }, marker: string) => vi.mocked(
 
 function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], options: { fastWake?: boolean; starts?: CloudV2LifecycleDeps["starts"]; portKeyVersion?: number; assertExecution?: CloudV2LifecycleDeps["assertExecution"]; sleep?: (ms: number) => Promise<void>; snapshot?: string | null; prune?: string[]; stock?: true; checkout?: true; idle?: CloudV2Workspace[]; stopIdle?: CloudV2LifecycleDeps["stopIdle"]; timing?: CloudV2LifecycleDeps["timing"]; now?: () => number;
   checkpoints?: ReturnType<typeof checkpointsFake>; remoteHead?: CloudV2LifecycleDeps["remoteHead"]; githubToken?: CloudV2LifecycleDeps["githubToken"]; uploadHorizon?: string;
-  retention?: boolean; checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
+  smallBackup?: CloudV2LifecycleDeps["smallBackup"]; retention?: boolean; checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
   installedRuntime?: CloudV2LifecycleDeps["installedRuntime"];
   runtimeForWorkspace?: CloudV2LifecycleDeps["runtimeForWorkspace"]; bootEnv?: CloudV2LifecycleDeps["bootEnv"]; builds?: CloudV2LifecycleDeps["builds"]; recovery?: CloudV2LifecycleDeps["recovery"];
   authorizeWorkspace?: CloudV2LifecycleDeps["authorizeWorkspace"]; resolvePendingSource?: CloudV2LifecycleDeps["resolvePendingSource"]; previousRuntimeSha256?: string; commandWaits?: CloudV2LifecycleDeps["commandWaits"]; logs?: true;
@@ -154,6 +154,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
     ...(options.starts ? { starts: options.starts } : {}),
     ...(options.portKeyVersion ? { portKeyVersion: options.portKeyVersion } : {}), ...(options.assertExecution ? { assertExecution: options.assertExecution } : {}),
     ...(options.retention ? { retention: true } : {}),
+    ...(options.smallBackup ? { smallBackup: options.smallBackup } : {}),
     ...(options.checkpointRetry ? { checkpointRetry: true } : {}),
     ...(options.checkpointRetry || options.logs ? { logger: { warn: (line: string) => logs.warn.push(line), error: (line: string) => logs.error.push(line) } } : {}),
     ...(options.timing ? { timing: options.timing } : {}),
@@ -448,6 +449,29 @@ describe("cloud v2 lifecycle", () => {
     await f.lifecycle.tick();
     expect(f.store.workspaceImage).toHaveBeenCalledWith(w.id);
     expect(f.compute.create).toHaveBeenCalledWith(expect.objectContaining({ from: "cv2-alpha-org-1" }));
+  });
+
+  it("keeps the checkpoint authoritative when the optional save fails between it and the stop fence", async () => {
+    const smallBackup = vi.fn(async () => { throw new Error("unavailable"); });
+    const f = setup([workspace("stopping", { boatSandboxId: "bx_abc1" })], { checkpoints: checkpointsFake(), smallBackup });
+    vmCommands(f);
+    await f.lifecycle.tick();
+    expect(smallBackup).toHaveBeenCalledOnce();
+    expect(f.store.saveCheckpoint).toHaveBeenCalledBefore(smallBackup);
+    expect(smallBackup).toHaveBeenCalledBefore(vi.mocked(f.store.stopCurrent));
+    expect(f.compute.stop).toHaveBeenCalledOnce();
+    expect(f.store.transition).toHaveBeenCalledWith(WS, ["stopping"], "stopped", expect.objectContaining({ revoke: true }));
+  });
+
+  it.each([true, false])("only adds a retention save after verified shutdown (%s)", async off => {
+    const smallBackup = vi.fn(async () => {});
+    const f = setup([workspace("stopping", { boatSandboxId: "bx_abc1" })], { retention: true, smallBackup, checkpoints: checkpointsFake() });
+    vi.mocked(f.compute.exec).mockImplementation(async () => ({ exitCode: 0, timedOut: false,
+      stdout: "zeros-worker-unit enabled=disabled active=" + (off ? "inactive" : "active") }));
+    await f.lifecycle.tick();
+    expect(smallBackup).toHaveBeenCalledTimes(off ? 1 : 0);
+    expect(f.store.saveCheckpoint).not.toHaveBeenCalled();
+    expect(f.compute.stop).toHaveBeenCalledOnce();
   });
 
   it("saves a checkpoint after the worker stops and before Boat stops the VM, then retires older ones", async () => {

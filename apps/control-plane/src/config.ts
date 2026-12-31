@@ -395,7 +395,7 @@ export type CloudV2Config = {
   /** Probe on stop, back up unpushed work on a fork and wake sleeping disks before expiry. */
   retention?: boolean;
   ageRemoval?: boolean;
-  /** CLOUD_V2_SMALL_BACKUP_ENABLED. Reserved for the isolated v2 writer. No lifecycle caller yet. */
+  /** An extra small save on stop. The existing checkpoint runs first and stays authoritative. */
   smallBackup?: boolean;
   /** Shorter idle timeout and wake controls. */
   sleepRules?: boolean;

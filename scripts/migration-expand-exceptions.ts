@@ -25,6 +25,9 @@ $$;`],
       `REVOKE ALL ON FUNCTION record_usage(uuid,text,uuid,numeric,timestamptz) FROM PUBLIC;`,
     ],
   },
+  "0404_cloud_v2_small_backups.sql": {
+    "privilege-tightening": [`REVOKE ALL ON FUNCTION retire_cloud_v2_small_backups() FROM PUBLIC;`],
+  },
   "0390_cloud_awake_observations.sql": {
     "privilege-tightening": [
       `REVOKE ALL ON FUNCTION cloud_awake_seen(uuid,uuid), cloud_awake_stopped(uuid,text,timestamptz), cloud_awake_cpus(uuid,text,integer) FROM PUBLIC;`,
