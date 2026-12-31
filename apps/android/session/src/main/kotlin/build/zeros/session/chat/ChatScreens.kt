@@ -137,15 +137,25 @@ private fun Screens(
     screen: @Composable () -> Unit,
 ) {
     val stack = chat.stack
-    LaunchedEffect(page, stack.all) {
-        if (page != null) stack.all.firstOrNull { !page.has(it) }?.let(stack::close)
+    val messages = chat.shown as? ChatContentState.Messages
+    val missing = remember(page, stack.all) { page?.let { stack.all.firstOrNull { !page.has(it) } } }
+    // The saved tail may not reach the group whose sheet was open.
+    LaunchedEffect(missing, messages?.hasOlder, messages?.isGettingNews, messages?.isMissingOlder) {
+        if (missing == null || messages == null) return@LaunchedEffect
+        if (missing.kind == Opened.Kind.Steps && (messages.hasOlder || messages.isGettingNews)) {
+            if (!messages.isMissingOlder) chat.goTo(missing.id)
+        } else {
+            stack.close(missing)
+        }
     }
     // Without its messages a chat has only what comes from the workspace.
     val current = if (page == null && !stack.page.kind.isFile) MESSAGES else stack.page
     val behind = if (current == stack.page) stack.behind else null
     val kept = rememberSaveableStateHolder()
     KeepOnly(stack.all, kept)
-    val isTop = page == null || (stack.sheetOn(current) == null && !chat.held.isMenuOpen)
+
+    fun sheetOn(opened: Opened): Opened? = stack.sheetOn(opened)?.takeIf { page != null && it != missing }
+    val isTop = sheetOn(current) == null && !chat.held.isMenuOpen
     Box(modifier.fillMaxSize()) {
         ZerosBack(
             current = current,
@@ -157,7 +167,7 @@ private fun Screens(
             isMoving = true,
         ) { opened ->
             kept.SaveableStateProvider(opened.toString()) {
-                val sheet = if (page == null) null else stack.sheetOn(opened)
+                val sheet = sheetOn(opened)
                 val isCovered = sheet != null || chat.held.isMenuOpen
                 Box(if (isCovered) Modifier.clearAndSetSemantics {} else Modifier) {
                     if (opened == MESSAGES) {
