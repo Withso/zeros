@@ -179,6 +179,7 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
             }
         }
     }
+    if (restoringTurnFile(around.changes, workspace)) return
     FollowChanges(around, isPage = true, repository = visit.repository.takeIf { DeskPage.PullRequest in opened.pages })
     val current = chat
     val transcript =

@@ -33,7 +33,10 @@ class RoomLineTest {
     @Test
     fun `reads the recorded history of the server`() {
         val page = Fixtures.read<HistoryReply<MessagePage>>("history-messages-range-response").result
-        assertEquals(RoomLine(7, "Thanks", "Thanks", 1_790_000_000_002, isPrompt = true), RoomLine.of(page.revision, page.rows))
+        assertEquals(
+            RoomLine(7, "Thanks", "Thanks", 1_790_000_000_002, isPrompt = true),
+            RoomLine.of(page.revision, page.rows),
+        )
     }
 
     @Test
