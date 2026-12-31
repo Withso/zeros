@@ -3,6 +3,7 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
 import { withSystemTx, type Tx } from "../db.js";
+import { CLOUD_V2_IDLE_STOP_MS } from "./lifecycle.js";
 import { hashCloudV2Token } from "./tokens.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -47,6 +48,29 @@ suite("worker activity report", () => {
     expect((await f.worker("activity", { idle: false })).status).toBe(500);
     const { recent } = (await pool.query("SELECT active_at>now()-interval '1 minute' AS recent FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0];
     expect(recent).toBe(true);
+  });
+
+  // A direct terminal's keys reach the control plane only as this report (idle-activity.test.ts in the worker).
+  it.each([["a person's", true, "https"], ["a person's", true, "relay"], ["an organization's", false, "https"], ["an organization's", false, "relay"]] as const)("keeps %s workspace awake 15 more minutes for a busy report, none for an idle one (personal=%s, %s)", async (_name, personal, way) => {
+    await f.close();
+    f = await executionFixture(pool, { teamOwnership: true, personal });
+    expect((await f.hello()).status).toBe(200);
+    const id = f.workspace.id, last = (seconds: number) => pool.query("UPDATE cloud_v2_workspaces SET state='running',active_at=clock_timestamp()-make_interval(secs => $2) WHERE id=$1", [id, seconds]);
+    const sleeps = async () => (await f.cp.store.idleSince(new Date(Date.now() - CLOUD_V2_IDLE_STOP_MS))).some(row => row.id === id);
+    const report = async (idle: boolean) => {
+      if (way === "https") return expect((await f.worker("activity", { idle })).status).toBe(200);
+      const epoch = (await pool.query("SELECT access_epoch::text FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].access_epoch;
+      expect(await f.cp.store.relayActivity({ workspaceId: id, bootId: f.boot, accessEpoch: epoch, workerTokenHash: hashCloudV2Token(f.token).toString("hex") }, idle)).not.toBeNull();
+    };
+    await last(15 * 60 + 1);
+    await report(true);
+    expect(await sleeps()).toBe(true);
+    await report(false);
+    expect(await sleeps()).toBe(false);
+    await last(14 * 60 + 58);
+    expect(await sleeps()).toBe(false);
+    await last(15 * 60 + 1);
+    expect(await sleeps()).toBe(true);
   });
 
   describe("live-v1: the turns waiting for a person", () => {
