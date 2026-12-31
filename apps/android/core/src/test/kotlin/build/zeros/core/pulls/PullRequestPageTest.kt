@@ -675,6 +675,13 @@ class PullRequestPageTest {
                 """{"op":"gh.prCheckLog","params":{"prNumber":412,"checkRunId":1}}""",
                 github.bodies.single().toString(),
             )
+            github.replacedConnection += "gh.prCheckLog"
+            assertEquals(CheckLog.Missed, page.log(tests))
+            github.replacedConnection -= "gh.prCheckLog"
+            val viewer = github.page(backgroundScope, isViewOnly = true)
+            val requests = github.asked.size
+            assertEquals(CheckLog.Missed, viewer.log(tests))
+            assertEquals(requests, github.asked.size)
             github.log = """{"log":null,"truncated":true}"""
             assertEquals(CheckLog.TooLong, page.log(tests))
             github.refuse("gh.prCheckLog", 404, "github_check_unavailable")
