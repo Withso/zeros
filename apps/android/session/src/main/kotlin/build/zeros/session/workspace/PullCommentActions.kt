@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.share.ShareChats
@@ -269,7 +270,12 @@ public class PullCommentActions internal constructor(
                     if (shown.label != null) {
                         stringResource(shown.label)
                     } else {
-                        stringResource(R.string.status_comments_added, shown.total - shown.left, shown.total)
+                        pluralStringResource(
+                            R.plurals.status_comments_added,
+                            shown.total,
+                            shown.total - shown.left,
+                            shown.total,
+                        )
                     },
                 )
             }
