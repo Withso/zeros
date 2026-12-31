@@ -2,13 +2,14 @@ import SwiftUI
 import ZerosCore
 
 struct NewSessionField<Options: View, Add: View, Tiles: View>: View {
-    @Binding var words: String
+    @Binding var text: ComposerText
     @Binding var selection: NSRange
     @Binding var focused: Bool
     let busy: Bool
     let ready: Bool
     let dictate: () -> Void
     let send: () -> Void
+    let paste: ([NSItemProvider]) -> Void
     @ViewBuilder let options: () -> Options
     @ViewBuilder let add: () -> Add
     @ViewBuilder let tiles: () -> Tiles
@@ -50,20 +51,8 @@ struct NewSessionField<Options: View, Add: View, Tiles: View>: View {
     }
 
     private var editor: some View {
-        let text = Binding(get: { ComposerText(words) }, set: { words = $0.string })
-        return NewSessionEditor(field: ComposerTextView(
-            text: text, selection: $selection, isEditing: $focused, placeholder: String(localized: "Plan, ask, build…"),
-            fillsHeight: expanded, workspace: "", pillMenu: { _, _ in nil },
-            key: { key in
-                guard key == .send, ready else { return false }
-                send()
-                return true
-            }, pastes: { _ in }, pastesLong: { pasted in
-                let edit = ComposerText(words).replacing(selection, with: ComposerText(pasted))
-                words = edit.text.string
-                selection = NSRange(location: edit.cursor, length: 0)
-            }, overflows: { overflows = $0 }
-        ))
+        NewSessionEditor(text: $text, selection: $selection, focused: $focused, expanded: expanded,
+                         ready: ready, send: send, paste: paste, overflows: { overflows = $0 })
         .padding(.leading, 2).padding(.trailing, overflows || expanded ? 34 : 2)
         .overlay(alignment: .topTrailing) {
             if overflows || expanded {
@@ -83,7 +72,30 @@ struct NewSessionField<Options: View, Add: View, Tiles: View>: View {
 
 /// Keep the new workspace field's own accessibility identity on the native text view.
 private struct NewSessionEditor: UIViewRepresentable {
-    let field: ComposerTextView
+    // These must be dynamic properties of the representable itself. A stored, nested
+    // ComposerTextView could hand UIKit the previous render's selection as an outside edit.
+    @Binding var text: ComposerText
+    @Binding var selection: NSRange
+    @Binding var focused: Bool
+    let expanded: Bool
+    let ready: Bool
+    let send: () -> Void
+    let paste: ([NSItemProvider]) -> Void
+    let overflows: (Bool) -> Void
+
+    private var field: ComposerTextView {
+        ComposerTextView(text: $text, selection: $selection, isEditing: $focused,
+                         placeholder: String(localized: "Plan, ask, build…"), fillsHeight: expanded,
+                         workspace: "", pillMenu: { _, _ in nil }, key: { key in
+            guard key == .send, ready else { return false }
+            send()
+            return true
+        }, pastes: paste, pastesLong: { pasted in
+            let edit = text.replacing(selection, with: ComposerText(pasted))
+            text = edit.text
+            selection = NSRange(location: edit.cursor, length: 0)
+        }, overflows: overflows)
+    }
 
     func makeCoordinator() -> ComposerTextView.Coordinator { field.makeCoordinator() }
     func makeUIView(context: Context) -> ComposerTextInput {
@@ -98,7 +110,7 @@ private struct NewSessionEditor: UIViewRepresentable {
         guard width > 2 * ComposerTextView.margin, width < .infinity else { return CGSize(width: width, height: line) }
         let height = min(input.height(of: width), input.tallest)
         let room = max(line, proposal.height ?? height)
-        return CGSize(width: width, height: field.fillsHeight ? room : min(height, room))
+        return CGSize(width: width, height: expanded ? room : min(height, room))
     }
 }
 

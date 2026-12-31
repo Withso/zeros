@@ -316,6 +316,7 @@ final class SessionStore {
             let writable = Set(organizations.filter { $0.workspaceCapabilities.cloud && !$0.viewOnly }.map(\.id))
             choices = choices.filter { writable.contains($0.key.organizationID) }
             if let scope, scope.organization()?.viewOnly != false || scope.isCloudOff { scope.chats.allowances.forgetAll() }
+            if let scope, writable.contains(scope.key.organizationID) { scope.chats.writeAccessReturned() }
             let cache = cache, at = now()
             identitySaves.enqueue { await SavedIdentity.save(me, cache, current, at: at) }
         }
@@ -382,6 +383,14 @@ final class SessionStore {
                                       isPersonal: organization.isPersonal, now: now, views: views, settings: settings,
                                       draftWrites: sessionDraftWrites)
         next.organization = { [identity] in identity.value?.organizations.first { $0.id == id } }
+        // Home resumes queues before any session screen exists. An unverified saved identity
+        // can show Home but cannot authorize a post. A workspace outside the current page is unknown.
+        next.chats.mayDispatch = { [weak next, identity, native] workspace in
+            guard let next, !identity.missed, native?.unverified != true, next.canStartWorkspace,
+                  next.authorizes(.workspace(workspace)) else { return false }
+            if let native, native.phase != .signedIn { return false }
+            return next.workspaces.document(workspace) == nil || next.mayWrite(in: workspace)
+        }
         if let saved = choices.removeValue(forKey: key) { next.chats.allowances.choices = saved }
         next.workspaces.accessRefused = { [weak self] in
             Task { await self?.accessMayHaveEnded(key) }

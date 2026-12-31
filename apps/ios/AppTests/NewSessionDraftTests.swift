@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 import ZerosCore
 @testable import Zeros
 
@@ -140,8 +141,10 @@ struct NewSessionDraftTests {
         let back = try #require(app.session.scope)
         let next = back.newWorkspace
         next.text = "new typing"
+        next.selection = NSRange(location: 4, length: 6)
         await next.settled()
         #expect(next.text == "original\n\nsecond\n\nnew typing")
+        #expect(next.selection == (next.text as NSString).range(of: "typing"))
         #expect(next.attachments.first?.ready?.content == .text("contents"))
         next.reconcile(try projects(scope))
         #expect(next.send(in: back))
@@ -333,7 +336,10 @@ private extension NewSessionDraftTests {
         draft.choose(try projects(scope)[0])
         draft.pendingShown = true
         draft.text = "first message"
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
         if photo {
+            await transport.holdUploads(until: gate.stream)
             draft.restore([PromptAttachment(id: "photo", name: "Photo.jpg",
                                             content: .image(Data(count: 400 * 1024), mimeType: "image/jpeg"))])
         }
@@ -345,17 +351,21 @@ private extension NewSessionDraftTests {
             let composer = store.composer
             #expect(composer.isLeaving)
             composer.text = ComposerText("first message plus later words")
-            try await composer.files.save(try #require(composer.lastDraft), for: chat)
-            let beforeCleanup = try #require(try await composer.files.draft(chat))
-            composer.place(ComposerItem(id: "photo", kind: .photo, name: "Photo.jpg", detail: "400 KB",
-                                        mimeType: "image/jpeg", size: 400 * 1024, file: "photo",
-                                        state: .uploaded(path: ".zeros/photo.jpg", absolutePath: "/workspace/.zeros/photo.jpg")))
+            await composer.settled()
+            // Cut the old session off in the actual queue save callback. The field is still on
+            // disk, and no later task from this launch gets to clear it.
+            scope.chats.savedQueue = { [weak store] sender in
+                saved(sender)
+                if sender.queue.entries.first?.id == original { store?.invalidate(keepingDraft: true) }
+            }
+            gate.continuation.finish()
             let deadline = ContinuousClock.now + .seconds(5)
             while composer.isLeaving && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
             #expect(!composer.isLeaving)
             await composer.settled()
-            // Recreate the last durable field if the process died before the debounced cleanup.
-            try await composer.files.save(beforeCleanup, for: chat)
+            let interrupted = try #require(try await composer.files.draft(chat))
+            #expect(interrupted.items.map(\.id) == ["photo"])
+            #expect(interrupted.text.string == "first message plus later words")
         }
         await store.sender.posting?.value
         await draft.settled()
@@ -374,6 +384,9 @@ extension NewSessionDraftTests {
         let row = try #require(try await cache.sendQueue(chat).entries.first)
         #expect(row.upload?.id == original)
         #expect(row.upload?.items.map(\.id) == ["photo"])
+        #expect(row.upload?.items.first?.file == "photo")
+        let request = try JSONDecoder().decode(CloudPromptRequest.self, from: row.body)
+        #expect(request.userMessageId == original)
         #expect(row.upload?.text.string == "first message")
         let again = try await launch(transport)
         await again.chats.restoreDrafts()
@@ -416,11 +429,13 @@ extension NewSessionDraftTests {
         let next = try await launch().newWorkspace
         #expect(next.storageProblem && !next.loadedDraft)
         next.text = "typed while unreadable"
+        next.selection = NSRange(location: next.text.utf16.count, length: 0)
         next.restore([PromptAttachment(id: "three", name: "three.txt", content: .text("three"))])
         try await cache.save([SavedReadChange("newSession.v1", in: owner, value: saved.value)], of: key.account, at: Date())
         next.retrySaving()
         await next.settled()
         #expect(!next.storageProblem && next.loadedDraft)
+        #expect(next.selection == NSRange(location: next.text.utf16.count, length: 0))
         let restored = try await launch()
         let back = restored.newWorkspace
         #expect(back.text == "first\n\nsecond\n\nunsent\n\ntyped while unreadable")
@@ -428,7 +443,8 @@ extension NewSessionDraftTests {
         let record = try #require(try await NewSessionStorage(cache: cache, owner: key).load())
         #expect(record.waiting.map(\.id) == ids)
         #expect(record.repository == project.id)
-        #expect(try await cache.createIntent(key.account, organizationID: key.organizationID).key == intent.key)
+        #expect(intent.key != nil && intent.request?.repository == project.repository)
+        #expect(try await cache.createIntent(key.account, organizationID: key.organizationID) == intent)
         #expect(await server.sentAttachments.isEmpty)
     }
 
@@ -475,9 +491,50 @@ extension NewSessionDraftTests {
         }
         await transport.serve(identity)
         await app.session.open(fresh: true)
-        await store.sender.connectivityReturned()
         await store.sender.posting?.value
         #expect(await transport.posts == [body])
+        await store.sender.connectivityReturned()
+        #expect(await transport.posts == [body])
         #expect(store.sender.queue.delivered?.id == original)
+    }
+}
+
+extension NewSessionDraftTests {
+    @Test func pastedFilesKeepTheirSlotsDespiteLateCompletionAndRemoval() async throws {
+        let scope = try await launch()
+        let draft = scope.newWorkspace
+        let gate = AsyncStream<Void>.makeStream()
+        func file(_ name: String, delayed: Bool) -> NSItemProvider {
+            let provider = NSItemProvider()
+            provider.suggestedName = name
+            provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { done in
+                Task {
+                    if delayed { for await _ in gate.stream {} }
+                    done(Data(name.utf8), nil)
+                }
+                return nil
+            }
+            return provider
+        }
+        draft.text = "plain words"
+        draft.pasteFiles([file("one.txt", delayed: true), file("remove.txt", delayed: true), file("two.txt", delayed: false)])
+        let ids = draft.attachments.map(\.id)
+        try #require(ids.count == 3)
+        draft.removeAttachment(ids[1])
+        let deadline = ContinuousClock.now + .seconds(5)
+        while draft.attachments.last?.ready == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(draft.attachments.first?.state == .preparing)
+        #expect(draft.attachments.last?.ready?.content == .text("two.txt"))
+        gate.continuation.finish()
+        while draft.attachments.first?.ready == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await draft.settled()
+        let back = try await launch().newWorkspace
+        #expect(back.text == "plain words")
+        #expect(back.attachments.map(\.id) == [ids[0], ids[2]])
+        #expect(back.attachments.compactMap { $0.ready?.name } == ["one.txt", "two.txt"])
     }
 }

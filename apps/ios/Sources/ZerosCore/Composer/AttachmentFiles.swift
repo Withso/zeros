@@ -329,6 +329,15 @@ public actor AttachmentFiles {
         }
     }
 
+    /// Read and write in one turn on the file owner, preserving later typing and other files.
+    public func finishFirstUpload(_ upload: WaitingUpload, in chat: ChatCacheKey) throws {
+        let ids = Set(upload.items.map(\.id))
+        guard var field = try draft(chat), field.items.contains(where: { ids.contains($0.id) }) else { return }
+        field.items.removeAll { ids.contains($0.id) }
+        field.text = field.text.behind(upload.text) ?? field.text
+        try save(field, for: chat)
+    }
+
     // MARK: Folders
 
     // Account, organization, workspace and chat, one inside the other. Ids are hashed: a server's id never becomes a

@@ -80,7 +80,20 @@ final class WorkspaceDraft: AttachmentComposer {
     private(set) var repository: RepositoryChoice?
     private var repositoryID: String?
     var branch: String? { didSet { changed() } }
-    var text = "" { didSet { editedText = true; changed() } }
+    // UIKit reports words and selection in the same turn. Both belong to the live field,
+    // including when a save or the initial read finishes between keystrokes.
+    var selection = NSRange()
+    var fieldText = ComposerText() {
+        didSet {
+            guard fieldText != oldValue else { return }
+            editedText = true
+            changed()
+        }
+    }
+    var text: String {
+        get { fieldText.string }
+        set { fieldText = ComposerText(newValue) }
+    }
     var attachments: [DraftAttachment] = [] { didSet { changed() } }
     var picked: AgentChoice? { didSet { changed() } }
     private(set) var correctionSource: ChatCacheKey.Workspace?
@@ -88,7 +101,6 @@ final class WorkspaceDraft: AttachmentComposer {
     private(set) var loadedDraft = false
     var storageProblem = false
     @ObservationIgnored private var editedText = false
-    @ObservationIgnored private(set) var restoredPrefix = 0
     @ObservationIgnored private var applying = false
     @ObservationIgnored private let persistence: NewSessionPersistence?
     @ObservationIgnored private var returned: [PendingMessage] = []
@@ -163,7 +175,10 @@ final class WorkspaceDraft: AttachmentComposer {
             returned = saved.waiting.filter { !inFlight.contains($0.id) }
             let current = text
             text = (returned.map(\.text) + [saved.text]).filter { !$0.isEmpty }.joined(separator: "\n\n")
-            restoredPrefix = current.isEmpty || text.hasSuffix(current) ? text.utf16.count - current.utf16.count : 0
+            if current.isEmpty || text.hasSuffix(current) {
+                let prefix = text.utf16.count - current.utf16.count
+                selection.location = min(selection.location, current.utf16.count) + prefix
+            }
             repositoryID = saved.repository
             branch = saved.branch
             picked = saved.choice
@@ -576,12 +591,8 @@ final class WorkspaceDraft: AttachmentComposer {
                 if !pendingShown { opening = chat }
             }
         }
-        if held, goes, !storageProblem, let options, scope.mayWrite(in: workspace) {
-            let id = left.first?.id
-            store.composer.send { [weak store, weak scope] content in
-                guard let store, scope?.mayWrite(in: workspace) == true else { throw SendError.notSaved }
-                try await store.sender.send(content, options: options, waits: true, id: id)
-            }
+        if held, goes, !storageProblem, let options, let id = left.first?.id, scope.mayWrite(in: workspace) {
+            store.sendFirstUpload(id: id, options: options, in: scope)
         }
         // Nothing lists the session until the server takes a message there, and one only saved on this iPhone may
         // never leave it. Until then what waits there, in its composer or saved for the server, keeps a way back, and
@@ -646,6 +657,7 @@ final class WorkspaceDraft: AttachmentComposer {
     func imported(_ attachment: DraftAttachment) {
         guard valid else { return }
         guard let composer = moved.removeValue(forKey: attachment.id) else { return place(attachment) }
+        guard composer.items.contains(where: { $0.id == attachment.id }) else { return }
         guard let file = attachment.prepared else { return composer.arrived(attachment) }
         arriving.append(attachment)
         changed()
@@ -793,7 +805,6 @@ struct WorkspaceCreator: View {
     @State private var screen = UUID()
     @State private var voice = VoiceInput()
     @State private var started = false
-    @State private var selection = NSRange(location: 0, length: 0)
     @State private var focused = false
 
     private enum Sheet: Int, Identifiable {
@@ -874,7 +885,16 @@ struct WorkspaceCreator: View {
         .navigationBarBackButtonHidden()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button(role: .close) { dismiss() }.accessibilityIdentifier("close-new-session")
+                Button { dismiss() } label: {
+                    Image("lucide-x").font(.system(size: 19)).frame(width: 44, height: 44)
+                }
+                .dynamicTypeSize(.large)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("close-new-session")
+            }
+            ToolbarItem(placement: .principal) {
+                Text("New session").font(.system(size: 17, weight: .semibold))
+                    .dynamicTypeSize(.large).accessibilityAddTraits(.isHeader)
             }
         }
         .onAppear {
@@ -882,7 +902,7 @@ struct WorkspaceCreator: View {
             draft.settleUnsent()
             guard !started, allowed else { return }
             started = true
-            selection.location = draft.text.utf16.count
+            draft.selection = NSRange(location: draft.text.utf16.count, length: 0)
             if listening { dictate() } else { focused = true }
         }
         .onDisappear {
@@ -906,10 +926,7 @@ struct WorkspaceCreator: View {
             if !opened(.chat(chat)) { draft.settleUnsent() }
         }
         .onChange(of: store.repositories.ended) { reconcile() }
-        .onChange(of: draft.loadedDraft) {
-            selection.location = min(draft.text.utf16.count, selection.location + draft.restoredPrefix)
-            reconcile()
-        }
+        .onChange(of: draft.loadedDraft) { reconcile() }
         .task {
             draft.loadDraft()
             await store.loadRepositories()
@@ -1012,8 +1029,8 @@ struct WorkspaceCreator: View {
 
     private var field: some View {
         @Bindable var draft = draft
-        return NewSessionField(words: $draft.text, selection: $selection, focused: $focused, busy: draft.creating,
-                               ready: ready, dictate: dictate, send: create) {
+        return NewSessionField(text: $draft.fieldText, selection: $draft.selection, focused: $focused, busy: draft.creating,
+                               ready: ready, dictate: dictate, send: create, paste: draft.pasteFiles) {
             NewSessionOptions(project: draft.repository?.repository,
                               branch: draft.branch ?? draft.repository?.defaultBranch ?? String(localized: "Default branch"),
                               suffix: draft.branch == draft.repository?.defaultBranch ? nil : draft.branch,
@@ -1042,10 +1059,10 @@ struct WorkspaceCreator: View {
     private func keep(_ words: String) {
         guard allowed, !words.isEmpty, scope.authorizes(.createWorkspace(scope.key)) else { return }
         // A finish after Close can arrive while another editor is already working on newer words.
-        let range = draft.presenting == screen ? selection : NSRange(location: draft.text.utf16.count, length: 0)
-        let edit = ComposerSpeech(words, in: ComposerText(draft.text), at: range).edit
-        draft.text = edit.text.string
-        selection = NSRange(location: edit.cursor, length: 0)
+        let range = draft.presenting == screen ? draft.selection : NSRange(location: draft.text.utf16.count, length: 0)
+        let edit = ComposerSpeech(words, in: draft.fieldText, at: range).edit
+        draft.fieldText = edit.text
+        draft.selection = NSRange(location: edit.cursor, length: 0)
         focused = draft.presenting == screen
     }
 

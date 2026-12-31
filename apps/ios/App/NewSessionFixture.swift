@@ -53,6 +53,14 @@ import ZerosCore
 actor CreationReplies: ShellTransport {
     let server: FixtureTransport
     private(set) var posts: [Data] = []
+    private var uploadGate: AsyncStream<Void>?
+    func holdUploads(until gate: AsyncStream<Void>) { uploadGate = gate }
+    func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
+        guard let uploadGate else { return try await server.openBridge(key) }
+        for await _ in uploadGate {}
+        return SessionSampleBridge(SessionSample(uploads: FixtureAttachments()))
+    }
+
     private var membership: CloudMeResponse?
     func serve(_ identity: CloudMeResponse) { membership = identity }
     private var atCreate = false

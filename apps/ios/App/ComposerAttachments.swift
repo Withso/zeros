@@ -69,12 +69,12 @@ nonisolated enum AttachmentImport {
     }
 
     /// Reads a file from the Files picker.
-    static func file(_ url: URL, id: String) -> DraftAttachment {
-        let name = url.lastPathComponent
+    static func file(_ url: URL, id: String, suggestedName: String? = nil, picture: Bool = false) -> DraftAttachment {
+        let name = suggestedName ?? url.lastPathComponent
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let type = UTType(filenameExtension: url.pathExtension)
-        if type?.conforms(to: .image) == true {
+        if picture || type?.conforms(to: .image) == true {
             let data: Data
             switch read(url, limit: maxImageFileBytes) {
             case .data(let read): data = read
@@ -161,6 +161,27 @@ extension AttachmentComposer {
             guard let prepared = attachments[index].prepared else { continue }
             let state: DraftAttachment.State = fit ? .ready(prepared) : .wontFit(prepared)
             if attachments[index].state != state { attachments[index].state = state }
+        }
+    }
+
+    /// Begin reading each representation during Paste. The provider owns its URL only
+    /// through the callback, so finish the bounded read there, then replace the reserved tile.
+    func pasteFiles(_ providers: [NSItemProvider]) {
+        for provider in providers {
+            let id = ComposerIntake.newID()
+            let name = (ComposerProvider.name(provider) as NSString).lastPathComponent
+            let type = ComposerProvider.type(provider) ?? .data
+            guard !type.conforms(to: .fileURL) else {
+                attachments.append(DraftAttachment(id: id, name: name, state: .unsupported))
+                continue
+            }
+            attachments.append(DraftAttachment(id: id, name: name, state: .preparing))
+            let picture = type.conforms(to: .image)
+            provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { [weak self] url, _ in
+                let tile = url.map { AttachmentImport.file($0, id: id, suggestedName: name, picture: picture) }
+                    ?? DraftAttachment(id: id, name: name, state: .failed)
+                Task { @MainActor in self?.imported(tile) }
+            }
         }
     }
 
