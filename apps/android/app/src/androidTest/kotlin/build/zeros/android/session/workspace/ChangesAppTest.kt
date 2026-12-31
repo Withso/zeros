@@ -659,7 +659,9 @@ class ChangesAppTest {
 
     @Test
     fun sleepingKeepsTheOpenListUntilTheReviewIsReopened() {
-        app.cloud.github.of(running).patch =
+        app.cloud.github
+            .of(running)
+            .patch =
             "diff --git a/App.kt b/App.kt\n--- a/App.kt\n+++ b/App.kt\n@@ -1 +1 @@\n-old\n+new"
         open()
         button("More").performClick()
