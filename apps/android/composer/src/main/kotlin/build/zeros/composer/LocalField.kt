@@ -137,6 +137,9 @@ public class LocalField internal constructor(
         )
     }
 
+    public val isCovered: Boolean
+        get() = state.isCovered || (state.over as? Over.Photos)?.isWhole == true
+
     public val ready: Boolean
         get() =
             !locked && !verifying && !attachments.importing &&

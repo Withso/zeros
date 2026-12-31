@@ -1,5 +1,8 @@
 package build.zeros.android
 
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
@@ -340,6 +343,62 @@ class NewSessionFlowTest {
         app.waitUntil { text("Choose project").isDisplayed() }
         button("Send").assertIsNotEnabled()
         field().assertTextContains(words)
+    }
+
+    @Test
+    fun coveredFieldCannotSubmitUntilAnActionIsChosen() {
+        val accepted = mutableListOf<Boolean>()
+        setup.submit = { _, _, hold ->
+            accepted += hold
+            null
+        }
+        open()
+        ready()
+        val send = checkNotNull(button("Send").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val keyboard =
+            InputDevice
+                .getDeviceIds()
+                .asSequence()
+                .mapNotNull { InputDevice.getDevice(it) }
+                .firstOrNull { !it.isVirtual && it.supportsSource(InputDevice.SOURCE_KEYBOARD) }
+
+        fun trySend() {
+            compose.runOnIdle {
+                if (keyboard != null) {
+                    for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                        val now = SystemClock.uptimeMillis()
+                        compose.activity.window.decorView.dispatchKeyEvent(
+                            KeyEvent(now, now, action, KeyEvent.KEYCODE_ENTER, 0, 0, keyboard.id, 0),
+                        )
+                    }
+                }
+                send()
+            }
+            compose.waitForIdle()
+            assertTrue(accepted.isEmpty())
+        }
+        tap("Library")
+        trySend()
+        tap("Model")
+        text("Effort").assertIsDisplayed()
+        trySend()
+        tap("Sonnet 5.6")
+        tap("Library")
+        tap("Start from")
+        text("Branches").assertIsDisplayed()
+        trySend()
+        tap("next")
+        button("Add photos or files").performClick()
+        text("Files").assertIsDisplayed()
+        trySend()
+        compose.pressBack()
+        if (text("Files").isDisplayed()) compose.pressBack()
+        button("Send").performSemanticsAction(SemanticsActions.OnLongClick)
+        text("Create without sending").assertIsDisplayed()
+        trySend()
+        tap("Create without sending")
+        app.waitUntil { accepted.isNotEmpty() }
+        assertEquals(listOf(true), accepted)
     }
 
     private fun memberships(readOnly: Boolean = false) {

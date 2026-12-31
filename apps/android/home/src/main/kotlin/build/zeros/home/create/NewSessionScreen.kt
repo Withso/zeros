@@ -149,7 +149,9 @@ internal fun NewSessionScreen(
     val shown by rememberUpdatedState(active)
 
     fun send(hold: Boolean) {
-        if (!shown || !page.isActive) return
+        val expected = if (hold) Menu.Hold else null
+        if (!shown || !page.isActive || menu != expected || sheet != null || field.isCovered) return
+        menu = null
         editor.send(hold) { id ->
             if (shown && page.isActive) {
                 onClose()
@@ -175,7 +177,7 @@ internal fun NewSessionScreen(
             field,
             look,
             onClose,
-            covered = menu != null || sheet != null,
+            covered = menu != null || sheet != null || field.isCovered,
             dictate,
             onDictate,
             above = {
@@ -280,10 +282,7 @@ internal fun NewSessionScreen(
                     }
 
                     Menu.Hold -> {
-                        ZerosMenuItem(without, {
-                            menu = null
-                            send(true)
-                        }, icon = R.drawable.ic_plus)
+                        ZerosMenuItem(without, { send(true) }, icon = R.drawable.ic_plus)
                     }
                 }
             }
