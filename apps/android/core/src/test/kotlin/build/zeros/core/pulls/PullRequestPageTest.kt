@@ -1,6 +1,7 @@
 package build.zeros.core.pulls
 
 import build.zeros.core.FakeSavedReads
+import build.zeros.core.changes.Checkout
 import build.zeros.core.pulls.FakeGithub.Companion.NEW_HEAD
 import build.zeros.core.pulls.FakeGithub.Companion.check
 import build.zeros.core.pulls.FakeGithub.Companion.checks
@@ -28,6 +29,176 @@ import kotlin.time.Duration.Companion.seconds
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestPageTest {
     private val github = FakeGithub()
+
+    private val place = PullRequestPlace(FakeGithub.WORKSPACE, "withso/zeros", known = FakeGithub.known)
+    private val checkout = Checkout(place.repository, "src", "run-stream", "main")
+
+    @Test
+    fun aHiddenSummaryCannotPublishChecksOrChangeTheReview() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val late = CompletableDeferred<Unit>()
+            github.holds["gh.prChecks"] = late
+            val reading = launch { page.followSummary(place, checkout) }
+            runCurrent()
+            assertEquals(listOf("gh.prGet", "gh.prChecks"), github.asked)
+            reading.cancel()
+            github.pull = pull(""""state":"draft"""")
+            late.complete(Unit)
+            runCurrent()
+            assertNull(page.summary.value)
+            page.refresh()
+            assertEquals(
+                PullStatus.Draft,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
+            assertEquals(PullStatus.Draft, page.pull.status)
+            github.news()
+            github.pull = pull()
+            val moved = checkout.copy(path = "new")
+            val resumed = launch { page.followSummary(place, moved) }
+            runCurrent()
+            assertEquals(moved, page.summary.value?.checkout)
+            assertEquals(PullStatus.Draft, page.pull.status)
+            resumed.cancel()
+            advanceTimeBy(5.minutes)
+            assertEquals(listOf("gh.prGet", "gh.prChecks", "gh.prGet"), github.asked)
+        }
+
+    @Test
+    fun aPushDuringChecksRechecksOnlyTheNewHead() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val first = CompletableDeferred<Unit>()
+            github.holds["gh.prChecks"] = first
+            val session = launch { page.followSummary(place, checkout) }
+            runCurrent()
+            assertNull(page.summary.value)
+            github.pull = pull(""""headSha":"$NEW_HEAD","mergeableState":"blocked","isMergeable":false""")
+            github.checks = checks(check("Tests", "failure"), failed = 1)
+            first.complete(Unit)
+            runCurrent()
+            assertEquals(
+                NEW_HEAD,
+                page.summary.value
+                    ?.details
+                    ?.revision
+                    ?.head,
+            )
+            assertEquals(
+                PullStatus.Failed,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
+            assertEquals(listOf("gh.prGet", "gh.prChecks", "gh.prGet", "gh.prChecks", "gh.prGet"), github.asked)
+            session.cancel()
+        }
+
+    @Test
+    fun successivePushesCannotSpinOrAttributeChecksToAnotherHead() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val first = CompletableDeferred<Unit>()
+            val second = CompletableDeferred<Unit>()
+            github.holds["gh.prChecks"] = first
+            val session = launch { page.followSummary(place, checkout) }
+            runCurrent()
+            github.pull = pull(""""headSha":"$NEW_HEAD"""")
+            github.holds["gh.prChecks"] = second
+            first.complete(Unit)
+            runCurrent()
+            github.pull = pull()
+            second.complete(Unit)
+            runCurrent()
+            assertNull(page.summary.value)
+            assertEquals(5, github.asked.size)
+            session.cancel()
+        }
+
+    @Test
+    fun noPassiveRequestsForViewersOrUnrelatedRepositories() =
+        runTest {
+            github.page(backgroundScope, isViewOnly = true).followSummary(place, checkout)
+            val page = github.page(backgroundScope)
+            page.followSummary(place.copy(repository = "someone/else"), checkout)
+            page.followSummary(place.copy(known = null), checkout)
+            assertTrue(github.asked.isEmpty())
+            val mismatch = backgroundScope.launch { page.followSummary(place, checkout.copy(baseBranch = "release")) }
+            runCurrent()
+            assertTrue(mismatch.isCompleted)
+            assertNull(page.summary.value)
+            assertEquals(listOf("gh.prGet"), github.asked)
+        }
+
+    @Test
+    fun aConfirmedReadySurvivesAnOfflineRefreshButNotAnAccessRefusal() =
+        runTest {
+            github.pull = pull(""""state":"draft"""")
+            val page = github.page(backgroundScope)
+            val session = launch { page.followSummary(place, checkout) }
+            runCurrent()
+            assertEquals(
+                PullStatus.Draft,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
+            session.cancel()
+            page.refresh()
+            page.markReady(checkNotNull(page.pull.revision))
+            runCurrent()
+            page.close()
+            github.refuse("gh.prGet", null)
+            page.refresh()
+            assertEquals(
+                PullStatus.Ready,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
+            for (reason in listOf("github_cloud_access_denied", "github_connection_required")) {
+                page.refresh()
+                assertEquals(
+                    PullStatus.Ready,
+                    page.summary.value
+                        ?.details
+                        ?.status,
+                )
+                github.refuse("gh.prGet", 403, reason)
+                page.refresh()
+                assertNull(page.summary.value)
+            }
+        }
+
+    @Test
+    fun aMergeInTheOpenPageSupersedesTheSleepingSession() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val session = launch { page.followSummary(place, checkout) }
+            runCurrent()
+            session.cancel()
+            page.refresh()
+            page.merge(MergeMethod.Squash, page.saw())
+            page.close()
+            runCurrent()
+            assertEquals(
+                PullStatus.Merged,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
+            github.isOnline = false
+            page.refresh()
+            assertEquals(
+                PullStatus.Merged,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
+        }
 
     private val firstReads =
         mapOf(

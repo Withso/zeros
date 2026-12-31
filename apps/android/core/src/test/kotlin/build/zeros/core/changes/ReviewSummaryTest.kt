@@ -7,9 +7,9 @@ import build.zeros.core.pulls.PullRequestStanding
 import build.zeros.core.pulls.PullStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -91,37 +91,43 @@ class ReviewSummaryTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun aPassiveComparisonNeverResetsAnExplicitTurnOrStartsAgainWhenClosed() = runTest {
-        val phone = ChangesPhone(this)
-        phone.change { copy(repositories = emptyList(), github = null) }
-        val name = phone.workspace.value.repository
-        phone.answer("git.diff", ChangesPhone.diff("Current.kt +12 -1"))
-        val primary = phone.changes()
-        val turn = TurnChanges("chat", "turn", ChangedFiles(listOf(ChangesPhone.file("Then.kt"))))
-        primary.open(turn)
-        runCurrent()
-        val reader = primary.forRepository(name)
-        assertNull(primary.cachedComparison(name)?.files)
-        reader.open(repository = name)
-        runCurrent()
-        assertEquals(Comparison.ThisTurn, primary.state.value.comparison)
-        assertEquals(listOf("Then.kt"), primary.state.value.names)
-        val known = primary.cachedComparison(name)
-        assertEquals(listOf("Current.kt"), known?.names)
-        assertEquals(12, phone.workspace.value.reviewSummary(name, null, known)?.additions)
-        reader.close()
-        primary.close()
-        runCurrent()
-        val before = phone.asked.toList()
-        reader.changed()
-        advanceTimeBy(10_000)
-        runCurrent()
-        assertEquals(before, phone.asked)
-        assertEquals(listOf("Current.kt"), primary.cachedComparison(name)?.names)
-        phone.change { copy(checkoutPath = "moved") }
-        assertNull(phone.workspace.value.reviewSummary(name, null, known))
-        assertEquals(listOf("Then.kt"), primary.state.value.names)
-    }
+    fun aPassiveComparisonNeverResetsAnExplicitTurnOrStartsAgainWhenClosed() =
+        runTest {
+            val phone = ChangesPhone(this)
+            phone.change { copy(repositories = emptyList(), github = null) }
+            val name = phone.workspace.value.repository
+            phone.answer("git.diff", ChangesPhone.diff("Current.kt +12 -1"))
+            val primary = phone.changes()
+            val turn = TurnChanges("chat", "turn", ChangedFiles(listOf(ChangesPhone.file("Then.kt"))))
+            primary.open(turn)
+            runCurrent()
+            val reader = primary.forRepository(name)
+            assertNull(primary.cachedComparison(name)?.files)
+            reader.open(repository = name)
+            runCurrent()
+            assertEquals(Comparison.ThisTurn, primary.state.value.comparison)
+            assertEquals(listOf("Then.kt"), primary.state.value.names)
+            val known = primary.cachedComparison(name)
+            assertEquals(listOf("Current.kt"), known?.names)
+            assertEquals(
+                12,
+                phone.workspace.value
+                    .reviewSummary(name, null, known)
+                    ?.additions,
+            )
+            reader.close()
+            primary.close()
+            runCurrent()
+            val before = phone.asked.toList()
+            reader.changed()
+            advanceTimeBy(10_000)
+            runCurrent()
+            assertEquals(before, phone.asked)
+            assertEquals(listOf("Current.kt"), primary.cachedComparison(name)?.names)
+            phone.change { copy(checkoutPath = "moved") }
+            assertNull(phone.workspace.value.reviewSummary(name, null, known))
+            assertEquals(listOf("Then.kt"), primary.state.value.names)
+        }
 
     @Test
     fun secondaryCheckoutDoesNotInheritThePrimaryReportOrPath() {
