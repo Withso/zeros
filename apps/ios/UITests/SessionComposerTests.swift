@@ -451,7 +451,8 @@ final class SessionComposerTests: SessionUploadCase {
     @MainActor func testSendWaitsForAnUpload() {
         let app = sendWithHeldFile(), card = app.buttons["queue-card"]
         XCTAssertTrue(card.waitForExistence(timeout: 10))
-        XCTAssertTrue(card.label.contains("1 queued message"), card.label)
+        XCTAssertTrue(card.label.hasPrefix("Check this"), card.label)
+        XCTAssertFalse(card.label.contains("queued message"), card.label)
         XCTAssertTrue(card.label.contains("Waiting for your files"), card.label)
         goes(app, "composer-tile")
         if closed(app).exists { press(closed(app)) }

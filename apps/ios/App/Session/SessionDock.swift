@@ -67,8 +67,8 @@ struct SessionDockPlan: Equatable {
 extension SessionDockPlan {
     @MainActor init(shown: Set<Slot>, writing: Bool, desk: SessionDesk, failure: Slot? = nil, opened: Slot? = nil, focused: Bool? = nil) {
         let hint = shown.contains(.error) && !desk.asksAboutStop && desk.trouble?.isHint == true
-        self.init(shown: shown, writing: writing, waiting: desk.queueBlocks, errorIsHint: hint,
-                  failure: failure, opened: opened, focused: focused)
+        self.init(shown: shown, writing: writing, waiting: shown.contains(.queue) && SessionQueueCard.blocks(desk),
+                  errorIsHint: hint, failure: failure, opened: opened, focused: focused)
     }
 }
 
@@ -96,10 +96,7 @@ struct SessionDock: View {
         switch plan.card {
         case .setup: return "setup"
         case .wake: return "wake"
-        case .error:
-            if desk.asksAboutStop { return "stop" }
-            guard let trouble = desk.trouble, !trouble.isHint else { return nil }
-            return trouble.id
+        case .error: return desk.asksAboutStop ? "stop" : nil
         default: return nil
         }
     }
@@ -121,10 +118,8 @@ struct SessionDock: View {
                     .transition(.sessionCard)
             } else if pills {
                 SessionPillRow(arrow: arrow) {
-                    HStack(spacing: 8) {
-                        ForEach(plan.items) { item in
-                            pill(item.slot)
-                        }
+                    ForEach(plan.items) { item in
+                        pill(item.slot)
                     }
                 }
                 .transition(.sessionCard)

@@ -12,7 +12,11 @@ struct SessionAsksLab: View {
         return words[flag + 1]
     }()
 
-    @State private var room = Self.name.flatMap(SessionAsksSample.named).map { SessionAsksRoom($0) }
+    @State private var room = Self.name.flatMap { name in
+        name == "waiting-timer"
+            ? SessionAsksSample(workspace: .starting, start: .send(String(localized: "Check the notes")))
+            : SessionAsksSample.named(name)
+    }.map { SessionAsksRoom($0) }
 
     var body: some View {
         NavigationStack {
@@ -179,6 +183,7 @@ private struct SessionLabBar: View {
 private struct SessionLabCards: View {
     let room: SessionAsksRoom
     @Environment(\.scenePhase) private var scene
+    @State private var timerOpened = false
 
     var body: some View {
         let desk = room.desk, plan = desk.plan(writing: room.isWriting)
@@ -188,6 +193,13 @@ private struct SessionLabCards: View {
                     switch item.slot {
                     case .ask: SessionAskCards(desk: desk)
                     case .error: SessionErrorCard(desk: desk)
+                    case .queue where SessionAsksLab.name == "waiting-timer":
+                        if timerOpened {
+                            SessionQueueCard(desk: desk, onFold: { timerOpened = false })
+                        } else {
+                            SessionWaitingCard(messages: desk.messages.map(\.words), reason: String(localized: "Waiting for the workspace"),
+                                               moving: true, since: room.opened.addingTimeInterval(-4), open: { timerOpened = true })
+                        }
                     default: SessionQueueCard(desk: desk)
                     }
                 }

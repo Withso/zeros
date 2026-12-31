@@ -19,6 +19,17 @@ class SessionAsksCase: SessionCase {
             .matching(NSPredicate(format: "identifier BEGINSWITH 'queued-' AND label == %@", text)).firstMatch
     }
 
+    @MainActor func closeDockKeyboard(_ app: XCUIApplication) {
+        let tip = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Speed up your typing")).firstMatch
+        if tip.exists { press(app.buttons["Continue"].firstMatch) }
+        if app.showsKeyboard || app.textViews["composer-text"].exists { app.swipeDown() }
+        XCTAssertTrue(eventually { !app.showsKeyboard && !tip.exists })
+        XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 5))
+        let field = element(app, "composer")
+        XCTAssertTrue(eventually { field.exists && app.frame.maxY - field.frame.maxY < 60 })
+        waitUntilStill(field)
+    }
+
     @MainActor func press(_ element: XCUIElement, line: UInt = #line) {
         guard element.waitForExistence(timeout: 5), (eventually { element.isHittable && element.isEnabled }) else {
             let why = element.exists ? "\(element.frame), in reach \(element.isHittable), on \(element.isEnabled)" : "it isn't there"

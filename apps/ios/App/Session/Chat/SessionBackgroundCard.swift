@@ -17,10 +17,7 @@ struct SessionBackgroundPill: View {
         Button(action: open) {
             HStack(spacing: 6) {
                 RunStream(phase: 0, since: moving ? since : nil, side: 14)
-                ViewThatFits(in: .horizontal) {
-                    Text(verbatim: words).fixedSize()
-                    Text(verbatim: (rows.agents.count + rows.tasks.count).formatted())
-                }
+                Text(verbatim: words)
             }
         }
         .buttonStyle(SessionPillStyle())

@@ -107,6 +107,13 @@ struct WorkspaceShell: View {
         }
         #if DEBUG
         .task(id: scope.generation) {
+            if FixtureTransport.dockFailure, let server = scope.recovery as? FixtureTransport {
+                await OpeningReplies.shared.wait(for: 1)
+                guard !Task.isCancelled else { return }
+                await server.failDockTurn()
+                scope.apply(.resynced, visibleChat: reads.visible)
+                return
+            }
             guard let server = scope.recovery as? SessionSampleTransport else { return }
             for await effect in server.stopEvents.stream { scope.apply(effect, visibleChat: reads.visible) }
         }

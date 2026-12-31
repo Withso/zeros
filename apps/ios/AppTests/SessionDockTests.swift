@@ -54,6 +54,16 @@ import Testing
         #expect(interrupted.card == .ask && interrupted.items.map(\.form) == [.small])
     }
 
+    @Test func aPairKeepsItsWordsUntilTheGlassWouldRunIntoTheArrow() {
+        let pair = SessionPillRow(arrow: true)
+        #expect(pair.widths([92, 174], in: 326) == [92, 174])
+        #expect(pair.widths([92, 174], in: 320) == [92, 168])
+        #expect(pair.widths([180, 200], in: 320) == [130, 130])
+        #expect(pair.widths([190, 88], in: 320) == [172, 88])
+        #expect(pair.widths([300], in: 320) == [268])
+        #expect(SessionPillRow(arrow: false).widths([92, 174], in: 320) == [92, 174])
+    }
+
     @Test func arrowOnlyMovesPillsWhenTheyWouldTouch() {
         #expect(SessionPillRow.leading(width: 358, pills: 180, arrow: true) == 89)
         #expect(SessionPillRow.leading(width: 358, pills: 300, arrow: true) == 6)

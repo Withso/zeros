@@ -894,11 +894,6 @@ final class SessionDesk {
         }
     }
 
-    var queueBlocks: Bool {
-        guard let queue else { return false }
-        return SessionQueueWords(queue, why: nil, isFull: sender.queue.isFull).isReason
-    }
-
     var messages: [SessionQueuedMessage] { SessionQueuedMessage.waiting(in: sender.queue, surroundings) }
 
     /// The words for a refusal.

@@ -86,6 +86,8 @@ final class SessionTroubleCardTests: SessionAsksCase {
                 && queue.label.contains("Sign in again in Zeros on your Mac")
         })
         XCTAssertFalse(app.buttons["choose-agent"].exists)
+        XCTAssertGreaterThan(queue.frame.height, 74)
+        shoot(app, "waiting-sign-in-guidance", settled: queue)
         goes(app, "queue-card", within: 30)
         XCTAssertTrue(bubble("Check my account", app).waitForExistence(timeout: 10))
     }

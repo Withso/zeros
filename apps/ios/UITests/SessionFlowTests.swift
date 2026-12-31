@@ -161,7 +161,8 @@ final class SessionFlowTests: SessionUploadCase {
         let app = sendWithHeldFile(), field = app.textViews["composer-text"]
         let card = app.buttons["queue-card"]
         XCTAssertTrue(card.waitForExistence(timeout: 10))
-        XCTAssertTrue(card.label.contains("1 queued message"), card.label)
+        XCTAssertTrue(card.label.hasPrefix("Check this"), card.label)
+        XCTAssertFalse(card.label.contains("queued message"), card.label)
         XCTAssertTrue(card.label.contains("Waiting for your files"), card.label)
         goes(app, "composer-tile")
         XCTAssertTrue(eventually { (field.value as? String ?? "").isEmpty })
@@ -350,7 +351,15 @@ final class SessionFlowTests: SessionUploadCase {
     }
 
     @MainActor func testBackgroundTaskBesideChangedFiles() throws {
-        let app = try open("Planning session", in: Self.own, "-fixture-dock-tasks", "-fixture-change-count")
+        try checkTaskAndFiles(lines: false)
+        try checkTaskAndFiles(lines: true)
+    }
+
+    @MainActor private func checkTaskAndFiles(lines: Bool) throws {
+        let app = try lines
+            ? open("Planning session", in: Self.own, "-fixture-dock-tasks", "-fixture-change-count", "-fixture-dock-lines")
+            : open("Planning session", in: Self.own, "-fixture-dock-tasks", "-fixture-change-count")
+        defer { app.terminate() }
         let task = app.buttons["background-head"], files = app.buttons["session-pull-request"]
         XCTAssertTrue(task.waitForExistence(timeout: 15))
         XCTAssertTrue(files.waitForExistence(timeout: 15))
@@ -361,7 +370,18 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertTrue(task.isHittable && files.isHittable)
         XCTAssertEqual(task.frame.midY, files.frame.midY, accuracy: 1)
         XCTAssertEqual(files.frame.minX - task.frame.maxX, 8, accuracy: 1)
-        shoot(app, "dock-task-files", settled: files)
+        XCTAssertEqual((task.frame.minX + files.frame.maxX) / 2, app.frame.midX, accuracy: 1)
+        XCTAssertEqual(element(app, "composer").frame.minY - files.frame.maxY, 10, accuracy: 1)
+        // The stream mark and “1 task” must both fit. A bare number is narrower.
+        XCTAssertGreaterThanOrEqual(task.frame.width, 86)
+        for button in [task, files] { XCTAssertGreaterThanOrEqual(button.frame.height, 44) }
+        if lines {
+            XCTAssertTrue(eventually { files.value as? String == "149 lines added, 105 lines removed" })
+            XCTAssertGreaterThan(files.frame.width, 135)
+        } else {
+            XCTAssertEqual(files.value as? String ?? "", "")
+        }
+        shoot(app, lines ? "dock-task-files-counts" : "dock-task-files", settled: files)
     }
 
     /// One message is on its way, the next one waits behind it, Stop holds what waits, and Resume lets it go.
@@ -379,8 +399,7 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 5), "The second one doesn’t wait")
         XCTAssertFalse(message(app, "Then open a PR").exists, "It stands in the chat before it is sent")
 
-        if app.keyboards.firstMatch.exists { app.swipeDown() }
-        XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 5))
+        closeDockKeyboard(app)
         let queue = app.buttons["queue-card"]
         waitUntilStill(queue)
         XCTAssertEqual(queue.label, "1 queued message")
@@ -388,13 +407,19 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertEqual(queue.frame.midX, app.frame.midX, accuracy: 1)
         XCTAssertTrue(app.buttons["stop"].isEnabled)
         XCTAssertFalse(app.buttons["background-head"].exists || app.buttons["session-pull-request"].exists)
+        XCTAssertLessThanOrEqual(message(app, "Run the parity tests").frame.maxY, queue.frame.minY + 1)
         shoot(app, "dock-one-queued", settled: queue)
 
         press(app.buttons["stop"])
         XCTAssertTrue(words(app, "Stopped by you").waitForExistence(timeout: 5))
+        let card = app.buttons["queue-card"]
+        XCTAssertTrue(eventually { card.exists && card.label.hasPrefix("Then open a PR") && card.label.contains("Paused after Stop") })
+        XCTAssertFalse(card.label.contains("queued message"))
+        XCTAssertFalse(app.buttons["session-pull-request"].exists)
+        shoot(app, "waiting-paused", settled: card)
+        XCTAssertFalse(row(app, "Then open a PR").exists)
         let resume = app.buttons["resume-queue"]
         XCTAssertTrue(resume.waitForExistence(timeout: 5))
-        XCTAssertTrue(row(app, "Then open a PR").waitForExistence(timeout: 5))
         shoot(app, "dock-one-paused", settled: resume)
         press(resume)
         goes(app, "queue-card")
@@ -420,12 +445,13 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
         say("Check the results", app)
         XCTAssertTrue(queue.waitForExistence(timeout: 10))
-        if app.keyboards.firstMatch.exists {
-            app.swipeDown()
-            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-        }
+        closeDockKeyboard(app)
         XCTAssertTrue(tasks.waitForExistence(timeout: 10))
         waitUntilStill(queue)
+        XCTAssertEqual(tasks.label, "1 background task")
+        XCTAssertEqual(queue.label, "1 queued message")
+        XCTAssertGreaterThanOrEqual(tasks.frame.width, 86)
+        XCTAssertGreaterThanOrEqual(queue.frame.width, 105)
         XCTAssertEqual(tasks.frame.midY, queue.frame.midY, accuracy: 1)
         XCTAssertEqual(queue.frame.minX - tasks.frame.maxX, 8, accuracy: 1)
         XCTAssertEqual(queue.frame.height, 44, accuracy: 1)
@@ -592,6 +618,7 @@ final class SessionFlowTests: SessionUploadCase {
         press(app.buttons["composer-field"])
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         XCTAssertTrue(eventually { queue.value as? String == "Collapsed" })
+        XCTAssertFalse(row(app, "Read results").exists)
         XCTAssertEqual(app.textViews["composer-text"].value as? String, "Still writing")
         XCTAssertTrue(app.buttons["resume-queue"].isHittable)
     }
@@ -637,6 +664,58 @@ final class SessionFlowTests: SessionUploadCase {
             }
             app.terminate()
         }
+    }
+
+    @MainActor func testStoppedMessagesStayFoldedUntilTapped() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-stop-cancelled")
+        say("Read the notes", app)
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
+        let messages = ["Check the table", "Add a row", "Sort the list", "Save the file", "Verify the result"]
+        let card = app.buttons["queue-card"]
+        for (index, text) in messages.enumerated() {
+            say(text, app)
+            XCTAssertTrue(eventually { card.exists && card.label.contains("\(index + 1) queued message") })
+        }
+        closeDockKeyboard(app)
+        press(app.buttons["stop"])
+        let resume = app.buttons["resume-queue"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        XCTAssertTrue(eventually { card.value as? String == "Collapsed" && card.label.contains("2 more") })
+        let label = card.label
+        var rest = label[...]
+        for text in Array(messages.prefix(3)) + ["2 more", "Paused after Stop"] {
+            let range = try XCTUnwrap(rest.range(of: text))
+            rest = rest[range.upperBound...]
+        }
+        XCTAssertFalse(label.contains(messages[3]))
+        XCTAssertFalse(label.contains("queued message"))
+        XCTAssertFalse(row(app, messages[0]).exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "resume-queue").count, 1)
+        shoot(app, "waiting-overflow", settled: card)
+        press(card)
+        XCTAssertTrue(row(app, messages[4]).waitForExistence(timeout: 5))
+        XCTAssertEqual(card.value as? String, "Expanded")
+        XCTAssertTrue(resume.isHittable)
+        shoot(app, "waiting-expanded", settled: row(app, messages[4]))
+        press(card)
+        XCTAssertTrue(row(app, messages[4]).waitForNonExistence(timeout: 5))
+        press(resume)
+        XCTAssertTrue(message(app, messages[0]).waitForExistence(timeout: 10))
+        XCTAssertFalse(message(app, messages[1]).exists)
+    }
+
+    @MainActor func testHoldingOneWaitingMessageOffersItsMenu() {
+        let app = sendWithHeldFile()
+        let card = app.buttons["queue-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        shoot(app, "waiting-upload", settled: card)
+        hold(card)
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Edit"].exists)
+        XCTAssertFalse(app.buttons["Send now"].exists)
+        press(app.buttons["Delete"])
+        goes(app, "queue-card")
+        XCTAssertFalse(message(app, "Check this").exists)
     }
 
     @MainActor func testSendNowJoinsTheRunningTurn() throws {
@@ -776,6 +855,34 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertFalse(app.buttons["check-stop"].exists)
     }
 
+    @MainActor func testFailedTurnKeepsTwoWaitingMessagesBehindOneError() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-dock-failure")
+        say("Run checks", app)
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
+        say("Review the results", app)
+        say("Update the notes", app)
+        let queue = app.buttons["queue-card"], link = app.buttons["waiting-messages"]
+        XCTAssertTrue(eventually { queue.exists && queue.label == "2 queued messages" })
+        closeDockKeyboard(app)
+        press(app.buttons["opening-event"])
+        XCTAssertTrue(eventually(10) { link.exists && link.label.contains("The agent stopped") && link.label.contains("2 messages wait") })
+        XCTAssertEqual(app.buttons.matching(identifier: "waiting-messages").count, 1)
+        XCTAssertFalse(queue.exists || app.buttons["resume-queue"].exists)
+        XCTAssertTrue(app.buttons["trouble-act"].isHittable)
+        shoot(app, "dock-agent-waiting", settled: link)
+        press(link)
+        XCTAssertTrue(row(app, "Review the results").waitForExistence(timeout: 5))
+        XCTAssertTrue(row(app, "Update the notes").exists)
+        XCTAssertFalse(link.exists || app.buttons["trouble-act"].exists)
+        press(queue)
+        XCTAssertTrue(eventually { link.exists && link.label.contains("2 messages wait") })
+        XCTAssertFalse(queue.exists)
+        press(link)
+        XCTAssertTrue(row(app, "Update the notes").waitForExistence(timeout: 5))
+        press(app.buttons["composer-field"])
+        XCTAssertTrue(eventually { app.showsKeyboard && link.exists && !queue.exists })
+    }
+
     @MainActor func testAnUnconfirmedStopKeepsAccessToQueuedMessages() throws {
         let app = try open("Planning session", in: Self.own, "-fixture-stop-lost")
         say("Run checks", app)
@@ -783,7 +890,8 @@ final class SessionFlowTests: SessionUploadCase {
         say("Review the results", app)
         say("Then update the notes", app)
         let queue = app.buttons["queue-card"]
-        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        XCTAssertTrue(eventually { queue.exists && queue.label == "2 queued messages" })
+        closeDockKeyboard(app)
         press(app.buttons["stop"])
         let waiting = app.buttons["waiting-messages"]
         XCTAssertTrue(waiting.waitForExistence(timeout: 10))
