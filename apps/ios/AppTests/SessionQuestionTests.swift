@@ -172,15 +172,13 @@ struct SessionQuestionTests {
                                      options: [.init(id: "__zeros_omit__", label: "Skip")], field: .init(label: "Note"))
         #expect(SessionQuestionWords.placeholder(named) == "Access code")
         #expect(SessionQuestionWords.placeholder(Self.key) == "Key or password")
-        #expect(SessionQuestionWords.placeholder(title) == "Title")
+        #expect(SessionQuestionWords.placeholder(title) == "Required")
         #expect(SessionQuestionWords.placeholder(blank) == "Required")
         #expect(SessionQuestionWords.placeholder(note) == "Optional")
-        #expect(title.promptColor == ZerosColor.quietInRows)
-        if #available(iOS 27, *) {
-            #expect(note.promptColor == ZerosColor.secondary)
-        } else {
-            #expect(note.promptColor == ZerosColor.quiet)
-        }
+        #expect(named.promptColor == ZerosColor.quietInRows)
+        #expect(title.promptColor == note.promptColor)
+        #expect(note.promptColor == ZerosColor.secondary)
+        #expect(note.promptColor != ZerosColor.formLabel)
     }
 
     @Test func aFormSaysWhoAsks() {

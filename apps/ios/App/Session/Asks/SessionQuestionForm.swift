@@ -3,10 +3,8 @@ import ZerosCore
 
 extension LiveQuestion.Item {
     @MainActor var promptColor: Color {
-        guard LiveAskDraft.isOptional(self) else { return ZerosColor.quietInRows }
-        // The label also moves up a shade on the lighter glass.
-        if #available(iOS 27, *) { return ZerosColor.secondary }
-        return ZerosColor.quiet
+        if LiveAskDraft.isOptional(self) || (allowOther && !secret) { return ZerosColor.secondary }
+        return ZerosColor.quietInRows
     }
 
     @MainActor var cardPrompt: Text {
@@ -62,7 +60,7 @@ struct SessionQuestionForm: View {
     }
 
     private func label(_ item: LiveQuestion.Item) -> some View {
-        Text(verbatim: item.field?.label ?? "").font(.callout).foregroundStyle(ZerosColor.quietInRows)
+        Text(verbatim: item.field?.label ?? "").font(.callout).foregroundStyle(ZerosColor.formLabel)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 11).frame(minHeight: 44)
     }

@@ -73,24 +73,42 @@ final class SessionChatsTests: SessionCase {
         let working = item(app, "Working rows"), waiting = item(app, "Bottom bar")
         XCTAssertTrue(working.label.hasSuffix("Working") && waiting.label.contains("Needs you"))
         XCTAssertTrue(item(app, "Search field").label.contains("Done"))
-        for row in [working, item(app, "Release notes"), item(app, "Closed chats")] {
-            XCTAssertEqual(row.frame.height, 46, accuracy: 1, row.label)
+        let bar = app.navigationBars["Chats"].firstMatch
+        let idle = item(app, "Release notes"), next = item(app, "First look at the code"), closed = item(app, "Closed chats")
+        let compact = [working, idle, next, closed]
+        waitUntilStill(bar)
+        XCTAssertGreaterThan(bar.frame.midY, app.frame.height * 0.4)
+        for row in compact {
+            XCTAssertTrue(row.isHittable, row.label)
+            XCTAssertGreaterThanOrEqual(row.frame.height, 44, row.label)
         }
-        let idle = item(app, "Release notes"), next = item(app, "First look at the code")
-        XCTAssertEqual(next.frame.midY - idle.frame.midY, 46, accuracy: 1)
-        XCTAssertEqual(item(app, "Closed chats").frame.midY - next.frame.midY, 46, accuracy: 1)
         XCTAssertLessThan(working.frame.height, waiting.frame.height)
-        XCTAssertLessThan(item(app, "Release notes").frame.height, waiting.frame.height)
+        XCTAssertLessThan(idle.frame.height, waiting.frame.height)
         shoot(app, "open-chats", settled: working)
         try auditSheet(app, "Chats")
-        let row = item(app, "Release notes")
-        reveal(row)
+
+        // The medium sheet scales its entire contents. Measure the layout at full height.
+        let grabber = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Sheet Grabber'")).firstMatch
+        let start = grabber.exists ? grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            : bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        waitUntilStill(bar)
+        XCTAssertLessThan(bar.frame.midY, app.frame.height * 0.25)
+        waitUntilStill(working)
+        shoot(app, "open-chats-expanded", settled: working)
+        for row in compact {
+            XCTAssertEqual(row.frame.height, 46, accuracy: 1, row.label)
+        }
+        XCTAssertEqual(next.frame.midY - idle.frame.midY, 46, accuracy: 1)
+        XCTAssertEqual(closed.frame.midY - next.frame.midY, 46, accuracy: 1)
+        reveal(idle)
         // The sheet's own X has the same name.
         let close = app.collectionViews.buttons["Close"].firstMatch
         appears(close, "Close")
         shoot(app, "session-138-chats", settled: close)
         close.tap()
-        XCTAssertTrue(row.waitForNonExistence(timeout: 5), "The closed chat stayed")
+        XCTAssertTrue(idle.waitForNonExistence(timeout: 5), "The closed chat stayed")
         XCTAssertTrue(item(app, "Closed chats").label.contains("7"), item(app, "Closed chats").label)
     }
 

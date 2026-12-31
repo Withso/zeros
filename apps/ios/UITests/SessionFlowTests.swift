@@ -712,6 +712,7 @@ final class SessionFlowTests: SessionUploadCase {
         let note = app.textFields.matching(NSPredicate(format: "label == 'Note' OR placeholderValue == 'Optional'")).firstMatch
         for _ in 0..<8 where !note.isShown { rows.swipeUp(velocity: .slow) }
         XCTAssertTrue(note.isShown)
+        XCTAssertEqual(note.placeholderValue, "Optional")
         shoot(app, "tool-fields-large-optional", settled: note)
         type("Follow up", into: note)
         XCTAssertTrue(eventually { app.showsKeyboard && note.isHittable && decline.isHittable })
@@ -734,14 +735,17 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         XCTAssertEqual(menu.value as? String, "Web")
         let fields = app.textFields.matching(identifier: "ask-field")
-        XCTAssertEqual(fields.firstMatch.placeholderValue, "Title")
-        XCTAssertEqual(fields.element(boundBy: 1).placeholderValue, "Optional")
+        let field = fields.firstMatch
+        XCTAssertEqual(field.placeholderValue, "Required")
+        let note = fields.element(boundBy: 1)
+        XCTAssertEqual(note.placeholderValue, "Optional")
         shoot(app, "tool-fields-empty", settled: menu)
+        XCTAssertTrue(field.readsWellOnGlass, "The required prompt needs 4.5:1 contrast")
+        XCTAssertTrue(note.readsWellOnGlass, "The optional prompt needs 4.5:1 contrast")
         XCTAssertFalse(send.isEnabled)
         press(menu)
         press(app.buttons["Mobile"].firstMatch)
         XCTAssertTrue(eventually { menu.value as? String == "Mobile" })
-        let field = app.textFields["ask-field"].firstMatch
         type("Improve search", into: field)
         XCTAssertTrue(eventually { send.isEnabled })
         shoot(app, "tool-fields", settled: send)
