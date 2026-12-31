@@ -49,16 +49,16 @@ struct ComposerContextSheet: View {
     var body: some View {
         ComposerMenuSheet(title: "Context and limits") {
             VStack(alignment: .leading, spacing: 8) {
-                ComposerSheetCard {
+                VStack(alignment: .leading, spacing: 0) {
                     UsageRow(name: Text("This chat"), percent: usage?.percent, note: usage?.text())
                         .accessibilityIdentifier("context-chat")
                     if let compact { compactRow(compact) }
                 }
                 if let plan {
-                    Text("Your \(plan.agent) plan").boardFont(14).foregroundStyle(ZerosColor.quiet)
+                    Text("Your \(plan.agent) plan").boardFont(14).foregroundStyle(ZerosColor.secondary)
                         .accessibilityAddTraits(.isHeader)
-                        .padding(.horizontal, 16).padding(.top, 10)
-                    ComposerSheetCard {
+                        .padding(.horizontal, 6).padding(.top, 10)
+                    VStack(alignment: .leading, spacing: 0) {
                         ForEach(plan.limits, id: \.name) { limit in
                             UsageRow(name: Text(verbatim: limit.name), percent: limit.percent, note: limit.note)
                         }
@@ -71,7 +71,7 @@ struct ComposerContextSheet: View {
     private func compactRow(_ compact: @escaping () -> Void) -> some View {
         Button(action: compact) {
             Text("Compact now").font(.body).foregroundStyle(ZerosColor.ink)
-                .padding(.horizontal, 16).padding(.vertical, 14)
+                .padding(.horizontal, 6).padding(.vertical, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
         }
@@ -85,22 +85,24 @@ private struct UsageRow: View {
     let name: Text
     let percent: Int?
     let note: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                name.font(.body).foregroundStyle(ZerosColor.ink)
-                Spacer()
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+            layout {
+                name.font(.body).foregroundStyle(ZerosColor.ink).frame(maxWidth: .infinity, alignment: .leading)
                 if let percent {
                     Text(percent, format: .percent).font(.callout).foregroundStyle(ZerosColor.secondary)
                 } else if note == nil {
-                    Text(verbatim: "–").font(.callout).foregroundStyle(ZerosColor.quiet).accessibilityHidden(true)
+                    Text(verbatim: "–").font(.callout).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
                 }
             }
             if let percent { bar(percent) }
-            if let note { Text(verbatim: note).boardFont(14).foregroundStyle(ZerosColor.quiet) }
+            if let note { Text(verbatim: note).boardFont(14).foregroundStyle(ZerosColor.secondary) }
         }
-        .padding(.horizontal, 16).padding(.vertical, 14)
+        .padding(.horizontal, 6).padding(.vertical, 14)
         .accessibilityElement(children: .combine)
     }
 
