@@ -313,6 +313,71 @@ final class SessionComposerTests: SessionUploadCase {
 
     // MARK: Pills
 
+    @MainActor private func writableChat(_ arguments: String...) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture-account", "-fixture-pill-open", "-fixture-voice"] + arguments
+        app.launchForTest()
+        let home = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
+        XCTAssertTrue(home.waitForExistence(timeout: 15))
+        press(home)
+        XCTAssertTrue(composer(app).waitForExistence(timeout: 15))
+        if closed(app).exists { press(closed(app)) }
+        XCTAssertTrue(text(app).waitForExistence(timeout: 5))
+        return app
+    }
+
+    @MainActor func testInlineCommandSuggestions() {
+        let app = writableChat()
+        type("/co", into: text(app))
+        waitFor("command matches") { rows(app).count == 3 }
+        let compact = rows(app).element(boundBy: 2)
+        shoot(app, "composer-inline-commands", settled: compact)
+        XCTAssertTrue(compact.isSelected)
+        XCTAssertTrue(compact.label.hasPrefix("/compact") && compact.label.contains("Make room in a long chat"))
+        XCTAssertFalse(app.buttons["composer-list-tab-All"].exists)
+        for row in rows(app).allElementsBoundByIndex {
+            XCTAssertEqual(row.frame.height, 44, accuracy: 0.5)
+            XCTAssertTrue(row.isHittable)
+        }
+        press(compact)
+        waitFor("compact waits for Send") { rows(app).count == 0 && words(app).contains("compact") }
+        XCTAssertTrue(send(app).isEnabled)
+    }
+
+    @MainActor func testInlineDictationKeepsTheDraft() {
+        let app = writableChat()
+        type("please", into: text(app))
+        let mic = app.buttons["composer-dictate"]
+        let said = app.staticTexts["dictation-words"]
+        let cancel = app.buttons["dictation-cancel"], done = app.buttons["dictation-done"]
+        press(mic)
+        waitFor("live draft") { said.exists && said.label.contains("please yes, switch") }
+        shoot(app, "composer-inline-speaking")
+        let field = composer(app)
+        XCTAssertTrue(field.exists)
+        for child in [said, cancel, done, app.staticTexts["dictation-time"]] {
+            XCTAssertTrue(field.descendants(matching: .any)[child.identifier].firstMatch.exists)
+        }
+        XCTAssertLessThan(said.frame.maxY, cancel.frame.minY)
+        for button in [cancel, done] {
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+            XCTAssertTrue(button.isHittable)
+        }
+        press(cancel)
+        waitFor("only typed words remain") { closed(app).exists && closed(app).value as? String == "please" }
+        press(closed(app))
+        press(mic)
+        waitFor("the last words arrive") { said.exists && said.label.hasSuffix("match the desktop") }
+        let draft = said.label
+        shoot(app, "composer-inline-last-words", settled: field)
+        press(done)
+        waitFor("the tick keeps the words without sending") {
+            (closed(app).exists ? closed(app).value as? String : words(app)) == draft && send(app).isEnabled
+        }
+        shoot(app, "composer-inline-kept", settled: field)
+    }
+
     @MainActor func testFilesCommandsAndPullRequestsByTyping() {
         let app = open(1)
         closed(app).tap()
