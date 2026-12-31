@@ -5,20 +5,27 @@ import build.zeros.core.CloudFailure
 import build.zeros.core.SavedReads
 import build.zeros.core.ServerValue
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.changes.Checkout
 import build.zeros.core.changes.ReviewFiles
+import build.zeros.core.changes.ReviewSnapshot
+import build.zeros.core.known
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Clock
@@ -139,12 +146,119 @@ public class PullRequestPage internal constructor(
     public suspend fun refreshMerge() {
         withContext(scope.coroutineContext.minusKey(Job)) {
             val asked = number ?: return@withContext
-            if (state.value.isViewOnly || state.value.pull?.mergedAt != null) return@withContext
+            if (state.value.isViewOnly || state.value.pull?.mergedAt != null || summaryLock.isLocked) return@withContext
+            val before = summaryCheckout
             val answer = ask { github.pull(asked) }.value ?: return@withContext
+            ensureActive()
+            if (before != summaryCheckout) return@withContext
             if (number != asked || !answer.result.isMerged || state.value.isViewOnly) return@withContext
             accept(answer)
             publish(failure = null, isMissed = false)
         }
+    }
+
+    // A page may survive a checkout move. Keep only the last confirmed read, with the checkout it was for.
+    private val summaryLock = Mutex()
+    private var summaryCheckout: Checkout? = null
+    private var publishedCheckout: Checkout? = null
+    private val lastSummary = MutableStateFlow<ReviewSnapshot?>(null)
+    public val summary: StateFlow<ReviewSnapshot?> = lastSummary.asStateFlow()
+
+    /** Only while visible. Never open the review, change its selection or ask the computer to wake. */
+    public suspend fun followSummary(
+        expected: PullRequestPlace,
+        checkout: Checkout,
+    ) {
+        val requested = expected.known?.number ?: return
+        if (expected.workspace != place.workspace || !expected.repository.equals(place.repository, true) ||
+            expected.isOneOfSeveral != place.isOneOfSeveral || checkout.repository != expected.repository
+        ) {
+            return
+        }
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            summaryLock.withLock {
+                while (number == requested && !state.value.isViewOnly) {
+                    // A write can outlive the popup. Let it publish to its own checkout first.
+                    state.first { !it.isMerging && !it.markingReady }
+                    reading?.join()
+                    ensureActive()
+                    if (number != requested || state.value.isViewOnly) break
+                    summaryCheckout = checkout
+                    val pause = readSummary(checkout, requested) ?: break
+                    delay(pause)
+                }
+            }
+        }
+    }
+
+    private suspend fun readSummary(checkout: Checkout, requested: Int): Duration? {
+        val before = writes to rounds.value
+        fun stale(): Boolean = before != writes to rounds.value || reading?.isActive == true ||
+            number != requested || state.value.isViewOnly
+
+        var result = ask { github.pull(requested) }
+        // Checks have no commit in their reply. Bracket them with the same revision, retrying a push once.
+        repeat(2) {
+            currentCoroutineContext().ensureActive()
+            if (stale()) return null
+            val found = result.value
+            if (found == null) {
+                return if (result.failure?.let(::lostAccess) == true) null else EVERYTHING
+            }
+            if (!found.matches(checkout)) {
+                lastSummary.value = null
+                return EVERYTHING
+            }
+            if (found.result.isOver) {
+                rememberSummary(checkout, found, null)
+                return null
+            }
+            val tests = ask { github.checks(requested) }
+            currentCoroutineContext().ensureActive()
+            if (stale()) return null
+            if (tests.failure?.let(::lostAccess) == true) return null
+            val checks = tests.value
+            if (checks == null) {
+                val previous = lastSummary.value
+                if (previous?.checkout != checkout || previous.details.revision != found.revision) {
+                    rememberSummary(checkout, found, null)
+                }
+                return EVERYTHING
+            }
+            result = ask { github.pull(requested) }
+            currentCoroutineContext().ensureActive()
+            if (stale()) return null
+            val after = result.value
+            if (after == null) {
+                return if (result.failure?.let(::lostAccess) == true) null else EVERYTHING
+            }
+            if (after.matches(checkout) && after.authority == found.authority && after.revision == found.revision) {
+                rememberSummary(checkout, after, checks)
+                return when {
+                    after.result.isOver -> null
+                    !CheckTally(checks).hasRunning -> EVERYTHING
+                    checks.partial != null -> PARTIAL_CHECKS
+                    else -> CHECKS
+                }
+            }
+            lastSummary.value = null
+        }
+        return EVERYTHING
+    }
+
+    private fun GithubReply<GithubPull>.matches(checkout: Checkout): Boolean =
+        result.state.known != null && repositoryName.equals(checkout.repository, true) &&
+            result.headBranch == checkout.branch && result.baseBranch == checkout.baseBranch
+
+    private fun rememberSummary(checkout: Checkout, found: GithubReply<GithubPull>, checks: GithubChecks?) {
+        val previous = lastSummary.value?.takeIf { it.checkout == checkout }?.details
+        if (previous?.status == PullStatus.Merged) return
+        val same = previous?.takeIf { it.revision == found.revision && it.status != PullStatus.Draft }
+        val status = standing(found.result, checks) ?: same?.standing ?: PullRequestStanding.Open
+        val details = place.details(found, checks, null, status, null, null)
+        publishedCheckout = null
+        lastSummary.value = ReviewSnapshot(checkout, details)
+        if (found.result.isMerged) history?.observed(place.repository, found.result)
     }
 
     /** Reads everything again, from after this call on. */
@@ -348,6 +462,8 @@ public class PullRequestPage internal constructor(
             }
 
             failure.needsConnection || failure.hasNoAccess -> {
+                publishedCheckout = null
+                lastSummary.value = null
                 clearComments()
                 publish(failure.shown, isMissed = pull != null)
             }
@@ -427,6 +543,7 @@ public class PullRequestPage internal constructor(
     }
 
     private fun accept(next: GithubReply<GithubPull>) {
+        publishedCheckout = summaryCheckout?.takeIf { next.matches(it) }
         val last = pull?.result
         val new = next.result
         if (new.isMerged) history?.observed(place.repository, new)
@@ -447,6 +564,8 @@ public class PullRequestPage internal constructor(
 
     /** From now on the person may only look, and then the server tells no more than the workspace itself does. */
     private fun onlyShow() {
+        lastSummary.value = null
+        publishedCheckout = null
         pull = null
         checks = null
         clearComments()
@@ -477,6 +596,8 @@ public class PullRequestPage internal constructor(
     }
 
     private fun forget() {
+        lastSummary.value = null
+        publishedCheckout = null
         number = null
         pull = null
         checks = null
@@ -502,6 +623,13 @@ public class PullRequestPage internal constructor(
                         local?.gap,
                     ).copy(comments = comments, commits = commits)
             }
+        val checkout = publishedCheckout
+        if (checkout != null && checkout == summaryCheckout && details != null && failure == null) {
+            val old = lastSummary.value?.takeIf { it.checkout == checkout }?.details
+            if (old?.status != PullStatus.Merged || details.status == PullStatus.Merged) {
+                lastSummary.value = ReviewSnapshot(checkout, details.copy(comments = null, commits = null, reviews = null))
+            }
+        }
         mutableState.update {
             it.copy(
                 pull = details ?: it.pull,
