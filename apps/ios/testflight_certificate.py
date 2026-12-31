@@ -99,8 +99,11 @@ def certificates(bearer):
         page = request("GET", path, bearer)
         if not isinstance(page["data"], list):
             raise ValueError()
-        if "meta" in page:
-            count = page["meta"]["paging"]["total"]
+        paging = page.get("meta", {}).get("paging", {})
+        if not isinstance(paging, dict):
+            raise ValueError()
+        if "total" in paging:
+            count = paging["total"]
             if type(count) is not int or (total is not None and total != count):
                 raise ValueError()
             total = count

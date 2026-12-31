@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import testflight_certificate as cleanup
+from testflight_log import report
 
 
 def identity(der, name="Apple Development: Test"):
@@ -25,8 +26,8 @@ def certificate(kind="DEVELOPMENT", serial="aabb1234", identifier="OURID", conte
                            "certificateContent": base64.b64encode(content).decode()}}
 
 
-def page(*rows, next_url=None):
-    body = {"data": rows, "links": {"next": next_url}}
+def page(*rows, next_url=None, **extra):
+    body = {"data": rows, "links": {"next": next_url}, **extra}
     return Mock(status=200, read=Mock(return_value=json.dumps(body).encode()))
 
 
@@ -146,8 +147,23 @@ class CertificateTests(unittest.TestCase):
         self.assertEqual(self.requests[1], ("GET", "/v1/certificates?cursor=second"))
         self.assertEqual(self.deleted, ["/v1/certificates/OURID"])
 
+    def test_optional_paging_metadata(self):
+        for fields in ({}, {"meta": {}}, {"meta": {"paging": {"limit": 200}}}):
+            with self.subTest(fields=fields):
+                self.run_cleanup(page(next_url=self.next_url, meta={"paging": {"total": 1}}),
+                                 page(certificate(), **fields), Mock(status=204), before=[page(**fields)])
+                self.assertEqual(self.deleted, ["/v1/certificates/OURID"])
+
+    def test_reported_totals_must_be_valid_consistent_and_complete(self):
+        for first, second in ((1, None), (1, True), (2, 1), (2, 2)):
+            with self.subTest(first=first, second=second):
+                self.run_cleanup(page(next_url=self.next_url, meta={"paging": {"total": first}}),
+                                 page(certificate(), meta={"paging": {"total": second}}))
+                self.assertEqual(self.deleted, [])
+
     def test_incomplete_or_ambiguous_list_never_deletes(self):
         for second in (page(certificate(identifier="OTHER")), page(next_url=self.next_url),
+                       page(meta={"paging": []}),
                        Mock(status=403), OSError("sensitive response"),
                        Mock(status=200, read=Mock(return_value=b'{"data":{},"links":{}}'))):
             self.connection.reset_mock()
@@ -217,3 +233,39 @@ class SignatureTests(unittest.TestCase):
                          "-signature", str(signature), data=message)
             snapshot = json.loads((Path(folder) / "signing-before.json").read_text())
             self.assertEqual(snapshot, {"local": [], "apple": ["OURID"]})
+
+
+class LogTests(unittest.TestCase):
+    def output(self, text):
+        with redirect_stdout(io.StringIO()) as log:
+            report(io.StringIO(text))
+        return log.getvalue()
+
+    def test_diagnostics_keep_paths_and_plain_words(self):
+        path = "/Users/runner/work/zeros/zeros/apps/ios/Sources/ZerosUI/Session/Composer/ComposerView.swift"
+        for message in (path + ":12:3: error: cannot find 'x' in scope", "error: key: value missing",
+                        "error: cannot convert Array<String> to Int", f'"{path}":12:3: error: invalid type'):
+            with self.subTest(message=message):
+                self.assertIn(message, self.output(message + "\n"))
+
+    def test_long_token_is_still_hidden(self):
+        for suffix in ("", ".end"):
+            self.assertEqual(self.output("upload " + "aZ9_" * 20 + suffix + "\n"), "upload ***" + suffix + "\n")
+
+    def test_short_key_assignment_is_still_hidden(self):
+        self.assertNotIn("hidden", self.output("key: hidden\n"))
+
+    def test_structured_certificate_responses_stay_out_of_errors_and_tail(self):
+        for body in ('{"certificateContent":"hidden","serialNumber":"1234"}',
+                     '{\n  "certificateContent":\n  "hidden",\n  "serialNumber": "1234"\n}',
+                     '<plist><dict>\n<key>serialNumber</key>\n<string>1234</string>\n</dict></plist>',
+                     '<certificateContent>\nhidden\n</certificateContent>',
+                     '<key>serialNumber</key><string>\n1234\n</string>',
+                     'certificateContent = "hidden";',
+                     '"certificateContent": "hidden"',
+                     '<serialNumber>1234</serialNumber>'):
+            with self.subTest(body=body):
+                output = self.output("error: signing failed " + body + "\nerror: archive failed\n")
+                self.assertIn("error: signing failed", output)
+                self.assertIn("error: archive failed", output)
+                self.assertNotRegex(output, "hidden|1234|certificateContent|serialNumber|<plist>")
