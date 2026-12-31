@@ -27,6 +27,48 @@ final class OpeningListTests: SessionAsksCase {
         type(words, into: app.textViews["composer-text"].firstMatch)
     }
 
+    @MainActor func testCompactFieldStaysInPlaceWhileChoosingAChat() {
+        for focused in [false, true] {
+            let app = home("opening")
+            let event = waiting(app)
+            if focused {
+                write("New words", in: app)
+                XCTAssertTrue(eventually { app.showsKeyboard })
+                XCTAssertFalse(app.buttons["composer-send"].isEnabled)
+            } else {
+                XCTAssertEqual(app.buttons["composer-field"].frame.height, 48, accuracy: 1)
+            }
+            let opening = element(app, "opening-composer")
+            XCTAssertTrue(opening.waitForExistence(timeout: 5))
+            shoot(app, focused ? "field-opening-focused" : "field-opening-closed", settled: opening)
+            let before = opening.frame
+            XCTAssertEqual(before.height, focused ? 87 : 48, accuracy: 1)
+            XCTAssertEqual(before.minX, focused ? 10 : 16, accuracy: 1)
+            XCTAssertEqual(before.width, app.frame.width - 2 * before.minX, accuracy: 1)
+            if !focused { XCTAssertEqual(app.frame.maxY - before.maxY, 24, accuracy: 1) }
+
+            press(event)
+            let composer = element(app, "composer")
+            XCTAssertTrue(composer.waitForExistence(timeout: 10))
+            XCTAssertTrue(words(app, "You said: What changed in the notebook?").waitForExistence(timeout: 10))
+            shoot(app, focused ? "field-arrived-focused" : "field-arrived-closed", settled: composer)
+            XCTAssertEqual(composer.frame.minX, before.minX, accuracy: 1)
+            XCTAssertEqual(composer.frame.maxY, before.maxY, accuracy: 1)
+            XCTAssertEqual(composer.frame.width, before.width, accuracy: 1)
+            XCTAssertEqual(composer.frame.height, before.height, accuracy: 1)
+            if focused {
+                let field = app.textViews["composer-text"]
+                XCTAssertEqual(field.value as? String, "New words")
+                XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true)
+                XCTAssertTrue(eventually { app.buttons["composer-send"].isEnabled })
+            } else {
+                app.buttons["composer-field"].tap()
+                XCTAssertTrue(app.textViews["composer-text"].waitForExistence(timeout: 5))
+            }
+            app.terminate()
+        }
+    }
+
     @MainActor func testWritingBeforeTheListArrivesKeepsTheKeyboardAndBothDrafts() {
         let app = home("opening", cache: UUID().uuidString)
         let event = waiting(app)

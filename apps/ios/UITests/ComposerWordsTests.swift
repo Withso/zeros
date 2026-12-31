@@ -86,7 +86,10 @@ final class ComposerWordsTests: XCTestCase {
         let app = launch("words-4", "-UIPreferredContentSizeCategoryName",
                          "UICTContentSizeCategoryAccessibilityXXXL")
         shoot("14-largest-text")
-        XCTAssertLessThanOrEqual(field(app).frame.height, app.frame.height / 2 - 73)
+        let card = app.descendants(matching: .any)["words-card"].firstMatch
+        XCTAssertTrue(card.exists)
+        XCTAssertLessThanOrEqual(card.frame.height, app.frame.height / 2)
+        XCTAssertEqual(card.frame.height - field(app).frame.height, 87 - 24, accuracy: 1)
         XCTAssertGreaterThan(field(app).frame.height, 100)
     }
 

@@ -27,7 +27,7 @@ struct ComposerWordsLab: View {
         ComposerLabPage {
             VStack(alignment: .leading, spacing: 8) {
                 if name == "words-try" { tools }
-                card.padding(.horizontal, ComposerSize.openMargin).padding(.bottom, 12)
+                card.padding(.horizontal, ComposerSize.openMargin).padding(.bottom, ComposerSize.keyboardGap)
             }
             .toolbar { Button("Next", image: ImageResource(name: "lucide-ellipsis", bundle: .main), action: next).accessibilityIdentifier("lab-next") }
         }
@@ -41,18 +41,19 @@ struct ComposerWordsLab: View {
     }
 
     private var card: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            words.padding(.trailing, isOver ? 34 : 0)
-            HStack(spacing: 10) {
-                ComposerRoundButton(image: "lucide-plus", label: "Add") {}
+        VStack(alignment: .leading, spacing: 0) {
+            words.padding(.trailing, isOver ? 34 : 0).padding(.top, ComposerSize.wordsTop)
+            HStack(spacing: ComposerSize.buttonGap) {
+                Button { } label: { ComposerPlus() }
+                    .buttonStyle(.plain).composerTouch(ComposerSize.fieldButton).accessibilityLabel("Add")
                 Text("Opus 5.6").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 Spacer()
-                ComposerRoundButton(image: "lucide-mic", label: "Dictate", filled: false) {}
-                ComposerRoundButton(image: "lucide-arrow-up", label: "Send") {}
+                ComposerRoundButton(image: "lucide-mic", label: "Dictate", side: ComposerSize.fieldButton, filled: false) {}
+                ComposerRoundButton(image: "lucide-arrow-up", label: "Send", side: ComposerSize.fieldButton) {}
             }
-            .padding(.horizontal, 10)
+            .composerButtonBar()
         }
-        .padding(.top, 14).padding(.bottom, 10)
         .overlay(alignment: .topTrailing) {
             if isOver {
                 ComposerRoundButton(image: isFull ? "lucide-minimize-2" : "lucide-maximize-2", label: "Make bigger",
@@ -60,7 +61,10 @@ struct ComposerWordsLab: View {
                     .padding(10)
             }
         }
-        .composerCard(corner: ComposerSize.openCorner)
+        .modifier(ComposerGlass(open: true))
+        .contentShape(.accessibility, .rect)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("words-card")
     }
 
     private var words: some View {
