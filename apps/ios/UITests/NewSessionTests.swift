@@ -26,7 +26,12 @@ final class NewSessionTests: SessionCase {
         XCTAssertEqual(field.value as? String, "Keep this draft")
         app.terminate()
         app.launchForTest()
-        XCTAssertEqual(open(app).value as? String, "Keep this draft")
+        let again = open(app)
+        XCTAssertEqual(again.value as? String, "Keep this draft")
+        again.typeText(" and the rest")
+        XCTAssertEqual(again.value as? String, "Keep this draft and the rest")
+        close(app)
+        XCTAssertEqual(app.buttons["New Workspace"].value as? String, "Keep this draft and the rest")
     }
 
     @MainActor func testDictationKeepsWordsWithoutCreating() {
@@ -65,6 +70,12 @@ final class NewSessionTests: SessionCase {
         return item
     }
 
+    @MainActor private func expectSent(_ words: String, in app: XCUIApplication) {
+        let message = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'message-text' AND label == %@", "You said: " + words)).firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 15))
+    }
+
     @MainActor func testProjectAndModelBeforeSending() {
         let app = home()
         let entry = open(app)
@@ -73,6 +84,7 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(entry.value(forKey: "hasKeyboardFocus") as? Bool == true)
         let words = "make the empty state one short line"
         entry.typeText(words)
+        XCTAssertEqual(entry.value as? String, words)
         let send = app.buttons["create-workspace"]
         XCTAssertFalse(send.isEnabled)
         XCTAssertEqual(app.buttons["repository-chip"].label, "Choose project")
@@ -94,7 +106,9 @@ final class NewSessionTests: SessionCase {
         row(app, "Effort").tap()
         row(app, "High").tap()
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.28)).tap()
+        XCTAssertEqual(entry.value as? String, words)
         close(app)
+        XCTAssertEqual(app.buttons["New Workspace"].value as? String, words)
         app.terminate()
         app.launchForTest()
         XCTAssertEqual(open(app).value as? String, words)
@@ -106,8 +120,10 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(branch.waitForExistence(timeout: 5))
         branch.tap()
         XCTAssertTrue(app.buttons["session-options"].label.contains("release/2.0"))
+        XCTAssertEqual(entry.value as? String, words)
         send.tap()
         XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
+        expectSent(words, in: app)
         app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
         let empty = open(app)
         XCTAssertTrue(app.buttons["session-options"].waitForExistence(timeout: 5))
@@ -204,9 +220,11 @@ final class NewSessionTests: SessionCase {
         chooseProject(app)
         entry.tap()
         entry.typeText("replace this")
+        XCTAssertEqual(entry.value as? String, "replace this")
         app.typeKey("a", modifierFlags: .command)
         let words = Array(repeating: "read the file and check every line", count: 10).joined(separator: " ")
         entry.typeText(words)
+        XCTAssertEqual(entry.value as? String, words)
         let expand = app.buttons["expand-new-message"]
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
         shoot(app, "new-long", settled: expand)
@@ -218,6 +236,14 @@ final class NewSessionTests: SessionCase {
         expand.tap()
         waitUntilStill(entry)
         XCTAssertEqual(entry.frame.height, height, accuracy: 1)
+        XCTAssertEqual(entry.value as? String, words)
+        entry.typeText(" and report the result")
+        let complete = words + " and report the result"
+        XCTAssertEqual(entry.value as? String, complete)
+        close(app)
+        XCTAssertEqual(open(app).value as? String, complete)
+        app.buttons["create-workspace"].tap()
+        expectSent(complete, in: app)
     }
 
     @MainActor func testPastePhotoPreservesWordsAndRemoval() {
@@ -254,6 +280,7 @@ final class NewSessionTests: SessionCase {
         chooseProject(app)
         field.tap()
         field.typeText("keep both files")
+        XCTAssertEqual(field.value as? String, "keep both files")
         for item in ["Photos", "Files"] {
             app.buttons["add-attachment"].tap()
             app.buttons[item].tap()
@@ -261,6 +288,7 @@ final class NewSessionTests: SessionCase {
         let remove = app.buttons.matching(identifier: "remove-attachment")
         XCTAssertTrue(remove.element(boundBy: 1).waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(field.value as? String, "keep both files")
         shoot(app, "new-attachments")
         close(app)
         XCTAssertEqual(app.buttons["New Workspace"].value as? String, "keep both files")
@@ -298,6 +326,7 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         entry.tap()
         entry.typeText("typed first")
+        XCTAssertEqual(entry.value as? String, "typed first")
         app.buttons["voice"].tap()
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
         shoot(app, "new-speaking")
@@ -310,13 +339,24 @@ final class NewSessionTests: SessionCase {
         let entry = open(app)
         chooseProject(app)
         entry.tap()
-        entry.typeText("make the empty state one short line")
+        let words = "make the empty state one short line"
+        entry.typeText(words)
+        XCTAssertEqual(entry.value as? String, words)
         let send = app.buttons["create-workspace"]
         shoot(app, "new-large-text", settled: send)
+        let scale = XCUIScreen.main.screenshot().image.scale
         for control in [send, app.buttons["voice"], app.buttons["add-attachment"], app.buttons["session-options"]] {
             XCTAssertTrue(control.isHittable)
-            XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+            XCTAssertGreaterThanOrEqual((control.frame.height * scale).rounded(), 44 * scale)
             XCTAssertGreaterThanOrEqual(control.frame.minY, entry.frame.maxY - 1)
         }
+        close(app)
+        let reopened = open(app)
+        XCTAssertEqual(reopened.value as? String, words)
+        reopened.typeText(" on every screen")
+        let complete = words + " on every screen"
+        XCTAssertEqual(reopened.value as? String, complete)
+        send.tap()
+        expectSent(complete, in: app)
     }
 }
