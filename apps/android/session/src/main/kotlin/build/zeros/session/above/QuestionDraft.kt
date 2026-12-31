@@ -28,7 +28,9 @@ public class AskDrafts(
 
     /** The same one for as long as the question stays the same, also when it comes again after a reconnect. */
     public fun of(ask: Question): QuestionDraft =
-        questions[ask.id]?.takeIf { it.items == ask.items } ?: QuestionDraft(ask).also { questions[ask.id] = it }
+        questions[ask.id]?.takeIf { it.matches(ask) } ?: QuestionDraft(ask).also {
+            questions.put(ask.id, it)?.unsent()?.let(giveBack)
+        }
 
     public fun of(ask: Form): FormDraft =
         forms[ask.id]?.takeIf { it.matches(ask) } ?: FormDraft(ask, saved(ask)).also { forms[ask.id] = it }
@@ -40,9 +42,17 @@ public class AskDrafts(
 
     /** Forgets the rest, so that a secret goes with its card. */
     public fun keep(waiting: List<WaitingAsk>) {
-        val ids = waiting.mapTo(HashSet()) { it.ask.id }
-        for (id in questions.keys - ids) questions.remove(id)?.unsent()?.let(giveBack)
-        forms.keys.retainAll(ids)
+        val asks = waiting.associate { it.ask.id to it.ask }
+        questions.entries.removeAll { (id, draft) ->
+            val ask = asks[id]
+            if (ask is Question && draft.matches(ask)) return@removeAll false
+            draft.unsent()?.let(giveBack)
+            true
+        }
+        forms.entries.removeAll { (id, draft) ->
+            val ask = asks[id]
+            ask !is Form || !draft.matches(ask)
+        }
     }
 }
 
@@ -51,7 +61,11 @@ public class AskDrafts(
 public class QuestionDraft(
     ask: Question,
 ) {
+    private val execution = ask.executionId
     internal val items: List<Question.Item> = ask.items
+
+    internal fun matches(ask: Question): Boolean = execution == ask.executionId && items == ask.items
+
     private val picks = mutableStateMapOf<String, Pick>().apply { items.forEach { put(it.id, it.first.shareable(it)) } }
 
     private val written = mutableSetOf<String>()

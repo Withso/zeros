@@ -56,7 +56,6 @@ internal fun FormPicker(
     val placeholder = if (date) R.string.above_form_date else R.string.above_form_choose
     val shown = if (value.isEmpty()) stringResource(placeholder) else pickerLabel(value, date)
     FieldGround(
-        isFocused = open,
         modifier =
             Modifier.offOnItsWay().clickable(role = Role.Button) { open = true }.semantics {
                 contentDescription = "$name, $shown"
@@ -67,7 +66,7 @@ internal fun FormPicker(
             shown.withShortWords(),
             Modifier.weight(1f),
             if (value.isEmpty()) ZerosColors.fg3 else ZerosColors.fg1,
-            style = AboveType.choice,
+            style = AboveType.value,
         )
         val icon = if (date) R.drawable.ic_above_calendar else R.drawable.ic_above_clock
         Icon(painterResource(icon), null, Modifier.size(16.dp), ZerosColors.fg3)

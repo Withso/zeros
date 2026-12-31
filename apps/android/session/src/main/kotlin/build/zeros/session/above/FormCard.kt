@@ -1,8 +1,6 @@
 package build.zeros.session.above
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.toggleable
@@ -163,7 +162,7 @@ public fun FormCard(
     AskCard(
         waiting = waiting,
         count = count,
-        icon = R.drawable.ic_above_plug,
+        icon = null,
         title = ask.title(),
         modifier = modifier,
         note = ask.message,
@@ -187,17 +186,19 @@ public fun FormCard(
                 val input = it.input
                 input is Form.Input.Number || (input is Form.Input.Text && !input.hasPicker)
             }
-        for (field in draft.fields) {
-            key(field.id) {
-                val action = if (field == last) ImeAction.Done else ImeAction.Next
-                FormField(
-                    field,
-                    draft,
-                    problems[field.id],
-                    action,
-                    menu,
-                    Modifier.bringIntoViewRequester(places.getValue(field.id)),
-                )
+        Column {
+            for (field in draft.fields) {
+                key(field.id) {
+                    val action = if (field == last) ImeAction.Done else ImeAction.Next
+                    FormField(
+                        field,
+                        draft,
+                        problems[field.id],
+                        action,
+                        menu,
+                        Modifier.bringIntoViewRequester(places.getValue(field.id)),
+                    )
+                }
             }
         }
     }
@@ -237,60 +238,106 @@ private fun FormField(
 ) {
     val name = if (field.isRequired) field.label else stringResource(R.string.above_form_optional, field.label)
     val wrong = problem?.let { stringResource(it.words) }
-    val value = draft.value(field)
     Column(modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
-        if (field.input !is Form.Input.YesOrNo) Beside(name, ZerosColors.fg2, isHidden = field.input.namesItself)
-        when (val input = field.input) {
-            is Form.Input.Text -> {
-                if (input.hasPicker) {
-                    FormPicker(
-                        draft.text(field),
-                        input.format == "date",
-                        name,
-                        wrong,
-                        field.isRequired,
-                    ) { draft.picked(field) }
-                } else {
-                    WordsField(draft.text(field), name, wrong, KeyboardType.Text, action)
+        val input = field.input
+        if (!input.namesItself) {
+            if (input !is Form.Input.YesOrNo) Beside(name, ZerosColors.fg3)
+            FormValue(field, draft, name, wrong, action, menu)
+        } else {
+            val label = @Composable { space: Modifier ->
+                Text(
+                    field.label.withShortWords(),
+                    space.clearAndSetSemantics {},
+                    ZerosColors.fg3,
+                    style = AboveType.value,
+                )
+            }
+            val value = @Composable { FormValue(field, draft, name, wrong, action, menu) }
+            if (isLargeType()) {
+                Column(Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
+                    label(Modifier)
+                    value()
                 }
-            }
-
-            is Form.Input.Number -> {
-                WordsField(draft.text(field), name, wrong, KeyboardType.Decimal, action)
-            }
-
-            is Form.Input.OneOf -> {
-                val chosen = (value as? FieldValue.Chosen)?.ids?.firstOrNull()
-                MenuField(input.options, chosen, name, wrong, field.isRequired, menu) { id ->
-                    draft.set(field, id?.let { FieldValue.Chosen(setOf(it)) })
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    Arrangement.spacedBy(12.dp),
+                    Alignment.CenterVertically,
+                ) {
+                    label(Modifier.width(64.dp))
+                    Box(Modifier.weight(1f)) { value() }
                 }
-            }
-
-            is Form.Input.SomeOf -> {
-                val chosen = (value as? FieldValue.Chosen)?.ids.orEmpty()
-                ChoiceList {
-                    for (option in input.options) {
-                        val isChosen = option.id in chosen
-                        val change = {
-                            val next = chosen.with(option.id, !isChosen)
-                            draft.set(field, if (next.isEmpty() && !field.isRequired) null else FieldValue.Chosen(next))
-                        }
-                        ChoiceRow(option.label, isChosen, { change() }, several = true, note = option.note)
-                    }
-                }
-            }
-
-            is Form.Input.YesOrNo -> {
-                SwitchField(name, (value as? FieldValue.Yes)?.isOn == true) { draft.set(field, FieldValue.Yes(it)) }
-            }
-
-            Form.Input.Unknown -> {
-                Beside(stringResource(R.string.above_form_unknown), ZerosColors.fg3)
             }
         }
         field.description?.let { Beside(it, ZerosColors.fg3) }
         if (wrong != null) {
             Beside(wrong, ZerosColors.redText, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
+    }
+}
+
+@Composable
+private fun FormValue(
+    field: Form.Field,
+    draft: FormDraft,
+    name: String,
+    wrong: String?,
+    action: ImeAction,
+    menu: AboveMenu,
+) {
+    val value = draft.value(field)
+    when (val input = field.input) {
+        is Form.Input.Text -> {
+            if (field.isSecret) {
+                SecretField(draft.text(field), name, {}, wrong = wrong, action = action)
+            } else if (input.hasPicker) {
+                FormPicker(
+                    draft.text(field),
+                    input.format == "date",
+                    name,
+                    wrong,
+                    field.isRequired,
+                ) { draft.picked(field) }
+            } else {
+                WordsField(draft.text(field), name, wrong, KeyboardType.Text, action, field.isRequired)
+            }
+        }
+
+        is Form.Input.Number -> {
+            if (field.isSecret) {
+                SecretField(draft.text(field), name, {}, wrong = wrong, action = action)
+            } else {
+                WordsField(draft.text(field), name, wrong, KeyboardType.Decimal, action, field.isRequired)
+            }
+        }
+
+        is Form.Input.OneOf -> {
+            val chosen = (value as? FieldValue.Chosen)?.ids?.firstOrNull()
+            MenuField(input.options, chosen, name, wrong, field.isRequired, menu) { id ->
+                draft.set(field, id?.let { FieldValue.Chosen(setOf(it)) })
+            }
+        }
+
+        is Form.Input.SomeOf -> {
+            val chosen = (value as? FieldValue.Chosen)?.ids.orEmpty()
+            ChoiceList {
+                for (option in input.options) {
+                    val isChosen = option.id in chosen
+                    val change = {
+                        val next = chosen.with(option.id, !isChosen)
+                        draft.set(field, if (next.isEmpty() && !field.isRequired) null else FieldValue.Chosen(next))
+                    }
+                    ChoiceRow(option.label, isChosen, { change() }, several = true, note = option.note)
+                }
+            }
+        }
+
+        is Form.Input.YesOrNo -> {
+            SwitchField(name, (value as? FieldValue.Yes)?.isOn == true) { draft.set(field, FieldValue.Yes(it)) }
+        }
+
+        Form.Input.Unknown -> {
+            Beside(stringResource(R.string.above_form_unknown), ZerosColors.fg3)
         }
     }
 }
@@ -301,11 +348,8 @@ private fun Beside(
     text: String,
     color: Color,
     modifier: Modifier = Modifier,
-    /** For a screen reader, which hears them with the field. */
-    isHidden: Boolean = false,
 ) {
-    val spoken = if (isHidden) Modifier.clearAndSetSemantics {} else Modifier
-    Text(text.withShortWords(), modifier.then(spoken).padding(horizontal = 12.dp), color, style = ZerosType.note)
+    Text(text.withShortWords(), modifier.padding(horizontal = 4.dp), color, style = ZerosType.note)
 }
 
 @Composable
@@ -315,23 +359,36 @@ private fun WordsField(
     wrong: String?,
     keyboard: KeyboardType,
     action: ImeAction,
+    required: Boolean,
 ) {
-    val touches = remember { MutableInteractionSource() }
-    val isFocused by touches.collectIsFocusedAsState()
     BasicTextField(
         state,
         Modifier.semantics {
             hintText = name
             if (wrong != null) error(wrong)
         },
-        textStyle = AboveType.choice.copy(color = ZerosColors.fg1),
+        textStyle = AboveType.value.copy(color = ZerosColors.fg1),
         // The words can be a name or an address, which nobody may correct.
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = keyboard, imeAction = action),
         outputTransformation = ShortWords,
         lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = LINES),
-        interactionSource = touches,
         cursorBrush = SolidColor(ZerosColors.accent),
-        decorator = { field -> FieldGround(isFocused) { Box(Modifier.weight(1f)) { field() } } },
+        decorator = { field ->
+            FieldGround {
+                Box(Modifier.weight(1f)) {
+                    if (state.text.isEmpty()) {
+                        val hint = if (required) R.string.above_secret_hint else R.string.above_form_not_needed
+                        Text(
+                            stringResource(hint),
+                            Modifier,
+                            if (required) ZerosColors.fg3 else ZerosColors.border4,
+                            style = AboveType.value,
+                        )
+                    }
+                    field()
+                }
+            }
+        },
     )
 }
 
@@ -352,7 +409,6 @@ private fun MenuField(
     val value = options.find { it.id == chosen }?.label
     val shown = value ?: stringResource(R.string.above_form_choose)
     FieldGround(
-        isFocused = false,
         modifier =
             Modifier
                 .offOnItsWay()
@@ -369,9 +425,9 @@ private fun MenuField(
             if (value == null) ZerosColors.fg3 else ZerosColors.fg1,
             overflow = TextOverflow.Ellipsis,
             maxLines = LINES,
-            style = AboveType.choice,
+            style = AboveType.value,
         )
-        Icon(painterResource(DesignR.drawable.ic_chevron_down), null, Modifier.size(16.dp), ZerosColors.fg3)
+        Icon(painterResource(DesignR.drawable.ic_chevron_down), null, Modifier.size(16.dp), ZerosColors.fg1)
     }
 }
 
@@ -386,12 +442,12 @@ private fun SwitchField(
             .offOnItsWay()
             .fillMaxWidth()
             .toggleable(isOn, role = Role.Switch, onValueChange = onChange)
-            .heightIn(min = 36.dp)
-            .padding(start = 12.dp),
+            .heightIn(min = 48.dp)
+            .padding(start = 4.dp),
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {
-        Text(name.withShortWords(), Modifier.weight(1f), ZerosColors.fg1, style = AboveType.choice)
+        Text(name.withShortWords(), Modifier.weight(1f), ZerosColors.fg3, style = AboveType.value)
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
             ZerosSwitch(isOn, onChange, Modifier.clearAndSetSemantics {})
         }
