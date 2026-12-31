@@ -1745,9 +1745,9 @@ export class CloudV2Lifecycle {
     this.deps.compute.freeStarts?.look?.();
   }
 
-  /** The time to boot counts from the machine, not from the wait for it. */
+  /** For a start that waited for a place, the time to boot counts from the machine, not from the wait for it. */
   private bootFrom(workspace: CloudV2LifecycleWorkspace, now: number): number {
-    return Math.max(this.bootStart(workspace, now), workspace.boatSandboxId ? this.queue.machineSince(workspace) ?? 0 : 0);
+    return Math.max(this.bootStart(workspace, now), workspace.waitsForPlace && workspace.boatSandboxId ? this.queue.machineSince(workspace) ?? 0 : 0);
   }
 
   private recordBootFailure(workspaceId: string, code: string, key: string, now: number): void {

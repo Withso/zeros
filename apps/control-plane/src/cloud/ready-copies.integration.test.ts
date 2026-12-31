@@ -335,8 +335,8 @@ d("cloud v2 ready copies", () => {
       return (await pool.query("SELECT state, error_code, boat_sandbox_id FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0];
     };
     boat.places = 0;
-    expect(await tick()).toMatchObject({ state: "creating", error_code: null, boat_sandbox_id: null });
-    expect(await tick()).toMatchObject({ state: "creating", error_code: null, boat_sandbox_id: null });
+    expect(await tick()).toMatchObject({ state: "creating", error_code: "provider_place_wait", boat_sandbox_id: null });
+    expect(await tick()).toMatchObject({ state: "creating", error_code: "provider_place_wait", boat_sandbox_id: null });
     boat.places = Number.POSITIVE_INFINITY;
     expect(boat.machine((await tick()).boat_sandbox_id)!.source).toBe(copy.machineId);
     expect(warnings.filter(line => line.includes("cloning directly"))).toEqual([]);
