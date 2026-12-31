@@ -286,6 +286,26 @@ describe("Boat API boundary", () => {
       });
     },
   );
+  it("takes the wait Boat names for a refused start, not its whole window", async () => {
+    const f = fixture();
+    f.fetcher.mockResolvedValue(Response.json({ ok: false, code: "rate_limited", window: "hour", retryAfterSeconds: 7 }, { status: 429, headers: { "retry-after": "7" } }));
+    await expect(f.client.request("/sandboxes/bx_23456789/resume", { method: "POST" })).rejects.toMatchObject({ retryAfterMs: 7_000 });
+    f.fetcher.mockResolvedValue(Response.json({ ok: false, code: "limit_reached" }, { status: 429, headers: { "retry-after": "30" } }));
+    await expect(f.client.request("/sandboxes/bx_23456789/resume", { method: "POST" })).rejects.toMatchObject({ retryAfterMs: 30_000 });
+  });
+  it.each([
+    ["/sandboxes", 429, "limit_reached", true], ["/sandboxes", 429, "member_limit_reached", true], ["/sandboxes", 429, "rate_limited", true],
+    ["/sandboxes/bx_23456789/fork", 429, "limit_reached", true], ["/sandboxes/bx_23456789/resume", 429, "rate_limited", true],
+    // One machine's, one request's or the trial's own refusal never holds others back.
+    ["/sandboxes", 429, "trial_compute_limit_reached", false], ["/sandboxes", 429, "IP_RATE_LIMIT_EXCEEDED", false],
+    ["/sandboxes", 503, "service_unavailable", false], ["/sandboxes", 404, "not_found", false], ["/sandboxes", 402, "credit_required", false],
+    ["/sandboxes/bx_23456789/resume", 409, "snapshot_data_expired", false], ["/sandboxes/bx_23456789/exec", 429, "rate_limited", false],
+  ])("tells no place and too many starts from every other refusal: %s %i %s", async (path, status, code, refused) => {
+    const f = fixture();
+    f.fetcher.mockResolvedValue(Response.json({ ok: false, code, error: { code, status } }, { status }));
+    const error = await f.client.request(path, { method: "POST", body: {}, idempotencyKey: "start" }).catch((value: unknown) => value);
+    expect((error as { startRefused?: boolean }).startRefused === true).toBe(refused);
+  });
   it.each([
     { code: "out_of_capacity", retryAfterSeconds: -5 },
     { code: "out_of_capacity", retryAfterSeconds: 0 },

@@ -20,7 +20,7 @@
 // ──────────────────────────────────────────────────────────
 
 const { execFileSync } = require("node:child_process");
-const { existsSync, readFileSync, writeFileSync } = require("node:fs");
+const { readFileSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
 
 const PLIST_BUDDY = "/usr/libexec/PlistBuddy";
@@ -89,13 +89,16 @@ function patchChannelUrlScheme(appPath, ch) {
 // everywhere. electron-builder writes the file before it calls this hook.
 function separateUpdateFolder(appPath, ch, targets) {
   const file = path.join(appPath, "Contents", "Resources", "app-update.yml");
-  if (!existsSync(file)) {
+  let before;
+  try {
+    before = readFileSync(file, "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
     if (targets.some(({ name }) => name === "zip"))
       throw new Error(`[afterPack] ${ch} update folder: ${file} is missing.`);
     return;
   }
   const own = `updaterCacheDirName: zeros-${ch}-updater`;
-  const before = readFileSync(file, "utf8");
   const after = before.replace(/^updaterCacheDirName: zeros-updater$/m, own);
   if (!after.split("\n").includes(own))
     throw new Error(`[afterPack] ${ch} update folder: no known updaterCacheDirName in ${file}.`);

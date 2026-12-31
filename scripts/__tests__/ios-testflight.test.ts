@@ -143,3 +143,97 @@ it.each([
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it("checks the runner before signing and cleans up even after a failed archive", () => {
+  const archive = upload.steps.findIndex(
+    (step) => step.name === "Archive Alpha for iOS",
+  );
+  expect(upload.steps[archive - 1]).toMatchObject({
+    run: "python3 testflight_certificate.py snapshot",
+    env: {
+      APP_STORE_CONNECT_KEY_ID: "${{ secrets.APP_STORE_CONNECT_KEY_ID }}",
+      APP_STORE_CONNECT_ISSUER_ID: "${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}",
+    },
+    "continue-on-error": true,
+  });
+  expect(upload.steps.at(-2)).toMatchObject({
+    run: "python3 testflight_certificate.py revoke",
+    "timeout-minutes": 3,
+    if: "always()",
+    "continue-on-error": true,
+  });
+  expect(upload.steps.at(-1)?.run).toContain("signing-before.json");
+});
+
+it("only revokes the development certificate made by this build", () => {
+  const result = spawnSync(
+    "python3",
+    ["-B", "-m", "unittest", "test_testflight_certificate"],
+    {
+      cwd: "apps/ios",
+      encoding: "utf8",
+    },
+  );
+  expect(result.status, result.stderr).toBe(0);
+});
+
+it("keeps signing errors and the tail without disclosing signing material", () => {
+  const directory = mkdtempSync(join(tmpdir(), "testflight-log-"));
+  try {
+    const error = "error: Choose a certificate to revoke.";
+    const log = [
+      error + " Apple Development: hidden@example.org",
+      ...Array(41).fill("building"),
+      "-----BEGIN " + "PRIVATE KEY-----",
+      "hiddenKeyPart",
+      "-----END " + "PRIVATE KEY-----",
+      "Serial Number: 00:AA:BB:12:34",
+      'error: {"serialNumber":"AABB1234","access_token":"hiddenToken"}',
+      "Authorization: Bearer hiddenCredential",
+      "Authorization: Token hiddenSession",
+      "key=hiddenKey",
+      "token = hiddenToken",
+      "serial number: 0xAABB1234",
+      "eyJhidden.eyJsecret.signature",
+      "archive failed",
+    ];
+    writeFileSync(
+      join(directory, "xcodebuild"),
+      "#!/bin/sh\ncat <<'EOF'\n" + log.join("\n") + "\nEOF\nexit 65\n",
+      { mode: 0o700 },
+    );
+    const result = spawnSync("bash", ["testflight-xcodebuild.sh", "archive"], {
+      cwd: "apps/ios",
+      encoding: "utf8",
+      env: { PATH: directory + ":/usr/bin:/bin", RUNNER_TEMP: directory },
+    });
+    expect(result.status).toBe(65);
+    const output = result.stdout + result.stderr;
+    expect(output).toContain(error);
+    expect(output).toContain("archive failed");
+    expect(output).not.toMatch(/hidden|AA:BB|AABB|PRIVATE KEY/i);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("tries the key first and removes every other private file even if rm fails", () => {
+  const fail = 'rm() { shift; printf "%s\\n" "$@"; return 1; }';
+  const result = spawnSync(
+    "bash",
+    ["-e", "-c", fail + "\n" + upload.steps.at(-1)!.run!],
+    {
+      encoding: "utf8",
+      env: { RUNNER_TEMP: "/fixture" },
+    },
+  );
+  const attempted = result.stdout.trim().split("\n");
+  expect(attempted[0]).toBe("/fixture/AuthKey.p8");
+  expect(attempted.sort()).toEqual([
+    "/fixture/AuthKey.p8",
+    "/fixture/ExportOptions.plist",
+    "/fixture/signing-before.json",
+    "/fixture/xcodebuild-archive.log",
+    "/fixture/xcodebuild-exportArchive.log",
+  ]);
+});

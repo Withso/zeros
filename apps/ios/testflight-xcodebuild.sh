@@ -6,7 +6,6 @@ if xcodebuild "$@" >"$log" 2>&1; then
   exit 0
 else
   status=$?
-  grep -i 'error:' "$log" || true
-  tail -n 40 "$log"
+  python3 testflight_log.py "$log" || true
   exit "$status"
 fi

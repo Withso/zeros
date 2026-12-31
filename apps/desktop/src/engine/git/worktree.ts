@@ -85,6 +85,8 @@ import {
   writeWorktreeSeed,
   removeWorktreeSeed,
   sealWorkspaceArchiveCheckpoint,
+  setWorkspaceRecoveryFailures,
+  workspaceRecoveryFailures,
   listWorkspaces as listWorkspacesFromDb,
   type WorkspaceLifecycleJournal,
   type WorkspaceLifecycleOperation,
@@ -2288,11 +2290,29 @@ export interface WorkspaceLifecycleRecoveryResult {
   failed: number;
 }
 
+/** Starts that try to finish an interrupted operation before Zeros leaves it. */
+const RECOVERY_STARTS = 3;
+
+/** No start could finish this operation. Folder, workspace and chats stay. A
+ * restore that left no folder ends, so its workspace is archived (or missing)
+ * like any other and can be restored or deleted again. Everything else keeps
+ * its journal: a restore, archive or delete goes on from there when somebody
+ * asks for it, and an unfinished create stays out of the lists. */
+function leaveInterruptedLifecycle(entry: WorkspaceLifecycleJournal, row: Workspace): string {
+  const { operation, targetPath } = getWorkspaceLifecycle(row.id) ?? entry;
+  const folder = targetPath ?? row.path;
+  let absent = false;
+  try { absent = workspacePathIsAbsent(folder); } catch { /* It can't be looked at, so it counts as there. */ }
+  if (operation === "restore" && absent) clearWorkspaceLifecycle(row.id);
+  return absent ? "" : ` ${folder} was kept.`;
+}
+
 /** Roll every durable lifecycle intent forward before any workspace list or
  * archive-ref retention janitor runs. Operations are deliberately idempotent:
  * filesystem/Git work may already have completed even when its phase write did
  * not. A failed recovery keeps its journal + snapshot for the next startup or
- * explicit retry; it is never "cleaned up" into data loss. */
+ * explicit retry; it is never "cleaned up" into data loss. After
+ * RECOVERY_STARTS failures no further start tries it. */
 export async function reconcileInterruptedWorkspaceLifecycles(
   repoTaskBoundaryFactory?: RepoTaskBoundaryFactory,
 ): Promise<WorkspaceLifecycleRecoveryResult> {
@@ -2310,18 +2330,29 @@ export async function reconcileInterruptedWorkspaceLifecycles(
       clearWorkspaceLifecycle(entry.workspaceId);
       continue;
     }
+    const failures = workspaceRecoveryFailures(entry);
+    if (failures >= RECOVERY_STARTS) continue;
     try {
       await recoverWorkspaceLifecycleEntry(entry, row, repoTaskBoundaryFactory);
       recovered++;
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setWorkspaceRecoveryFailures(row.id, failures + 1);
+      if (failures + 1 >= RECOVERY_STARTS) {
+        const kept = leaveInterruptedLifecycle(entry, row);
+        console.warn(
+          `[worktree] lifecycle recovery stopped for ${entry.operation} ${row.id} after ${RECOVERY_STARTS} starts: ${message}${
+            /[.!?]$/.test(message) ? "" : "."
+          }${kept}`,
+        );
+        continue;
+      }
       failed++;
-      // The journal is retained and retried at every startup; say how to
-      // unblock it, since the same line otherwise repeats each launch.
+      // The journal is retained for the next startup; say how to unblock it.
       const remediation = isGitError(err) ? err.remediation : undefined;
       console.error(
-        `[worktree] lifecycle recovery failed for ${entry.operation} ${entry.workspaceId}: ${
-          err instanceof Error ? err.message : String(err)
-        }${remediation ? ` (${remediation})` : ""}`,
+        `[worktree] lifecycle recovery failed for ${entry.operation} ${entry.workspaceId}: ${message}${
+          remediation ? ` (${remediation})` : ""}`,
       );
     }
   }
