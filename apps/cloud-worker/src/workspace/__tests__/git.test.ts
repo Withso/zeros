@@ -152,6 +152,53 @@ it("hides untracked .context files from Changes but keeps tracked ones and still
   await expect(access(join(root, ".context", "task", "notes.md"))).rejects.toThrow();
 });
 
+it.each([false, true])("discards staged edits and additions with later edits %s", async later => {
+  const { root, scope, git } = await repositoryFixture();
+  const paths = ["readme.txt", "new.txt"];
+  for (const path of paths) await writeFile(join(root, path), "staged\n");
+  await git("add", "--", ...paths);
+  if (later) for (const path of paths) await writeFile(join(root, path), "later\n");
+  await new GitService(scope).handle("git.discard", { paths });
+  expect(await readFile(join(root, "readme.txt"), "utf8")).toBe("initial\n");
+  await expect(access(join(root, "new.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await git("status", "--porcelain")).toBe("");
+});
+
+it("discards both sides of a staged rename and leaves unrelated work staged", async () => {
+  const { root, scope, git } = await repositoryFixture();
+  await git("mv", "readme.txt", "renamed.txt");
+  await writeFile(join(root, "unrelated.txt"), "keep\n");
+  await git("add", "--", "unrelated.txt");
+  await new GitService(scope).handle("git.discard", { paths: ["readme.txt", "renamed.txt"] });
+  expect(await readFile(join(root, "readme.txt"), "utf8")).toBe("initial\n");
+  await expect(access(join(root, "renamed.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await git("status", "--porcelain")).toBe("A  unrelated.txt");
+});
+
+it("restores a staged deletion even when the path has been recreated", async () => {
+  const { root, scope, git } = await repositoryFixture();
+  await git("rm", "readme.txt");
+  await writeFile(join(root, "readme.txt"), "later\n");
+  await new GitService(scope).handle("git.discard", { paths: ["readme.txt"] });
+  expect(await readFile(join(root, "readme.txt"), "utf8")).toBe("initial\n");
+  expect(await git("status", "--porcelain")).toBe("");
+});
+
+it.each(["discard", "unstage then clean"])("removes a staged file before the first commit via %s", async operation => {
+  const { root, checkout, service } = await firstCommitFixture();
+  await writeFile(join(root, "new.txt"), "staged\n");
+  await checkout("add", "new.txt");
+  await writeFile(join(root, "new.txt"), "later\n");
+  const paths = ["new.txt"];
+  if (operation === "discard") await service.handle("git.discard", { paths });
+  else {
+    await service.handle("git.unstage", { paths });
+    await service.handle("git.clean", { paths, confirm: true });
+  }
+  await expect(access(join(root, "new.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect((await checkout("status", "--porcelain")).stdout).toBe("");
+});
+
 it("commits both paths of a staged rename without including unrelated staged work", async () => {
   const { root, scope, git } = await repositoryFixture();
   const service = new GitService(scope);

@@ -577,11 +577,22 @@ export class GitService {
         const paths = this.paths(params.paths); if (!paths.length) return { ok: true };
         const literal = this.literal(paths);
         if (op === "git.stage") await this.git(["add", "-A", "--", ...literal]);
-        else if (op === "git.unstage") await this.git(await this.head() ? ["reset", "HEAD", "--", ...literal] : ["rm", "--cached", "--ignore-unmatch", "--", ...literal]);
+        else if (op === "git.unstage") await this.git(["reset", "HEAD", "--", ...literal]);
         else {
           const status = await this.status({ paths, includeTracking: false }, { keepContext: true }), untracked = new Set(status.untracked);
+          // A staged deletion can have an untracked replacement at the same path.
+          for (const file of status.staged) {
+            untracked.delete(file.path);
+            if (file.oldPath) untracked.delete(file.oldPath);
+          }
           const tracked = paths.filter(path => !untracked.has(path));
-          if (tracked.length) await this.git(["restore", "--worktree", "--", ...this.literal(tracked)]);
+          if (tracked.length) {
+            // Only a missing HEAD (exit 1) means the checkout has no first
+            // commit. A failed lookup must never turn a restore into deletion.
+            const head = await this.run("git", ["rev-parse", "--verify", "--quiet", "HEAD"], { readOnly: true, allowExitCodes: [1] });
+            const source = head.code === 1 ? await this.emptyTree() : head.stdout.trim();
+            await this.git(["restore", `--source=${source}`, "--staged", "--worktree", "--", ...this.literal(tracked)]);
+          }
           if (untracked.size) await this.git(["clean", "-f", "--", ...this.literal([...untracked])]);
         }
         return { ok: true };

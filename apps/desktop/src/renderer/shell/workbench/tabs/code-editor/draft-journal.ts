@@ -72,11 +72,16 @@ export function createIndexedDbDraftJournal(factory: IDBFactory): EditorDraftJou
       request.onsuccess = () => done(request.result as EditorDraft | undefined);
     }),
     write: draft => run<void>("readwrite", (store, done) => {
-      store.put(draft);
-      const all = store.getAll();
-      all.onsuccess = () => {
-        for (const key of prune(all.result as EditorDraft[], draft.updatedAt)) if (key !== draft.key) store.delete(key);
-        done(undefined);
+      // A refresh can flush two tabs in mount order instead of edit order.
+      const request = store.get(draft.key);
+      request.onsuccess = () => {
+        if (request.result?.updatedAt > draft.updatedAt) return done(undefined);
+        store.put(draft);
+        const all = store.getAll();
+        all.onsuccess = () => {
+          for (const key of prune(all.result as EditorDraft[], draft.updatedAt)) if (key !== draft.key) store.delete(key);
+          done(undefined);
+        };
       };
     }),
     remove: (key, matches) => run<void>("readwrite", (store, done) => {
@@ -95,6 +100,8 @@ export function createMemoryDraftJournal(): EditorDraftJournal {
   return {
     read: async key => { const row = rows.get(key); return row && { ...row }; },
     write: async draft => {
+      const current = rows.get(draft.key);
+      if (current && current.updatedAt > draft.updatedAt) return;
       rows.set(draft.key, { ...draft });
       for (const key of prune([...rows.values()], draft.updatedAt)) if (key !== draft.key) rows.delete(key);
     },
@@ -135,7 +142,7 @@ export function onEditorDraftDiscard(listener: DiscardListener): () => void {
 
 /** Return false if a newer edit still needs its tab, even if the watcher
  * already delivered the restored file while Discard was pending. */
-export function forgetEditorDraft(cwd: string, path: string, confirmed = editorDraftStamp()): boolean {
+export function forgetEditorDraft(cwd: string, path: string, confirmed: number): boolean {
   let retired = true;
   for (const discard of discardListeners) {
     if (!discard(cwd, path, confirmed)) retired = false;

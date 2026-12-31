@@ -10,7 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { SourceEditor } from "../source-editor";
-import { createMemoryDraftJournal, editorDraftKey, forgetEditorDraft, setEditorDraftJournalForTests, type EditorDraftJournal } from "../draft-journal";
+import { createMemoryDraftJournal, editorDraftKey, editorDraftStamp, forgetEditorDraft, setEditorDraftJournalForTests, type EditorDraftJournal } from "../draft-journal";
 import { isWorkbenchEditorDirty, markWorkbenchEditorClosing, resetWorkbenchEditorDirtyForTests } from "../editor-state";
 import type { FileEditorControls } from "../file-editor-options";
 
@@ -157,21 +157,29 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     expect(await journal.read(key())).toMatchObject({ draft: "changed old new", base: "changed" });
   });
 
-  it("does not erase a sibling tab's newer recovery entry on draft discard", async () => {
+  it.each([false, true])("keeps the sibling tab's newer recovery entry on discard (outside changes %s)", async outside => {
     const tabs: FileEditorControls[] = [];
-    await act(async () => root.render(["first", "second"].map((editorId, i) => createElement(SourceEditor, {
-      key: editorId, editorId, cwd, path: "file.ts", content: "base", review: {} as never,
+    const render = (content: string) => act(async () => root.render(["first", "second"].map((editorId, i) => createElement(SourceEditor, {
+      key: editorId, editorId, cwd, path: "file.ts", content, review: {} as never,
       onControlsChange: value => { if (value) tabs[i] = value; },
     }))));
+    await render("base");
     const views = Array.from(host.querySelectorAll<HTMLElement>(".cm-content"), el => EditorView.findFromDOM(el)!);
-    insert(views[0]!, " first");
-    await settle();
     insert(views[1]!, " second");
     await settle();
-    act(() => tabs[0]!.discard());
+    insert(views[0]!, " first");
+    await settle();
+    if (outside) {
+      // Both flush again in mount order, with the older edit last.
+      await render("outside");
+      await settle();
+      await render("outside again");
+      await settle();
+    }
+    act(() => tabs[1]!.discard());
     await settle();
     await close();
-    expect(await journal.read(key())).toMatchObject({ draft: "base second" });
+    expect(await journal.read(key())).toMatchObject({ base: "base", draft: "base first" });
   });
 
   it.each([false, true])("keeps ordinary edits across an outside change with autosave %s", async autoSave => {
@@ -298,7 +306,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     views.forEach((view, i) => insert(view, String(i)));
     await render("restored");
     expect(views.map(view => view.state.doc.toString())).toEqual(["base0", "base1"]);
-    act(() => forgetEditorDraft(cwd, "file.ts"));
+    act(() => forgetEditorDraft(cwd, "file.ts", editorDraftStamp()));
     expect(views.map(view => view.state.doc.toString())).toEqual(["restored", "restored"]);
     expect(isWorkbenchEditorDirty()).toBe(false);
     await close();
@@ -379,7 +387,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     const view = await open("local change");
     insert(view, " edit");
     await settle();
-    act(() => forgetEditorDraft(cwd, "file.ts"));
+    act(() => forgetEditorDraft(cwd, "file.ts", editorDraftStamp()));
     await open("committed");
     expect(view.state.doc.toString()).toBe("committed");
     await close();

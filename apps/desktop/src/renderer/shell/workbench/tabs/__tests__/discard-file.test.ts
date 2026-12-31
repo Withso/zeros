@@ -76,6 +76,13 @@ describe("planDiscard", () => {
     });
   });
 
+  it("restores a staged deletion even when the recreated path also appears untracked", () => {
+    const recreated = status({ staged: [{ path: "file.ts", status: "deleted" }], untracked: ["file.ts"] });
+    expect(planDiscard(recreated, "file.ts")).toEqual({
+      operation: "discard", outcome: "reverted", isNewFile: false,
+    });
+  });
+
   it("closes a rename destination because revert restores the old path", () => {
     expect(
       planDiscard(
@@ -123,6 +130,18 @@ describe("planDiscard", () => {
     expect(gitMocks.gitUnstage.mock.invocationCallOrder[0]).toBeLessThan(
       gitMocks.gitClean.mock.invocationCallOrder[0],
     );
+  });
+
+  it("keeps the draft when an older cloud worker leaves the change staged", async () => {
+    const staged = status({ staged: [{ path: "file.ts", status: "modified" }] });
+    const options = { cwd: "cloud://organization/a" };
+    gitMocks.gitStatus.mockResolvedValue(staged);
+    await expect(discardPath("workspace", "file.ts", options)).rejects.toThrow(/staged/i);
+    expect(gitMocks.forgetEditorDraft).not.toHaveBeenCalled();
+
+    gitMocks.gitStatus.mockResolvedValueOnce(staged).mockResolvedValueOnce(status());
+    await expect(discardPath("workspace", "file.ts", options)).resolves.toBe("reverted");
+    expect(gitMocks.forgetEditorDraft).toHaveBeenCalledExactlyOnceWith(options.cwd, "file.ts", 42);
   });
 
   it("restores both sides of a real staged rename", async () => {

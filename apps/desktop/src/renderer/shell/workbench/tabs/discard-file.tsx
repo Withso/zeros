@@ -24,6 +24,7 @@ import {
   gitUnstage,
   type StatusResult,
 } from "@/renderer/platform/git";
+import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
 import { editorDraftStamp, forgetEditorDraft } from "./code-editor/draft-journal";
 
 function baseName(p: string): string {
@@ -50,13 +51,12 @@ export function planDiscard(
    * the original path deleted in the index/worktree. */
   restorePaths?: string[];
 } {
-  if (status.untracked.includes(path)) {
+  const staged = status.staged.find(file => file.path === path);
+  if (!staged && status.untracked.includes(path)) {
     return { operation: "clean", outcome: "removed", isNewFile: true };
   }
 
-  const change = [...status.staged, ...status.unstaged].find(
-    (file) => file.path === path,
-  );
+  const change = staged ?? status.unstaged.find(file => file.path === path);
   // A staged add (or intent-to-add reported on the unstaged side) has no HEAD
   // version. Remove its index entry before cleaning the resulting untracked
   // path. `status:"added"` here is HEAD-relative, unlike the Changes list's
@@ -116,12 +116,19 @@ async function performDiscard(
       await gitUnstage({ workspaceId, paths: [path] });
       await gitClean({ workspaceId, paths: [path] });
       break;
-    case "discard":
-      await gitDiscard({
-        workspaceId,
-        paths: plan.restorePaths ?? [path],
-      });
+    case "discard": {
+      const paths = plan.restorePaths ?? [path];
+      await gitDiscard({ workspaceId, paths });
+      // Older workers restore from the index and report success even when
+      // the staged change remains. Keep the draft until Git confirms removal.
+      if (isCloudWorkspace(cwd) && status.staged.some(file => file.path === path)) {
+        const after = await gitStatus(workspaceId, { paths, includeTracking: false });
+        if (after.staged.some(file => paths.includes(file.path))) {
+          throw new Error("The file still has staged changes.");
+        }
+      }
       break;
+    }
   }
   for (const file of plan.restorePaths ?? []) {
     if (file !== path) forgetEditorDraft(cwd, file, confirmed);
