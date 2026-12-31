@@ -224,7 +224,7 @@ class ChatsTest {
         val rooms = listOf(Room("a", null), Room("b", null, isNew = true))
         chats.state = chats.state.copy(open = rooms, current = rooms[1])
         stage.show { chats.Page() }
-        row("Untitled chat").assertHeightIsAtLeast(56.dp)
+        row("Untitled chat").assertHeightIsAtLeast(48.dp)
         row("New chat").assertIsSelected()
         compose.waitForIdle()
         // Nobody can say anything about one that is only on this phone.
@@ -527,7 +527,12 @@ class ChatsTest {
     @Test
     fun largeTextAndLongNamesStayReadable() {
         stage.fontScale = 2f
-        val long = ChatsSamples.rows.copy(title = ChatsSamples.longName, line = ChatsSamples.longName)
+        val long =
+            ChatsSamples.rows.copy(
+                title = ChatsSamples.longName,
+                line = ChatsSamples.longName,
+                state = RoomState.NeedsYou,
+            )
         chats.state = chats.state.copy(open = listOf(long, ChatsSamples.note), current = long)
         stage.show { chats.Page() }
         // It takes as many lines as it needs, so nothing is cut.

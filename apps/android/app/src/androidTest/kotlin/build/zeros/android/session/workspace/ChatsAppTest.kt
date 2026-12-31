@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -245,7 +246,7 @@ class ChatsAppTest {
     }
 
     @Test
-    fun allChatsLeadToEach() {
+    fun workingAndFinishedChatsShowTheirStates() {
         open()
         openAllChats()
         waitFor(note.title)
@@ -274,18 +275,23 @@ class ChatsAppTest {
         app.cloud.status(snapshots, LiveState.Waiting)
         waitForState(rows, "On screen, Working")
         app.cloud.status(easing, LiveState.Working)
-        waitForState(easing, "Working")
+        app.waitUntil { compose.onNode(hasText(easing.title) and hasStateDescription("Working")).isDisplayed() }
         app.cloud.status(easing, LiveState.Idle)
-        waitForState(easing, "Done")
-        waitForState(snapshots, "Needs input")
+        app.waitUntil { compose.onNode(hasText(easing.title) and hasStateDescription("Done")).isDisplayed() }
+        app.waitUntil { compose.onNode(hasText(snapshots.title) and hasStateDescription("Needs input")).isDisplayed() }
         waitFor("Which screen first?")
         save("all")
         text(LAST_OF_NOTE).assertDoesNotExist()
         compose.runOnIdle { app.fontScale = 2f }
         save("all-large")
-        app.cloud.status(rows, LiveState.Idle)
-        app.cloud.status(snapshots, LiveState.Idle)
-        compose.runOnIdle { app.fontScale = build.zeros.android.SMALL_TEXT }
+    }
+
+    @Test
+    fun allChatsLeadToEach() {
+        open()
+        openAllChats()
+        waitFor(note.title)
+        text(LAST_OF_NOTE).assertDoesNotExist()
         compose.onNodeWithContentDescription("More").assertDoesNotExist()
         text(workspace.name).assertIsDisplayed()
         tap(note.title)
