@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="workspace_status">Workspace status</string>
-    <string name="status_comments_added">Added %1$d of %2$d comments to chat</string>
+    <plurals name="status_comments_added">
+        <item quantity="one">Couldn’t add the comment to chat</item>
+        <item quantity="other">Added %1$d of %2$d comments to chat</item>
+    </plurals>
     <string name="status_add_loaded">Add loaded comments to chat</string>
     <string name="status_log_partial">Partial log</string>
     <string name="status_comments_partial">Only loaded comments are shown</string>
