@@ -161,7 +161,8 @@ private fun WorkspaceDesk.SessionsPage(around: OpenWorkspace) {
 private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
     val workspace = workspace ?: return
     val pages by around.pullRequests.collectAsState()
-    val place = workspace.pullRequestPlace(visit.repository.takeIf { DeskPage.PullRequest in opened.pages })
+    val repository = visit.repository.takeIf { DeskPage.PullRequest in opened.pages }
+    val place = workspace.pullRequestPlace(repository)
     val review = place?.let { pages[it.repository.lowercase()] }
     if (place == null && visit.repository != null && DeskPage.PullRequest in opened.pages) {
         LaunchedEffect(visit.repository) { closePage() }
@@ -179,8 +180,8 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
             }
         }
     }
-    if (restoringTurnFile(around.changes, workspace)) return
-    FollowChanges(around, isPage = true, repository = visit.repository.takeIf { DeskPage.PullRequest in opened.pages })
+    if (restoringTurnFile(around.changes, workspace, repository)) return
+    FollowChanges(around, isPage = true, repository = repository)
     val current = chat
     val transcript =
         current

@@ -234,6 +234,22 @@ class PullsAppTest {
         waitFor("ActivityLead.swift")
         assertEquals(other, request?.text("repository"))
         text("This turn").assertDoesNotExist()
+        assertEquals("release", request?.text("base"))
+        tap("ActivityLead.swift")
+        waitForPart("easing: .desktop,")
+        compose.pressBack()
+        waitFor("ActivityLead.swift")
+        button("More").performClick()
+        tap("Not saved yet")
+        waitFor("2 files · +15 −6")
+        text("This turn").assertDoesNotExist()
+        request = null
+        button("More").performClick()
+        tap("Whole branch")
+        waitFor("ActivityLead.swift")
+        app.waitUntil { request != null }
+        assertEquals(other, request?.text("repository"))
+        assertEquals("release", request?.text("base"))
         compose.pressBack()
         waitFor("#413")
         compose.pressBack()
@@ -507,7 +523,7 @@ class PullsAppTest {
                     addJsonObject {
                         put("repository", running.repository)
                         put("number", 411)
-                        put("mergedAt", checkNotNull(pull.mergedAt).toEpochMilli())
+                        put("mergedAt", checkNotNull(pull.mergedAt).minusMillis(1).toEpochMilli())
                         put("headSha", pull.head)
                     }
                 }
@@ -517,7 +533,7 @@ class PullsAppTest {
         open()
         waitFor(TURN)
         letTimePass()
-        compose.onNodeWithText("Pull request #411 merged", substring = true).assertIsDisplayed()
+        text("Pull request #411 merged, $LINE").assertIsDisplayed()
     }
 
     // Looking.
