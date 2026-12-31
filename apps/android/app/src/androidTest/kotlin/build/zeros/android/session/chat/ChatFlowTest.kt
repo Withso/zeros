@@ -91,6 +91,8 @@ class ChatFlowTest {
     fun joinedSleepingTaskSurvivesAColdStart() {
         open(SampleMessages.runningTask())
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         waitFor("pnpm dev")
         app.cloud.sleep(workspace)
         waitFor("The workspace is asleep")
@@ -99,6 +101,8 @@ class ChatFlowTest {
         compose.onNodeWithText(workspace.name).performClick()
         waitFor(LAST)
         compose.mainClock.advanceTimeBy(5_000)
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         text("The workspace is asleep").assertIsDisplayed()
         compose.onNodeWithText("Start").performClick()
         app.waitUntil { app.cloud.requests.any { it.path.endsWith("/start") } }
@@ -171,6 +175,8 @@ class ChatFlowTest {
     fun sessionExtrasStartFromBackgroundWorkSendsNothing() {
         open()
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         waitFor("pnpm dev")
         app.cloud.sleep(workspace)
         waitFor("Asleep")
@@ -189,6 +195,8 @@ class ChatFlowTest {
     fun sessionExtrasAWorkspaceCanSleepWhileReadingTaskOutput() {
         open()
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready in 612 ms")))
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         waitFor("pnpm dev")
         text("pnpm dev").performClick()
         waitFor("ready in 612 ms")
@@ -286,6 +294,8 @@ class ChatFlowTest {
     fun aTaskInTheBackgroundTellsWhatItPrintsUntilItIsStopped() {
         open()
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready in 612 ms\n")))
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         waitFor("pnpm dev")
         save("041-flow")
         text("pnpm dev").performClick()

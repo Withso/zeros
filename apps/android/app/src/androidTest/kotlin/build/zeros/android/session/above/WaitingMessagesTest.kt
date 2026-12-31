@@ -3,15 +3,18 @@ package build.zeros.android.session.above
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.live.LiveState
 import org.junit.Assert.assertEquals
@@ -28,6 +31,53 @@ class WaitingMessagesTest : AboveFlow() {
     private fun largePicture(name: String) {
         compose.runOnIdle { app.fontScale = 2f }
         picture("$name-large")
+    }
+
+    @Test
+    fun oneMessageWaitsForTheAgent() {
+        open()
+        send("Check the release")
+        app.waitUntil { chat.state == LiveState.Working }
+        send("Check the labels")
+        app.closeKeyboard()
+        waitFor(hasText("1 queued"))
+        picture("queued")
+        largePicture("queued")
+    }
+
+    @Test
+    fun aDraftStaysWhenTheKeyboardHidesTheAgents() {
+        app.cloud.say(
+            chat,
+            SampleMessages.person("Review the layout", turn = "completed"),
+            SampleMessages.helping("Review", "Review the labels"),
+            SampleMessages.agent("I asked for a second opinion."),
+        )
+        open()
+        send("Check the release")
+        app.waitUntil { chat.state == LiveState.Working }
+        send("Check the labels")
+        app.closeKeyboard()
+        waitFor(hasText("1 queued"))
+        val scale = app.fontScale
+        waitFor(hasText("1 agent"))
+        picture("paired")
+        largePicture("paired")
+        compose.runOnIdle { app.fontScale = scale }
+        field.performClick().performTextInput("One more thing")
+        app.keyboard = 280.dp
+        waitUntilGone(hasText("1 agent"))
+        compose.onNodeWithText("1 queued").assertIsDisplayed()
+        picture("typing")
+        largePicture("typing")
+        compose.runOnIdle { app.fontScale = scale }
+        app.keyboard = 0.dp
+        app.closeKeyboard()
+        waitFor(hasText("1 agent"))
+        press("1 queued")
+        waitFor(hasText("Check the labels"))
+        compose.onNodeWithText("1 agent").assertDoesNotExist()
+        field.assertTextContains("One more thing")
     }
 
     @Test
@@ -52,9 +102,9 @@ class WaitingMessagesTest : AboveFlow() {
         val messages = listOf("Check the labels", "Review the icons", "Test navigation")
         messages.forEach { send(it) }
         app.closeKeyboard()
-        waitFor(hasText("3 queued messages"))
+        waitFor(hasText("3 queued"))
         compose.onNodeWithText(messages.first()).assertDoesNotExist()
-        press("3 queued messages")
+        press("3 queued")
         waitFor(hasText(messages.last()))
         picture("list")
         compose.onAllNodes(hasContentDescription("Send now")).assertCountEquals(0)
