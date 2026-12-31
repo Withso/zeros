@@ -2,7 +2,11 @@ package build.zeros.session.above
 
 import android.text.format.DateFormat
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.Modifier
@@ -10,7 +14,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
 import build.zeros.core.known
@@ -149,18 +155,19 @@ private fun WorkLostCard(
         announcement = title,
         foot = {
             val word = stringResource(R.string.above_trouble_got_it)
-            MainButton(word, { onAction(Action.Dismiss) }, Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                LineButton(word, { onAction(Action.Dismiss) }, primary = true)
+            }
         },
     ) {
-        // More to read than in any other card, so its lines stand a little further apart.
-        val style = ZerosType.small.copy(lineHeight = 22.sp)
-        CardTitle(
-            title,
-            color = ZerosColors.redText,
-            note = listOfNotNull(waiting, note).joinToString("\n"),
-            noteColor = ZerosColors.fg2,
-            noteStyle = style,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, Modifier.semantics { heading() }, ZerosColors.redText, style = AboveType.strongLine)
+            Text(
+                listOfNotNull(waiting, note).joinToString("\n"),
+                color = ZerosColors.fg2,
+                style = ZerosType.small,
+            )
+        }
     }
 }
 

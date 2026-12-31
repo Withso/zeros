@@ -47,6 +47,38 @@ class RecoveryFlowTest : AboveFlow() {
 
     private fun save(name: String) = Screenshots.save(compose.pictureWithDialogs(), "session-$name")
 
+    private fun card(name: String) {
+        val scale = app.fontScale
+        compose.mainClock.advanceTimeBy(600)
+        Screenshots.save(compose.pictureWithDialogs(), "card-$name")
+        compose.runOnIdle { app.fontScale = 2f }
+        compose.mainClock.advanceTimeBy(600)
+        Screenshots.save(compose.pictureWithDialogs(), "card-$name-large")
+        compose.runOnIdle { app.fontScale = scale }
+    }
+
+    @Test
+    fun continueWhenTheLimitResets() {
+        limit()
+        waitFor(hasText("Continue then"))
+        card("limit")
+        press("Continue then")
+        waitFor(hasText("Continue then") and isSelected())
+    }
+
+    @Test
+    fun anUnexplainedFailureOffersARetry() {
+        val first = SampleMessages.person("Check the list", "check", "failed")
+        app.cloud.say(chat, first)
+        open()
+        waitFor(hasText("The agent stopped"))
+        compose.onNodeWithText("Something went wrong").assertIsDisplayed()
+        card("stopped")
+        press("Try again")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals(1, prompts.size)
+    }
+
     @Test
     fun aLaterReceiptWithoutHistoryDisarmsContinueThen() {
         limit()
@@ -454,6 +486,7 @@ class RecoveryFlowTest : AboveFlow() {
         open()
         waitFor(hasText(title))
         save("126")
+        card("sign-in")
         press("Close")
         waitUntilGone(hasText(title))
         app.cloud.say(
