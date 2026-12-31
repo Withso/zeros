@@ -260,7 +260,11 @@ class PullsTest {
         answer = CheckLog.Lines(emptyList())
         text("Simulator UI").performClick()
         text("No output").assertIsDisplayed()
-        assertEquals(List(3) { "log Simulator UI" }, takeCalls())
+        text("Simulator UI").performClick()
+        answer = CheckLog.Lines(listOf(CheckLogLine("end")), truncated = true)
+        text("Simulator UI").performClick()
+        text("Partial log").assertIsDisplayed()
+        assertEquals(List(4) { "log Simulator UI" }, takeCalls())
     }
 
     @Test

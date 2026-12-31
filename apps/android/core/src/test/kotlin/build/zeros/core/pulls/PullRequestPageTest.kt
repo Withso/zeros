@@ -690,6 +690,9 @@ class PullRequestPageTest {
             github.refuse("gh.prCheckLog", 403, "github_cloud_access_denied")
             assertEquals(CheckLog.Missed, page.log(tests))
             assertEquals(PullRequestFailure.NoAccess, page.state.value.failure)
+            val denied = github.asked.size
+            assertEquals(CheckLog.Missed, page.log(tests))
+            assertEquals(denied, github.asked.size)
         }
 
     @Test
