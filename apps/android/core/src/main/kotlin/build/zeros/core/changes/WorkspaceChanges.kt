@@ -7,6 +7,7 @@ import build.zeros.core.chat.Transcript
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
 import build.zeros.core.pulls.MergeRecord
+import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.SessionRights
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -219,6 +220,7 @@ public class WorkspaceChanges(
     private var records = emptyList<MergeRecord>()
     private var fromReview = false
     private var newWork: Pair<Comparison, ChangedFiles>? = null
+    private var newWorkFailure: CloudFailure? = null
     private val showingNewWork get() = fromReview && comparison == Comparison.WholeBranch && hasNewWork
     private var hasNewWork = false
     private var afterMerge = currentMerge()
@@ -494,6 +496,7 @@ public class WorkspaceChanges(
     public suspend fun giveFix(
         expected: Checkout,
         viewerId: String,
+        reviewNumber: Int,
         prepare: suspend () -> AgentJob?,
         send: suspend (AgentJob) -> Boolean,
     ) {
@@ -502,10 +505,16 @@ public class WorkspaceChanges(
         try {
             val owner = workspace.value
 
-            fun accepts(current: Workspace): Boolean =
-                current.id == owner.id && current.organizationId == owner.organizationId &&
+            fun accepts(current: Workspace): Boolean {
+                val report = current.pullRequestPlace(expected.repository)?.known
+                if (report != null && (report.number != reviewNumber || report.state !in setOf("ready", "open"))) {
+                    return false
+                }
+                if (report == null && owner.pullRequestPlace(expected.repository)?.known != null) return false
+                return current.id == owner.id && current.organizationId == owner.organizationId &&
                     current.checkoutFor(expected.repository) == expected && !isWorking.value &&
                     SessionRights.of(current, viewerId).mayWrite
+            }
             val request = if (accepts(owner)) prepare() else null
             val refreshed =
                 if (request != null) {
@@ -578,6 +587,7 @@ public class WorkspaceChanges(
         if (!isSame) {
             generation++
             hasNewWork = false
+            newWorkFailure = null
             newWork = null
             hasChanges = null
         }
@@ -647,18 +657,20 @@ public class WorkspaceChanges(
         }
         val merged = afterMerge
         if (merged != null) {
-            hasNewWork =
-                try {
-                    git.hasWorkAfter(merged.head, baseBranch)
-                } catch (_: CloudFailure) {
-                    false
-                }
-            newWork =
-                try {
-                    if (hasNewWork && merged.head != null) git.newWorkFiles(merged.head) else null
-                } catch (_: CloudFailure) {
-                    null
-                }
+            try {
+                hasNewWork = git.hasWorkAfter(merged.head, baseBranch)
+                // Never substitute the ordinary branch diff for work after a squash.
+                newWork =
+                    if (hasNewWork) {
+                        merged.head?.let { git.newWorkFiles(it) }
+                            ?: throw CloudFailure(CloudFailure.Reason.Unreadable)
+                    } else {
+                        null
+                    }
+                newWorkFailure = null
+            } catch (failure: CloudFailure) {
+                newWorkFailure = failure
+            }
         } else if (asked != Comparison.WholeBranch && mayOffer(hasChanges = true)) {
             // Without an answer the button stays as it was.
             hasChanges =
@@ -764,7 +776,7 @@ public class WorkspaceChanges(
             wakefulness = sleep.state.value,
             files = files,
             isLoading = comparison != Comparison.ThisTurn && reading?.isActive == true,
-            failure = failures[comparison],
+            failure = if (showingNewWork) newWorkFailure else failures[comparison],
             opensFiles = hasGit,
             file = file?.let { open(it, (fileTurn?.files ?: files)?.files.orEmpty()) },
             offersPullRequest = mayOffer(hasChanges),
