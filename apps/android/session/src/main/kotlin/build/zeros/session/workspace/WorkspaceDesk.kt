@@ -326,7 +326,9 @@ public class WorkspaceDesk internal constructor(
         return true
     }
 
-    public fun openPullRequest(): Unit = openPullRequestFor(null)
+    public fun openWorkspaceStatus(): Unit = openPullRequestFor(null)
+
+    public fun openPullRequest(): Unit = openWorkspaceStatus()
 
     internal fun openPullRequestFor(
         repository: String?,
@@ -384,6 +386,10 @@ public class WorkspaceDesk internal constructor(
 
     internal fun closePage() {
         if (opened.pages.lastOrNull() == DeskPage.PullRequest) visit.clear()
+        if (visit.filesFromOverview) {
+            visit.repository = null
+            visit.filesFromOverview = false
+        }
         opened.pages = opened.pages.dropLast(1)
     }
 
@@ -448,21 +454,23 @@ public class WorkspaceDesk internal constructor(
 
     /** Null where nothing can be sent. */
     internal val createPullRequest: (() -> Unit)?
-        get() {
-            val send = requests.send ?: return null
-            val around = around ?: return null
-            return {
-                // The server takes a while, and the person can be somewhere else by then.
-                val asked = sessions.current
-                val checkout = around.changes.state.value.checkout
-                around.carryOut {
-                    if (checkout == null) return@carryOut
-                    around.changes.createPullRequest(checkout) { job ->
-                        send(agentSession(asked?.let { sessions.room(it.id) }), job)
-                    }
+        get() = around?.changes?.let(::createFor)
+
+    internal fun createFor(reader: build.zeros.core.changes.WorkspaceChanges): (() -> Unit)? {
+        val send = requests.send ?: return null
+        val around = around ?: return null
+        return {
+            // The server takes a while, and the person can be somewhere else by then.
+            val asked = sessions.current
+            val checkout = reader.state.value.checkout
+            around.carryOut {
+                if (checkout == null) return@carryOut
+                reader.createPullRequest(checkout) { job ->
+                    send(agentSession(asked?.let { sessions.room(it.id) }), job)
                 }
             }
         }
+    }
 
     internal fun give(job: suspend (OpenWorkspace) -> AgentJob) {
         val around = around ?: return
@@ -475,7 +483,11 @@ public class WorkspaceDesk internal constructor(
     /** Shows what became of a job. The phone can have been turned since the person asked for it. */
     internal fun tell(outcome: JobOutcome) {
         around?.changes?.forgetOutcome()
-        if (outcome.createsPullRequest && DeskPage.Changes in opened.pages) closeAll()
+        if (outcome.createsPullRequest &&
+            opened.pages.any { it == DeskPage.Changes || it == DeskPage.PullRequest }
+        ) {
+            closeAll()
+        }
         if (!outcome.isGiven) notices.say(SessionNotice.NotGiven)
     }
 

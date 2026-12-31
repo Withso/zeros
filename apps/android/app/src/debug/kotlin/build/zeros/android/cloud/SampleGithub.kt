@@ -95,6 +95,11 @@ internal class SampleGithub(
     }
 
     /** The pull request of [workspace], which has to have one. */
+    fun remove(workspace: SampleWorkspace) {
+        pulls.remove(workspace.key())
+        workspace.fields["github"] = JsonNull
+    }
+
     fun of(workspace: SampleWorkspace): SamplePull = pulls.getValue(workspace.key())
 
     /** The branch of [workspace] has [pull] from now on, and the workspace knows it. */
@@ -393,7 +398,7 @@ internal class SamplePull(
         private set
 
     val isReady: Boolean get() =
-        mergedAt == null && !hasConflicts &&
+        mergedAt == null && !draft && !closed && !hasConflicts &&
             checks.all { it.name in optional || it.conclusion == "success" } &&
             reviews.filter { it.kind == "review" && it.state != "commented" }.associateBy { it.author }.values.none {
                 it.state ==
@@ -410,6 +415,10 @@ internal class SamplePull(
     }
 
     /** The check ends after [time]. */
+    fun skip(name: String) {
+        end(name, Duration.ZERO, "skipped")
+    }
+
     fun pass(
         name: String,
         time: Duration,

@@ -55,12 +55,15 @@ internal class PullVisit {
     class Notice(
         /** Null for the field's own plural about what didn't fit. */
         @StringRes val label: Int?,
+        val left: Int = 1,
     )
 
     val reading = CommentReading()
     var notice by mutableStateOf<Notice?>(null)
     var target by mutableStateOf<CommentLink?>(null)
     var repository: String? by mutableStateOf(null)
+    var filesFromOverview by mutableStateOf(false)
+    var fromOverview by mutableStateOf(false)
     var chatId: String? = null
     var chosenWorkspace: String? = null
 
@@ -70,6 +73,9 @@ internal class PullVisit {
     }
 
     fun clear() {
+        fromOverview = false
+        filesFromOverview = false
+        repository = null
         reading.close()
         notice = null
         target = null
@@ -84,6 +90,8 @@ internal class PullVisit {
                     val link = visit.target ?: visit.reading.link
                     mapOf(
                         "page" to visit.repository,
+                        "overview" to visit.fromOverview,
+                        "files" to visit.filesFromOverview,
                         "attached" to link?.attached,
                         "chat" to visit.chatId,
                         "workspace" to visit.chosenWorkspace,
@@ -95,6 +103,8 @@ internal class PullVisit {
                 },
                 restore = { saved ->
                     PullVisit().apply {
+                        filesFromOverview = saved["files"] == true
+                        fromOverview = saved["overview"] == true
                         repository = saved["page"] as String?
                         chatId = saved["chat"] as String?
                         chosenWorkspace = saved["workspace"] as String?
@@ -118,8 +128,9 @@ internal class PullVisit {
 public class PullCommentActions internal constructor(
     private val desk: WorkspaceDesk,
 ) {
-    private var choosing by mutableStateOf<PullComment?>(null)
+    private var choosing by mutableStateOf<List<PullComment>?>(null)
 
+    internal val opensComment get() = desk.visit.target != null
     internal val reading get() = desk.visit.reading
     internal val canAdd: Boolean get() = desk.rights?.mayWrite == true && desk.requests.attach != null
 
@@ -137,8 +148,10 @@ public class PullCommentActions internal constructor(
         desk.visit.notice = PullVisit.Notice(label)
     }
 
-    internal fun add(
-        comment: PullComment,
+    internal fun add(comment: PullComment) = addAll(listOf(comment))
+
+    internal fun addAll(
+        items: List<PullComment>,
         picked: ChatAddress? = null,
     ) {
         if (!canAdd) return
@@ -157,15 +170,16 @@ public class PullCommentActions internal constructor(
                 }
         val sessions = rooms?.state?.value
         if (!writable || chat == null || rooms == null || sessions?.room(chat.chatId)?.isClosed != false) {
-            choosing = comment
+            choosing = items
             return
         }
-        val added = desk.requests.attach?.invoke(chat, comment.tile()) ?: return
+        val attach = desk.requests.attach ?: return
+        val left = items.count { !attach(chat, it.tile()) }
         visit.chatId = chat.chatId
         visit.chosenWorkspace = chat.workspace.workspaceId
         if (sessions.current?.id != chat.chatId) rooms.show(chat.chatId)
         choosing = null
-        visit.notice = PullVisit.Notice(R.string.workspace_pull_added.takeIf { added })
+        visit.notice = PullVisit.Notice(R.string.workspace_pull_added.takeIf { left == 0 }, left)
     }
 
     private suspend fun reopen(
@@ -238,7 +252,7 @@ public class PullCommentActions internal constructor(
                     if (shown.label != null) {
                         stringResource(shown.label)
                     } else {
-                        pluralStringResource(ComposerR.plurals.composer_left_out, 1, 1)
+                        pluralStringResource(ComposerR.plurals.composer_left_out, shown.left, shown.left)
                     },
                 )
             }
@@ -258,10 +272,18 @@ public class PullCommentActions internal constructor(
                     }
                 Box(Modifier.fillMaxSize().pointerInput(Unit) {}) {
                     ShareScreen(
-                        shared = SharedLook(text = comment.preview.joinToString("") { it.text }.withShortWords()),
+                        shared =
+                            SharedLook(
+                                text =
+                                    comment
+                                        .first()
+                                        .preview
+                                        .joinToString("") { it.text }
+                                        .withShortWords(),
+                            ),
                         chats = ShareChats(groups, choices.hasFailed, choices.isBusy),
                         onClose = close,
-                        onPick = { add(comment, it) },
+                        onPick = { addAll(comment, it) },
                         onSearch = picker::search,
                         onTryAgain = picker::again,
                     )
