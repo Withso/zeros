@@ -8,7 +8,7 @@ import { remoteGithubSigned } from "@zeros/protocol/remote-github";
 import { nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
 import { HostGithubAccess, pullRequestDigest } from "../../../src/engine/host/github-access";
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
@@ -23,6 +23,8 @@ import {
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { RemoteHostBridge, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { RemoteNotices, type RemoteNotice } from "../notices";
+import { OverdueList } from "../reconnect-list";
+import { forgetSaved } from "../workspace-storage";
 import { SavedHistory } from "../saved-history";
 import { randomUUID } from "node:crypto";
 import type { HandoutDraft, HandoutFrame } from "../../../shared/agent-handout";
@@ -63,6 +65,7 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
 }
 
 async function connected(options: {
+  fixedDirectoryClock?: boolean;
   timeoutMs?: number; expiresIn?: number; shared?: "enrolled" | "unenrolled"; registrations?: ConstructorParameters<typeof RemoteHostsService>[0]["registrations"];
   handouts?: (service: () => RemoteHostsService, now: () => number) => HandoutCarrier;
   github?: ConstructorParameters<typeof RemoteHostsService>[0]["github"];
@@ -85,7 +88,11 @@ async function connected(options: {
       execFileSync("git", ["init", "-q", repo]);
       new HostRepositories(deps.db, { profileRoot: dir, desktopRoots: [] }).approve("web", repo);
       const plane = await enroll(deps.db, { ...deps.identity, hostKey: deps.signer.publicKey }, []);
-      const directory = HostDirectory.open(deps)!;
+      // Match the app's frozen clock when a test compares deadlines a few milliseconds apart.
+      const at = Date.now();
+      const directory = HostDirectory.open(options.fixedDirectoryClock
+        ? { ...deps, clock: { wall: () => at, awake: () => 0 } }
+        : deps)!;
       register = async (controllerKey, caps, { project, ...machine } = {}) => {
         plane.publish({ machine: { ...plane.facts.machine, ...machine }, members: controllerKey === null ? [] : [{
           accountId: identity.account, name: "Arun", role: "member", trusted: true, fullTerminal: false, git: null,
@@ -502,10 +509,116 @@ describe("chats kept on this device", () => {
     expect(await world.read()).toEqual({ ok: true, result: page });
   });
 
+  it.each([true, false])("explains the host limit on a cold start with the deadline already passed (%s)", async passed => {
+    const told = vi.spyOn(SavedHistory.prototype, "access");
+    onTestFinished(() => told.mockRestore());
+    const world = await kept({ fixedDirectoryClock: true, shared: "enrolled" }), { service, h, chat } = world;
+    expect(await world.save()).toEqual({ ok: true });
+    const end = h.clock.now + told.mock.lastCall![1].expiresInMs!;
+    world.away.on = true;
+    await disconnect(world);
+    service.contentsEnded(OWNER.contents);
+    h.clock.now = passed ? end : end - 20;
+    const { restarted, events } = await restart(world, uuid(34));
+    expect(restarted.hosts(OWNER).hosts[0]?.expired).toBe(passed ? true : undefined);
+    h.clock.now = end;
+    await until(() => !!events.filter(e => e.kind === "hosts").at(-1)?.hosts[0]?.expired, "the offline deadline");
+    expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
+    expect(await restarted.savedHistory(OWNER, chat)).toEqual({ ok: false, reason: "not-available" });
+    world.away.on = false;
+    await world.update(permissions, allowed);
+    expect(await restarted.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(restarted.hosts(OWNER).hosts[0]).not.toHaveProperty("expired");
+  });
+
+  it("keeps the later host deadline without extending an older page, even after a clock change", async () => {
+    const world = await kept(), { c, h, service, chat } = world;
+    const alias = c.store.get(HOST)!.pairingAlias, savedAt = h.clock.now, first = c.controller.overdue.until(alias)!;
+    expect(await world.save()).toEqual({ ok: true });
+    // The computer answers again, but the page on disk could not be renewed.
+    const cache = c.controller.openHistoryCache()!;
+    const open = vi.spyOn(c.controller, "openHistoryCache").mockReturnValue(cache);
+    const renew = vi.spyOn(cache, "renew").mockResolvedValue(undefined);
+    onTestFinished(() => { open.mockRestore(); renew.mockRestore(); });
+    h.clock.now += 6 * 60_000;
+    await world.update(permissions, allowed);
+    world.tell();
+    await until(() => !!renew.mock.calls.length, "the later answer");
+    expect(c.controller.overdue.until(alias)).toBeGreaterThan(first);
+    await disconnect(world);
+    service.contentsEnded(OWNER.contents);
+    // An earlier restart could still list the old page, but it cannot set the host's deadline.
+    h.clock.now = first - 1;
+    const { restarted: before } = await restart(world, uuid(34));
+    expect(await before.savedChats(OWNER)).toMatchObject({ result: { chats: [{ chatId: chat.chatId }] } });
+    h.clock.now = first + 1;
+    expect(before.hosts(OWNER).hosts[0]).not.toHaveProperty("expired");
+    before.contentsEnded(OWNER.contents);
+    const { restarted } = await restart(world, uuid(34));
+    for (const now of [first + 1, savedAt - 1]) {
+      h.clock.now = now;
+      expect(restarted.hosts(OWNER).hosts[0]).not.toHaveProperty("expired");
+      expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
+      expect(await restarted.savedHistory(OWNER, chat)).toEqual({ ok: false, reason: "not-available" });
+    }
+    expect(files(world)).toHaveLength(1);
+  });
+
+  it.each(["missing", "damaged"])("stays offline with a %s host deadline and keeps the expired page closed", async state => {
+    const world = await kept(), { c, h, service, chat } = world;
+    await world.save();
+    await disconnect(world);
+    service.contentsEnded(OWNER.contents);
+    const file = join(c.profile.root, "host-limits.json");
+    if (state === "missing") rmSync(file);
+    else writeFileSync(file, "[");
+    h.clock.now += 86_400_000;
+    const { restarted } = await restart(world, uuid(34));
+    expect(restarted.hosts(OWNER).hosts[0]).not.toHaveProperty("expired");
+    expect(await restarted.savedHistory(OWNER, chat)).toEqual({ ok: false, reason: "not-available" });
+    expect(files(world)).toHaveLength(1);
+  });
+
+  it.each(["forget", "sign out"])("drops the host deadline on %s", async action => {
+    const world = await kept(), { c, service } = world;
+    const alias = c.store.get(HOST)!.pairingAlias;
+    await disconnect(world);
+    expect(new OverdueList(c.profile.root).until(alias)).toBeDefined();
+    world.h.clock.now += 86_400_000;
+    await service.savedChats(OWNER);
+    expect(service.hosts(OWNER).hosts[0]?.expired).toBe(true);
+    if (action === "forget") {
+      expect(service.forget(OWNER, HOST)).toEqual({ ok: true });
+      await pairWithHarness(world.h, c, { web: permissions });
+      expect(c.store.get(HOST)!.pairingAlias).not.toBe(alias);
+      expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("expired");
+    } else {
+      service.contentsEnded(OWNER.contents);
+      forgetSaved(c.profile.root, uuid(34));
+      const { restarted } = await restart(world, uuid(34));
+      expect(restarted.hosts(OWNER).hosts[0]).not.toHaveProperty("expired");
+    }
+    expect(new OverdueList(c.profile.root).until(alias)).toBeUndefined();
+  });
+
+  it("drops the host deadline when the computer answers as a personal one", async () => {
+    const world = await kept(), { c } = world;
+    const alias = c.store.get(HOST)!.pairingAlias;
+    expect(c.controller.overdue.until(alias)).toBeDefined();
+    const frame = HostDirectory.prototype.frame;
+    const own = vi.spyOn(HostDirectory.prototype, "frame").mockImplementation(function (this: HostDirectory, ...args) {
+      return { ...frame.apply(this, args), machine: { kind: "personal", offlineHistory: "allowed" } };
+    });
+    onTestFinished(() => own.mockRestore());
+    world.tell();
+    await until(() => c.controller.overdue.until(alias) === undefined, "the personal computer");
+    expect(new OverdueList(c.profile.root).until(alias)).toBeUndefined();
+  });
+
   it("says when a computer's limit passed, also after a restart, and takes it back when the computer answers", async () => {
     const told = vi.spyOn(SavedHistory.prototype, "access");
     onTestFinished(() => told.mockRestore());
-    const world = await kept({ shared: "enrolled", registrations: registrations() }), { service, h, emitted } = world;
+    const world = await kept({ fixedDirectoryClock: true, shared: "enrolled", registrations: registrations() }), { service, h, emitted } = world;
     const expired = (events: RemoteHostsEvent[]) => events.filter(event => event.kind === "hosts").at(-1)?.hosts[0]?.expired;
     await world.save();
     service.disconnect(OWNER, HOST);
@@ -755,9 +868,11 @@ describe("chats kept on this device", () => {
       expect((await shown(service)).hosts[0]!.workspaces).toHaveLength(1);
       expect(service.hosts(OWNER).hosts[0]).toMatchObject({ expired: true });
       expect(await service.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
-      // Also what a restart finds.
+      // Only names were renewed. The host's own limit still passed while offline.
       const { restarted } = await restart(world, uuid(34));
       expect((await shown(restarted)).hosts[0]!.workspaces).toHaveLength(1);
+      expect(restarted.hosts(OWNER).hosts[0]).toMatchObject({ expired: true });
+      expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
       h.clock.now += 86_400_000;
       expect(await shown(restarted)).toEqual({ hosts: [] });
     });

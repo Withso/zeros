@@ -8,7 +8,7 @@ export function fakeReconnects(...listed: string[]): Pick<ReconnectList, "aliase
   return { aliases: () => [...kept], set: (alias, on) => { if (on) kept.add(alias); else kept.delete(alias); } };
 }
 
-export const fakeOverdue = (): Pick<OverdueList, "has" | "set"> => ({ has: () => false, set: () => {} });
+export const fakeOverdue = (): Pick<OverdueList, "has" | "set" | "until" | "answered"> => ({ has: () => false, set: () => {}, until: () => undefined, answered: () => {} });
 
 /**
  * A paired host record for tests whose controller is a stand-in: the fields

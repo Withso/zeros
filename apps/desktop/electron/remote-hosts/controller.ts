@@ -1199,6 +1199,7 @@ export class RemoteHostController {
    * pair, abandon or forget: its record is gone, so nothing else names it.
    */
   private removePairingFiles(alias: string): void {
+    this.overdue.answered(alias, undefined);
     let failed = false;
     try {
       forgetSshHostPin(this.deps.profile.pins, alias);
