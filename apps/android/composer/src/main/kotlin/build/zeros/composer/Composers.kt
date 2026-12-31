@@ -218,15 +218,15 @@ public class Composers(
     ): Unit = choices.keep(chat.lowercase(), choice)
 
     /** The last spoken words or a file can arrive after the person goes back. */
-    public fun discardEmpty(composer: Composer) {
+    private fun discardEmpty(composer: Composer) {
         val chat = composer.chat
         scope.launch {
             composer.dictation.state.first { it is DictationState.Off }
             awaitImports(chat)
             val draft = drafts[chat]
-            if (draft.isEmpty && draft.revision == null) {
+            if (draft.isEmpty && draft.revision == null && shown.none { it.chat == chat }) {
                 choices.sent(chat.lowercase())
-                if (draft.handoff != null) drafts.change(chat) { Draft() }
+                drafts.change(chat) { Draft() }
             }
         }
     }
@@ -280,6 +280,7 @@ public class Composers(
     ) {
         shown -= composer
         composer.leave(isRebuilt)
+        if (!isRebuilt && drafts[composer.chat].newChatFrom != null) discardEmpty(composer)
         if (isRebuilt) {
             val state = composer.state
             val reference = state.over as? Over.Reference

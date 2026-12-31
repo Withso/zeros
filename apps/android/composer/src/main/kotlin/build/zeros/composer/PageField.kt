@@ -22,8 +22,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.intake.DropArea
+import build.zeros.composer.over.AddableChats
 import build.zeros.composer.voice.Dictation
 import build.zeros.core.composer.AgentNames
+import build.zeros.core.composer.Suggestion
+import build.zeros.core.composer.SuggestionList
+import build.zeros.core.composer.typedAt
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosMenuAnchor
 import build.zeros.design.ZerosType
@@ -35,7 +39,7 @@ public interface PageField : ComposerActions {
     public val dictation: Dictation
     public val locked: Boolean
     public val isCovered: Boolean
-        get() = state.isCovered || (state.over as? Over.Photos)?.isWhole == true
+        get() = state.isCovered
 
     @Composable
     public fun DropTarget(content: @Composable () -> Unit) {
@@ -52,6 +56,14 @@ internal class FirstMessage(
     override val dictation get() = composer.dictation
     override val locked get() = false
 
+    override fun pick(row: Suggestion) {
+        if (isCovered) return
+        val menu = composer.look.value.list ?: return
+        val rows = menu.list as? SuggestionList.Rows ?: return
+        val edited = state.words.edited
+        if (menu.typed == edited.words.typedAt(edited.start) && row in rows.rows) composer.pick(row)
+    }
+
     override fun send() {
         if (!isCovered && composer.look.value.agent.offered.options != null) composer.send()
     }
@@ -61,6 +73,7 @@ internal class FirstMessage(
 public fun NewChatPage(
     title: String,
     composer: Composer,
+    chats: AddableChats,
     onClose: () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -78,6 +91,7 @@ public fun NewChatPage(
         look.copy(send = if (options == null) SendLook.Off else look.send),
         onClose,
         covered = false,
+        chats = chats,
         above = content,
         controls = {
             SessionSettings(field.anchor, AnnotatedString(name.withShortWords()), ZerosColors.fg2, true) {

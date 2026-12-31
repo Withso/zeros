@@ -4,13 +4,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -52,18 +52,27 @@ internal fun rememberNewChats(
     desk: WorkspaceDesk,
     fields: SessionFields,
 ): NewChats {
-    val route = rememberSaveable(desk.rooms.address) { mutableStateOf<Pair<String, String>?>(null) }
-    return remember(desk, fields) { NewChats(desk, fields, route) }
+    val drafts = fields.composers.drafts
+    val room = desk.sessions.current?.takeIf { it.isNew }
+    val chat = room?.let { ChatAddress(desk.rooms.address, it.id) }
+    val origin = remember(drafts, chat) { mutableStateOf(chat?.let { drafts[it].newChatFrom }) }
+    if (chat != null) {
+        LaunchedEffect(drafts, chat) {
+            drafts.restored()
+            origin.value = drafts[chat].newChatFrom
+        }
+    }
+    return remember(desk, fields, origin) { NewChats(desk, fields, origin) }
 }
 
 internal class NewChats(
     private val desk: WorkspaceDesk,
     fields: SessionFields,
-    route: MutableState<Pair<String, String>?>,
+    origin: MutableState<String?>,
 ) {
     private val rooms = desk.rooms
     private val composers = fields.composers
-    private var visit by route
+    private var previous by origin
 
     fun recover(
         chat: OpenedChat,
@@ -99,9 +108,8 @@ internal class NewChats(
         val source = state.current ?: return
         if (!state.rights.canStart || desk.rights?.mayWrite != true || editing(source)) return
         val target = ChatAddress(rooms.address, UUID.randomUUID().toString())
-        if (handoff != null) {
-            composers.drafts.change(target) { it.copy(handoff = handoff) }
-        } else {
+        composers.drafts.change(target) { it.copy(newChatFrom = source.id, handoff = handoff) }
+        if (handoff == null) {
             val recent =
                 state.open.orEmpty().filter { it.last != null || it.agent != null }.maxByOrNull {
                     it.at
@@ -111,7 +119,6 @@ internal class NewChats(
             if (last != null) composers.inherit(target, last.copy(permissionMode = AgentChoice.FULL, speed = null))
         }
         desk.closeAll()
-        visit = target.chatId to source.id
         rooms.start(target.chatId)
     }
 
@@ -120,15 +127,17 @@ internal class NewChats(
         message: String? = null,
     ) {
         val source = rooms.state.value.current
-        if (source != null && room.id != source.id && room.isNew &&
-            !composers.drafts[ChatAddress(rooms.address, room.id)].isEmpty
-        ) {
-            visit = room.id to source.id
+        if (source != null && room.id != source.id && room.isNew) {
+            val target = ChatAddress(rooms.address, room.id)
+            val draft = composers.drafts[target]
+            if (draft.newChatFrom != null && !draft.isEmpty) {
+                composers.drafts.change(target) { it.copy(newChatFrom = source.id) }
+            }
         }
         desk.show(room, message)
     }
 
-    fun editing(room: Room): Boolean = room.isNew && room.id == visit?.first && desk.sessions.rights.canStart
+    fun editing(room: Room): Boolean = room.isNew && previous != null && desk.sessions.rights.canStart
 
     @Composable
     fun showPage(
@@ -140,25 +149,20 @@ internal class NewChats(
         if (send.rows.isNotEmpty() || send.outgoing.isNotEmpty() || send.pendingChoice != null ||
             send.isPhoneFull || field.session.above.isNotSaved
         ) {
-            SideEffect { visit = null }
+            SideEffect { previous = null }
             return false
         }
-        val close = { close(room, field) }
+        val close = { close(room) }
         BackHandler(onBack = close)
-        NewChatPage(stringResource(R.string.session_new_chat), field.composer, close) { Working(room) }
+        NewChatPage(stringResource(R.string.session_new_chat), field.composer, field.chats, close) { Working(room) }
         return true
     }
 
-    private fun close(
-        room: Room,
-        field: SessionField,
-    ) {
-        val previous = visit?.second ?: return
+    private fun close(room: Room) {
+        val source = previous ?: return
         val state = rooms.state.value
         if (state.current?.id != room.id) return
-        visit = null
-        if (field.composer.state.words.words.isBlank) composers.discardEmpty(field.composer)
-        if (state.room(previous) != null) rooms.show(previous) else rooms.start()
+        if (state.room(source) != null) rooms.show(source) else rooms.start()
     }
 
     @Composable
