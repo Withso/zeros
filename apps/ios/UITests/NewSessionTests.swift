@@ -447,7 +447,8 @@ extension NewSessionTests {
 
     /// Read the native selection without tapping the text view and moving the insertion point.
     @discardableResult
-    @MainActor private func checkEditor(_ app: XCUIApplication, _ entry: XCUIElement, _ words: String) throws
+    @MainActor private func checkEditor(_ app: XCUIApplication, _ entry: XCUIElement, _ words: String,
+                                        visibleRows: Range<Int>? = nil) throws
         -> (line: Double, height: Double, offset: Double, scrolls: Bool) {
         XCTAssertEqual(entry.value as? String, words)
         let measure = app.buttons["new-session-measure"]
@@ -455,7 +456,26 @@ extension NewSessionTests {
         measure.tap()
         XCTAssertNotEqual(measure.label, previous)
         let values = measure.label.split(separator: " ").compactMap { Double($0) }
-        guard values.count == 7 else { throw Failure.invalidMeasurement }
+        if let visibleRows {
+            // After the seven editor readings, the end caret and the top and bottom
+            // of each of the six written lines, relative to the visible area.
+            guard values.count == 8 + 2 * 6 else { throw Failure.invalidMeasurement }
+            let line = values[2]
+            XCTAssertEqual(values[3], 6 * line, accuracy: 0.5)
+            XCTAssertEqual(values[4], Double(visibleRows.lowerBound) * line, accuracy: 0.5)
+            for (slot, row) in visibleRows.enumerated() {
+                let top = values[8 + 2 * row], bottom = values[9 + 2 * row]
+                XCTAssertGreaterThan(bottom, top)
+                XCTAssertGreaterThanOrEqual(top, Double(slot) * line - 0.5)
+                XCTAssertLessThanOrEqual(bottom, Double(slot + 1) * line + 0.5)
+            }
+            let last = words.hasSuffix("\n") ? 6 : 5
+            let caretRow = Double(last - visibleRows.lowerBound)
+            XCTAssertGreaterThan(values[7], caretRow * line)
+            XCTAssertLessThan(values[7], (caretRow + 1) * line)
+        } else if values.count != 7 {
+            throw Failure.invalidMeasurement
+        }
         XCTAssertEqual(values[0], Double(words.utf16.count))
         XCTAssertEqual(values[1], 0)
         XCTAssertTrue(entry.value(forKey: "hasKeyboardFocus") as? Bool == true)
@@ -463,6 +483,40 @@ extension NewSessionTests {
     }
 
     private enum Failure: Error { case invalidMeasurement }
+
+    @MainActor func testSixFullLinesAndTrailingReturn() throws {
+        let app = home(["-fixture-new-typing"])
+        let entry = open(app)
+        chooseProject(app)
+        entry.tap()
+        let key = app.keyboards.buttons.matching(NSPredicate(format: "identifier == 'Return' OR label ==[c] 'return'"))
+            .firstMatch
+        XCTAssertTrue(key.waitForExistence(timeout: 5))
+        let lines = ["Check the page heading", "Keep the spacing even", "Align the pictures",
+                     "Group the links by topic", "Highlight the changes", "Review the typography"]
+        for (index, line) in lines.enumerated() {
+            if index > 0 { key.tap() }
+            entry.typeText(line)
+        }
+        let words = lines.joined(separator: "\n")
+        let expand = app.buttons["expand-new-message"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        let full = try checkEditor(app, entry, words, visibleRows: 0..<6)
+        XCTAssertFalse(full.scrolls)
+        shoot(app, "new-six-full-lines", settled: expand)
+
+        key.tap()
+        let trailing = words + "\n"
+        let bottom = try checkEditor(app, entry, trailing, visibleRows: 1..<6)
+        XCTAssertTrue(bottom.scrolls)
+        XCTAssertEqual(bottom.height, full.height, accuracy: 0.5)
+        shoot(app, "new-six-trailing-return", settled: expand)
+        entry.swipeDown()
+        let top = try checkEditor(app, entry, trailing, visibleRows: 0..<6)
+        XCTAssertTrue(top.scrolls)
+        XCTAssertEqual(top.height, full.height, accuracy: 0.5)
+        close(app)
+    }
 
     @MainActor func testSixLinesScrollAndExpand() throws {
         try checkScrolling(largest: false)
