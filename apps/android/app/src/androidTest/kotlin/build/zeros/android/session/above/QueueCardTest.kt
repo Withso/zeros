@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.filter
@@ -341,7 +342,7 @@ class QueueCardTest {
         val finger = fingerOn(REQUEST)
         screen().performTouchInput {
             down(finger)
-            advanceEventTime(LONG)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
             move()
         }
         frames(5)
@@ -538,6 +539,32 @@ class QueueCardTest {
     }
 
     @Test
+    fun aListWithSomethingWrongExplainsEachSelectedMessage() {
+        val creator = WaitReason.Problem(SendProblem.CreatorMissing, null)
+        val access = WaitReason.Problem(SendProblem.NoAccess, null)
+        show(
+            wrong(SendProblem.NotReceived),
+            waits("2", GALLERY, creator, State.NotSent),
+            waits("3", FILM, access, State.NotSent),
+            isOpen = true,
+        )
+        seen("One couldn’t be sent")
+        gone("An admin has to choose a new creator", "You have no access")
+        openMenu(1)
+        val retry = "Try again, An admin has to choose a new creator"
+        seen(retry)
+        stage.screenshot("waiting-creator-menu")
+        stage.press(retry)
+        assertEquals(listOf("retry 2"), done)
+        openMenu(2)
+        compose.onNodeWithText("You have no access").assertIsDisplayed().assertHasNoClickAction()
+        gone(retry, "Try again")
+        stage.screenshot("waiting-access-menu")
+        stage.press("Edit")
+        assertEquals(listOf("retry 2", "edit 3"), done)
+    }
+
+    @Test
     fun aListWithSomethingWrong() {
         val rows =
             arrayOf(
@@ -617,10 +644,12 @@ class QueueCardTest {
         val start = fingerOn(GALLERY)
         screen().performTouchInput {
             down(start)
-            pull(60.dp)
+            moveBy(Offset(0f, 60.dp.toPx()), viewConfiguration.longPressTimeoutMillis / 2)
             up()
         }
         assertEquals(emptyList<String>(), done)
+        assertEquals(listOf(GALLERY, FILM, REQUEST), order())
+        assertTrue(felt.isEmpty())
         drag(GALLERY, 60.dp)
         assertEquals(listOf("move 1 before 3"), done)
         assertEquals(listOf(FILM, GALLERY, REQUEST), order())
@@ -644,7 +673,7 @@ class QueueCardTest {
         val finger = fingerOn("message 1")
         screen().performTouchInput {
             down(finger)
-            advanceEventTime(LONG)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
             move()
             repeat(20) { moveBy(Offset(0f, 25.dp.toPx())) }
         }
@@ -707,7 +736,7 @@ class QueueCardTest {
         val finger = fingerOn(words)
         screen().performTouchInput {
             down(finger)
-            advanceEventTime(LONG)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
             move()
             moveBy(Offset(0f, by.toPx()))
         }
@@ -784,7 +813,7 @@ class QueueCardTest {
         val finger = fingerOn(GALLERY)
         screen().performTouchInput {
             down(finger)
-            advanceEventTime(LONG)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
             move()
             repeat(10) { moveBy(Offset(0f, 6.dp.toPx())) }
             up()
@@ -853,6 +882,47 @@ class QueueCardTest {
     }
 
     @Test
+    fun aChangedMenuTakesNeitherTheHeldTouchNorTheNextTapBelowIt() {
+        val checking = waits("1", TASK, WaitReason.Unsure, State.Unsure)
+        val next = waits("2", GALLERY)
+        show(checking, next, isOpen = true)
+        val dots = icons("More for this message")[0].fetchSemanticsNode().boundsInRoot.center
+        openMenu()
+        val copy = fingerOn("Copy")
+        screen().performTouchInput { down(copy) }
+        rows(listOf(wrong(SendProblem.NotReceived), next))
+        compose.waitForIdle()
+        screen().performTouchInput {
+            up()
+            click(dots)
+        }
+        compose.waitForIdle()
+        gone("Delete", "Copy")
+        assertTrue(done.isEmpty())
+        stage.letStand()
+        screen().performTouchInput { click(dots) }
+        stage.press("Try again, Couldn’t be sent")
+        assertEquals(listOf("retry 1"), done)
+    }
+
+    @Test
+    fun aMenuCannotDeleteAReplacementWithTheSameChoices() {
+        show(waits("1", TASK))
+        openMenu()
+        val delete = compose.onNodeWithText("Delete").fetchSemanticsNode().config[SemanticsActions.OnClick]
+        rows(listOf(waits("2", GALLERY)))
+        compose.waitForIdle()
+        compose.runOnIdle { checkNotNull(delete.action).invoke() }
+        compose.waitForIdle()
+        assertTrue(done.isEmpty())
+        gone("Delete")
+        stage.letStand()
+        openMenu()
+        stage.press("Delete")
+        assertEquals(listOf("delete 2"), done)
+    }
+
+    @Test
     fun theMenuGoesWithItsMessage() {
         show(*THREE, isOpen = true)
         openMenu(1)
@@ -917,7 +987,7 @@ class QueueCardTest {
         val finger = fingerOn(words)
         screen().performTouchInput {
             down(finger)
-            advanceEventTime(LONG)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
             move()
             pull(by)
             up()
@@ -967,7 +1037,6 @@ class QueueCardTest {
         const val FILM = "then make a film of four rows"
         const val FILM_NEW = "then make a film of four working rows, one of them with reduced motion"
         const val REQUEST = "open a pull request"
-        const val LONG = 700L
         val THREE = arrayOf(waits("1", GALLERY), waits("2", FILM), waits("3", REQUEST))
 
         fun waits(

@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,15 +115,17 @@ internal fun QueueList(
                 )
             }
             val place = stringResource(R.string.chat_number_of, index + 1, shown.size)
+            val issue = if (row.reason.isWrong) row.reason.words(names).withShortWords() else null
             MessageRow(
                 row = row,
-                place = if (row.reason.isWrong) "$place, ${row.reason.words(names)}" else place,
+                place = place,
+                issue = issue,
                 steps = steps,
                 onHold = hold.takeIf { canMove },
                 isHeld = order.isHeld && order.raised == id,
                 // After one row went, another one stands under the finger.
                 key = ids,
-                choices = actions.choices(row, editing, names),
+                choices = actions.choices(row, editing, issue),
                 menu = menu,
                 modifier =
                     if (order.raised == id) {
@@ -140,6 +143,7 @@ private fun MessageRow(
     row: QueueRow,
     /** Such as "2 of 3". A screen reader says it again when the row was moved. */
     place: String,
+    issue: String?,
     steps: List<CustomAccessibilityAction>,
     onHold: (suspend PointerInputScope.() -> Unit)?,
     isHeld: Boolean,
@@ -150,7 +154,7 @@ private fun MessageRow(
     modifier: Modifier = Modifier,
 ) {
     val lift by animateFloatAsState(if (isHeld) 1f else 0f, tween(FOLD))
-    val page = rememberRowMenu(menu, choices)
+    val page = rememberMessageMenu(menu, row, choices, inList = true, issue = issue)
     val color = if (menu.page === page) ZerosColors.border2 else Color.Transparent
     if (isHeld) KeepsItsPlace()
     val hold = if (onHold == null) Modifier else Modifier.pointerInput(row.message.id) { onHold() }
@@ -172,7 +176,7 @@ private fun MessageRow(
                 .weight(1f)
                 .padding(start = 46.dp, top = 6.dp, end = 8.dp, bottom = 6.dp)
                 .semantics {
-                    stateDescription = place
+                    stateDescription = if (issue == null) place else "$place, $issue"
                     customActions = steps
                 },
             color = ZerosColors.fg1,
@@ -188,7 +192,7 @@ private fun MessageRow(
                     { menu.page = page },
                     Modifier.opens(menu, page, UnderDots),
                     size = 18.dp,
-                    color = if (row.reason.isWrong) ZerosColors.redText else ZerosColors.fg2,
+                    color = if (issue != null) ZerosColors.redText else ZerosColors.fg2,
                 )
             }
         }
@@ -226,17 +230,38 @@ private fun KeepsItsPlace() {
     }
 }
 
-/** It opens at the dots of its own row, and not above the whole card, which can be half of the screen. */
+/** Keep callbacks current, but never put a different message or action under an open menu. */
 @Composable
-private fun rememberRowMenu(
+internal fun rememberMessageMenu(
     menu: AboveMenu,
+    row: QueueRow,
     choices: List<AboveChoice>,
+    inList: Boolean = false,
+    issue: String? = null,
 ): MenuPage {
     val name = stringResource(R.string.above_queue_more)
-    val shown = rememberUpdatedState(choices)
-    val page = remember(name) { MenuPage(name, shown, ZerosMenuAnchor(MENU_GAP)) }
-    DisposableEffect(menu, page) { onDispose { if (menu.page === page) menu.page = null } }
-    return page
+    // In a long list the menu opens at the dots of its own row, not above the whole card.
+    val anchor =
+        if (inList) {
+            remember { ZerosMenuAnchor(MENU_GAP) }
+        } else {
+            LocalCardAnchor.current ?: remember { ZerosMenuAnchor() }
+        }
+    return key(row.message.id, row.message.content, choices.map { it.text }, issue) {
+        val shown = rememberUpdatedState(choices)
+        // Some problems have no recovery action to carry their explanation.
+        val heading = issue?.takeUnless { reason -> choices.any { it.note == reason } }
+        val page = remember(name, anchor) { MenuPage(name, shown, anchor, heading, isQueue = true) }
+        DisposableEffect(menu, page) {
+            onDispose {
+                if (menu.page === page) {
+                    menu.page = null
+                    menu.interrupted = true
+                }
+            }
+        }
+        page
+    }
 }
 
 // ---- the order

@@ -151,12 +151,10 @@ private fun FilledCard(
             if (more == 0) preview else preview + pluralStringResource(R.plurals.above_queue_more_count, more, more)
         AboveLines(key, announcement = "$count, $reason") {
             key(only?.message?.id) {
-                val choices = if (only == null) emptyList() else actions.choices(only, state.editing)
                 val page =
-                    if (choices.isEmpty()) {
-                        null
-                    } else {
-                        rememberMenuPage(menu, stringResource(R.string.above_queue_more), choices)
+                    only?.let { row ->
+                        val choices = actions.choices(row, state.editing)
+                        if (choices.isEmpty()) null else rememberMessageMenu(menu, row, choices)
                     }
                 val tap =
                     when {
@@ -193,11 +191,7 @@ private fun FilledCard(
                 val more = actions.choices(only, state.editing)
                 val end = @Composable {
                     if (more.isNotEmpty()) {
-                        MoreButton(
-                            more,
-                            menu,
-                            stringResource(R.string.above_queue_more),
-                        )
+                        MoreButton(rememberMessageMenu(menu, only, more), menu)
                     }
                 }
                 val words = only.message.content.words()
@@ -404,7 +398,7 @@ internal val QueueRow.canSendNow: Boolean
 internal fun QueueActions.choices(
     row: QueueRow,
     editing: String?,
-    inList: QueueNames? = null,
+    issue: String? = null,
 ): List<AboveChoice> {
     val recovery = row.help(editing)?.takeUnless { it == QueueHelp.Resume }
     val message = row.message
@@ -417,22 +411,31 @@ internal fun QueueActions.choices(
     val waitsForSomeone =
         problem == SendProblem.AgentNotSetUp || problem == SendProblem.CreatorNotSetUp ||
             problem == SendProblem.CreatorMissing
+    val retryNote = issue.takeIf { recovery == null }
     // The answer to a plan is no text to be changed, and a chat that is gone takes nothing more.
     val canEdit =
         isInHand && id != editing && message.planReview == null && problem != SendProblem.SessionDeleted &&
             problem != SendProblem.Archived
     return listOfNotNull(
-        if (inList != null && recovery != null) {
-            AboveChoice(stringResource(recovery.word), note = row.reason.words(inList)) { help(recovery, row) }
+        if (issue != null && recovery != null) {
+            AboveChoice(stringResource(recovery.word), note = issue, wrap = true) { help(recovery, row) }
         } else {
             null
         },
         AboveChoice(stringResource(R.string.above_queue_send_now), R.drawable.ic_above_send_now) { sendNow(id) }
             .takeIf { row.canSendNow },
-        AboveChoice(stringResource(R.string.chat_try_again), R.drawable.ic_above_retry) { retry(id) }
-            .takeIf { waitsForSomeone },
+        if (waitsForSomeone) {
+            AboveChoice(
+                stringResource(R.string.chat_try_again),
+                R.drawable.ic_above_retry,
+                note = retryNote,
+                wrap = retryNote != null,
+            ) { retry(id) }
+        } else {
+            null
+        },
         AboveChoice(stringResource(R.string.above_queue_edit), R.drawable.ic_above_pen) { edit(id) }
-            .takeIf { canEdit && (inList == null || recovery != QueueHelp.Edit) },
+            .takeIf { canEdit && (issue == null || recovery != QueueHelp.Edit) },
         AboveChoice(stringResource(R.string.chat_copy), R.drawable.ic_above_copy) { copy(text) }
             .takeIf { text.isNotBlank() },
         AboveChoice(stringResource(R.string.above_queue_delete), R.drawable.ic_above_trash, isDanger = true) {

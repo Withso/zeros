@@ -245,7 +245,7 @@ class ScreenFlowTest : AboveFlow() {
         try {
             screen.performTouchInput {
                 down(finger)
-                advanceEventTime(700)
+                advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
                 move()
             }
             repeat(20) {

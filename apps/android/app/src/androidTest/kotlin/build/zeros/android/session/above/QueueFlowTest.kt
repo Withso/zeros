@@ -3,12 +3,16 @@ package build.zeros.android.session.above
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleScenes
@@ -274,6 +278,61 @@ class QueueFlowTest : AboveFlow() {
         app.waitUntil { prompts.size == 2 }
         stays("First", "Second, but slower")
         field.assertTextContains("")
+    }
+
+    @Test
+    fun checkingWhileReachingForCopyInTheList() = checkingWhileReachingForCopy(inList = true)
+
+    @Test
+    fun checkingWhileReachingForCopyOnTheCard() = checkingWhileReachingForCopy(inList = false)
+
+    private fun checkingWhileReachingForCopy(inList: Boolean) {
+        open()
+        val path = "GET /v1/cloud-v2/workspaces/{id}/prompts"
+        val list = app.cloud.routes.getValue(path)
+        app.cloud.routes["POST /v1/cloud-v2/workspaces/{id}/prompts"] = {
+            app.cloud.routes[path] = { throw IOException() }
+            throw IOException()
+        }
+        send("First")
+        compose.mainClock.advanceTimeBy(4_000)
+        app.closeKeyboard()
+        waitFor(hasText("Not sure if it arrived"))
+        if (inList) {
+            send("Second")
+            app.closeKeyboard()
+            press("Second")
+            waitFor(row("First"))
+        }
+
+        fun menu() {
+            if (inList) {
+                compose.mainClock.advanceTimeBy(600)
+                pressIn("First", "More for this message")
+            } else {
+                holdWaitingMessage()
+            }
+        }
+        menu()
+        val copy =
+            compose
+                .onNodeWithText("Copy")
+                .fetchSemanticsNode()
+                .boundsInRoot.center
+        compose.runOnIdle { app.cloud.routes[path] = list }
+        compose.mainClock.advanceTimeBy(9_000)
+        compose.waitForIdle()
+        // Delete may now be where the person saw Copy.
+        compose.onAllNodes(isRoot())[0].performTouchInput { click(copy) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Message deleted").assertDoesNotExist()
+        compose.onNodeWithText("Delete").assertDoesNotExist()
+        waitFor(hasText(if (inList) "One couldn’t be sent" else "Couldn’t be sent"))
+        menu()
+        press("Delete")
+        press("Undo")
+        waitFor(row("First"))
+        assertEquals(emptyList<String>(), said)
     }
 
     @Test

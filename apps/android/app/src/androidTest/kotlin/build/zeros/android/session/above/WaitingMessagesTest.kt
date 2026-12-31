@@ -60,7 +60,7 @@ class WaitingMessagesTest : AboveFlow() {
         compose.onAllNodes(hasContentDescription("Send now")).assertCountEquals(0)
         compose.onNodeWithText(messages.first()).performTouchInput {
             down(center)
-            advanceEventTime(700)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
             move()
             repeat(10) { moveBy(Offset(0f, 5.dp.toPx())) }
             up()
