@@ -143,3 +143,31 @@ it.each([
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it("checks the runner before signing and cleans up even after a failed archive", () => {
+  const archive = upload.steps.findIndex(
+    (step) => step.name === "Archive Alpha for iOS",
+  );
+  expect(upload.steps[archive - 1]).toMatchObject({
+    run: "python3 testflight_certificate.py snapshot",
+    "continue-on-error": true,
+  });
+  expect(upload.steps.at(-2)).toMatchObject({
+    run: "python3 testflight_certificate.py revoke",
+    if: "always()",
+    "continue-on-error": true,
+  });
+  expect(upload.steps.at(-1)?.run).toContain("signing-before.json");
+});
+
+it("only revokes the development certificate made by this build", () => {
+  const result = spawnSync(
+    "python3",
+    ["-B", "-m", "unittest", "test_testflight_certificate"],
+    {
+      cwd: "apps/ios",
+      encoding: "utf8",
+    },
+  );
+  expect(result.status, result.stderr).toBe(0);
+});

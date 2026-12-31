@@ -55,6 +55,9 @@ jobs:
                   "manageAppVersionAndBuildNumber": False,
               }, options)
           PY
+      - name: Record signing identities before archiving
+        continue-on-error: true
+        run: python3 testflight_certificate.py snapshot
       - name: Archive Alpha for iOS
         env:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
@@ -81,8 +84,16 @@ jobs:
             -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
             -authenticationKeyID "${APP_STORE_CONNECT_KEY_ID:?}" \
             -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID:?}"
+      - name: Revoke this build's development certificate
+        if: always()
+        continue-on-error: true
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: python3 testflight_certificate.py revoke
       - name: Delete private upload files and logs
         if: always()
         run: |
+          rm -f "$RUNNER_TEMP/signing-before.json"
           rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/ExportOptions.plist" \
             "$RUNNER_TEMP/xcodebuild-archive.log" "$RUNNER_TEMP/xcodebuild-exportArchive.log"
