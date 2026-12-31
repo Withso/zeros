@@ -248,6 +248,69 @@ struct NewSessionDraftTests {
         }
     }
 
+    @Test(arguments: ["claude", "codex"])
+    func firstMessageWaitsForTheDestinationsModelRead(_ agent: String) async throws {
+        let transport = CreationReplies(server)
+        let scope = try await launch(transport)
+        let workspaces = scope.workspaces
+        await workspaces.load()
+        let source = try #require(workspaces.agentSource)
+        await workspaces.loadAgentOptions(source)
+        let draft = scope.newWorkspace
+        draft.choose(try projects(scope)[0])
+        draft.branch = "release/2.0"
+        let model = agent == "claude" ? "claude-opus-5-5" : "gpt-5.5"
+        draft.picked = AgentChoice(agent: agent, model: model, effort: "high", permissionMode: "bypass")
+        draft.text = "make the empty state one short line"
+        draft.pendingShown = true
+
+        // The workspace appears on Home while its creation reply is returning. The
+        // page starts its model read before the handoff gets to the very same key.
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        await transport.interrupt(atCreate: true) {
+            await workspaces.load()
+            guard let destination = workspaces.agentSource, destination != source else {
+                Issue.record("Expected the new workspace to supply the page choices")
+                return
+            }
+            await transport.interrupt(atCreate: false) { for await _ in release.stream {} }
+            Task { await workspaces.loadAgentOptions(destination) }
+            while workspaces.agentOptions(destination) == nil { await Task.yield() }
+        }
+        try #require(draft.send(in: scope))
+        let first = try #require(draft.pending?.messages.first)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while draft.pending?.made == false && ContinuousClock.now < deadline { await Task.yield() }
+        try #require(draft.pending?.made == true)
+        await draft.settled()
+        struct Transfer: Decodable { let destination: ChatCacheKey }
+        let saved = try #require(try await cache.savedRead("newSession.v1", in: .organization(scope.key.organizationID),
+                                                          of: scope.key.account))
+        let chat = try JSONDecoder().decode(Transfer.self, from: saved.value).destination
+        let store = try #require(scope.chats.store(for: chat))
+        while store.picked == nil && draft.pending?.messages.first != nil && ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        #expect(workspaces.agentOptions(chat.workspace)?.loading == true)
+        #expect(store.picked?.model == model)
+        #expect(draft.pending?.messages.first?.id == first.id)
+        #expect(await transport.posts.isEmpty)
+        release.continuation.finish()
+
+        #expect(await draft.attempt?.value == chat)
+        await store.sender.posting?.value
+        #expect(store.draft.isEmpty)
+        #expect(store.picked == draft.picked)
+        let posts = await transport.posts
+        try #require(posts.count == 1)
+        let request = try JSONDecoder().decode(CloudPromptRequest.self, from: posts[0])
+        #expect(request.chatId == chat.chatID && request.userMessageId == first.id)
+        #expect(request.agentId.rawValue == agent && request.model == model && request.effort == "high")
+        #expect(PromptAttachment.recover(request).text == first.text)
+        #expect(store.sender.queue.delivered?.id == first.id)
+    }
+
     @Test func missingExplicitChoiceNeverPostsWithADifferentProvider() async throws {
         let transport = CreationReplies(server)
         await transport.disconnect()

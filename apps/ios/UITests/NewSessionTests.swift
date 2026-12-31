@@ -247,7 +247,7 @@ final class NewSessionTests: SessionCase {
     }
 
     @MainActor func testPastePhotoPreservesWordsAndRemoval() {
-        let app = home(["-fixture-new-paste"])
+        let app = home(["-fixture-new-paste", "-fixture-new-typing"])
         let field = open(app)
         chooseProject(app)
         field.press(forDuration: 1.2)
@@ -266,11 +266,20 @@ final class NewSessionTests: SessionCase {
         remove.tap()
         XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "keep these words")
+        let status = app.descendants(matching: .any)["new-session-paste-status"].firstMatch
+        XCTAssertTrue(field.value(forKey: "hasKeyboardFocus") as? Bool == true)
+        XCTAssertTrue(status.wait(for: \.label, toEqual: "focused 16 0 photo", timeout: 5))
         app.typeKey("a", modifierFlags: .command)
+        XCTAssertTrue(status.wait(for: \.label, toEqual: "focused 0 16 photo", timeout: 3))
         app.typeKey("c", modifierFlags: .command)
+        XCTAssertTrue(status.wait(for: \.label, toEqual: "focused 0 16 copied", timeout: 3))
         app.typeKey(.rightArrow, modifierFlags: [])
+        XCTAssertTrue(status.wait(for: \.label, toEqual: "focused 16 0 copied", timeout: 3))
         app.typeKey("v", modifierFlags: .command)
         XCTAssertEqual(field.value as? String, "keep these wordskeep these words")
+        XCTAssertFalse(remove.exists)
+        close(app)
+        XCTAssertEqual(open(app).value as? String, "keep these wordskeep these words")
         XCTAssertFalse(remove.exists)
     }
 
