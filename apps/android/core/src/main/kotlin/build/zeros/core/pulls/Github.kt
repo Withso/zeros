@@ -31,6 +31,18 @@ internal class Github(
         return reply
     }
 
+    suspend fun commits(number: Int): GithubReply<List<PullCommit>> =
+        ask("gh.prCommits", GithubParams(number), ListSerializer(PullCommit.serializer()))
+
+    suspend fun markReady(seen: GithubReply<GithubPull>) {
+        val pull = seen.result
+        val params = GithubParams(pull.number, headSha = pull.headSha, baseSha = pull.baseSha)
+        ask("gh.prMarkReady", params, GithubPull.serializer(), expected = seen.authority)
+    }
+
+    suspend fun diff(number: Int): GithubReply<GithubDiff> =
+        ask("gh.prReviewDiff", GithubParams(number), GithubDiff.serializer())
+
     suspend fun checks(number: Int): GithubChecks =
         ask("gh.prChecks", GithubParams(number), GithubChecks.serializer(), feature = PARTIAL_CHECKS).result
 
@@ -146,6 +158,15 @@ internal data class GithubPull(
     val allowedMergeMethods: List<ServerValue<MergeMethod>>?,
     val mergeQueue: JsonObject?,
     val autoMerge: JsonObject?,
+    val body: String? = null,
+    val reviewDecision: String? = null,
+)
+
+@Serializable
+public data class PullCommit(
+    val abbreviatedSha: String,
+    val message: String,
+    val date: Long,
 )
 
 @Serializable
@@ -332,4 +353,11 @@ internal class GithubLog(
 @Serializable
 internal class GithubMerge(
     val sha: String,
+)
+
+@Serializable
+internal class GithubDiff(
+    val headSha: String,
+    val baseSha: String,
+    val patch: String,
 )

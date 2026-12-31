@@ -38,6 +38,7 @@ public data class ChangesState(
     /** The one that is open. */
     val file: OpenFile? = null,
     val offersPullRequest: Boolean = false,
+    val hasNewWork: Boolean = false,
     /** The job for the agent is being written, and no session has it yet. */
     val isAskingForPullRequest: Boolean = false,
     /** Why the last job was not written. */
@@ -655,6 +656,7 @@ public class WorkspaceChanges(
             opensFiles = hasGit,
             file = file?.let { open(it, (fileTurn?.files ?: files)?.files.orEmpty()) },
             offersPullRequest = mayOffer(hasChanges),
+            hasNewWork = afterMerge != null && hasNewWork,
             isAskingForPullRequest = isAsking,
             refusal = refusal,
             checkout = checkout,
