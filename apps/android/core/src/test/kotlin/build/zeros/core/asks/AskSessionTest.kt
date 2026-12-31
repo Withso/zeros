@@ -847,6 +847,63 @@ class AskSessionTest {
         }
 
     @Test
+    fun aNewPublicIdReturnsOnlyTheOldOrdinaryWordsOnce() =
+        runTest {
+            val phone = phone(question)
+            phone.link.fault = Fault.Invalid
+            phone.answer(Answer.Picks(mapOf("env" to Pick(words = "Keep this"), "token" to Pick(words = "private"))))
+            phone.pass()
+            assertIs<Delivery.NotDelivered>(phone.front.delivery)
+            val again = Frames.question(RealRequests.codexQuestions.replace("7a11", "7b22"), "codex")
+            phone.link.asks(again)
+            phone.link.asks(again)
+            phone.pass()
+            assertEquals(listOf("Keep this"), phone.returned)
+            assertEquals(Delivery.Waiting, phone.front.delivery)
+            assertEquals(listOf("question:7b22"), phone.ids)
+        }
+
+    @Test
+    fun aChangedCommandCannotTakeAnEarlierApprovalOrRetry() =
+        runTest {
+            val replacement = Frames.permission(RealRequests.codexCommand.replace("pnpm test", "pnpm build"))
+            val phone = phone(command)
+            val tapped = phone.front
+            launch(start = CoroutineStart.UNDISPATCHED) { phone.link.asks(replacement) }
+            phone.session.answer(COMMAND, tapped.choice("accept"), tapped)
+            phone.pass()
+            assertTrue(phone.link.sent.isEmpty())
+
+            val retry = phone(command)
+            retry.link.fault = Fault.Invalid
+            retry.answer(retry.front.choice("accept"))
+            retry.pass()
+            val old = retry.front
+            retry.link.asks(replacement)
+            retry.pass()
+            retry.session.retry(COMMAND, old)
+            retry.pass()
+            assertEquals(1, retry.link.sent.size)
+            assertEquals(Delivery.Waiting, retry.front.delivery)
+        }
+
+    @Test
+    fun explainingTheSameCommandStillAllowsThePendingRetry() =
+        runTest {
+            val phone = phone(command)
+            phone.link.fault = Fault.Invalid
+            phone.answer(phone.front.choice("accept"))
+            phone.pass()
+            val old = phone.front
+            phone.link.asks(Frames.permission(RealRequests.codexCommand.replace("Run the tests", "Check the app")))
+            phone.pass()
+            phone.session.retry(COMMAND, old)
+            phone.pass()
+            assertEquals(2, phone.link.sent.size)
+            assertTrue(phone.waiting.isEmpty())
+        }
+
+    @Test
     fun aReplacementAlreadyOnTheLinkCannotTakeTheOldAnswer() =
         runTest {
             val before = Frames.aside()
