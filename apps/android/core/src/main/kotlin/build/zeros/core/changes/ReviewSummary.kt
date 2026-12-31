@@ -2,6 +2,7 @@ package build.zeros.core.changes
 
 import build.zeros.core.Placement
 import build.zeros.core.Workspace
+import build.zeros.core.pulls.CheckOutcome
 import build.zeros.core.pulls.PullRequestDetails
 import build.zeros.core.pulls.PullStatus
 import build.zeros.core.pulls.pullRequestPlace
@@ -20,8 +21,14 @@ public data class ReviewSummary(
     val files: Int?,
     val additions: Int?,
     val deletions: Int?,
+    val isDanger: Boolean = false,
 ) {
-    public val priority: Int get() = status?.priority ?: PullStatus.Open.priority
+    public val priority: Int
+        get() = when {
+            status == PullStatus.Closed -> 1
+            isDanger -> 0
+            else -> (status?.priority ?: PullStatus.Open.priority) + 1
+        }
 }
 
 public fun Workspace.reviewSummary(
@@ -51,7 +58,7 @@ public fun Workspace.reviewSummary(
         when {
             review?.status == PullStatus.Merged || report.state == "merged" -> PullStatus.Merged
             report.state == "closed" -> PullStatus.Closed
-            review != null -> review.status
+            review != null -> review.summaryStatus
             report.state == "draft" -> PullStatus.Draft
             report.state == "ready" || report.state == "open" -> PullStatus.Open
             else -> null
@@ -65,5 +72,17 @@ public fun Workspace.reviewSummary(
         null,
         if (status == PullStatus.Merged) fresh?.additions else published?.additions,
         if (status == PullStatus.Merged) fresh?.deletions else published?.deletions,
+        when (status) {
+            PullStatus.Closed, PullStatus.Failed, PullStatus.Conflicts, PullStatus.CannotMerge -> true
+            PullStatus.Automatic -> review?.checks?.all?.any { it.outcome == CheckOutcome.Failed } == true
+            else -> false
+        },
     )
 }
+
+/** Auto-merge keeps its name while checks run or fail. The color still reports a failure. */
+private val PullRequestDetails.summaryStatus: PullStatus
+    get() = when (val current = status) {
+        PullStatus.Draft, PullStatus.Closed, PullStatus.Merged, PullStatus.Queued, PullStatus.Conflicts -> current
+        else -> if (autoMerge) PullStatus.Automatic else current
+    }
