@@ -360,3 +360,148 @@ final class NewSessionTests: SessionCase {
         expectSent(complete, in: app)
     }
 }
+
+extension NewSessionTests {
+    @MainActor func testTyping200DuringSave() throws {
+        try typeDuringSave()
+    }
+
+    @MainActor func testTyping200AfterReopeningDuringSave() throws {
+        try typeDuringSave(reopening: true)
+    }
+
+    @MainActor func testTyping200DuringPhotoImportAndSave() throws {
+        try typeDuringSave(photo: true)
+    }
+
+    @MainActor private func typeDuringSave(reopening: Bool = false, photo: Bool = false) throws {
+        let app = home(["-fixture-new-typing", "-fixture-new-attachments"])
+        var entry = open(app)
+        chooseProject(app)
+        let prefix = reopening ? "keep these notes and " : ""
+        if reopening {
+            entry.tap()
+            entry.typeText(prefix)
+            XCTAssertEqual(entry.value as? String, prefix)
+            close(app)
+            entry = open(app)
+            try checkEditor(app, entry, prefix)
+        }
+
+        let gate = app.buttons["new-session-write"]
+        gate.tap()
+        XCTAssertTrue(gate.wait(for: \.label, toEqual: "armed", timeout: 5))
+        let options = app.buttons["session-options"]
+        options.tap()
+        row(app, "Start from").tap()
+        let branch = app.buttons["branch-release/2.0"]
+        XCTAssertTrue(branch.waitForExistence(timeout: 5))
+        branch.tap()
+        XCTAssertTrue(gate.wait(for: \.label, toEqual: "saving", timeout: 5))
+        let choices = options.label
+        XCTAssertTrue(choices.contains("example/project") && choices.contains("release/2.0") && choices.contains("Opus 5.5"))
+        let tile = app.descendants(matching: .any)["attachment"].firstMatch
+        if photo {
+            app.buttons["add-attachment"].tap()
+            app.buttons["Photos"].tap()
+            XCTAssertTrue(gate.wait(for: \.label, toEqual: "importing", timeout: 5))
+            XCTAssertEqual(tile.value as? String, "Preparing")
+        }
+
+        let words = String(repeating: "read the whole file ", count: 9) + "review every change."
+        XCTAssertEqual(words.count, 200)
+        let complete = prefix + words
+        XCTAssertTrue(entry.value(forKey: "hasKeyboardFocus") as? Bool == true)
+        entry.typeText(words)
+        try checkEditor(app, entry, complete)
+        XCTAssertEqual(options.label, choices)
+        if photo {
+            XCTAssertEqual(gate.label, "importing")
+            XCTAssertEqual(tile.value as? String, "Preparing")
+            gate.tap()
+            XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+            XCTAssertEqual(tile.value as? String, "Photo")
+            try checkEditor(app, entry, complete)
+        }
+        XCTAssertEqual(gate.label, "saving")
+        // First finish the old write alone, then let the new words and files reach disk.
+        for phase in ["writing edits", "saved"] {
+            gate.tap()
+            XCTAssertTrue(gate.wait(for: \.label, toEqual: phase, timeout: 5))
+            try checkEditor(app, entry, complete)
+            XCTAssertEqual(options.label, choices)
+            if photo { XCTAssertEqual(tile.value as? String, "Photo") }
+        }
+        close(app)
+        try checkEditor(app, open(app), complete)
+        close(app)
+        app.terminate()
+        app.launchForTest()
+        let restored = open(app)
+        XCTAssertTrue(options.wait(for: \.label, toEqual: choices, timeout: 5))
+        try checkEditor(app, restored, complete)
+        if photo { XCTAssertEqual(tile.value as? String, "Photo") }
+    }
+
+    /// Read the native selection without tapping the text view and moving the insertion point.
+    @discardableResult
+    @MainActor private func checkEditor(_ app: XCUIApplication, _ entry: XCUIElement, _ words: String) throws
+        -> (line: Double, height: Double, offset: Double, scrolls: Bool) {
+        XCTAssertEqual(entry.value as? String, words)
+        let measure = app.buttons["new-session-measure"]
+        measure.tap()
+        let values = measure.label.split(separator: " ").compactMap { Double($0) }
+        guard values.count == 6 else { throw Failure.invalidMeasurement }
+        XCTAssertEqual(values[0], Double(words.utf16.count))
+        XCTAssertEqual(values[1], 0)
+        XCTAssertTrue(entry.value(forKey: "hasKeyboardFocus") as? Bool == true)
+        return (values[2], values[3], values[4], values[5] == 1)
+    }
+
+    private enum Failure: Error { case invalidMeasurement }
+
+    @MainActor func testLargestTextScrollsAndExpands() throws {
+        let app = home(["-fixture-new-typing", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let entry = open(app)
+        chooseProject(app)
+        entry.tap()
+        let words = String(repeating: "interoperability", count: 13)
+        entry.typeText(words)
+        let expand = app.buttons["expand-new-message"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        let collapsed = try checkEditor(app, entry, words)
+        XCTAssertGreaterThan(collapsed.line, 24)
+        XCTAssertLessThanOrEqual(collapsed.height, 6 * collapsed.line + 0.5)
+        XCTAssertTrue(collapsed.scrolls)
+        XCTAssertGreaterThan(collapsed.offset, 0)
+        let title = app.staticTexts["new-session-title"]
+        let dismiss = app.buttons["close-new-session"]
+        let scale = XCUIScreen.main.screenshot().image.scale
+        let header = title.frame
+        for step in 0...2 {
+            let expanded = step == 1
+            XCTAssertEqual(title.label, "New session")
+            XCTAssertEqual(title.frame, header)
+            XCTAssertTrue(app.frame.contains(header))
+            XCTAssertLessThanOrEqual(header.height, 26)
+            XCTAssertTrue(dismiss.isHittable && expand.isHittable)
+            XCTAssertGreaterThanOrEqual((dismiss.frame.height * scale).rounded(), 44 * scale)
+            XCTAssertLessThanOrEqual(dismiss.frame.maxY, entry.frame.minY)
+            XCTAssertEqual(expand.label, expanded ? "Collapse message" : "Expand message")
+            let current = try checkEditor(app, entry, words)
+            if expanded {
+                XCTAssertGreaterThan(current.height, collapsed.height)
+                shoot(app, "new-largest-expanded", settled: expand)
+            } else {
+                XCTAssertEqual(current.height, collapsed.height, accuracy: 0.5)
+                if step == 2 { break }
+                shoot(app, "new-largest-long", settled: expand)
+                entry.swipeDown()
+                XCTAssertLessThan(try checkEditor(app, entry, words).offset, collapsed.offset)
+            }
+            expand.tap()
+            waitUntilStill(entry)
+        }
+        close(app)
+    }
+}
