@@ -9,11 +9,11 @@ function descriptors(fs) {
 }
 
 function snapshot(fs) {
-  const before = new Set();
+  const before = new Map();
   for (const fd of descriptors(fs)) {
     try {
-      fs.fstatSync(fd);
-      before.add(fd);
+      const stat = fs.fstatSync(fd);
+      if (stat.isCharacterDevice()) before.set(fd, stat.rdev);
     } catch (error) {
       // The directory listing can include its own already closed descriptor.
       if (error.code !== "EBADF") throw error;
@@ -33,11 +33,13 @@ function release(fs, before, terminal) {
   const driver = major(ptmx.rdev);
   const masters = [], others = [];
   for (const fd of descriptors(fs)) {
-    if (before.has(fd) || fd === terminal?.fd) continue;
+    if (fd === terminal?.fd) continue;
     let stat;
     try { stat = fs.fstatSync(fd); } catch { continue; }
     // The exit thread leaves a kqueue open, but we cannot distinguish it safely from Node's own queues.
     if (!stat.isCharacterDevice()) continue;
+    // A concurrent close can free the number for a different device during spawn.
+    if (before.get(fd) === stat.rdev) continue;
     if (major(stat.rdev) === driver) masters.push({ fd, unit: minor(stat.rdev) });
     else others.push({ fd, device: stat.rdev });
   }

@@ -1,10 +1,10 @@
 import { expect, it, vi } from "vitest";
 
 const master = 15 << 24, slave = 16 << 24;
-const device = (rdev: number) => ({ rdev, isCharacterDevice: () => true });
+const device = (rdev: number | null) => ({ rdev: rdev ?? 0, isCharacterDevice: () => rdev !== null });
 
 function fixture() {
-  const handles = new Map([[3, master + 1], [4, slave + 1]]);
+  const handles = new Map<number, number | null>([[3, master + 1], [4, slave + 1]]);
   const fs = {
     readdirSync: () => Array.from(handles.keys(), String),
     statSync: (path: string) => {
@@ -12,7 +12,7 @@ function fixture() {
       if (path === "/dev/ttys003" && handles.has(6)) return device(slave + 3);
       throw new Error("no such device");
     },
-    fstatSync: (fd: number) => device(handles.get(fd)!),
+    fstatSync: (fd: number) => device(handles.get(fd) ?? null),
     closeSync: vi.fn((fd: number) => handles.delete(fd)),
   };
   let exit = () => {};
@@ -35,6 +35,23 @@ it("closes only the new spare, then the matching slave once after output drains"
   f.handles.set(5, master + 5);
   f.exit();
   f.handles.set(7, slave + 5);
+  f.exit();
+  expect(f.fs.closeSync.mock.calls).toEqual([[5], [7]]);
+});
+
+it.each([
+  ["a regular file", null],
+  ["a different character device", master + 9],
+] as const)("releases handles that reuse numbers from %s during spawn", (_, previous) => {
+  const f = fixture();
+  f.handles.set(5, previous);
+  f.handles.set(7, previous);
+  f.run(() => {
+    f.handles.delete(5);
+    f.handles.delete(7);
+    return f.spawn();
+  });
+  expect(f.fs.closeSync.mock.calls).toEqual([[5]]);
   f.exit();
   expect(f.fs.closeSync.mock.calls).toEqual([[5], [7]]);
 });
