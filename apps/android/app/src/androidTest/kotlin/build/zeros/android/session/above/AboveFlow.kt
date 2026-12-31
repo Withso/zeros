@@ -2,6 +2,8 @@ package build.zeros.android.session.above
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
@@ -12,9 +14,11 @@ import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SamplePrompts
@@ -138,6 +142,18 @@ abstract class AboveFlow {
     protected fun send(words: String) {
         write(words)
         press("Send")
+    }
+
+    protected val waitingMessage =
+        SemanticsMatcher("Waiting message") {
+            it.config.getOrNull(SemanticsActions.OnLongClick)?.label == "More for this message"
+        }
+
+    protected fun holdWaitingMessage() {
+        waitFor(waitingMessage)
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNode(waitingMessage).performTouchInput { longClick() }
+        compose.waitForIdle()
     }
 
     /** An icon by its name, or a button by its word. A card takes a tap only when it stood for a moment. */
