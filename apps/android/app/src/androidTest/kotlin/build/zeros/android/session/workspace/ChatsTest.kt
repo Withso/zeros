@@ -172,6 +172,14 @@ class ChatsTest {
     }
 
     @Test
+    fun aWaitingChatWithoutAPreviewStillExplainsItsDot() {
+        val room = Room("waiting", "Updates", state = RoomState.NeedsYou)
+        chats.state = chats.state.copy(open = listOf(room), current = null)
+        stage.show { chats.Page() }
+        row("Updates").assert(hasText("Needs input")).assertSays("Needs input")
+    }
+
+    @Test
     fun aRowShowsWhatWaitsToBeSent() {
         val quiet = List(3) { Room("$it", "Chat $it", "Said last") }
         chats.state = chats.state.copy(open = quiet + ChatsSamples.easing, current = quiet[2])

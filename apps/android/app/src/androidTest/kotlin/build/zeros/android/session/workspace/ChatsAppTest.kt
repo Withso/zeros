@@ -246,6 +246,30 @@ class ChatsAppTest {
     }
 
     @Test
+    fun aPendingPlanShowsWhatNeedsReview() {
+        open()
+        openAllChats()
+        val plan =
+            SampleMessage("review", "tool") { at ->
+                buildJsonObject {
+                    put("id", "review")
+                    put("kind", "tool")
+                    put("toolCallId", "review")
+                    put("toolKind", "switch_mode")
+                    put("title", "ExitPlanMode")
+                    put("status", "pending")
+                    put("createdAt", at)
+                    putJsonObject("rawInput") { put("plan", "# Add a settings tab\nMove the filters.") }
+                }
+            }
+        app.cloud.say(snapshots, SampleMessages.person("Make a plan", turn = "running"), plan)
+        app.cloud.status(snapshots, LiveState.Waiting)
+        waitFor("Add a settings tab")
+        text("Make a plan").assertDoesNotExist()
+        save("waiting-plan")
+    }
+
+    @Test
     fun workingAndFinishedChatsShowTheirStates() {
         open()
         openAllChats()

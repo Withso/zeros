@@ -268,10 +268,11 @@ private fun ChatRow(
     LaunchedEffect(actions, room.id) { if (!room.isNew) actions.follow(room.id) }
     val isCurrent = room.id == state.current?.id
     // As on the Mac: the one on screen has its words in the field, and what an agent does or needs comes first.
+    val waiting = room.state == RoomState.NeedsYou && !room.isClosed
     val shown = draft?.takeIf { room.state == RoomState.Read && !room.isClosed && !isCurrent }
     ChatRow(
         room = room,
-        line = room.line.takeIf { room.state == RoomState.NeedsYou && !room.isClosed },
+        line = if (waiting) room.line ?: stringResource(R.string.workspace_chats_needs_you) else null,
         age = room.age(now),
         isCurrent = isCurrent,
         hasDraft = shown != null,
