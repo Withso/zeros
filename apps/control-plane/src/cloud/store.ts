@@ -324,7 +324,7 @@ export type CloudV2RestoreCreate = { from: string | null; prune?: string[]; name
   fork?: string };
 /** `checkout`: the image already holds this workspace's clone, so creation
  * skips hydrating it. Only a source-holding (v3) image ever does. */
-export type CloudV2WorkspaceImage = { from: string | null; prune: string[]; checkout: boolean };
+export type CloudV2WorkspaceImage = { missingPrivateBase?: true; from: string | null; prune: string[]; checkout: boolean };
 
 /** A v3 image holds every recipe repository, so it starts only a workspace
  * whose immutable source scope covers them all; that workspace removes the
@@ -3184,8 +3184,9 @@ export class CloudV2Store {
    * pinned build (see cloudV2WorkspaceImage); null when that build is gone. */
   async workspaceImage(workspaceId: string): Promise<CloudV2WorkspaceImage | null> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ org_id: string; computer_build_id: string | null; repository: string;
-      source_repositories: string[] | null; snapshot_id: string | null; source_policy_version: number | null; recipe: unknown }>(
-      `SELECT w.org_id, w.computer_build_id, w.repository, w.source_repositories, b.snapshot_id, b.source_policy_version, b.recipe
+      source_repositories: string[] | null; snapshot_id: string | null; source_policy_version: number | null; recipe: unknown; missing: boolean }>(
+      `SELECT w.org_id, w.computer_build_id, w.repository, w.source_repositories, b.snapshot_id, b.source_policy_version, b.recipe,
+         b.private_missing_reported_at IS NOT NULL AS missing
        FROM cloud_v2_workspaces w LEFT JOIN cloud_v2_computer_builds b ON b.id=w.computer_build_id AND b.org_id=w.org_id
          AND b.state='succeeded' AND b.source_policy_version IN (2,3) AND b.snapshot_deleted_at IS NULL AND b.cleanup_requested_at IS NULL
        WHERE w.id=$1 AND ((w.bot_parent @> '{"projectless":true}') IS NOT TRUE OR
@@ -3197,8 +3198,9 @@ export class CloudV2Store {
       return legacy ? { from: legacy, prune: [], checkout: false } : null;
     }
     if (!row.snapshot_id || row.source_policy_version === null) return null;
-    return cloudV2WorkspaceImage({ policy: row.source_policy_version, snapshot: row.snapshot_id, recipe: row.recipe,
+    const image = cloudV2WorkspaceImage({ policy: row.source_policy_version, snapshot: row.snapshot_id, recipe: row.recipe,
       scope: row.source_repositories ?? [], repository: row.repository });
+    return row.missing ? { ...image, missingPrivateBase: true } : image;
   }
 
   /** The build a creating workspace is bound to, while it may still be on its way (an organization's base being prepared). */
