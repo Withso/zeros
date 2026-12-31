@@ -1,6 +1,7 @@
 package build.zeros.core.composer
 
 import build.zeros.core.Placement
+import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAccess
 import build.zeros.core.WorkspaceAddress
@@ -13,8 +14,10 @@ import build.zeros.core.home.HomeState
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
 import build.zeros.core.rooms.Room
+import build.zeros.core.rooms.RoomCopy
 import build.zeros.core.rooms.RoomsState
 import build.zeros.core.rooms.SessionRights
+import build.zeros.core.rooms.WorkspaceRooms
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerializationException
 import java.time.Instant
 import kotlin.time.Duration.Companion.seconds
 
@@ -252,24 +256,22 @@ public fun OrganizationHome.lastChats(byWorkspace: Boolean = false): Flow<List<N
             state.view.opened
                 .mapNotNull { id -> writable.find { it.id.equals(id, ignoreCase = true) } }
                 .distinctBy { it.id }
-                .let { if (byWorkspace) it else it.take(LAST) }
+                .take(LAST)
+                .map { Recent(it.id, it.displayName, if (byWorkspace) rooms.existing(it.id) else null) }
         }.distinctUntilChanged()
         .flatMapLatest { ids ->
             if (ids.isNullOrEmpty()) return@flatMapLatest flowOf(ids?.let { emptyList() })
-            combine(ids.map { rooms.open(it.id).state }) { lists ->
-                if (byWorkspace) {
-                    return@combine ids
-                        .zip(lists)
-                        .mapNotNull { (workspace, list) ->
-                            if (list.isGone) return@mapNotNull null
-                            val latest =
-                                list.open
-                                    .orEmpty()
-                                    .filterNot { it.isNew || it.isClosed }
-                                    .maxByOrNull { it.at ?: Instant.MIN } ?: return@mapNotNull null
-                            NamedChat(ChatAddress(requireNotNull(workspace.address), latest.id), workspace.displayName)
+            if (byWorkspace) {
+                return@flatMapLatest combine(ids.map { latestChat(it) }) { chats ->
+                    ids
+                        .zip(chats)
+                        .mapNotNull { (workspace, chat) ->
+                            val address = WorkspaceAddress(Placement.Cloud, organizationId, workspace.id)
+                            chat?.let { NamedChat(ChatAddress(address, it), workspace.name) }
                         }.take(3)
                 }
+            }
+            combine(ids.map { rooms.open(it.id).state }) { lists ->
                 if (lists.all { it.open == null }) return@combine null
                 ids
                     .map { it.id }
@@ -286,6 +288,45 @@ public fun OrganizationHome.lastChats(byWorkspace: Boolean = false): Flow<List<N
                     }.take(NAMED)
             }
         }.distinctUntilChanged()
+
+private data class Recent(
+    val id: String,
+    val name: String,
+    val opened: WorkspaceRooms?,
+)
+
+private fun OrganizationHome.latestChat(workspace: Recent): Flow<String?> {
+    val active = workspace.opened
+    if (active != null) {
+        return active.state.map { list ->
+            if (list.isGone) return@map null
+            list.open
+                .orEmpty()
+                .filterNot { it.isNew || it.isClosed }
+                .maxByOrNull { it.at ?: Instant.MIN }
+                ?.id
+        }
+    }
+    return flow {
+        val saved = rooms.savedList(workspace.id)
+        emit(saved?.let(::latestSavedChat))
+    }
+}
+
+private fun latestSavedChat(value: String): String? {
+    val copy =
+        try {
+            WireJson.decodeFromString<RoomCopy>(value)
+        } catch (_: SerializationException) {
+            return null
+        }
+    return copy.chats
+        .orEmpty()
+        .filterNot { it.archived == true }
+        .maxByOrNull { chat ->
+            maxOf(chat.updatedAt ?: chat.createdAt ?: Long.MIN_VALUE, copy.lines[chat.id]?.at ?: Long.MIN_VALUE)
+        }?.id
+}
 
 private fun Workspace.isWritable(home: OrganizationHome) = SessionRights.of(this, home.viewerId).mayWrite
 

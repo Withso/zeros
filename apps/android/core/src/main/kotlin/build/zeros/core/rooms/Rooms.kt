@@ -40,6 +40,12 @@ public class Rooms internal constructor(
     /** Null before the first list. */
     private var active: Set<String>? = null
 
+    /** A shortcut may consult the current list or the saved one without starting a workspace reader. */
+    internal fun existing(id: String): WorkspaceRooms? = synchronized(opened) { opened[id.lowercase()] }
+
+    internal suspend fun savedList(id: String): String? =
+        saved.read(account, SavedReadOwner.Workspace(address(id.lowercase())), RoomCopy.NAME)?.value
+
     /** Always the same one for a workspace. */
     public fun open(workspaceId: String): WorkspaceRooms {
         val id = workspaceId.lowercase()

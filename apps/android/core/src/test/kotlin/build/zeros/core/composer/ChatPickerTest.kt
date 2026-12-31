@@ -3,11 +3,16 @@ package build.zeros.core.composer
 import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.Placement
+import build.zeros.core.SavedReadChange
+import build.zeros.core.SavedReadOwner
 import build.zeros.core.ServerValue
+import build.zeros.core.WireJson
 import build.zeros.core.Workspace
+import build.zeros.core.chat.ChatSummary
 import build.zeros.core.home.HomePhone
 import build.zeros.core.home.HomePhone.Companion.id
 import build.zeros.core.home.HomePhone.Companion.workspace
+import build.zeros.core.rooms.RoomCopy
 import build.zeros.core.rooms.RoomServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -210,6 +215,49 @@ class ChatPickerTest {
                 "without a name it stays out",
             )
             assertEquals(setOf(id("a"), id("b")), seen.last()?.map { it.address.workspace.workspaceId }?.toSet())
+        }
+    }
+
+    @Test
+    fun `ranking saved chats leaves the first room read to the workspace`() {
+        home(mine("a"), mine("b"), mine("c"), mine("d"), mine("e")) { phone ->
+            runCurrent()
+
+            suspend fun save(
+                name: String,
+                newest: String,
+            ) {
+                val workspace = SavedReadOwner.Workspace(requireNotNull(mine(name).address))
+                val chats =
+                    listOf(
+                        ChatSummary("closed", "Closed", null, archived = true, updatedAt = 4),
+                        ChatSummary("old", "Earlier", null, updatedAt = 1),
+                        ChatSummary(newest, "New", null, updatedAt = 3),
+                    )
+                val copy = RoomCopy(chats, emptyMap(), emptyMap(), null)
+                val change = SavedReadChange(workspace, RoomCopy.NAME, WireJson.encodeToString(copy))
+                phone.saved.save(phone.account, listOf(change), phone.now)
+            }
+
+            for (name in listOf("c", "b", "a")) save(name, name)
+            for (name in listOf("c", "b", "a", "d", "e")) phone.home.read(id(name))
+            runCurrent()
+            var last: List<NamedChat>? = null
+            backgroundScope.launch { phone.home.lastChats(byWorkspace = true).collect { last = it } }
+            runCurrent()
+            assertEquals(listOf("a", "b", "c"), last?.map { it.address.chatId })
+
+            // Opening this workspace for the first time must still read the newer copy.
+            save("a", "later")
+            val opened = phone.home.rooms.open(id("a"))
+            phone.home.read(id("a"))
+            runCurrent()
+            assertTrue(
+                opened.state.value.open
+                    .orEmpty()
+                    .any { it.id == "later" },
+            )
+            assertEquals("later", last?.first()?.address?.chatId)
         }
     }
 
