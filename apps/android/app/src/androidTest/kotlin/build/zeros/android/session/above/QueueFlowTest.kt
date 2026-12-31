@@ -40,11 +40,13 @@ class QueueFlowTest : AboveFlow() {
         open()
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
-        for (message in words) {
+        for ((index, message) in words.withIndex()) {
             send(message)
-            waitFor(row(message) or hasText("queued messages", substring = true))
+            waitFor(hasText("${index + 1} queued"))
         }
         app.closeKeyboard()
+        press("${words.size} queued")
+        waitFor(row(words.last()))
         assertEquals(listOf("First"), said)
     }
 
@@ -352,6 +354,8 @@ class QueueFlowTest : AboveFlow() {
         press("More for this message")
         press("Delete")
         press("Undo")
+        waitFor(hasText("1 queued"))
+        press("1 queued")
         waitFor(row("Second"))
         agentIsDone()
         app.waitUntil { prompts.size == 2 }
@@ -382,7 +386,6 @@ class QueueFlowTest : AboveFlow() {
     @Test
     fun aMessageJoinsWhatTheAgentDoes() {
         wait("Second", "Third")
-        press("2 queued messages")
         waitFor(row("Third"))
         compose.mainClock.advanceTimeBy(600)
         pressIn("Third", "More for this message")
