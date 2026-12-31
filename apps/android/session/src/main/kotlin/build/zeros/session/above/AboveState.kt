@@ -169,7 +169,7 @@ internal fun DeskState.layoutAbove(
             problem -> AboveCard.Composer
 
             // A person can inspect or change the waiting messages from the error itself.
-            queueOpen && queued && !typing -> AboveCard.Queue
+            queueOpen && queued -> AboveCard.Queue
 
             showTrouble && trouble !is Trouble.ToolSignIn -> AboveCard.Trouble
 

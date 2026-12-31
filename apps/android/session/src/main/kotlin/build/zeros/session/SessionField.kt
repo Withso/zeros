@@ -1,10 +1,12 @@
 package build.zeros.session
 
 import android.text.format.DateUtils
+import android.widget.photopicker.EmbeddedPhotoPickerProvider
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
@@ -15,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.res.stringResource
 import build.zeros.composer.Composer
 import build.zeros.composer.ComposerLook
@@ -50,6 +53,10 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlin.time.Duration.Companion.minutes
+
+/** Null uses the phone's own embedded photo window. */
+public val LocalSessionPhotoWindow: ProvidableCompositionLocal<EmbeddedPhotoPickerProvider?> =
+    staticCompositionLocalOf { null }
 
 /** The message field of the session on screen, in the places that the frame has for it. */
 @Stable
@@ -112,7 +119,7 @@ internal class SessionField(
 
     @Composable
     fun Over(onSignIn: (ConnectedTool) -> Unit) {
-        ComposerOver(look, composer.state, composer, chats, onSignIn = onSignIn)
+        ComposerOver(look, composer.state, composer, chats, LocalSessionPhotoWindow.current, onSignIn)
         AboveMenuLayer(cards.above.menu)
     }
 
