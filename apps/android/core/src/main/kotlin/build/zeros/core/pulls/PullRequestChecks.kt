@@ -34,7 +34,9 @@ public data class PullRequestCheck(
     /** Names its log. Null where it has none. */
     internal val logId: Long? = null,
     val isOptional: Boolean = false,
+    val isSkipped: Boolean = false,
 ) {
+    public val runId: Long? get() = logId
     public val hasLog: Boolean get() = logId != null
 
     /** How long it took, or how long it has been running at [now]. */
@@ -152,6 +154,7 @@ internal fun GithubChecks.shown(pull: GithubPull): PullRequestChecks {
                 name = check.name,
                 outcome = outcome,
                 isOptional = check.required == false,
+                isSkipped = check.conclusion?.known == GithubConclusion.Skipped,
                 isCancelled = check.conclusion?.known == GithubConclusion.Cancelled,
                 startedAt = check.startedAt?.let(Instant::ofEpochMilli),
                 endedAt = check.completedAt?.let(Instant::ofEpochMilli),

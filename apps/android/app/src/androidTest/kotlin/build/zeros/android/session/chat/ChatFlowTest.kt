@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
@@ -88,6 +89,8 @@ class ChatFlowTest {
     fun joinedSleepingTaskSurvivesAColdStart() {
         open(SampleMessages.runningTask())
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         waitFor("pnpm dev")
         app.cloud.sleep(workspace)
         waitFor("The workspace is asleep")
@@ -96,6 +99,8 @@ class ChatFlowTest {
         compose.onNodeWithText(workspace.name).performClick()
         waitFor(LAST)
         compose.mainClock.advanceTimeBy(5_000)
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         text("The workspace is asleep").assertIsDisplayed()
         compose.onNodeWithText("Start").performClick()
         app.waitUntil { app.cloud.requests.any { it.path.endsWith("/start") } }
@@ -141,7 +146,9 @@ class ChatFlowTest {
     @Test
     fun sessionExtrasOpensTheRecordedChangeAndComesBackToItsStep() {
         open()
-        text("Edited 2 files").performClick()
+        text("Edited 5 files").performClick()
+        waitFor("ActivityLead.swift")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Edited ActivityLead.swift"))
         waitFor("Edited ActivityLead.swift")
         text("Edited ActivityLead.swift").performClick()
         waitFor("Change")
@@ -166,6 +173,8 @@ class ChatFlowTest {
     fun sessionExtrasStartFromBackgroundWorkSendsNothing() {
         open()
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         waitFor("pnpm dev")
         app.cloud.sleep(workspace)
         waitFor("Asleep")
@@ -184,6 +193,8 @@ class ChatFlowTest {
     fun sessionExtrasAWorkspaceCanSleepWhileReadingTaskOutput() {
         open()
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready in 612 ms")))
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         waitFor("pnpm dev")
         text("pnpm dev").performClick()
         waitFor("ready in 612 ms")
@@ -207,7 +218,9 @@ class ChatFlowTest {
     fun aGroupOpensItsStepsAndAStepWhatItDid() {
         open()
         save("001-flow")
-        text("Edited 2 files").performClick()
+        text("Edited 5 files").performClick()
+        waitFor("ActivityLead.swift")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Edited ActivityLead.swift"))
         waitFor("Edited ActivityLead.swift")
         save("032-flow")
         text("Edited ActivityLead.swift").performClick()
@@ -279,6 +292,8 @@ class ChatFlowTest {
     fun aTaskInTheBackgroundTellsWhatItPrintsUntilItIsStopped() {
         open()
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready in 612 ms\n")))
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         waitFor("pnpm dev")
         save("041-flow")
         text("pnpm dev").performClick()

@@ -29,9 +29,8 @@ class WakeRowTest {
     /** The cards that say it or have a button for it, and the row as null. */
     private fun DeskState.places(button: Wakefulness?): List<AboveCard?> {
         val hasRow = hasWakeRow(button)
-        val cards = cards(isNotSaved = false, hasWakeRow = hasRow)
-        return listOf(AboveCard.Queue, AboveCard.Trouble).filter { it in cards } +
-            if (hasRow) listOf(null) else emptyList()
+        val card = layoutAbove(wake = button.takeIf { hasRow }).card
+        return listOf(card.takeUnless { it == AboveCard.Wake })
     }
 
     @Test
@@ -68,6 +67,45 @@ class WakeRowTest {
         for (button in listOf(null, Wakefulness.Asleep)) {
             assertEquals(listOf<AboveCard?>(AboveCard.Trouble), DeskState(trouble = failed).places(button))
         }
+    }
+
+    @Test
+    fun onlyTwoPillsFitAndWritingKeepsJustTheQueue() {
+        val desk = DeskState(send = waiting(WaitReason.Agent))
+
+        fun row(typing: Boolean) =
+            desk
+                .layoutAbove(
+                    background = true,
+                    setup = true,
+                    limit = true,
+                    wake = Wakefulness.Asleep,
+                    review = true,
+                    typing = typing,
+                ).pills
+        assertEquals(listOf(SessionPill.Background, SessionPill.Queue), row(false))
+        assertEquals(listOf(SessionPill.Queue), row(true))
+        assertEquals(AboveLayout(AboveCard.Queue), desk.layoutAbove(queueOpen = true, background = true))
+        assertEquals(AboveLayout(AboveCard.Background), desk.layoutAbove(expanded = true, background = true))
+        assertEquals(
+            listOf(SessionPill.Setup, SessionPill.Limit),
+            DeskState().layoutAbove(setup = true, limit = true, wake = Wakefulness.Asleep, review = true).pills,
+        )
+        assertEquals(
+            listOf(SessionPill.Wake, SessionPill.Review),
+            DeskState().layoutAbove(wake = Wakefulness.Asleep, review = true).pills,
+        )
+    }
+
+    @Test
+    fun anActivePickerOrFieldProblemCannotStackWithAnErrorOrAQueue() {
+        val desk = DeskState(send = waiting(WaitReason.Paused), trouble = failed)
+        assertEquals(AboveLayout(AboveCard.Composer), desk.layoutAbove(list = true, problem = true, setup = true))
+        assertEquals(AboveLayout(AboveCard.Viewer), desk.layoutAbove(viewer = true, problem = true, failedSetup = true))
+        assertEquals(AboveLayout(AboveCard.Composer), desk.layoutAbove(problem = true, background = true))
+        assertEquals(AboveLayout(AboveCard.Trouble), desk.layoutAbove(failedSetup = true, review = true))
+        assertEquals(AboveLayout(AboveCard.Setup), desk.copy(trouble = null).layoutAbove(failedSetup = true))
+        assertEquals(AboveLayout(AboveCard.Queue), desk.copy(trouble = null).layoutAbove(background = true))
     }
 
     @Test

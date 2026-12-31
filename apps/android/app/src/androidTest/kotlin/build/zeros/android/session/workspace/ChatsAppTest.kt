@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -25,6 +26,7 @@ import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SampleChanges
 import build.zeros.android.cloud.SampleChat
+import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.SampleRequest
@@ -37,6 +39,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
@@ -223,11 +230,68 @@ class ChatsAppTest {
     }
 
     @Test
+    fun projectNamesCanBeChangedFromView() {
+        app.start()
+        waitForHome()
+        compose.onNodeWithContentDescription("Filter workspaces").performClick()
+        save("view-options")
+        text("Project name").assertIsDisplayed()
+        text("Show").assertDoesNotExist()
+        text("Reset").assertDoesNotExist()
+        tap("Project name")
+        tap("Reset")
+        text("Reset").assertDoesNotExist()
+        compose.runOnIdle { app.fontScale = 2f }
+        save("view-options-large")
+    }
+
+    @Test
+    fun workingAndFinishedChatsShowTheirStates() {
+        open()
+        openAllChats()
+        waitFor(note.title)
+        val question =
+            SampleMessage("choice", "tool") { at ->
+                buildJsonObject {
+                    put("id", "choice")
+                    put("kind", "tool")
+                    put("toolCallId", "choice")
+                    put("toolKind", "question")
+                    put("title", "User input")
+                    put("status", "in_progress")
+                    put("createdAt", at)
+                    putJsonObject("rawInput") {
+                        putJsonArray("questions") {
+                            addJsonObject {
+                                put("prompt", "Which screen first?")
+                                put("question", "Which screen first?")
+                            }
+                        }
+                    }
+                }
+            }
+        app.cloud.say(snapshots, question)
+        app.cloud.status(rows, LiveState.Working)
+        app.cloud.status(snapshots, LiveState.Waiting)
+        waitForState(rows, "On screen, Working")
+        app.cloud.status(easing, LiveState.Working)
+        app.waitUntil { compose.onNode(hasText(easing.title) and hasStateDescription("Working")).isDisplayed() }
+        app.cloud.status(easing, LiveState.Idle)
+        app.waitUntil { compose.onNode(hasText(easing.title) and hasStateDescription("Done")).isDisplayed() }
+        app.waitUntil { compose.onNode(hasText(snapshots.title) and hasStateDescription("Needs input")).isDisplayed() }
+        waitFor("Which screen first?")
+        save("all")
+        text(LAST_OF_NOTE).assertDoesNotExist()
+        compose.runOnIdle { app.fontScale = 2f }
+        save("all-large")
+    }
+
+    @Test
     fun allChatsLeadToEach() {
         open()
         openAllChats()
-        waitFor(LAST_OF_NOTE)
-        save("all")
+        waitFor(note.title)
+        text(LAST_OF_NOTE).assertDoesNotExist()
         compose.onNodeWithContentDescription("More").assertDoesNotExist()
         text(workspace.name).assertIsDisplayed()
         tap(note.title)
@@ -643,9 +707,7 @@ class ChatsAppTest {
         app.cloud.isOnline = false
         waitFor("Offline")
         send("Look at the loader")
-        compose.onNode(hasSetTextAction()).performTextInput("And at the rows")
-        compose.onNodeWithContentDescription("Send").performClick()
-        waitFor("2 queued messages")
+        send("And at the rows")
         tapMore("Close chat")
         waitFor("2 messages aren’t sent yet. Delete them and close?")
         save("unsent")
@@ -663,7 +725,7 @@ class ChatsAppTest {
         openMenu()
         compose.onNode(hasText("New chat") and isRow).performClick()
         waitForChat("New chat")
-        waitFor("2 queued messages")
+        app.waitUntil { isSaid("Look at the loader") && isSaid("And at the rows") }
         compose.onNode(hasSetTextAction()).assertIsNotFocused()
 
         app.cloud.isOnline = true
@@ -754,10 +816,10 @@ class ChatsAppTest {
     fun withoutANetworkTheListStaysAndNothingChanges() {
         open()
         openAllChats()
-        waitFor(LAST_OF_NOTE)
+        waitFor(note.title)
         app.cloud.isOnline = false
         waitFor("Offline")
-        text(LAST_OF_NOTE).assertIsDisplayed()
+        text(note.title).assertIsDisplayed()
         save("offline")
         compose.onNode(hasSetTextAction()).performTextInput("tile")
         waitFor("Messages can’t be searched offline")

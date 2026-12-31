@@ -6,6 +6,12 @@ import kotlin.test.assertEquals
 
 class CheckLogTest {
     @Test
+    fun plainErrorLinesRetainTheirTextAndGainTheErrorTone() {
+        val output = "Source.kt:12: error: type mismatch"
+        assertEquals(listOf(CheckLogLine(output, Tone.Error)), checkLogLines(output))
+    }
+
+    @Test
     fun `a log reads without its times, colors and marks`() {
         val raw =
             """
@@ -23,7 +29,7 @@ class CheckLogTest {
             listOf(
                 CheckLogLine("Run pnpm test"),
                 CheckLogLine("$ /usr/bin/git version"),
-                CheckLogLine("failed 2 tests"),
+                CheckLogLine("failed 2 tests", Tone.Error),
                 CheckLogLine("Error: Process completed with exit code 1.", Tone.Error),
                 CheckLogLine("Warning: Old Node", Tone.Warning),
                 CheckLogLine("a 2026-12-26T10:00:00Z stays"),

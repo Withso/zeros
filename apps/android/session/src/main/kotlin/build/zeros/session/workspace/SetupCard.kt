@@ -65,6 +65,7 @@ public fun SetupCard(
     clock: Clock = Clock.systemDefaultZone(),
     /** What it may take of the screen. */
     place: Modifier = Modifier,
+    waiting: (@Composable () -> Unit)? = null,
 ) {
     // While the card goes away, it stays as it was.
     var last by remember { mutableStateOf(state) }
@@ -75,7 +76,7 @@ public fun SetupCard(
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically(),
     ) {
-        ZerosCard(modifier, padding = 0.dp) { SetupLine(last, clock, onShow, onRepair) }
+        ZerosCard(modifier, padding = 0.dp) { SetupLine(last, clock, onShow, onRepair, waiting) }
     }
 }
 
@@ -85,13 +86,25 @@ internal fun RepositorySetups(
     onShow: (String?) -> Unit,
     onRepair: (String?) -> (() -> Unit)?,
     modifier: Modifier,
+    waiting: (@Composable () -> Unit)? = null,
 ) {
     if (states.isEmpty()) return
     ZerosCard(modifier.padding(bottom = 6.dp), padding = 0.dp) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             for (state in states) {
                 val name = state.run?.repository
-                key(name) { SetupLine(state, Clock.systemDefaultZone(), { onShow(name) }, onRepair(name)) }
+                key(name) {
+                    SetupLine(
+                        state,
+                        Clock.systemDefaultZone(),
+                        { onShow(name) },
+                        onRepair(name),
+                        waiting.takeIf {
+                            state ==
+                                states.firstOrNull { it.run?.state != SetupRun.State.Running }
+                        },
+                    )
+                }
             }
         }
     }
@@ -103,13 +116,14 @@ private fun SetupLine(
     clock: Clock,
     onShow: () -> Unit,
     onRepair: (() -> Unit)?,
+    waiting: (@Composable () -> Unit)?,
 ) {
     val run = state.run ?: return
     val mayAct = state.rights?.mayWrite == true
     if (run.state == SetupRun.State.Running) {
         RunningLine(run, state.command, clock, onShow.takeIf { mayAct })
     } else {
-        FailedCard(state, run, clock, mayAct, onShow, onRepair)
+        FailedCard(state, run, clock, mayAct, onShow, onRepair, waiting)
     }
 }
 
@@ -178,6 +192,7 @@ private fun FailedCard(
     mayAct: Boolean,
     onShow: () -> Unit,
     onRepair: (() -> Unit)?,
+    waiting: (@Composable () -> Unit)?,
 ) {
     val words: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
@@ -188,7 +203,9 @@ private fun FailedCard(
                     SetupState.Retry.Failed -> R.string.workspace_setup_retry_failed
                     else -> state.repairFailure
                 }
-            if (failure != null) {
+            if (waiting != null) {
+                waiting()
+            } else if (failure != null) {
                 SetupCaption(run, stringResource(failure), ZerosColors.fg3, CardNote)
             } else {
                 SetupNote(run, state.command, clock, ZerosColors.fg3, CardNote)

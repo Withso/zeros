@@ -1,0 +1,598 @@
+package build.zeros.android.session.above
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleApp
+import build.zeros.android.cloud.SampleMessages
+import build.zeros.android.cloud.SamplePull
+import build.zeros.android.cloud.SampleScenes
+import build.zeros.android.cloud.SampleTask
+import build.zeros.android.pressBack
+import build.zeros.core.live.LiveState
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
+import org.junit.runner.RunWith
+import java.time.Duration
+
+@RunWith(AndroidJUnit4::class)
+class SessionPillTest {
+    private val compose = createAndroidComposeRule<ComponentActivity>()
+    private val app = SampleApp(compose)
+    private val running = app.cloud.running
+    private val pull = app.cloud.github.of(running)
+
+    @get:Rule
+    val rules: TestRule = RuleChain.outerRule(compose).around(app)
+
+    private fun text(words: String) = compose.onNodeWithText(words)
+
+    private fun open() {
+        app.start()
+        app.waitUntil { text(running.name).isDisplayed() }
+        text(running.name).performClick()
+        app.waitUntil { text("zeros · Working rows").isDisplayed() }
+    }
+
+    @Test
+    fun activeReviewOpensWorkspaceStatusAndReturns() {
+        open()
+        val label = "#412 Checks running"
+        app.waitUntil { text(label).isDisplayed() }
+        save("running")
+        text(label).performClick()
+        app.waitUntil { text("Workspace status").isDisplayed() }
+        compose.pressBack()
+        app.waitUntil { text(label).isDisplayed() }
+    }
+
+    private val chat = running.chats.first()
+
+    private fun shot(name: String) {
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        val root = compose.onAllNodes(isRoot())[0]
+        Screenshots.save(root.captureToImage().asAndroidBitmap(), "pill-$name")
+    }
+
+    private fun save(name: String) {
+        val scale = app.fontScale
+        shot(name)
+        compose.runOnIdle { app.fontScale = 2f }
+        shot("$name-large")
+        compose.runOnIdle { app.fontScale = scale }
+        compose.waitForIdle()
+    }
+
+    private fun expect(
+        label: String,
+        name: String,
+    ) {
+        app.waitUntil { text(label).isDisplayed() }
+        save(name)
+    }
+
+    private fun review(
+        label: String,
+        name: String,
+    ) {
+        app.cloud.github.open(running, pull)
+        open()
+        expect("#412 $label", name)
+    }
+
+    @Test
+    fun markingReadyAndReturningOfflineNeverBringsBackTheDraft() {
+        pull.draft = true
+        pull.becomeReady()
+        app.cloud.git.commit(running)
+        app.cloud.github.open(running, pull)
+        open()
+        app.waitUntil { text("#412 Draft").isDisplayed() }
+        text("#412 Draft").performClick()
+        app.waitUntil { text("Workspace status").isDisplayed() }
+        compose.onNodeWithContentDescription("Show more").performSemanticsAction(SemanticsActions.Expand)
+        text("Ready for review").performClick()
+        app.waitUntil { !pull.draft }
+        compose.runOnIdle { app.cloud.isOnline = false }
+        compose.pressBack()
+        app.waitUntil { !text("Workspace status").isDisplayed() }
+        text("#412 Draft").assertDoesNotExist()
+        text("#412 Ready to merge").assertIsDisplayed()
+    }
+
+    @Test
+    fun draft() {
+        pull.draft = true
+        review("Draft", "draft")
+    }
+
+    @Test
+    fun conflicts() {
+        pull.hasConflicts = true
+        pull.failOnSimulator()
+        review("Merge conflicts", "conflicts")
+    }
+
+    @Test
+    fun failedChecks() {
+        pull.failOnSimulator()
+        review("Checks failed", "failed")
+    }
+
+    @Test
+    fun ready() {
+        pull.becomeReady()
+        app.cloud.git.commit(running)
+        review("Ready to merge", "ready")
+    }
+
+    @Test
+    fun closed() {
+        pull.closed = true
+        review("Closed", "closed")
+    }
+
+    @Test
+    fun merged() {
+        pull.merge()
+        app.cloud.git.commit(running)
+        review("Merged", "merged")
+    }
+
+    @Test
+    fun mergedWithUnpublishedFiles() {
+        app.cloud.operations["git.log"] = { _, _ ->
+            buildJsonObject {
+                putJsonArray("commits") {
+                    addJsonObject {
+                        put("sha", pull.head)
+                        putJsonArray("parents") {}
+                    }
+                }
+            }
+        }
+        pull.merge()
+        app.cloud.github.open(running, pull)
+        open()
+        app.waitUntil { text("+15").isDisplayed() }
+        text("#412 Merged").assertIsDisplayed()
+        expect("−6", "after-merge")
+    }
+
+    private fun details(
+        state: String,
+        fields: JsonObject = JsonObject(emptyMap()),
+        waiting: Boolean = false,
+    ) {
+        if (!waiting) pull.becomeReady()
+        val route = "POST /v1/cloud-v2/workspaces/{id}/github"
+        val github = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = { request ->
+            val answer = github(request)
+            val result = answer.getValue("result").jsonObject
+            val updated =
+                when (
+                    request.body
+                        .getValue("op")
+                        .jsonPrimitive.content
+                ) {
+                    "gh.prGet" -> {
+                        JsonObject(
+                            result +
+                                buildJsonObject {
+                                    put("mergeableState", state)
+                                    put("isMergeable", if (state == "unknown") JsonNull else JsonPrimitive(false))
+                                } + fields,
+                        )
+                    }
+
+                    "gh.prChecks" if waiting -> {
+                        JsonObject(
+                            result +
+                                buildJsonObject {
+                                    putJsonArray("checks") {
+                                        for (check in result.getValue("checks").jsonArray) {
+                                            val entry = check.jsonObject
+                                            add(
+                                                if (entry["conclusion"] ==
+                                                    JsonNull
+                                                ) {
+                                                    JsonObject(entry + ("status" to JsonPrimitive("waiting")))
+                                                } else {
+                                                    entry
+                                                },
+                                            )
+                                        }
+                                    }
+                                },
+                        )
+                    }
+
+                    else -> {
+                        result
+                    }
+                }
+            JsonObject(answer + ("result" to updated))
+        }
+    }
+
+    @Test
+    fun blocked() {
+        details("blocked")
+        review("Blocked", "blocked")
+    }
+
+    @Test
+    fun undecided() {
+        details("unknown")
+        review("Open", "open")
+    }
+
+    @Test
+    fun approval() {
+        details("blocked", waiting = true)
+        review("Checks need approval", "approval")
+    }
+
+    @Test
+    fun behind() {
+        details("behind")
+        review("Behind main", "behind")
+    }
+
+    @Test
+    fun longBranch() {
+        pull.baseBranch = "release/" + "next-".repeat(25)
+        details("behind")
+        review("Behind ${pull.baseBranch}", "long-branch")
+    }
+
+    @Test
+    fun cannotMerge() {
+        details("unstable")
+        review("Can’t be merged yet", "unstable")
+    }
+
+    @Test
+    fun automaticMerge() {
+        details("blocked", buildJsonObject { put("autoMerge", buildJsonObject { put("method", "squash") }) })
+        review("Auto-merge on", "automatic")
+    }
+
+    @Test
+    fun inQueue() {
+        details("blocked", buildJsonObject { put("mergeQueue", buildJsonObject { put("position", 2) }) })
+        review("In merge queue", "merge-queue")
+    }
+
+    private fun waitingForReview() {
+        details("blocked", buildJsonObject { put("reviewDecision", "review_required") })
+    }
+
+    @Test
+    fun newActivityWhileReading() = reading("")
+
+    @Test
+    fun largeTextDropsCountsBeforeStatusWords() {
+        app.fontScale = 2f
+        reading("-large")
+    }
+
+    private fun reading(suffix: String) {
+        waitingForReview()
+        app.cloud.say(chat, *SampleScenes.history(turns = 25))
+        open()
+        val label = text("#412 Waiting for review")
+        app.waitUntil { label.isDisplayed() }
+        shot("review$suffix")
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(6)
+        val button = compose.onNodeWithContentDescription("Go to the newest message")
+        button.assertIsDisplayed()
+        label.assertIsDisplayed()
+        val review = label.getUnclippedBoundsInRoot()
+        val target = button.getUnclippedBoundsInRoot()
+        assertTrue(review.right <= target.left)
+        assertTrue(review.bottom - review.top >= 47.8.dp && target.bottom - target.top >= 47.8.dp)
+        if (suffix.isNotEmpty()) text("+149").assertDoesNotExist()
+        shot("reading$suffix")
+        app.cloud.say(chat, SampleMessages.person("Check the result"), SampleMessages.agent("Done."))
+        val arrow = compose.onNodeWithContentDescription("New activity")
+        app.waitUntil { arrow.isDisplayed() }
+        text("New activity").assertDoesNotExist()
+        shot("news$suffix")
+        arrow.performClick()
+        app.waitUntil { text("Done.").isDisplayed() }
+        arrow.assertDoesNotExist()
+    }
+
+    @Test
+    fun urgentRepositoryTakesPriorityAndLeaves() {
+        val other = SamplePull(413, running, "Tools review", repository = "example/tools")
+        other.start("Build")
+        other.fail("Build", Duration.ofSeconds(72))
+        app.cloud.github.open(running, other)
+        open()
+        expect("#413 Checks failed", "several")
+        text("#413 Checks failed").performClick()
+        app.waitUntil { text("Workspace status").isDisplayed() }
+        compose.pressBack()
+        app.waitUntil { text("#413 Checks failed").isDisplayed() }
+        compose.runOnIdle {
+            running.fields.remove("repositories")
+            app.cloud.change(running)
+        }
+        app.waitUntil { text("#412 Checks running").isDisplayed() }
+        text("#413 Checks failed").assertDoesNotExist()
+    }
+
+    private fun files(
+        count: Int,
+        added: Int,
+        removed: Int,
+        binary: Boolean = false,
+    ) {
+        app.cloud.github.remove(running)
+        app.cloud.git.commit(running)
+        app.cloud.operations["git.diff"] = { _, _ ->
+            buildJsonObject {
+                putJsonArray("hunks") {}
+                put("summary", true)
+                putJsonArray("files") {
+                    repeat(count) { index ->
+                        addJsonObject {
+                            put("path", "src/file-$index")
+                            put("status", "modified")
+                            put("binary", binary)
+                            put("additions", if (index == 0) added else 0)
+                            put("deletions", if (index == 0) removed else 0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun theArrowDoesNotMoveAShortFileCount() = shortCountWhileReading("")
+
+    @Test
+    fun theArrowLeavesRoomForLargeFileCounts() {
+        app.fontScale = 2f
+        shortCountWhileReading("-large")
+    }
+
+    private fun shortCountWhileReading(suffix: String) {
+        files(4, 149, 105)
+        app.cloud.say(chat, *SampleScenes.history(turns = 25))
+        open()
+        val label = text("4 files")
+        app.waitUntil { label.isDisplayed() }
+        val before = label.getUnclippedBoundsInRoot()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(6)
+        val arrow = compose.onNodeWithContentDescription("Go to the newest message")
+        arrow.assertIsDisplayed()
+        val after = label.getUnclippedBoundsInRoot()
+        assertTrue(after.right <= arrow.getUnclippedBoundsInRoot().left)
+        if (suffix.isEmpty()) assertTrue(before.left == after.left)
+        shot("files-reading$suffix")
+        app.cloud.status(chat, LiveState.Working)
+        app.cloud.say(chat, SampleMessages.person("Check this too", turn = "running"))
+        app.waitUntil { compose.onNodeWithContentDescription("New activity").isDisplayed() }
+        label.assertDoesNotExist()
+        shot("working-news$suffix")
+    }
+
+    @Test
+    fun unpublishedFilesAndDraftSurviveTheKeyboard() {
+        files(4, 149, 105)
+        open()
+        expect("4 files", "files")
+        text("+149").assertIsDisplayed()
+        text("−105").assertIsDisplayed()
+        text("4 files").performClick()
+        app.waitUntil { text("Workspace status").isDisplayed() }
+        compose.pressBack()
+        app.waitUntil { text("4 files").isDisplayed() }
+        val field = compose.onNode(hasSetTextAction())
+        field.performClick().performTextInput("Keep this draft")
+        app.keyboard = 281.dp
+        text("4 files").assertDoesNotExist()
+        save("writing")
+        app.keyboard = 0.dp
+        app.closeKeyboard()
+        app.waitUntil { text("4 files").isDisplayed() }
+        field.assertTextContains("Keep this draft")
+    }
+
+    @Test
+    fun aKnownComparisonSurvivesSleepAndOfflineReading() {
+        files(3, 54, 7)
+        running.fields["wakesOnUseUntil"] = JsonNull
+        open()
+        app.waitUntil { text("+54").isDisplayed() }
+        compose.runOnIdle { app.cloud.sleep(running) }
+        app.waitUntil { text("Wake workspace").isDisplayed() }
+        text("3 files").assertIsDisplayed()
+        text("+54").assertIsDisplayed()
+        shot("files-asleep")
+        compose.runOnIdle { app.cloud.isOnline = false }
+        compose.mainClock.advanceTimeBy(3000)
+        text("3 files").assertIsDisplayed()
+        text("−7").assertIsDisplayed()
+        shot("files-offline")
+        assertTrue(app.cloud.requests.none { it.path.endsWith("/start") })
+    }
+
+    @Test
+    fun singleFile() {
+        files(1, 6, 2)
+        open()
+        expect("1 file", "single")
+    }
+
+    @Test
+    fun onlyAdditions() {
+        files(3, 240, 0)
+        open()
+        expect("+240", "additions")
+        text("−0").assertDoesNotExist()
+    }
+
+    @Test
+    fun largeCounts() {
+        files(128, 12400, 3180)
+        open()
+        expect("+12.4k", "large-counts")
+        text("−3,180").assertIsDisplayed()
+    }
+
+    @Test
+    fun unknownCounts() {
+        files(10, 0, 0, binary = true)
+        open()
+        expect("10 files", "unknown")
+        text("+0").assertDoesNotExist()
+        text("−0").assertDoesNotExist()
+    }
+
+    @Test
+    fun setupOpensItsOutput() {
+        app.cloud.status(chat, LiveState.Working)
+        app.cloud.setup.begin(running)
+        app.cloud.setup.print(running, "Preparing tools")
+        open()
+        expect("Setup", "setup")
+        text("Setup").performClick()
+        app.waitUntil { text("Preparing tools").isDisplayed() }
+    }
+
+    @Test
+    fun workingAndBackgroundTasks() {
+        open()
+        app.waitUntil { text("#412 Checks running").isDisplayed() }
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Working) }
+        app.waitUntil { !text("#412 Checks running").isDisplayed() }
+        save("working")
+        app.cloud.background(chat, listOf(SampleTask("first", "build", ""), SampleTask("next", "verify", "")))
+        expect("2 tasks", "tasks")
+        text("#412 Checks running").assertDoesNotExist()
+    }
+
+    @Test
+    fun sleepingDoesNotStartTheComputer() {
+        pull.draft = true
+        app.cloud.github.open(running, pull)
+        running.fields["wakesOnUseUntil"] = JsonNull
+        app.cloud.sleep(running)
+        app.start()
+        app.waitUntil { text(running.name).isDisplayed() }
+        text(running.name).performClick()
+        app.waitUntil { text("Wake workspace").isDisplayed() }
+        expect("#412 Draft", "asleep")
+        text("#412 Draft").performClick()
+        app.waitUntil { text("Workspace status").isDisplayed() }
+        assertTrue(app.cloud.requests.none { it.path.endsWith("/start") })
+    }
+
+    private fun helpers() {
+        app.cloud.say(
+            chat,
+            SampleMessages.person("Check the screen", turn = "completed"),
+            SampleMessages.helping("Spacing", "Measure the margins"),
+            SampleMessages.helping("Contrast", "Read the labels"),
+            SampleMessages.agent("The checks are running."),
+        )
+    }
+
+    @Test
+    fun helpersAndFiles() = helpersAndFiles("")
+
+    @Test
+    fun helpersAndFilesAtLargeType() {
+        app.fontScale = 2f
+        helpersAndFiles("-large")
+    }
+
+    private fun helpersAndFiles(suffix: String) {
+        files(4, 149, 105)
+        helpers()
+        open()
+        app.waitUntil { text("4 files").isDisplayed() }
+        text("2 agents").assertIsDisplayed()
+        if (suffix.isNotEmpty()) text("+149").assertDoesNotExist()
+        shot("helpers-files$suffix")
+        text("2 agents").performClick()
+        app.waitUntil { text("2 background agents").isDisplayed() }
+        shot("helpers-open$suffix")
+        text("4 files").assertDoesNotExist()
+        text("2 background agents").performClick()
+        app.waitUntil { text("4 files").isDisplayed() }
+    }
+
+    @Test
+    fun helpersAndReview() {
+        helpers()
+        waitingForReview()
+        open()
+        app.waitUntil { text("2 agents").isDisplayed() }
+        expect("#412 Waiting for review", "helpers-review")
+        text("+149").assertDoesNotExist()
+    }
+
+    @Test
+    fun helpersAndDraft() = draftWhileReading("")
+
+    @Test
+    fun helpersAndDraftAtLargeType() {
+        app.fontScale = 2f
+        draftWhileReading("-large")
+    }
+
+    private fun draftWhileReading(suffix: String) {
+        helpers()
+        pull.draft = true
+        app.cloud.say(chat, *SampleScenes.history(turns = 15))
+        app.cloud.github.open(running, pull)
+        open()
+        app.waitUntil { text("2 agents").isDisplayed() }
+        text("#412 Draft").assertIsDisplayed()
+        shot("helpers-draft$suffix")
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+        compose.onNodeWithContentDescription("Go to the newest message").assertIsDisplayed()
+        text("#412 Draft").assertIsDisplayed()
+        text("+149").assertDoesNotExist()
+        shot("helpers-arrow$suffix")
+    }
+}

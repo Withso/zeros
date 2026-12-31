@@ -457,6 +457,7 @@ class OriginalRequestTest : AboveFlow() {
         }
         send("Include the tests")
         app.closeKeyboard()
+        press("1 queued")
         press("More for this message")
         press("Send now")
         app.waitUntil { started.isCompleted }

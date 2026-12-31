@@ -1,6 +1,7 @@
 package build.zeros.session.above
 
 import android.text.format.DateFormat
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
@@ -8,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.sp
 import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
@@ -48,11 +50,13 @@ public fun TroubleCard(
     more: List<AboveChoice> = emptyList(),
     /** Shows [more]. */
     menu: AboveMenu? = null,
+    waitingCount: Int = 0,
+    onWaiting: (() -> Unit)? = null,
     /** In the time zone of the phone. */
     clock: () -> ZonedDateTime = ZonedDateTime::now,
 ) {
     if (trouble is Trouble.WorkLost) {
-        WorkLostCard(trouble, onAction, modifier, clock)
+        WorkLostCard(trouble, onAction, modifier, clock, waitingWords(waitingCount))
         return
     }
     val words = trouble.words(names, clock) ?: return
@@ -83,8 +87,9 @@ public fun TroubleCard(
                 action.word
             }
         }
-    AboveLines(trouble, modifier, listOfNotNull(words.title, words.note).joinToString()) {
-        if (words.isOfMessage && names.message != null) {
+    val note = if (isTool) words.note else waitingWords(waitingCount) ?: words.note
+    AboveLines(trouble, modifier, listOfNotNull(words.title, note).joinToString()) {
+        if (waitingCount == 0 && words.isOfMessage && names.message != null) {
             CardLine(
                 title = names.message,
                 note = words.alone,
@@ -98,7 +103,17 @@ public fun TroubleCard(
         } else {
             CardLine(
                 title = words.title,
-                note = words.note,
+                modifier =
+                    if (onWaiting != null && waitingCount > 0 && !isTool) {
+                        Modifier.clickable(
+                            role = Role.Button,
+                            onClickLabel = stringResource(R.string.above_queue_open),
+                            onClick = onWaiting,
+                        )
+                    } else {
+                        Modifier
+                    },
+                note = note,
                 red = if (isTool) null else RedPart.Title,
                 action = label,
                 actionSelected = (trouble as? Trouble.UsageLimit)?.takeIf { it.canPlan }?.planned,
@@ -116,6 +131,7 @@ private fun WorkLostCard(
     onAction: (Action) -> Unit,
     modifier: Modifier,
     clock: () -> ZonedDateTime,
+    waiting: String?,
 ) {
     val time = trouble.stoppedAt?.let { time(it, clock(), "MMMd") }
     val isBackup = trouble.restored.known == LostWork.Restored.Earlier
@@ -138,7 +154,13 @@ private fun WorkLostCard(
     ) {
         // More to read than in any other card, so its lines stand a little further apart.
         val style = ZerosType.small.copy(lineHeight = 22.sp)
-        CardTitle(title, color = ZerosColors.redText, note = note, noteColor = ZerosColors.fg2, noteStyle = style)
+        CardTitle(
+            title,
+            color = ZerosColors.redText,
+            note = listOfNotNull(waiting, note).joinToString("\n"),
+            noteColor = ZerosColors.fg2,
+            noteStyle = style,
+        )
     }
 }
 

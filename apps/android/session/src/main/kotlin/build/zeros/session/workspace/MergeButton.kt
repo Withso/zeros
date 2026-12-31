@@ -83,10 +83,10 @@ internal fun PullBottom(
         gap != null -> BottomLine(stringResource(gap.words))
     }
     when {
-        fix != null && !isMerging -> {
+        fix != null && !isMerging && !isAgentWorking -> {
             BottomRow {
                 WorkspaceButton(
-                    text = stringResource(R.string.workspace_let_agent_fix),
+                    text = stringResource(if (pull.hasConflicts) R.string.status_resolve else R.string.status_fix),
                     onClick = { onFix?.invoke(fix) },
                     modifier = Modifier.weight(1f),
                     isEnabled = !isAgentWorking,
@@ -94,7 +94,7 @@ internal fun PullBottom(
             }
         }
 
-        merge is MergeOffer.Ways || isMerging -> {
+        (merge is MergeOffer.Ways && !isAgentWorking && gap == null) || isMerging -> {
             val isEnabled = !isMerging && !isAgentWorking && gap == null
             MergeButton(merge as? MergeOffer.Ways, pull, isMerging, isEnabled, anchor, onMerge, onMore)
         }
@@ -172,7 +172,7 @@ private fun MergeButton(
             Box(
                 Modifier
                     .zerosMenuButton(anchor)
-                    .width(46.dp)
+                    .width(48.dp)
                     .fillMaxHeight()
                     .clip(EndShape)
                     .background(if (isEnabled) ZerosColors.fg1 else ZerosColors.selectedBg)
@@ -198,7 +198,7 @@ private fun BottomRow(content: @Composable RowScope.() -> Unit) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 4.dp)
+                .padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 6.dp)
                 .height(IntrinsicSize.Min),
             Arrangement.spacedBy(2.dp),
             content = content,
@@ -310,7 +310,7 @@ internal val MergeMethod.words: Int
             MergeMethod.Commit -> R.string.workspace_pull_merge_commit
         }
 
-private val MergeFailure.words: Int
+internal val MergeFailure.words: Int
     get() =
         when (this) {
             MergeFailure.Changed -> R.string.workspace_pull_failure_changed

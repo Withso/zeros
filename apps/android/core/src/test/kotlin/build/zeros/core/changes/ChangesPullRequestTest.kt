@@ -221,6 +221,29 @@ class ChangesPullRequestTest {
             assertTrue(changes.state.value.offersPullRequest)
         }
 
+    @Test
+    fun countsAfterMergeExcludeThePublishedBranch() =
+        runTest {
+            val phone = phone()
+            phone.answer("git.log", """{"commits":[{"sha":"original","parents":[]}]}""")
+            phone.answer("git.diff worktree-vs-head", ChangesPhone.diff("later.kt +3 -1"))
+            phone.change { copy(github = pullRequest(412).copy(state = "merged")) }
+            val changes = phone.opened()
+            changes.merged(listOf(MergeRecord(phone.workspace.value.repository, 412, 1, "original")))
+            runCurrent()
+            val state = changes.state.value
+            assertTrue(state.hasNewWork)
+            assertEquals(1, state.files?.additions)
+            assertEquals(3, state.newWorkFiles?.additions)
+            assertEquals(
+                "later.kt",
+                state.newWorkFiles
+                    ?.files
+                    ?.single()
+                    ?.path,
+            )
+        }
+
     private fun ChangesPhone.afterMerge(): WorkspaceChanges {
         change { copy(github = pullRequest(412).copy(state = "merged")) }
         answer("git.changeCounts", """{"uncommitted":0}""")
@@ -541,7 +564,7 @@ class ChangesPullRequestTest {
             phone.answer("git.log", """{"commits":[{"parents":["original"]}]}""")
             changes.refresh()
             assertTrue(changes.state.value.offersPullRequest)
-            assertEquals("original", phone.fields.last().text("base"))
+            assertEquals("original", phone.fields.last { it.text("base") != null }.text("base"))
             phone.change { copy(github = pullRequest(413)) }
             assertFalse(changes.state.value.offersPullRequest)
         }

@@ -38,6 +38,9 @@ public data class ChangesState(
     /** The one that is open. */
     val file: OpenFile? = null,
     val offersPullRequest: Boolean = false,
+    val hasNewWork: Boolean = false,
+    /** Only the work since the merged head, if verified. Whole branch is a different comparison. */
+    val newWorkFiles: ChangedFiles? = null,
     /** The job for the agent is being written, and no session has it yet. */
     val isAskingForPullRequest: Boolean = false,
     /** Why the last job was not written. */
@@ -70,7 +73,7 @@ public class WorkspaceChanges(
     private val workspace: StateFlow<Workspace>,
     private val sleep: WorkspaceSleep,
     private val client: CloudClient,
-    computer: WorkspaceComputer,
+    private val computer: WorkspaceComputer,
     /** An agent works in this workspace, so what it changes isn't finished. */
     private val isWorking: StateFlow<Boolean>,
     /** What the repository tells an agent that creates a pull request, if anything. */
@@ -81,6 +84,7 @@ public class WorkspaceChanges(
     private data class FileKey(
         val comparison: Comparison,
         val turnId: String?,
+        val chatId: String?,
         val path: String,
     )
 
@@ -203,11 +207,13 @@ public class WorkspaceChanges(
     )
 
     private var records = emptyList<MergeRecord>()
+    private var newWorkFiles: ChangedFiles? = null
     private var hasNewWork = false
     private var afterMerge = currentMerge()
     private var hasChanges: Boolean? = null
 
     internal fun merged(items: List<MergeRecord>) {
+        comparisonsByRepo.values.forEach { it.merged(items) }
         records = items
         surroundingsChanged()
     }
@@ -227,13 +233,37 @@ public class WorkspaceChanges(
     private val mutableState = MutableStateFlow(now())
     public val state: StateFlow<ChangesState> = mutableState.asStateFlow()
 
-    private val mutableOutcome = MutableStateFlow<JobOutcome?>(null)
+    private var mutableOutcome = MutableStateFlow<JobOutcome?>(null)
+    private val comparisonsByRepo = mutableMapOf<String, WorkspaceChanges>()
+
+    /** An offline session can still show a confirmed comparison without opening a new reader. */
+    public fun cachedComparison(repository: String): ChangesState? =
+        comparisonsByRepo[repository.lowercase()]?.state?.value
+
+    /** Independent readers keep simultaneous repository comparisons from changing each other's checkout. */
+    public fun forRepository(repository: String): WorkspaceChanges {
+        require(
+            workspace.value.repositories.orEmpty().let { all ->
+                if (all.isEmpty()) {
+                    workspace.value.repository.equals(repository, true)
+                } else {
+                    all.any { it.repository.equals(repository, true) }
+                }
+            },
+        )
+        return comparisonsByRepo.getOrPut(repository.lowercase()) {
+            WorkspaceChanges(workspace, sleep, client, computer, isWorking, instructions, scope, parsing).also {
+                it.mutableOutcome = mutableOutcome
+                it.merged(records)
+            }
+        }
+    }
 
     /**
      * What became of the last job for an agent, until a screen takes it with [forgetOutcome]. That can be another one
      * than the one with the button, because the phone was turned.
      */
-    public val outcome: StateFlow<JobOutcome?> = mutableOutcome.asStateFlow()
+    public val outcome: StateFlow<JobOutcome?> get() = mutableOutcome
 
     init {
         scope.launch {
@@ -319,6 +349,7 @@ public class WorkspaceChanges(
 
     public fun openFile(file: ChangedFile): Unit =
         here {
+            if (!hasGit) return@here
             if (this.file == null) fileTurn = turn.takeIf { comparison == Comparison.ThisTurn }
             this.file = file
             fileFailure = null
@@ -359,6 +390,7 @@ public class WorkspaceChanges(
     /** Files or branches of the workspace changed. Many changes in a row take one read after the other, not one each. */
     public fun changed(): Unit =
         here {
+            comparisonsByRepo.values.forEach { it.changed() }
             revision++
             read(restarts = false)
         }
@@ -369,6 +401,7 @@ public class WorkspaceChanges(
      */
     internal fun connected(): Unit =
         here {
+            comparisonsByRepo.values.forEach { it.connected() }
             revision++
             if (reading?.isActive != true) read(restarts = false)
         }
@@ -483,6 +516,7 @@ public class WorkspaceChanges(
         if (!isSame) {
             generation++
             hasNewWork = false
+            newWorkFiles = null
             hasChanges = null
         }
         afterMerge = merge
@@ -550,12 +584,18 @@ public class WorkspaceChanges(
         }
         readFile()
         val merged = afterMerge
-        if (merged != null && workspace.value.capabilities.githubPullRequests == 1) {
+        if (merged != null) {
             hasNewWork =
                 try {
                     git.hasWorkAfter(merged.head, baseBranch)
                 } catch (_: CloudFailure) {
                     false
+                }
+            newWorkFiles =
+                try {
+                    if (hasNewWork && merged.head != null) git.newWorkFiles(merged.head) else null
+                } catch (_: CloudFailure) {
+                    null
                 }
         } else if (asked != Comparison.WholeBranch && mayOffer(hasChanges = true)) {
             // Without an answer the button stays as it was.
@@ -620,9 +660,9 @@ public class WorkspaceChanges(
     private fun key(file: ChangedFile): FileKey {
         val pinned = fileTurn
         return if (pinned == null) {
-            FileKey(comparison, null, file.path)
+            FileKey(comparison, null, null, file.path)
         } else {
-            FileKey(Comparison.ThisTurn, pinned.turnId, file.path)
+            FileKey(Comparison.ThisTurn, pinned.turnId, pinned.chatId, file.path)
         }
     }
 
@@ -655,6 +695,8 @@ public class WorkspaceChanges(
             opensFiles = hasGit,
             file = file?.let { open(it, (fileTurn?.files ?: files)?.files.orEmpty()) },
             offersPullRequest = mayOffer(hasChanges),
+            hasNewWork = afterMerge != null && hasNewWork,
+            newWorkFiles = newWorkFiles.takeIf { hasNewWork },
             isAskingForPullRequest = isAsking,
             refusal = refusal,
             checkout = checkout,

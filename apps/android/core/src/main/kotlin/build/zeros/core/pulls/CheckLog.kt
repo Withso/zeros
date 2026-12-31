@@ -33,7 +33,10 @@ private fun String.shortened(): String = take(LONGEST_LINE).dropLastWhile(Char::
 
 private fun checkLogLine(raw: String): CheckLogLine? {
     val text = raw.removeSuffix("\r").replaceFirst(TIME, "").replace(COLORS, "")
-    val mark = MARK.find(text) ?: return CheckLogLine(text)
+    val mark = MARK.find(text)
+    if (mark == null) {
+        return if (ERROR.containsMatchIn(text)) CheckLogLine(text, CheckLogLine.Tone.Error) else CheckLogLine(text)
+    }
     val rest = text.removeRange(mark.range)
     return when (mark.value.trim('#', '[', ']')) {
         "endgroup" -> null
@@ -52,4 +55,5 @@ private const val MOST_LINES = 300
 private const val LONGEST_LINE = 2_000
 private val COLORS = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
 private val TIME = Regex("""^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?""")
+private val ERROR = Regex("""(?:^|: )(?:(?:fatal )?error:|FAIL(?:ED)?\b)""", RegexOption.IGNORE_CASE)
 private val MARK = Regex("""^(?:##\[(?:group|endgroup|error|warning|notice|debug|command|section)]|\[command])""")

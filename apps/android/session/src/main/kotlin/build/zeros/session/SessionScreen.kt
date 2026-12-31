@@ -73,13 +73,8 @@ import build.zeros.core.trouble.Stopped
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Author
 import build.zeros.core.turns.Said
-import build.zeros.core.turns.TurnEnd
 import build.zeros.session.above.AboveMenuLayer
-import build.zeros.session.above.QueueCard
-import build.zeros.session.above.QueueNames
-import build.zeros.session.above.ViewerCard
 import build.zeros.session.above.abovePill
-import build.zeros.session.chat.ChatBackground
 import build.zeros.session.chat.ChatContentState
 import build.zeros.session.chat.ChatFacts
 import build.zeros.session.chat.ChatMessages
@@ -344,16 +339,31 @@ private fun WorkspaceSession(
         val missing = live.state as? ChatContentState.Nothing
         val isMaking = workspace?.state?.known == WorkspaceState.Creating
         val deskNotice = around.notice()
-        val lastChanges = live.page?.items?.lastOrNull { it is TurnEnd && it.hasChanges }
         val name = room.title.orEmpty()
-        ChatScreens(live, name, draftFile = { id, close ->
-            DraftFile(field?.composer, id, live, close)
-        }, ask = {
-            id,
-            onClose,
-            ->
-            field?.Ask(id, name, onClose)
-        }, asleep = { around.Asleep() }, asleepLine = title.place) {
+        val canReadFiles =
+            around.around
+                ?.changes
+                ?.state
+                ?.collectAsState()
+                ?.value
+                ?.opensFiles == true
+        ChatScreens(
+            live,
+            name,
+            changes = { around.changesOf(it) },
+            onFile = if (canReadFiles) around::openTurnFile else null,
+            draftFile = { id, close ->
+                DraftFile(field?.composer, id, live, close)
+            },
+            ask = {
+                id,
+                onClose,
+                ->
+                field?.Ask(id, name, onClose)
+            },
+            asleep = { around.Asleep() },
+            asleepLine = title.place,
+        ) {
             Dropping(field?.composer) {
                 SessionFrame(
                     title =
@@ -362,6 +372,8 @@ private fun WorkspaceSession(
 
                             // At that moment no agent works.
                             known.reconnecting != null && sessions.isOnlyOneAtWork(room) -> title.copy(mark = null)
+
+                            title.mark == SessionMark.Working && live.showsWork -> title.copy(mark = null)
 
                             else -> title
                         },
@@ -374,23 +386,17 @@ private fun WorkspaceSession(
                     veil = field?.let { Modifier.dropVeil(it.composer.state.drop) } ?: Modifier,
                     // What passes comes before what lasts, or its Undo is gone before anybody saw it.
                     notice = field?.notice ?: undo ?: noticeOf(live) ?: deskNotice,
+                    underControls = live.state is ChatContentState.Messages,
                     above = {
-                        // It gets what the others and the field leave.
-                        around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.cards.isNotEmpty())
-                        ChatBackground(live, Modifier.padding(bottom = 6.dp))
-                        field?.Above()
-                        if (archived != null) {
-                            QueueCard(
-                                state = sending,
-                                isTyping = false,
-                                isOpen = archived.above.isQueueOpen,
-                                onOpen = { archived.above.isQueueOpen = it },
-                                actions = archived,
-                                names = QueueNames(),
-                                menu = archived.above.menu,
-                            )
-                        }
-                        if (reading && viewerAsk != null && missing == null) ViewerCard(viewerAsk)
+                        SessionAbove(
+                            around,
+                            live,
+                            field,
+                            archived,
+                            sending,
+                            viewerAsk.takeIf { reading && missing == null },
+                            visible = missing == null && !front.readsTools,
+                        )
                     },
                     // What can't be read can't be answered.
                     field = field?.takeIf { missing == null && !it.isHidden() }?.let { { it.Field() } },
@@ -408,9 +414,7 @@ private fun WorkspaceSession(
                     if (isMaking && live.state == ChatContentState.Empty) {
                         CreatingWorkspace(workspace?.madeAt?.toEpochMilli(), padding)
                     } else {
-                        ChatMessages(live, padding, changes = { end ->
-                            end.turn?.let { around.TurnEnd(it, end == lastChanges) }
-                        })
+                        ChatMessages(live, padding, changes = { around.changesOf(it) })
                     }
                 }
             }

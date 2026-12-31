@@ -111,7 +111,11 @@ class WholeScreenTest : AboveFlow() {
         val hint = "90% of the 5-hour limit used"
         compose.mainClock.advanceTimeBy(1000)
         compose.onNodeWithText(hint).assertIsDisplayed()
-        save("session-118-hint")
+        save("pill-limit")
+        val scale = app.fontScale
+        compose.runOnIdle { app.fontScale = 2f }
+        save("pill-limit-large")
+        compose.runOnIdle { app.fontScale = scale }
         press(hint)
         waitFor(hasText("Claude Max"))
         compose.onNodeWithText("5-hour limit").assertIsDisplayed()
@@ -167,8 +171,7 @@ class WholeScreenTest : AboveFlow() {
         save("session-065-screen")
         waitUntilGone(hasText("Send answer"))
         waitUntilGone(hasText("Answered on another device"))
-        // What was asked and answered stays in the chat.
-        compose.onNodeWithText("Which loader should a working row show?").assertIsDisplayed()
+        compose.onNodeWithText("Which loader should a working row show?").assertDoesNotExist()
         compose.onNodeWithText("Run stream").assertIsDisplayed()
     }
 
@@ -179,7 +182,7 @@ class WholeScreenTest : AboveFlow() {
         press("Agent puzzle")
         press("Send answer")
         waitUntilGone(hasText("Send answer"))
-        waitFor(hasText("Which loader should a working row show?"))
+        waitFor(hasText("Agent puzzle"))
         compose.onNodeWithText("Agent puzzle").assertIsDisplayed()
         compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
         app.closeKeyboard()
@@ -452,7 +455,7 @@ class WholeScreenTest : AboveFlow() {
         waitFor(hasText("Do you want to run this command?"))
         write("and write the note for the release")
         waitFor(hasText("Answer"))
-        compose.onNodeWithText("2 queued messages").assertIsDisplayed()
+        compose.onNodeWithText("2 queued").assertDoesNotExist()
         save("composer-086-screen")
     }
 

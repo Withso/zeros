@@ -196,6 +196,7 @@ class ConnectionFlowTest : AboveFlow() {
         app.waitUntil { chat.state == LiveState.Working }
         send("Waiting")
         app.closeKeyboard()
+        press("1 queued")
         press("More for this message")
         press("Edit")
         waitFor(hasText("Editing queued message"))
@@ -235,7 +236,7 @@ class ConnectionFlowTest : AboveFlow() {
         compose.onNodeWithText("Workspace archived").assertIsDisplayed()
         compose.onNodeWithText("Try again").assertDoesNotExist()
         save("096-archived")
-        press("More for this message")
+        holdWaitingMessage()
         press("Delete")
         waitUntilGone(hasText("Workspace archived"))
         compose.runOnIdle {

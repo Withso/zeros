@@ -67,6 +67,8 @@ class ScreenFlowTest : AboveFlow() {
     private fun backgroundTask() {
         open()
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor(hasText("1 task"))
+        press("1 task")
         waitFor(hasText("pnpm dev"))
     }
 
@@ -82,18 +84,28 @@ class ScreenFlowTest : AboveFlow() {
         app.cloud.sleep(workspace)
         waitFor(hasText("The workspace is asleep"))
         backgroundGap()
+        press("1 background task")
+        waitFor(hasText("1 task"))
+        text("pnpm dev").assertDoesNotExist()
     }
 
     @Test
-    fun backgroundWorkLeavesSpaceAboveTheQueue() {
+    fun backgroundAndQueueShareOneRowAndExpandAlone() {
         backgroundTask()
+        press("1 background task")
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
         send("Next")
-        waitFor(hasText("Next") and !hasSetTextAction())
+        waitFor(hasText("1 queued"))
         app.closeKeyboard()
-        save("session-041-queue")
-        backgroundGap(text("Next"))
+        waitFor(hasText("1 task"))
+        assertEquals(bounds("1 task").top.value, bounds("1 queued").top.value, .5f)
+        save("session-tasks-and-queue")
+        press("1 queued")
+        waitFor(hasText("Next") and !hasSetTextAction())
+        text("1 task").assertDoesNotExist()
+        press("1 queued message")
+        waitFor(hasText("1 task"))
     }
 
     @Test
@@ -207,7 +219,7 @@ class ScreenFlowTest : AboveFlow() {
     fun aQuestionTakesThePlaceOfTheSetupLine() {
         app.cloud.setup.begin(workspace)
         open()
-        waitFor(hasText("Setting up"))
+        waitFor(hasText("Setup"))
         send("merge it when both dry runs pass")
         app.waitUntil { chat.state == LiveState.Working }
         send("also update the gallery")
@@ -217,9 +229,9 @@ class ScreenFlowTest : AboveFlow() {
         write("and write the note for the release")
         app.keyboard = 280.dp
         waitFor(hasText("Answer"))
-        text("2 queued messages").assertIsDisplayed()
+        text("2 queued").assertDoesNotExist()
         save("composer-086")
-        text("Setting up").assertDoesNotExist()
+        text("Setup").assertDoesNotExist()
     }
 
     @Test
@@ -227,25 +239,25 @@ class ScreenFlowTest : AboveFlow() {
         open()
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
-        for (words in listOf("Check both loaders", "Run the tests", "Write the note")) {
+        for ((index, words) in listOf("Check both loaders", "Run the tests", "Write the note").withIndex()) {
             send(words)
-            waitFor((hasText(words) and !hasSetTextAction()) or hasText("queued messages", true))
+            waitFor(hasText("${index + 1} queued"))
         }
         app.closeKeyboard()
-        press("3 queued messages")
+        press("3 queued")
         compose.mainClock.advanceTimeBy(600)
         val other = bounds("Write the note")
         val row = text("Run the tests").fetchSemanticsNode()
         val density = row.layoutInfo.density
         val y = row.boundsInRoot.center.y
-        val left = row.boundsInRoot.left.toInt() - with(density) { 35.dp.roundToPx() }
-        val finger = Offset(row.boundsInRoot.left - with(density) { 16.dp.toPx() }, y)
+        val left = row.boundsInRoot.left.toInt() - with(density) { 46.dp.roundToPx() }
+        val finger = Offset(row.boundsInRoot.center.x, y)
         val screen = compose.onAllNodes(isRoot())[0]
         compose.mainClock.autoAdvance = false
         try {
             screen.performTouchInput {
                 down(finger)
-                advanceEventTime(700)
+                advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
                 move()
             }
             repeat(20) {

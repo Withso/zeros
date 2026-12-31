@@ -45,6 +45,7 @@ import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosMenu
 import build.zeros.design.ZerosMenuItem
+import build.zeros.design.ZerosMenuRole
 import build.zeros.design.ZerosPill
 import build.zeros.design.ZerosRefresh
 import build.zeros.design.ZerosType
@@ -104,6 +105,7 @@ public fun ChangesPages(
     actions: ChangesActions,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    fromReview: Boolean = false,
 ) {
     var showsMenu by remember { mutableStateOf(false) }
     val lists = Comparison.entries.associateWith { key(it) { rememberLazyListState() } }
@@ -112,7 +114,7 @@ public fun ChangesPages(
     var file by remember { mutableStateOf(state.file) }
     if (state.file != null) file = state.file
 
-    Box(modifier.fillMaxSize().background(ZerosColors.bg1)) {
+    Box(modifier.fillMaxSize().background(ZerosColors.bg3)) {
         // Nothing behind an open menu can be reached, by a screen reader neither.
         Box(if (showsMenu) Modifier.clearAndSetSemantics {} else Modifier) {
             ZerosBack(
@@ -126,6 +128,7 @@ public fun ChangesPages(
                     ChangesPage(
                         state = state,
                         place = place,
+                        fromReview = fromReview,
                         list = lists.getValue(state.comparison),
                         reading = reading,
                         actions = actions,
@@ -149,8 +152,16 @@ public fun ChangesPages(
             page = Unit.takeIf { showsMenu },
             name = { stringResource(R.string.session_more) },
             onPage = { showsMenu = it != null },
-            hasChecks = { false },
+            hasChecks = { fromReview },
         ) {
+            if (fromReview) {
+                for (choice in state.comparisons.filterNot { it == Comparison.ThisTurn }) {
+                    ZerosMenuItem(stringResource(choice.label), {
+                        showsMenu = false
+                        actions.compare(choice)
+                    }, role = ZerosMenuRole.Choice(state.comparison == choice))
+                }
+            }
             ChangesMenu(state.canRefresh, place, reading, actions) { showsMenu = false }
         }
     }
@@ -205,26 +216,31 @@ private fun ChangesPage(
     state: ChangesState,
     place: ChangesPlace,
     list: LazyListState,
+    fromReview: Boolean,
     reading: ChangesReading,
     actions: ChangesActions,
     onMenu: () -> Unit,
     onBack: () -> Unit,
 ) {
     val files = state.files?.takeIf { it.files.isNotEmpty() }
-    WorkspacePage(
-        title = stringResource(R.string.above_changes),
-        onBack = onBack,
-        modifier = Modifier.fillMaxSize(),
-        note =
-            files?.let {
-                val count = pluralStringResource(R.plurals.workspace_changes_files, it.files.size, it.files.size)
-                noteWith(count, changedLines(it.additions, it.deletions))
+    Column(Modifier.fillMaxSize()) {
+        StatusTitle(
+            title = stringResource(R.string.above_changes),
+            onBack = onBack,
+            note =
+                files?.let {
+                    val count = pluralStringResource(R.plurals.workspace_changes_files, it.files.size, it.files.size)
+                    noteWith(count, changedLines(it.additions, it.deletions))
+                },
+            content = {
+                ZerosIconButton(R.drawable.ic_workspace_more, stringResource(R.string.session_more), onMenu)
             },
-        buttons = {
-            ZerosIconButton(R.drawable.ic_workspace_more, stringResource(R.string.session_more), onMenu)
-        },
-    ) {
-        Comparisons(state.comparisons, state.comparison, actions::compare)
+        )
+        if (!fromReview) {
+            Comparisons(state.comparisons, state.comparison, actions::compare)
+        } else if (state.comparison != Comparison.WholeBranch) {
+            StatusNote(stringResource(state.comparison.label))
+        }
         Box(Modifier.weight(1f)) {
             if (state.files == null) {
                 NothingYet(state, reading, actions::start)
@@ -249,7 +265,7 @@ private fun ChangesPage(
                 Files(files, place, list, actions, state.opensFiles, hasPill = false)
             }
         }
-        if (state.offersPullRequest || state.isAskingForPullRequest || state.refusal != null) {
+        if (!fromReview && (state.offersPullRequest || state.isAskingForPullRequest || state.refusal != null)) {
             PullRequestAction(state, actions::createPullRequest)
         }
     }
@@ -321,13 +337,13 @@ private fun Files(
 
 /** The button that lets the agent write and open the pull request, with the reason above it when that can't be. */
 @Composable
-private fun PullRequestAction(
+internal fun PullRequestAction(
     state: ChangesState,
     onClick: () -> Unit,
 ) {
     Column(
         // The button takes 4 more above and below than it shows.
-        Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp, end = 12.dp),
+        Modifier.fillMaxWidth().padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 6.dp),
         Arrangement.spacedBy(4.dp),
     ) {
         state.refusal?.let { refusal ->
@@ -346,13 +362,12 @@ private fun PullRequestAction(
             text = stringResource(R.string.workspace_changes_create_pr),
             onClick = onClick,
             modifier = Modifier.fillMaxWidth().semantics { if (isAsking) stateDescription = busy },
-            icon = R.drawable.ic_workspace_pull_request,
             busy = isAsking,
         )
     }
 }
 
-private val PullRequestRefusal.words: String
+internal val PullRequestRefusal.words: String
     @Composable
     get() =
         when (this) {
