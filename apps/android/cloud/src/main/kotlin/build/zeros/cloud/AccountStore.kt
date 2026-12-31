@@ -21,6 +21,9 @@ import build.zeros.core.chat.SavedChats
 import build.zeros.core.chat.Transcript
 import build.zeros.core.composer.DraftMove
 import build.zeros.core.composer.SavedDrafts
+import build.zeros.core.create.CreateDelivery
+import build.zeros.core.create.SavedCreates
+import build.zeros.core.create.SavedCreation
 import build.zeros.core.send.SavedSendQueue
 import build.zeros.core.send.SavedSends
 import build.zeros.core.send.SendQueueChange
@@ -49,6 +52,7 @@ public class AccountStore(
     SavedReads,
     SavedChats,
     SavedDrafts,
+    SavedCreates,
     SavedSends {
     private val context = context.applicationContext
     private val folder = context.noBackupFilesDir.resolve("accounts")
@@ -74,6 +78,7 @@ public class AccountStore(
                 database(account).chats().eraseOrganizationsExcept(current)
                 database(account).drafts().eraseOrganizationsExcept(current)
                 database(account).sends().eraseOrganizationsExcept(current)
+                database(account).sends().eraseCreationsExcept(current)
                 database(account).savedReads().openAs(row, current)
             }
         }
@@ -206,6 +211,40 @@ public class AccountStore(
             ignoringFailure {
                 database(account).chats().eraseWorkspacesExcept(organizationId.lowercase(), placement.wireName, kept)
             }
+        }
+
+    override suspend fun creations(account: AccountKey): Map<String, SavedCreation> =
+        inTurn {
+            if (account !in admitted) throw IOException("Not for this account")
+            namingFailure {
+                database(account)
+                    .sends()
+                    .creations()
+                    .groupBy { it.organization }
+                    .filterKeys { account.canSee(SavedReadOwner.Organization(it)) }
+                    .mapValues { it.value.whole() }
+            }
+        }
+
+    override suspend fun saveCreation(
+        account: AccountKey,
+        organizationId: String,
+        previous: String?,
+        next: SavedCreation,
+        delivery: CreateDelivery?,
+    ): Boolean =
+        inTurn {
+            if (!account.canSee(SavedReadOwner.Organization(organizationId))) return@inTurn false
+            val org = organizationId.lowercase()
+            if (delivery != null && (
+                    delivery.chat.workspace.placement != Placement.Cloud ||
+                        delivery.chat.workspace.organizationId
+                            .lowercase() != org
+                )
+            ) {
+                return@inTurn false
+            }
+            ignoringFailure { database(account).sends().replaceCreation(org, previous, next, delivery) } == true
         }
 
     override suspend fun drafts(account: AccountKey): Map<ChatAddress, String> =

@@ -4,7 +4,6 @@ import android.net.Uri
 import build.zeros.composer.intake.Received
 import build.zeros.composer.intake.Source
 import build.zeros.core.composer.AgentChoice
-import build.zeros.core.composer.CommandTab
 import build.zeros.core.composer.ConnectedTool
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.Suggestion
@@ -59,8 +58,6 @@ public interface ComposerActions {
     public fun open(pill: Pill)
 
     public fun pick(row: Suggestion)
-
-    public fun show(tab: CommandTab)
 
     public fun loadListAgain()
 

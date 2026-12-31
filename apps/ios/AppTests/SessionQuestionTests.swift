@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import ZerosCore
 @testable import Zeros
@@ -33,6 +34,35 @@ struct SessionQuestionTests {
         var draft = LiveAskDraft(question)
         draft.toggle("Yes (Recommended)", of: item)
         #expect(try #require(draft.answers(to: question)).first?.selectedOptionIds == ["Yes (Recommended)"])
+    }
+
+    @Test func theToolFormSendsTheOptionIDAndOmitsTheEmptyNote() throws {
+        let data = try JSONSerialization.data(withJSONObject: FixtureBridge.form)
+        guard case .ask(.question(let question)) = try BridgeServerFrame.parse(data) else {
+            Issue.record("Expected a form")
+            return
+        }
+        try #require(question.isForm && question.items.count == 3)
+        let team = question.items[1]
+        var draft = LiveAskDraft(question)
+        #expect(team.options.map(\.id) == ["value:0", "value:1"])
+        #expect(draft.isPicked("value:0", of: team))
+        draft.write("Improve search", for: question.items[0])
+        let mobile = try #require(team.options.first { $0.label == "Mobile" })
+        draft.toggle(mobile.id, of: team)
+        let answers = try #require(draft.answers(to: question))
+        let text = BridgeClientFrame.answer(question, answers).encoded(id: "reply", at: .now)
+        let frame = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        #expect(frame["type"] as? String == "AGENT_QUESTION_RESPONSE")
+        #expect(frame["chatId"] as? String == "chat-7")
+        #expect(frame["questionId"] as? String == "runner-question")
+        #expect(FixtureBridge.expectedAnswer(frame))
+        let response = try #require(frame["response"] as? [String: Any])
+        let outcome = try #require(response["outcome"] as? [String: Any])
+        let sent = try #require(outcome["answers"] as? [[String: Any]])
+        try #require(sent.count == 3)
+        #expect(sent[1]["selectedOptionIds"] as? [String] == ["value:1"])
+        #expect(sent[2]["selectedOptionIds"] as? [String] == ["__zeros_omit__"])
     }
 
     @Test func oneQuestionSendsItsAnswer() {
@@ -133,6 +163,24 @@ struct SessionQuestionTests {
         #expect(SessionQuestionButtons(question, draft: draft, unconfirmed: true, changed: true).ready)
     }
 
+    @Test func emptyFieldsNameTheInputWithoutUsingAnAnswer() {
+        let named = LiveQuestion.Item(id: "field", prompt: "Enter access details", allowOther: true, secret: true,
+                                      field: .init(label: " Access code "))
+        let title = LiveQuestion.Item(id: "title", prompt: "Enter a title", allowOther: true, field: .init(label: "Title"))
+        let blank = LiveQuestion.Item(id: "blank", prompt: "Enter details", allowOther: true, field: .init(label: " "))
+        let note = LiveQuestion.Item(id: "note", prompt: "Note", allowOther: true,
+                                     options: [.init(id: "__zeros_omit__", label: "Skip")], field: .init(label: "Note"))
+        #expect(SessionQuestionWords.placeholder(named) == "Access code")
+        #expect(SessionQuestionWords.placeholder(Self.key) == "Key or password")
+        #expect(SessionQuestionWords.placeholder(title) == "Required")
+        #expect(SessionQuestionWords.placeholder(blank) == "Required")
+        #expect(SessionQuestionWords.placeholder(note) == "Optional")
+        #expect(named.promptColor == ZerosColor.quietInRows)
+        #expect(title.promptColor == note.promptColor)
+        #expect(note.promptColor == ZerosColor.secondary)
+        #expect(note.promptColor != ZerosColor.formLabel)
+    }
+
     @Test func aFormSaysWhoAsks() {
         let spaced = LiveQuestion.Form(server: "Linear", message: " Describe the issue ")
         #expect(SessionQuestionWords.title(spaced) == "Describe the issue")
@@ -217,7 +265,57 @@ struct SessionQuestionTests {
         let row = try Self.row(#"""
         {"rawOutput":{"zerosQuestion":{"outcome":"answered","answers":[{"prompt":"Enter the key","value":"(secret answer hidden)"}]}}}
         """#)
-        #expect(SessionAnsweredQuestion.all(in: row) == [.init(prompt: "Enter the key", answer: "Hidden")])
+        let redacted = try #require(SessionAnsweredQuestion.all(in: row).first)
+        #expect(redacted.bubble == "Answered" && redacted.spoken == "Answered")
+        #expect(redacted.answer == "Hidden")
+        let marked = try Self.row(#"""
+        {"rawInput":{"questions":[{"question":"Private input","secret":true}]},
+         "rawOutput":{"zerosQuestion":{"outcome":"answered","answers":[{"prompt":"Private input","value":"example"}]}}}
+        """#)
+        let flagged = try #require(SessionAnsweredQuestion.all(in: marked).first)
+        #expect(flagged.bubble == "Answered" && flagged.spoken == "Answered")
+        #expect(flagged.answer == "Hidden")
+    }
+
+    @Test func identicalPromptsKeepTheirOwnAnswersInRequestOrder() throws {
+        let plain: CloudJSONValue = ["prompt": "Choice", "id": "a", "mcpField": ["label": "Public choice"]]
+        let hidden: CloudJSONValue = ["prompt": "Choice", "id": "b", "secret": true]
+        let reply: CloudJSONValue = ["prompt": "Choice", "value": "Both"]
+        let marker: CloudJSONValue = ["prompt": "Choice", "value": "(secret answer hidden)"]
+        for index in 0...1 {
+            let questions = index == 0 ? [plain, hidden] : [hidden, plain]
+            let answers = index == 0 ? [reply, marker] : [marker, reply]
+            let fields: [String: CloudJSONValue] = ["rawInput": ["questions": .array(questions)],
+                "rawOutput": ["zerosQuestion": ["outcome": "answered", "answers": .array(answers)]]]
+            let items = SessionAnsweredQuestion.all(in: fields)
+            try #require(items.count == 2)
+            #expect(items[index].bubble == "Both")
+            #expect(items[index].spoken == "Public choice, Both")
+            #expect(items[1 - index].spoken == "Answered")
+            #expect(items[1 - index].bubble == "Answered")
+            let page = SessionRowsScript.page([.you("Choose"), .init(kind: "question", fields: fields), .agent("Done", id: "end")])
+            let side = try #require(SessionSideChat(page, title: "Options", from: "end"))
+            #expect(side.transcript.contains("Public choice → Both"))
+            #expect(!side.transcript.contains("(secret answer hidden)"))
+        }
+    }
+
+    @Test func incompleteOrMismatchedRecordsCannotDisambiguatePrivateReplies() throws {
+        let row = try Self.row(#"""
+        {"questions":[{"prompt":"Choice"},{"prompt":"Choice","secret":true}],
+         "rawOutput":{"zerosQuestion":{"outcome":"answered","answers":[{"prompt":"Choice","value":"Example"}]}}}
+        """#)
+        #expect(SessionAnsweredQuestion.all(in: row).map(\.spoken) == ["Answered"])
+        let mismatch = try Self.row(#"""
+        {"questions":[{"prompt":"Choice"},{"prompt":"Choice","secret":true}],
+         "rawOutput":{"zerosQuestion":{"outcome":"answered","answers":[{"prompt":"Choice","value":"Example"},{"prompt":"Other","value":"Example"}]}}}
+        """#)
+        #expect(SessionAnsweredQuestion.all(in: mismatch).map(\.bubble) == ["Answered", "Answered"])
+        let repeated = try Self.row(#"""
+        {"questions":[{"prompt":"Choice"},{"prompt":"Other","secret":true}],
+         "rawOutput":{"zerosQuestion":{"outcome":"answered","answers":[{"prompt":"Choice","value":"Example"},{"prompt":"Choice","value":"Example"}]}}}
+        """#)
+        #expect(SessionAnsweredQuestion.all(in: repeated).last?.spoken == "Answered")
     }
 
     @Test func aSkippedQuestionKeepsWhatWasAsked() throws {

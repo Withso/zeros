@@ -13,6 +13,8 @@ import androidx.room3.Update
 import build.zeros.core.Placement
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.create.CreateDelivery
+import build.zeros.core.create.SavedCreation
 import build.zeros.core.send.SavedSendQueue
 import build.zeros.core.send.SendQueueChange
 import java.io.IOException
@@ -51,6 +53,40 @@ internal data class SendMessageRow(
 
 @Dao
 internal interface SendDao {
+    @Query("SELECT * FROM workspace_create ORDER BY organization, part")
+    suspend fun creations(): List<CreationRow>
+
+    @Query("SELECT revision FROM workspace_create WHERE organization = :org LIMIT 1")
+    suspend fun revision(org: String): String?
+
+    @Query("DELETE FROM workspace_create WHERE organization = :org")
+    suspend fun clearCreation(org: String)
+
+    @Query("DELETE FROM workspace_create WHERE organization NOT IN (:kept)")
+    suspend fun eraseCreationsExcept(kept: Collection<String>)
+
+    @Insert
+    suspend fun addCreation(rows: List<CreationRow>)
+
+    @Transaction
+    suspend fun replaceCreation(
+        org: String,
+        previous: String?,
+        next: SavedCreation,
+        delivery: CreateDelivery?,
+    ): Boolean {
+        if (revision(org) != previous) return false
+        if (delivery != null) {
+            val name = delivery.chat.name
+            if (find(name) != null || draft(org, name.placement, name.workspace, name.chat).isNotEmpty()) return false
+            save(name, delivery.change)
+        }
+        val parts = next.text.sendable.parts()
+        clearCreation(org)
+        addCreation(parts.mapIndexed { part, text -> CreationRow(org, next.revision, part, parts.size, text) })
+        return true
+    }
+
     @Query(
         """
         SELECT * FROM send_queue

@@ -27,20 +27,28 @@ final class SessionChangesTests: SessionCase {
         XCTAssertTrue(pill.label.contains("1598"), pill.label)
         XCTAssertFalse(step(app).exists, "An open pull request has no next step here")
         XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
-        let first = row(app, "ActivityLead.swift"), more = app.buttons["turn-changes-more"]
+        let steps = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Edited 4 files'")).firstMatch
+        XCTAssertTrue(steps.waitForExistence(timeout: 5))
+        XCTAssertEqual(steps.label, "Edited 4 files, 149 lines added, 105 removed")
+        XCTAssertGreaterThan(app.buttons["copy-answer"].frame.minY, steps.frame.minY)
+        shoot(app, "finished-turn", settled: pill)
+        steps.tap()
+        let first = row(app, "ActivityLead.swift"), last = row(app, "puzzle-vectors.json")
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         XCTAssertTrue(words(app, "4 changed files").exists)
-        XCTAssertEqual(app.buttons.matching(identifier: "turn-change").count, 3)
-        XCTAssertGreaterThan(app.buttons["copy-answer"].frame.minY, more.frame.minY, "The buttons stand under the files")
-        shoot(app, "session-108-changes", settled: pill)
+        XCTAssertEqual(app.buttons.matching(identifier: "turn-change").count, 4)
+        XCTAssertFalse(app.buttons["turn-changes-more"].exists)
+        XCTAssertTrue(last.exists)
+        shoot(app, "finished-turn-steps", settled: last)
 
         first.tap()
         XCTAssertTrue(app.navigationBars["ActivityLead.swift"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Lines 24 to 40"].waitForExistence(timeout: 10))
         app.buttons["Close"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["ActivityLead.swift"].waitForNonExistence(timeout: 5))
-        more.tap()
-        XCTAssertTrue(app.navigationBars["Changes"].waitForExistence(timeout: 5))
+        last.tap()
+        XCTAssertTrue(app.navigationBars["puzzle-vectors.json"].waitForExistence(timeout: 5))
+        XCTAssertTrue(words(app, "File 4 of 4").waitForExistence(timeout: 10))
     }
 
     /// 109 and 110: every changed file, the lines of one, and the way from file to file.
