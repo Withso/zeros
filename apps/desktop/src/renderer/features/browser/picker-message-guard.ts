@@ -266,6 +266,8 @@ export function sanitizePickerSelection(
       return null;
     colorIndex = raw.colorIndex;
   }
+  // Without a proper number it counts as a new one.
+  const mark = Number.isSafeInteger(raw.mark) && (raw.mark as number) > 0 ? (raw.mark as number) : undefined;
   let text: string | undefined;
   if (raw.text !== undefined) {
     const cleaned = cleanString(raw.text, PICK_TEXT_MAX);
@@ -305,6 +307,7 @@ export function sanitizePickerSelection(
     href,
     ...(devicePixelRatio !== undefined ? { devicePixelRatio } : {}),
     ...(colorIndex !== undefined ? { colorIndex } : {}),
+    ...(mark !== undefined ? { mark } : {}),
     ...(text ? { text } : {}),
     ...(around !== undefined ? { around } : {}),
     ...(raw.missing === true ? { missing: true } : {}),

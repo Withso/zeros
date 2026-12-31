@@ -309,6 +309,9 @@ describe("Annotate pick fields and messages", () => {
       ),
     ).toMatchObject({ colorIndex: 7, text: "Continue now", missing: true });
     expect(sanitizePickerSelection(selection({ missing: false }), context)).not.toHaveProperty("missing");
+    // Something else in place of its number only means that it has none.
+    expect(sanitizePickerSelection(selection({ mark: 12 }), context)?.mark).toBe(12);
+    for (const mark of [undefined, null, 0, -1, 1.5, "1", NaN, Infinity, 2 ** 53, {}, [1]]) expect(sanitizePickerSelection(selection({ mark }), context), String(mark)).not.toHaveProperty("mark");
     for (const colorIndex of [-1, 8, 1.5, "1", null]) {
       expect(sanitizePickerSelection(selection({ colorIndex }), context), String(colorIndex)).toBeNull();
     }

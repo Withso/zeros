@@ -71,6 +71,11 @@ describe("pick list screenshot reuse", () => {
     expect(shots({ ...moved, text: "Sold" }, true)).toEqual([undefined]);
   });
 
+  it("keeps none of another mark, though it stands in the same place and reads the same", () => {
+    const part = { ...element(), text: "Edit", mark: 1 }, shots = (mark: number, found: boolean) => reusePickerScreenshots([{ ...part, screenshot: "a" }], [{ ...part, mark }], found)[0].screenshot;
+    expect([shots(1, true), shots(1, false), shots(2, true), shots(2, false)]).toEqual(["a", "a", undefined, undefined]);
+  });
+
   it("keeps none where two parts read the same, or where another part stands now", () => {
     const row = (n: number, text: string, colorIndex: number, screenshot?: string) =>
       ({ ...element(), selector: `li:nth-of-type(${n})`, rect: { x: 0, y: n * 40, width: 100, height: 40 }, text, colorIndex, screenshot });

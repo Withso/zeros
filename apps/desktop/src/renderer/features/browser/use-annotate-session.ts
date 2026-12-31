@@ -24,13 +24,14 @@ import { browserChatTitle, openChatFromBrowserCard } from "./browser-element-cha
 import { CHAT_UNAVAILABLE_COPY } from "./browser-notice-copy";
 import {
   ANNOTATE_NOTE_ITEMS_MAX,
-  annotateElementsOf,
+  annotateElementsOfPage,
   annotateId,
   annotateItemsAt,
   annotatePinSpec,
   annotatePinTargets,
   elementItemFromPick,
   noteItemsInOrder,
+  ofItsPage,
   reconcilePickIds,
   segmentItemIds,
   segmentsHaveText,
@@ -445,10 +446,17 @@ export function useAnnotateSession({
   const { isLoading: pageLoading, document: pageDocument } = webview.state;
   const [said] = useState(() => new Set<string>());
   useEffect(() => { placesSaid.add(said); return () => void placesSaid.delete(said); }, [said]);
+  const lastPageRef = useRef(pageKey);
   useEffect(() => {
+    const wentOn = lastPageRef.current !== pageKey;
+    lastPageRef.current = pageKey;
     detachRegions();
     said.clear();
-    if (annotating && webviewRef.current.picksMeta.reason !== "sought") for (const id of pickIdsRef.current) said.add(id);
+    if (!annotating) return;
+    // Without a load the picks are still in the page, which may have taken other parts for them since. So it is asked for them anew.
+    if (wentOn) {
+      if (!pageLoading && prevPicksRef.current.length > 0) webviewRef.current.findPicks(prevPicksRef.current);
+    } else if (webviewRef.current.picksMeta.reason !== "sought") for (const id of pickIdsRef.current) said.add(id);
   }, [annotating, pageLoading, pageDocument, pageKey, detachRegions, said]);
 
   useEffect(() => {
@@ -471,7 +479,7 @@ export function useAnnotateSession({
     setPickIds(nextIds);
     picks.forEach((pick, index) => rememberAnnotateScreenshot(nextIds[index], pick.screenshot));
     if (reason === "reset") for (const id of previousIds) said.delete(id);
-    else if (reason !== "sought" && reason !== "remove") for (const id of nextIds) said.add(id);
+    else if (reason !== "sought" && reason !== "remove") picks.forEach((pick, index) => { if (!pick.unchecked) said.add(nextIds[index]); });
 
     const removed = previousItems.filter((item) => !nextIds.includes(item.id));
     const added = nextIds
@@ -637,16 +645,16 @@ export function useAnnotateSession({
     };
     if (annotating) {
       for (const entry of pageNotes) {
-        if (entry.id !== noteRef.current?.noteId) ask(annotatePinSpec(entry), annotateElementsOf(noteItemsInOrder(entry.segments, entry.items)));
+        if (entry.id !== noteRef.current?.noteId) ask(annotatePinSpec(entry), annotateElementsOfPage(noteItemsInOrder(entry.segments, entry.items), entry.pageUrl));
       }
       // The open note names these without a live pick on the page.
-      const open = annotateElementsOf(openItems ?? []);
+      const open = annotateElementsOfPage(openItems ?? [], pageKey ?? "");
       if (open.length > 0) ask({ id: openNotePin(noteKey), number: 1, quiet: true, targets: annotatePinTargets(open) }, open);
     }
     const question = JSON.stringify([annotating, [...askedRef.current], specs.map(({ targets, ...spec }) => [spec, targets.map(({ selector: _place, ...part }) => part)])]);
     setPins(specs, question === questionRef.current);
     questionRef.current = question;
-  }, [annotating, pageNotes, setPins, note?.noteId, noteKey, openItems]);
+  }, [annotating, pageNotes, pageKey, setPins, note?.noteId, noteKey, openItems]);
 
   const onPinsStatus = useCallback((pins: PickerPinStatus[], page?: string) => {
     // A page can change its content before this window hears of its new address.
@@ -1042,10 +1050,10 @@ export function useAnnotateSession({
     [note?.baseItems, pickItems],
   );
 
-  /** The page in front hasn't found a part again yet: its place isn't sent. On a page that isn't open, nobody can look for it. */
+  /** The page in front hasn't found a part again yet: its place isn't sent. For one of a page that isn't open, nobody can look. */
   const toSend = useCallback((ofPage: string, items: AnnotateItem[]) => items.map((item) => {
     if (item.kind !== "element") return item;
-    if (pages.key(ofPage) === pageKey) return said.has(item.id) ? item : { ...item, selector: "" };
+    if (pages.key(ofPage) === pageKey && ofItsPage(item, ofPage)) return said.has(item.id) ? item : { ...item, selector: "" };
     return [...placesSaid].some((there) => there.has(item.id)) ? item : { ...item, unchecked: true };
   }), [pages, pageKey, said]);
 
