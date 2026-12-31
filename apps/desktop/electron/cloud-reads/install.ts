@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
 import { CLOUD_V2_MAX_FRAME_BYTES } from "@zeros/protocol/cloud-v2-relay";
 import { CLOUD_READ_CLOSED_EVENT } from "../../shared/cloud-reads";
-import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
+import { onMainAuthIdentityChanged } from "../ipc/commands/auth-session";
 import { emitEvent, getMainWindow } from "../ipc/events";
 import { setCommand } from "../ipc/router";
 import type { DeviceControl } from "../local-commands/control";
@@ -48,13 +48,7 @@ export function installDirectReads(local: { control: DeviceControl; device(): Lo
     log: line => console.info(`[cloud-design] ${line}`),
   });
   const release = () => { reads.reset(); design.reset(); };
-  // Another account or session closes every socket; a token refresh for the same session does not.
-  const identity = () => { const user = getSessionUserForMain(); return user ? `${user.accountId}\u0000${user.sessionId}` : null; };
-  let current = identity();
-  const offSession = onMainAuthSessionChanged(() => {
-    const next = identity();
-    if (next !== current) { current = next; release(); }
-  });
+  const offSession = onMainAuthIdentityChanged(release);
   // A reloaded, crashed or closed renderer has no reads left waiting on these sockets.
   const observed = new WeakSet<WebContents>();
   const requireMainFrame = (event: IpcMainInvokeEvent) => {

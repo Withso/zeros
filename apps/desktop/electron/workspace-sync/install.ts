@@ -7,7 +7,7 @@ import type { WorkspaceSyncStatus } from "../../shared/workspace-sync";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
 import type { SyncRepository } from "@zeros/protocol/workspace-sync";
 import { getAppSetting, setAppSetting } from "../ipc/commands/app";
-import { getSessionUserForMain, onBeforeMainSignOut, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
+import { getSessionUserForMain, onBeforeMainSignOut, initialMainAuthIdentity, onMainAuthIdentityChanged } from "../ipc/commands/auth-session";
 import { openInTerminal, setCloudItemFolderResolver } from "../ipc/commands/shell";
 import { emitEvent, getMainWindow } from "../ipc/events";
 import { setCommand } from "../ipc/router";
@@ -112,16 +112,16 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
   });
   const stopHints = local.onSyncHint(() => { void follower.hint(); });
   let changing = Promise.resolve(), resetRequested = false;
-  const sync = () => {
+  const sync = (signedIn: boolean) => {
     changing = changing.then(async () => {
       if (resetRequested) { resetRequested = false; await manager.stop(); }
-      if (local.enabled && getSessionUserForMain()) { await manager.start(); follower.start(); }
+      if (local.enabled && signedIn) { await manager.start(); follower.start(); }
       else { follower.stop(); await manager.stop(); }
     }).catch(() => {});
   };
-  const stopSessionWatch = onMainAuthSessionChanged(() => { ownerGeneration++; resetRequested = true; follower.stop(); sync(); });
+  const stopSessionWatch = onMainAuthIdentityChanged(user => { ownerGeneration++; resetRequested = true; follower.stop(); sync(!!user); });
   const stopSignOut = onBeforeMainSignOut(() => { ownerGeneration++; resetRequested = true; follower.stop(); return manager.stop(); });
-  sync();
+  sync(!!initialMainAuthIdentity());
   const maintenanceStop = new AbortController();
   let maintenance: Promise<void> | undefined;
   const maintain = () => {
