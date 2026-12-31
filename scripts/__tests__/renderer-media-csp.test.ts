@@ -17,7 +17,7 @@ describe("packaged file preview policy", () => {
       ],
     }, true) + await diagramFrameHtml();
     const scripts = [...html.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)];
-    expect(scripts).toHaveLength(6);
+    expect(scripts).toHaveLength(8);
     for (const [, body] of scripts) {
       const hash = createHash("sha256").update(body.replace(/\r\n?/g, "\n")).digest("base64");
       expect(policy).toContain("'sha256-" + hash + "'");

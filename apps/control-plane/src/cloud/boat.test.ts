@@ -9,6 +9,17 @@ describe("cloud v2 Boat compute", () => {
   const workspace = { kind: "workspace", organizationId: "org-1", workspaceId: "ws-1" } as const;
   const backup = { ...workspace, kind: "backup-copy" } as const;
 
+  it("checks just the refused snapshot on a missing private base and preserves the original refusal", async () => {
+    const boat = client(), snapshotRefused = vi.fn(async () => {});
+    const compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", snapshotRefused });
+    const error = Object.assign(new Error("gone"), { httpStatus: 404 });
+    boat.request.mockRejectedValue(error);
+    const input = { ...workspace, key: "key", name: "machine", env: {} };
+    await expect(compute.create({ ...input, from: "lost" })).rejects.toBe(error);
+    await expect(compute.create(input)).rejects.toBe(error);
+    expect(snapshotRefused).toHaveBeenCalledExactlyOnceWith("lost");
+  });
+
   it.each([null, undefined, "0", -1, 0.03, NaN])("free starts only accepts numeric zero, defers %s", async nextStartDollars => {
     const boat = client();
     boat.request.mockResolvedValue({ nextStartDollars });
@@ -669,6 +680,15 @@ describe("cloud v2 Boat compute", () => {
     expect(await compute.snapshotState("zeros-alpha-base-1a2b3c4d5e6f")).toBe("absent");
     boat.request.mockRejectedValueOnce(Object.assign(new Error("Unavailable"), { httpStatus: 503 }));
     await expect(compute.snapshotState("zeros-alpha-base-1a2b3c4d5e6f")).rejects.toThrow();
+  });
+
+  it("does not let an incomplete inventory confirm a missing private base", async () => {
+    const boat = client(), compute = new BoatCloudV2Compute(boat);
+    for (const partial of [{ partial: true }, { nextCursor: "more" }, { pageInfo: { hasMore: true } }, { truncated: true }]) {
+      boat.request.mockResolvedValueOnce({ snapshots: [{ name: "other", status: "ready" }], ...partial });
+      expect((await compute.listNamedSnapshots(3000)).partial).toBe(true);
+    }
+    expect(boat.request).toHaveBeenCalledWith("/saved-snapshots", { method: "GET", timeoutMs: 3000 });
   });
 
   it("lists saved snapshots with Boat's allowance", async () => {

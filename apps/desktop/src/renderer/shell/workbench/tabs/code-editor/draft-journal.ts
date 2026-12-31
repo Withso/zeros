@@ -16,7 +16,7 @@ export interface EditorDraft {
 export interface EditorDraftJournal {
   read(key: string): Promise<EditorDraft | undefined>;
   write(draft: EditorDraft): Promise<void>;
-  remove(key: string): Promise<void>;
+  remove(key: string, matches?: (draft: EditorDraft) => boolean): Promise<void>;
 }
 
 const RETAIN_MS = 30 * 24 * 60 * 60_000;
@@ -72,14 +72,26 @@ export function createIndexedDbDraftJournal(factory: IDBFactory): EditorDraftJou
       request.onsuccess = () => done(request.result as EditorDraft | undefined);
     }),
     write: draft => run<void>("readwrite", (store, done) => {
-      store.put(draft);
-      const all = store.getAll();
-      all.onsuccess = () => {
-        for (const key of prune(all.result as EditorDraft[], draft.updatedAt)) if (key !== draft.key) store.delete(key);
+      // A refresh can flush two tabs in mount order instead of edit order.
+      const request = store.get(draft.key);
+      request.onsuccess = () => {
+        if (request.result?.updatedAt > draft.updatedAt) return done(undefined);
+        store.put(draft);
+        const all = store.getAll();
+        all.onsuccess = () => {
+          for (const key of prune(all.result as EditorDraft[], draft.updatedAt)) if (key !== draft.key) store.delete(key);
+          done(undefined);
+        };
+      };
+    }),
+    remove: (key, matches) => run<void>("readwrite", (store, done) => {
+      // A second tab can write the same key. Compare and delete in one transaction.
+      const request = store.get(key);
+      request.onsuccess = () => {
+        if (request.result && (!matches || matches(request.result))) store.delete(key);
         done(undefined);
       };
     }),
-    remove: key => run<void>("readwrite", (store, done) => { store.delete(key); done(undefined); }),
   };
 }
 
@@ -88,10 +100,15 @@ export function createMemoryDraftJournal(): EditorDraftJournal {
   return {
     read: async key => { const row = rows.get(key); return row && { ...row }; },
     write: async draft => {
+      const current = rows.get(draft.key);
+      if (current && current.updatedAt > draft.updatedAt) return;
       rows.set(draft.key, { ...draft });
       for (const key of prune([...rows.values()], draft.updatedAt)) if (key !== draft.key) rows.delete(key);
     },
-    remove: async key => { rows.delete(key); },
+    remove: async (key, matches) => {
+      const row = rows.get(key);
+      if (row && (!matches || matches(row))) rows.delete(key);
+    },
   };
 }
 
@@ -107,18 +124,30 @@ export function setEditorDraftJournalForTests(next: EditorDraftJournal | null): 
   journal = next;
 }
 
-const forgotten = new Set<string>();
-
-/** An explicit discard of the file itself retires any kept draft for it. The
- * editor it replaces may still flush that draft while unmounting, so the next
- * editor for the path removes it again instead of offering it back. */
-export function forgetEditorDraft(cwd: string, path: string): void {
-  const key = editorDraftKey(cwd, path);
-  if (!key) return;
-  forgotten.add(key);
-  void editorDraftJournal().remove(key).catch(() => {});
+// Stamp the edit, not its delayed journal flush. Input and confirmation can
+// share a millisecond, so order them within this renderer too.
+let lastStamp = 0;
+export function editorDraftStamp(): number {
+  lastStamp = Math.max(Date.now(), lastStamp + 1);
+  return lastStamp;
 }
 
-export function consumeForgottenEditorDraft(key: string): boolean {
-  return forgotten.delete(key);
+type DiscardListener = (cwd: string, path: string, confirmed: number) => boolean;
+const discardListeners = new Set<DiscardListener>();
+
+export function onEditorDraftDiscard(listener: DiscardListener): () => void {
+  discardListeners.add(listener);
+  return () => { discardListeners.delete(listener); };
+}
+
+/** Return false if a newer edit still needs its tab, even if the watcher
+ * already delivered the restored file while Discard was pending. */
+export function forgetEditorDraft(cwd: string, path: string, confirmed: number): boolean {
+  let retired = true;
+  for (const discard of discardListeners) {
+    if (!discard(cwd, path, confirmed)) retired = false;
+  }
+  const key = editorDraftKey(cwd, path);
+  if (key) void editorDraftJournal().remove(key, entry => entry.updatedAt <= confirmed).catch(() => {});
+  return retired;
 }

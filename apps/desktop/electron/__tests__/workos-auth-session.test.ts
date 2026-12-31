@@ -90,6 +90,8 @@ vi.mock("../workos-desktop-revocation", () => ({
   requestWorkOSDesktopRevocation: mocks.revoke,
 }));
 
+vi.mock("../ipc/events", () => ({ emitEvent: vi.fn() }));
+import { emitEvent } from "../ipc/events";
 import { resetSignedOutLogForTests } from "../auth-signed-out-log";
 import { parseParkedSessions, parseStoredTokenSnapshot } from "../auth-session-record";
 import { withCrossProcessFileLock } from "../cross-process-lock";
@@ -631,6 +633,20 @@ describe("WorkOS desktop multi-account sessions", () => {
     mocks.refresh.mockResolvedValue({ status: "terminal" });
     await switchWorkOSAccount(account(3));
     expect(mocks.refresh).toHaveBeenLastCalledWith(expect.objectContaining({ refreshToken: "refresh-3-rotated" }));
+  });
+
+  it("tells the window when the next account is refused after sign-out", async () => {
+    await signIn(1, { expiresAt: Date.now() - 1 });
+    await signIn(2);
+    mocks.refresh.mockResolvedValue({ status: "terminal" });
+    const menus: string[][] = [];
+    vi.mocked(emitEvent).mockImplementation(name => {
+      if (name === "auth-store-changed") menus.push(signedIn());
+    });
+    try {
+      await authClearSession({}, {} as never);
+      expect(menus.at(-1)).toEqual([]);
+    } finally { vi.mocked(emitEvent).mockReset(); }
   });
 
   it("continues with the most recent other account after signing out, and signs out one account alone", async () => {

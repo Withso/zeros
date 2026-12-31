@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -25,6 +26,17 @@ describe("expected-content workspace writes", () => {
       "resolved\r\nbytes",
     );
     expect(fs.statSync(path.join(root, "file.txt")).mode & 0o777).toBe(0o755);
+  });
+
+  it("saves inside a nested repository only while its original bytes match", () => {
+    execFileSync("git", ["init", "-q", "nested"], { cwd: root });
+    const file = path.join(root, "nested/file.txt");
+    fs.writeFileSync(file, "base");
+    const save = () => writeWorkspaceFile(root, "nested/file.txt", "edited", { expectedContent: "base" });
+    expect(save().kind).toBe("success");
+    fs.writeFileSync(file, "outside");
+    expect(save().kind).toBe("error");
+    expect(fs.readFileSync(file, "utf8")).toBe("outside");
   });
 
   it("fails closed on a newer edit and keeps its bytes", () => {

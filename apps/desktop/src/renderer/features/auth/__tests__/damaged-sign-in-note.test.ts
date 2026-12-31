@@ -18,7 +18,11 @@ vi.mock("../../../platform/runtime", async original => ({
     if (command === "auth_get_session_user") return io.user;
     if (command === "auth_get_access_token") return { access_token: io.user && "fixture", account: io.user?.sub };
     if (command === "auth_list_accounts") { await io.slow; return { accounts: [], savedSignInLost: io.lost }; }
-    if (command === "auth_clear_session") { io.user = null; return true; }
+    if (command === "auth_clear_session") {
+      io.user = null;
+      await io.events.get("auth-store-changed")?.();
+      return true;
+    }
     if (command === "auth_start_signin") return { mode: "workos", expiresAt: Date.now() + 60_000 };
     return {};
   },
@@ -170,4 +174,13 @@ it("clears a connection failure on retry and accepts the next sign-in", async ()
   io.user = ada;
   await act(async () => { await io.events.get("auth-signin-complete")!(); });
   expect(page()).toBe("app");
+});
+
+it("refreshes the menu when main removes a refused account during sign-out", async () => {
+  io.user = ada;
+  await start();
+  await act(async () => signOut());
+  const cleared = io.commands.indexOf("auth_clear_session");
+  expect(cleared).toBeGreaterThan(-1);
+  expect(io.commands.slice(cleared)).toContain("auth_list_accounts");
 });

@@ -282,14 +282,14 @@ it("changes a name on that computer for whoever may, and shows it in everybody's
   await laptop.bridge.renameWorkspace(key, "Login");
   expect(title(laptop)).toBe("Login");
   told();
-  await vi.waitFor(() => expect(title(priya)).toBe("Login"));
+  await expect.poll(() => title(priya)).toBe("Login");
   // Where the work stands goes the same way.
   const status = ({ bridge }: Device) => bridge.rows.view().find(row => row.key === key)?.status;
   expect(priya.bridge.mayChange(key, "workspace.setStatus")).toBe("yes");
   await priya.bridge.setWorkspaceStatus(key, "in-review");
   expect(status(priya)).toBe("in-review");
   told();
-  await vi.waitFor(() => expect(status(laptop)).toBe("in-review"));
+  await expect.poll(() => status(laptop)).toBe("in-review");
   await priya.bridge.renameChat(chat, "Second");
   expect((await laptop.bridge.chats(key)).map(row => row.title)).toEqual(["Second"]);
   await expect(priya.bridge.renameChat(remoteScopedId({ hostId: HOST, workspaceId }, uuid(602)), "Nobody's")).rejects.toMatchObject({ reason: "chat-not-in-workspace" });
