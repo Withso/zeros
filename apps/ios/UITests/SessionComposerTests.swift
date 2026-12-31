@@ -606,16 +606,32 @@ final class SessionComposerTests: SessionUploadCase {
     @MainActor private func chooseWithReturn(_ app: XCUIApplication, draft: String) {
         let row = rows(app).firstMatch
         waitFor("the command is selected") { rows(app).count == 1 && row.isSelected && row.isShown }
+        // Typing can switch keyboards. Up on a single match cannot change the selected command.
+        app.typeKey(.upArrow, modifierFlags: [])
         waitUntilStill(row)
+        let input = text(app)
         XCTAssertEqual(words(app), draft)
-        guard rows(app).count == 1, row.isSelected, row.isShown else {
-            return XCTFail("The selected command disappeared before Return")
+        guard let command = draft.split(separator: " ").last,
+              rows(app).count == 1, row.isSelected, row.isShown, row.label.hasPrefix(String(command)),
+              input.value(forKey: "hasKeyboardFocus") as? Bool == true else {
+            return XCTFail("The selected command or keyboard focus disappeared before Return")
         }
+        let before = input.label
         app.typeKey(.return, modifierFlags: [])
+        let inserted = eventually(10) { rows(app).count == 0 && input.exists && self.words(app) == draft + " " }
+        let after = input.exists ? input.label : "no editor"
+        let trace = "Before: \(before). After: \(after). Rows: \(rows(app).count). Keyboard: \(app.showsKeyboard)."
+        let evidence = XCTAttachment(string: trace)
+        evidence.name = "composer-return-delivery"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+        XCTAssertTrue(inserted, trace)
+        XCTAssertTrue(after == before + " command-choose" || after == before + " press-choose", trace)
+        XCTAssertFalse(message(app, "/cost /compact").exists, "Choosing a command must not send the draft")
     }
 
     @MainActor func testAdvertisedCommandsAndExplicitSend() {
-        let app = writableChat("-fixture-commands")
+        let app = writableChat("-fixture-commands", "-fixture-return-probe")
         type("/co", into: text(app))
         waitFor("advertised command") { rows(app).count == 4 }
         let cost = rows(app).element(boundBy: 1)

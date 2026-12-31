@@ -354,10 +354,11 @@ struct SessionComposer: View {
     private func press(_ key: ComposerKey) -> Bool {
         let list = field.picking.flatMap { $0.isOpen ? $0 : nil }
         switch key {
-        case .send: model.send()
+        case .send where list == nil: model.send()
         case .up: list?.move(-1)
         case .down: list?.move(1)
-        case .choose:
+        // A list can open before SwiftUI updates the text view's copy of isListOpen.
+        case .choose, .send:
             guard let list, let row = list.selected else { return false }
             choose(row)
         case .close:
