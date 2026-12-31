@@ -98,7 +98,7 @@ public class ChatReader {
             val entry = previous?.row?.entry ?: entryOf(message)
             val review = (entry as? Entry.Call)?.rawOutput.fields?.words(AskFrame.PLAN_REVIEW)
             val key = if (review == null) message.id else AskFrame.PERMISSION + review
-            if (plan != null && pending == null && plan.matches(entry, key, callId)) {
+            if (plan != null && pending == null && plan.matches(entry, review, callId)) {
                 pending = ViewerAsk.Review(message.id, plan.text)
             }
             val result = state.planResults[key]
@@ -117,8 +117,9 @@ public class ChatReader {
         val rows = transcript.messages.map { next.getValue(it.id).row }
         val live = if (pending == state.viewerPlan) state else state.copy(viewerPlan = pending)
         val page = pages.read(rows, keptOpening?.row, transcript.isComplete, live)
-        // A live permission can arrive before its history row. Use the key the worker will give it.
-        if (pending != null || plan?.source != Plan.Source.Live || plan.text.isBlank()) return page
+        // The link can request and even park a plan before its tool row arrives.
+        if (pending != null || plan == null || plan.text.isBlank()) return page
+        if (plan.source != Plan.Source.Live && callId == null) return page
         val id = callId?.let { "tool-$it" } ?: plan.id
         if (id in next) return page
         val body = Said(id, plan.text, blocksOf(plan.text), rows.lastOrNull()?.entry?.at ?: 0L)
@@ -127,12 +128,13 @@ public class ChatReader {
 
     private fun Plan.matches(
         entry: Entry,
-        key: String,
+        review: String?,
         callId: String?,
     ): Boolean =
-        when (source) {
-            Plan.Source.Codex -> entry is Entry.Words && entry.isPlan && entry.id == messageId
-            Plan.Source.Parked -> entry is Entry.Call && key == id
-            Plan.Source.Live -> entry is Entry.Call && entry.callId == callId
+        when {
+            source == Plan.Source.Codex -> entry is Entry.Words && entry.isPlan && entry.id == messageId
+            entry !is Entry.Call -> false
+            review != null -> AskFrame.PERMISSION + review == id
+            else -> entry.callId == callId
         }
 }

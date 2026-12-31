@@ -1,14 +1,14 @@
 package build.zeros.core.turns
 
-import build.zeros.core.asks.Delivery
+import build.zeros.core.asks.AskPhone
 import build.zeros.core.asks.Frames
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.PlanResult
-import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.Transcript
 import build.zeros.core.trouble.Stopped
 import build.zeros.core.turns.Entry.Call.Status
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -145,36 +145,49 @@ class DecisionsTest {
     }
 
     @Test
-    fun `one live plan keeps its place as history catches up before the card closes`() {
-        val request = Frames.asked(Frames.plan("review"))
-        val plan = request.ask as Plan
-        val card = WaitingAsk(plan, Delivery.Waiting, null, planToolCallId = request.toolCallId)
-        val chat = Saved()
-        chat.person("plan it")
-        val pending = LiveState(pendingPlan = card, showsInBetween = false)
-        val expected = listOf("> plan it", plan.text)
-        assertEquals(expected, chat.sketch(pending.copy(pendingPlan = card.copy(planToolCallId = null))))
-        assertEquals(expected, chat.sketch(pending))
-        val key = chat.items(pending).last().id
-        assertEquals("tool-plan-review", key)
+    fun `one live plan keeps its place while parking and answering overtake history`() =
+        runTest {
+            val phone = AskPhone(this)
+            phone.link.opens()
+            phone.link.asks(Frames.plan("review"))
+            phone.says("ask-0", "plan it")
+            phone.pass()
+            val chat = Saved()
+            chat.person("plan it")
+            val card = phone.front
+            val live = LiveState(pendingPlan = card, showsInBetween = false)
+            val expected = listOf("> plan it", (card.ask as Plan).text)
+            assertEquals(expected, chat.sketch(live.copy(pendingPlan = card.copy(planToolCallId = null))))
+            assertEquals(expected, chat.sketch(live))
+            val key = chat.items(live).last().id
+            assertEquals("tool-plan-review", key)
 
-        fun call(status: String) =
-            chat.row(
-                "tool-plan-review",
-                "tool",
-                """"toolCallId":"plan-review","toolKind":"switch_mode","title":"ExitPlanMode",
-                    "status":"$status","rawInput":{"plan":"# Add the change"}""",
-            )
+            fun call(state: String) =
+                chat.row(
+                    key,
+                    "tool",
+                    """"toolCallId":"plan-review","toolKind":"switch_mode","title":"ExitPlanMode",
+                        "rawInput":{"plan":"# Add the change"},$state""",
+                )
 
-        call("pending")
-        assertEquals(key, chat.items(pending).last().id)
-        assertEquals(expected, chat.sketch(pending))
-        call("completed")
-        assertEquals(key, chat.items(pending).last().id)
-        val folded = listOf("> plan it", "plan Add the change: Yes")
-        assertEquals(folded, chat.sketch(pending))
-        assertEquals(folded, chat.sketch())
-    }
+            val stamp = """"status":"pending","rawOutput":{"zerosPlanReview":"review"}"""
+            phone.link.ends("review", stamp)
+            phone.pass(AskPhone.MOMENT)
+            val parked = live.copy(pendingPlan = phone.front)
+            assertEquals(Plan.Source.Parked, (phone.front.ask as Plan).source)
+            val missing = chat.sketch(parked)
+            call(""""status":"pending"""")
+            assertEquals(expected, chat.sketch(live))
+            assertEquals(listOf(expected, expected), listOf(missing, chat.sketch(parked)))
+            call(stamp)
+            assertEquals(expected, chat.sketch(parked))
+            assertEquals(key, chat.items(parked).last().id)
+            call(""""status":"completed","rawOutput":{"message":"Approved","zerosPlanReview":"review"}""")
+            val folded = listOf("> plan it", "plan Add the change: Yes")
+            assertEquals(folded, chat.sketch(parked))
+            assertEquals(key, chat.items(parked).last().id)
+            assertEquals(folded, chat.sketch())
+        }
 
     @Test
     fun `a parked review matches its exact reply and a later server outcome wins`() {
