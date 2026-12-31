@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -27,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -54,9 +56,13 @@ internal fun AgentControls(
     agent: AgentLook,
     state: ComposerState,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        AgentButton(agent, state, Modifier.weight(1f, fill = false))
-        if (agent.choice?.isPlan == true) PlanButton(state)
+    val plan = agent.choice?.isPlan == true
+    BoxWithConstraints {
+        val compact = plan && maxWidth < with(LocalDensity.current) { ZerosType.small.fontSize.toDp() * 9 }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AgentButton(agent, state, compact, Modifier.weight(1f, fill = false))
+            if (plan) PlanButton(state, compact)
+        }
     }
 }
 
@@ -64,6 +70,7 @@ internal fun AgentControls(
 private fun AgentButton(
     agent: AgentLook,
     state: ComposerState,
+    compact: Boolean,
     modifier: Modifier,
 ) {
     val name =
@@ -72,6 +79,7 @@ private fun AgentButton(
             ?: stringResource(R.string.composer_no_agent)
     ChoiceButton(
         text = name,
+        compact = compact,
         label = stringResource(R.string.composer_agent_label),
         onClick = { state.over = if (agent.unavailable != null) Over.Agent(AgentPage.Agents) else Over.Agent() },
         modifier = modifier.zerosMenuButton(state.agentMenu),
@@ -89,9 +97,13 @@ private fun AgentButton(
 }
 
 @Composable
-private fun PlanButton(state: ComposerState) {
+private fun PlanButton(
+    state: ComposerState,
+    compact: Boolean,
+) {
     ChoiceButton(
         text = stringResource(R.string.composer_plan),
+        compact = compact,
         label = stringResource(R.string.composer_mode_label),
         onClick = { state.over = Over.Mode },
         modifier = Modifier.zerosMenuButton(state.modeMenu),
@@ -105,6 +117,7 @@ private fun PlanButton(state: ComposerState) {
 @Composable
 private fun ChoiceButton(
     text: String,
+    compact: Boolean,
     /** What a tap does, for a screen reader. */
     label: String,
     onClick: () -> Unit,
@@ -118,11 +131,11 @@ private fun ChoiceButton(
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClickLabel = label, role = Role.DropdownList, onClick = onClick)
             .heightIn(min = 40.dp)
-            .padding(horizontal = 6.dp),
-        Arrangement.spacedBy(5.dp),
+            .padding(horizontal = if (compact) 2.dp else 6.dp),
+        Arrangement.spacedBy(if (compact) 2.dp else 5.dp),
         Alignment.CenterVertically,
     ) {
-        start()
+        if (!compact) start()
         Text(
             text,
             Modifier.weight(1f, fill = false),
@@ -132,7 +145,9 @@ private fun ChoiceButton(
             style = ZerosType.small,
         )
         end()
-        Icon(painterResource(DesignR.drawable.ic_chevron_down), null, Modifier.size(13.dp), ZerosColors.fg3)
+        if (!compact) {
+            Icon(painterResource(DesignR.drawable.ic_chevron_down), null, Modifier.size(13.dp), ZerosColors.fg3)
+        }
     }
 }
 
