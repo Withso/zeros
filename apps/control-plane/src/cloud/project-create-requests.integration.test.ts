@@ -3,10 +3,13 @@
 // recent verification (the Create page's warm), before and after.
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { CloudV2Store } from "./store.js";
+import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+import { CloudProjects } from "./projects.js";
+import { CloudRepositoryLevels } from "./repository-levels.js";
 import { createCloudGithubServices } from "./github-composition.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -135,7 +138,7 @@ d("a project create's GitHub checks", () => {
     await pool.query(`UPDATE cloud_github_source_verifications SET verified_at=NULL, failure_code='github_repository_access_required', failure_status=403,
       retry_at=clock_timestamp()+interval '10 minutes' WHERE repository_id=501`);
     await expect((await services()).projectAccess(org, user, project(3))).rejects.toMatchObject({ status: 403,
-      message: expect.stringContaining("example/r501") });
+      details: { repository: "example/r501" }, message: expect.stringContaining("example/r501") });
     // A new connection is checked afresh: GitHub denies one repository now.
     denied.add("502");
     const github = await services(), scope = { organizationId: org, userId: user };
@@ -149,6 +152,70 @@ d("a project create's GitHub checks", () => {
   it("names a missing base branch and its repository", async () => {
     const repositories = project(2).map((entry, index) => index === 1 ? { ...entry, baseBranch: "gone" } : entry);
     await expect((await services()).projectAccess(org, user, repositories)).rejects.toMatchObject({ code: "repository_branch_not_found",
-      message: "Branch gone does not exist in example/r501." });
+      status: 404, message: "Branch gone does not exist in example/r501.", details: { repository: "example/r501", branch: "gone" } });
+  });
+});
+
+d("public project creation replies", () => {
+  let pool: pg.Pool, f: ExecutionFixture;
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
+  afterEach(async () => { await f.close(); vi.unstubAllGlobals(); });
+  afterAll(() => pool.end());
+
+  const repositories = [{ repository: "example/project", repositoryId: "42", fetchSubmodules: true },
+    { repository: "example/snapshot", repositoryId: "43" }];
+  async function prepare() {
+    f = await executionFixture(pool, { readyCopies: true });
+    const { creator, organizationId } = f;
+    const fetch = f.fetcher.getMockImplementation()!;
+    f.fetcher.mockImplementation(async (value, init) => {
+      const path = new URL(String(value)).pathname;
+      if (path.endsWith("/branches/main")) return Response.json({ commit: { sha: sha("42") } });
+      if (path === "/repositories/42/contents/.gitmodules") {
+        const file = '[submodule "lib"]\npath = lib\nurl = ../lib\n[submodule "other"]\npath = other\n';
+        return Response.json({ type: "file", size: file.length, encoding: "base64", content: Buffer.from(file).toString("base64") });
+      }
+      if (path === "/repositories/42/contents/lib") return Response.json({ type: "submodule", sha: sha("50"), path: "lib" });
+      if (path.includes("/branches/") || path === "/repos/example/lib") return Response.json({ message: "Not found" }, { status: 404 });
+      return fetch(value, init);
+    });
+    await new CloudRepositoryLevels(pool).connect(organizationId, creator.id, { installationId: 80, accountLogin: "example", level: "organization" });
+    const projects = new CloudProjects(pool);
+    const project = await projects.create(organizationId, creator.id, { name: "Example", level: "organization", repositories });
+    return { projects, organizationId, projectId: project.id };
+  }
+
+  it("identifies a missing second branch only after project access succeeds", async () => {
+    const { organizationId, projectId } = await prepare();
+    const body = { organizationId, projectId, repositories: [{ repository: "Example/Snapshot", baseBranch: "release/gone" }] };
+    const missing = await f.call("/v1/cloud-v2/workspaces", "POST", body);
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: { code: "repository_branch_not_found",
+      message: "Branch release/gone does not exist in example/snapshot.",
+      details: { repository: "example/snapshot", branch: "release/gone" } } });
+
+    f.denied.add(`${f.viewer.id}:43`);
+    const denied = await f.call("/v1/cloud-v2/workspaces", "POST", body, f.viewer);
+    expect(denied.status).toBe(404);
+    expect((await denied.json()).error.details).toEqual({ repository: "example/snapshot" });
+  });
+
+  it("replays the saved skip count after project settings change and accepts older receipts without it", async () => {
+    const { projects, organizationId, projectId } = await prepare();
+    const post = (extra = {}) => f.call("/v1/cloud-v2/workspaces", "POST", { organizationId, projectId, ...extra },
+      f.creator, { "Idempotency-Key": "same-create" });
+    const first = await post();
+    const original = await first.json();
+    expect(first.status).toBe(201);
+    expect(original).toMatchObject({ unreadableSubmoduleCount: 1,
+      submoduleNotice: "Some submodules weren't fetched: lib (no access), other (no url in .gitmodules)." });
+    await projects.update(organizationId, f.creator.id, projectId, { repositories: repositories.map(entry => ({ ...entry, fetchSubmodules: false })) });
+    const replay = await post();
+    expect(replay.status).toBe(201);
+    expect(await replay.json()).toEqual(original);
+    expect((await post({ name: "Different" })).status).toBe(409);
+
+    await pool.query("UPDATE cloud_v2_create_requests SET response=response-'unreadableSubmoduleCount' WHERE workspace_id=$1", [original.workspace.id]);
+    expect(await (await post()).json()).toEqual({ workspace: original.workspace, submoduleNotice: original.submoduleNotice });
   });
 });

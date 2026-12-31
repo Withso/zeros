@@ -149,7 +149,8 @@ export type CloudV2RouteDeps = {
    * repository lists and the old recipe are answered from projects. */
   projects?: Pick<CloudProjects, "get" | "forRepository" | "oneRepositoryProjects" | "syncRecipe" | "sources">;
   /** Projects on: a project create's GitHub checks as its creator (github-composition projectAccess). */
-  projectAccess?(organizationId: string, userId: string, repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null }[]):
+  projectAccess?(organizationId: string, userId: string, repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null }[],
+    includeBranchDetails?: boolean):
     Promise<{ repository: string; repositoryId: string; baseBranch: string; baseCommit: string | null }[]>;
   /** Projects on, a repository with "fetch submodules": its submodules as the creator can read them (workspace-submodules.ts). */
   projectSubmodules?(organizationId: string, userId: string, projectId: string, repositories: readonly WorkspaceSubmoduleRepositoryInput[]):
@@ -390,6 +391,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const parsed = CloudWorkspaceCreateSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud workspace request");
     const result = await createWorkspace(c.get("user").id, parsed.data, {
+      publicCreate: true,
       key: c.req.header("Idempotency-Key"), canary: c.req.header(RUNTIME_CANARY_HEADER), authorization: c.req.header("Authorization"),
       // Nobody can have pinned it yet, and an app reads no `pinned` as a server without pins.
       receiptDocument: workspace => ({ workspace: toWorkspaceDocument(c, { ...workspace, pinned: false }) }),

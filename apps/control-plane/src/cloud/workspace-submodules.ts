@@ -10,6 +10,7 @@
 import type pg from "pg";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
+import { cloudGithubUnavailableReason } from "./github-failure.js";
 import { heldGithubDeadline, type createSelectedCloudGithubTokens } from "./github-selected-tokens.js";
 import type { CloudV2Workspace } from "./store.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
@@ -20,6 +21,8 @@ import { composeSubmodulePlan, type SubmoduleLevel, type SubmodulePlan } from ".
 export type WorkspaceSubmoduleRow = {
   position: number; path: string; status: "fetch" | "readable" | "skipped";
   repository?: string; repositoryId?: string; commit?: string; gitDir?: string; reason?: string;
+  /** The legacy notice also says "no access" for failed checks and skips inherited from a build. */
+  accessUnverified?: true;
   /** GitHub reported it public at this create: fetched with no credential, never a token target. */
   public?: true;
 };
@@ -69,6 +72,7 @@ export async function resolveWorkspaceSubmodules(entry: WorkspaceSubmoduleReposi
   // One check per repository, shared by the copy's rows and the plan's names it already knows. One the build
   // saw public is public only if GitHub still says so now; otherwise (private now, or no answer) it takes the
   // private check, so unknown visibility is never read as public.
+  const unverified = new Set<string>();
   const checks = new Map<string, Promise<"public" | "readable" | false>>();
   const wasPublic = new Set(fetched.filter(row => row.public).map(row => row.repositoryId!));
   const check = (repository: string, repositoryId: string) => {
@@ -77,7 +81,10 @@ export async function resolveWorkspaceSubmodules(entry: WorkspaceSubmoduleReposi
       const target = { repository, repositoryId };
       pending = (async (): Promise<"public" | "readable" | false> => {
         if (wasPublic.has(repositoryId) && await deps.visibility(target).catch(() => "private") === "public") return "public";
-        return deps.readable(target).then(() => "readable" as const, () => false as const);
+        return deps.readable(target).then(() => "readable" as const, error => {
+          if (cloudGithubUnavailableReason(error) !== "access-denied") unverified.add(repositoryId);
+          return false as const;
+        });
       })();
       checks.set(repositoryId, pending);
     }
@@ -92,7 +99,10 @@ export async function resolveWorkspaceSubmodules(entry: WorkspaceSubmoduleReposi
         const seen = await check(repository, id);
         return seen === "public" ? { repositoryId: id, public: true } : seen ? id : null;
       }
-      return deps.resolve(repository).catch(() => null);
+      return deps.resolve(repository).catch(() => {
+        unverified.add(repository);
+        return null;
+      });
     } }), deadline).catch((): typeof FAILED => FAILED) : Promise.resolve(null);
   const copyChecks = Promise.all(fetched.map(async row => ({ row, readable: await bounded(check(row.repository!, row.repositoryId!), deadline) })));
   const [resolved, checked] = await Promise.all([plan, copyChecks]);
@@ -102,7 +112,8 @@ export async function resolveWorkspaceSubmodules(entry: WorkspaceSubmoduleReposi
   if (composed) {
     for (const submodule of composed.submodules) add({ path: submodule.path, status: "fetch", repository: submodule.repository,
       repositoryId: submodule.repositoryId, commit: submodule.commit, gitDir: submodule.gitDir, ...(submodule.public ? { public: true as const } : {}) });
-    for (const skipped of composed.skipped) add({ path: skipped.path, status: "skipped", ...(skipped.repository ? { repository: skipped.repository } : {}), reason: skipped.reason });
+    for (const skipped of composed.skipped) add({ path: skipped.path, status: "skipped", ...(skipped.repository ? { repository: skipped.repository } : {}), reason: skipped.reason,
+      ...(skipped.repository && unverified.has(known.get(skipped.repository) ?? skipped.repository) && { accessUnverified: true }) });
     for (const notice of composed.notices) add({ path: ".gitmodules", status: "skipped", reason: notice });
   } else if (moved) add({ path: ".gitmodules", status: "skipped",
     reason: `kept at the project's build: GitHub could not be read${resolved === TIMED_OUT ? " in time" : ""}` });
@@ -110,13 +121,14 @@ export async function resolveWorkspaceSubmodules(entry: WorkspaceSubmoduleReposi
     const seen = readable === "public" ? { public: true as const } : {};
     const target = { repository: row.repository!, repositoryId: row.repositoryId! };
     if (readable === TIMED_OUT) add({ path: row.path, status: "skipped", ...target, reason: "access could not be checked in time" });
-    else if (!readable) add({ path: row.path, status: "skipped", ...target, reason: "no access" });
+    else if (!readable) add({ path: row.path, status: "skipped", ...target, reason: "no access", ...(unverified.has(target.repositoryId) && { accessUnverified: true }) });
     // Unmoved, or unresolved in time: the copy's own commits are the plan.
     else if (!composed && row.gitDir) add({ path: row.path, status: "fetch", ...target, commit: row.commit!, gitDir: row.gitDir, ...seen });
     else add({ path: row.path, status: "readable", ...target, ...seen });
   }
   if (!composed) for (const row of copy) if (!row.fetched)
-    add({ path: row.path, status: "skipped", ...(row.repository ? { repository: row.repository } : {}), reason: row.reason ?? "not fetched" });
+    add({ path: row.path, status: "skipped", ...(row.repository ? { repository: row.repository } : {}), reason: row.reason ?? "not fetched",
+      ...(row.reason === "no access" && { accessUnverified: true }) });
   return rows;
 }
 
@@ -195,6 +207,10 @@ export function withoutReadOnlyToken(rows: readonly WorkspaceSubmoduleRow[], pat
   return [...rows.map(row => needsToken(row) ? readable(row) : row),
     ...positions.filter(position => !rows.some(row => row.position === position && row.path === ".gitmodules"))
       .map(position => ({ position, path: ".gitmodules", status: "skipped" as const, reason: SUBMODULES_NEED_APP_SIGN_IN }))];
+}
+
+export function unreadableSubmoduleCount(rows: readonly WorkspaceSubmoduleRow[]): number {
+  return rows.filter(row => row.status === "skipped" && row.path !== ".gitmodules" && row.reason === "no access" && !row.accessUnverified).length;
 }
 
 /** One sentence naming every submodule a create skipped and why, for the person; null when none. */

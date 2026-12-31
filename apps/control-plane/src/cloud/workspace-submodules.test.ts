@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { readSubmoduleLevel, submoduleGitDirName, type SubmoduleLevel } from "./submodules.js";
-import { resolveWorkspaceSubmodules, SUBMODULES_NEED_APP_SIGN_IN, withoutReadOnlyToken, workspaceSubmoduleNotice, type WorkspaceSubmoduleRepository } from "./workspace-submodules.js";
+import { unreadableSubmoduleCount, resolveWorkspaceSubmodules, SUBMODULES_NEED_APP_SIGN_IN, withoutReadOnlyToken, workspaceSubmoduleNotice, type WorkspaceSubmoduleRepository } from "./workspace-submodules.js";
 
 const sha = (n: number) => n.toString(16).padStart(40, "0");
 const gitDir = (...paths: string[]) => paths.map(path => `modules/${submoduleGitDirName(path)}`).join("/");
@@ -35,7 +35,7 @@ function github(tree: Tree, ids: (repository: string) => string, denied: Readonl
     resolve: async (repository: string) => { requests.push(`/repos/${repository}`); return denied.has(repository) ? null : { repositoryId: ids(repository), public: false }; },
     readable: async (target: { repository: string; repositoryId: string }) => {
       requests.push(`/repositories/${target.repositoryId}`);
-      if (denied.has(target.repository)) throw new HttpError(404, "not_found", "Not found");
+      if (denied.has(target.repository)) throw new HttpError(404, "github_repository_unavailable", "Not found");
     },
     visibility: async (target: { repository: string; repositoryId: string }): Promise<"public" | "private"> => {
       requests.push(`visibility /repositories/${target.repositoryId}`);
@@ -69,7 +69,7 @@ describe("a create's submodules, per repository", () => {
     expect(await resolveWorkspaceSubmodules({ ...ROOT, baseCommit: sha(1), copy }, gh.deps)).toEqual([
       { position: 0, path: "lib", status: "fetch", repository: "acme/lib", repositoryId: "501", commit: sha(10), gitDir: gitDir("lib") },
       { position: 0, path: "secret", status: "skipped", repository: "acme/secret", repositoryId: "502", reason: "no access" },
-      { position: 0, path: "gone", status: "skipped", repository: "acme/gone", reason: "no access" }]);
+      { position: 0, path: "gone", status: "skipped", repository: "acme/gone", reason: "no access", accessUnverified: true }]);
     expect(gh.requests).toEqual(["/repositories/501", "/repositories/502"]);
   });
 
@@ -91,12 +91,25 @@ describe("a create's submodules, per repository", () => {
       { position: 0, path: ".gitmodules", status: "skipped", reason: "kept at the project's build: GitHub could not be read in time" },
       { position: 0, path: "lib", status: "fetch", repository: "acme/lib", repositoryId: "501", commit: sha(10), gitDir: gitDir("lib") },
       { position: 0, path: "secret", status: "fetch", repository: "acme/secret", repositoryId: "502", commit: sha(20), gitDir: gitDir("secret") },
-      { position: 0, path: "gone", status: "skipped", repository: "acme/gone", reason: "no access" }]);
+      { position: 0, path: "gone", status: "skipped", repository: "acme/gone", reason: "no access", accessUnverified: true }]);
     // An access check that doesn't answer in time counts as no access: skipped, and the copy is not forked.
     const slow = { ...gh.deps, readable: () => new Promise<void>(() => {}), boundMs: 20 };
     expect((await resolveWorkspaceSubmodules({ ...ROOT, baseCommit: sha(1), copy }, slow)).filter(row => row.path !== "gone")).toEqual([
       { position: 0, path: "lib", status: "skipped", repository: "acme/lib", repositoryId: "501", reason: "access could not be checked in time" },
       { position: 0, path: "secret", status: "skipped", repository: "acme/secret", repositoryId: "502", reason: "access could not be checked in time" }]);
+  });
+
+  it("distinguishes a denial from an unverified read even when both have the same notice", async () => {
+    const gh = github(tree, ids);
+    const unavailable = async (): Promise<never> => { throw new HttpError(503, "github_unavailable", "Unavailable"); };
+    const rows = await resolveWorkspaceSubmodules({ ...ROOT, baseCommit: sha(2), copy },
+      { ...gh.deps, readable: unavailable, resolve: unavailable });
+    expect(workspaceSubmoduleNotice(rows)).toBe("Some submodules weren't fetched: lib (no access), new (no access), secret (no access).");
+    expect(unreadableSubmoduleCount(rows)).toBe(0);
+    const denied = github(tree, ids, new Set(["acme/lib", "acme/new", "acme/secret"]));
+    expect(unreadableSubmoduleCount(await resolveWorkspaceSubmodules({ ...ROOT, baseCommit: sha(2), copy }, denied.deps))).toBe(3);
+    // A previous build's skip isn't a check of this creator.
+    expect(unreadableSubmoduleCount(await resolveWorkspaceSubmodules({ ...ROOT, baseCommit: sha(1), copy }, denied.deps))).toBe(2);
   });
 
   it("on a GitHub failure keeps the copy's commits and names it; with no copy there is nothing to keep", async () => {
