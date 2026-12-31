@@ -117,10 +117,9 @@ struct SessionDock: View {
                     .geometryGroup()
                     .transition(.sessionCard)
             } else if pills {
-                SessionPillRow(arrow: arrow, endsInStatus: plan.items.last?.slot == .pullRequest) {
-                    ForEach(plan.items) { item in
-                        pill(item.slot)
-                    }
+                SessionPillChoices(slots: plan.items.map(\.slot), arrow: arrow, canWake: model.wakeStage == .asleep,
+                                   numbered: model.work.pull?.number != nil) { slot, fit in
+                    pill(slot, fit)
                 }
                 .transition(.sessionCard)
             }
@@ -179,7 +178,7 @@ struct SessionDock: View {
         }
     }
 
-    @ViewBuilder private func pill(_ slot: SessionDockPlan.Slot) -> some View {
+    @ViewBuilder private func pill(_ slot: SessionDockPlan.Slot, _ fit: SessionPillFit) -> some View {
         switch slot {
         case .background:
             SessionBackgroundPill(rows: model.backgroundRows, moving: model.animatesDock) { opened = .background }
@@ -191,10 +190,7 @@ struct SessionDock: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image("lucide-clock").font(.system(size: 15)).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
-                        ViewThatFits(in: .horizontal) {
-                            Text("\(face.count) queued").fixedSize()
-                            Text(verbatim: face.count.formatted())
-                        }
+                        Text("\(face.count) queued")
                     }
                 }
                 .buttonStyle(SessionPillStyle())
@@ -226,8 +222,8 @@ struct SessionDock: View {
                 .accessibilityHint("Dismisses this warning")
                 .accessibilityIdentifier("trouble-close")
             }
-        case .pullRequest: SessionPullRequestPill(model: model)
-        case .wake: SessionWakeLine(model: model)
+        case .pullRequest: SessionPullRequestPill(model: model, fit: fit)
+        case .wake: SessionWakeLine(model: model, short: fit.shortWake)
         case .ask, .error: EmptyView()
         }
     }

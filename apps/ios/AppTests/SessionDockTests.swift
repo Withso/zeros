@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 @testable import Zeros
 
@@ -66,10 +67,48 @@ import Testing
 
     @Test func bothTotalsGiveWayBeforeTheFirstLabelShrinks() {
         let row = SessionPillRow(arrow: true)
-        #expect(row.widths([162, 206], in: 360, shortStatus: 137) == [162, 137])
-        #expect(row.widths([162, 206], in: 360, shortStatus: 200) == [150, 150])
-        #expect(row.widths([110, 214], in: 360, shortStatus: 170) == [110, 170])
-        #expect(row.widths([110, 190], in: 360, shortStatus: 120) == [110, 190])
+        func fitted(_ full: [CGFloat], _ words: CGFloat) -> [CGFloat] {
+            row.widths(row.naturalWidth(full) <= 360 ? full : [full[0], words], in: 360)
+        }
+        #expect(fitted([162, 206], 137) == [162, 137])
+        #expect(fitted([162, 206], 200) == [150, 150])
+        #expect(fitted([110, 214], 170) == [110, 170])
+        #expect(fitted([110, 190], 120) == [110, 190])
+    }
+
+    @Test func fittedPairsDropTotalsThenShortenWakeThenShowOnlyTheNumber() {
+        // Heights identify which complete row SwiftUI chose. Allow 8 between pills and 52 for the arrow.
+        let view = SessionPillChoices(slots: [.wake, .pullRequest], arrow: true, canWake: true, numbered: true) { slot, fit in
+            let wake = slot == .wake
+            let width: CGFloat = wake ? (fit.shortWake ? 70 : 150) :
+                (fit == .full ? 270 : fit == .number ? 80 : 200)
+            Color.clear.frame(width: width, height: CGFloat(44 + fit.rawValue))
+        }
+        let host = UIHostingController(rootView: view.environment(\.dynamicTypeSize, .large))
+        func check(_ width: CGFloat, _ fit: SessionPillFit) {
+            let size = host.sizeThatFits(in: CGSize(width: width, height: 200))
+            #expect(size.height == CGFloat(44 + fit.rawValue))
+        }
+        check(480, .full)
+        check(479, .words)
+        check(410, .words)
+        check(409, .wake)
+        check(330, .wake)
+        check(329, .number)
+        check(210, .number)
+        check(209, .first)
+        check(480, .full)
+    }
+
+    @Test func helpersNeverLoseTheirNamesToMakeRoomForASecondPill() {
+        let view = SessionPillChoices(slots: [.background, .pullRequest], arrow: false, canWake: false, numbered: true) { slot, fit in
+            let width: CGFloat = slot == .background ? 110 : (fit == .full ? 270 : fit == .number ? 80 : 200)
+            Color.clear.frame(width: width, height: CGFloat(44 + fit.rawValue))
+        }
+        let host = UIHostingController(rootView: view.environment(\.dynamicTypeSize, .large))
+        for (width, fit) in [(388, SessionPillFit.full), (318, .words), (317, .number), (197, .first), (388, .full)] {
+            #expect(host.sizeThatFits(in: CGSize(width: CGFloat(width), height: 200)).height == CGFloat(44 + fit.rawValue))
+        }
     }
 
     @Test func arrowOnlyMovesPillsWhenTheyWouldTouch() {

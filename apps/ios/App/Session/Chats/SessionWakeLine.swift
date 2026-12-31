@@ -4,6 +4,14 @@ import ZerosCore
 /// Right above the message field while the workspace sleeps: the button that wakes it, then that it wakes, or why it didn't.
 struct SessionWakeLine: SessionDockCard {
     let model: SessionModel
+    private let short: Bool
+
+    init(model: SessionModel) { self.init(model: model, short: false) }
+
+    init(model: SessionModel, short: Bool) {
+        self.model = model
+        self.short = short
+    }
 
     /// The list of "@", "/" and "#" has the button itself.
     static func isShown(_ model: SessionModel) -> Bool {
@@ -23,7 +31,7 @@ struct SessionWakeLine: SessionDockCard {
             case .asleep: button
             case .waiting:
                 Text(verbatim: waiting).boardFont(15).foregroundStyle(ZerosColor.secondary)
-                    .lineLimit(1).padding(.horizontal, 15).frame(minHeight: 40)
+                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 15).frame(minHeight: 40)
                     .background { SessionCardGlass(radius: 20) }.frame(minHeight: 44)
                     .accessibilityIdentifier("session-wake-words")
             case .failed:
@@ -51,11 +59,7 @@ struct SessionWakeLine: SessionDockCard {
 
     private var button: some View {
         Button { Task { _ = await model.wake(alerts: false) } } label: {
-            ViewThatFits(in: .horizontal) {
-                Text(model.wakeTitle).fixedSize()
-                Text("Wake")
-            }
-            .fontWeight(.bold)
+            Text(short ? "Wake" : model.wakeTitle).fontWeight(.bold)
         }
         .buttonStyle(SessionPillStyle())
         .accessibilityLabel(model.wakeTitle)

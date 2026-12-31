@@ -14,7 +14,16 @@ class SessionUploadCase: SessionAsksCase {
     /// Chooses a chat in the title's menu.
     @MainActor func choose(_ chat: String, _ app: XCUIApplication) {
         press(title(app))
-        press(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", chat)).firstMatch)
+        let choice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", chat)).firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        // At the largest text size even the second chat may sit below the menu's visible area.
+        for _ in 0..<4 where !choice.isHittable {
+            let menu = app.collectionViews.firstMatch
+            guard menu.exists else { break }
+            if choice.frame.midY < menu.frame.midY { menu.swipeDown(velocity: .slow) }
+            else { menu.swipeUp(velocity: .slow) }
+        }
+        press(choice)
         XCTAssertTrue(app.buttons["All chats"].waitForNonExistence(timeout: 5), "The menu stayed open")
     }
 
@@ -835,7 +844,14 @@ final class SessionFlowTests: SessionLaunchCase {
                 XCTAssertEqual(target.frame.midY, jump.frame.midY, accuracy: 1)
             }
             XCTAssertGreaterThanOrEqual(wake.frame.minX, 0)
-            XCTAssertGreaterThanOrEqual(status.frame.minX - wake.frame.maxX, 7)
+            XCTAssertEqual(status.frame.minX - wake.frame.maxX, 8, accuracy: 1)
+            XCTAssertEqual(wake.label, "Wake workspace")
+            XCTAssertEqual(status.label, "Waiting for review, number 12")
+            if name == "standard" {
+                XCTAssertLessThan(wake.frame.width, 90)
+                XCTAssertGreaterThan(status.frame.width, 181)
+                XCTAssertLessThan(status.frame.width, 230)
+            }
             XCTAssertGreaterThanOrEqual(jump.frame.minX - status.frame.maxX, 7)
             XCTAssertLessThanOrEqual(jump.frame.maxX, app.frame.width)
             XCTAssertTrue(status.label.contains("12"))

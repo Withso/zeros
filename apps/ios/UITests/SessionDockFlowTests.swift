@@ -75,6 +75,9 @@ final class SessionDockFlowTests: SessionLaunchCase {
         waitUntilStill(jump)
         checkPair(app, agents, status, large: large, scrolled: true)
         XCTAssertEqual(status.value as? String, value)
+        XCTAssertEqual(agents.label, "2 background agents")
+        if review { XCTAssertEqual(status.label, "Waiting for review, number 12") }
+        if !large { XCTAssertGreaterThan(agents.frame.width, 100) }
         shoot(app, name + "-scrolled", settled: jump)
         press(jump)
         XCTAssertTrue(jump.waitForNonExistence(timeout: 5))
@@ -105,6 +108,7 @@ final class SessionDockFlowTests: SessionLaunchCase {
         XCTAssertTrue(wake.waitForExistence(timeout: 5))
         XCTAssertEqual(wake.label, "Wake workspace")
         checkPair(app, wake, status)
+        XCTAssertGreaterThan(wake.frame.width, 135, "Wake workspace fits beside the draft")
         shoot(app, "dock-wake-draft", settled: status)
         press(status)
         XCTAssertTrue(element(app, "pull-request-state").waitForExistence(timeout: 10))

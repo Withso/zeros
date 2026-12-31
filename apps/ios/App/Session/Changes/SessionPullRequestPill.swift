@@ -76,7 +76,14 @@ nonisolated struct SessionStatusPill {
 
 struct SessionPullRequestPill: SessionDockCard {
     let model: SessionModel
-    @Environment(\.dynamicTypeSize) private var typeSize
+    private let fit: SessionPillFit
+
+    init(model: SessionModel) { self.init(model: model, fit: .full) }
+
+    init(model: SessionModel, fit: SessionPillFit) {
+        self.model = model
+        self.fit = fit
+    }
 
     static func isShown(_ model: SessionModel) -> Bool {
         // A receipt can reach the phone before the account stream reports the running turn.
@@ -97,10 +104,7 @@ struct SessionPullRequestPill: SessionDockCard {
     var body: some View {
         if let status, let face = model.pullRequestFace {
             Button { model.work.pull?.stage == nil ? model.showChanges() : model.showPullRequest() } label: {
-                ViewThatFits(in: .horizontal) {
-                    if status.lines != .none { label(status, face, counts: true).fixedSize() }
-                    label(status, face, counts: false)
-                }
+                label(status, face, counts: fit == .full)
             }
             .buttonStyle(SessionPillStyle())
             .accessibilityLabel(status.number.map { Text("\(face.words), number \(String($0))") } ?? Text(verbatim: face.words))
@@ -112,11 +116,8 @@ struct SessionPullRequestPill: SessionDockCard {
     private func label(_ status: SessionStatusPill, _ face: SessionPullRequestFace, counts: Bool) -> some View {
         HStack(spacing: 6) {
             if let number = status.number {
-                if !typeSize.isAccessibilitySize {
-                    Image(face.icon).font(.system(size: 15)).foregroundStyle(status.tone.color).accessibilityHidden(true)
-                }
-                Text(verbatim: "#\(number) " + status.words)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                Image(face.icon).font(.system(size: 15)).foregroundStyle(status.tone.color).accessibilityHidden(true)
+                Text(verbatim: fit == .number ? "#\(number)" : "#\(number) " + status.words)
             } else {
                 Text(verbatim: status.words)
             }
