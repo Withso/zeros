@@ -285,7 +285,8 @@ class ChatFramesTest {
         compose.onNodeWithContentDescription("Go to the newest message").assertIsDisplayed()
         title = title.copy(mark = SessionMark.Working)
         state = messages(*items, working(Now.Thinking, 8, "group"))
-        save("012", "There are three places where a loader shows today:", "New activity")
+        save("012", "There are three places where a loader shows today:")
+        compose.onNodeWithContentDescription("New activity").assertIsDisplayed()
     }
 
     @Test

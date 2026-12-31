@@ -107,6 +107,7 @@ public class OpenedChat internal constructor(
             return state.copy(isMissingOlder = state.hasOlder && isMissingOlder)
         }
 
+    internal var reading: ReadingPlace? by mutableStateOf(null)
     internal var showsWork by mutableStateOf(false)
 
     internal val held = HeldMessage()

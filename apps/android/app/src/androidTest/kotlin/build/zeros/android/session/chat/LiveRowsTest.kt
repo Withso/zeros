@@ -8,7 +8,9 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -161,7 +163,11 @@ class LiveRowsTest {
         cloud.stream(chat, agent("$long\n\nAt the bottom.", "answer"))
         shown("At the bottom.")
         compose.onNodeWithContentDescription("Writing").assertIsDisplayed()
+        val title = compose.onNode(hasText("zeros · Working rows") and hasStateDescription("Working"))
+        title.assertDoesNotExist()
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        title.assertIsDisplayed()
+        compose.onNodeWithContentDescription("Writing").assertDoesNotExist()
         val newest = "Go to the newest message"
         compose.onNodeWithContentDescription(newest).assertIsDisplayed()
 
@@ -178,11 +184,13 @@ class LiveRowsTest {
             agent("$long\n\nAt the bottom.\n\nEven more.", "answer"),
             reading("/work/Next.kt", isDone = false),
         )
-        shown("New activity")
+        app.waitUntil { compose.onNodeWithContentDescription("New activity").isDisplayed() }
         assertEquals(before, positions())
-        compose.onNodeWithText("New activity").performClick()
+        compose.onNodeWithContentDescription("New activity").performClick()
         shown("Even more.")
         shown("Reading Next.kt")
+        title.assertDoesNotExist()
+        compose.onNodeWithContentDescription("New activity").assertDoesNotExist()
     }
 
     @Test

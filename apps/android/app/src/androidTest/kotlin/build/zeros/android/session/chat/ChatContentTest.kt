@@ -201,6 +201,19 @@ class ChatContentTest {
     }
 
     @Test
+    fun aGrowingAnswerBehindTheSameWorkLineMarksNewActivity() {
+        val before = turns(60)
+        val thinking = working(Now.Thinking, 3)
+        show(before + said("One line", id = "growing") + thinking)
+        scrollUp(3000)
+        compose.onNodeWithContentDescription(TO_END).assertIsDisplayed()
+        update(before + said("One line and another", id = "growing") + thinking)
+        compose.onNodeWithContentDescription("New activity").assertIsDisplayed().performClick()
+        text("One line and another").assertIsDisplayed()
+        compose.onNodeWithContentDescription("New activity").assertDoesNotExist()
+    }
+
+    @Test
     fun nothingMovesWhileThePersonReadsFurtherUp() {
         val before = turns(500)
         show(before)
@@ -211,9 +224,9 @@ class ChatContentTest {
         assertStill(place, top(visible))
         update(before + said("Something new. ".repeat(80), id = "new"))
         assertStill(place, top(visible))
-        tap("New activity")
+        compose.onNodeWithContentDescription("New activity").performClick()
         assertAtEnd("Something new.")
-        assertFalse(isShown("New activity"))
+        compose.onNodeWithContentDescription("New activity").assertDoesNotExist()
         compose.onNodeWithContentDescription(TO_END).assertDoesNotExist()
     }
 
@@ -224,7 +237,7 @@ class ChatContentTest {
         scrollUp(20)
         compose.onNodeWithContentDescription(TO_END).assertDoesNotExist()
         scrollUp(6_000)
-        assertFalse(isShown("New activity"))
+        compose.onNodeWithContentDescription("New activity").assertDoesNotExist()
         compose.onNodeWithContentDescription(TO_END).performClick()
         assertAtEnd("answer 499")
         compose.onNodeWithContentDescription(TO_END).assertDoesNotExist()
@@ -253,11 +266,11 @@ class ChatContentTest {
         scrollUp(3_000)
         update(before + asked("just sent", isOnItsWay = true))
         text("just sent").assertIsDisplayed().assert(hasStateDescription("On its way"))
-        assertFalse(isShown("New activity"))
+        compose.onNodeWithContentDescription("New activity").assertDoesNotExist()
         // Another person's message doesn't.
         scrollUp(3_000)
         update(before + asked("just sent") + asked("from the team", author = Author("Maya")))
-        assertTrue(isShown("New activity"))
+        compose.onNodeWithContentDescription("New activity").assertIsDisplayed()
     }
 
     @Test
