@@ -35,6 +35,8 @@ internal class FakeGithub {
     )
 
     var isOnline = true
+    val oldAuthority = mutableSetOf<String>()
+    val replacedConnection = mutableSetOf<String>()
 
     /** What `gh.prGet` answers, or nothing where the branch has no pull request. */
     var pull: JsonObject? = pull()
@@ -94,7 +96,9 @@ internal class FakeGithub {
         val result = refusals[body.op]?.removeFirstOrNull()?.let { refuse(it) } ?: answer(body)
         holds[body.op]?.await()
         if (body.op in lost || !isOnline) throw IOException()
-        val answer = """{"authority":${authority()},"result":$result}"""
+        val generation = if (body.op in replacedConnection) "other" else connection
+        val current = body.op !in oldAuthority
+        val answer = """{"authority":${authority(generation)},"authorityCurrent":$current,"result":$result}"""
         return HttpResponse(200, emptyMap(), answer.encodeToByteArray())
     }
 
@@ -166,10 +170,10 @@ internal class FakeGithub {
         return WireJson.parseToJsonElement("""{"sha":"$MERGED"}""")
     }
 
-    private fun authority() =
+    private fun authority(generation: String = connection) =
         json(
             """
-            "connectionGeneration":"$connection","repositoryId":"42","repository":"withso/zeros",
+            "connectionGeneration":"$generation","repositoryId":"42","repository":"withso/zeros",
             "branch":"run-stream","baseBranch":"main","contextRevision":"boot-1:1","later":"kept"
             """,
         )

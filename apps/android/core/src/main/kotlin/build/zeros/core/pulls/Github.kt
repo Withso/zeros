@@ -34,17 +34,17 @@ internal class Github(
     suspend fun commits(number: Int): GithubReply<List<PullCommit>> =
         ask("gh.prCommits", GithubParams(number), ListSerializer(PullCommit.serializer()))
 
-    suspend fun markReady(seen: GithubReply<GithubPull>) {
+    suspend fun markReady(seen: GithubReply<GithubPull>): GithubReply<GithubPull> {
         val pull = seen.result
         val params = GithubParams(pull.number, headSha = pull.headSha, baseSha = pull.baseSha)
-        ask("gh.prMarkReady", params, GithubPull.serializer(), expected = seen.authority)
+        return ask("gh.prMarkReady", params, GithubPull.serializer(), expected = seen.authority)
     }
 
     suspend fun diff(number: Int): GithubReply<GithubDiff> =
         ask("gh.prReviewDiff", GithubParams(number), GithubDiff.serializer())
 
-    suspend fun checks(number: Int): GithubChecks =
-        ask("gh.prChecks", GithubParams(number), GithubChecks.serializer(), feature = PARTIAL_CHECKS).result
+    suspend fun checks(number: Int): GithubReply<GithubChecks> =
+        ask("gh.prChecks", GithubParams(number), GithubChecks.serializer(), feature = PARTIAL_CHECKS)
 
     /** The oldest first, with the ordinary comments between them. */
     suspend fun reviews(number: Int): GithubReply<List<GithubReview>> =
@@ -56,16 +56,16 @@ internal class Github(
     suspend fun log(
         number: Int,
         checkRunId: Long,
-    ): GithubLog = ask("gh.prCheckLog", GithubParams(number, checkRunId), GithubLog.serializer()).result
+    ): GithubReply<GithubLog> = ask("gh.prCheckLog", GithubParams(number, checkRunId), GithubLog.serializer())
 
     /** Merges exactly what [seen] shows. The server refuses when anything about it changed since that read. */
     suspend fun merge(
         seen: GithubReply<GithubPull>,
         method: MergeMethod,
-    ) {
+    ): GithubReply<GithubMerge> {
         val pull = seen.result
         val params = GithubParams(pull.number, headSha = pull.headSha, baseSha = pull.baseSha, method = method)
-        ask("gh.prMerge", params, GithubMerge.serializer(), expected = seen.authority, feature = MERGED_PULLS)
+        return ask("gh.prMerge", params, GithubMerge.serializer(), expected = seen.authority, feature = MERGED_PULLS)
     }
 
     private suspend fun <T> ask(
@@ -111,6 +111,7 @@ internal class GithubReply<T>(
     /** For whom and which branch this was read. A write sends it back as it came. */
     val authority: JsonObject,
     val result: T,
+    val authorityCurrent: Boolean = true,
 ) {
     /** Another one stands for another GitHub account. */
     val connection: String? get() = (authority["connectionGeneration"] as? JsonPrimitive)?.contentOrNull
