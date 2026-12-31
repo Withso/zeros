@@ -64,6 +64,7 @@ internal fun StatusSheet(
     onClose: () -> Unit,
     compact: Boolean = false,
     expanded: Boolean = false,
+    several: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val state =
@@ -88,12 +89,14 @@ internal fun StatusSheet(
     BoxWithConstraints(Modifier.fillMaxSize(), Alignment.TopCenter) {
         val height = maxHeight - WindowInsets.statusBars.asPaddingValues().calculateTopPadding() - 8.dp
         val room = maxHeight
+        // Leave both repository actions visible at the first stop.
+        val firstStop = if (several) 560f / 892 else 474f / 892
         BottomSheet(
             state = state,
             onDismissRequest = onClose,
             modifier =
                 Modifier.layout { measurable, constraints ->
-                    val given = (constraints.maxHeight * OPEN_AT * 2).toInt()
+                    val given = (constraints.maxHeight * firstStop * 2).toInt()
                     val sheet = measurable.measure(constraints.copy(minHeight = 0, maxHeight = given))
                     layout(sheet.width, constraints.maxHeight) { sheet.place(0, constraints.maxHeight - given) }
                 },
@@ -111,8 +114,8 @@ internal fun StatusSheet(
                     .layout { measurable, constraints ->
                         val full = constraints.maxHeight
                         val offset = runCatching { state.requireOffset() }.getOrDefault(0f)
-                        val unseen = (offset - (room.toPx() * OPEN_AT * 2 - full)).toInt()
-                        val visible = (full - unseen).coerceIn(minOf(full, (room.toPx() * OPEN_AT).toInt()), full)
+                        val unseen = (offset - (room.toPx() * firstStop * 2 - full)).toInt()
+                        val visible = (full - unseen).coerceIn(minOf(full, (room.toPx() * firstStop).toInt()), full)
                         val child =
                             measurable.measure(
                                 constraints.copy(
@@ -193,5 +196,3 @@ internal fun StatusTitle(
         Row(Modifier.align(Alignment.CenterEnd), content = buttons)
     }
 }
-
-private const val OPEN_AT = 474f / 892

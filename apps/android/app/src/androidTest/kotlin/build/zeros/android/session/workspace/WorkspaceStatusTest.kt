@@ -320,11 +320,11 @@ class WorkspaceStatusTest {
                 }
             }
         open()
-        expand()
         text("Fix checks").assertIsDisplayed()
         text("No pull request yet").assertIsDisplayed()
         text("Create PR").assertIsDisplayed()
         save("repositories")
+        expand()
         val route = "POST /v1/cloud-v2/workspaces/{id}/github"
         val get = app.cloud.routes.getValue(route)
         val release = CompletableDeferred<Unit>()

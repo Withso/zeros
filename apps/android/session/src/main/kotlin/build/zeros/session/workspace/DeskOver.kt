@@ -82,7 +82,12 @@ public fun WorkspaceDesk.Over() {
         val compact =
             top == DeskPage.PullRequest && pagesByRepo.size == 1 &&
                 state?.failure == PullRequestFailure.NotFound && changes?.files != null
-        StatusSheet(::closeAll, compact = compact, expanded = top == DeskPage.Changes || comments.opensComment) {
+        StatusSheet(
+            ::closeAll,
+            compact = compact,
+            expanded = top == DeskPage.Changes || comments.opensComment,
+            several = pagesByRepo.size > 1 && visit.repository == null,
+        ) {
             pagesContent()
         }
         // The comment reader and chat picker need the window, not the visible fraction of the status sheet.
