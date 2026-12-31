@@ -10,6 +10,10 @@ import build.zeros.core.create.CreateStage
 import build.zeros.core.create.CreateState
 import build.zeros.core.create.PendingCreate
 import build.zeros.core.create.SavedCreation
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -19,25 +23,50 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class CreationDeliveryTest {
     @Test
-    fun leavingAnOfflineCreationSchedulesDeliveryEvenBeforeThereIsAChat() = runBlocking {
-        val account = AccountKey("alpha", "member")
-        val store = AccountStore(InstrumentationRegistry.getInstrumentation().targetContext)
-        store.eraseAll()
-        store.open(account, me(account, "org"))
-        val draft = CreateDraft("org")
-        val item = PendingCreate(
-            "pending", 0, draft, draft.field, emptyList(), CreateStage.Waiting,
-            body = "request", key = "first",
-        )
-        val state = CreateState(draft, mapOf(item.id to item))
-        val row = SavedCreation("one", WireJson.encodeToString(state))
-        assertTrue(store.saveCreation(account, "org", null, row, null))
-        var scheduled = 0
-        val worker = DeliveryWork(store) { scheduled++ }
-        worker.leaving(account, "other")
-        assertEquals(0, scheduled)
-        worker.leaving(account, "org")
-        assertEquals(1, scheduled)
-        store.eraseAll()
-    }
+    fun cancellingAdmissionBeforeSchedulingDoesNotStartCreation() =
+        runBlocking {
+            val store = AccountStore(InstrumentationRegistry.getInstrumentation().targetContext)
+            val scheduling = CompletableDeferred<Unit>()
+            val work =
+                DeliveryWork(store) {
+                    scheduling.complete(Unit)
+                    awaitCancellation()
+                }
+            var submitted = false
+            val admission = launch { work.admit { submitted = true } }
+            scheduling.await()
+            admission.cancelAndJoin()
+            assertTrue(!submitted)
+        }
+
+    @Test
+    fun leavingAnOfflineCreationSchedulesDeliveryEvenBeforeThereIsAChat() =
+        runBlocking {
+            val account = AccountKey("alpha", "member")
+            val store = AccountStore(InstrumentationRegistry.getInstrumentation().targetContext)
+            store.eraseAll()
+            store.open(account, me(account, "org"))
+            val draft = CreateDraft("org")
+            val item =
+                PendingCreate(
+                    "pending",
+                    0,
+                    draft,
+                    draft.field,
+                    emptyList(),
+                    CreateStage.Waiting,
+                    body = "request",
+                    key = "first",
+                )
+            val state = CreateState(draft, mapOf(item.id to item))
+            val row = SavedCreation("one", WireJson.encodeToString(state))
+            assertTrue(store.saveCreation(account, "org", null, row, null))
+            var scheduled = 0
+            val worker = DeliveryWork(store) { scheduled++ }
+            worker.leaving(account, "other")
+            assertEquals(0, scheduled)
+            worker.leaving(account, "org")
+            assertEquals(1, scheduled)
+            store.eraseAll()
+        }
 }
