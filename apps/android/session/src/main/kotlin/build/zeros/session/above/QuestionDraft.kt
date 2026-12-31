@@ -69,7 +69,8 @@ public class QuestionDraft(
         private set
     internal val items: List<Question.Item> = ask.items
 
-    internal fun matches(ask: Question): Boolean = question == ask.copy(stopsAt = question.stopsAt, skipsAt = question.skipsAt)
+    internal fun matches(ask: Question): Boolean =
+        question == ask.copy(stopsAt = question.stopsAt, skipsAt = question.skipsAt)
 
     private val picks = mutableStateMapOf<String, Pick>().apply { items.forEach { put(it.id, it.first.shareable(it)) } }
 
@@ -86,11 +87,12 @@ public class QuestionDraft(
 
     private fun save() {
         if (items.size == 1) return
-        val partial = items.filterNot { it.isSecret }.mapNotNull { item ->
-            val pick = picks.getValue(item.id)
-            if (item.id !in written && pick.options == item.first.options) return@mapNotNull null
-            item.id to if (item.id in written) pick else pick.copy(words = null)
-        }
+        val partial =
+            items.filterNot { it.isSecret }.mapNotNull { item ->
+                val pick = picks.getValue(item.id)
+                if (item.id !in written && pick.options == item.first.options) return@mapNotNull null
+                item.id to if (item.id in written) pick else pick.copy(words = null)
+            }
         remember(question, partial.toMap())
     }
 
