@@ -256,6 +256,7 @@ public class AskSession(
                 }
                     ?: return@launch
             val answer = entry.answer ?: return@launch
+            if (entry.ask is Approval && !entry.shownAsk.takes(answer)) return@launch
             val followUp = entry.followUp
             val ask = entry.ask
             when {
@@ -409,11 +410,16 @@ public class AskSession(
             return
         }
         // An unconfirmed answer belongs to the old execution. A queued follow-up already owns its words.
-        if (known != null && known.followUp == null) known.answer?.let { giveBack(known.ask, it) }
-        // The same question of the agent under another name replaces the one before.
+        if (known != null) recover(known)
+        // A native request can also be reissued under a different public id.
         val native = asked.nativeRequestId
-        val isSameKind = { entry: Entry -> entry.route?.type == asked.route?.type }
-        entries.values.removeAll { native != null && it.nativeRequestId == native && it.ask.id != id && isSameKind(it) }
+        if (native != null) {
+            entries.values.removeAll {
+                val replaced = it.ask.id != id && it.nativeRequestId == native && it.route?.type == asked.route?.type
+                if (replaced) recover(it)
+                replaced
+            }
+        }
         val entry = Entry(asked.ask, asked.route, native, asked.toolCallId)
         entry.actor = actor
         entries[id] = entry
@@ -434,13 +440,30 @@ public class AskSession(
         send(entry)
     }
 
-    // The worker may refresh the displayed details when replaying the same permission.
-    private fun Entry.matches(other: Ask): Boolean =
-        if (ask is Approval && other is Approval) {
-            ask.chatId == other.chatId && ask.executionId == other.executionId && ask.id == other.id
-        } else {
-            ask.isSame(other)
+    private fun recover(entry: Entry) {
+        if (entry.followUp == null) entry.answer?.let { giveBack(entry.ask, it) }
+    }
+
+    // A replay may explain the same action or supply the files of a patch that weren't known yet.
+    private fun Entry.matches(other: Ask): Boolean {
+        val current = ask
+        if (current !is Approval || other !is Approval) return current.isSame(other)
+        if (current.chatId != other.chatId || current.id != other.id || current.executionId != other.executionId ||
+            current.agent != other.agent || current.isExplicit != other.isExplicit
+        ) return false
+        val next = other.action
+        return when (val action = current.action) {
+            is Approval.Action.Command -> next is Approval.Action.Command && action == next.copy(reason = action.reason)
+            is Approval.Action.Changes ->
+                next is Approval.Action.Changes && action.opensFolder == next.opensFolder &&
+                    (action.files.isEmpty() || next.files.isEmpty() || action.files == next.files)
+            is Approval.Action.Tool -> next is Approval.Action.Tool && action == next.copy(about = action.about)
+            is Approval.Action.Network -> next is Approval.Action.Network && action == next.copy(reason = action.reason)
+            is Approval.Action.OutsideWrite ->
+                next is Approval.Action.OutsideWrite && action == next.copy(reason = action.reason)
+            is Approval.Action.Other -> next is Approval.Action.Other && action == next.copy(reason = action.reason)
         }
+    }
 
     private fun resume(entry: Entry) {
         val before = left[entry.ask.id]?.takeIf { it.matches(entry.ask) } ?: return
