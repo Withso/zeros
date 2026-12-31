@@ -98,6 +98,7 @@ public data class Workspace(
     /** Only this person sees it, though it belongs to an organization. Null where it isn't private. */
     val privateOwnerUserId: String? = null,
     val personStoppedAt: String? = null,
+    val preparing: String? = null,
     /** Until when using the sleeping workspace wakes it. Empty when only its button does. Null without the sleep rules. */
     @Serializable(with = EmptyForNull::class)
     val wakesOnUseUntil: String? = null,
@@ -203,6 +204,7 @@ public data class WorkspaceCapabilities(
 @Serializable
 public data class WorkspaceResponse(
     val workspace: Workspace,
+    val submoduleNotice: String? = null,
 )
 
 internal fun instantOf(text: String?): Instant? =

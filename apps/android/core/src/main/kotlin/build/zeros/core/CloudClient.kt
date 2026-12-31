@@ -13,6 +13,7 @@ import build.zeros.core.chat.SendersReply
 import build.zeros.core.composer.AgentOptions
 import build.zeros.core.composer.ChatToolList
 import build.zeros.core.composer.ConnectedTool
+import build.zeros.core.create.Connections
 import build.zeros.core.link.LinkTicket
 import build.zeros.core.pulls.MERGED_PULLS
 import build.zeros.core.pulls.MergedPage
@@ -81,6 +82,19 @@ public class CloudClient internal constructor(
     private val organizations = "$api/v1/cloud-v2/organizations"
     private val accounts = "$api/v1/organizations"
     private val chatTitles = "$api/v1/chat-titles"
+
+    internal suspend fun connections(organizationId: String): Connections =
+        get("$accounts/${encoded(organizationId)}/agent-connections", Connections.serializer())
+
+    internal suspend fun createWorkspace(
+        body: String,
+        key: String,
+    ): WorkspaceResponse {
+        val headers = JSON + SEVERAL_REPOSITORIES + ("Idempotency-Key" to key)
+        return ask(HttpRequest("POST", workspaces, headers, body.encodeToByteArray()), WorkspaceResponse.serializer())
+    }
+
+    internal suspend fun stopCreation(workspaceId: String): Workspace = change(workspaceId, "stop")
 
     public suspend fun workspaces(query: WorkspaceListQuery): WorkspaceListResponse {
         val parameters = query.parameters.joinToString("&") { (name, value) -> "$name=${encoded(value)}" }
