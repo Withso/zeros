@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import build.zeros.core.changes.ChangedFiles
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.ChatItem
 import build.zeros.core.turns.Decided
@@ -62,6 +63,7 @@ import build.zeros.design.ZerosType
 import build.zeros.design.ZerosWorkingMark
 import build.zeros.design.withShortWords
 import build.zeros.session.R
+import build.zeros.session.workspace.changedLines
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -94,6 +96,7 @@ internal fun WorkLine(
     clock: () -> Long,
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
+    files: ChangedFiles? = null,
 ) {
     AnimatedContent(
         targetState = item,
@@ -104,7 +107,7 @@ internal fun WorkLine(
     ) {
         when (it) {
             is Working -> LiveLine(it, clock, onOpen)
-            is Group -> GroupLine(it, onOpen)
+            is Group -> GroupLine(it, onOpen, files)
             else -> Unit
         }
     }
@@ -114,9 +117,13 @@ internal fun WorkLine(
 private fun GroupLine(
     group: Group,
     onOpen: (String) -> Unit,
+    files: ChangedFiles?,
 ) {
     PressedLine({ onOpen(group.id) }) {
-        LineWords(LocalResources.current.words(group), ZerosColors.fg2)
+        LineWords(LocalResources.current.words(group, files), ZerosColors.fg2)
+        if (files != null && (files.additions != null || files.deletions != null)) {
+            Text(changedLines(files.additions, files.deletions), Modifier.padding(start = 8.dp), style = ZerosType.text)
+        }
         LineArrow()
     }
 }

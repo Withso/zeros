@@ -79,6 +79,41 @@ class TurningTest {
     }
 
     @Test
+    fun `loading older steps keeps the group that already shows files`() {
+        val story =
+            Story().apply {
+                asks("change it", id = "turn", hasChanges = true)
+                reads("first.kt")
+                says("Done.")
+            }
+        val opening = story.entries.removeAt(0) as Entry.Person
+        val step = story.entries.removeAt(0)
+        story.opening = opening
+        story.isComplete = false
+        val group =
+            story
+                .page()
+                .items
+                .filterIsInstance<Group>()
+                .single()
+        assertEquals("turn", group.changedTurn)
+        assertEquals(emptyList(), group.steps)
+        story.entries.addAll(0, listOf(opening, step))
+        story.opening = null
+        story.isComplete = true
+        val full = story.page()
+        assertEquals(
+            group.id,
+            full.items
+                .filterIsInstance<Group>()
+                .single()
+                .id,
+        )
+        assertEquals(1, full.group(group.id)?.steps?.size)
+        assertEquals("turn", full.group(step.id)?.changedTurn)
+    }
+
+    @Test
     fun `what the agent said to its plan has no buttons of its own`() {
         val story =
             Story().apply {
@@ -123,6 +158,22 @@ class TurningTest {
     fun `nobody knows what a turn changes while it runs`() {
         val story = Story(LiveState(isWorking = true)).apply { asks("change it", summary = null, hasChanges = true) }
         assertEquals(emptyList(), story.page().items.filterIsInstance<TurnEnd>())
+    }
+
+    @Test
+    fun `a stopped or failed turn keeps its files without a final answer`() {
+        for (status in listOf("cancelled", "failed", "running")) {
+            val story =
+                Story(LiveState(isWorking = false)).apply {
+                    asks("edit", summary = Story.summary(status, 1), hasChanges = true)
+                }
+            val groups = story.page().items.filterIsInstance<Group>()
+            if (status == "running") {
+                assertEquals(emptyList(), groups)
+            } else {
+                assertEquals("ask-edit", groups.single().changedTurn)
+            }
+        }
     }
 
     @Test
@@ -188,7 +239,7 @@ class TurningTest {
     @Test
     fun `the end of a turn that such a line began stands below it`() =
         assertEquals(
-            listOf("-- ChatFinished", "end", "-- ToMode(mode=Plan)"),
+            listOf("-- ChatFinished", "[]", "end", "-- ToMode(mode=Plan)"),
             line {
                 hearsOfWork("cloud:one", hasChanges = true)
                 agentSwitches("plan")

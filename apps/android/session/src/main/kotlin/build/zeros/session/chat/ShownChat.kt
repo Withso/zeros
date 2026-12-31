@@ -106,15 +106,17 @@ public class ShownChat internal constructor(
     }
 
     /** The id of the end of the turn that the answer at [place] ends, if there is small print to it. */
-    internal fun turn(place: Int): String? =
-        lines
+    internal fun turn(place: Int): String? {
+        val item = lines.getOrNull(place)?.item ?: return null
+        return page.items
             .asSequence()
-            .drop(message(place).last + 1)
-            .map { it.item }
+            .dropWhile { it !== item }
+            .drop(1)
             .takeWhile { it !is Asked && it !is Said && (it as? Turning)?.what != Turning.Change.ChatFinished }
             .firstNotNullOfOrNull { it as? TurnEnd }
             ?.takeIf { it.details != null }
             ?.id
+    }
 
     private companion object {
         const val MOST_NEW = 20
@@ -123,6 +125,7 @@ public class ShownChat internal constructor(
             // How often each key is there already.
             val times = HashMap<String, Int>(items.size * 2)
             var last: ChatItem? = null
+            val newest = items.lastOrNull { it is TurnEnd && it.answer.isNotBlank() }
             val result = mutableListOf<ShownLine>()
             val notes = mutableListOf<Turning.Change>()
 
@@ -133,6 +136,7 @@ public class ShownChat internal constructor(
                 }
             }
             for (item in items) {
+                if (item is TurnEnd && item !== newest) continue
                 if (item is Turning) {
                     val plan = (last as? Decided)?.answered as? Answered.PlanReview
                     val fullAccess = item.what == Turning.Change.ToMode(Turning.Mode.FullAccess)
@@ -165,7 +169,7 @@ public class ShownChat internal constructor(
         ): Gap =
             when {
                 last == null -> Gap.None
-                item is TurnEnd -> if (item.hasChanges) Gap.Normal else Gap.BeforeEnd
+                item is TurnEnd -> Gap.BeforeEnd
                 last is TurnEnd -> Gap.AfterEnd
                 else -> Gap.Normal
             }

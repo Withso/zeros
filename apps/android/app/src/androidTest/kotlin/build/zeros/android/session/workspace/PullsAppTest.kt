@@ -67,7 +67,7 @@ private const val BRANCHES = "run-stream into main"
 private const val QUESTION = "Merge #412 into main?"
 private const val FIX = "Let the agent fix it"
 private const val BUSY = "You can do this when the agent is done."
-private const val BOX = "#412 Working rows use the run stream"
+private const val TURN = "Edited 5 files"
 private const val LINE = "Pull request #412 merged"
 private const val BEHAVIOR = "GET /v1/cloud-v2/organizations/{id}/repository-behavior"
 private const val GITHUB = "POST /v1/cloud-v2/workspaces/{id}/github"
@@ -188,7 +188,7 @@ class PullsAppTest {
     @Test
     fun joinedBackToChatChecksForAnExternalMerge() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         button("More").performClick()
         waitFor("Changes, 5")
         tap("Changes, 5")
@@ -198,7 +198,7 @@ class PullsAppTest {
         waitForSession()
         compose.mainClock.advanceTimeBy(5_000)
         text(LINE).assertIsDisplayed()
-        text("Merged").assertIsDisplayed()
+        text(TURN).assertIsDisplayed()
     }
 
     @Test
@@ -504,7 +504,7 @@ class PullsAppTest {
             }
         }
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         letTimePass()
         compose.onNodeWithText("Pull request #411 merged", substring = true).assertIsDisplayed()
     }
@@ -852,13 +852,13 @@ class PullsAppTest {
         sayAsDrawn(chat)
         becomeReady()
         open()
-        waitFor(BOX)
-        compose.onNode(hasText(BOX) and hasText("Open")).performClick()
+        waitFor(TURN)
+        openPage()
         waitFor("Merge")
         merge()
         waitForSession()
         waitFor(LINE)
-        compose.onNode(hasText(BOX) and hasText("Merged")).assertIsDisplayed()
+        text(TURN).assertIsDisplayed()
 
         app.cloud.say(
             chat,
@@ -867,7 +867,7 @@ class PullsAppTest {
             at = Instant.now().plusSeconds(5),
         )
         waitFor("thanks, archive it tomorrow")
-        assertTrue(top(BOX) < top(LINE) && top(LINE) < top("thanks, archive it tomorrow"))
+        assertTrue(top(TURN) < top(LINE) && top(LINE) < top("thanks, archive it tomorrow"))
         save("line")
         save("session-115-line")
     }
@@ -903,7 +903,7 @@ class PullsAppTest {
     @Test
     fun githubMergeAppearsWhenTheAppReturnsWithoutPolling() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         val first = count("gh.prGet")
         letTimePass(180)
         assertEquals(first, count("gh.prGet"))
@@ -911,46 +911,46 @@ class PullsAppTest {
         pull.merge()
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         waitFor(LINE)
-        waitFor("Merged")
+        text(TURN).assertIsDisplayed()
         save("session-115-foreground")
     }
 
     @Test
     fun githubMergeAppearsWhenTheChatReturns() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         compose.pressBack()
         waitForHome()
         pull.merge()
         tap(running.name)
         waitForSession()
         waitFor(LINE)
-        waitFor("Merged")
+        text(TURN).assertIsDisplayed()
         save("session-115-chat")
     }
 
     @Test
     fun githubMergeAppearsWhenTheStreamReturns() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         app.cloud.isOnline = false
         letTimePass()
         pull.merge()
         app.cloud.isOnline = true
         letTimePass()
         waitFor(LINE)
-        waitFor("Merged")
+        text(TURN).assertIsDisplayed()
         save("session-115-reconnect")
     }
 
     @Test
     fun aMergeOnTheMacAppearsInTheOpenChat() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         text(LINE).assertDoesNotExist()
         mergeOnTheMac()
         waitFor(LINE)
-        waitFor("Merged")
+        text(TURN).assertIsDisplayed()
         assertEquals(0, count("gh.prMerge"))
 
         compose.pressBack()
@@ -965,7 +965,7 @@ class PullsAppTest {
         mergeOnTheMac()
         open()
         waitFor(LINE)
-        assertTrue(top(BOX) < top(LINE))
+        assertTrue(top(TURN) < top(LINE))
         // The page wasn't opened for it.
         text(BRANCHES).assertDoesNotExist()
     }

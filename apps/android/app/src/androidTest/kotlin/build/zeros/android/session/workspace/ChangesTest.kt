@@ -1,9 +1,6 @@
 package build.zeros.android.session.workspace
 
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -48,11 +45,8 @@ import build.zeros.core.changes.FileRow
 import build.zeros.core.changes.LineKind
 import build.zeros.core.changes.OpenFile
 import build.zeros.core.changes.PullRequestRefusal
-import build.zeros.core.changes.TurnPullRequest
 import build.zeros.core.changes.Wakefulness
-import build.zeros.core.home.PullRequestState
 import build.zeros.design.ZerosTheme
-import build.zeros.session.workspace.TurnChangesBox
 import build.zeros.session.workspace.WorkspaceAsleepPage
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
@@ -448,12 +442,8 @@ class ChangesTest {
         val refusal = PullRequestRefusal.FirstCommitMissing(HUGE_WORD)
         changes.state =
             changes.state.copy(files = ChangedFiles(listOf(moved)), offersPullRequest = true, refusal = refusal)
-        var pullRequest by mutableStateOf<TurnPullRequest?>(null)
         stage.fontScale = 2f
-        stage.show {
-            val shown = pullRequest
-            if (shown == null) changes.Pages() else TurnChangesBox(ChangedFiles(listOf(moved)), shown, {}, {})
-        }
+        stage.show { changes.Pages() }
         compose.assertHugeWordIsBroken()
 
         for (content in listOf(ChangesSamples.lines, FileContent.SameText(HUGE_WORD))) {
@@ -461,10 +451,6 @@ class ChangesTest {
             compose.waitForIdle()
             compose.assertHugeWordIsBroken()
         }
-
-        pullRequest = TurnPullRequest(412, HUGE_WORD, PullRequestState.Open)
-        compose.waitForIdle()
-        compose.assertHugeWordIsBroken()
     }
 
     @Test
@@ -542,23 +528,6 @@ class ChangesTest {
     }
 
     @Test
-    fun theBoxOfATurnStaysReadableInLargeText() {
-        stage.fontScale = 2f
-        stage.show {
-            TurnChangesBox(
-                files = ChangesSamples.files,
-                pullRequest = TurnPullRequest(412, "Working rows use the run stream", PullRequestState.Open),
-                onChanges = {},
-                onPullRequest = {},
-            )
-        }
-        for (words in listOf("5 files changed", "+149 −105", "Open")) {
-            compose.onNodeWithText(words, useUnmergedTree = true).assertIsDisplayed()
-        }
-        stage.save("changes-box-large")
-    }
-
-    @Test
     fun longNamesStayInOneLine() {
         val long = "a-name-that-is-so-long-that-it-does-not-fit-into-one-line-of-the-phone.swift"
         show {
@@ -592,35 +561,6 @@ class ChangesTest {
         stage.show { WorkspaceAsleepPage(ChangesSamples.rememberSleep(viewer = "someone else")) }
         text("This file can’t be shown").assertIsDisplayed()
         text("Start").assertDoesNotExist()
-    }
-
-    @Test
-    fun theBoxOfATurnOpensBoth() {
-        var files by mutableStateOf(ChangesSamples.files)
-        var state by mutableStateOf<PullRequestState?>(PullRequestState.Merged)
-        val opened = mutableListOf<String>()
-        stage.show {
-            TurnChangesBox(
-                files = files,
-                pullRequest = TurnPullRequest(412, "Working rows use the run stream", state),
-                onChanges = { opened += "changes" },
-                onPullRequest = { opened += "pull request" },
-            )
-        }
-        text("5 files changed").performClick()
-        line("#412").performClick()
-        assertEquals(listOf("changes", "pull request"), opened)
-        for (word in PullRequestState.entries) {
-            state = word
-            text(word.name).assertIsDisplayed()
-        }
-        state = null
-        line("#412 Working rows").assertIsDisplayed()
-        for (word in PullRequestState.entries) text(word.name).assertDoesNotExist()
-        files = ChangedFiles(ChangesSamples.files.files.take(1))
-        text("1 file changed").assertIsDisplayed()
-        files = ChangedFiles(emptyList())
-        text("#412", substring = true).assertDoesNotExist()
     }
 
     private fun text(

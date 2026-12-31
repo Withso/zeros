@@ -25,9 +25,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import build.zeros.core.changes.ChangedFile
+import build.zeros.core.changes.TurnChanges
 import build.zeros.core.turns.ChatPage
 import build.zeros.core.turns.Helpers
-import build.zeros.core.turns.TurnEnd
 import build.zeros.design.ZerosBack
 import build.zeros.design.ZerosPill
 import build.zeros.session.R
@@ -39,8 +40,7 @@ public fun ChatMessages(
     chat: OpenedChat,
     padding: PaddingValues,
     modifier: Modifier = Modifier,
-    /** What a turn changed, for the place between its answer and the buttons. Only turns that did come here. */
-    changes: @Composable (TurnEnd) -> Unit = {},
+    changes: @Composable (String) -> TurnChanges? = { null },
 ) {
     // Another chat in the same place begins at its own end.
     key(chat.id) {
@@ -111,10 +111,12 @@ public fun ChatScreens(
     draftFile: @Composable (id: String, onClose: () -> Unit) -> Unit = { _, _ -> },
     /** What the page of a file shows while the workspace sleeps. */
     asleep: @Composable () -> Unit,
+    changes: @Composable (String) -> TurnChanges? = { null },
+    onFile: ((TurnChanges, ChangedFile) -> Unit)? = null,
     screen: @Composable () -> Unit,
 ): Unit =
     key(chat.id) {
-        Screens(chat, chat.page, title, modifier, ask, asleepLine, asleep, draftFile, screen)
+        Screens(chat, chat.page, title, modifier, ask, asleepLine, asleep, draftFile, changes, onFile, screen)
         val messages = chat.state as? ChatContentState.Messages
         ChatMenu(chat.held, chat, messages?.canBranch == true, messages?.canChange == true)
         Notice(chat)
@@ -130,6 +132,8 @@ private fun Screens(
     asleepLine: String?,
     asleep: @Composable () -> Unit,
     draftFile: @Composable (id: String, onClose: () -> Unit) -> Unit,
+    changes: @Composable (String) -> TurnChanges?,
+    onFile: ((TurnChanges, ChangedFile) -> Unit)?,
     screen: @Composable () -> Unit,
 ) {
     val stack = chat.stack
@@ -163,8 +167,17 @@ private fun Screens(
                     }
                 }
                 val close: () -> Unit = { if (sheet != null) stack.close(sheet) }
+                val group = sheet?.takeIf { it.kind == Opened.Kind.Steps }?.let { page?.group(it.id) }
                 StepSheet(
-                    group = sheet?.takeIf { it.kind == Opened.Kind.Steps }?.let { page?.group(it.id) },
+                    group = group,
+                    turn = group?.changedTurn?.let { changes(it) },
+                    onFile =
+                        onFile?.let { open ->
+                            { turn, file ->
+                                close()
+                                open(turn, file)
+                            }
+                        },
                     onClose = close,
                     look = rememberStepLook(chat),
                     now = chat.clock,
