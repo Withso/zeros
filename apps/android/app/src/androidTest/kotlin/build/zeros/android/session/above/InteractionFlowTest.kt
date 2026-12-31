@@ -4,12 +4,12 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
@@ -335,17 +335,17 @@ class InteractionFlowTest : AboveFlow() {
             """,
         )
         waitFor(hasText("First part"))
-        val secret = compose.onNode(
-            hasSetTextAction() and SemanticsMatcher.expectValue(SemanticsProperties.HintText, "First part"),
-        )
+        val secret =
+            compose.onNode(
+                hasSetTextAction() and SemanticsMatcher.expectValue(SemanticsProperties.HintText, "First part"),
+            )
         secret.performTextReplacement("First value")
         press("Next")
         waitFor(hasText("Second part"))
         val release = holdSave()
         send("Later part")
         field.assertTextContains("")
-        app.closeKeyboard()
-        compose.onNodeWithText("Back").performClick()
+        backToFirstPart()
         secret.performTextReplacement("Changed value")
         press("Next")
         waitFor(hasText("Second part"))
@@ -366,15 +366,22 @@ class InteractionFlowTest : AboveFlow() {
         val release = holdSave()
         send("For the second part")
         field.assertTextContains("")
-        app.closeKeyboard()
-        compose.onNodeWithText("Back").performClick()
-        waitFor(hasText("First part"))
+        backToFirstPart()
         compose.runOnIdle { release.complete(Unit) }
         compose.mainClock.advanceTimeBy(600)
         field.assertTextContains("For the second part")
         compose.onNodeWithText("Keep these words").assertIsDisplayed()
         assertTrue(app.cloud.frames.none { it.text("type") == "AGENT_QUESTION_RESPONSE" })
         assertTrue(prompts.isEmpty())
+    }
+
+    private fun backToFirstPart() {
+        app.closeKeyboard()
+        // Unfolding creates a fresh card. Wait through its guard before tapping the page button.
+        waitFor(hasText("Back"))
+        compose.mainClock.advanceTimeBy(650)
+        compose.onNodeWithText("Back").performClick()
+        waitFor(hasText("First part"))
     }
 
     private fun declineElsewhere(edit: Boolean) {
