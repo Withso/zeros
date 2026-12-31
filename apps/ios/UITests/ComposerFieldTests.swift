@@ -39,7 +39,10 @@ final class ComposerFieldTests: SessionAsksCase {
         let app = planning()
         press(app.buttons["composer-add"])
         press(app.buttons["Another chat"])
-        press(app.buttons["chat-chat-2"].firstMatch)
+        let chat = app.buttons["chat-chat-2"].firstMatch
+        press(chat)
+        XCTAssertTrue(chat.isSelected)
+        shoot(app, "add-chat", settled: chat)
         press(app.buttons["chats-done"])
         let tile = element(app, "composer-tile")
         XCTAssertTrue(tile.waitForExistence(timeout: 10))

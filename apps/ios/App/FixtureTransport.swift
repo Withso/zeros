@@ -1022,6 +1022,10 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             answered.insert("compact")
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
             guard !Self.liveRows else { return }
+            if Self.answerForm || Self.answerChoice {
+                if !answered.contains("q:runner-question") { push(Self.answerForm ? Self.form : Self.question) }
+                return
+            }
             if elsewhere {
                 if !answered.contains("p:delete-runner") { push(Self.approval) }
                 return
@@ -1079,6 +1083,9 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
             let question = type == "AGENT_QUESTION_RESPONSE"
             let id = (question ? frame["questionId"] : frame["permissionId"]) as? String ?? ""
+            if question, Self.answerForm || Self.answerChoice {
+                guard chat == "chat-7", id == "runner-question", Self.expectedAnswer(frame) else { return }
+            }
             answered.insert((question ? "q:" : "p:") + id)
             if question && lostQuestion { feed.finish(); return }
             if elsewhere {
@@ -1094,7 +1101,8 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             }
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": type,
                   "result": ["accepted": true]])
-            push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": "answered"]
+            let outcome = Self.declineForm ? "declined" : "answered"
+            push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": outcome]
                           : ["type": "AGENT_PERMISSION_SETTLED", "chatId": chat, "permissionId": id, "outcome": "selected"])
             if repeatApproval, id == "next-run" { push(Self.question) }
         case "WORKSPACE_REQUEST" where FixtureTransport.changeCount:
@@ -1113,6 +1121,42 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
     }
 
     func close() { feed.finish() }
+
+    private static let answerChoice = ProcessInfo.processInfo.arguments.contains("-fixture-answer-choice")
+    private static let declineForm = ProcessInfo.processInfo.arguments.contains("-fixture-decline-form")
+    private static let answerForm = declineForm || ProcessInfo.processInfo.arguments.contains("-fixture-answer-form")
+
+    private static var form: [String: Any] {
+        var frame = question
+        var request = frame["request"] as? [String: Any] ?? [:]
+        request["mcpForm"] = ["server": "Tracker", "message": "Tracker needs the issue details"]
+        request["allowDecline"] = true
+        let fields: [[String: Any]] = [
+            ["id": "title", "prompt": "Title", "mcpField": ["label": "Title"], "allowOther": true, "options": []],
+            ["id": "team", "prompt": "Team", "mcpField": ["label": "Team"], "allowOther": false,
+             "options": [["id": "web", "label": "Web"], ["id": "mobile", "label": "Mobile"]], "defaultOptionIds": ["web"]],
+            ["id": "note", "prompt": "Note", "mcpField": ["label": "Note"], "allowOther": true,
+             "options": [["id": "__zeros_omit__", "label": "Skip"]]],
+        ]
+        request["questions"] = fields
+        frame["request"] = request
+        return frame
+    }
+
+    private static func expectedAnswer(_ frame: [String: Any]) -> Bool {
+        guard frame["nativeRequestId"] as? String == "native-7", frame["executionId"] as? String == "exec-7",
+              let response = frame["response"] as? [String: Any], let outcome = response["outcome"] as? [String: Any] else { return false }
+        if declineForm { return outcome["outcome"] as? String == "declined" && outcome["answers"] == nil }
+        guard outcome["outcome"] as? String == "answered", let answers = outcome["answers"] as? [[String: Any]] else { return false }
+        if answerChoice {
+            return answers.count == 1 && answers[0]["questionId"] as? String == "runner"
+                && answers[0]["selectedOptionIds"] as? [String] == ["jest"]
+        }
+        return answers.map { $0["questionId"] as? String } == ["title", "team", "note"]
+            && answers[0]["freeText"] as? String == "Improve search"
+            && answers[1]["selectedOptionIds"] as? [String] == ["mobile"]
+            && answers[2]["selectedOptionIds"] as? [String] == ["__zeros_omit__"]
+    }
 
     private static var question: [String: Any] {
         [

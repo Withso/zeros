@@ -5,7 +5,6 @@ extension SessionModel {
     func showChats() { present("chats") { [self] in SessionChatsSheet(model: self) } }
 }
 
-/// All chats of the workspace, with the same marks as Home, and the closed ones one step deeper.
 struct SessionChatsSheet: View {
     let model: SessionModel
     @State private var showsClosed = false
@@ -17,8 +16,8 @@ struct SessionChatsSheet: View {
                 SessionOpenChats(model: model)
                 SessionClosedChatsRow(count: model.closedChats.count) { showsClosed = true }
             }
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(14)
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .contentMargins(.top, 8, for: .scrollContent)
             .navigationSubtitle(Text(verbatim: SessionTitleMenu.title(model)))
             .toolbar {
@@ -46,14 +45,12 @@ private struct SessionOpenChats: View {
     let model: SessionModel
 
     var body: some View {
-        Section {
-            ForEach(model.openChats) { chat in
-                SessionOpenChat(model: model, chat: chat)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 16))
-                    // The line starts at the mark, not at the words.
-                    .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-                    .swipeActions(edge: .trailing) { close(chat) }
-            }
+        let chats = model.openChats
+        let moving = chats.first { model.status(of: $0.id) == .working }?.id
+        ForEach(chats) { chat in
+            SessionOpenChat(model: model, chat: chat, moving: moving == chat.id)
+                .sessionSheetRow()
+                .swipeActions(edge: .trailing) { close(chat) }
         }
     }
 
@@ -68,17 +65,21 @@ private struct SessionOpenChats: View {
 private struct SessionOpenChat: View {
     let model: SessionModel
     let chat: WorkspaceChat
+    let moving: Bool
 
     var body: some View {
         let draft = model.workspaces.hasDraft(model.chatKey(chat))
         let status = model.status(of: chat.id)
-        let words = SessionChatWords.state(status, of: chat)
+        let state = SessionChatWords.state(status, of: chat)
+        let words = status == .done ? state + (chat.date.map { ", " + SessionDay.moment($0) } ?? "") : state
+        let label = draft ? SessionChatWords.draftLabel(chat, state: words)
+            : Text(verbatim: [chat.name, words].filter { !$0.isEmpty }.joined(separator: ", "))
         Button {
             model.sheet = nil
             model.show(chat)
-        } label: { SessionChatRow(chat: chat, status: status, words: words, draft: draft) }
+        } label: { SessionChatRow(chat: chat, status: status, moving: moving, draft: draft) }
             .buttonStyle(.plain)
-            .accessibilityLabel(SessionChatWords.draftLabel(chat, state: words), isEnabled: draft)
+            .accessibilityLabel(label)
             .accessibilityIdentifier(draft ? "chat-draft-\(chat.id)" : "chat-\(chat.id)")
             .contextMenu { SessionChatActions(model: model, chat: chat) }
             .accessibilityAddTraits(chat.id == model.key.chatID ? .isSelected : [])
@@ -103,43 +104,43 @@ private struct SessionChatActions: View {
 private struct SessionChatRow: View {
     let chat: WorkspaceChat
     let status: WorkspaceChatStatus
-    let words: String
+    let moving: Bool
     let draft: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var lead = 20.0
-    /// As high as the name's line, which the mark stands beside.
-    @ScaledMetric(relativeTo: .body) private var line = 22.0
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            SessionChatMark(id: chat.id, status: status).frame(width: lead, height: line)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: chat.name).font(.body).foregroundStyle(ZerosColor.ink)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                if !words.isEmpty {
-                    Text(verbatim: words).font(.subheadline).foregroundStyle(SessionChatWords.tone(status))
+        HStack(spacing: 12) {
+            ZStack {
+                if status != .idle { SessionChatMark(id: chat.id, status: status, moving: moving) }
+            }
+            .frame(width: lead)
+            SessionTimedRow(date: status == .idle || status == .done ? chat.date : nil) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: chat.name).font(.body).foregroundStyle(ZerosColor.ink)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    if status == .needsYou || status == .done, let word = SessionChatWords.word(status) {
+                        Text(verbatim: word).boardFont(14).foregroundStyle(SessionChatWords.tone(status))
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             if draft {
-                Image("lucide-pencil").font(.body).foregroundStyle(ZerosColor.secondary)
-                    .frame(height: line).accessibilityHidden(true)
+                Image("lucide-pencil").font(.body).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
             }
         }
-        .padding(.vertical, 10).frame(minHeight: 60)
+        .padding(.vertical, 6)
+        .frame(minHeight: status == .needsYou || status == .done ? 54 : 44)
         .contentShape(.rect)
     }
 }
 
-/// Home's marks for one chat: the moving mark while its agent works, an orange dot when it needs you, a violet one for a
-/// finish you haven't seen, a small quiet dot otherwise. With Differentiate Without Colour each has a shape of its own.
 private struct SessionChatMark: View {
     let id: String
     let status: WorkspaceChatStatus
+    let moving: Bool
     @Environment(\.accessibilityDifferentiateWithoutColor) private var withoutColour
-    @ScaledMetric(relativeTo: .body) private var mark = 18.0
+    @ScaledMetric(relativeTo: .body) private var mark = 20.0
     @ScaledMetric(relativeTo: .body) private var dot = 8.0
-    @ScaledMetric(relativeTo: .body) private var small = 5.0
 
     private var state: RowState {
         switch status {
@@ -153,13 +154,11 @@ private struct SessionChatMark: View {
     var body: some View {
         Group {
             if state == .working {
-                PuzzleGlyph(seed: id, working: true, size: mark)
+                PuzzleGlyph(seed: id, working: true, surfaceActive: moving, size: mark)
             } else if withoutColour {
                 Image(state.shape).boardFont(15, relativeTo: .body).foregroundStyle(state.tone)
-            } else if state.speaks {
-                Circle().fill(state.tone).frame(width: dot, height: dot)
             } else {
-                Circle().fill(Color("bg5")).frame(width: small, height: small)
+                Circle().fill(state.tone).frame(width: dot, height: dot)
             }
         }
         .accessibilityHidden(true)
@@ -170,22 +169,48 @@ private struct SessionClosedChatsRow: View {
     let count: Int
     let open: () -> Void
 
+    @ScaledMetric(relativeTo: .body) private var lead = 20.0
+
     var body: some View {
         if count > 0 {
-            Section {
-                Button(action: open) {
-                    HStack(spacing: 12) {
-                        Image("lucide-archive").font(.body).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
-                        Text("Closed chats").font(.body).foregroundStyle(ZerosColor.ink)
-                        Spacer(minLength: 8)
-                        Text(count, format: .number).font(.body).monospacedDigit().foregroundStyle(ZerosColor.secondary)
-                        RowChevron()
-                    }
-                    .frame(minHeight: 48).contentShape(.rect)
+            Button(action: open) {
+                HStack(spacing: 12) {
+                    Image("lucide-archive").font(.body).foregroundStyle(ZerosColor.secondary)
+                        .frame(width: lead).accessibilityHidden(true)
+                    Text("Closed chats").font(.body).foregroundStyle(ZerosColor.ink)
+                    Spacer(minLength: 0)
+                    Text(count, format: .number).boardFont(14).monospacedDigit().foregroundStyle(ZerosColor.quiet)
                 }
-                .buttonStyle(.plain)
-                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                .accessibilityIdentifier("closed-chats")
+                .frame(minHeight: 48).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .sessionSheetRow()
+            .accessibilityIdentifier("closed-chats")
+        }
+    }
+}
+
+extension View {
+    func sessionSheetRow() -> some View {
+        listRowInsets(EdgeInsets(top: 0, leading: 22, bottom: 0, trailing: 22))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
+}
+
+struct SessionTimedRow<Content: View>: View {
+    let date: Date?
+    @ViewBuilder let content: Content
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            content.frame(maxWidth: .infinity, alignment: .leading)
+            if let date, date != .distantPast {
+                Text(verbatim: RowAge.text(date)).boardFont(14).foregroundStyle(ZerosColor.quiet)
+                    .fixedSize().accessibilityLabel(Text(verbatim: SessionDay.moment(date)))
             }
         }
     }

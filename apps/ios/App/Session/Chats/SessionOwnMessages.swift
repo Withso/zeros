@@ -129,10 +129,11 @@ private struct SessionOwnMessageList: View {
             List(messages) { message in
                 Button { go(message) } label: { SessionOwnMessageRow(message: message) }
                     .buttonStyle(.plain)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                    .sessionSheetRow()
                     .id(message.id)
             }
-            .listStyle(.insetGrouped)
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .contentMargins(.top, 8, for: .scrollContent)
             .onAppear { if let last = messages.last { list.scrollTo(last.id, anchor: .bottom) } }
         }
@@ -144,15 +145,11 @@ private struct SessionOwnMessageRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        SessionTimedRow(date: message.date) {
             Text(verbatim: message.text).font(.body).foregroundStyle(ZerosColor.ink)
                 .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
-            if let date = message.date {
-                Text(verbatim: SessionDay.moment(date)).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 10).frame(minHeight: 44)
+        .padding(.vertical, 8).frame(minHeight: 44)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityHint("Goes to this message in the chat")

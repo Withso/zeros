@@ -287,6 +287,21 @@ struct WorkspaceViewTests {
         #expect(WorkspaceView.decoded(nil) == nil)
     }
 
+    @Test func savedProjectNameChangesOnlyTheRootReset() throws {
+        var view = WorkspaceView()
+        view.showProjectName = true
+        view.filter("example/notes", true, in: "other")
+        let data = try JSONEncoder().encode(view)
+        var saved = try #require(WorkspaceView.decoded(data))
+        #expect(saved.showProjectName && saved.changed(.all, in: "org"))
+        for page in [WorkspaceView.Menu.sort, .filter, .group, .subgroup, .repositories, .statuses, .owners, .pullRequests] {
+            #expect(!saved.changed(page, in: "org"))
+        }
+        saved.reset(.all, in: "org")
+        #expect(!saved.showProjectName && !saved.changed(.all, in: "org"))
+        #expect(saved.changed(.repositories, in: "other"))
+    }
+
     /// Each menu's Reset puts back its own choices, the View menu's all of them; neither touches folded groups.
     @Test func resetPutsBackTheChoicesOfItsMenu() {
         var view = WorkspaceView()

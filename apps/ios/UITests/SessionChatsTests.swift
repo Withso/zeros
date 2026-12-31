@@ -70,6 +70,12 @@ final class SessionChatsTests: SessionCase {
         XCTAssertTrue(app.staticTexts["iOS native redesign"].firstMatch.exists)
         for chat in ["Working rows", "Bottom bar", "Search field", "Release notes", "First look at the code"] { appears(item(app, chat), chat) }
         XCTAssertTrue(item(app, "Closed chats").label.contains("6"), item(app, "Closed chats").label)
+        let working = item(app, "Working rows"), waiting = item(app, "Bottom bar")
+        XCTAssertTrue(working.label.hasSuffix("Working") && waiting.label.contains("Needs you"))
+        XCTAssertTrue(item(app, "Search field").label.contains("Done"))
+        XCTAssertLessThan(working.frame.height, waiting.frame.height)
+        XCTAssertLessThan(item(app, "Release notes").frame.height, waiting.frame.height)
+        shoot(app, "open-chats", settled: working)
         try auditSheet(app, "Chats")
         let row = item(app, "Release notes")
         reveal(row)

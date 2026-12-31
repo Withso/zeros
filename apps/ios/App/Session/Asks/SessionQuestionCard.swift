@@ -282,7 +282,7 @@ private struct SessionQuestionRows: View {
         if item.options.isEmpty, own == nil, !item.secret {
             SessionCardNote(text: Text("Write your answer below"))
         } else {
-            SessionCardRows {
+            SessionCardRows(spacing: 2) {
                 ForEach(item.options) { option in
                     SessionQuestionOption(label: option.label, detail: option.description, several: item.multiSelect,
                                           picked: draft.isPicked(option.id, of: item)) { pick(option.id) }
@@ -293,7 +293,6 @@ private struct SessionQuestionRows: View {
                 if item.secret, item.allowOther {
                     SessionSecretField(label: Text(verbatim: SessionQuestionWords.title(item)), placeholder: Text("Your answer"),
                                        text: $secret, submit: submit)
-                        .padding(.leading, 14)
                 }
             }
         }
@@ -315,7 +314,7 @@ struct SessionReadOnlyQuestion: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     SessionCardTitle(title: Text(verbatim: SessionQuestionWords.title(item))) { if index == 0 { place } }
                     if !item.options.isEmpty {
-                        SessionCardRows {
+                        SessionCardRows(spacing: 2) {
                             ForEach(Array(item.options.enumerated()), id: \.offset) { _, option in
                                 SessionQuestionOption(label: option.label, detail: option.description, several: false, picked: false, pick: nil)
                             }
@@ -353,8 +352,8 @@ private struct SessionQuestionOption: View {
             words
             if pick != nil, !several { tick }
         }
-        .padding(.horizontal, 14).padding(.vertical, 5)
-        .frame(minHeight: about == nil ? 44 : 54)
+        .padding(.vertical, 2)
+        .frame(minHeight: 50)
     }
 
     private var about: String? { detail?.isEmpty == false ? detail : nil }
@@ -373,7 +372,7 @@ private struct SessionQuestionOption: View {
     private var name: AttributedString {
         let (words, recommended) = SessionQuestionWords.label(label)
         var name = AttributedString(words)
-        name.font = Font.callout
+        name.font = Font.body
         name.foregroundColor = ZerosColor.ink
         guard recommended else { return name }
         var mark = AttributedString(" " + String(localized: "Recommended"))
@@ -384,7 +383,7 @@ private struct SessionQuestionOption: View {
 
     /// It keeps its place while it is off, so that a tap doesn't break the lines anew.
     private var tick: some View {
-        Image("lucide-check").font(.body).foregroundStyle(ZerosColor.ink)
+        Image("lucide-check").boardFont(19, relativeTo: .body).foregroundStyle(ZerosColor.ink)
             .opacity(picked ? 1 : 0)
             .accessibilityHidden(true)
     }

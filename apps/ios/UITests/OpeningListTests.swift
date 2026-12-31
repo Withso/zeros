@@ -119,6 +119,7 @@ final class OpeningListTests: SessionAsksCase {
         XCTAssertFalse(prompt(app, "Unknown writer").exists)
         XCTAssertFalse(prompt(app, "Another writer").exists)
         XCTAssertFalse(prompt(app, "Quiet context").exists || prompt(app, "Retracted context").exists)
+        shoot(app, "your-messages-" + example, settled: latest)
         let first = prompt(app, "My first note")
         press(first)
         XCTAssertTrue(app.navigationBars["Your messages"].waitForNonExistence(timeout: 5))

@@ -447,16 +447,41 @@ final class SessionFlowTests: SessionUploadCase {
         }
     }
 
+    @MainActor func testWorkspaceDetailsFromChat() throws {
+        let app = try open("Planning session")
+        press(app.buttons["More"].firstMatch)
+        openDetailsMenu(app)
+        press(app.buttons["Workspace details"].firstMatch)
+        let branch = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Branch'")).firstMatch
+        XCTAssertTrue(branch.waitForExistence(timeout: 5))
+        XCTAssertTrue(words(app, "Repository").exists)
+        shoot(app, "workspace-details", settled: branch)
+        press(branch)
+        press(app.navigationBars["Workspace"].buttons.firstMatch)
+        XCTAssertTrue(branch.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor func testClosedChatsKeepUnknownDatesBelowKnownClosures() throws {
         let app = try open("Planning session", in: Self.own, "-fixture-closed-dates")
         press(title(app))
         press(app.buttons["All chats"].firstMatch)
-        press(words(app, "Closed chats"))
+        let closed = app.buttons["closed-chats"].firstMatch
+        XCTAssertTrue(closed.waitForExistence(timeout: 5))
+        XCTAssertTrue(closed.label.contains("2"))
+        shoot(app, "chats-and-count", settled: closed)
+        press(closed)
         let known = words(app, "Try the glass bar"), old = words(app, "Icon sizes")
         XCTAssertTrue(known.waitForExistence(timeout: 5) && old.waitForExistence(timeout: 5))
         XCTAssertTrue(known.label.contains("Closed yesterday"), known.label)
         XCTAssertTrue(old.label.contains("Today") && !old.label.contains("Closed"), old.label)
         XCTAssertLessThan(known.frame.minY, old.frame.minY)
+        shoot(app, "closed-chats", settled: known)
+        let search = app.searchFields.firstMatch
+        search.tap()
+        search.typeText("glass")
+        XCTAssertTrue(old.waitForNonExistence(timeout: 5))
+        press(known)
+        XCTAssertTrue(app.staticTexts["Closed"].firstMatch.waitForExistence(timeout: 5))
     }
 
     @MainActor func testStopWaitsForTheWorker() throws {
@@ -582,6 +607,45 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10))
         press(app.buttons["plan-approve"])
         goes(app, "ask-plan", within: 10)
+    }
+
+    @MainActor func testChangeAndSubmitAnAnswer() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-answer-choice")
+        let first = option(app, "Vitest"), second = option(app, "Jest")
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(first.isSelected && !second.isSelected)
+        press(second)
+        XCTAssertTrue(eventually { second.isSelected && !first.isSelected })
+        shoot(app, "question-choice", settled: second)
+        press(app.buttons["ask-send"])
+        goes(app, "ask-question")
+    }
+
+    @MainActor func testDeclineToolFieldsAtLargestSize() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-decline-form",
+                           "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        let decline = app.buttons["ask-decline"]
+        XCTAssertTrue(decline.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(decline.frame.height, 44)
+        shoot(app, "tool-fields-large", settled: decline)
+        press(decline)
+        goes(app, "ask-question")
+    }
+
+    @MainActor func testFillAndSubmitToolFields() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-answer-form")
+        let menu = app.buttons["ask-menu"], send = app.buttons["ask-send"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        XCTAssertFalse(send.isEnabled)
+        press(menu)
+        press(app.buttons["Mobile"].firstMatch)
+        XCTAssertTrue(eventually { menu.value as? String == "Mobile" })
+        let field = app.textFields["ask-field"].firstMatch
+        type("Improve search", into: field)
+        XCTAssertTrue(eventually { send.isEnabled })
+        shoot(app, "tool-fields", settled: send)
+        press(send)
+        goes(app, "ask-question")
     }
 
     /// The agent waits for an approval and an answer, which come through the live connection.

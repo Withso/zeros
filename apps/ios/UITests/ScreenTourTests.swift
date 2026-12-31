@@ -53,7 +53,7 @@ final class ScreenTourTests: XCTestCase {
     /// A choice leaves the View menu open; a tap beside it closes it.
     @MainActor private func dismissMenu(_ app: XCUIApplication) {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6)).tap()
-        _ = app.buttons["Reset"].firstMatch.waitForNonExistence(timeout: 5)
+        _ = app.buttons["Compact view"].firstMatch.waitForNonExistence(timeout: 5)
     }
 
     /// Home's rows as on the board: every state, each grouping of the View menu, compact rows, archived workspaces and
@@ -70,8 +70,8 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "home-13-stop-from-list")
         working.swipeRight()
         app.buttons["View options"].tap()
-        for (menu, name) in [("Sort", "home-17-sort"), ("Filter", "home-18-filter"), ("Group", "home-23-group"),
-                             ("Show", "home-26-show")] {
+        shoot(app, "home-view-options", settled: app.buttons["Project name"].firstMatch)
+        for (menu, name) in [("Sort", "home-17-sort"), ("Filter", "home-18-filter"), ("Group", "home-23-group")] {
             app.buttons[menu].firstMatch.tap()
             shoot(app, name)
             // A submenu's own title closes it again.
@@ -89,7 +89,7 @@ final class ScreenTourTests: XCTestCase {
                              (["Filter", "Repository", "example/project"], "home-32-one-repository"),
                              (["Reset"], "home-01-filter-reset"),
                              (["Group", "Sub-group", "Status"], "home-43-sub-group"), (["Reset"], "home-01-group-reset"),
-                             (["Show", "Project name"], "home-45-project-name"), (["Compact view"], "home-46-compact"),
+                             (["Project name"], "home-45-project-name"), (["Compact view"], "home-46-compact"),
                              (["Show archived"], "home-48-archived"), (["Reset"], "home-01-reset")] {
             app.buttons["View options"].tap()
             for title in path {

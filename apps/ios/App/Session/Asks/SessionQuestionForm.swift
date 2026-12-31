@@ -8,6 +8,7 @@ struct SessionQuestionForm: View {
     @Binding var draft: LiveAskDraft
     @Binding var secrets: [String: String]
     let maxHeight: CGFloat
+    @ScaledMetric(relativeTo: .callout) private var labelWidth: CGFloat = 56
     @FocusState private var focus: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -22,14 +23,12 @@ struct SessionQuestionForm: View {
         }
     }
 
-    /// A grid, so that every label gets as much room as the longest one.
     private var table: some View {
         Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 0) {
             ForEach(question.items) { item in
-                if item.id != question.items.first?.id { SessionHairline() }
                 GridRow {
-                    label(item).padding(.leading, 14)
-                    field(item).padding(.trailing, 14)
+                    label(item).frame(minWidth: labelWidth, alignment: .leading)
+                    field(item)
                 }
             }
         }
@@ -42,12 +41,11 @@ struct SessionQuestionForm: View {
                 label(item)
                 field(item)
             }
-            .padding(.horizontal, 14)
         }
     }
 
     private func label(_ item: LiveQuestion.Item) -> some View {
-        Text(verbatim: item.field?.label ?? "").font(.callout).foregroundStyle(ZerosColor.ink)
+        Text(verbatim: item.field?.label ?? "").font(.callout).foregroundStyle(ZerosColor.quietInRows)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 11).frame(minHeight: 44)
     }

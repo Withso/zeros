@@ -17,6 +17,7 @@ struct ComposerChatsSheet: View {
     /// The picked ones, in the order you tapped.
     let add: ([String]) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var search = ""
     @State private var picked: [String] = []
 
@@ -24,9 +25,11 @@ struct ComposerChatsSheet: View {
         let here = Self.named(search, in: self.here), elsewhere = Self.named(search, in: self.elsewhere)
         NavigationStack {
             List {
-                group("This workspace", here) { RowAge.words($0.usedAt) }
-                group("Other workspaces", elsewhere) { "\($0.repository) · \(RowAge.words($0.usedAt))" }
+                group("This workspace", here, showRepository: false)
+                group("Other workspaces", elsewhere, showRepository: true)
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .listSectionSpacing(0)
             .overlay {
                 if !search.isEmpty, here.isEmpty, elsewhere.isEmpty { ContentUnavailableView.search(text: search) }
@@ -54,38 +57,44 @@ struct ComposerChatsSheet: View {
     }
 
     @ViewBuilder private func group(_ title: LocalizedStringKey, _ chats: [ComposerChat],
-                                    detail: @escaping (ComposerChat) -> String) -> some View {
+                                    showRepository: Bool) -> some View {
         if !chats.isEmpty {
             Section {
-                ForEach(chats) { chat in row(chat, detail: detail(chat)) }
+                ForEach(chats) { chat in row(chat, showRepository: showRepository) }
             } header: {
-                Text(title).boardFont(14).foregroundStyle(ZerosColor.quiet)
-                    .listRowInsets(EdgeInsets(top: 16, leading: 16, bottom: 10, trailing: 16))
+                Text(title).boardFont(14).foregroundStyle(ZerosColor.secondary)
+                    .listRowInsets(EdgeInsets(top: 16, leading: 22, bottom: 10, trailing: 22))
             }
+            .listSectionSeparator(.hidden)
         }
     }
 
-    private func row(_ chat: ComposerChat, detail: String) -> some View {
+    private func row(_ chat: ComposerChat, showRepository: Bool) -> some View {
         let isPicked = picked.contains(chat.id)
+        let time = chat.usedAt == .distantPast ? "" : RowAge.words(chat.usedAt)
+        let detail = [showRepository ? chat.repository : "", time].filter { !$0.isEmpty }.joined(separator: " · ")
         return Button {
             if isPicked { picked.removeAll { $0 == chat.id } } else { picked.append(chat.id) }
         } label: {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: chat.title).font(.body).foregroundStyle(ZerosColor.ink)
-                    Text(verbatim: detail).boardFont(14).foregroundStyle(ZerosColor.quiet)
+                SessionTimedRow(date: chat.usedAt) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(verbatim: chat.title).font(.body).foregroundStyle(ZerosColor.ink)
+                        if showRepository {
+                            Text(verbatim: chat.repository).boardFont(14).foregroundStyle(ZerosColor.secondary)
+                        }
+                    }
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 }
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
                 ComposerCheck(isOn: isPicked)
             }
-            .padding(.vertical, 8)
-            .frame(minHeight: 58)
+            .padding(.vertical, 6)
+            .frame(minHeight: showRepository ? 54 : 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-        .alignmentGuide(.listRowSeparatorTrailing) { $0.width + 16 }
+        .sessionSheetRow()
+        .accessibilityLabel(Text(verbatim: detail.isEmpty ? chat.title : chat.title + ", " + detail))
         .accessibilityAddTraits(isPicked ? .isSelected : [])
         .accessibilityIdentifier("chat-" + chat.id)
     }
