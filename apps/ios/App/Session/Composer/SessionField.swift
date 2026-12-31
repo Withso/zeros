@@ -55,8 +55,7 @@ final class SessionField {
     /// From the field to the safe area below it.
     func gap(_ safeBottom: CGFloat) -> CGFloat {
         if isAbovePanel { return panel + ComposerSize.cardGap - BottomGap.ofWindow }
-        // A little more above the keyboard than today's field has.
-        return safeBottom < 50 ? BottomGap.of(safeBottom) : 12
+        return ComposerSize.bottomGap(safeBottom)
     }
 
     nonisolated struct Room: Equatable, Sendable {
@@ -87,13 +86,13 @@ final class SessionField {
     /// grows upwards, and a closed one opens as soon as something was dropped.
     func openWords(_ text: ComposerText, isOpen: Bool) -> CGRect {
         guard !isOpen || words.isEmpty else { return words }
-        let width = frame.width + 2 * (ComposerSize.closedMargin - ComposerSize.openMargin)
+        let width = frame.width + 2 * (ComposerSize.fieldMargin - ComposerSize.openMargin)
         let line = UIFontMetrics(forTextStyle: .body).scaledValue(for: 24)
         let room = CGSize(width: width - 2 * ComposerTextView.margin, height: .greatestFiniteMagnitude)
         let written = (text.copied as NSString).boundingRect(
             with: room, options: .usesLineFragmentOrigin, attributes: [.font: UIFont.preferredFont(forTextStyle: .body)], context: nil)
         let lines = max(1, min(CGFloat(ComposerSize.lines), (written.height / UIFont.preferredFont(forTextStyle: .body).lineHeight).rounded()))
-        return CGRect(x: frame.midX - width / 2, y: frame.maxY - Self.barEdge - ComposerSize.button - Self.barGap - lines * line,
+        return CGRect(x: frame.midX - width / 2, y: frame.maxY - ComposerSize.belowWords - lines * line,
                       width: width, height: lines * line)
     }
 }
