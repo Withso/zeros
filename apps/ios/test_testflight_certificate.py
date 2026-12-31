@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import io
 import json
@@ -6,6 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import ssl
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -17,9 +19,10 @@ def identity(der, name="Apple Development: Test"):
     return f'  1) {fingerprint} "{name}"\n'
 
 
-def certificate(kind="DEVELOPMENT", serial="aabb1234", identifier="OURID"):
+def certificate(kind="DEVELOPMENT", serial="aabb1234", identifier="OURID", content=b"ours"):
     return {"type": "certificates", "id": identifier,
-            "attributes": {"certificateType": kind, "serialNumber": serial}}
+            "attributes": {"certificateType": kind, "serialNumber": serial,
+                           "certificateContent": base64.b64encode(content).decode()}}
 
 
 def page(*rows, next_url=None):
@@ -39,6 +42,7 @@ class CertificateTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.before = ""
+        self.serial = b"AABB1234"
         self.after = identity(b"ours") + identity(b"distribution", "Apple Distribution: Test")
         self.pem = ssl.DER_cert_to_PEM_cert(b"unrelated") + ssl.DER_cert_to_PEM_cert(b"ours")
         self.connection = Mock()
@@ -57,17 +61,19 @@ class CertificateTests(unittest.TestCase):
         if command[:2] == ("security", "find-certificate"):
             return self.pem.encode()
         if command[:2] == ("openssl", "x509"):
-            return b"serial=AABB1234\n" if data == b"ours" else b"serial=ABCD9999\n"
+            return b"serial=" + self.serial + b"\n" if data == b"ours" else b"serial=ABCD9999\n"
         if command[:2] == ("openssl", "dgst"):
             return bytes.fromhex("3006020101020102")
         raise AssertionError("unexpected command")
 
-    def run_cleanup(self, *responses, snapshot=True):
-        self.connection.getresponse.side_effect = responses
+    def run_cleanup(self, *responses, snapshot=True, before=None):
         log = io.StringIO()
         with redirect_stdout(log), redirect_stderr(log):
             if snapshot:
+                self.connection.getresponse.side_effect = before or [page()]
                 cleanup.main("snapshot")
+            self.connection.reset_mock()
+            self.connection.getresponse.side_effect = responses
             cleanup.main("revoke")
         lines = log.getvalue().splitlines()
         self.assertEqual(len(lines), 1)
@@ -81,6 +87,48 @@ class CertificateTests(unittest.TestCase):
                                 Mock(status=204))
         self.assertEqual(self.deleted, ["/v1/certificates/OURID"])
         self.assertEqual(line, "Revoked the development certificate ending in 1234.")
+
+    def test_old_certificate_imported_during_archive(self):
+        before = [page(next_url=self.next_url), page(certificate())]
+        line = self.run_cleanup(page(certificate()), Mock(status=204), before=before)
+        self.assertEqual(self.deleted, [])
+        self.assertTrue(line.startswith("::warning::"))
+
+    def test_failed_second_page_before_archive_blocks_removal(self):
+        before = [page(next_url=self.next_url), Mock(status=503)]
+        line = self.run_cleanup(page(certificate()), Mock(status=204), before=before)
+        self.assertEqual(self.deleted, [])
+        self.assertTrue(line.startswith("::warning::"))
+
+    def test_both_serial_numbers_are_normalized(self):
+        self.serial = b"00 AA:BB:1234"
+        self.run_cleanup(page(certificate(serial="0aa:bb 12:34")), Mock(status=204))
+        self.assertEqual(self.deleted, ["/v1/certificates/OURID"])
+
+    def test_two_spellings_on_two_pages_are_two_hits(self):
+        duplicate = certificate(serial="00:aa BB:12:34", identifier="OTHER")
+        self.run_cleanup(page(certificate(), next_url=self.next_url), page(duplicate), Mock(status=204))
+        self.assertEqual(self.deleted, [])
+
+    def test_unclear_serial_or_content_blocks_removal(self):
+        missing = certificate()
+        del missing["attributes"]["certificateContent"]
+        for rows in ([certificate(content=b"theirs")], [missing],
+                     [certificate(), certificate(serial="not-hex", identifier="OTHER")]):
+            with self.subTest(rows=rows):
+                line = self.run_cleanup(page(*rows), Mock(status=204))
+                self.assertEqual(self.deleted, [])
+                self.assertTrue(line.startswith("::warning::"))
+
+    def test_a_slow_list_runs_into_the_overall_limit(self):
+        def slow_read():
+            time.sleep(0.3)
+            return page(certificate()).read()
+
+        with patch.object(cleanup, "TIMEOUT", 0.05, create=True):
+            line = self.run_cleanup(Mock(status=200, read=slow_read), Mock(status=204))
+        self.assertEqual(self.deleted, [])
+        self.assertTrue(line.startswith("::warning::"))
 
     def test_wrong_types_other_serial_duplicate_or_missing(self):
         cases = [[certificate(kind)] for kind in ("DISTRIBUTION", "IOS_DISTRIBUTION", "DEVELOPER_ID_APPLICATION",
@@ -136,3 +184,36 @@ class CertificateTests(unittest.TestCase):
         line = self.run_cleanup(page(certificate()), OSError("sensitive response"))
         self.assertEqual(len(self.deleted), 1)
         self.assertTrue(line.startswith("::warning::"))
+
+
+class SignatureTests(unittest.TestCase):
+    def test_snapshot_request_verifies_with_the_public_key(self):
+        def integer(raw):
+            value = raw.lstrip(b"\0")
+            if value[0] & 128:
+                value = b"\0" + value
+            return bytes([2, len(value)]) + value
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+            os.environ, RUNNER_TEMP=folder, APP_STORE_CONNECT_KEY_ID="fixture",
+            APP_STORE_CONNECT_ISSUER_ID="issuer"
+        ), patch.object(cleanup, "identities", return_value=[]), patch.object(cleanup, "HTTPSConnection") as api:
+            key, public, signature = [Path(folder) / name for name in ("AuthKey.p8", "public.pem", "signature")]
+            cleanup.tool("openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                         "-out", str(key))
+            cleanup.tool("openssl", "pkey", "-in", str(key), "-pubout", "-out", str(public))
+            api.return_value.getresponse.return_value = page(certificate())
+            cleanup.main("snapshot")
+            call = api.return_value.request.call_args
+            self.assertIsNotNone(call, "No signed snapshot request")
+            self.assertEqual(call.args[0], "GET")
+            bearer = call.kwargs["headers"]["Authorization"].removeprefix("Bearer ")
+            message, encoded = bearer.encode().rsplit(b".", 1)
+            raw = base64.urlsafe_b64decode(encoded + b"==")
+            self.assertEqual(len(raw), 64)
+            pair = integer(raw[:32]) + integer(raw[32:])
+            signature.write_bytes(bytes([48, len(pair)]) + pair)
+            cleanup.tool("openssl", "dgst", "-sha256", "-verify", str(public),
+                         "-signature", str(signature), data=message)
+            snapshot = json.loads((Path(folder) / "signing-before.json").read_text())
+            self.assertEqual(snapshot, {"local": [], "apple": ["OURID"]})

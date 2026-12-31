@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import ssl
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 
+TIMEOUT = 60
 HOST = "api.appstoreconnect.apple.com"
 CERTIFICATES = "/v1/certificates"
 
@@ -30,7 +32,14 @@ def identities(*flags):
     return rows
 
 
-def local_serial(before):
+def normalize(serial):
+    digits = serial.replace(":", "").replace(" ", "")
+    if not re.fullmatch("[0-9a-fA-F]+", digits):
+        raise ValueError()
+    return digits.upper().lstrip("0") or "0"
+
+
+def local_certificate(before):
     # find-identity requires a private key. find-certificate alone also lists public copies.
     found = [fingerprint.lower() for fingerprint, name in identities("-v")
              if name.startswith("Apple Development: ")]
@@ -41,7 +50,8 @@ def local_serial(before):
         der = ssl.PEM_cert_to_DER_cert(pem)
         if hashlib.sha1(der, usedforsecurity=False).hexdigest() == found[0]:
             line = tool("openssl", "x509", "-inform", "DER", "-noout", "-serial", data=der)
-            return re.fullmatch(r"serial=([a-fA-F0-9]+)", line.decode().strip())[1].upper()
+            serial = re.fullmatch(r"serial=(.+)", line.decode().rstrip("\r\n"))[1]
+            return normalize(serial), der
     return None
 
 
@@ -76,11 +86,12 @@ def request(method, path, bearer):
         connection.close()
 
 
-def matching_id(serial, bearer):
-    path = CERTIFICATES + "?fields%5Bcertificates%5D=serialNumber,certificateType&limit=200"
+def certificates(bearer):
+    fields = "serialNumber,certificateType,certificateContent"
+    path = CERTIFICATES + "?fields%5Bcertificates%5D=" + fields + "&limit=200"
     seen = set()
-    ids = set()
-    matches = []
+    rows = {}
+    total = None
     while path:
         if path in seen or len(seen) >= 50:
             raise ValueError()
@@ -88,12 +99,17 @@ def matching_id(serial, bearer):
         page = request("GET", path, bearer)
         if not isinstance(page["data"], list):
             raise ValueError()
-        for row in page["data"]:
-            if row["type"] != "certificates" or row["id"] in ids:
+        if "meta" in page:
+            count = page["meta"]["paging"]["total"]
+            if type(count) is not int or (total is not None and total != count):
                 raise ValueError()
-            ids.add(row["id"])
-            if row["attributes"]["serialNumber"].upper() == serial:
-                matches.append(row)
+            total = count
+        for row in page["data"]:
+            identifier = row["id"]
+            if (row["type"] != "certificates" or identifier in rows
+                    or not re.fullmatch(r"[A-Za-z0-9_-]+", identifier)):
+                raise ValueError()
+            rows[identifier] = row
         link = page["links"].get("next")
         if link is None:
             break
@@ -102,50 +118,74 @@ def matching_id(serial, bearer):
             raise ValueError()
         path = CERTIFICATES + "?" + url.query
 
-    if len(matches) != 1:
+    if total is not None and len(rows) != total:
+        raise ValueError()
+    return rows
+
+
+def matching_id(before, serial, der, bearer):
+    matches = [row for row in certificates(bearer).values()
+               if normalize(row["attributes"]["serialNumber"]) == serial]
+    if len(matches) != 1 or matches[0]["id"] in before:
         return None
     row = matches[0]
-    if row["attributes"]["certificateType"] not in ("DEVELOPMENT", "IOS_DEVELOPMENT"):
+    attributes = row["attributes"]
+    if attributes["certificateType"] not in ("DEVELOPMENT", "IOS_DEVELOPMENT"):
         return None
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", row["id"]):
+    if base64.b64decode(attributes["certificateContent"], validate=True) != der:
         return None
     return row["id"]
+
+
+def timed_out(signum, frame):
+    raise TimeoutError()
 
 
 def main(action):
     folder = Path(os.environ["RUNNER_TEMP"])
     snapshot = folder / "signing-before.json"
-    reason = "could not verify the runner’s signing identities"
+    reason = "could not verify the pre-archive snapshot"
+    previous = signal.signal(signal.SIGALRM, timed_out)
     try:
+        signal.setitimer(signal.ITIMER_REAL, TIMEOUT)
         if action == "snapshot":
             # Include invalid identities in case archiving makes a pre-existing one valid.
             with snapshot.open("w") as file:
-                json.dump([fingerprint.lower() for fingerprint, _ in identities()], file)
+                local = [fingerprint.lower() for fingerprint, _ in identities()]
+                apple = list(certificates(token(folder / "AuthKey.p8")))
+                json.dump({"local": local, "apple": apple}, file)
             return
         if action != "revoke":
             raise ValueError()
         before = json.loads(snapshot.read_text())
-        if not isinstance(before, list):
+        for field, pattern in (("local", "[0-9a-f]{40}"), ("apple", "[A-Za-z0-9_-]+")):
+            if not isinstance(before[field], list) or not all(re.fullmatch(pattern, x) for x in before[field]):
+                raise ValueError()
+        reason = "could not verify a single new Apple Development identity with a private key"
+        local = local_certificate(before["local"])
+        if not local:
             raise ValueError()
-        serial = local_serial(before)
-        if not serial:
-            print("No single new Apple Development identity with a private key.")
-            return
+        serial, der = local
         reason = "could not sign the request"
         bearer = token(folder / "AuthKey.p8")
-        reason = "could not verify the certificate list"
-        identifier = matching_id(serial, bearer)
+        reason = "could not verify a unique new development certificate"
+        identifier = matching_id(before["apple"], serial, der, bearer)
         if not identifier:
-            print("::warning::No unique matching development certificate. Nothing revoked.")
-            return
+            raise ValueError()
         reason = "could not confirm revocation"
         request("DELETE", CERTIFICATES + "/" + identifier, bearer)
         print("Revoked the development certificate ending in " + serial[-4:] + ".")
+    except TimeoutError:
+        if action == "revoke":
+            print("::warning::Certificate cleanup timed out.")
     except Exception:
         # Tool errors, URLs and API responses can carry private signing details.
         # An incomplete snapshot leaves cleanup to report the failure once at the end.
         if action == "revoke":
             print("::warning::Certificate cleanup " + reason + ".")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 if __name__ == "__main__":
