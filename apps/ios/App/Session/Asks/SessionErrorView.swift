@@ -10,6 +10,8 @@ struct SessionTroubleCard: View {
     let close: (() -> Void)?
     /// What "Choose a model" opens; `act` hears of it once you chose.
     var models: SessionModelChoice?
+    let waiting: String?
+    let openQueue: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.sessionCardForm) private var form
 
@@ -67,18 +69,36 @@ struct SessionTroubleCard: View {
 
     // MARK: Parts
 
-    private func words(now: Date, title: CGFloat, weight: Font.Weight, detail: CGFloat, spacing: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: spacing) {
+    @ViewBuilder private func words(now: Date, title: CGFloat, weight: Font.Weight, detail: CGFloat, spacing: CGFloat) -> some View {
+        let label = VStack(alignment: .leading, spacing: spacing) {
             Text(verbatim: trouble.title).boardFont(title, weight: weight, relativeTo: .callout)
                 .foregroundStyle(trouble.isHint ? ZerosColor.ink : ZerosColor.deletionText)
                 .fixedSize(horizontal: false, vertical: true)
-            if form != .line, let line = trouble.detail(now: now) {
+            if let waiting {
+                HStack(spacing: 6) {
+                    Text(verbatim: waiting).boardFont(detail).fixedSize(horizontal: false, vertical: true)
+                    Image("lucide-chevron-up").font(.footnote).accessibilityHidden(true)
+                }
+                .foregroundStyle(ZerosColor.secondary)
+            }
+            if form != .line, waiting == nil || trouble.kind != .stopped, let line = trouble.detail(now: now) {
                 Text(verbatim: line).boardFont(detail).foregroundStyle(ZerosColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+        if waiting != nil {
+            Button(action: openQueue) {
+                label.frame(minHeight: 44).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .multilineTextAlignment(.leading)
+            .accessibilityHint("Shows queued messages")
+            .accessibilityIdentifier("waiting-messages")
+        } else {
+            label
+        }
     }
 
     /// The button keeps its room while the loader stands in it, so the words don't move.
