@@ -73,6 +73,7 @@ final class ComposerVoiceTests: XCTestCase {
 
         app.buttons["lab-speak"].tap()
         XCTAssertTrue(wait { words(app).exists && words(app).label.contains("yes, switch them, and make") })
+        XCTAssertTrue(words(app).label.hasPrefix("match this layout, yes, switch them, and make"))
         XCTAssertTrue(words(app).label.hasSuffix(" please"), words(app).label)
         shoot("78-speaking")
         app.buttons["dictation-done"].tap()

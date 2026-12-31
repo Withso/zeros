@@ -118,11 +118,12 @@ struct ComposerInlineDictation<Tiles: View>: View {
             tiles
             if !speech.edit.text.isBlank {
                 ScrollView {
-                    words.frame(maxWidth: .infinity, alignment: .leading)
+                    Text(speech.inlineWords).frame(maxWidth: .infinity, alignment: .leading)
                         .background(alignment: .topLeading) {
                             // Measure to the insertion point at the same width. Neither measurement depends on scrolling.
                             if !speech.after.string.isEmpty {
-                                throughSpeech.fixedSize(horizontal: false, vertical: true)
+                                Text(verbatim: speech.before.spoken + speech.settled + speech.volatile)
+                                    .fixedSize(horizontal: false, vertical: true)
                                     .hidden().accessibilityHidden(true)
                                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cursorHeight = $0 }
                             }
@@ -148,17 +149,17 @@ struct ComposerInlineDictation<Tiles: View>: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer")
     }
+}
 
-    private var throughSpeech: Text {
-        let before = Text(verbatim: speech.before.spoken).foregroundStyle(ZerosColor.secondary)
-        let settled = Text(verbatim: speech.settled).foregroundStyle(ZerosColor.ink)
-        let volatile = Text(verbatim: speech.volatile).foregroundStyle(ZerosColor.quiet)
-        return Text("\(before)\(settled)\(volatile)")
-    }
-
-    private var words: Text {
-        let after = Text(verbatim: speech.after.spoken).foregroundStyle(ZerosColor.secondary)
-        return Text("\(throughSpeech)\(after)")
+extension ComposerSpeech {
+    var inlineWords: AttributedString {
+        var confirmed = AttributedString(before.spoken + settled)
+        confirmed.foregroundColor = ZerosColor.ink
+        var guess = AttributedString(volatile)
+        guess.foregroundColor = ZerosColor.quiet
+        var suffix = AttributedString(after.spoken)
+        suffix.foregroundColor = ZerosColor.ink
+        return confirmed + guess + suffix
     }
 }
 
