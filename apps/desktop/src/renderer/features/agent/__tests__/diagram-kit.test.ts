@@ -1,9 +1,10 @@
 // Draws real diagrams in the real closed-off frame, in Chromium, and looks at
 // the pixels of the finished pictures.
 import { chromium, type Browser, type Page } from "@playwright/test";
+import { visualizationSchema } from "@zeros/protocol/visualize";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { diagramFrameHtml } from "../../../shared/visualize/diagram-frame";
-import { defaults } from "../../../shared/visualize/html";
+import { defaults, visualizationHtml } from "../../../shared/visualize/html";
 
 const looks = ["dark", "light"] as const;
 type Look = typeof looks[number];
@@ -205,4 +206,61 @@ describe.each(looks)("a diagram in %s", (variant) => {
   }))("has only words that can be read: %s", async (_name, code) => {
     expect(unreadable(await look(code, variant))).toEqual([]);
   });
+});
+
+describe.each(looks)("a visualization in %s", (variant) => {
+  it("shows the full pie with readable labels and a matching legend", async () => {
+    const saved = await browser.newPage({ colorScheme: variant });
+    await saved.setContent(await visualizationHtml({
+      version: 1, title: "Report", columns: [], rows: [],
+      blocks: [{ kind: "mermaid", source: 'pie title Pets\n"Dogs" : 38\n"Cats" : 30\n"Birds" : 12\n"Fish" : 9' }],
+    }));
+    const { ground, slices, separators, legend, labels, words, fits } = await saved.locator(".diagram svg").evaluate(svg => {
+      const context = new OffscreenCanvas(1, 1).getContext("2d")!;
+      const color = (value: string) => {
+        context.fillStyle = value;
+        context.fillRect(0, 0, 1, 1);
+        return String(context.getImageData(0, 0, 1, 1).data);
+      };
+      const fills = (selector: string) => [...svg.querySelectorAll(selector)].map(node => color(getComputedStyle(node).fill));
+      const rim = svg.querySelector(".pieOuterCircle")!.getBoundingClientRect();
+      return {
+        ground: color(getComputedStyle(svg).getPropertyValue("--bg1-raised")),
+        separators: [...svg.querySelectorAll(".pieCircle")].map(node => color(getComputedStyle(node).stroke)),
+        slices: fills(".pieCircle"), legend: fills(".legend rect"), labels: fills(".slice"), words: fills(".legend text, .pieTitleText"),
+        fits: rim.bottom <= svg.getBoundingClientRect().bottom && rim.bottom <= svg.parentElement!.getBoundingClientRect().bottom,
+      };
+    });
+    await saved.close();
+    expect(fits).toBe(true);
+    expect(new Set(slices).size).toBe(4);
+    expect(legend).toEqual(slices);
+    expect(separators).toEqual(slices.map(() => ground));
+    expect(labels).toHaveLength(4);
+    expect(words).toHaveLength(5);
+    for (const [index, slice] of slices.entries()) {
+      expect(contrast(slice, ground)).toBeGreaterThanOrEqual(3);
+      expect(contrast(labels[index], slice)).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const word of words) expect(contrast(word, ground)).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+it("keeps the second box in place when removing a fragment link", async () => {
+  const saved = await browser.newPage();
+  const doc = visualizationSchema.parse({
+    version: 1, title: "Report", columns: [], rows: [],
+    blocks: [{ kind: "mermaid", source: 'flowchart LR; A[Start] --> B[End]; click B "#end"' }],
+  });
+  await saved.setContent(await visualizationHtml(doc));
+  const drawing = saved.locator(".diagram svg");
+  await drawing.locator(".node").first().waitFor();
+  expect(await drawing.locator("a").count()).toBe(0);
+  const boxes = await drawing.locator(".node").evaluateAll(nodes => nodes.map(node => {
+    const { left, right } = node.getBoundingClientRect();
+    return { left, right };
+  }));
+  await saved.close();
+  expect(boxes).toHaveLength(2);
+  expect(boxes[1].left).toBeGreaterThan(boxes[0].right);
 });

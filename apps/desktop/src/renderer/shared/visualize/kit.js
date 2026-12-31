@@ -1,4 +1,4 @@
-/* global window, document, matchMedia, getComputedStyle, DOMParser, ResizeObserver, requestAnimationFrame */
+/* global window, document, matchMedia, getComputedStyle, ResizeObserver, requestAnimationFrame */
 const doc = JSON.parse(document.getElementById("snapshot").textContent);
 document.title = doc.title;
 const root = document.documentElement;
@@ -27,6 +27,7 @@ let colors;
 let updaters = [];
 let pickers = [];
 let renderId = 0;
+let finishDiagram;
 
 function element(parent, tag, text, className) {
   const node = document.createElement(tag);
@@ -308,7 +309,7 @@ function chart(parent, block, index) {
   pickers.push(mark);
 }
 
-async function diagram(parent, block, id) {
+async function diagram(parent, block, index) {
   parent.setAttribute("aria-busy", "true");
   const { section, tools } = card(parent, block.title ?? "Diagram");
   const scroll = element(section, "div", undefined, "scroll diagram");
@@ -317,14 +318,15 @@ async function diagram(parent, block, id) {
   const source = element(section, "pre", block.source);
   source.hidden = true;
   try {
-    const { svg } = await window.mermaid.render(id, block.source);
-    const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
-    const drawing = parsed.documentElement;
-    if (drawing.localName !== "svg") throw new Error("Invalid diagram");
-    drawing.querySelectorAll("script,foreignObject,iframe,image").forEach(node => node.remove());
-    drawing.querySelectorAll("a").forEach(node => node.replaceWith(...node.childNodes));
-    scroll.append(document.importNode(drawing, true));
-    const view = scroll.querySelector("svg");
+    if (document.fonts) await document.fonts.load('13px "Geist Variable"');
+    const { svg } = await window.mermaid.render("diagram-" + ++renderId + "-" + index, block.source);
+    // A tab or theme switch can detach the card before its text can be measured.
+    if (!parent.isConnected) {
+      if (kept.get(index) === parent) kept.delete(index);
+      return;
+    }
+    const view = globalThis.diagramTheme.parse(svg);
+    scroll.append(view);
     const natural = parseFloat(view.style.maxWidth) || view.viewBox.baseVal.width;
     let zoom = 1;
     const scale = value => {
@@ -334,6 +336,7 @@ async function diagram(parent, block, id) {
     };
     view.style.maxWidth = "100%";
     view.style.width = natural + "px";
+    finishDiagram(view);
     button(tools, "−", () => scale(zoom / 1.25)).setAttribute("aria-label", "Zoom out");
     button(tools, "Fit", () => {
       zoom = 1;
@@ -737,7 +740,7 @@ function draw(parent, block, index) {
         const holder = element(parent, "div", undefined, "keep");
         kept.set(index, holder);
         if (block.kind === "canvas") canvas(holder, block);
-        else void diagram(holder, block, "diagram-" + ++renderId + "-" + index);
+        else void diagram(holder, block, index);
       } else parent.append(kept.get(index));
       return;
     }
@@ -832,12 +835,7 @@ function applyTheme(variant, overrides = {}) {
   const color = name => resolve(css.getPropertyValue("--" + name).trim());
   colors = ["accent-text", "violet-text", "green-text", "orange-text", "yellow-text", "red-text", "fg2", "fg3"].map(color);
   theme = Object.fromEntries(["fg1", "fg2", "fg3", "bg1", "bg1-raised", "bg2", "border1", "border3", "red-text", "green-text"].map(name => [name, color(name)]));
-  window.mermaid?.initialize({ startOnLoad: false, securityLevel: "strict", htmlLabels: false, theme: "base",
-    flowchart: { htmlLabels: false, curve: "basis", padding: 14 }, fontFamily: '"Geist Variable", system-ui, sans-serif', suppressErrorRendering: true,
-    themeVariables: { darkMode: variant === "dark", background: theme["bg1-raised"], primaryColor: theme.bg2, primaryTextColor: theme.fg1,
-      primaryBorderColor: theme.border3, secondaryColor: theme.bg2, tertiaryColor: theme["bg1-raised"], lineColor: theme.fg3,
-      clusterBkg: theme["bg1-raised"], clusterBorder: theme.border3, edgeLabelBackground: theme["bg1-raised"], titleColor: theme.fg2,
-      noteBkgColor: theme.bg2, noteTextColor: theme.fg1, noteBorderColor: theme.border3, fontSize: "13px" } });
+  finishDiagram = globalThis.diagramTheme?.configure(variant, overrides, "bg1-raised");
   build();
 }
 

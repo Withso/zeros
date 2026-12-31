@@ -1,11 +1,12 @@
 // Mermaid blocks in the production AgentChat and, with ?file, in the real file
 // viewer beside it. ?cloud runs both for a cloud workspace, ?many=N adds N
-// older turns with a diagram each, ?kinds shows one of each kind, ?theme=light.
+// older turns with a diagram each, ?kinds shows code blocks, ?cards shows visualization cards, ?theme=light.
 // `window.diagrams` streams a reply and changes the file.
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
 import "./isolated-editor-drafts";
+import { visualizationPrefix } from "@zeros/protocol/visualize";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { AgentMessage } from "../features/agent/use-agent-session";
@@ -60,7 +61,21 @@ const older = Array.from({ length: Number(params.get("many") ?? 0) }, (_, index)
   user(`old-user-${index}`, `Question ${index}`),
   say(`old-${index}`, `Answer ${index}. ${paragraph}\n\n${fence(signIn.replace("Login page", `Login page ${index}`))}\n\nAfter diagram ${index}. ${paragraph}`),
 ]).flat();
-const messages: AgentMessage[] = params.has("kinds")
+const cards = {
+  "Mind map": kinds["Mind map"], Pie: kinds.Pie, Timeline: kinds.Timeline, Plan: kinds.Plan, Flowchart: signIn,
+  Journey: kinds.Journey, Sequence: kinds.Sequence, State: "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Running: start", Class: "classDiagram\n  Shape <|-- Circle", Entities: kinds.Entities,
+  Git: kinds.Git, Quadrant: kinds.Quadrant, Chart: kinds.Chart, Kanban: "kanban\n  Todo\n    [Write docs]\n  Done\n    [Ship it]",
+};
+const messages: AgentMessage[] = params.has("cards")
+  ? [user("u", "Show the diagrams."), {
+    id: "report", kind: "tool", toolCallId: "report", toolKind: "mcp", status: "completed",
+    title: "mcp__zeros_workspace__visualize_present", rawInput: {}, ...at(),
+    rawOutput: visualizationPrefix + JSON.stringify({
+      version: 1, title: "Diagrams", columns: [], rows: [],
+      blocks: Object.entries(cards).map(([title, source]) => ({ kind: "mermaid", title, source, width: "half" })),
+    }),
+  } as AgentMessage]
+  : params.has("kinds")
   ? [user("u", "One of each, please."), say("a", Object.entries(kinds).map(([name, code]) => `${name}:\n\n${fence(code)}`).join("\n\n"))]
   : [...older, user("u", "How does sign-in work now? Draw it."),
     { id: "t", kind: "tool", toolCallId: "t", toolKind: "read", title: "Read", status: "completed", rawInput: { path: "src/auth/callback.ts" },

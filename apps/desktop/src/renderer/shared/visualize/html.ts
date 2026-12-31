@@ -2,6 +2,7 @@ import type { Visualization } from "@zeros/protocol/visualize";
 import base from "../../../../../../styles/tokens/base.tokens.json";
 import light from "../../../../../../styles/tokens/light.tokens.json";
 import styles from "./kit.css?raw";
+import diagramTheme from "./diagram-theme.js?raw";
 import kit from "./kit.js?raw";
 import charts from "./charts.js?raw";
 import geist from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?inline";
@@ -48,7 +49,7 @@ export async function visualizationHtml(doc: Visualization, embedded = false, vi
 <script type="application/json" id="snapshot">${snapshot}</script>
 <script type="application/json" id="view">${view}</script>
 <pre hidden>${notices}</pre>
-${script(chartLibrary)}${script(diagramLibrary)}${script(chartLibrary ? charts : "")}${script(kit)}</body></html>`;
+${script(chartLibrary)}${script(diagramLibrary)}${script(diagramLibrary && diagramTheme)}${script(chartLibrary ? charts : "")}${script(kit)}</body></html>`;
 }
 
 // An artifact owns its design: nothing here passes Zeros appearance to it.
