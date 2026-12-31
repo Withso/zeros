@@ -190,7 +190,7 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
         val state by review.state.collectAsState()
         if (state.pull != null && !state.isViewOnly) {
             val start = if (rights?.mayStart == true && connection != Connection.Offline) around.sleep::start else null
-            ReviewChanges(review, state.pull?.revision, textSize, start, ::closePage)
+            ReviewChanges(review, state.pull?.revision, state.isLoading, textSize, start, ::closePage)
             return
         }
     }

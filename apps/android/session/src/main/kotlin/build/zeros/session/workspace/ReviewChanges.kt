@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 internal fun ReviewChanges(
     page: PullRequestPage,
     revision: PullRequestRevision?,
+    loading: Boolean,
     textSize: FileTextSize,
     start: (() -> Unit)?,
     back: () -> Unit,
@@ -63,7 +64,7 @@ internal fun ReviewChanges(
                 StatusNote(
                     stringResource(
                         if (failed ||
-                            (revision == null && !page.state.value.isLoading)
+                            (revision == null && !loading)
                         ) {
                             R.string.status_review_unavailable
                         } else if (start == null) {

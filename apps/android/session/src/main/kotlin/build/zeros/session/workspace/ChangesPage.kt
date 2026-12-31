@@ -232,7 +232,7 @@ private fun ChangesPage(
                     val count = pluralStringResource(R.plurals.workspace_changes_files, it.files.size, it.files.size)
                     noteWith(count, changedLines(it.additions, it.deletions))
                 },
-            buttons = {
+            content = {
                 ZerosIconButton(R.drawable.ic_workspace_more, stringResource(R.string.session_more), onMenu)
             },
         )

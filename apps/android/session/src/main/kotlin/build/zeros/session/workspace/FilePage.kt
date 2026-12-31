@@ -48,7 +48,7 @@ internal fun FilePage(
             note =
                 noteWith(position.orEmpty(), changedLines(file.file.additions, file.file.deletions))
                     .takeIf { it.isNotEmpty() },
-            buttons = {
+            content = {
                 FileArrows(file.before, file.next, onFile)
             },
         )

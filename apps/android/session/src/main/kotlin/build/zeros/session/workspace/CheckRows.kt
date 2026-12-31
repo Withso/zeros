@@ -54,7 +54,7 @@ private enum class Group(
     Failed(R.string.chat_failed),
     Running(R.string.chat_task_running),
     Passed(R.string.workspace_pull_check_passed),
-    Skipped(R.string.status_skipped),
+    Skipped(R.string.chat_step_skipped),
 }
 
 private val PullRequestCheck.group get() =
