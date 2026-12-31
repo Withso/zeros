@@ -193,6 +193,22 @@ class ChatPlacesTest {
     }
 
     @Test
+    fun aVisibleMessageDoesNotExposeItsCoveredFoldButton() {
+        controls = 140.dp
+        val words = (1..10).joinToString("\n") { "Line $it" }
+        show(messages(*turns(PAGE).toTypedArray(), asked(words)))
+        val button = compose.onNodeWithText("Show more")
+        button.assertIsDisplayed()
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { check(it(0f, -90 * compose.density.density)) }
+        val message = compose.onNodeWithText("Line 1", substring = true)
+        message.assertIsDisplayed()
+        button.assertDoesNotExist()
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { check(it(0f, 90 * compose.density.density)) }
+        button.assertIsDisplayed().performClick()
+        compose.onNodeWithText("Show less").assertIsDisplayed()
+    }
+
+    @Test
     fun controlsMoveTheEndButKeepTheLineBeingRead() {
         show(messages(*turns(PAGE).toTypedArray()))
         val last = "question ${PAGE - 1}"
