@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.filter
@@ -56,6 +57,8 @@ import build.zeros.session.above.DeletedMessage
 import build.zeros.session.above.QueueActions
 import build.zeros.session.above.QueueCard
 import build.zeros.session.above.QueueNames
+import build.zeros.session.above.WaitingButton
+import build.zeros.session.above.WaitingCard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -168,7 +171,7 @@ class QueueCardTest {
 
     /** Everything in the menu that is open, from the top. */
     private fun choices(): List<String> =
-        listOf("Send now", "Try again", "Edit", "Copy", "Delete")
+        listOf("Send now", "Try again", "Edit", "Check, Not sure if it arrived", "Copy", "Delete")
             .flatMap { word ->
                 compose
                     .onAllNodesWithText(word)
@@ -178,7 +181,12 @@ class QueueCardTest {
             .map { it.second }
 
     private fun openMenu(row: Int = 0) {
-        icons("More for this message")[row].performClick()
+        if (isOpen || state.rows.single().reason == WaitReason.Agent) {
+            icons("More for this message")[row].performClick()
+        } else {
+            val card = SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick) and stage.isInCards
+            compose.onNode(card).performTouchInput { longClick() }
+        }
         compose.waitForIdle()
     }
 
@@ -190,6 +198,24 @@ class QueueCardTest {
     private fun closeMenu() {
         screen().performTouchInput { click(Offset(centerX, 200f)) }
         compose.waitForIdle()
+    }
+
+    @Test
+    fun aWaitingCardCanShowTilesWithoutAQueue() {
+        stage.show {
+            WaitingCard(
+                words = "Check the layout",
+                line = "Preparing files",
+                running = false,
+                button = WaitingButton("Cancel") { did("cancel") },
+                onHold = { did("hold") },
+                content = { Text("notes.txt") },
+            )
+        }
+        seen("Check the layout", "Preparing files", "notes.txt")
+        compose.onNodeWithText("Check the layout").performTouchInput { longClick() }
+        stage.press("Cancel")
+        assertEquals(listOf("hold", "cancel"), done)
     }
 
     // The drawings
@@ -221,10 +247,9 @@ class QueueCardTest {
     @Test
     fun sendingWhileOffline() {
         show(waits("1", GALLERY, WaitReason.Connection), waits("2", FILM, WaitReason.Connection), isOffline = true)
-        seen("2 queued messages", "Waiting for connection")
-        gone(GALLERY)
+        seen(GALLERY, FILM, "Waiting for connection")
         stage.screenshot("session-089")
-        stage.press("2 queued messages")
+        stage.press(GALLERY)
         assertTrue(isOpen)
         seen(GALLERY, FILM, "Waiting for connection")
         icons("Send now").assertCountEquals(0)
@@ -259,7 +284,9 @@ class QueueCardTest {
         gone("Sends when the agent is done")
         stage.letStand()
         stage.screenshot("session-091")
-        icons("Send now")[1].performClick()
+        icons("Send now").assertCountEquals(0)
+        openMenu(1)
+        stage.press("Send now")
         assertEquals(listOf("send now 2"), done)
         stage.press("3 queued messages")
         compose.waitForIdle()
@@ -278,7 +305,8 @@ class QueueCardTest {
         gone(FILM, "Delete")
         seen("2 queued messages", GALLERY, REQUEST)
 
-        compose.onNodeWithText(REQUEST).performTouchInput { longClick() }
+        stage.letStand()
+        openMenu(1)
         stage.press("Edit")
         assertEquals("edit 3", done.last())
     }
@@ -287,12 +315,12 @@ class QueueCardTest {
     fun aWaitingMessageIsBeingChanged() {
         val rows = THREE.map { if (it.message.id == "2") it.copy(reason = WaitReason.Editing) else it }.toTypedArray()
         show(*rows, isTyping = true, words = FILM_NEW) { copy(editing = "2") }
-        seen("3 queued messages", "One is being changed")
+        seen(GALLERY, FILM, REQUEST, "One is being changed")
         stage.screenshot("session-093")
 
         show(*rows, isOpen = true) { copy(editing = "2") }
-        seen(FILM, "Being changed")
-        icons("Send now").assertCountEquals(2)
+        seen(FILM, "One is being changed")
+        icons("Send now").assertCountEquals(0)
         stage.screenshot("session-093-opened")
         openMenu(1)
         assertEquals(listOf("Copy", "Delete"), choices())
@@ -308,13 +336,13 @@ class QueueCardTest {
     }
 
     @Test
-    fun theOrderIsChangedByTheDots() {
+    fun theOrderIsChangedByHoldingTheRow() {
         show(*THREE, isOpen = true)
         compose.mainClock.autoAdvance = false
-        val finger = dots(REQUEST)
+        val finger = fingerOn(REQUEST)
         screen().performTouchInput {
             down(finger)
-            advanceEventTime(LONG)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
             move()
         }
         frames(5)
@@ -356,9 +384,9 @@ class QueueCardTest {
     @Test
     fun tooManyWait() {
         show(*many(20), isTyping = true) { copy(isFull = true) }
-        seen("20 queued messages", "Send or delete one before you add more")
+        seen("17 more", "Send or delete one before you add more")
         stage.screenshot("session-098")
-        stage.press("20 queued messages")
+        stage.press("17 more")
         seen("Send or delete one before you add more")
 
         val paused = many(20).map { it.copy(reason = WaitReason.Paused) }.toTypedArray()
@@ -379,7 +407,7 @@ class QueueCardTest {
     fun theyWaitAfterAStop() {
         val rows = arrayOf(waits("1", GALLERY, WaitReason.Paused), waits("2", FILM, WaitReason.Paused))
         show(*rows) { copy(isPaused = true) }
-        seen("2 queued messages", "Paused after Stop")
+        seen(GALLERY, FILM, "Paused after Stop")
         stage.screenshot("session-103")
         stage.press("Resume")
         assertEquals(listOf("resume"), done)
@@ -405,7 +433,7 @@ class QueueCardTest {
         show(wrong(SendProblem.CreatorNotSetUp, AgentId.Claude))
         seen(TASK, "Maya has to connect Claude Code")
         stage.screenshot("session-148")
-        stage.buttons().assertCountEquals(1)
+        stage.buttons().assertCountEquals(0)
         openMenu()
         assertEquals(listOf("Try again", "Edit", "Copy", "Delete"), choices())
         stage.press("Try again")
@@ -479,17 +507,61 @@ class QueueCardTest {
             val (one, several, button) = words
             show(wrong(problem, AgentId.Codex))
             seen(TASK, one)
-            stage.buttons().assertCountEquals(if (button == null) 1 else 2)
+            stage.buttons().assertCountEquals(if (button == null) 0 else 1)
             if (button != null) stage.press(button)
             assertEquals(problem.name, if (button == null) 0 else 1, done.size)
             stage.screenshot("queue-${problem.name.lowercase()}")
 
             show(waits("0", GALLERY), wrong(problem, AgentId.Codex))
-            seen("2 queued messages", several)
-            if (button != null) stage.press(button)
-            assertEquals(problem.name, if (button == null) 0 else 1, done.size)
-            assertEquals(false, isOpen)
+            seen(GALLERY, TASK, several)
+            if (button != null) gone(button)
+            assertTrue(done.isEmpty())
         }
+    }
+
+    @Test
+    fun recoveryForAHiddenMessageRequiresChoosingItsRow() {
+        val failed = wrong(SendProblem.NotReceived)
+        val others = (2..5).map { waits("$it", "Waiting $it", WaitReason.Connection) }
+        show(*others.toTypedArray(), failed)
+        seen("Waiting 2", "Waiting 3", "Waiting 4", "2 more", "One couldn’t be sent")
+        gone(TASK, "Try again")
+        stage.press("2 more")
+        stage.letStand()
+        gone("Try again")
+        assertEquals(others.map { it.message.content.text } + TASK, order())
+        assertEquals("5 of 5, Couldn’t be sent", place(TASK))
+        openMenu(4)
+        seen("Try again, Couldn’t be sent")
+        stage.screenshot("waiting-recovery-menu")
+        stage.press("Try again, Couldn’t be sent")
+        assertEquals(listOf("retry 1"), done)
+    }
+
+    @Test
+    fun aListWithSomethingWrongExplainsEachSelectedMessage() {
+        val creator = WaitReason.Problem(SendProblem.CreatorMissing, null)
+        val access = WaitReason.Problem(SendProblem.NoAccess, null)
+        show(
+            wrong(SendProblem.NotReceived),
+            waits("2", GALLERY, creator, State.NotSent),
+            waits("3", FILM, access, State.NotSent),
+            isOpen = true,
+        )
+        seen("One couldn’t be sent")
+        gone("An admin has to choose a new creator", "You have no access")
+        openMenu(1)
+        val retry = "Try again, An admin has to choose a new creator"
+        seen(retry)
+        stage.screenshot("waiting-creator-menu")
+        stage.press(retry)
+        assertEquals(listOf("retry 2"), done)
+        openMenu(2)
+        compose.onNodeWithText("You have no access").assertIsDisplayed().assertHasNoClickAction()
+        gone(retry, "Try again")
+        stage.screenshot("waiting-access-menu")
+        stage.press("Edit")
+        assertEquals(listOf("retry 2", "edit 3"), done)
     }
 
     @Test
@@ -502,18 +574,21 @@ class QueueCardTest {
                 waits("4", REQUEST, WaitReason.Agent),
             )
         show(*rows)
-        seen("4 queued messages", "Cursor isn’t set up")
+        seen("1 more", "Cursor isn’t set up")
         stage.screenshot("queue-wrong")
-        stage.press("4 queued messages")
+        stage.press("1 more")
         stage.letStand()
-        seen(TASK, "Cursor isn’t set up", "Not sure if it arrived")
+        seen(TASK, "Cursor isn’t set up")
+        gone("Not sure if it arrived")
         stage.screenshot("queue-wrong-opened")
-        stage.press("Choose an agent")
-        stage.press("Check")
-        assertEquals(listOf("choose agent 1", "check 3"), done)
-        icons("Send now").assertCountEquals(2)
+        openMenu(0)
+        stage.press("Choose an agent, Cursor isn’t set up")
         openMenu(2)
-        assertEquals("it may have arrived", listOf("Copy"), choices())
+        stage.press("Check, Not sure if it arrived")
+        assertEquals(listOf("choose agent 1", "check 3"), done)
+        icons("Send now").assertCountEquals(0)
+        openMenu(2)
+        assertEquals("it may have arrived", listOf("Check, Not sure if it arrived", "Copy"), choices())
     }
 
     @Test
@@ -564,8 +639,17 @@ class QueueCardTest {
     }
 
     @Test
-    fun aRowThatIsPulledFastIsMovedToo() {
+    fun aRowMovesOnlyAfterAHold() {
         show(*THREE, isOpen = true)
+        val start = fingerOn(GALLERY)
+        screen().performTouchInput {
+            down(start)
+            moveBy(Offset(0f, 60.dp.toPx()), viewConfiguration.longPressTimeoutMillis / 2)
+            up()
+        }
+        assertEquals(emptyList<String>(), done)
+        assertEquals(listOf(GALLERY, FILM, REQUEST), order())
+        assertTrue(felt.isEmpty())
         drag(GALLERY, 60.dp)
         assertEquals(listOf("move 1 before 3"), done)
         assertEquals(listOf(FILM, GALLERY, REQUEST), order())
@@ -577,18 +661,20 @@ class QueueCardTest {
         drag(GALLERY, (-20).dp)
         assertEquals("back where it was", emptyList<String>(), done)
         assertEquals(listOf(FILM, REQUEST, GALLERY), order())
-        val finger = dots(GALLERY)
+        val finger = fingerOn(GALLERY)
         screen().performTouchInput { click(finger) }
-        assertEquals("a tap on the dots does nothing", emptyList<String>(), done)
+        assertEquals("a tap on the row does nothing", emptyList<String>(), done)
     }
 
     @Test
     fun aRowCanBeDraggedFarBeyondTheCard() {
         show(*many(20), isOpen = true)
         compose.mainClock.autoAdvance = false
-        val finger = dots("message 1")
+        val finger = fingerOn("message 1")
         screen().performTouchInput {
             down(finger)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
+            move()
             repeat(20) { moveBy(Offset(0f, 25.dp.toPx())) }
         }
         frames(150)
@@ -647,10 +733,10 @@ class QueueCardTest {
         change: () -> Unit,
     ) {
         compose.mainClock.autoAdvance = false
-        val finger = dots(words)
+        val finger = fingerOn(words)
         screen().performTouchInput {
             down(finger)
-            advanceEventTime(LONG)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
             move()
             moveBy(Offset(0f, by.toPx()))
         }
@@ -724,9 +810,11 @@ class QueueCardTest {
         takesMoves = false
         show(*THREE, isOpen = true)
         compose.mainClock.autoAdvance = false
-        val finger = dots(GALLERY)
+        val finger = fingerOn(GALLERY)
         screen().performTouchInput {
             down(finger)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
+            move()
             repeat(10) { moveBy(Offset(0f, 6.dp.toPx())) }
             up()
         }
@@ -744,16 +832,19 @@ class QueueCardTest {
     fun theSecondTapHitsNoOtherMessage() {
         show(*THREE, isOpen = true)
         // The card gets lower, so another row comes to stand where this one was.
-        val button = icons("Send now")[1]
+        val button = icons("More for this message")[1]
         val place = button.fetchSemanticsNode().boundsInRoot.center
         screen().performTouchInput { click(place) }
+        stage.press("Send now")
         rows(state.rows.filter { it.message.id != "2" })
         compose.waitForIdle()
         screen().performTouchInput { click(place) }
+        gone("Send now")
         compose.waitForIdle()
         assertEquals(listOf("send now 2"), done)
         stage.letStand()
         screen().performTouchInput { click(place) }
+        stage.press("Send now")
         assertEquals(listOf("send now 2", "send now 1"), done)
     }
 
@@ -766,11 +857,10 @@ class QueueCardTest {
         stage.press("Try again")
         assertEquals(listOf("retry 1"), done)
 
-        // The arrow of the list and the dots of its last row stand at the same place.
         show(*THREE)
-        val arrow = compose.onNodeWithText("3 queued messages").fetchSemanticsNode().boundsInRoot
+        val preview = compose.onNodeWithText("3 queued messages").fetchSemanticsNode().boundsInRoot
         screen().performTouchInput {
-            repeat(2) { click(Offset(arrow.right - 20.dp.toPx(), arrow.center.y)) }
+            repeat(2) { click(Offset(preview.right - 20.dp.toPx(), preview.center.y)) }
         }
         compose.waitForIdle()
         assertTrue(isOpen)
@@ -789,6 +879,47 @@ class QueueCardTest {
         compose.waitForIdle()
         gone("message 2")
         stage.buttons().assertCountEquals(0)
+    }
+
+    @Test
+    fun aChangedMenuTakesNeitherTheHeldTouchNorTheNextTapBelowIt() {
+        val checking = waits("1", TASK, WaitReason.Unsure, State.Unsure)
+        val next = waits("2", GALLERY)
+        show(checking, next, isOpen = true)
+        val dots = icons("More for this message")[0].fetchSemanticsNode().boundsInRoot.center
+        openMenu()
+        val copy = fingerOn("Copy")
+        screen().performTouchInput { down(copy) }
+        rows(listOf(wrong(SendProblem.NotReceived), next))
+        compose.waitForIdle()
+        screen().performTouchInput {
+            up()
+            click(dots)
+        }
+        compose.waitForIdle()
+        gone("Delete", "Copy")
+        assertTrue(done.isEmpty())
+        stage.letStand()
+        screen().performTouchInput { click(dots) }
+        stage.press("Try again, Couldn’t be sent")
+        assertEquals(listOf("retry 1"), done)
+    }
+
+    @Test
+    fun aMenuCannotDeleteAReplacementWithTheSameChoices() {
+        show(waits("1", TASK))
+        openMenu()
+        val delete = compose.onNodeWithText("Delete").fetchSemanticsNode().config[SemanticsActions.OnClick]
+        rows(listOf(waits("2", GALLERY)))
+        compose.waitForIdle()
+        compose.runOnIdle { checkNotNull(delete.action).invoke() }
+        compose.waitForIdle()
+        assertTrue(done.isEmpty())
+        gone("Delete")
+        stage.letStand()
+        openMenu()
+        stage.press("Delete")
+        assertEquals(listOf("delete 2"), done)
     }
 
     @Test
@@ -824,11 +955,11 @@ class QueueCardTest {
         show(waits("1", GALLERY), waits("2", FILM), isTyping = true)
         stage.screenshot("composer-082-large")
         show(wrong(SendProblem.NotReceived), waits("2", GALLERY), waits("3", FILM), isOpen = true)
-        seen("Couldn’t be sent")
+        seen("One couldn’t be sent")
         stage.screenshot("session-091-large")
         drag(GALLERY, 70.dp)
         assertEquals(listOf("move 2 before null"), done)
-        val button = icons("Send now")[0].fetchSemanticsNode()
+        val button = icons("More for this message")[0].fetchSemanticsNode()
         with(button.layoutInfo.density) {
             assertTrue(button.touchBoundsInRoot.width.toDp() >= 44.dp)
             assertTrue(button.touchBoundsInRoot.height.toDp() >= 48.dp)
@@ -843,19 +974,21 @@ class QueueCardTest {
             compose.waitForIdle()
         }
 
-    /** Where the dots of a row are. */
-    private fun dots(words: String): Offset {
-        val row = compose.onNodeWithText(words).fetchSemanticsNode()
-        return Offset(with(row.layoutInfo.density) { 32.dp.toPx() }, row.boundsInRoot.center.y)
-    }
+    private fun fingerOn(words: String): Offset =
+        compose
+            .onNodeWithText(words)
+            .fetchSemanticsNode()
+            .boundsInRoot.center
 
     private fun drag(
         words: String,
         by: Dp,
     ) {
-        val finger = dots(words)
+        val finger = fingerOn(words)
         screen().performTouchInput {
             down(finger)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
+            move()
             pull(by)
             up()
         }
@@ -904,7 +1037,6 @@ class QueueCardTest {
         const val FILM = "then make a film of four rows"
         const val FILM_NEW = "then make a film of four working rows, one of them with reduced motion"
         const val REQUEST = "open a pull request"
-        const val LONG = 700L
         val THREE = arrayOf(waits("1", GALLERY), waits("2", FILM), waits("3", REQUEST))
 
         fun waits(
