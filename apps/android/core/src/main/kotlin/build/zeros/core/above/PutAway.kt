@@ -5,12 +5,16 @@ import build.zeros.core.SavedReadOwner
 import build.zeros.core.SavedReads
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceAddress
+import build.zeros.core.asks.Answer
+import build.zeros.core.asks.Ask
 import build.zeros.core.asks.AsksState
-import build.zeros.core.asks.Delivery
+import build.zeros.core.asks.FieldValue
 import build.zeros.core.asks.Form
 import build.zeros.core.asks.Pick
+import build.zeros.core.asks.Plan
 import build.zeros.core.asks.PlanResult
 import build.zeros.core.asks.Question
+import build.zeros.core.asks.wordsIn
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.trouble.Trouble
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +44,7 @@ internal data class PutAway(
         val notes: List<String> = emptyList(),
         val forms: Map<String, Written> = emptyMap(),
         val questions: Map<String, Written> = emptyMap(),
+        val deciding: Map<String, PendingDecision> = emptyMap(),
     ) {
         val pendingPlans: Set<String> get() = results.values.mapNotNullTo(mutableSetOf()) { it.pendingAskId }
     }
@@ -50,7 +55,6 @@ internal data class PutAway(
         val words: Map<String, String>,
         val request: String? = null,
         val choices: Map<String, Set<String>> = emptyMap(),
-        val submitted: Boolean = false,
     ) {
         /** Older records had only an execution. Bind those once, filtering against the live ordinary fields. */
         fun forForm(form: Form): Written? {
@@ -86,10 +90,78 @@ internal data class PutAway(
             chat.copy(forms = forms)
         }
 
-    fun submitted(form: Form): PutAway =
-        changed(form.chatId) { chat ->
-            val draft = chat.forms[form.id]?.forForm(form) ?: return@changed chat
-            chat.copy(forms = chat.forms + (form.id to draft.copy(submitted = true)))
+    /** The plan note before confirmation. Only a parked decision has a queue id. */
+    @Serializable
+    data class PendingDecision(
+        val id: String?,
+        val request: String,
+        val words: String?,
+    ) {
+        override fun toString(): String = "PendingDecision(hidden)"
+    }
+
+    fun deciding(
+        plan: Plan,
+        id: String?,
+        words: String?,
+    ): PutAway = changed(plan.chatId) { chat ->
+        if (id == null && words == null) return@changed chat
+        val pending = PendingDecision(id, plan.identity(), words)
+        chat.copy(deciding = chat.deciding + (plan.id to pending))
+    }
+
+    fun clearDecision(chatId: String, askId: String, note: PendingDecision): PutAway =
+        changed(chatId) { chat ->
+            if (chat.deciding[askId] != note) return@changed chat
+            chat.copy(deciding = chat.deciding - askId)
+        }
+
+    fun handedOff(
+        chatId: String,
+        id: String,
+    ): PutAway = changed(chatId) { chat -> chat.copy(deciding = chat.deciding.filterValues { it.id != id }) }
+
+    /** Delivery or return to the composer consumes only the matching saved values. */
+    fun consume(
+        ask: Ask,
+        answer: Answer,
+    ): PutAway =
+        changed(ask.chatId) { chat ->
+            when (ask) {
+                is Plan -> {
+                    val pending = chat.deciding[ask.id] ?: return@changed chat
+                    if (pending.request != ask.identity() || pending.words != ask.wordsIn(answer)) return@changed chat
+                    chat.copy(deciding = chat.deciding - ask.id)
+                }
+                is Form -> {
+                    val draft = chat.forms[ask.id]?.forForm(ask) ?: return@changed chat
+                    val values = (answer as? Answer.Values)?.values
+                    val left =
+                        draft.words.filter { (id, words) ->
+                            values != null && (values[id] as? FieldValue.Words)?.words != words
+                        }
+                    val rest = chat.forms - ask.id
+                    val forms = if (left.isEmpty()) rest else rest + (ask.id to draft.copy(words = left))
+                    chat.copy(forms = forms)
+                }
+
+                is Question -> {
+                    val draft = chat.questions[ask.id] ?: return@changed chat
+                    if (!draft.matches(ask)) return@changed chat
+                    val picks = (answer as? Answer.Picks)?.picks.orEmpty()
+                    val left = draft.words.filter { (id, words) -> picks[id]?.words != words }
+                    val rest = chat.questions - ask.id
+                    if (left.isEmpty()) {
+                        chat.copy(questions = rest)
+                    } else {
+                        chat.copy(questions = rest + (ask.id to draft.copy(words = left)))
+                    }
+                }
+
+                else -> {
+                    chat
+                }
+            }
         }
 
     fun keepForms(
@@ -105,7 +177,7 @@ internal data class PutAway(
                         if (row == null) {
                             if (!state.isComplete && state.notice?.askId != id) {
                                 put(id, saved)
-                            } else if (saved.request != null && !saved.submitted) {
+                            } else if (saved.request != null) {
                                 saved.returnWords(giveBack)
                             }
                             continue
@@ -117,10 +189,7 @@ internal data class PutAway(
                         val form = row.ask as? Form
                         val draft = form?.let(saved::forForm)
                         if (draft != null) {
-                            if (draft.words.isNotEmpty()) {
-                                val refused = row.delivery is Delivery.NotDelivered
-                                put(id, if (refused) draft.copy(submitted = false) else draft)
-                            }
+                            if (draft.words.isNotEmpty()) put(id, draft)
                         } else if (saved.request != null) {
                             saved.returnWords(giveBack)
                         }
@@ -260,7 +329,8 @@ internal data class PutAway(
                     } else {
                         val hints = chat.tools.filterNot { it.waiting }
                         val pending = chat.results.filterValues { it.pendingAskId != null }
-                        val drafts = chat.forms.isNotEmpty() || chat.questions.isNotEmpty()
+                        val drafts =
+                            chat.forms.isNotEmpty() || chat.questions.isNotEmpty() || chat.deciding.isNotEmpty()
                         if (hints.isNotEmpty() || pending.isNotEmpty() || drafts) {
                             val keep =
                                 chat.copy(tools = hints, plans = emptyList(), results = pending, notes = emptyList())
@@ -285,6 +355,9 @@ private fun Form.ordinary(words: Map<String, String>): Map<String, String> {
  * Stable ordered request fields, excluding deadlines. The workspace, chat, request id and execution are separate keys.
  * Keep only a fixed-size digest. JSON separates adjacent strings, nulls and the empty string unambiguously.
  */
+internal fun Plan.identity(): String =
+    fingerprint { addAll(listOf("plan", WireJson.encodeToString(agent), id, executionId, text)) }
+
 private fun Form.identity(): String =
     fingerprint {
         addAll(listOf("form", WireJson.encodeToString(agent), server, host, message))
@@ -373,7 +446,14 @@ internal class KeptPutAway(
     suspend fun restored(): PutAway = state.filterNotNull().first()
 
     suspend fun change(change: (PutAway) -> PutAway) {
-        val before = restored()
+        restored()
+        changeLoaded(change)
+    }
+
+    /** A visit starts only after the read. Apply the result on the desk thread before publishing the new cards. */
+    @Synchronized
+    fun changeLoaded(change: (PutAway) -> PutAway) {
+        val before = checkNotNull(state.value)
         val next = change(before)
         if (next == before) return
         mutableState.value = next

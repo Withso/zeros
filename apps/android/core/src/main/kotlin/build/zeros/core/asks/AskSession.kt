@@ -84,6 +84,13 @@ public class AskSession(
     /** The desk checks its current queue by follow-up id, even when a public ask id has been reused. */
     internal var queuedDecision: (String) -> Boolean = { false }
 
+    internal var onAnswer: (Ask, Answer, String?) -> Unit = { _, _, _ -> }
+    internal var onAccepted: (Ask, Answer) -> Unit = { _, _ -> }
+    internal var onReturned: (Ask, Answer) -> Unit = { _, _ -> }
+
+    /** Until the receipt comes, absence from the visible list is not a result. */
+    internal val awaitingReceipt: Boolean get() = entries.values.any { it.isSettled }
+
     private val givenOut = Channel<FollowUp>(Channel.UNLIMITED)
 
     /** What the caller has to send, each once. */
@@ -622,13 +629,16 @@ public class AskSession(
     ) {
         entry.answer = answer
         entry.followUp = followUp
+        onAnswer(entry.ask, answer, followUp.id)
         entry.delivery = Delivery.Answering(answer)
         publish()
         givenOut.send(followUp)
     }
 
     private fun send(entry: Entry) {
-        entry.delivery = Delivery.Answering(entry.answer ?: return)
+        val answer = entry.answer ?: return
+        onAnswer(entry.ask, answer, null)
+        entry.delivery = Delivery.Answering(answer)
         publish()
         scope.launch {
             deliver(entry)
@@ -734,6 +744,7 @@ public class AskSession(
         if (confirmed && entry.isMine && entry.answer.usesRule) {
             (entry.ask as? Approval)?.chatCommand?.let(commands::add)
         }
+        entry.answer?.let { onAccepted(entry.ask, it) }
         remove(entry)
         val ask = entry.ask
         val answer = entry.answer ?: return
@@ -782,6 +793,7 @@ public class AskSession(
         ask: Ask,
         answer: Answer,
     ) {
+        onReturned(ask, answer)
         ask.wordsIn(answer)?.let(givenBack::trySend)
     }
 

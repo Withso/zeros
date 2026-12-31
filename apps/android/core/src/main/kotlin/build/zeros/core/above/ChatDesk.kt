@@ -160,7 +160,7 @@ public class ChatDesk internal constructor(
             sender = sender,
             putAway = putAway,
             options = ::options,
-            undelivered = { visit?.asks?.keepForRetry(it) == true },
+            keepForRetry = { visit?.asks?.keepForRetry(it) == true },
             returned = { mutableEvents.trySend(DeskEvent.Returned(it, hadFiles = false)) },
         )
 
@@ -193,8 +193,16 @@ public class ChatDesk internal constructor(
             }
         }
         scope.launch {
-            putAway.restored()
-            sender.state.first { it.isReady }
+            val pending =
+                putAway
+                    .restored()
+                    .of(chat.chatId)
+                    .deciding
+            val loaded = sender.state.first { it.isReady }
+            for ((askId, draft) in pending) {
+                if (loaded.decisions.none { it.decision.id == draft.id }) draft.words?.let(::giveBack)
+                putAway.changeLoaded { it.clearDecision(chat.chatId, askId, draft) }
+            }
             sender.state.collect {
                 followUps.follow(it, shown)
                 if (isQueueRead) return@collect
@@ -310,6 +318,29 @@ public class ChatDesk internal constructor(
             sender.state.value.decisions
                 .any { it.decision.id == id }
         }
+        asks.onAnswer = { ask, answer, id ->
+            when {
+                ask is Question && answer is Answer.Picks -> {
+                    val picks =
+                        ask.items.filterNot { it.isSecret }.associate { item ->
+                            val pick = answer.picks.getValue(item.id)
+                            item.id to if (item.suggestion == pick.words) pick.copy(words = null) else pick
+                        }
+                    putAway.changeLoaded { it.withQuestion(ask, picks) }
+                }
+
+                ask is Plan -> {
+                    putAway.changeLoaded { it.deciding(ask, id, ask.wordsIn(answer)) }
+                }
+            }
+        }
+        asks.onAccepted = { ask, answer -> putAway.changeLoaded { it.consume(ask, answer) } }
+        asks.onReturned = { ask, answer ->
+            // Forms still need their own recovery. The session gives back ordinary question and plan words.
+            if (ask is Plan || (ask is Question && answer is Answer.Picks)) {
+                putAway.changeLoaded { it.consume(ask, answer) }
+            }
+        }
         asks.decided(kept.pendingPlans)
         asks.restrict { _, _ -> false }
         visitScope.launch { followRights(asks) }
@@ -334,9 +365,11 @@ public class ChatDesk internal constructor(
         visitScope.launch {
             asks.state.collect { state ->
                 putAway.change {
-                    val drafts = it.keepQuestions(chat.chatId, state, ::giveBack)
-                    val next = if (state.hiddenPlans.isEmpty()) drafts else drafts.withPlans(chat.chatId, state.hiddenPlans)
-                    next.keepForms(chat.chatId, state, ::giveBack)
+                    val active = if (asks.awaitingReceipt) state.copy(isComplete = false) else state
+                    val drafts = it.keepQuestions(chat.chatId, active, ::giveBack)
+                    val next =
+                        if (state.hiddenPlans.isEmpty()) drafts else drafts.withPlans(chat.chatId, state.hiddenPlans)
+                    next.keepForms(chat.chatId, active, ::giveBack)
                 }
                 look()
             }
@@ -360,8 +393,7 @@ public class ChatDesk internal constructor(
                 delay(Visit.AWAY)
                 val ended = current ?: return@launch
                 current = null
-                val queued = sender.state.value.decisions
-                undelivered = ended.visit.asks.leave(queued.mapTo(HashSet()) { it.decision.askId })
+                undelivered = ended.visit.asks.leave(queuedPlans(ended.visit.asks.state.value))
                 followUps.leave()
                 ended.scope.cancel()
                 look()
@@ -374,14 +406,27 @@ public class ChatDesk internal constructor(
      */
     public val unconfirmed: List<String>
         get() {
-            val queued =
-                sender.state.value.decisions
-                    .mapTo(HashSet()) { it.decision.askId }
-            return state.value.asks.unconfirmed
-                .filterKeys { it !in queued }
+            val asks = state.value.asks
+            val queued = queuedPlans(asks)
+            val stored = putAway.state.value?.of(chat.chatId)
+            val kept = stored?.questions.orEmpty().keys + stored?.deciding.orEmpty().filterValues { it.id != null }.keys
+            return asks.unconfirmed
+                .filterKeys { it !in queued && it !in kept }
                 .values
                 .map(AttachmentPolicy::withNames)
         }
+
+    /** The session is ending. Transfer live plan notes to the composer once, including on an organization switch. */
+    public fun takeUnconfirmed(): List<String> {
+        val words = unconfirmed
+        val saved = putAway.state.value?.of(chat.chatId) ?: return words
+        for ((id, note) in saved.deciding) {
+            if (note.id == null && note.words == state.value.asks.unconfirmed[id]) {
+                putAway.changeLoaded { it.clearDecision(chat.chatId, id, note) }
+            }
+        }
+        return words
+    }
 
     /** Null when nobody knows. */
     private suspend fun logins(): Set<AgentId>? =
@@ -476,8 +521,6 @@ public class ChatDesk internal constructor(
                 ?.agent
                 ?.known
                 ?.let { askers[askId] = it }
-            val form = waiting?.ask as? Form
-            if (form != null) putAway.change { it.submitted(form) }
             asks.answer(askId, answer, waiting)
         }
     }
@@ -497,7 +540,7 @@ public class ChatDesk internal constructor(
                     .any { it.ask.id == askId && it.delivery is Delivery.NotDelivered }
             val stuck =
                 sender.state.value.decisions
-                    .find { it.decision.askId == askId && it.isStuck }
+                    .find { it.isStuck && it.decision.matches(expected) }
             if (isKnown || stuck == null) {
                 asks.retry(askId, expected)
             } else if (asks.state.value.waiting
@@ -834,13 +877,19 @@ public class ChatDesk internal constructor(
             ?: options(null, joinsTurn = false)?.let { ServerValue.Known(it.agent).wireName }
         putAway.state.value?.let { visit?.asks?.decided(it.of(chat.chatId).pendingPlans) }
         val asks = shownAsks()
-        val asked = asks.cards.mapTo(HashSet()) { it.ask.id }
         val isCloudOff = signs.isCloudOff.value
         mutableState.value =
             DeskState(
                 asks = asks,
                 planResults = planResults(),
-                send = sending.copy(rows = sending.rows.filterNot { Decision.of(it.message.content)?.askId in asked }),
+                send =
+                    sending.copy(
+                        rows =
+                            sending.rows.filterNot { row ->
+                                val decision = Decision.of(row.message.content)
+                                decision != null && asks.cards.any(decision::matches)
+                            },
+                    ),
                 trouble =
                     when {
                         isCloudOff -> {
@@ -871,16 +920,23 @@ public class ChatDesk internal constructor(
             )
     }
 
+    private fun queuedPlans(asks: AsksState): Set<String> =
+        sender.state.value.decisions
+            .filter { queued -> (asks.waiting + asks.readOnly).any(queued.decision::matches) }
+            .mapTo(HashSet()) { it.decision.askId }
+
     /** The queue knows best how far an answer is that went as a message. */
     private fun shownAsks(): AsksState {
         val asks = visit?.asks?.state?.value ?: return AsksState()
-        val queued =
-            sender.state.value.decisions
-                .associateBy { it.decision.askId }
+        val queued = sender.state.value.decisions
         val (mine, others) = asks.waiting.partition { it.mayAnswer }
         return asks.copy(
             readOnly = others,
-            waiting = mine.map { it.copy(delivery = queued[it.ask.id]?.delivery ?: it.delivery) },
+            waiting =
+                mine.map { row ->
+                    val decision = queued.find { it.decision.matches(row) }
+                    if (decision != null) row.copy(delivery = decision.delivery) else row
+                },
         )
     }
 
