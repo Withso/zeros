@@ -66,7 +66,10 @@ struct SessionScreenTests {
         let model = SessionModel(store: store, scope: scope)
         model.chat.takeContext(.session(chatID: chat.chatID, update: [
             "sessionUpdate": "available_commands_update",
-            "availableCommands": [["name": "fast", "kind": "command", "description": "Toggle fast mode"]]
+            "availableCommands": [
+                ["name": "cost", "kind": "command", "description": "What this chat has used"],
+                ["name": "fast", "kind": "command", "description": "Toggle fast mode"]
+            ]
         ], agentID: "claude", executionID: "run"), store: store)
         model.fieldFocused = true
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
@@ -74,31 +77,39 @@ struct SessionScreenTests {
         window.rootViewController = UIHostingController(rootView: SessionComposer(model: model))
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
-        try await sessionWait { model.field.editor?.isFirstResponder == true && model.field.picking != nil }
+        try await sessionWait { window.isKeyWindow && model.field.editor?.isFirstResponder == true && model.field.picking != nil }
         let input = try #require(model.field.editor as? ComposerTextInput)
         let picker = try #require(model.field.picking)
         var expected = ComposerText()
-        for name in ["fast", "compact"] {
+        // Build the prefix with Tab through the same picker. Each subsequent choice gets exactly one plain Return.
+        for (name, key) in [("cost", "\t"), ("compact", "\t"), ("fast", "\r"), ("compact", "\r")] {
             input.insertText("/" + name)
             try await sessionWait {
                 picker.isOpen && picker.selected?.id == "command:" + name &&
                     input.keyCommands?.contains { $0.input == UIKeyCommand.inputUpArrow } == true
             }
-            let returns = (input.keyCommands ?? []).filter { $0.input == "\r" && $0.modifierFlags.isEmpty }
-            #expect(returns.count == 1)
-            let command = try #require(returns.first)
-            #expect(command.wantsPriorityOverSystemBehavior)
-            #expect(model.canSendMessage)
+            try #require(window.isKeyWindow && input.window === window && input.isFirstResponder)
+            try #require(model.field.editor === input && input.markedTextRange == nil)
+            try #require(picker.rows.count == 1 && picker.selected?.id == "command:" + name)
+            #expect(input.held.sent == expected.sent + "/" + name)
+            #expect(input.selectedRange == NSRange(location: input.held.string.utf16.count, length: 0))
+            let commands = (input.keyCommands ?? []).filter { $0.input == key && $0.modifierFlags.isEmpty }
+            if key == "\r" { try #require(commands.count == 1) }
+            let command = try #require(commands.first { $0.wantsPriorityOverSystemBehavior })
             let action = try #require(command.action)
-            let dispatched = UIApplication.shared.sendAction(action, to: input, from: command, for: nil)
-            #expect(dispatched)
+            #expect(model.canSendMessage)
+            let dispatched = UIApplication.shared.sendAction(action, to: nil, from: command, for: nil)
+            try #require(dispatched)
             expected = ComposerText(expected.parts + [.pill(ComposerPill(kind: .command, value: name)), .words(" ")])
             #expect(model.composer.text == expected)
             try await sessionWait { !picker.isOpen && input.held == expected }
             #expect(input.selectedRange == NSRange(location: expected.string.utf16.count, length: 0))
+            #expect(model.composer.selection == input.selectedRange)
+            #expect(input.isFirstResponder && model.canSendMessage)
             #expect(!model.composer.isLeaving && store.sender.queue.entries.isEmpty && store.sender.newest == nil)
             #expect(await transport.lastSentText == nil)
         }
+        #expect(input.held.sent == "/cost /compact /fast /compact ")
     }
 
     private static func fields(in view: UIView) -> [ComposerTextInput] {

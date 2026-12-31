@@ -391,19 +391,6 @@ final class ComposerTextInput: UITextView {
 
     // MARK: A real keyboard
 
-    #if DEBUG
-    // Only the opted-in fixture exposes routing events to XCTest. Never record characters or draft content.
-    private var keyTrace: String? = {
-        let arguments = ProcessInfo.processInfo.arguments
-        return arguments.contains("-fixture-account") && arguments.contains("-fixture-return-probe") ? "keys" : nil
-    }()
-
-    override var accessibilityLabel: String? {
-        get { keyTrace ?? super.accessibilityLabel }
-        set { super.accessibilityLabel = newValue }
-    }
-    #endif
-
     /// The keys on the screen never come here, so there Return makes a new line. With a real keyboard Shift and Return
     /// does, as this names only Return alone.
     override var keyCommands: [UIKeyCommand]? {
@@ -431,10 +418,6 @@ final class ComposerTextInput: UITextView {
 
     func chooseWithReturn(_ code: UIKeyboardHIDUsage, modifiers: UIKeyModifierFlags) -> Bool {
         guard code == .keyboardReturnOrEnter || code == .keyboardReturn else { return false }
-        #if DEBUG
-        keyTrace?.append(!modifiers.isEmpty ? " press-modified" : markedTextRange != nil ? " press-marked" :
-                         field.isListOpen ? " press-choose" : " press-closed")
-        #endif
         guard modifiers.isEmpty, markedTextRange == nil, field.isListOpen else { return false }
         return field.key(.choose)
     }
@@ -447,10 +430,6 @@ final class ComposerTextInput: UITextView {
         case "\t": .choose
         default: field.isListOpen ? .choose : .send
         }
-        #if DEBUG
-        if key == .up { keyTrace?.append(" up") }
-        if command.input == "\r" { keyTrace?.append(key == .choose ? " command-choose" : " command-send") }
-        #endif
         if !field.key(key), command.input == "\r" { insertText("\n") }
     }
 
