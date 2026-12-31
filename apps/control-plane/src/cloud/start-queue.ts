@@ -2,6 +2,8 @@
 export const CLOUD_V2_START_WAIT_MS = 60 * 60_000;
 /** The next try when Boat names no time of its own. */
 export const CLOUD_V2_START_RETRY_MS = 20_000;
+/** A start that asks for all and gets no answer holds nobody back for longer. */
+const ANSWER_MS = 30_000;
 /** Nobody has asked for this long after somebody might have: nobody waits any more. */
 const QUIET_MS = 2 * 60_000;
 const REMEMBERED = 1024;
@@ -20,7 +22,7 @@ function remember<K, V>(map: Map<K, V>, key: K, value: V): V {
 export class CloudV2StartQueue {
   /** When one start may ask again; null while everybody may. */
   private next: number | null = null;
-  private asking: string | null = null;
+  private asking: { id: string; until: number } | null = null;
   private readonly refusals = new Map<string, { start: string; at: number }>();
   private readonly machines = new Map<string, { start: string; at: number }>();
   private readonly organizations = new Set<string>();
@@ -33,26 +35,26 @@ export class CloudV2StartQueue {
 
   /** How many starts may go now. */
   starts(now: number): number {
-    return !this.waiting(now) ? Infinity : this.asking === null && now >= this.next! ? 1 : 0;
+    return !this.waiting(now) ? Infinity : now >= (this.asking?.until ?? this.next!) ? 1 : 0;
   }
 
-  /** Until one may ask again; null when there is nothing to wait for but the start that asks. */
+  /** Until the next one may ask; null while everybody may. */
   nextIn(now: number): number | null {
-    return !this.waiting(now) || this.asking !== null ? null : Math.max(0, this.next! - now);
+    return this.waiting(now) ? Math.max(0, (this.asking?.until ?? this.next!) - now) : null;
   }
 
-  passes(id: string): boolean { return this.next === null || this.asking === id; }
-  asks(id: string): void { if (this.next !== null) this.asking = id; }
+  passes(id: string): boolean { return this.next === null || this.asking?.id === id; }
+  asks(id: string, now: number): void { if (this.next !== null) this.asking = { id, until: now + ANSWER_MS }; }
 
   /** This start got its machine. True when it asked for all, who go on now. A start sent before the refusal proves nothing. */
   placed(id: string): boolean {
-    if (this.asking !== id) return false;
+    if (this.asking?.id !== id) return false;
     this.next = null; this.asking = null;
     return true;
   }
 
   /** A start that ended for its own reason says nothing about places: the next one asks. */
-  ended(id: string): void { if (this.asking === id) this.asking = null; }
+  ended(id: string): void { if (this.asking?.id === id) this.asking = null; }
 
   /** Boat had no place for this start. Returns when it was first refused, `since` unless an earlier refusal is known. */
   refused(start: Start, now: number, waitMs: number, since = now): number {

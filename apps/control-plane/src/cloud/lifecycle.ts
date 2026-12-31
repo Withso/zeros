@@ -840,9 +840,10 @@ export class CloudV2Lifecycle {
     await this.checkBreaker(now);
     const slots = CONCURRENCY - this.inFlight.size;
     if (slots <= 0) return;
-    if (due.lifecycle) {
+    const starts = this.queue.starts(now);
+    // While somebody waits for a place, each look also writes down who came since.
+    if (due.lifecycle || starts !== Infinity) {
       // Creates, wakes and deletions first; stops then take at most their own slots.
-      const starts = this.queue.starts(now);
       const served = this.queue.lastServed;
       const claimed = await this.deps.store.claimPending(slots, LEASE_MS, [...this.inFlight.keys()], ["creating", "starting", "deleting"],
         ...(starts === Infinity && !served.length ? [] : [{ starts, served }]));
@@ -850,7 +851,7 @@ export class CloudV2Lifecycle {
       for (const row of asking) this.queue.served(row.organizationId);
       // After a refusal one start asks for all. One whose hour is over only ends.
       const one = starts === 1 && asking.find(row => !this.waitOver(row, now));
-      if (one) this.queue.asks(one.id);
+      if (one) this.queue.asks(one.id, now);
       this.admitClaimed(claimed, now);
       const stopSlots = Math.min(CONCURRENCY - this.inFlight.size, STOPPING_SLOTS - this.stopping.size);
       if (stopSlots > 0) this.admitClaimed(await this.deps.store.claimPending(stopSlots, LEASE_MS, [...this.inFlight.keys()], ["stopping"]), now);
@@ -980,7 +981,7 @@ export class CloudV2Lifecycle {
       if ((code === "cloud_source_checkout_failed" || code === "github_access_required") && (workspace.state === "creating" || workspace.state === "starting")) {
         await this.deps.store.transition(workspace.id, [workspace.state], "failed", { errorCode: code });
       } else if (left > 0) {
-        await this.deps.store.defer(workspace.id, workspace.state, Math.min(waitMs, left), { failure: true, uncounted: true });
+        await this.deps.store.defer(workspace.id, workspace.state, Math.min(waitMs, left), { failure: true, waits: true });
       } else if (refused || workspace.attempts >= MAX_ATTEMPTS && !held) {
         // A restore that gives up keeps its checkpoint; Start tries again.
         const restore = workspace.state === "starting" && workspace.restorePending && code !== "provider_loss_unconfirmed" && !(CLOUD_V2_CHECKPOINT_ERRORS as readonly string[]).includes(code);
@@ -1714,19 +1715,19 @@ export class CloudV2Lifecycle {
       : Math.max(Date.parse(workspace.createdAt), workspace.baseReadyAt ? Date.parse(workspace.baseReadyAt) : 0);
   }
 
-  /** When this start began to wait for a place at Boat: its first refusal, or its request while nothing of its own has
-   * failed (what is left of it after a restart). Undefined once it has its machine. */
-  private waitsSince(workspace: CloudV2LifecycleWorkspace & { attempts: number }, now: number): number | undefined {
+  /** When this start began to wait for a place at Boat: its first refusal, or its request when only the row still says that
+   * it waits (after a restart, or behind others). Undefined when it does not wait, and once it has its machine. */
+  private waitsSince(workspace: CloudV2LifecycleWorkspace, now: number): number | undefined {
     if (!workspace.needsStart) return undefined;
-    return this.queue.firstRefusal(workspace) ?? (workspace.attempts === 1 ? this.bootStart(workspace, now) : undefined);
+    return this.queue.firstRefusal(workspace) ?? (workspace.waitsForPlace ? this.bootStart(workspace, now) : undefined);
   }
-  private waitOver(workspace: CloudV2LifecycleWorkspace & { attempts: number }, now: number): boolean {
+  private waitOver(workspace: CloudV2LifecycleWorkspace, now: number): boolean {
     return now - (this.waitsSince(workspace, now) ?? now) >= CLOUD_V2_START_WAIT_MS;
   }
 
   /** Before a step asks Boat for a machine. True when it does not ask now: its hour is over and it fails as a refused
    * start does, or another start asks for all. */
-  private async waitsForPlace(workspace: CloudV2LifecycleWorkspace & { attempts: number }, now: number): Promise<boolean> {
+  private async waitsForPlace(workspace: CloudV2LifecycleWorkspace, now: number): Promise<boolean> {
     if (workspace.state === "creating" ? workspace.boatSandboxId : !workspace.needsStart) return false;
     if (this.waitOver(workspace, now)) {
       await this.deps.store.transition(workspace.id, [workspace.state], "failed",
@@ -1734,7 +1735,7 @@ export class CloudV2Lifecycle {
       return true;
     }
     if (this.queue.passes(workspace.id)) return false;
-    await this.deps.store.defer(workspace.id, workspace.state, workspace.needsStart ? CLOUD_V2_START_RETRY_MS : 0, { failure: true, uncounted: true });
+    await this.deps.store.defer(workspace.id, workspace.state, workspace.needsStart ? CLOUD_V2_START_RETRY_MS : 0, { failure: true, waits: true });
     return true;
   }
 

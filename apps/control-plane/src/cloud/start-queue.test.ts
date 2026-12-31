@@ -10,7 +10,7 @@ describe("the queue of starts Boat has no place for", () => {
     queue.refused(at("a"), 1_000, 5_000);
     expect([queue.starts(5_999), queue.waiting(5_999), queue.nextIn(2_000)]).toEqual([0, true, 4_000]);
     expect(queue.starts(6_000)).toBe(1);
-    queue.asks("b");
+    queue.asks("b", 6_000);
     expect(queue.starts(6_000)).toBe(0);
     expect([queue.passes("a"), queue.passes("b")]).toEqual([false, true]);
   });
@@ -19,14 +19,25 @@ describe("the queue of starts Boat has no place for", () => {
     queue.refused(at("a"), 0, 1_000);
     expect(queue.placed("late")).toBe(false);
     expect(queue.waiting(0)).toBe(true);
-    queue.asks("b");
+    queue.asks("b", 1_000);
     expect(queue.placed("b")).toBe(true);
     expect([queue.starts(0), queue.waiting(0)]).toEqual([Infinity, false]);
   });
   it("gives the next one its turn at once when the one that asked ended for its own reason", () => {
     const queue = new CloudV2StartQueue();
-    queue.refused(at("a"), 0, 1_000); queue.asks("b"); queue.ended("b");
+    queue.refused(at("a"), 0, 1_000); queue.asks("b", 1_000); queue.ended("b");
     expect(queue.starts(1_000)).toBe(1);
+  });
+  it("doesn't wait for one that asks and gets no answer: the next one asks after half a minute", () => {
+    const queue = new CloudV2StartQueue();
+    queue.refused(at("a"), 0, 1_000); queue.asks("b", 1_000);
+    expect([queue.starts(30_999), queue.nextIn(11_000)]).toEqual([0, 20_000]);
+    expect(queue.starts(31_000)).toBe(1);
+    queue.asks("c", 31_000);
+    // The late answer of the first one still counts for all, and its end takes nobody's turn.
+    queue.ended("b");
+    expect(queue.starts(31_000)).toBe(0);
+    expect(queue.placed("c")).toBe(true);
   });
   it("keeps the longer wait when several were refused together", () => {
     const queue = new CloudV2StartQueue();

@@ -86,6 +86,8 @@ d("starts that wait for a place at Boat", () => {
       updated_at=clock_timestamp(),attempts=0,next_attempt_at=NULL WHERE id=$1`, [id, sandboxId]);
     return id!;
   }
+  /** The first starts are refused; the server looks again right after each (settled), here by hand. */
+  const refused = async () => { await lifecycle.tick(); await lifecycle.tick(); };
   const row = async (id: string) => (await pool.query<{ state: string; error_code: string | null; boat_sandbox_id: string | null; attempts: number }>(
     "SELECT state,error_code,boat_sandbox_id,attempts FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0]!;
   const count = async (state: string) => Number((await pool.query("SELECT count(*) FROM cloud_v2_workspaces WHERE state=$1", [state])).rows[0].count);
@@ -121,10 +123,11 @@ d("starts that wait for a place at Boat", () => {
 
   it.each(kinds)("doesn't count a refusal as a failed try, for %s workspace (%s)", async (_whose, kind, personal) => {
     boat.places = 0;
-    const id = await start(await owner(personal), kind);
+    const who = await owner(personal), id = await start(who, kind);
     for (let round = 0; round < 20; round++) { await lifecycle.tick(); await later(21_000); }
     expect(boat.refusedStarts).toBe(20);
-    expect(await row(id)).toMatchObject({ state: kind === "new" ? "creating" : "starting", error_code: null, attempts: 0 });
+    expect(await row(id)).toMatchObject({ state: kind === "new" ? "creating" : "starting", attempts: 0 });
+    expect((await store.get(id, who.user)).errorCode).toBeNull();
     boat.places = 1;
     await lifecycle.tick(); await hello(id);
     expect((await row(id)).state).toBe("running");
@@ -202,6 +205,24 @@ d("starts that wait for a place at Boat", () => {
     expect((await row(broken!)).state).toBe("failed");
   });
 
+  it("doesn't let one start that hangs at Boat hold the others back", async () => {
+    boat.places = 0;
+    const who = await owner(), [hangs] = await creating(who), others = await creating(who, 3), create = boat.create.bind(boat);
+    await lifecycle.tick();
+    boat.places = 10;
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(boat, "create").mockImplementation(async input => { if (input.key === hangs) await release.promise; return create(input); });
+    await later(21_000);
+    const stuck = lifecycle.tick(), passes = [];
+    try {
+      await vi.waitFor(() => expect(vi.mocked(boat.create)).toHaveBeenCalled());
+      await later(31_000);
+      for (let round = 0; round < 3; round++) { passes.push(lifecycle.tick()); await new Promise(resolve => setTimeout(resolve, 150)); }
+      expect(await placed()).toEqual(expect.arrayContaining(others));
+    } finally { release.resolve(); await Promise.all([stuck, ...passes]); }
+    expect(await placed()).toContain(hangs);
+  });
+
   it("stops and deletes while others wait, and the ones that wait", async () => {
     const who = await owner(), [running] = await creating(who);
     await lifecycle.tick(); await hello(running!);
@@ -239,10 +260,44 @@ d("starts that wait for a place at Boat", () => {
     }
   });
 
+  it("loses nobody who stands behind others when the server is away for longer than ten minutes", async () => {
+    boat.places = 0;
+    const who = await owner(), ids = await creating(who, 9);
+    for (let index = 0; index < 3; index++) ids.push(await waking(await owner(true)));
+    await refused();
+    // One more comes while nobody may ask.
+    await later(5_000); ids.push(...await creating(await owner())); await lifecycle.tick();
+    await later(20 * MINUTE); restart();
+    boat.places = 50;
+    for (let round = 0; round < 6; round++) { await lifecycle.tick(); await later(1_000); }
+    for (const id of ids) await hello(id);
+    expect(await count("running")).toBe(ids.length);
+  });
+
+  it.each(["new", "wake"] as const)("keeps to itself that a start waits, and forgets it with the wait (%s)", async kind => {
+    boat.places = 0;
+    const who = await owner(), first = await start(who, kind), behind: string[] = [];
+    for (let index = 0; index < 5; index++) behind.push(await start(who, kind));
+    await refused();
+    for (const id of [first, ...behind]) {
+      expect((await row(id)).error_code).toBe("provider_place_wait");
+      expect((await store.get(id, who.user)).errorCode).toBeNull();
+      expect((await store.list(who.org, who.user)).find(workspace => workspace.id === id)?.errorCode).toBeNull();
+    }
+    if (kind === "wake") {
+      // A person's Stop ends the wait; the next start is a new one, with ten minutes of its own.
+      await store.requestLifecycle(behind[0]!, who.user, "stop");
+      expect(await row(behind[0]!)).toMatchObject({ state: "stopping", error_code: null });
+    }
+    boat.places = 50;
+    await later(21_000); await lifecycle.tick(); await hello(first);
+    expect(await row(first)).toMatchObject({ state: "running", error_code: null });
+  });
+
   it("ends everybody's hour, not only the hour of the one that asks", async () => {
     boat.places = 0;
     const ids = await creating(await owner(), 6);
-    await lifecycle.tick();
+    await refused();
     await later(61 * MINUTE);
     for (let round = 0; round < 4; round++) await lifecycle.tick();
     for (const id of ids) expect(await row(id)).toMatchObject({ state: "failed", error_code: "provider_rate_limited" });
