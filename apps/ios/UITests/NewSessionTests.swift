@@ -459,7 +459,10 @@ extension NewSessionTests {
         if let visibleRows {
             // After the seven editor readings, the end caret and the top and bottom
             // of each of the six written lines, relative to the visible area.
-            guard values.count == 8 + 2 * 6 else { throw Failure.invalidMeasurement }
+            guard values.count == 8 + 2 * 6 else {
+                XCTFail("Expected six written lines, got editor measurements \(values)")
+                throw Failure.invalidMeasurement
+            }
             let line = values[2]
             XCTAssertEqual(values[3], 6 * line, accuracy: 0.5)
             XCTAssertEqual(values[4], Double(visibleRows.lowerBound) * line, accuracy: 0.5)
@@ -501,16 +504,16 @@ extension NewSessionTests {
         let words = lines.joined(separator: "\n")
         let expand = app.buttons["expand-new-message"]
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        shoot(app, "new-six-full-lines", settled: expand)
         let full = try checkEditor(app, entry, words, visibleRows: 0..<6)
         XCTAssertFalse(full.scrolls)
-        shoot(app, "new-six-full-lines", settled: expand)
 
         key.tap()
         let trailing = words + "\n"
+        shoot(app, "new-six-trailing-return", settled: expand)
         let bottom = try checkEditor(app, entry, trailing, visibleRows: 1..<6)
         XCTAssertTrue(bottom.scrolls)
         XCTAssertEqual(bottom.height, full.height, accuracy: 0.5)
-        shoot(app, "new-six-trailing-return", settled: expand)
         entry.swipeDown()
         let top = try checkEditor(app, entry, trailing, visibleRows: 0..<6)
         XCTAssertTrue(top.scrolls)

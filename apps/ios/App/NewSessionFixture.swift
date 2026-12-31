@@ -38,6 +38,19 @@ import ZerosCore
         let selection = input.selectedRange
         measurement = "\(selection.location) \(selection.length) \(input.style.line) \(input.bounds.height) "
             + "\(input.contentOffset.y) \(input.isScrollEnabled ? 1 : 0) \(reads)"
+        guard input.textStorage.string.contains("\n"), let layout = input.textLayoutManager else { return }
+        let offset = input.contentOffset.y
+        let inset = input.textContainerInset.top
+        var rows = " \(input.caretRect(for: input.endOfDocument).midY - offset)"
+        layout.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
+            let origin = fragment.layoutFragmentFrame.minY + inset - offset
+            for line in fragment.textLineFragments where line.characterRange.length > 0 {
+                let rect = line.typographicBounds
+                rows += " \(origin + rect.minY) \(origin + rect.maxY)"
+            }
+            return true
+        }
+        measurement += rows
     }
 
     func beforeWrite(_ key: OrganizationKey) async {
