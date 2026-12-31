@@ -111,6 +111,37 @@ import ZerosCore
     }
 }
 
+/// Query the live responder without a tap that could dismiss a selection or change keyboards.
+private struct NewSessionPasteStatus: UIViewRepresentable {
+    final class Status: UIView {
+        override var accessibilityLabel: String? {
+            get {
+                guard let input = NewSessionTyping.shared?.input else { return "missing" }
+                let range = input.selectedRange
+                let board = UIPasteboard.general
+                let contents: String
+                if board.hasImages { contents = "photo" }
+                else if board.string == input.textStorage.string,
+                        board.data(forPasteboardType: ComposerText.clipType) != nil { contents = "copied" }
+                else { contents = "other" }
+                let focus = input.isFirstResponder ? "focused" : "inactive"
+                return "\(focus) \(range.location) \(range.length) \(contents)"
+            }
+            set {}
+        }
+    }
+
+    func makeUIView(context: Context) -> Status {
+        let view = Status(frame: .zero)
+        view.isAccessibilityElement = true
+        view.accessibilityIdentifier = "new-session-paste-status"
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: Status, context: Context) {}
+}
+
 struct NewSessionTypingControls: View {
     let probe: NewSessionTyping
     let scope: OrganizationStores
@@ -123,6 +154,9 @@ struct NewSessionTypingControls: View {
             Button(action: probe.measure) { target }
                 .accessibilityIdentifier("new-session-measure")
                 .accessibilityLabel(Text(verbatim: probe.measurement))
+            if ProcessInfo.processInfo.arguments.contains("-fixture-new-paste") {
+                NewSessionPasteStatus().frame(width: 1, height: 1)
+            }
         }
         .buttonStyle(.plain)
         .onDisappear { probe.leave() }
@@ -184,6 +218,8 @@ actor CreationReplies: ShellTransport {
     private var atCreate = false
     private var action: (@MainActor @Sendable () async -> Void)?
     private var disconnected: CloudAgentID?
+    private var noModels = false
+    func offerNoModels() { noModels = true }
     private let removeOnCreate: Bool
 
     nonisolated let probe: TransferProbe?
@@ -208,6 +244,7 @@ actor CreationReplies: ShellTransport {
     }
     func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? {
         if !atCreate { await action?() }
+        if noModels { return try FixtureTransport.fieldOptions(key.workspaceID, scenario: "empty") }
         return try await server.agentOptions(key, disconnected: disconnected)
     }
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {

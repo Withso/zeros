@@ -471,6 +471,12 @@ final class WorkspaceDraft: AttachmentComposer {
         }
         store.picked = pending?.agent
         await scope.workspaces.loadAgentOptions(workspace)
+        // Creation can make this workspace the page's model source. If the page started
+        // the read, loadAgentOptions returns immediately. Join it before deciding
+        // whether the message must stay in the composer, including a superseding read.
+        while valid, let read = scope.workspaces.agentOptions(workspace), read.loading {
+            await read.waitForLoad()
+        }
         guard valid else { return nil }
         guard scope.mayWrite(in: workspace) else {
             refuseHandoff()

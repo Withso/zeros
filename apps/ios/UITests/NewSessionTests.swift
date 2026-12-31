@@ -150,10 +150,9 @@ final class NewSessionTests: SessionCase {
         close(app)
         app.terminate()
         app.launchForTest()
-        _ = open(app)
+        let field = open(app)
         XCTAssertTrue(options.waitForExistence(timeout: 5))
         XCTAssertTrue(options.label.contains("Codex") && options.label.contains("GPT-5.5"))
-        let field = app.descendants(matching: .any)["workspace-draft"].firstMatch
         field.typeText("check the selected agent")
         app.buttons["create-workspace"].tap()
         expectSent("check the selected agent", in: app)
@@ -272,13 +271,32 @@ final class NewSessionTests: SessionCase {
         XCTAssertEqual(field.value as? String, "keep these words")
         let status = app.descendants(matching: .any)["new-session-paste-status"].firstMatch
         XCTAssertTrue(field.value(forKey: "hasKeyboardFocus") as? Bool == true)
-        XCTAssertTrue(status.wait(for: \.label, toEqual: "focused 16 0 photo", timeout: 5))
-        app.typeKey("a", modifierFlags: .command)
-        XCTAssertTrue(status.wait(for: \.label, toEqual: "focused 0 16 photo", timeout: 3))
-        app.typeKey("c", modifierFlags: .command)
-        XCTAssertTrue(status.wait(for: \.label, toEqual: "focused 0 16 copied", timeout: 3))
-        app.typeKey(.rightArrow, modifierFlags: [])
-        XCTAssertTrue(status.wait(for: \.label, toEqual: "focused 16 0 copied", timeout: 3))
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.wait(for: \.label, toEqual: "focused 16 0 photo", timeout: 5), status.label)
+        // Connecting a hardware keyboard can consume its initial shortcuts. Repeat
+        // only an unchanged, idempotent step. Paste goes once and only after Copy.
+        @MainActor func press(from before: String, to after: String, _ key: () -> Void) -> Bool {
+            guard status.label == before else {
+                XCTFail("Expected \(before) before the shortcut, got \(status.label)")
+                return false
+            }
+            for _ in 0..<3 {
+                key()
+                if status.wait(for: \.label, toEqual: after, timeout: 2) { return true }
+                if status.label != before { break }
+            }
+            XCTFail("Expected \(after), got \(status.label)")
+            return false
+        }
+        guard press(from: "focused 16 0 photo", to: "focused 0 16 photo", {
+            app.typeKey("a", modifierFlags: .command)
+        }) else { return }
+        guard press(from: "focused 0 16 photo", to: "focused 0 16 copied", {
+            app.typeKey("c", modifierFlags: .command)
+        }) else { return }
+        guard press(from: "focused 0 16 copied", to: "focused 16 0 copied", {
+            app.typeKey(.rightArrow, modifierFlags: [])
+        }) else { return }
         app.typeKey("v", modifierFlags: .command)
         XCTAssertEqual(field.value as? String, "keep these wordskeep these words")
         XCTAssertFalse(remove.exists)
