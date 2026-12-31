@@ -25,6 +25,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performFirstLinkClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SampleChange
 import build.zeros.android.cloud.SampleChanges
@@ -37,9 +38,14 @@ import build.zeros.android.pressBack
 import build.zeros.android.session.OPTIONS
 import build.zeros.android.session.above.assertNoWordIsHuge
 import build.zeros.android.session.noAgents
+import build.zeros.core.Placement
+import build.zeros.core.WorkspaceAddress
 import build.zeros.core.WorkspaceState
+import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -799,9 +805,7 @@ class ChangesAppTest {
         waitFor("1 file · +0 −3")
     }
 
-    @Test
-    fun aRestoredTurnFileKeepsItsOwnPatchAndBackStack() {
-        val restore = StateRestorationTester(compose)
+    private fun openEarlierPatch(restore: StateRestorationTester) {
         val chat = running.chats.first()
 
         fun edit(
@@ -820,6 +824,12 @@ class ChangesAppTest {
         waitFor("Label.kt")
         tap("Label.kt")
         waitForLine("first label")
+    }
+
+    @Test
+    fun aRestoredTurnFileKeepsItsOwnPatchAndBackStack() {
+        val restore = StateRestorationTester(compose)
+        openEarlierPatch(restore)
         app.restorePhone(restore)
         app.waitUntil { isThere("first label", true) || isThere("Whole branch") }
         line("first label").assertIsDisplayed()
@@ -830,6 +840,35 @@ class ChangesAppTest {
         text("This turn").assertIsSelected()
         compose.pressBack()
         waitForSession()
+    }
+
+    @Test
+    fun aTurnOutsideSavedHistoryCanBeRetriedAfterGoingOffline() {
+        val restore = StateRestorationTester(compose)
+        openEarlierPatch(restore)
+        val account = AccountKey("alpha", SampleAccount.ID)
+        val workspace = WorkspaceAddress(Placement.Cloud, SampleAccount.ORGANIZATION, running.id)
+        val address = ChatAddress(workspace, running.chats.first().id)
+        app.resetPhone(restore) {
+            // Only the last turn fit on the phone.
+            runBlocking {
+                val saved = checkNotNull(app.store.transcript(account, address))
+                val tail = saved.copy(messages = saved.messages.takeLast(2), opening = null)
+                app.store.save(account, address, tail, saved)
+            }
+            app.cloud.isOnline = false
+        }
+        app.waitUntil { isThere("Couldn’t load the file") || isThere("zeros · Working rows") }
+        text("Couldn’t load the file").assertIsDisplayed()
+        button("Back").assertIsDisplayed()
+        save("turn-file-offline")
+        app.cloud.isOnline = true
+        tap("Try again")
+        waitForLine("first label")
+        line("second label").assertDoesNotExist()
+        compose.pressBack()
+        waitFor("1 file · +1 −1")
+        text("This turn").assertIsSelected()
     }
 
     @Test

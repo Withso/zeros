@@ -20,6 +20,7 @@ private class ReturnToFile(
     saved: List<String> = emptyList(),
 ) {
     var pending by mutableStateOf(saved)
+    var failed by mutableStateOf(false)
 }
 
 @Composable
@@ -45,7 +46,7 @@ internal fun WorkspaceDesk.restoringTurnFile(
     val saved = visit.pending
     if (saved.isEmpty() || opened.pages.lastOrNull() != DeskPage.Changes) return false
     val current = chat
-    LaunchedEffect(saved, current, repository) {
+    LaunchedEffect(saved, current, repository, visit.failed) {
         val (chatId, turnId, path) = saved.drop(owner.size)
         if (current == null || current.address.chatId != chatId || current.address.workspace != address ||
             saved.take(owner.size) != owner
@@ -53,10 +54,13 @@ internal fun WorkspaceDesk.restoringTurnFile(
             closePage()
             return@LaunchedEffect
         }
+        if (visit.failed) return@LaunchedEffect
         val payload = current.openingOf(turnId)
         val turn = payload?.let { TurnChangesReader().read(chatId, turnId, it) }
         if (turn == null) {
-            closePage()
+            val history = current.state.value
+            val complete = history.transcript?.isComplete == true && history.readAt != null && history.failure == null
+            if (complete || history.failure?.status == NOT_FOUND) closePage() else visit.failed = true
             return@LaunchedEffect
         }
         changes.open(turn, repository = repository)
@@ -66,21 +70,43 @@ internal fun WorkspaceDesk.restoringTurnFile(
         visit.pending = emptyList()
     }
     WorkspacePage(stringResource(R.string.above_changes), ::closePage) {
-        PageLoader(stringResource(R.string.chat_text_file_loading))
+        if (visit.failed) {
+            PageQuiet(
+                text = stringResource(R.string.workspace_file_failed),
+                action = stringResource(R.string.chat_try_again),
+            ) { visit.failed = false }
+        } else {
+            PageLoader(stringResource(R.string.chat_text_file_loading))
+        }
     }
     return true
 }
 
 /** A saved transcript can be just the tail of the session. */
 private suspend fun Chat.openingOf(id: String): String? {
-    var page = state.first { it.transcript != null || it.failure != null }.transcript ?: return null
-    while (true) {
-        page.opening?.takeIf { it.id == id }?.let { return it.payload }
-        page.messages.find { it.id == id }?.let { return it.payload }
-        if (page.isComplete) return null
-        loadOlder()
-        val longer = state.value.transcript ?: return null
-        if (longer.messages.size <= page.messages.size && !longer.isComplete) return null
-        page = longer
+    var history = state.first { it.transcript != null || it.failure != null }
+    repeat(PAGES_PER_ATTEMPT + 1) { loaded ->
+        val page = history.transcript
+        page?.opening?.takeIf { it.id == id }?.let { return it.payload }
+        page?.messages?.find { it.id == id }?.let { return it.payload }
+        if (loaded == PAGES_PER_ATTEMPT || history.failure?.status == NOT_FOUND) return null
+        if (page == null || page.isComplete) {
+            if (loaded > 0 || (history.readAt != null && history.failure == null)) return null
+            refresh()
+        } else {
+            loadOlder()
+        }
+        history = state.value
+        val next = history.transcript ?: return null
+        if (history.failure != null) return null
+        if (page != null && !page.isComplete && !next.isComplete &&
+            next.messageCount - next.messages.size >= page.messageCount - page.messages.size
+        ) {
+            return null
+        }
     }
+    return null
 }
+
+private const val PAGES_PER_ATTEMPT = 4
+private const val NOT_FOUND = 404
