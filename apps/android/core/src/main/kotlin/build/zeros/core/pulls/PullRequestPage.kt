@@ -208,12 +208,17 @@ public class PullRequestPage internal constructor(
             if (stale()) return null
             val found = result.value
             if (found == null) {
-                return if (result.failure?.let(::lostAccess) == true) null else EVERYTHING
+                return if (result.failure?.let(::endsSummary) == true) null else EVERYTHING
             }
             if (!found.matches(checkout)) {
                 // The workspace will start a new reader when it reports the replacement checkout.
-                lastSummary.value = null
+                clearSummary()
                 return null
+            }
+            val prior = lastSummary.value
+            if (prior != null && (prior.checkout != checkout || prior.details.revision != found.revision)) {
+                // Even if the next read fails, the earlier verdict is no longer about this head.
+                clearSummary()
             }
             if (found.result.isOver) {
                 rememberSummary(checkout, found, null)
@@ -222,13 +227,10 @@ public class PullRequestPage internal constructor(
             val tests = ask { github.checks(requested) }
             currentCoroutineContext().ensureActive()
             if (stale()) return null
-            if (tests.failure?.let(::lostAccess) == true) return null
+            if (tests.failure?.let(::endsSummary) == true) return null
             val checks = tests.value
             if (checks == null) {
-                val previous = lastSummary.value
-                if (previous?.checkout != checkout || previous.details.revision != found.revision) {
-                    rememberSummary(checkout, found, null)
-                }
+                rememberSummary(checkout, found, null)
                 return EVERYTHING
             }
             result = ask { github.pull(requested) }
@@ -236,10 +238,10 @@ public class PullRequestPage internal constructor(
             if (stale()) return null
             val after = result.value
             if (after == null) {
-                return if (result.failure?.let(::lostAccess) == true) null else EVERYTHING
+                return if (result.failure?.let(::endsSummary) == true) null else EVERYTHING
             }
             if (!after.matches(checkout)) {
-                lastSummary.value = null
+                clearSummary()
                 return null
             }
             if (after.authority == found.authority && after.revision == found.revision) {
@@ -251,9 +253,23 @@ public class PullRequestPage internal constructor(
                     else -> CHECKS
                 }
             }
-            lastSummary.value = null
+            clearSummary()
         }
         return EVERYTHING
+    }
+
+    private fun endsSummary(failure: CloudFailure): Boolean {
+        val gone = failure.status == 404 && failure.code == GONE
+        val changed = failure.code == OTHER_PULL_REQUEST || failure.code == "github_authorization_changed"
+        if (!gone && !changed) return lostAccess(failure)
+        // We can no longer use this snapshot. This says nothing about the review itself.
+        clearSummary()
+        return true
+    }
+
+    private fun clearSummary() {
+        publishedCheckout = null
+        lastSummary.value = null
     }
 
     private fun GithubReply<GithubPull>.matches(checkout: Checkout): Boolean =
@@ -267,11 +283,19 @@ public class PullRequestPage internal constructor(
     ) {
         val previous = lastSummary.value?.takeIf { it.checkout == checkout }?.details
         if (previous?.status == PullStatus.Merged) return
-        val same = previous?.takeIf { it.revision == found.revision && it.status != PullStatus.Draft }
-        val status = standing(found.result, checks) ?: same?.standing ?: PullRequestStanding.Open
-        val details = place.details(found, checks, null, status, null, null)
+        val same = previous?.takeIf { it.revision == found.revision }
+        val known = same?.takeUnless { it.status == PullStatus.Draft }?.standing
+        val status = standing(found.result, checks) ?: known ?: PullRequestStanding.Open
+        val details = place.details(found, checks, null, status, null, same?.gap)
+        // A missed check does not undo a change to Draft reported by the pull itself.
+        val shown =
+            if (checks == null && same != null && status == same.standing && !found.result.isOver) {
+                details.copy(checks = same.checks, gap = same.gap)
+            } else {
+                details
+            }
         publishedCheckout = null
-        lastSummary.value = ReviewSnapshot(checkout, details)
+        lastSummary.value = ReviewSnapshot(checkout, shown)
         if (found.result.isMerged) history?.observed(place.repository, found.result)
     }
 
@@ -476,8 +500,7 @@ public class PullRequestPage internal constructor(
             }
 
             failure.needsConnection || failure.hasNoAccess -> {
-                publishedCheckout = null
-                lastSummary.value = null
+                clearSummary()
                 clearComments()
                 publish(failure.shown, isMissed = pull != null)
             }
@@ -578,8 +601,7 @@ public class PullRequestPage internal constructor(
 
     /** From now on the person may only look, and then the server tells no more than the workspace itself does. */
     private fun onlyShow() {
-        lastSummary.value = null
-        publishedCheckout = null
+        clearSummary()
         pull = null
         checks = null
         clearComments()
@@ -610,8 +632,7 @@ public class PullRequestPage internal constructor(
     }
 
     private fun forget() {
-        lastSummary.value = null
-        publishedCheckout = null
+        clearSummary()
         number = null
         pull = null
         checks = null
