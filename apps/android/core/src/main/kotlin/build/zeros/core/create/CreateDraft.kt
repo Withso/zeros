@@ -53,7 +53,8 @@ public data class CreateDraft(
             }
         return CreateRequest(
             organizationId,
-            first,
+            // Naming one repository also allows a legacy, single-checkout fallback during preparation.
+            first.takeIf { selected.repositories.size == 1 },
             selected.id,
             sourceBranch = pull?.branch,
             baseBranch = if (pull == null) source?.branch else mergeInto ?: pull.baseBranch,
@@ -68,7 +69,7 @@ public data class CreateDraft(
 @Serializable
 internal data class CreateRequest(
     val organizationId: String,
-    val repository: String,
+    val repository: String?,
     val projectId: String?,
     val sourceBranch: String?,
     val baseBranch: String?,

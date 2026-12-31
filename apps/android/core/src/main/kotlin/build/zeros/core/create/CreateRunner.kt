@@ -132,6 +132,7 @@ internal class CreateRunner(
                     }
 
                     workspace.state.known == WorkspaceState.Running -> {
+                        if (!workspace.hasCheckouts(item)) throw CloudFailure(CloudFailure.Reason.Unreadable)
                         prepare(item, workspace)
                     }
 
@@ -254,18 +255,28 @@ internal class CreateRunner(
         }
     }
 
-    private fun Workspace.belongsTo(item: PendingCreate): Boolean =
-        organizationId == this@CreateRunner.organizationId && placement.known == Placement.Cloud && id.isNotBlank() &&
-            creatorUserId == account.accountId &&
-            repository.equals(
-                item.selection.project
-                    ?.repositories
-                    ?.firstOrNull()
-                    ?.repository,
-                true,
-            ) &&
-            (item.workspaceId == null || id.equals(item.workspaceId, true)) &&
-            (project == null || item.selection.project?.id == null || project.id == item.selection.project.id)
+    private fun Workspace.belongsTo(item: PendingCreate): Boolean {
+        val selected = item.selection.project ?: return false
+        if (organizationId != this@CreateRunner.organizationId || placement.known != Placement.Cloud ||
+            creatorUserId != account.accountId || id.isBlank() ||
+            (item.workspaceId != null && !id.equals(item.workspaceId, true)) ||
+            !repository.equals(selected.repositories.firstOrNull()?.repository, true)
+        ) {
+            return false
+        }
+        if (projectId != null && !projectId.equals(selected.id, true)) return false
+        if (project != null && !project.id.equals(selected.id, true)) return false
+        return true
+    }
+
+    /** Only the detail includes the project's checkouts. A legacy single checkout may have no project. */
+    private fun Workspace.hasCheckouts(item: PendingCreate): Boolean {
+        val expected = checkNotNull(item.selection.project).repositories
+        if (expected.size > 1 && project == null && projectId == null) return false
+        val actual = repositories ?: return expected.size == 1
+        return actual.size == expected.size &&
+            actual.indices.all { actual[it].repository.equals(expected[it].repository, true) }
+    }
 
     private fun progress(
         item: PendingCreate,
@@ -355,7 +366,9 @@ internal class CreateRunner(
         options: AgentOptions?,
     ) = update(item) { before, latest ->
         if (options == null && latest.messages.isNotEmpty()) return@update CreationChange(before)
-        val made = MadeWorkspace(workspace, newId(), latest.unreadableSubmoduleCount, latest.field.choice)
+        val target = latest.selection.mergeInto?.takeIf { latest.targetSet }
+        val updated = if (target == null) workspace else workspace.withTarget(target)
+        val made = MadeWorkspace(updated, newId(), latest.unreadableSubmoduleCount, latest.field.choice)
         val messages =
             latest.messages.map { message ->
                 QueuedMessage(
@@ -394,3 +407,18 @@ internal class CreateRunner(
         const val POLL = 5000L
     }
 }
+
+/** The worker confirms the target before its next Git report reaches the workspace list. */
+private fun Workspace.withTarget(target: String): Workspace =
+    copy(
+        baseBranch = target,
+        github = github?.copy(baseBranch = target),
+        repositories =
+            repositories?.map { entry ->
+                if (entry.repository.equals(repository, true)) {
+                    entry.copy(baseBranch = target, github = entry.github?.copy(baseBranch = target))
+                } else {
+                    entry
+                }
+            },
+    )

@@ -12,6 +12,7 @@ import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.exception
 import build.zeros.core.changes.WorkspaceComputer
+import build.zeros.core.changes.checkout
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.FakeHistory
 import build.zeros.core.composer.AgentChoice
@@ -89,10 +90,15 @@ class WorkspaceCreatesTest {
                 JsonObject(mapOf("baseBranch" to fields.getValue("newTarget")))
             }
         var gate: CompletableDeferred<Unit>? = null
-        var deleted = false
+        var hidden = false
+        var hiddenOptions = false
+        var stopCalls = 0
+        var receipt: String? = null
+        var detail: String? = null
         var recoveries = 0
         var lose = false
         var full = false
+        var rejectTransfer = false
         var committing: CompletableDeferred<Unit>? = null
         val rows = mutableMapOf<String, SavedCreation>()
         val handed = mutableListOf<CreateDelivery>()
@@ -104,11 +110,29 @@ class WorkspaceCreatesTest {
                     gate?.await()
                     if (lose) throw IOException()
                     refuse?.let {
-                        throw HttpResponse(
-                            409,
-                            emptyMap(),
-                            """{"error":{"code":"$it"$details}}""".encodeToByteArray(),
-                        ).exception(Instant.EPOCH)
+                        val status =
+                            when (it) {
+                                "repository_branch_not_found", "github_repository_unavailable", "not_found" -> 404
+                                "github_cloud_access_denied", "pro_required" -> 403
+                                else -> 409
+                            }
+                        val body =
+                            when (it) {
+                                "github_cloud_access_denied" -> {
+                                    """{"error":{"code":"github_cloud_access_denied",
+                                    "message":"Original access was revoked"}}"""
+                                }
+
+                                "repository_branch_not_found" -> {
+                                    """{"error":{"code":"repository_branch_not_found",
+                                    "message":"Branch release does not exist in owner/web."$details}}"""
+                                }
+
+                                else -> {
+                                    """{"error":{"code":"$it","message":"Unavailable"}}"""
+                                }
+                            }
+                        throw HttpResponse(status, emptyMap(), body.encodeToByteArray()).exception(Instant.EPOCH)
                     }
                 }
                 if (request.url.endsWith("/recover")) {
@@ -116,13 +140,14 @@ class WorkspaceCreatesTest {
                     machine = machine.copy(state = ServerValue.Known(WorkspaceState.Starting))
                 }
                 if (request.url.endsWith("/stop")) {
+                    stopCalls++
                     machine =
                         machine.copy(
                             state = ServerValue.Known(WorkspaceState.Failed),
                             errorCode = "cloud_create_stopped",
                         )
                 }
-                if (deleted && request.method == "GET") {
+                if ((hidden || (hiddenOptions && request.url.endsWith("/agent-options"))) && request.method == "GET") {
                     throw HttpResponse(404, emptyMap(), """{"error":{"code":"not_found"}}""".encodeToByteArray())
                         .exception(Instant.EPOCH)
                 }
@@ -133,8 +158,8 @@ class WorkspaceCreatesTest {
                         "models":[{"id":"gpt-6.1-sol","label":"GPT","effortLevels":["low","high"]}]}],
                         "permissionModes":[{"id":"bypass","label":"Full access"}],"defaultPermissionMode":"bypass"}"""
                     } else {
-                        val receipt = WireJson.encodeToString(WorkspaceResponse(machine))
-                        if (code == 201) receipt.dropLast(1) + extra + "}" else receipt
+                        val document = WireJson.encodeToString(WorkspaceResponse(machine))
+                        if (code == 201) (receipt ?: document).dropLast(1) + extra + "}" else detail ?: document
                     }
                 HttpResponse(code, emptyMap(), body.encodeToByteArray())
             }
@@ -148,6 +173,7 @@ class WorkspaceCreatesTest {
             next: SavedCreation,
             delivery: CreateDelivery?,
         ): Boolean {
+            if (delivery != null && rejectTransfer) return false
             if (delivery != null) committing?.await()
             if (full || rows[organizationId]?.revision != previous) return false
             rows[organizationId] = next
@@ -209,6 +235,17 @@ class WorkspaceCreatesTest {
             test.runCurrent()
             return id
         }
+
+        fun document(
+            state: String,
+            fields: String = "",
+        ): String =
+            """{"workspace":{"id":"${machine.id}","version":2,"organizationId":"$ORGANIZATION",
+            "creatorUserId":"me","placement":"cloud","repository":"example/project","name":"App",
+            "branch":"work","baseBranch":"topic","state":"$state","number":1,"title":null,
+            "activeAt":null,"archivedAt":null,"createdAt":"2026-01-02T00:00:00.000Z",
+            "updatedAt":"2026-01-02T00:01:00.000Z","capabilities":{"agents":["codex","claude","cursor"],
+            "terminal":true,"files":true,"git":true,"promptOutbox":1}$fields}}"""
 
         fun ready() {
             machine = machine.copy(state = ServerValue.Known(WorkspaceState.Running))
@@ -570,7 +607,7 @@ class WorkspaceCreatesTest {
             assertTrue(creates.retry(id))
             runCurrent()
             assertEquals(1, phone.recoveries)
-            phone.deleted = true
+            phone.hidden = true
             phone.ready()
             assertEquals(
                 CreateProblem.Deleted,
@@ -742,6 +779,7 @@ class WorkspaceCreatesTest {
             creates.submit(creates.state.value!!.draft)
             runCurrent()
             assertNull(creates.state.value!!.branch)
+            assertNull(creates.state.value!!.repository)
             phone.details = ""","details":{"repository":"owner/web","branch":"release"}"""
             creates.submit(creates.state.value!!.draft)
             runCurrent()
@@ -1027,5 +1065,107 @@ class WorkspaceCreatesTest {
                     .workspaceId,
             )
             assertTrue(phone.handed.isEmpty())
+        }
+
+    private val several = project.copy(repositories = project.repositories + CreateRepository("example/web", "release"))
+    private val checkouts = ""","repositories":[
+        {"repository":"example/project","branch":"work","baseBranch":"topic","checkoutPath":"/app/project",
+         "github":{"branch":"work","baseBranch":"topic","headSha":null,"prNumber":null,"prState":null,"prUrl":null}},
+        {"repository":"example/web","branch":"work","baseBranch":"release","checkoutPath":"/app/web"}]"""
+
+    private suspend fun startSeveral(creates: WorkspaceCreates): String {
+        creates.edit {
+            it
+                .choose(several)
+                .start("example/project", CreateStart("topic"))
+                .start("example/web", CreateStart("release"))
+                .copy(mergeInto = "next", field = field("first"))
+        }
+        return assertNotNull(creates.submit(creates.state.value!!.draft))
+    }
+
+    @Test fun `a project receipt waits for the complete matching checkout before any write`() =
+        runTest {
+            val identity = ""","project":{"id":"one","name":"App"}"""
+            for (wrong in listOf(
+                "",
+                identity,
+                checkouts,
+                identity + checkouts.replace("example/web", "example/other"),
+                identity + checkouts + ""","projectId":"other""" + '"',
+            )) {
+                val phone = Phone(this)
+                phone.receipt = phone.document("creating", ""","projectId":"one","pinned":false""")
+                phone.detail = phone.document("running", wrong)
+                val creates = phone.open()
+                val id = startSeveral(creates)
+                advanceTimeBy(16000)
+                assertTrue(phone.handed.isEmpty())
+                assertTrue(phone.targets.isEmpty())
+                val next = phone.restart()
+                phone.detail = phone.document("running", identity + checkouts)
+                assertTrue(next.retry(id))
+                runCurrent()
+                assertEquals(1, phone.posts.size)
+                assertEquals(1, phone.handed.size)
+                assertEquals(1, phone.targets.size)
+            }
+        }
+
+    @Test fun `a replay with a different project id cannot be delivered to a matching repository`() =
+        runTest {
+            val phone = Phone(this)
+            phone.lose = true
+            val creates = phone.open()
+            val id = phone.begin(creates)
+            phone.lose = false
+            phone.receipt = phone.document("creating", ""","projectId":"elsewhere","pinned":false""")
+            val next = phone.restart()
+            phone.ready()
+            assertTrue(phone.handed.isEmpty())
+            assertEquals(
+                CreateStage.Unknown,
+                next.state.value!!
+                    .pending
+                    .getValue(id)
+                    .stage,
+            )
+        }
+
+    @Test fun `a confirmed target survives storage loss and a stale checkout report`() =
+        runTest {
+            val phone = Phone(this)
+            phone.receipt = phone.document("creating", ""","projectId":"one","pinned":false""")
+            phone.detail = phone.document("running", ""","projectId":"one"""" + checkouts)
+            val creates = phone.open()
+            phone.rejectTransfer = true
+            val id = startSeveral(creates)
+            runCurrent()
+            val body =
+                WireJson.decodeFromString<JsonObject>(
+                    phone.posts
+                        .single()
+                        .body!!
+                        .decodeToString(),
+                )
+            assertTrue("repository" !in body)
+            assertEquals(JsonPrimitive(project.id), body["projectId"])
+            assertTrue(creates.storageFailed.value)
+            assertTrue(phone.handed.isEmpty())
+            phone.rejectTransfer = false
+            val made =
+                phone
+                    .restart()
+                    .state.value!!
+                    .made
+                    .getValue(id)
+            assertEquals("next", made.workspace.checkout.baseBranch)
+            assertEquals(
+                "release",
+                made.workspace.repositories
+                    ?.last()
+                    ?.baseBranch,
+            )
+            assertEquals(1, phone.targets.size)
         }
 }

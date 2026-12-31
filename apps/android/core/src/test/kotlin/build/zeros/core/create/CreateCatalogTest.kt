@@ -300,6 +300,7 @@ class CreateDraftTest {
                     CreateStart("release"),
                 ).start(other.repository, CreateStart("next"))
                 .request()
+        assertNull(request.repository)
         assertNull(request.sourceBranch)
         assertEquals("release", request.baseBranch)
         assertEquals("next", request.repositories?.single()?.baseBranch)

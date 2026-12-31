@@ -102,6 +102,8 @@ public data class Workspace(
     /** Until when using the sleeping workspace wakes it. Empty when only its button does. Null without the sleep rules. */
     @Serializable(with = EmptyForNull::class)
     val wakesOnUseUntil: String? = null,
+    /** A create receipt can carry just the ID before the detail includes the project name. */
+    val projectId: String? = null,
 ) {
     /** Null for a placement this version doesn't know: such a workspace is listed, but never opened or sent to. */
     public val address: WorkspaceAddress?
