@@ -1,5 +1,6 @@
 package build.zeros.android
 
+import android.database.sqlite.SQLiteDatabase
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -28,11 +29,14 @@ import build.zeros.android.cloud.SampleWorkspace
 import build.zeros.android.session.composer.FakeWindows
 import build.zeros.android.session.composer.OtherApp
 import build.zeros.cloud.AccountStore
+import build.zeros.core.SavedReadChange
 import build.zeros.core.SavedReadOwner
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.create.CreateDraft
 import build.zeros.core.create.CreateState
+import build.zeros.core.create.SavedCreates
 import build.zeros.core.create.SavedCreation
 import build.zeros.core.create.retainedDrafts
 import build.zeros.core.home.AccountPlace
@@ -831,6 +835,108 @@ class CreateSendFlowTest {
         app.resetPhone()
         await(words)
         assertTrue(app.cloud.requests.none { it.route == create })
+    }
+
+    @Test
+    fun anIncompleteCreationDoesNotBlockAQueuedMessage() = restartWithQueue(incomplete = true)
+
+    @Test
+    fun aCreationReadErrorRetriesAfterDrainingAQueuedMessage() = restartWithQueue(incomplete = false)
+
+    private fun restartWithQueue(incomplete: Boolean) {
+        val org = SampleAccount.ORGANIZATION
+        val other = UUID.randomUUID().toString()
+        app.cloud.routes["GET /v1/me"] = { SampleAccount.me(other) }
+        val list = "GET /v1/cloud-v2/workspaces"
+        val workspaces = app.cloud.routes.getValue(list)
+        app.cloud.routes[list] = {
+            if (it.query["organizationId"] ==
+                other
+            ) {
+                buildJsonObject { putJsonArray("workspaces") {} }
+            } else {
+                workspaces(it)
+            }
+        }
+        val prompts = "GET /v1/cloud-v2/workspaces/{id}/prompts"
+        val load = app.cloud.routes.getValue(prompts)
+        val reading = CompletableDeferred<Unit>()
+        app.cloud.routes[prompts] = {
+            if (workspace.id in it.ids) {
+                reading.complete(Unit)
+                awaitCancellation()
+            }
+            load(it)
+        }
+        receipt()
+        open()
+        send().performClick()
+        await("New workspace")
+        compose.runOnIdle { workspace.state = WorkspaceState.Running }
+        app.waitUntil { reading.isCompleted }
+        val disk = checkNotNull(app.disk)
+        val reopened = AccountStore(compose.activity)
+        val original = runBlocking { disk.creations(account).getValue(org) }
+        app.resetPhone {
+            runBlocking {
+                assertTrue(disk.chatsWithSends(account, org).isNotEmpty())
+                app.store.save(
+                    account,
+                    listOf(SavedReadChange(SavedReadOwner.Account, "organization", other)),
+                    Instant.now(),
+                )
+            }
+            val starts =
+                if (incomplete) {
+                    val file = disk.files(account).parentFile!!.resolve("saved.db")
+                    SQLiteDatabase.openDatabase(file.path, null, 0).use {
+                        it.execSQL(
+                            "UPDATE workspace_create SET partCount = partCount + 1 WHERE organization = ?",
+                            arrayOf(org),
+                        )
+                    }
+                    reopened
+                } else {
+                    object : SavedCreates by reopened {
+                        override suspend fun creations(account: AccountKey): Map<String, SavedCreation> =
+                            throw IOException()
+                    }
+                }
+            app.cloud.routes[prompts] = load
+            app.cloud.creation = null
+            app.disk = reopened
+            delivery = DeliveryWork(reopened, starts) {}
+            app.queue = delivery
+        }
+        app.waitUntil { (app.home.place.value as? AccountPlace.Inside)?.organization?.id == other }
+        val worker = CoroutineScope(Dispatchers.Default)
+        try {
+            val home = app.home
+            val fields = app.fields
+            val drained = worker.async { delivery.drainAll(account, home, fields) }
+            app.waitUntil { drained.isCompleted }
+            assertEquals(incomplete, runBlocking { drained.await() })
+            assertEquals(
+                listOf(words),
+                app.cloud.prompts.sent
+                    .map { it.text },
+            )
+        } finally {
+            worker.cancel()
+        }
+        runBlocking {
+            assertEquals(original.revision, reopened.creations(account).getValue(org).revision)
+            if (incomplete) {
+                assertTrue(reopened.retainedDrafts(account) == null)
+                val replacement = SavedCreation("next", WireJson.encodeToString(CreateState(CreateDraft(org))))
+                assertTrue(!reopened.saveCreation(account, org, null, replacement, null))
+                assertTrue(reopened.saveCreation(account, org, original.revision, replacement, null))
+                assertEquals(replacement.text, disk.creations(account).getValue(org).text)
+                assertTrue(reopened.retainedDrafts(account) != null)
+            } else {
+                assertEquals(original.text, reopened.creations(account).getValue(org).text)
+            }
+        }
     }
 
     @Test

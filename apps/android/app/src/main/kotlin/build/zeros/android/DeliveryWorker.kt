@@ -69,21 +69,19 @@ internal class DeliveryWork(
             create()
         }
 
-    private suspend fun pending(
-        account: AccountKey,
-        organization: String,
-    ): Boolean {
-        val row = creations?.creations(account)?.get(organization.lowercase()) ?: return false
+    private suspend fun pending(account: AccountKey): Set<String> {
+        val rows = creations?.creations(account) ?: return emptySet()
         return withContext(Dispatchers.Default) {
-            val state = row.stateFor(account, organization) ?: return@withContext false
-            state.pending.values.any { it.active }
+            rows
+                .filter { (id, row) ->
+                    row
+                        .stateFor(account, id)
+                        ?.pending
+                        ?.values
+                        ?.any { it.active } == true
+                }.keys
         }
     }
-
-    private suspend fun needsWork(
-        account: AccountKey,
-        id: String,
-    ) = writes.withLock { saved.needsDelivery(account, id) || pending(account, id) }
 
     override suspend fun save(
         account: AccountKey,
@@ -108,7 +106,11 @@ internal class DeliveryWork(
     ) {
         if (!BuildConfig.SENDS) return
         try {
-            if (needsWork(account, organizationId)) schedule()
+            val needed =
+                writes.withLock {
+                    saved.needsDelivery(account, organizationId) || organizationId.lowercase() in pending(account)
+                }
+            if (needed) schedule()
         } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
             // The work scheduled at admission still owns the saved queue.
@@ -122,9 +124,18 @@ internal class DeliveryWork(
         fields: SessionFields,
     ): Boolean {
         var complete = true
+        val starting =
+            try {
+                writes.withLock { pending(account) }
+            } catch (_: IOException) {
+                // A temporary creation read failure must not hold up previously saved messages.
+                complete = false
+                emptySet()
+            }
         val pending =
             home.organizations.value.filter { organization ->
-                needsWork(account, organization.id)
+                organization.id.lowercase() in starting ||
+                    writes.withLock { saved.needsDelivery(account, organization.id) }
             }
         for (organization in pending) {
             val id = organization.id
@@ -133,7 +144,7 @@ internal class DeliveryWork(
                     home.deliver(id) { serving ->
                         fields.deliver(serving) {
                             val store = creations
-                            if (store != null && writes.withLock { pending(account, id) }) {
+                            if (store != null && id.lowercase() in starting) {
                                 val owner = serving.creates(store, fields.composers.drafts)
                                 owner.state.first { state -> state != null && state.pending.values.none { it.active } }
                             }
