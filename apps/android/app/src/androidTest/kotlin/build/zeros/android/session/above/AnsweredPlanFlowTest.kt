@@ -1,16 +1,23 @@
 package build.zeros.android.session.above
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleRefusal
+import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
 import build.zeros.core.live.LiveState
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -34,7 +41,8 @@ class AnsweredPlanFlowTest : AboveFlow() {
             WireJson
                 .parseToJsonElement(
                     """{"id":"p","kind":"text","role":"agent",
-                "codexPlanReady":true,"createdAt":$at,"text":"# Build"}""",
+                "phase":"commentary","messageId":"proposal","codexPlanReady":true,
+                "createdAt":$at,"text":${JsonPrimitive(PlanCardTest.PLAN.text)}}""",
                 ).jsonObject
         }
 
@@ -54,6 +62,7 @@ class AnsweredPlanFlowTest : AboveFlow() {
     ) {
         app.cloud.say(chat, SampleMessages.person("Plan"), plan)
         open()
+        pending(if (plan.kind == "text") "Match the easing" else "Build")
         app.cloud.holdHistory = true
         press(action)
         app.waitUntil { prompts.size == 1 }
@@ -74,6 +83,57 @@ class AnsweredPlanFlowTest : AboveFlow() {
         compose.onNodeWithText("Reject").assertDoesNotExist()
         compose.onNodeWithText("Plan ready for review").assertDoesNotExist()
         compose.onNodeWithText(outcome).assertIsDisplayed()
+        compose.onNodeWithText("Match the easing", substring = true).assertDoesNotExist()
+    }
+
+    private fun pending(words: String) {
+        waitFor(hasText("Plan ready for review"))
+        val body = compose.onNodeWithText(words, substring = true)
+        body.assertIsDisplayed()
+        val card = compose.onNodeWithText("Plan ready for review").getUnclippedBoundsInRoot()
+        assertTrue(body.getUnclippedBoundsInRoot().bottom <= card.top)
+    }
+
+    private fun pictures(name: String) {
+        val scale = app.fontScale
+        compose.mainClock.advanceTimeBy(600)
+        Screenshots.save(compose.pictureWithDialogs(), name)
+        compose.runOnIdle { app.fontScale = 2f }
+        compose.mainClock.advanceTimeBy(600)
+        Screenshots.save(compose.pictureWithDialogs(), "$name-large")
+        compose.runOnIdle { app.fontScale = scale }
+    }
+
+    @Test
+    fun livePlanStaysAboveTheNoteAndFoldsOnApproval() {
+        open()
+        play("plan")
+        val words = "Compare both phones"
+        pending(words)
+        write(PlanCardTest.NOTE)
+        app.keyboard = 281.dp
+        waitFor(hasText("Approve with note"))
+        pending(words)
+        pictures("session-060")
+        press("Approve with note")
+        waitFor(hasText("Plan approved"))
+        waitUntilGone(hasText("Plan ready for review"))
+        compose.onNodeWithText(words, substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Plan approved").performClick()
+        waitFor(hasText(words, substring = true))
+    }
+
+    @Test
+    fun codexPlanStandsOnceAboveItsChoicesAfterRestart() {
+        repeat(2) { chat.takeOut(chat.lastQuestion.id) }
+        app.cloud.say(chat, SampleMessages.person("Plan the change", turn = "completed"), codex())
+        open()
+        pending("Match the easing")
+        restart()
+        pending("Match the easing")
+        press("More choices")
+        waitFor(hasText("Implement in new chat"))
+        pictures("new-066")
     }
 
     @Test

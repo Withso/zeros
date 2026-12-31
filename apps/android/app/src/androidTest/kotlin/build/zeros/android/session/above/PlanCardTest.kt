@@ -113,7 +113,7 @@ class PlanCardTest {
     fun sayWhatToChange() {
         show(words = "$NOTE ")
         assertShows("Plan ready for review", "Reject", "Approve with note")
-        stage.screenshot("session-060")
+        stage.screenshot("session-060-card")
         stage.press("Approve with note")
         assertEquals(listOf<Answer>(Answer.Approve(NOTE)), answers)
         show(words = NOTE)
