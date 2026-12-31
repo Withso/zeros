@@ -513,7 +513,7 @@ public class WorkspaceDesk internal constructor(
 
         closeAll()
         around.carryOut {
-            around.changes.giveFix(checkout, home.viewerId, prepare = {
+            around.changes.giveFix(checkout, home.viewerId, seen.number, prepare = {
                 val instructions = around.instructions.forRepository(repository)
                 val job = fix.job(instructions.resolveConflicts(), instructions.fixErrors())
                 if (!room.isNew && !rooms.refresh()) return@giveFix null
