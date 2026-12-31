@@ -155,7 +155,8 @@ final class SessionFlowTests: SessionUploadCase {
         let app = sendWithHeldFile(), field = app.textViews["composer-text"]
         let card = app.buttons["queue-card"]
         XCTAssertTrue(card.waitForExistence(timeout: 10))
-        XCTAssertTrue(card.label.contains("1 queued message"), card.label)
+        XCTAssertTrue(card.label.hasPrefix("Check this"), card.label)
+        XCTAssertFalse(card.label.contains("queued message"), card.label)
         XCTAssertTrue(card.label.contains("Waiting for your files"), card.label)
         goes(app, "composer-tile")
         XCTAssertTrue(eventually { (field.value as? String ?? "").isEmpty })
@@ -355,9 +356,65 @@ final class SessionFlowTests: SessionUploadCase {
 
         press(app.buttons["stop"])
         XCTAssertTrue(words(app, "Stopped by you").waitForExistence(timeout: 5))
+        let card = app.buttons["queue-card"]
+        XCTAssertTrue(eventually { card.exists && card.label.hasPrefix("Then open a PR") && card.label.contains("Paused after Stop") })
+        XCTAssertFalse(card.label.contains("queued message"))
+        XCTAssertFalse(app.buttons["session-pull-request"].exists)
+        shoot(app, "waiting-paused", settled: card)
         press(app.buttons["resume-queue"])
         goes(app, "queue-card")
         XCTAssertTrue(message(app, "Then open a PR").waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testStoppedMessagesStayFoldedUntilTapped() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-stop-cancelled")
+        say("Read the notes", app)
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
+        let messages = ["Check the table", "Add a row", "Sort the list", "Save the file", "Verify the result"]
+        let card = app.buttons["queue-card"]
+        for (index, text) in messages.enumerated() {
+            say(text, app)
+            XCTAssertTrue(eventually { card.exists && card.label.contains("\(index + 1) queued message") })
+        }
+        press(app.buttons["stop"])
+        let resume = app.buttons["resume-queue"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        XCTAssertTrue(eventually { card.value as? String == "Collapsed" && card.label.contains("2 more") })
+        let label = card.label
+        var rest = label[...]
+        for text in Array(messages.prefix(3)) + ["2 more", "Paused after Stop"] {
+            let range = try XCTUnwrap(rest.range(of: text))
+            rest = rest[range.upperBound...]
+        }
+        XCTAssertFalse(label.contains(messages[3]))
+        XCTAssertFalse(label.contains("queued message"))
+        XCTAssertFalse(row(app, messages[0]).exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "resume-queue").count, 1)
+        shoot(app, "waiting-overflow", settled: card)
+        press(card)
+        XCTAssertTrue(row(app, messages[4]).waitForExistence(timeout: 5))
+        XCTAssertEqual(card.value as? String, "Expanded")
+        XCTAssertTrue(resume.isHittable)
+        shoot(app, "waiting-expanded", settled: row(app, messages[4]))
+        press(card)
+        XCTAssertTrue(row(app, messages[4]).waitForNonExistence(timeout: 5))
+        press(resume)
+        XCTAssertTrue(message(app, messages[0]).waitForExistence(timeout: 10))
+        XCTAssertFalse(message(app, messages[1]).exists)
+    }
+
+    @MainActor func testHoldingOneWaitingMessageOffersItsMenu() {
+        let app = sendWithHeldFile()
+        let card = app.buttons["queue-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        shoot(app, "waiting-upload", settled: card)
+        hold(card)
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Edit"].exists)
+        XCTAssertFalse(app.buttons["Send now"].exists)
+        press(app.buttons["Delete"])
+        goes(app, "queue-card")
+        XCTAssertFalse(message(app, "Check this").exists)
     }
 
     @MainActor func testSendNowJoinsTheRunningTurn() throws {

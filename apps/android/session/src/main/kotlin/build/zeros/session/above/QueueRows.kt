@@ -5,30 +5,18 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.verticalDrag
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -36,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,14 +40,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -71,17 +57,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.zIndex
 import build.zeros.core.send.QueueRow
-import build.zeros.core.send.WaitReason
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosMenuAnchor
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** The messages in the order they go. One is moved by its dots, and what can be done with it stands at its end. */
 @Composable
 internal fun QueueList(
     rows: List<QueueRow>,
@@ -121,26 +106,26 @@ internal fun QueueList(
                             true
                         }
                     }
-            val grip: suspend PointerInputScope.() -> Unit = {
-                detectLift(
-                    onLift = { order.lift(id) },
-                    onDrag = { order.drag(id, it) },
-                    onDrop = { order.drop(id)?.let { move(id, it.before) } },
-                    onCancel = { order.cancel(id) },
+            val hold: suspend PointerInputScope.() -> Unit = {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { order.lift(id) },
+                    onDrag = { _, by -> order.drag(id, by.y) },
+                    onDragEnd = { order.drop(id)?.let { move(id, it.before) } },
+                    onDragCancel = { order.cancel(id) },
                 )
             }
+            val place = stringResource(R.string.chat_number_of, index + 1, shown.size)
+            val issue = if (row.reason.isWrong) row.reason.words(names).withShortWords() else null
             MessageRow(
                 row = row,
-                place = stringResource(R.string.chat_number_of, index + 1, shown.size),
+                place = place,
+                issue = issue,
                 steps = steps,
-                onGrip = grip.takeIf { canMove },
+                onHold = hold.takeIf { canMove },
                 isHeld = order.isHeld && order.raised == id,
                 // After one row went, another one stands under the finger.
                 key = ids,
-                help = row.help(editing).takeUnless { it == QueueHelp.Resume },
-                choices = actions.choices(row, editing),
-                actions = actions,
-                names = names,
+                choices = actions.choices(row, editing, issue),
                 menu = menu,
                 modifier =
                     if (order.raised == id) {
@@ -158,99 +143,59 @@ private fun MessageRow(
     row: QueueRow,
     /** Such as "2 of 3". A screen reader says it again when the row was moved. */
     place: String,
-    /** Moves it without a finger on the dots. */
+    issue: String?,
     steps: List<CustomAccessibilityAction>,
-    /** Follows the finger on the dots. None where the row has to stay. */
-    onGrip: (suspend PointerInputScope.() -> Unit)?,
+    onHold: (suspend PointerInputScope.() -> Unit)?,
     isHeld: Boolean,
     /** See [StillGuard]. */
     key: Any?,
-    help: QueueHelp?,
     choices: List<AboveChoice>,
-    actions: QueueActions,
-    names: QueueNames,
     menu: AboveMenu,
     modifier: Modifier = Modifier,
 ) {
     val lift by animateFloatAsState(if (isHeld) 1f else 0f, tween(FOLD))
-    val page = rememberRowMenu(menu, choices)
-    val haptics = LocalHapticFeedback.current
-    val hasMenu by rememberUpdatedState(choices.isNotEmpty())
-    val button = @Composable { if (help != null) LineButton(stringResource(help.word), { actions.help(help, row) }) }
+    val page = rememberMessageMenu(menu, row, choices, inList = true, issue = issue)
     val color = if (menu.page === page) ZerosColors.border2 else Color.Transparent
     if (isHeld) KeepsItsPlace()
-
-    Column(modifier.fillMaxWidth().lifted(lift).background(color)) {
-        Row(Modifier.heightIn(min = 44.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            // A finger gets more of the row than the dots take.
-            Box(Modifier.width(35.dp).zIndex(1f).wrapContentWidth(Alignment.Start, unbounded = true)) {
-                val hold = if (onGrip == null) Modifier else Modifier.pointerInput(row.message.id) { onGrip() }
-                Box(Modifier.size(48.dp, 44.dp).then(hold).padding(start = 12.dp), Alignment.CenterStart) {
-                    if (onGrip != null) {
-                        Icon(painterResource(R.drawable.ic_above_grip), null, Modifier.size(15.dp), ZerosColors.fg3)
-                    }
-                }
-            }
-            Column(
-                Modifier
-                    .weight(1f)
-                    .pointerInput(menu, page) {
-                        detectTapGestures(
-                            onLongPress = {
-                                if (hasMenu) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    menu.page = page
-                                }
-                            },
-                        )
-                    }.semantics(mergeDescendants = true) {
-                        stateDescription = place
-                        customActions = steps
-                    }.padding(top = 6.dp, end = 8.dp, bottom = 6.dp),
-            ) {
-                Text(
-                    row.message.content.words(),
-                    color = ZerosColors.fg1,
-                    overflow = TextOverflow.Ellipsis,
-                    maxLines = 1,
-                    style = ZerosType.text,
-                )
-                if (row.reason.isWrong || row.reason == WaitReason.Editing) {
-                    Text(
-                        row.reason.words(names),
-                        color = if (row.reason.isWrong) ZerosColors.redText else ZerosColors.fg3,
-                        style = AboveType.note,
-                    )
-                }
-            }
+    val hold = if (onHold == null) Modifier else Modifier.pointerInput(row.message.id) { onHold() }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .lifted(lift)
+            .background(color)
+            .heightIn(min = 44.dp)
+            .then(hold)
+            .padding(end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            row.message.content
+                .words()
+                .withShortWords(),
+            Modifier
+                .weight(1f)
+                .padding(start = 46.dp, top = 6.dp, end = 8.dp, bottom = 6.dp)
+                .semantics {
+                    stateDescription = if (issue == null) place else "$place, $issue"
+                    customActions = steps
+                },
+            color = ZerosColors.fg1,
+            overflow = TextOverflow.Ellipsis,
+            maxLines = 1,
+            style = ZerosType.text,
+        )
+        if (choices.isNotEmpty()) {
             StillGuard(key) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (row.canSendNow) {
-                        PlainIconButton(
-                            R.drawable.ic_above_send_now,
-                            stringResource(R.string.above_queue_send_now),
-                            { actions.sendNow(row.message.id) },
-                            width = 40.dp,
-                            size = 18.dp,
-                        )
-                    }
-                    if (!isLargeType()) button()
-                    if (choices.isNotEmpty()) {
-                        PlainIconButton(
-                            R.drawable.ic_above_more,
-                            page.name,
-                            { menu.page = page },
-                            Modifier.opens(menu, page, UnderDots),
-                            size = 18.dp,
-                        )
-                    }
-                }
+                PlainIconButton(
+                    R.drawable.ic_above_more,
+                    page.name,
+                    { menu.page = page },
+                    Modifier.opens(menu, page, UnderDots),
+                    size = 18.dp,
+                    color = if (issue != null) ZerosColors.redText else ZerosColors.fg2,
+                )
             }
         }
-        if (isLargeType() && help != null) Box(Modifier.padding(start = 35.dp, bottom = 8.dp)) { button() }
     }
 }
 
@@ -285,48 +230,37 @@ private fun KeepsItsPlace() {
     }
 }
 
-/** It opens at the dots of its own row, and not above the whole card, which can be half of the screen. */
+/** Keep callbacks current, but never put a different message or action under an open menu. */
 @Composable
-private fun rememberRowMenu(
+internal fun rememberMessageMenu(
     menu: AboveMenu,
+    row: QueueRow,
     choices: List<AboveChoice>,
+    inList: Boolean = false,
+    issue: String? = null,
 ): MenuPage {
     val name = stringResource(R.string.above_queue_more)
-    val shown = rememberUpdatedState(choices)
-    val page = remember(name) { MenuPage(name, shown, ZerosMenuAnchor(MENU_GAP)) }
-    DisposableEffect(menu, page) { onDispose { if (menu.page === page) menu.page = null } }
-    return page
-}
-
-/** The dots lift their row when they are held for a moment, or as soon as they are drawn up or down. */
-private suspend fun PointerInputScope.detectLift(
-    onLift: () -> Unit,
-    onDrag: (Float) -> Unit,
-    onDrop: () -> Unit,
-    onCancel: () -> Unit,
-) {
-    awaitEachGesture {
-        val down = awaitFirstDown()
-        var way = 0f
-        val lifted =
-            try {
-                withTimeout(viewConfiguration.longPressTimeoutMillis) {
-                    awaitVerticalTouchSlopOrCancellation(down.id) { change, beyond ->
-                        change.consume()
-                        way = beyond
-                    }
+    // In a long list the menu opens at the dots of its own row, not above the whole card.
+    val anchor =
+        if (inList) {
+            remember { ZerosMenuAnchor(MENU_GAP) }
+        } else {
+            LocalCardAnchor.current ?: remember { ZerosMenuAnchor() }
+        }
+    return key(row.message.id, row.message.content, choices.map { it.text }, issue) {
+        val shown = rememberUpdatedState(choices)
+        // Some problems have no recovery action to carry their explanation.
+        val heading = issue?.takeUnless { reason -> choices.any { it.note == reason } }
+        val page = remember(name, anchor) { MenuPage(name, shown, anchor, heading, isQueue = true) }
+        DisposableEffect(menu, page) {
+            onDispose {
+                if (menu.page === page) {
+                    menu.page = null
+                    menu.interrupted = true
                 }
-            } catch (_: PointerEventTimeoutCancellationException) {
-                down
-            } ?: return@awaitEachGesture
-        onLift()
-        onDrag(way)
-        val isDropped =
-            verticalDrag(lifted.id) {
-                onDrag(it.positionChange().y)
-                it.consume()
             }
-        if (isDropped) onDrop() else onCancel()
+        }
+        page
     }
 }
 
