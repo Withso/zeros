@@ -238,8 +238,8 @@ class ScreenFlowTest : AboveFlow() {
         val row = text("Run the tests").fetchSemanticsNode()
         val density = row.layoutInfo.density
         val y = row.boundsInRoot.center.y
-        val left = row.boundsInRoot.left.toInt() - with(density) { 35.dp.roundToPx() }
-        val finger = Offset(row.boundsInRoot.left - with(density) { 16.dp.toPx() }, y)
+        val left = row.boundsInRoot.left.toInt() - with(density) { 46.dp.roundToPx() }
+        val finger = Offset(row.boundsInRoot.center.x, y)
         val screen = compose.onAllNodes(isRoot())[0]
         compose.mainClock.autoAdvance = false
         try {

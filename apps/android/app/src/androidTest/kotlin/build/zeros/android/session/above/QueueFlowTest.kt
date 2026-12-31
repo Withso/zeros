@@ -60,7 +60,7 @@ class QueueFlowTest : AboveFlow() {
         send("Original")
         app.closeKeyboard()
         waitFor(hasText("Waiting for the workspace"))
-        press("More for this message")
+        holdWaitingMessage()
         press("Edit")
         waitFor(hasText("Editing queued message"))
         field.performTextReplacement("Replacement")
@@ -225,7 +225,7 @@ class QueueFlowTest : AboveFlow() {
         send("First")
         send("Next")
         app.closeKeyboard()
-        waitFor(hasText("2 queued messages"))
+        waitFor(row("Next"))
         compose.runOnIdle { app.cloud.isOnline = true }
         app.waitUntil { prompts.size == 1 }
         waitFor(hasText("Waiting for the workspace"))
@@ -313,7 +313,7 @@ class QueueFlowTest : AboveFlow() {
         }
         send("Second")
         app.closeKeyboard()
-        press("More for this message")
+        holdWaitingMessage()
         press("Delete")
         press("Undo")
         waitFor(row("Second"))
@@ -326,7 +326,8 @@ class QueueFlowTest : AboveFlow() {
         press("2 queued messages")
         waitFor(row("Third"))
         compose.mainClock.advanceTimeBy(600)
-        pressIn("Third", "Send now")
+        pressIn("Third", "More for this message")
+        press("Send now")
         app.waitUntil { prompts.size == 2 }
         assertEquals(listOf("First", "Third"), said)
         assertEquals(true, prompts.last().isSteer)
