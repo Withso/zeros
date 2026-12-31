@@ -8,8 +8,10 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -355,14 +357,39 @@ class ChatFlowTest {
 
     @Test
     fun aStepThatFailedSaysWhy() {
-        open(SampleMessages.failing("pnpm lint", "Run the lint check", "waiting was never used"))
-        waitFor("Ran 1 command (1 failed)")
-        text("Ran 1 command (1 failed)").performClick()
-        waitFor("Ran the lint check")
-        text("Ran the lint check").performClick()
-        waitFor("waiting was never used")
-        text("Error").assertIsDisplayed()
+        open(failedLint())
+        val summary = "Edited 5 files (1 failed)"
+        waitFor(summary)
+        compose.onNode(hasText(summary) and hasText("+149 −105")).assertIsDisplayed().performClick()
+        waitFor("ActivityLead.swift")
+        compose.onNodeWithContentDescription("Show more").performSemanticsAction(SemanticsActions.Expand)
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Ran the lint check"))
+        checkFailedLint(summary)
         save("035-flow")
+    }
+
+    @Test
+    fun aStepThatFailedWithoutFileChangesKeepsTheCommandCount() {
+        open(SampleMessages.person("Check the code"), failedLint())
+        val summary = "Ran 1 command (1 failed)"
+        waitFor(summary)
+        text(summary).assertIsDisplayed().performClick()
+        checkFailedLint(summary)
+        save("failed-command")
+    }
+
+    private fun failedLint() = SampleMessages.failing("pnpm lint", "Run the lint check", "waiting was never used")
+
+    private fun checkFailedLint(summary: String) {
+        waitFor("Ran the lint check")
+        compose.onNode(hasText(summary) and isHeading()).assertIsDisplayed()
+        val step = hasText("Ran the lint check") and hasContentDescription("Failed")
+        compose.onNode(step).assertIsDisplayed().performClick()
+        waitFor("waiting was never used")
+        text("pnpm lint").assertIsDisplayed()
+        text("Error").assertIsDisplayed()
+        text("waiting was never used").assertIsDisplayed()
+        text("exit 1").assertIsDisplayed()
     }
 
     @Test
