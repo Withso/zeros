@@ -923,6 +923,21 @@ export function finishWorkspaceLifecycle(
   tx();
 }
 
+/** How many starts could not finish this operation. */
+export function workspaceRecoveryFailures(entry: WorkspaceLifecycleJournal): number {
+  const failures = entry.payload.recoveryFailures;
+  return typeof failures === "number" && Number.isSafeInteger(failures) && failures > 0 ? failures : 0;
+}
+
+/** Keeps that number with the operation's payload, which earlier versions carry along unread. */
+export function setWorkspaceRecoveryFailures(workspaceId: string, recoveryFailures: number): void {
+  const entry = getWorkspaceLifecycle(workspaceId);
+  if (!entry) return;
+  open()
+    .prepare(`UPDATE workspace_lifecycle_journal SET payload_json = ? WHERE workspace_id = ?`)
+    .run(JSON.stringify({ ...entry.payload, recoveryFailures }), workspaceId);
+}
+
 /** Used only when no destructive step occurred and abandoning the intent is
  * therefore safe (for example, snapshot creation succeeded but journaling did
  * not). */
