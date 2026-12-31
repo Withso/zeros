@@ -25,6 +25,86 @@ struct NewSessionDraftTests {
         return try #require(list.repositories)
     }
 
+    enum DuringFinish: CaseIterable, Sendable { case unchanged, chooseProject, changeBranch, lostAccess, sent }
+
+    @Test(arguments: DuringFinish.allCases)
+    func dictationFinishesAfterClose(_ change: DuringFinish) async throws {
+        let scope = try await launch()
+        let draft = scope.newWorkspace
+        let project = try projects(scope)[0]
+        if change != .chooseProject { draft.choose(project) }
+        let screen = UUID()
+        draft.presenting = screen
+        draft.text = "reply here."
+        draft.selection = NSRange(location: 10, length: 0)
+        let engine = VoiceInputTests.ScriptedEngine()
+        let voice = VoiceInput { engine }
+        await voice.start()
+        engine.onEvent?(.words("Yes", isFinal: false))
+        engine.settlesOnFinish = "Yes"
+
+        // The finish cannot resume on the main actor until we yield it below.
+        let finish = try #require(draft.finishDictation(voice, on: screen, in: scope))
+        #expect(voice.phase == .finishing)
+        #expect(draft.finishDictation(voice, on: screen, in: scope) == nil)
+        draft.presenting = nil
+        let selected = NSRange(location: 4, length: 5)
+        switch change {
+        case .unchanged: break
+        case .chooseProject, .changeBranch:
+            draft.presenting = UUID()
+            draft.text = "new words"
+            draft.selection = selected
+            if change == .chooseProject { draft.choose(project) }
+            else { draft.branch = "release/2.0" }
+        case .lostAccess:
+            scope.organization = { nil }
+        case .sent:
+            try #require(draft.send(in: scope))
+            draft.text = "next draft"
+        }
+        await finish.value
+        switch change {
+        case .unchanged:
+            #expect(draft.text == "reply here yes.")
+            #expect(draft.selection == NSRange(location: 14, length: 0))
+        case .chooseProject, .changeBranch:
+            #expect(draft.text == "new words yes")
+            #expect(draft.selection == selected)
+            #expect(draft.repository?.id == project.id)
+            if change == .changeBranch { #expect(draft.branch == "release/2.0") }
+        case .lostAccess:
+            #expect(draft.text == "reply here.")
+        case .sent:
+            #expect(draft.text == "next draft")
+            _ = await draft.attempt?.value
+        }
+    }
+
+    @Test func closeDuringVoiceBarFinishKeepsOneInsertion() async throws {
+        let scope = try await launch()
+        let draft = scope.newWorkspace
+        let screen = UUID()
+        draft.presenting = screen
+        draft.text = "reply here."
+        draft.selection = NSRange(location: 10, length: 0)
+        let engine = VoiceInputTests.ScriptedEngine()
+        let voice = VoiceInput { engine }
+        await voice.start()
+        engine.holdsFinish = true
+        engine.settlesOnFinish = "Yes"
+        let keep = draft.dictationInsertion(on: screen, in: scope)
+        let tick = Task { keep(await voice.finish()) }
+        while engine.held == nil { await Task.yield() }
+        #expect(draft.finishDictation(voice, on: screen, in: scope) == nil)
+        draft.presenting = nil
+        engine.release()
+        await tick.value
+        #expect(draft.text == "reply here yes.")
+        #expect(draft.selection == NSRange(location: 14, length: 0))
+        #expect(draft.pending == nil)
+    }
+
     @Test func staleRestoreKeepsNewEditsAndFiles() async throws {
         let scope = try await launch()
         let rows = try projects(scope)

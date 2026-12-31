@@ -51,6 +51,66 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(app.buttons["create-workspace"].isEnabled)
     }
 
+    @MainActor private func prepareDictation(_ app: XCUIApplication, entry: XCUIElement) throws -> XCUIElement {
+        chooseProject(app)
+        app.buttons["add-attachment"].tap()
+        app.buttons["Photos"].tap()
+        let tile = app.descendants(matching: .any)["attachment"].firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        entry.tap()
+        entry.typeText("reply.")
+        XCTAssertEqual(entry.value as? String, "reply.")
+
+        func selection() throws -> NSRange {
+            let measure = app.buttons["new-session-measure"]
+            let previous = measure.label
+            measure.tap()
+            let reading = measure.label
+            guard reading != previous else { throw Failure.invalidMeasurement }
+            let range = reading.split(separator: " ").prefix(2).compactMap { Int($0) }
+            guard range.count == 2 else { throw Failure.invalidMeasurement }
+            return NSRange(location: range[0], length: range[1])
+        }
+
+        // The simulator can consume the first hardware key to switch keyboards.
+        var caret = try selection()
+        for _ in 0..<4 {
+            guard caret == NSRange(location: 6, length: 0) else { break }
+            app.typeKey(.leftArrow, modifierFlags: [])
+            caret = try selection()
+        }
+        guard caret == NSRange(location: 5, length: 0) else {
+            XCTFail("Expected the caret before the period, got \(caret)")
+            throw Failure.invalidMeasurement
+        }
+        entry.typeText(" here")
+        XCTAssertEqual(entry.value as? String, "reply here.")
+        XCTAssertEqual(try selection(), NSRange(location: 10, length: 0))
+        XCTAssertEqual(tile.value as? String, "Photo")
+        return tile
+    }
+
+    @MainActor func testClosingWhileDictatingKeepsThePreviewAndPhoto() throws {
+        let app = home(["-fixture-voice", "-fixture-new-attachments", "-fixture-new-typing"])
+        let entry = open(app)
+        let tile = try prepareDictation(app, entry: entry)
+        app.buttons["voice"].tap()
+        let speech = app.descendants(matching: .any)["voice-transcript"].firstMatch
+        let phrase = "Yes, switch them, and make the timing match the desktop"
+        let preview = "reply here yes, switch them, and make the timing match the desktop."
+        XCTAssertTrue(speech.waitForExistence(timeout: 5))
+        XCTAssertTrue(speech.wait(for: \.label, toEqual: phrase, timeout: 8))
+        XCTAssertTrue(app.buttons["voice-done"].isHittable)
+        close(app)
+        let saved = app.buttons.matching(NSPredicate(format: "label == %@ AND value == %@", "New Workspace", preview))
+        XCTAssertTrue(saved.firstMatch.waitForExistence(timeout: 5))
+        try checkEditor(app, open(app), preview)
+        XCTAssertTrue(tile.exists)
+        XCTAssertEqual(tile.value as? String, "Photo")
+        XCTAssertFalse(app.buttons["voice-cancel"].exists)
+    }
+
     @MainActor private func chooseProject(_ app: XCUIApplication) {
         app.buttons["repository-chip"].tap()
         let project = app.buttons["repo-example/project"]
