@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { hydrateShellPath } from "../shell-path";
+import { hydrateShellPath, loginShellRefresh, loginShellVariables } from "../shell-path";
 
 const directories: string[] = [];
 beforeEach(() => {
@@ -60,6 +60,81 @@ describe.skipIf(process.platform === "win32")(
     const printPath = (value: string) =>
       `printf '_SHELL_ENV_DELIMITER_\\033[32mHOME=/h\\033[0m\\nPATH=${value}\\033(B\\n_SHELL_ENV_DELIMITER_'`;
 
+    it("starts with only this shell's saved folders, then publishes fresh folders and variables together", async () => {
+      const shell = fakeShell(`printf '_SHELL_ENV_DELIMITER_PATH=/previous:/usr/bin\\nTOOL_REGION=private\\n_SHELL_ENV_DELIMITER_'`);
+      const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-path-cache-"));
+      directories.push(cacheDir);
+      const env = { PATH: "/usr/bin" };
+      const options = { development: false, env, shells: [shell], cacheDir };
+      await hydrateShellPath(options);
+      expect(env.PATH).toBe("/previous:/usr/bin");
+      const [file] = fs.readdirSync(cacheDir);
+      expect(JSON.parse(fs.readFileSync(path.join(cacheDir, file!), "utf8"))).toEqual(["/previous", "/usr/bin"]);
+
+      env.PATH = "/usr/bin";
+      const next = fakeShell(printPath("/different"));
+      await hydrateShellPath({ ...options, shells: [next] });
+      expect(env.PATH).toBe("/different");
+
+      env.PATH = "/usr/bin";
+      fs.writeFileSync(shell, `#!/bin/sh\nprintf '_SHELL_ENV_DELIMITER_PATH=/new:%s\\nTOOL_REGION=fresh\\n_SHELL_ENV_DELIMITER_' "$PATH"\n`);
+      await hydrateShellPath(options);
+      expect(env.PATH).toBe("/previous:/usr/bin");
+      expect(await loginShellRefresh()).toEqual({ path: "/new:/usr/bin", variables: { TOOL_REGION: "fresh" }, confirmed: true });
+      expect(env.PATH).toBe("/new:/usr/bin");
+    });
+
+    it("keeps the Mac user's inherited certificate setting before and after a cached launch refresh", async () => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+      const shell = fakeShell(printPath("/usr/bin"));
+      const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-path-cache-"));
+      directories.push(cacheDir);
+      const env = { PATH: "/usr/bin", NODE_USE_SYSTEM_CA: "0" };
+      const options = { development: false, env, shells: [shell], cacheDir };
+      await hydrateShellPath(options);
+      await hydrateShellPath(options);
+      const initial = loginShellVariables();
+      const refreshed = await loginShellRefresh();
+      expect(refreshed?.variables.NODE_USE_SYSTEM_CA).toBe("0");
+      expect(initial.NODE_USE_SYSTEM_CA).toBe("0");
+    });
+
+    it("saves and updates only absolute folders from a mixed PATH without changing the live answer", async () => {
+      const shell = fakeShell(printPath("~/bin:/first:/usr/bin:"));
+      const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-path-cache-"));
+      directories.push(cacheDir);
+      const env = { PATH: "/usr/bin" };
+      const options = { development: false, env, shells: [shell], cacheDir };
+      await hydrateShellPath(options);
+      expect(env.PATH).toBe("~/bin:/first:/usr/bin:");
+      const [file] = fs.readdirSync(cacheDir);
+      expect(file).toBeDefined();
+      const saved = () => JSON.parse(fs.readFileSync(path.join(cacheDir, file!), "utf8"));
+      expect(saved()).toEqual(["/first", "/usr/bin"]);
+
+      const fresh = "/new:./bin::/usr/bin:";
+      fs.writeFileSync(shell, `#!/bin/sh\n${printPath(fresh)}\n`);
+      await hydrateShellPath(options);
+      expect(env.PATH).toBe("/first:/usr/bin");
+      expect(await loginShellRefresh()).toMatchObject({ path: fresh, confirmed: true });
+      expect(saved()).toEqual(["/new", "/usr/bin"]);
+    });
+
+    it("retains the last good folders after a timeout and never confirms a fallback", async () => {
+      const shell = fakeShell(printPath("/good:/usr/bin"));
+      const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-path-cache-"));
+      directories.push(cacheDir);
+      const options = { cacheDir, development: false, env: { PATH: "/usr/bin" }, shells: [shell, fakeShell(printPath("/fallback"))] };
+      await hydrateShellPath(options);
+      fs.writeFileSync(shell, "#!/bin/sh\nexec /bin/sleep 30\n");
+      await hydrateShellPath({ ...options, timeoutMs: 150 });
+      expect(await loginShellRefresh()).toMatchObject({ path: "/good:/usr/bin", confirmed: false });
+      expect(options.env.PATH).toBe("/good:/usr/bin");
+      const files = fs.readdirSync(cacheDir);
+      expect(files).toHaveLength(1);
+      expect(JSON.parse(fs.readFileSync(path.join(cacheDir, files[0]!), "utf8"))).toEqual(["/good", "/usr/bin"]);
+    });
+
     it("reads the login shell PATH without blocking the main thread", async () => {
       const env: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
       const shell = fakeShell(`sleep 0.3; ${printPath("/opt/tools/bin:/usr/bin")}`);
@@ -86,7 +161,6 @@ describe.skipIf(process.platform === "win32")(
     );
 
     it("keeps the variables the login shell added, without session or Zeros-owned names", async () => {
-      const { loginShellVariables } = await import("../shell-path");
       const env: NodeJS.ProcessEnv = { PATH: "/usr/bin", HOME: "/app-home" };
       const shell = fakeShell([
         "printf '_SHELL_ENV_DELIMITER_'",

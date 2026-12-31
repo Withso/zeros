@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { basename } from "node:path";
 
 import { ambientAgentEnv, stripEngineAuthorityEnv } from "./config-isolation";
+import { replaceLoginShellEnv } from "../../../env/login-shell-env";
 import { withoutLocalDevelopment } from "../../../env/local-development";
 import {
   pruneLauncherScriptEnv,
@@ -74,6 +75,53 @@ export function configureLoginShellPathRunner(
   configuredRunner = runner;
 }
 
+// A desktop with a saved PATH can serve Files before the shell finishes. Its
+// private control message supplies both layers before any launch copies them.
+let desktopRefresh: { ready: Promise<void>; finish: (error?: Error) => void; expired: boolean } | undefined;
+
+export function beginLoginShellRefresh(): void {
+  if (desktopRefresh && !desktopRefresh.expired) return;
+  let finish!: (error?: Error) => void;
+  // A retained engine can outlive the desktop. Bound a lost delivery by
+  // the three desktop probes' total budget, without launching on stale data.
+  const ready = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(cancelLoginShellRefresh, RESOLVE_TIMEOUT_MS);
+    timer.unref?.();
+    finish = error => {
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve();
+    };
+  });
+  void ready.catch(() => {});
+  desktopRefresh = { ready, finish, expired: false };
+}
+
+export function cancelLoginShellRefresh(): void {
+  if (!desktopRefresh) return;
+  desktopRefresh.expired = true;
+  desktopRefresh.finish(new LoginShellPathUnavailableError());
+}
+
+export function pendingLoginShellRefresh(): Promise<void> | undefined {
+  return desktopRefresh?.ready;
+}
+
+export function applyLoginShellRefresh(data: unknown): void {
+  if (!desktopRefresh || !data || typeof data !== "object") return;
+  const { path, variables, confirmed } = data as Record<string, unknown>;
+  if (typeof path !== "string" || path.includes("\0") || typeof confirmed !== "boolean" ||
+      !variables || typeof variables !== "object" || Array.isArray(variables)) return;
+  replaceLoginShellEnv(variables);
+  if (path) process.env.PATH = path;
+  resetProbeState();
+  if (confirmed && path) {
+    cached = lastConfirmed = path;
+  }
+  desktopRefresh.finish();
+  desktopRefresh = undefined;
+}
+
 export class LoginShellPathUnavailableError extends Error {
   readonly code = "LOGIN_SHELL_PATH_TIMEOUT";
 
@@ -97,6 +145,7 @@ export async function getLoginShellPath(options: {
   refresh?: boolean;
   ifGeneration?: number;
 } = {}): Promise<string> {
+  if (desktopRefresh) await desktopRefresh.ready;
   if (options.refresh && !resolving &&
       (options.ifGeneration === undefined || options.ifGeneration === generation)) {
     cached = null;
@@ -153,6 +202,8 @@ function resetProbeState(): void {
 export function resetLoginShellPathForTests(): void {
   resetProbeState();
   configuredRunner = null;
+  desktopRefresh?.finish();
+  desktopRefresh = undefined;
 }
 
 interface ProbeResult {

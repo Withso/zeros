@@ -17,6 +17,8 @@ import type { AgentAdapter } from "../types";
 import type { PreparedBoundary } from "../containment/types";
 import { testExecutionBoundary } from "./helpers/test-execution-boundary";
 import {
+  applyLoginShellRefresh,
+  beginLoginShellRefresh,
   configureLoginShellPathRunner,
   getLoginShellPath,
   resetLoginShellPathForTests,
@@ -163,6 +165,24 @@ async function registerWorkspace(id: string, organizationId: string | null) {
 }
 
 describe("Local agent executable recovery", () => {
+  it("holds both chats for the fresh shell variables even with an explicit PATH", async () => {
+    const { gateway, starts, options } = fixture(true, async () => {});
+    vi.stubEnv("PATH", process.env.PATH);
+    beginLoginShellRefresh();
+    const first = gateway.newSession("path-test-agent", options);
+    const second = gateway.newSession("path-test-agent", { cwd: root });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(starts).toHaveLength(0);
+    const fresh = `${bin}:/usr/bin:/bin`;
+    applyLoginShellRefresh({ path: fresh, variables: { TOOL_REGION: "new", NODE_OPTIONS: "ignored" }, confirmed: true });
+    await Promise.all([first, second]);
+    expect(starts.map(env => env.PATH).sort()).toEqual([options.env.PATH, fresh].sort());
+    for (const env of starts) {
+      expect(env.TOOL_REGION).toBe("new");
+      expect(env.NODE_OPTIONS).not.toBe("ignored");
+    }
+  });
+
   it.each(["newSession", "loadSession", "forkSession"] as const)(
     "re-probes the real shell/cache once for %s after native spawn ENOENT",
     async (stage) => {

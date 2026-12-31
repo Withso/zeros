@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import * as shell from "../shell-path";
 import { engineRuntimeDir } from "../../src/engine/db/paths";
 
 const home = vi.hoisted(() => ({ dir: "" }));
@@ -24,6 +25,12 @@ require("node:http").createServer((_request, response) => {
 }).listen(Number(argument("--port-start")), "127.0.0.1", function () {
   fs.writeFileSync(fs.readFileSync(dir + "/port-file", "utf8"), JSON.stringify({ pid: process.pid, port: this.address().port, instance }));
   say({ type: "engine.localAuthority", token: "a".repeat(64) });
+});
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { type, data } = JSON.parse(line);
+  if (type === "host.loginShell" && process.env.ZEROS_LOGIN_SHELL_PENDING === "1" &&
+      data.confirmed && data.path === "/fresh" && data.variables.TOOL_REGION === "arrived")
+    fs.writeFileSync(dir + "/received", "yes");
 });
 let sequence = 0, last = "";
 setInterval(() => {
@@ -65,16 +72,22 @@ it.skipIf(process.platform === "win32")("gives a page that loads again the engin
   const ask = (command: typeof getEnginePort) => command({}, {} as Parameters<typeof getEnginePort>[1]);
   try {
     expect(engineAgents()).toBeNull();
+    let release!: () => void;
+    vi.spyOn(shell, "loginShellRefresh").mockReturnValue(new Promise(resolve => {
+      release = () => resolve({ path: "/fresh", variables: { TOOL_REGION: "arrived" }, confirmed: true });
+    }));
     const port = await spawnEngine(project());
     expect(engineAgents()).toBeNull();
     for (let page = 0; page < 3; page++)
       expect(await Promise.all([ask(getEnginePort), ask(getEngineToken), ask(getEngineRoot)])).toEqual([port, "a".repeat(64), project()]);
     expect(readFileSync(join(home.dir, "runs"), "utf8")).toBe("1");
     expect(readFileSync(join(home.dir, "system-ca"), "utf8")).toBe(process.platform === "darwin" ? "1" : "");
+    release();
+    await vi.waitFor(() => expect(readFileSync(join(home.dir, "received"), "utf8")).toBe("yes"));
     writeFileSync(join(home.dir, "turns"), "2");
     await vi.waitFor(() => expect(engineAgents()).toEqual({ count: 2, recent: true }), { timeout: 5_000 });
     writeFileSync(join(home.dir, "turns"), "0");
     await vi.waitFor(() => expect(engineAgents()).toEqual({ count: 0, recent: true }), { timeout: 5_000 });
-  } finally { shutdown(); }
+  } finally { vi.restoreAllMocks(); shutdown(); }
   expect(engineAgents()).toBeNull();
 });

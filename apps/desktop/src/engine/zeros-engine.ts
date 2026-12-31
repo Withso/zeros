@@ -224,8 +224,12 @@ import { readTerminalHistoryResponse } from "./pty/history-http";
 import { disposePtyHost } from "./pty/node-pty-spawn";
 import { disposeCursorHost } from "./agents/adapters/cursor-sdk/host/host-client";
 import {
+  applyLoginShellRefresh,
+  beginLoginShellRefresh,
+  cancelLoginShellRefresh,
   configureLoginShellPathRunner,
   getLoginShellPath,
+  pendingLoginShellRefresh,
 } from "./agents/adapters/shared/login-shell-path";
 import { CommandTerminals, isSyncedFolder, startsCommands } from "./pty/command-terminals";
 import { TerminalRegistry } from "./pty/registry";
@@ -1304,6 +1308,9 @@ export class ZerosEngine {
       },
     });
 
+    if (process.env.ZEROS_LOGIN_SHELL_PENDING === "1") beginLoginShellRefresh();
+    delete process.env.ZEROS_LOGIN_SHELL_PENDING;
+
     // The person's Design style builds run like setup scripts while a Design
     // tab is open. Their outputs are usually ignored by Git, so a finished
     // build announces itself.
@@ -1465,8 +1472,7 @@ export class ZerosEngine {
       this.withDesignTerritoryTransition(targets, mutation),
     );
     this.pty = services.pty;
-    // Defer the probe's process admission until boot settles; warming its cache
-    // keeps the first Setup/Run from paying for a cold probe.
+    // Only engines without a confirmed desktop PATH need a shell probe.
     const loginShellWarmTimer = setTimeout(() => {
       void getLoginShellPath().catch(() => {
         /* probe failures are handled inside the resolver */
@@ -2746,6 +2752,7 @@ export class ZerosEngine {
         const detach = () => {
           if (this.desktopWrite !== write) return;
           this.desktopWrite = undefined;
+          cancelLoginShellRefresh();
           this.desktopAdmission?.abort();
           this.localToken = randomBytes(32).toString("hex");
           this.local.replaceDesktopAuthority(this.localToken, []);
@@ -7733,6 +7740,9 @@ export class ZerosEngine {
     cliBinary?: string;
   }> {
     if (client.kind === "local") {
+      // Git setup turns the inherited PATH into an explicit gateway override.
+      const refresh = pendingLoginShellRefresh();
+      if (refresh) await refresh;
       const agentEnv = msg.env;
       const pathValue = agentEnv?.PATH ?? process.env.PATH ?? "";
       const contextId = msg.workspaceId
@@ -11072,6 +11082,14 @@ export class ZerosEngine {
     if (msg.type === "host.mcp.accountChanged") {
       this.mcpHost.reset();
       void this.retireOrganizationMcp().catch(() => {});
+      return;
+    }
+    if (msg.type === "host.loginShellPending") {
+      beginLoginShellRefresh();
+      return;
+    }
+    if (msg.type === "host.loginShell") {
+      applyLoginShellRefresh(msg.data);
       return;
     }
     if (msg.type === "host.githubToken") {
