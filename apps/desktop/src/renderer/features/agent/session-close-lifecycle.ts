@@ -8,9 +8,9 @@ export interface SessionCloseActivity {
 }
 
 /** These follow-ups wait for the failed turn, so they neither extend its
- * activity nor block its retry. Stop and uncertain delivery stay explicit. */
-export function waitingForLocalRetry(chatId: string, slot?: AgentSessionState): boolean {
-  return !!slot?.queuePaused && slot.queuePauseReason === "turn-failed" &&
+ * activity nor block its retry. Only a person can retry ahead of a reload. */
+export function waitingForLocalRetry(chatId: string, slot?: AgentSessionState, intent?: "manual"): boolean {
+  return !!slot?.queuePaused && (slot.queuePauseReason === "turn-failed" || intent === "manual" && slot.queuePauseReason === "reload") &&
     !isCloudWorkspace(slot.cwd) && !parseCloudScopedId(chatId) &&
     !parseRemoteWorkspaceKey(slot.cwd) && !parseRemoteScopedId(chatId);
 }

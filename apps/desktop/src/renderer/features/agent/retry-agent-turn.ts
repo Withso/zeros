@@ -94,6 +94,7 @@ function ownsRetrySource(
   source: ChatThread,
   prompt: AgentTextMessage,
   generation: number,
+  intent?: "manual",
 ): "idle" | "busy" | false {
   const chat = deps.getChat(source.id);
   const session = deps.sessions.getSession(source.id);
@@ -108,7 +109,7 @@ function ownsRetrySource(
     lastPrompt?.id !== prompt.id
   ) return false;
   const activity = deps.sessions.getCloseActivity(source.id);
-  return !activity.running && (activity.queuedCount === 0 || waitingForLocalRetry(source.id, session)) ? "idle" : "busy";
+  return !activity.running && (activity.queuedCount === 0 || waitingForLocalRetry(source.id, session, intent)) ? "idle" : "busy";
 }
 
 /** Explicit user retry. Keep the failed history and composer draft, reconstruct
@@ -135,7 +136,7 @@ export async function retryAgentTurn(
   if (pending.has(chatId)) return;
   if (request.resumeAs && isCloudWorkspace(source.folder)) return;
   const sourceGeneration = deps.sessions.getSendGeneration(chatId);
-  const ownsSource = () => ownsRetrySource(deps, source, prompt, sourceGeneration) === "idle";
+  const ownsSource = () => ownsRetrySource(deps, source, prompt, sourceGeneration, request.resumeAs ? undefined : "manual") === "idle";
   if (!ownsSource()) return;
   if (isAutoFixNote(prompt)) {
     pending.add(chatId);

@@ -3520,9 +3520,13 @@ function AgentChatBody({
       draft,
     });
   }, [chatId, dispatch, readOnly]);
+  const takeBackFocus = useRef<{ id: string; mayFocus: () => boolean } | null>(null);
   useEffect(() => {
     if (readOnly || !chatId) return;
-    return registerLiveChatDraftRestorer(chatId, (draft, takeBack) => {
+    return registerLiveChatDraftRestorer(chatId, (draft, takeBackId) => {
+      const request = takeBackFocus.current;
+      const mayFocus = request && request.id === takeBackId ? request.mayFocus : null;
+      if (mayFocus) takeBackFocus.current = null;
       // Newer typing owns the editor now. The live draft coordinator also
       // checks its keystroke-fresh mirror, while this final editor read covers
       // imperative content that deliberately paused live persistence. Behind a
@@ -3531,13 +3535,17 @@ function AgentChatBody({
         if (!queueKeysRef.current.restoreDraft(parkedTurnContent(draft))) return false;
       } else {
         const current = serializeComposerState();
-        if (!takeBack && current && !current.isEmpty) return false;
+        if (!takeBackId && current && !current.isEmpty) return false;
         setComposerContent(parkedTurnContent(draft));
+        if (mayFocus && surfaceActiveRef.current) {
+          const { activePage, activeChatId } = useWorkspaceStore.getState();
+          if (activePage === "workspace" && activeChatId === chatId && mayFocus()) focusComposer();
+        }
       }
       composerLiveRef.current = draft;
       return true;
     });
-  }, [chatId, editingQueuedRef, queueKeysRef, serializeComposerState, setComposerContent, readOnly]);
+  }, [chatId, editingQueuedRef, queueKeysRef, serializeComposerState, setComposerContent, focusComposer, readOnly]);
   const { sent: resetFrameDismissal, capture: capturePrDesignFrame } = designFrameContext;
   useEffect(() => {
     if (readOnly || !chatId) return;
@@ -4724,7 +4732,11 @@ function AgentChatBody({
     takeBack: (id) => {
       const parkedId = parkedRowTurnId(id);
       if (queuedMessages.some(row => row.id === id && row.cloudWaiting)) {
-        if (!readOnly && !editingQueuedRef.current) session.takeBackQueued?.(id, true);
+        if (interactive && !editingQueuedRef.current) {
+          // Cloud returns the text after the withdrawal. A later interaction owns the keyboard.
+          takeBackFocus.current = { id, mayFocus: captureDeferredFocus(composerEditor?.view.dom ?? null, { ownSelection: true }) };
+          session.takeBackQueued?.(id, true);
+        }
         return true;
       }
       if (parkedId !== null) editParkedTurn(parkedId);
