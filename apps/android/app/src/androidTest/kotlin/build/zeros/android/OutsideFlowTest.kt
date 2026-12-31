@@ -1,0 +1,554 @@
+package build.zeros.android
+
+import android.content.Intent
+import android.content.pm.ShortcutManager
+import android.net.Uri
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.cloud.SampleAccount
+import build.zeros.android.cloud.SampleApp
+import build.zeros.android.cloud.SampleCreation
+import build.zeros.android.cloud.SampleProject
+import build.zeros.android.cloud.SampleRefusal
+import build.zeros.android.session.composer.ComposerSamples
+import build.zeros.android.session.composer.OtherApp
+import build.zeros.core.create.CreateDraft
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.concurrent.CountDownLatch
+
+@RunWith(AndroidJUnit4::class)
+class OutsideFlowTest {
+    private val compose = createAndroidComposeRule<ComponentActivity>()
+    private val app = SampleApp(compose)
+    private val setup = SampleCreation()
+    private val field get() = compose.onNode(hasSetTextAction())
+    private val send get() = compose.onNodeWithContentDescription("Send")
+    private val placeholder = "Plan, ask, build…"
+
+    @get:Rule
+    val rules: TestRule = RuleChain.outerRule(compose).around(app)
+
+    private fun text(label: String) = compose.onNodeWithText(label)
+
+    private fun start() {
+        setup.install(app.cloud)
+        app.start()
+        app.waitUntil { text(placeholder).isDisplayed() }
+    }
+
+    private fun receive(intent: Intent) {
+        compose.runOnUiThread { app.share.take(intent) }
+        compose.waitForIdle()
+    }
+
+    private fun link(query: String) = receive(Intent(Intent.ACTION_VIEW, Uri.parse("zeros-alpha://create?repo=$query")))
+
+    @Test
+    fun linkUsesTheOrganizationProjectAndWaitsForSend() {
+        setup.projects = listOf(
+            SampleProject("Private", listOf("sample/library"), personal = true),
+            SampleProject("Both", listOf("sample/library", "sample/other")),
+        ) + setup.projects
+        start()
+        link("Sample%2FLibrary&branch=release%2Fnext&prompt=Review+this")
+        text("New session").assertIsDisplayed()
+        app.waitUntil { text("Library · release/next").isDisplayed() }
+        field.assertTextContains("Review this")
+        text("From a link. Read it before you send.").assertIsDisplayed()
+        send.assertIsEnabled()
+        assertTrue(app.cloud.requests.none { it.route.endsWith("/prompt") || it.route.endsWith("/start") })
+    }
+
+    @Test
+    fun anOldIntentCannotOpenTheDraftAgain() {
+        start()
+        val address = Uri.parse("zeros-alpha://create?repo=sample/library&prompt=Read")
+        val link = Intent(Intent.ACTION_VIEW, address)
+        receive(link)
+        ready()
+        compose.onNodeWithContentDescription("Close").performClick()
+        app.waitUntil { text("Read").isDisplayed() }
+        receive(Intent(Intent.ACTION_MAIN))
+        receive(link)
+        receive(Intent(link).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY))
+        text("New session").assertDoesNotExist()
+        text("Read").assertIsDisplayed()
+    }
+
+    @Test
+    fun unknownProjectLeavesTheOnlyProjectUnselected() {
+        start()
+        link("another/book&prompt=Review")
+        text("New session").assertIsDisplayed()
+        app.waitUntil { text("You don’t have the project book.").isDisplayed() }
+        field.assertTextContains("Review")
+        send.assertIsNotEnabled()
+        app.resetPhone()
+        app.waitUntil { text("Review").isDisplayed() }
+        text("Review").performClick()
+        text("Choose project").assertIsDisplayed()
+    }
+
+    @Test
+    fun appendSharedWordsToTheExistingField() {
+        start()
+        text(placeholder).performClick()
+        app.waitUntil { field.isDisplayed() }
+        field.performTextInput("Review ")
+        receive(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "this"))
+        text("New session").performClick()
+        app.waitUntil { text("Library").isDisplayed() }
+        field.assertTextContains("Review this")
+        send.assertIsEnabled()
+    }
+
+    @Test
+    fun firstLauncherActionNeedsNoExistingChats() {
+        start()
+        val manager = compose.activity.getSystemService(ShortcutManager::class.java)
+        app.waitUntil { manager.dynamicShortcuts.any { it.rank == 0 } }
+        val first = manager.dynamicShortcuts.single { it.rank == 0 }
+        assertTrue(first.shortLabel == "New session")
+        receive(requireNotNull(first.intent))
+        text("New session").assertIsDisplayed()
+        app.waitUntil { field.isDisplayed() }
+        send.assertIsNotEnabled()
+    }
+
+    private fun ready() {
+        app.waitUntil {
+            compose.onAllNodes(hasContentDescription("Send") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun share(words: String) {
+        receive(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, words))
+        text("New session").performClick()
+    }
+
+    @Test
+    fun holdTheProjectNameAndPickIt() {
+        val running = app.cloud.running
+        setup.projects += SampleProject("Selected", listOf(running.repository))
+        start()
+        val heading = compose.onNodeWithContentDescription("zeros, 2 workspaces")
+        heading.performTouchInput { longClick(Offset(63.dp.toPx(), center.y)) }
+        text("New session in zeros").performClick()
+        app.waitUntil { text("Selected").isDisplayed() }
+        field.assertIsFocused()
+        send.assertIsNotEnabled()
+    }
+
+    @Test
+    fun aReadOnlyHeadingHasNoStartAction() {
+        app.cloud.running.canWrite = false
+        start()
+        compose
+            .onNodeWithContentDescription("zeros, 2 workspaces")
+            .assert(!SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
+    }
+
+    @Test
+    fun aShareWaitsForStorageAndAnotherOneFollowsItOnlyOnce() {
+        start()
+        val writing = CompletableDeferred<Unit>()
+        app.store.creations.beforeWrite = { writing.await() }
+        share("First")
+        app.waitUntil { field.isDisplayed() }
+        share("Second")
+        val pending = compose.runOnIdle { app.share.pending() }
+        assertEquals(2, pending.size)
+        send.assertIsNotEnabled()
+        writing.complete(Unit)
+        app.waitUntil { app.share.pending().isEmpty() }
+        field.assertTextContains("First\nSecond")
+        app.resetPhone()
+        compose.runOnUiThread { app.share.restore(pending) }
+        app.waitUntil { app.share.pending().isEmpty() }
+        app.waitUntil { text("First Second").isDisplayed() }
+        text("First Second").performClick()
+        app.waitUntil { field.isDisplayed() }
+        field.assertTextContains("First\nSecond")
+    }
+
+    @Test
+    fun aLinkWaitsForThePictureThroughRecreation() {
+        val other = OtherApp(compose.activity.cacheDir)
+        app.resolver = other.resolver
+        val picture = File(ComposerSamples(compose.activity).screenshot)
+        val source = other.offer(picture.readBytes(), "Screenshot.png", "image/png")
+        val restore = StateRestorationTester(compose)
+        val accepted = mutableListOf<CreateDraft>()
+        setup.submit = { _, draft, _ ->
+            accepted.add(draft)
+            null
+        }
+        setup.install(app.cloud)
+        app.start(restore)
+        app.waitUntil { text(placeholder).isDisplayed() }
+        other.gate = CountDownLatch(1)
+        val pending =
+            try {
+                receive(Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, source.uri))
+                text("New session").performClick()
+                app.waitUntil { other.opened.isNotEmpty() && field.isDisplayed() }
+                field.performTextInput("Keep")
+                link("sample/library&branch=next&prompt=Read")
+                restore.emulateSavedInstanceStateRestore()
+                send.assertIsNotEnabled()
+                compose.runOnIdle { app.share.pending() }.also { assertEquals(2, it.size) }
+            } finally {
+                other.gate.countDown()
+            }
+        app.waitUntil { text("Library · next").isDisplayed() }
+        ready()
+        field.assertTextContains("Keep")
+        text("Your words are kept.").assertIsDisplayed()
+        // The picker may read a thumbnail independently of the copy for the field.
+        val reads = other.opened.size
+        compose.runOnUiThread { app.share.restore(pending) }
+        app.waitUntil { app.share.pending().isEmpty() }
+        assertEquals(reads, other.opened.size)
+        send.performClick()
+        app.waitUntil { accepted.isNotEmpty() }
+        val draft = accepted.single()
+        assertEquals(1, draft.field.tiles.size)
+        assertTrue(draft.field.words.text == "Keep")
+    }
+
+    @Test
+    fun pictureAloneIsReadyAndALinkLeavesTheTileInPlace() {
+        val other = OtherApp(compose.activity.cacheDir)
+        app.resolver = other.resolver
+        val picture = File(ComposerSamples(compose.activity).screenshot)
+        val source = other.offer(picture.readBytes(), "Screenshot.png", "image/png")
+        val accepted = mutableListOf<CreateDraft>()
+        setup.submit = { _, draft, _ ->
+            accepted.add(draft)
+            null
+        }
+        start()
+        val intent = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, source.uri)
+        receive(intent)
+        text("New session").performClick()
+        ready()
+        field.assertTextContains("")
+        receive(intent)
+        text("Add a message").assertIsDisplayed()
+        text("Add to a chat").assertDoesNotExist()
+        link("sample/library&branch=next")
+        app.waitUntil { text("Library · next").isDisplayed() }
+        text("From a link. Read it before you send.").assertDoesNotExist()
+        ready()
+        assertTrue(accepted.isEmpty())
+        send.performClick()
+        app.waitUntil { accepted.isNotEmpty() }
+        assertEquals(
+            1,
+            accepted
+                .single()
+                .field.tiles.size,
+        )
+        assertTrue(
+            accepted
+                .single()
+                .field.words.isBlank,
+        )
+    }
+
+    @Test
+    fun editsWhileLookingUpTheProjectSurviveRotationAndLaterLinks() {
+        val reads = CompletableDeferred<Unit>()
+        setup.install(app.cloud)
+        val list = app.cloud.routes.getValue(SampleCreation.PROJECTS)
+        app.cloud.routes[SampleCreation.PROJECTS] = {
+            reads.await()
+            list(it)
+        }
+        val restore = StateRestorationTester(compose)
+        app.start(restore)
+        link("sample/library&prompt=Review")
+        app.waitUntil { field.isDisplayed() }
+        field.performTextInput(" both")
+        send.assertIsNotEnabled()
+        restore.emulateSavedInstanceStateRestore()
+        reads.complete(Unit)
+        ready()
+        field.assertTextContains("Review both")
+        link("sample/library&branch=next&prompt=Replace")
+        app.waitUntil { text("Library · next").isDisplayed() }
+        field.assertTextContains("Review both")
+        text("Your words are kept.").assertIsDisplayed()
+        link("missing/book&prompt=Replace")
+        app.waitUntil { text("You don’t have the project book.").isDisplayed() }
+        text("Your words are kept.").assertDoesNotExist()
+        field.assertTextContains("Review both")
+        send.assertIsNotEnabled()
+    }
+
+    @Test
+    fun onlyAConfirmedListMayReplaceThePreviousChoice() {
+        start()
+        link("sample/library&prompt=Read")
+        ready()
+        val list = app.cloud.routes.getValue(SampleCreation.PROJECTS)
+        app.cloud.routes[SampleCreation.PROJECTS] = { throw SampleRefusal(503, "unavailable") }
+        link("sample/library&branch=next")
+        app.waitUntil { text("Couldn’t load projects.").isDisplayed() }
+        send.assertIsNotEnabled()
+        field.assertTextContains("Read")
+        app.cloud.routes[SampleCreation.PROJECTS] = list
+        text("Try again").performClick()
+        app.waitUntil { text("Library · next").isDisplayed() }
+        ready()
+    }
+
+    @Test
+    fun branchRefusalKeepsTheWordsAndWaitsForAnotherChoice() {
+        app.cloud.routes["POST /v1/cloud-v2/workspaces"] = { throw SampleRefusal(404, "repository_branch_not_found") }
+        start()
+        link("sample/library&branch=gone&prompt=Read")
+        ready()
+        send.performClick()
+        app.waitUntil { text("Branch gone is gone.").isDisplayed() }
+        field.assertTextContains("Read")
+        send.assertIsNotEnabled()
+    }
+
+    @Test
+    fun directShareStillGoesToTheChatAndInvalidLinksLeaveItThere() {
+        val workspace = app.cloud.running
+        val chat = workspace.chats.last()
+        val id = "cloud/${SampleAccount.ORGANIZATION}/${workspace.id}/${chat.id}"
+        start()
+        receive(
+            Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, "Read this")
+                .putExtra(Intent.EXTRA_SHORTCUT_ID, id),
+        )
+        app.waitUntil { field.isDisplayed() }
+        link("sample/library&branch=a..b&prompt=Ignore")
+        link("sample/library&%72epo=other/project")
+        receive(Intent(Intent.ACTION_VIEW, Uri.parse("zeros://create?repo=sample/library")))
+        receive(
+            Intent(Intent.ACTION_VIEW, Uri.parse("zeros-alpha://create?repo=sample/library"))
+                .addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY),
+        )
+        text("New session").assertDoesNotExist()
+        text("zeros · ${chat.title}").assertIsDisplayed()
+        field.assertTextContains("Read this")
+    }
+
+    @Test
+    fun aTargetFromThePreviousOrganizationCannotSwitchBack() {
+        val team = "44444444-4444-4444-8444-444444444444"
+        val response = SampleAccount.me(team)
+        val organizations = response.getValue("organizations").jsonArray
+        val second = JsonObject(organizations.last().jsonObject + ("name" to JsonPrimitive("Team")))
+        app.cloud.routes["GET /v1/me"] = {
+            JsonObject(response + ("organizations" to JsonArray(listOf(organizations.first(), second))))
+        }
+        val route = "GET /v1/cloud-v2/workspaces"
+        val list = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = { request ->
+            val rows = list(request)
+            if (request.query["organizationId"] == team) {
+                JsonObject(rows + ("workspaces" to JsonArray(emptyList())))
+            } else {
+                rows
+            }
+        }
+        start()
+        val pending =
+            compose.runOnIdle {
+                val link = Uri.parse("zeros-alpha://create?repo=sample/library&prompt=Keep")
+                app.share.take(Intent(Intent.ACTION_VIEW, link))
+                app.share.pending()
+            }
+        assertEquals(1, pending.size)
+        app.waitUntil { text("Library").isDisplayed() }
+        compose.onNodeWithContentDescription("Close").performClick()
+        app.waitUntil { text("Keep").isDisplayed() }
+        val workspace = app.cloud.running
+        val id = "cloud/${SampleAccount.ORGANIZATION}/${workspace.id}/${workspace.chats.first().id}"
+        compose.onNodeWithContentDescription("Account and organization").performClick()
+        text("Team").performClick()
+        app.waitUntil { text(placeholder).isDisplayed() }
+        compose.runOnIdle { app.share.restore(pending) }
+        assertTrue(compose.runOnIdle { app.share.pending().isEmpty() })
+        receive(Intent(Intent.ACTION_MAIN).putExtra(Intent.EXTRA_SHORTCUT_ID, id))
+        text(placeholder).assertIsDisplayed()
+        text("Keep").assertDoesNotExist()
+        receive(
+            Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, "Review")
+                .putExtra(Intent.EXTRA_SHORTCUT_ID, id),
+        )
+        app.waitUntil { text("Add to a chat").isDisplayed() }
+        assertEquals(team, (app.home.place.value as build.zeros.core.home.AccountPlace.Inside).organization.id)
+        assertTrue(!app.cloud.isConnected(workspace))
+    }
+
+    @Test
+    fun launcherRanksWorkspacesAndForgetsThemOnSignOut() {
+        start()
+        val manager = compose.activity.getSystemService(ShortcutManager::class.java)
+
+        fun shortcuts() = manager.dynamicShortcuts.sortedBy { it.rank }
+        for (workspace in listOf(app.cloud.asleep, app.cloud.running)) {
+            text(workspace.name).performClick()
+            app.waitUntil { field.isDisplayed() }
+            compose.onNodeWithContentDescription("Back").performClick()
+            app.waitUntil { text(placeholder).isDisplayed() }
+        }
+        app.waitUntil { shortcuts().size == 3 }
+        val latest = app.cloud.running
+        val rows = shortcuts()
+        assertEquals(listOf("New session", latest.name, app.cloud.asleep.name), rows.map { it.shortLabel })
+        assertTrue(rows.first().categories.isNullOrEmpty())
+        assertTrue(rows[1].id.endsWith("/${latest.chats.first().id}"))
+        val shortcut = requireNotNull(rows[1].intent)
+        receive(shortcut)
+        app.waitUntil { text("zeros · ${latest.chats.first().title}").isDisplayed() }
+        compose.onNodeWithContentDescription("Back").performClick()
+        app.waitUntil { text(placeholder).isDisplayed() }
+        latest.canWrite = false
+        app.cloud.change(latest)
+        app.waitUntil { shortcuts().none { it.id == rows[1].id } }
+        receive(Intent(shortcut))
+        text(placeholder).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Account and organization").performClick()
+        text("Settings").performClick()
+        text("Sign out").performClick()
+        app.waitUntil { shortcuts().isEmpty() }
+    }
+
+    @Test
+    fun aProjectThatLosesAccessCannotSend() {
+        start()
+        link("sample/library&prompt=Read")
+        ready()
+        setup.denied = "sample/library"
+        compose.onNodeWithContentDescription("Close").performClick()
+        app.waitUntil { text("Read").isDisplayed() }
+        text("Read").performClick()
+        app.waitUntil { text("You don’t have the project library.").isDisplayed() }
+        send.assertIsNotEnabled()
+        field.assertTextContains("Read")
+    }
+
+    @Test
+    fun aMissingProjectCannotUseAMultiRepositoryMatch() {
+        setup.projects = listOf(SampleProject("Mobile", listOf("sample/library", "sample/web")))
+        start()
+        link("sample/library&prompt=Read")
+        app.waitUntil { text("You don’t have the project library.").isDisplayed() }
+        text("Choose project").assertIsDisplayed()
+        send.assertIsNotEnabled()
+        assertTrue(app.cloud.requests.none { it.route.endsWith("/warm") })
+    }
+
+    @Test
+    fun aStatusHeadingCannotOfferANewSession() {
+        start()
+        compose.onNodeWithContentDescription("Filter workspaces").performClick()
+        text("Group").performClick()
+        text("Status").performClick()
+        compose.pressBack()
+        compose.pressBack()
+        compose.waitForIdle()
+        val headers = SemanticsMatcher.keyIsDefined(SemanticsActions.Collapse)
+        val nodes = compose.onAllNodes(headers).fetchSemanticsNodes()
+        assertTrue(nodes.isNotEmpty())
+        assertTrue(nodes.none { it.config.contains(SemanticsActions.OnLongClick) })
+    }
+
+    @Test
+    fun anIneligibleAccountPublishesNothingAndIgnoresExplicitLaunches() {
+        val response = SampleAccount.me()
+        val first =
+            response
+                .getValue("organizations")
+                .jsonArray
+                .first()
+                .jsonObject
+        val row = JsonObject(first + ("seat" to JsonPrimitive("hold")))
+        app.cloud.routes["GET /v1/me"] = { JsonObject(response + ("organizations" to JsonArray(listOf(row)))) }
+        setup.install(app.cloud)
+        app.start()
+        app.waitUntil { text(app.cloud.running.name).isDisplayed() }
+        link("sample/library&prompt=Read")
+        receive(Intent(Intent.ACTION_MAIN).putExtra(Intent.EXTRA_SHORTCUT_ID, "new-session"))
+        text("New session").assertDoesNotExist()
+        assertTrue(
+            compose.activity
+                .getSystemService(ShortcutManager::class.java)
+                .dynamicShortcuts
+                .isEmpty(),
+        )
+        receive(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Read"))
+        text("Add to a chat").assertIsDisplayed()
+        text("New session").assertDoesNotExist()
+        assertTrue(app.cloud.requests.none { it.route == SampleCreation.PROJECTS })
+    }
+
+    @Test
+    fun unavailableWorkspacesAreNotTargets() {
+        val running = app.cloud.running
+        val asleep = app.cloud.asleep
+        running.fields["placement"] = JsonPrimitive("local")
+        asleep.fields["archivedAt"] = JsonPrimitive("2026-01-01T00:00:00Z")
+        start()
+        for (workspace in listOf(running, asleep, app.cloud.viewOnly)) {
+            val id = "cloud/${SampleAccount.ORGANIZATION}/${workspace.id}/${workspace.chats.first().id}"
+            receive(Intent(Intent.ACTION_MAIN).putExtra(Intent.EXTRA_SHORTCUT_ID, id))
+            text(placeholder).assertIsDisplayed()
+            receive(
+                Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, "Read")
+                    .putExtra(Intent.EXTRA_SHORTCUT_ID, id),
+            )
+            app.waitUntil { text("Add to a chat").isDisplayed() }
+            assertTrue(!app.cloud.isConnected(workspace))
+            compose.onNodeWithContentDescription("Close").performClick()
+        }
+    }
+}
