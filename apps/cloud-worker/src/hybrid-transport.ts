@@ -867,8 +867,6 @@ export class HybridTransport implements Transport {
           return reply;
         })().catch(error => { if (!idle) this.lastBusy = reported; throw error; });
         if (!idle) this.toldIdle = false;
-        // Work began while that word was on its way: it must not stand until the next repeat.
-        else if (!this.idle) this.activityRequested = true;
         if (waiting && reply.waiting === waiting.seq) this.waitingConfirmed = waiting.seq;
         if (this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
         if (reply.prompts) await this.handlers!.frame({ t: "prompts" });
