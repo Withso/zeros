@@ -41,7 +41,7 @@ struct SessionSetupLine: SessionDockCard {
                 TimelineView(.periodic(from: since, by: 1)) { context in
                     let elapsed = Duration.seconds(max(0, context.date.timeIntervalSince(since).rounded(.down)))
                     Text(elapsed, format: .time(pattern: elapsed < .seconds(3_600) ? .minuteSecond : .hourMinuteSecond))
-                        .boardFont(13, design: .monospaced, relativeTo: .footnote).foregroundStyle(ZerosColor.secondary)
+                        .boardFont(15, design: .monospaced).foregroundStyle(ZerosColor.secondary)
                 }
                 .accessibilityHidden(true)
             }

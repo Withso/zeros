@@ -2,6 +2,7 @@ import SwiftUI
 
 nonisolated struct SessionPillRow: Layout {
     let arrow: Bool
+    var endsInStatus = false
     private static let gap: CGFloat = 8
     private static let space: CGFloat = 44 + gap
 
@@ -11,11 +12,15 @@ nonisolated struct SessionPillRow: Layout {
     }
 
     /// Up to two pills. Leave a shorter label intact before sharing the rest.
-    func widths(_ ideal: [CGFloat], in width: CGFloat) -> [CGFloat] {
+    func widths(_ ideal: [CGFloat], in width: CGFloat, shortStatus: CGFloat? = nil) -> [CGFloat] {
         let room = max(0, width - (arrow ? Self.space : 0) - (ideal.count > 1 ? Self.gap : 0))
+        var preferred = ideal
+        if ideal.count == 2, let shortStatus, ideal[0] + ideal[1] > room {
+            preferred[1] = min(ideal[1], shortStatus)
+        }
         let share = room / 2
-        return ideal.enumerated().map { index, natural in
-            let other = ideal.count == 2 ? min(share, ideal[1 - index]) : 0
+        return preferred.enumerated().map { index, natural in
+            let other = preferred.count == 2 ? min(share, preferred[1 - index]) : 0
             return min(natural, room - other)
         }
     }
@@ -24,7 +29,13 @@ nonisolated struct SessionPillRow: Layout {
         let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
         // A second, narrower proposal inside an HStack can switch ViewThatFits to
         // an abbreviation after the stack has already reserved the full label.
-        return zip(ideal, widths(ideal, in: width)).map { natural, available in
+        var offers = widths(ideal, in: width)
+        if endsInStatus, ideal.count == 2, offers[0] < ideal[0], offers[1] < ideal[1] {
+            // ViewThatFits drops both totals together. Give any freed space back to the first label.
+            let short = subviews[1].sizeThatFits(ProposedViewSize(width: offers[1], height: nil)).width
+            offers[0] = widths(ideal, in: width, shortStatus: short)[0]
+        }
+        return zip(ideal, offers).map { natural, available in
             natural <= available ? .unspecified : ProposedViewSize(width: available, height: nil)
         }
     }
@@ -54,7 +65,7 @@ struct SessionPillStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .boardFont(15, weight: .medium)
+            .boardFont(15)
             .foregroundStyle(ZerosColor.ink)
             .lineLimit(size.isAccessibilitySize ? 2 : 1)
             .minimumScaleFactor(0.75)
@@ -65,7 +76,7 @@ struct SessionPillStyle: ButtonStyle {
                 if opaque { Capsule().fill(ZerosColor.surface) }
                 else { Color.clear.glassEffect(.board, in: .capsule) }
             }
-            .frame(minHeight: 44)
+            .padding(.vertical, 2)
             .contentShape(.rect)
             .opacity(configuration.isPressed ? 0.7 : 1)
     }

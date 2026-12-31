@@ -117,7 +117,7 @@ struct SessionDock: View {
                     .geometryGroup()
                     .transition(.sessionCard)
             } else if pills {
-                SessionPillRow(arrow: arrow) {
+                SessionPillRow(arrow: arrow, endsInStatus: plan.items.last?.slot == .pullRequest) {
                     ForEach(plan.items) { item in
                         pill(item.slot)
                     }

@@ -27,11 +27,15 @@ extension FixtureBridge {
         let result: [String: Any]
         switch op {
         case "git.diff" where lines:
-            let files: [[String: Any]] = [
+            var files: [[String: Any]] = [
                 ["path": "notebook.md", "status": "modified", "additions": 100, "deletions": 80],
                 ["path": "tests.md", "status": "modified", "additions": 40, "deletions": 25],
                 ["path": "notes.md", "status": "added", "additions": 9, "deletions": 0],
             ]
+            if FixtureDock.agents {
+                files[0]["additions"] = 94
+                files.append(["path": "summary.md", "status": "added", "additions": 6, "deletions": 0])
+            }
             result = ["hunks": [], "summary": true, "files": files]
         case "git.diff":
             result = ["hunks": [], "summary": true, "files": [["path": "notebook.md", "status": "modified"],

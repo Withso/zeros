@@ -41,26 +41,18 @@ class SessionUploadCase: SessionAsksCase {
     }
 }
 
-/// Whole ways through a session of the example app, whose server takes messages, holds them and stops as the real one
-/// does. How each card and row looks is tested on samples, in the other classes of the session.
-final class SessionFlowTests: SessionUploadCase {
+class SessionLaunchCase: SessionUploadCase {
     private static let organization = "22222222-2222-4222-8222-222222222222"
-    /// The one you may only read.
-    private static let readOnly = "44444444-4444-4444-8444-444444444444"
-    private static let archived = "22222222-aaaa-4222-8222-222222222222"
 
-    override func setUp() { continueAfterFailure = false }
-
-    // MARK: Finding things
-
-    private func link(_ workspace: String) throws -> URL {
+    func link(_ workspace: String) throws -> URL {
         try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/\(Self.organization)/\(workspace)"))
     }
 
     /// Opens a workspace by its link, which leads to one of its chats, and from there the chat you name.
-    @MainActor private func open(_ chat: String? = nil, in workspace: String = own, _ arguments: String...) throws -> XCUIApplication {
+    @MainActor func open(_ chat: String? = nil, in workspace: String = own, _ arguments: String...) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account"] + arguments
+        if arguments.contains("-fixture-change-count") { app.launchEnvironment["FIXTURE_COUNT_RUN"] = UUID().uuidString }
         app.launchForTest()
         app.open(try link(workspace))
         XCTAssertTrue(title(app).waitForExistence(timeout: 20), "The workspace’s chat didn’t open")
@@ -68,12 +60,22 @@ final class SessionFlowTests: SessionUploadCase {
         return app
     }
 
-    @MainActor private func say(_ text: String, _ app: XCUIApplication) {
+    @MainActor func say(_ text: String, _ app: XCUIApplication) {
         // On iOS 27 it says that it isn't in reach, and takes the tap.
         if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
         type(text, into: app.textViews["composer-text"])
         press(app.buttons["composer-send"])
     }
+}
+
+/// Whole ways through a session of the example app, whose server takes messages, holds them and stops as the real one
+/// does. How each card and row looks is tested on samples, in the other classes of the session.
+final class SessionFlowTests: SessionLaunchCase {
+    /// The one you may only read.
+    private static let readOnly = "44444444-4444-4444-8444-444444444444"
+    private static let archived = "22222222-aaaa-4222-8222-222222222222"
+
+    override func setUp() { continueAfterFailure = false }
 
     @MainActor func testRecordedChangesInASleepingChat() throws {
         let app = try open("Planning session", in: Self.own, "-fixture-asleep", "-fixture-recorded-files")
@@ -139,7 +141,13 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertTrue(message(app, request).waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["trouble-act"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["session-pull-request"].exists)
-        if !missingModel { shoot(app, "dock-card", settled: app.buttons["trouble-act"]) }
+        if !missingModel {
+            XCTAssertTrue(words(app, "The agent stopped").waitForExistence(timeout: 5))
+            XCTAssertTrue(words(app, "The agent stopped").label.contains("Something went wrong"))
+            XCTAssertEqual(app.buttons["trouble-act"].label, "Try again")
+            XCTAssertFalse(app.buttons["queue-card"].exists || app.buttons["waiting-messages"].exists)
+            shoot(app, "dock-card", settled: app.buttons["trouble-act"])
+        }
         press(app.buttons["trouble-act"])
         if missingModel { press(app.buttons["Sonnet 5.5"]) }
         goes(app, "trouble-card")

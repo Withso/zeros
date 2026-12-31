@@ -116,6 +116,7 @@ struct SessionPullRequestPill: SessionDockCard {
                     Image(face.icon).font(.system(size: 15)).foregroundStyle(status.tone.color).accessibilityHidden(true)
                 }
                 Text(verbatim: "#\(number) " + status.words)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             } else {
                 Text(verbatim: status.words)
             }

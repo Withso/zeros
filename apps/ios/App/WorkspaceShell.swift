@@ -107,6 +107,18 @@ struct WorkspaceShell: View {
         }
         #if DEBUG
         .task(id: scope.generation) {
+            if scope.recovery is FixtureTransport, FixtureDock.stream || FixtureDock.question {
+                let replies = OpeningReplies.shared
+                await replies.wait(for: 1)
+                guard !Task.isCancelled else { return }
+                scope.apply(.live([FixtureTransport.writableID: ["chat-1": FixtureDock.question ? .waiting : .working]]), visibleChat: reads.visible)
+                if FixtureDock.stream {
+                    await replies.wait(for: 4)
+                    guard !Task.isCancelled else { return }
+                    scope.apply(.live([FixtureTransport.writableID: ["chat-1": .idle]]), visibleChat: reads.visible)
+                }
+                return
+            }
             if FixtureTransport.dockFailure, let server = scope.recovery as? FixtureTransport {
                 await OpeningReplies.shared.wait(for: 1)
                 guard !Task.isCancelled else { return }
@@ -123,7 +135,7 @@ struct WorkspaceShell: View {
             await scope.chats.resumeSaved()
             await scope.shared?.send()
             #if DEBUG
-            if FixtureTrouble.chosen == .reconnecting {
+            if FixtureTrouble.chosen == .reconnecting || FixtureDock.working && scope.recovery is FixtureTransport {
                 scope.chats.setLive([FixtureTransport.writableID: ["chat-1": .working]], workspaceID: { $0 })
             }
             if FixtureTransport.openingNews {

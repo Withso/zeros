@@ -55,7 +55,7 @@ struct SessionWakeLine: SessionDockCard {
                 Text(model.wakeTitle).fixedSize()
                 Text("Wake")
             }
-            .fontWeight(.semibold)
+            .fontWeight(.bold)
         }
         .buttonStyle(SessionPillStyle())
         .accessibilityLabel(model.wakeTitle)

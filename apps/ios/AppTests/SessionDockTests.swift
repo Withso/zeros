@@ -64,6 +64,14 @@ import Testing
         #expect(SessionPillRow(arrow: false).widths([92, 174], in: 320) == [92, 174])
     }
 
+    @Test func bothTotalsGiveWayBeforeTheFirstLabelShrinks() {
+        let row = SessionPillRow(arrow: true)
+        #expect(row.widths([162, 206], in: 360, shortStatus: 137) == [162, 137])
+        #expect(row.widths([162, 206], in: 360, shortStatus: 200) == [150, 150])
+        #expect(row.widths([110, 214], in: 360, shortStatus: 170) == [110, 170])
+        #expect(row.widths([110, 190], in: 360, shortStatus: 120) == [110, 190])
+    }
+
     @Test func arrowOnlyMovesPillsWhenTheyWouldTouch() {
         #expect(SessionPillRow.leading(width: 358, pills: 180, arrow: true) == 89)
         #expect(SessionPillRow.leading(width: 358, pills: 300, arrow: true) == 6)

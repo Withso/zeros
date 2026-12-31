@@ -7,7 +7,7 @@ import ZerosCore
     static let shared = OpeningReplies()
     var reads = 0
     var showedLines = false
-    private var step = 0
+    private(set) var step = 0
     private var waiting: [Int: [CheckedContinuation<Void, Never>]] = [:]
 
     func wait(for event: Int) async {
@@ -27,7 +27,8 @@ struct OpeningControl: View {
 
     var body: some View {
         if FixtureTransport.holdsList || FixtureTransport.openingReconnect || FixtureTransport.openingNews
-            || FixtureTransport.populated || FixtureTransport.openingDeleted || FixtureTransport.dockFailure {
+            || FixtureTransport.populated || FixtureTransport.openingDeleted || FixtureTransport.dockFailure
+            || FixtureDock.stream || FixtureDock.question {
             let replies = OpeningReplies.shared
             Button(action: replies.advance) { Color.clear.frame(width: 32, height: 32).contentShape(Rectangle()) }
                 .buttonStyle(.plain)

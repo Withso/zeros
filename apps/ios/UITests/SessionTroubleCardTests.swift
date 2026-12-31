@@ -39,8 +39,10 @@ final class SessionTroubleCardTests: SessionAsksCase {
     @MainActor func testContinueThenWaitsForTheResetAndSurvivesBackgrounding() {
         let app = open("limit")
         XCTAssertTrue(words(app, "Usage limit reached").waitForExistence(timeout: 5))
-        XCTAssertTrue(words(app, "Works again").exists)
+        XCTAssertTrue(words(app, "Usage limit reached").label.contains("Works again"))
         XCTAssertEqual(app.buttons["trouble-act"].label, "Continue then")
+        XCTAssertFalse(app.buttons["session-pull-request"].exists || app.buttons["queue-card"].exists)
+        shoot(app, "dock-limit-reached", settled: app.buttons["trouble-act"])
         press(app.buttons["trouble-act"])
         XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 5))
         XCTAssertFalse(bubble("Continue", app).exists)
@@ -112,11 +114,13 @@ final class SessionTroubleCardTests: SessionAsksCase {
     }
 
     @MainActor func testThePlanWarningStaysClosedForTheSameCycle() {
-        let app = open("plan")
+        let app = open("plan", "-fixture-dock-working")
         let warning = words(app, "90% of the 5-hour limit used")
         XCTAssertTrue(warning.waitForExistence(timeout: 10))
         XCTAssertFalse(element(app, "trouble-card").exists)
         XCTAssertGreaterThanOrEqual(warning.frame.height, 44)
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["session-pull-request"].exists)
         shoot(app, "dock-limit", settled: warning)
         press(app.buttons["trouble-close"])
         XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
@@ -192,9 +196,13 @@ final class SessionTroubleCardTests: SessionAsksCase {
     }
 
     @MainActor func testTheDismissedToolHintStaysClosedAfterRelaunch() {
-        let app = open("tool")
+        let app = open("tool", "-fixture-dock-working")
         let hint = words(app, "Linear needs you to sign in")
         XCTAssertTrue(hint.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["trouble-act"].label, "Sign in")
+        XCTAssertFalse(app.buttons["session-pull-request"].exists || app.buttons["queue-card"].exists)
+        shoot(app, "dock-tool-sign-in", settled: hint)
         press(app.buttons["trouble-close"])
         XCTAssertTrue(hint.waitForNonExistence(timeout: 5))
         app.terminate()

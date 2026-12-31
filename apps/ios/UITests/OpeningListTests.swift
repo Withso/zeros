@@ -196,6 +196,11 @@ final class OpeningListTests: SessionAsksCase {
     @MainActor func testAnotherFailedSetupStaysAndShowReadsTheLatestAttempt() {
         let app = home("setup")
         let show = app.buttons["setup-show"].firstMatch
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        XCTAssertTrue(words(app, "The setup failed").exists)
+        XCTAssertTrue(show.isHittable && app.buttons["setup-again"].isHittable)
+        XCTAssertFalse(app.buttons["session-pull-request"].exists || app.buttons["session-setup"].exists)
+        shoot(app, "dock-setup-failed", settled: show)
         press(show)
         XCTAssertTrue(app.staticTexts["First attempt failed"].waitForExistence(timeout: 5))
         press(app.navigationBars["Setup"].buttons.firstMatch)
