@@ -55,7 +55,9 @@ public class AboveState(
 
     /** Whether the words in the message field are the answer to [front], so the empty field can ask for them. */
     public fun asksForWords(front: WaitingAsk?): Flow<Boolean> {
-        val draft = drafts.of(front?.ask as? Question ?: return flowOf(false))
+        if (front == null || !front.mayAnswer || front.delivery is Delivery.Answering) return flowOf(false)
+        if (front.ask is Plan) return snapshotFlow { front == seen }
+        val draft = drafts.of(front.ask as? Question ?: return flowOf(false))
         return snapshotFlow {
             front == seen && draft.takesFieldWords &&
                 (draft.isWriting || draft.item.options.isEmpty())
