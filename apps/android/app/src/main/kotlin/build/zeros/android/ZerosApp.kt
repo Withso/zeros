@@ -90,14 +90,7 @@ class ZerosApp : Application() {
                                 { fields(account, home.place, main) },
                             ) { fields ->
                                 if (BuildConfig.NEW_SESSION) {
-                                    NewSessions(
-                                        home,
-                                        fields.composers,
-                                        accounts,
-                                        main,
-                                    ) { creates, draft, withoutSending ->
-                                        creates.submit(draft, withoutSending)
-                                    }
+                                    newSessions(home, fields.composers, accounts, main, delivery, account, accounts)
                                 } else {
                                     null
                                 }

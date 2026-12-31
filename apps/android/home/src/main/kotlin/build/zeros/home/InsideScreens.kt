@@ -63,6 +63,7 @@ internal fun InsideScreens(
     page: Page,
     editor: SessionEditor?,
     home: build.zeros.core.home.OrganizationHome?,
+    onPending: (String) -> Unit,
     onPage: (Page) -> Unit,
     /** Off while a menu or Settings takes Back. */
     takesBack: Boolean,
@@ -122,6 +123,7 @@ internal fun InsideScreens(
                                 takesBack && page == Page.Create,
                                 dictate,
                                 { dictate = false },
+                                onPending,
                             ) {
                                 onPage(Page.Home)
                             }
@@ -140,6 +142,8 @@ internal fun InsideScreens(
                             profile = profile,
                             onViewMenu = onViewMenu,
                             onOpen = open,
+                            creating = editor?.state,
+                            onPending = onPending,
                             draft =
                                 editor
                                     ?.field

@@ -15,6 +15,7 @@ import kotlinx.serialization.json.putJsonObject
 import java.util.UUID
 
 internal class SampleCreates : SavedCreates {
+    var transfer: suspend (AccountKey, CreateDelivery) -> Boolean = { _, _ -> false }
     var beforeWrite: suspend () -> Unit = {}
     var writes = 0
         private set
@@ -35,10 +36,14 @@ internal class SampleCreates : SavedCreates {
         delivery: CreateDelivery?,
     ): Boolean {
         beforeWrite()
+        if (delivery != null) {
+            if (creations(account)[organizationId.lowercase()]?.revision != previous) return false
+            if (!transfer(account, delivery)) return false
+        }
         return synchronized(rows) {
             val data = rows[account].orEmpty()
             val id = organizationId.lowercase()
-            if (data[id]?.revision != previous || delivery != null) return@synchronized false
+            if (data[id]?.revision != previous) return@synchronized false
             rows[account] = data + (id to next)
             writes++
             true

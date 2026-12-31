@@ -135,8 +135,12 @@ private fun Field(
         ) { if (look.tiles.isNotEmpty()) TileRow(look, state, actions) }
         return
     }
+    val onPage =
+        actions is build.zeros.composer.PageField &&
+            (actions !is build.zeros.composer.LocalField || actions.onStop == null)
     val isOpen =
-        actions is build.zeros.composer.PageField || state.isFocused || state.isWanted || state.hasPhotos ||
+        onPage ||
+            state.isFocused || state.isWanted || state.hasPhotos ||
             look.tiles.isNotEmpty() ||
             look.isChanging
     CloseWithTheKeyboard(state, look.photos)

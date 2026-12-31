@@ -153,6 +153,19 @@ public class OrganizationHome internal constructor(
             fields,
             links,
             clock,
+            onCreated = { made ->
+                val chats = rooms.open(made.workspace.id)
+                // The sender can read an empty chat list before the first prompt arrives.
+                val written = fields.unsent.value.keys + senders.unsent.value + made.chat
+                val here = chats.address
+                val waiting =
+                    written.filter {
+                        it.workspace.placement == here.placement &&
+                            it.workspace.organizationId.equals(here.organizationId, ignoreCase = true) &&
+                            it.workspace.workspaceId.equals(here.workspaceId, ignoreCase = true)
+                    }
+                chats.keep(waiting.mapTo(mutableSetOf()) { it.chatId })
+            },
         ).also { creating = it }
 
     public val icons: RepositoryIcons =

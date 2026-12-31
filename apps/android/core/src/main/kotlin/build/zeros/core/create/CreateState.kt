@@ -1,6 +1,7 @@
 package build.zeros.core.create
 
 import build.zeros.core.Workspace
+import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Draft
@@ -85,6 +86,7 @@ public data class CreateState(
     val recent: List<String> = emptyList(),
     internal val refusedKey: String? = null,
     internal val refusedBody: String? = null,
+    internal val owner: AccountKey? = null,
 ) {
     override fun toString(): String = "CreateState(${pending.size} pending)"
 }

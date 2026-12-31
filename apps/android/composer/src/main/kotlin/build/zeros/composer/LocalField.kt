@@ -16,6 +16,7 @@ import build.zeros.composer.voice.DictationState
 import build.zeros.composer.voice.Ears
 import build.zeros.composer.voice.spokenBetween
 import build.zeros.core.composer.AgentChoice
+import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.composer.ConnectedTool
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Pill
@@ -42,15 +43,17 @@ public class LocalField internal constructor(
     public val current: Draft get() = saved.copy(words = state.words.words)
     override var locked: Boolean by mutableStateOf(false)
     private var verifying by mutableStateOf(initial.tiles.isNotEmpty())
+    public var onStop: (() -> Unit)? by mutableStateOf(null)
     public var onSend: () -> Unit = {}
     public var onReload: () -> Unit = {}
 
-    private val target =
-        object : TileDraft {
-            override val now get() = current
+    private val target = LocalTiles({ current }, ::update)
 
-            override fun change(change: (Draft) -> Draft) = update(change(current))
-        }
+    /** Leave room to put these back if the save fails. */
+    public fun reserve(tiles: List<Tile>) {
+        target.reserved = tiles
+    }
+
     private val attachments = Attaching(target, intake, scope)
 
     override val dictation: Dictation =
@@ -131,9 +134,11 @@ public class LocalField internal constructor(
         )
     }
 
+    public val copying: Boolean get() = attachments.importing
+
     public val ready: Boolean
         get() =
-            !locked && !verifying && !attachments.importing &&
+            !locked && !verifying && !attachments.importing && current.tiles.size <= AttachmentPolicy.MAX_COUNT &&
                 current.tiles.none {
                     it.state.isFaulty || it.state == TileState.Failed || (it.content as? TileContent.File)?.place == ""
                 }
@@ -188,7 +193,9 @@ public class LocalField internal constructor(
 
     override fun inserted(): Unit = Unit
 
-    override fun stopAgent(): Unit = Unit
+    override fun stopAgent() {
+        onStop?.invoke()
+    }
 
     override fun stopChanging(): Unit = Unit
 

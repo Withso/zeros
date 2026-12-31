@@ -92,6 +92,7 @@ internal fun NewSessionScreen(
     active: Boolean,
     dictate: Boolean,
     onDictate: () -> Unit,
+    onPending: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val field = editor.field
@@ -156,6 +157,9 @@ internal fun NewSessionScreen(
             if (shown && page.isActive) {
                 onClose()
                 editor.onSubmitted(home, id)
+                if (editor.state?.pending?.containsKey(id) == true || editor.state?.made?.containsKey(id) == true) {
+                    onPending(id)
+                }
             }
         }
     }
@@ -206,13 +210,15 @@ internal fun NewSessionScreen(
                         Line(line, stringResource(R.string.create_another), ::branches)
                     }
 
-                    editor.projects?.projects?.isEmpty() == true -> {
-                        Line(stringResource(R.string.create_first))
+                    else -> {
+                        editor.CreationProblem(organization)
                     }
                 }
             },
             controls = {
-                SettingsButton(field, draft, gone, editor.projects?.projects?.isEmpty() == true) {
+                val pending = editor.state?.pending
+                val canRecover = pending?.values?.any { !it.active } == true
+                SettingsButton(field, draft, gone, !canRecover && editor.projects?.projects?.isEmpty() == true) {
                     if (project != null) {
                         editor.check(home, project)
                         menu = Menu.Settings
@@ -232,6 +238,13 @@ internal fun NewSessionScreen(
                 anchor = if (menu == Menu.Hold) hold else field.modelAnchor,
                 hasChecks = { it == Menu.Project },
             ) { shown ->
+                if (shown == Menu.Settings || (shown == Menu.Project && project == null)) {
+                    UnsentStarts(editor.state) { id ->
+                        menu = null
+                        onClose()
+                        onPending(id)
+                    }
+                }
                 when (shown) {
                     Menu.Settings -> {
                         if (project != null) {
