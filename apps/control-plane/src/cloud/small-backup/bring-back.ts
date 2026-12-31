@@ -1,5 +1,5 @@
-import { lstatSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
-import { appendFile, mkdir, readFile as readText } from "node:fs/promises";
+import { existsSync, lstatSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { appendFile, mkdir, readFile as readText, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { inspectFile, readFile, withParent } from "./files.js";
@@ -17,6 +17,7 @@ type Data = SmallBackup["data"];
 type PrivateFile = { path: string; oid: string; kind: "file" | "link" };
 
 const FOLDER = ".context/recovered/";
+const SETUP = ".git/zeros-setup-required";
 const label = (name: string) => name.replaceAll("/", "-");
 
 // Puts a save onto a machine that was built again, before its worker starts.
@@ -73,7 +74,7 @@ async function checkout(save: SmallBackup, repo: Repository, { root, branch }: R
     }
     if (hidden.length) {
       await keepOutOfGit(run, root);
-      const files = privateFiles(root, label(prefix + tree.name), hidden, save.data, inPlace && main);
+      const files = privateFiles(root, label(prefix + tree.name), hidden, save.data, inPlace && main, existsSync(join(root, SETUP)));
       if (outcome === "same" || files === "beside") outcome = files === "same" ? outcome : files;
     }
     return outcome;
@@ -151,7 +152,11 @@ async function takeBranch(run: Git, root: string, tree: Tree, edits: Edit[], dat
     if (exists) {
       await run(["switch", "--no-guess", "--no-overwrite-ignore", tree.name]);
       await run(["merge", "--ff-only", "--no-overwrite-ignore", tree.head]);
-    } else await run(["switch", "--no-track", "--no-overwrite-ignore", "-c", tree.name, tree.head]);
+    } else {
+      // The worker runs setup for a branch it creates. This one is there before it looks.
+      await writeFile(join(root, SETUP), "");
+      await run(["switch", "--no-track", "--no-overwrite-ignore", "-c", tree.name, tree.head]);
+    }
     await writeEdits(run, root, { ...tree, edits }, data);
   })());
 }
@@ -222,7 +227,7 @@ async function keepOutOfGit(run: Git, root: string) {
   await appendFile(file, `${current && !current.endsWith("\n") ? "\n" : ""}/${FOLDER}\n`);
 }
 
-function privateFiles(root: string, name: string, files: PrivateFile[], data: Data, inPlace: boolean): Outcome {
+function privateFiles(root: string, name: string, files: PrivateFile[], data: Data, inPlace: boolean, setupWaits = false): Outcome {
   let outcome: Outcome = "same";
   const put = (path: string, file: PrivateFile) => {
     const payload = data.get(file.oid);
@@ -234,7 +239,8 @@ function privateFiles(root: string, name: string, files: PrivateFile[], data: Da
     if (inPlace && vacant(root, file.path)) {
       put(file.path, file);
       if (outcome === "same") outcome = "placed";
-      continue;
+      // Setup scripts often write the environment file from an example, so a copy lies beside it.
+      if (!setupWaits || file.path.startsWith(".context/")) continue;
     }
     for (let i = 1; ; i++) {
       check(i < 100);
@@ -242,7 +248,7 @@ function privateFiles(root: string, name: string, files: PrivateFile[], data: Da
       const there = holds(root, path, file, data);
       if (!there && !vacant(root, path)) continue;
       if (!there) put(path, file);
-      outcome = "beside";
+      if (!holds(root, file.path, file, data)) outcome = "beside";
       break;
     }
   }

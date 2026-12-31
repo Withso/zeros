@@ -379,3 +379,21 @@ it("brings a submodule's work back beside it, though its Git folder lies elsewhe
   expect(refs(parent)).toBe(before);
   expect(status(root)).toBe("");
 });
+
+it("asks for setup like a new workspace and keeps a copy of a secret that setup may write over", async () => {
+  const { main, save, fresh, root: base } = await lost();
+  const created = fresh(), pushed = fresh("pushed");
+  git(main, "push", "-q", join(base, "remote"), "work");
+  git(pushed, "fetch", "-q", "origin", "work:refs/remotes/origin/work");
+  git(pushed, "branch", "-q", "--no-track", "work", "refs/remotes/origin/work");
+  for (const root of [created, pushed]) {
+    expect(await bringBack({ latest: save }, plan(root))).toEqual({ placed: 1, beside: 1, failed: 0 });
+    sameFiles(main, root);
+    const waits = root === created;
+    expect(existsSync(join(root, ".git/zeros-setup-required"))).toBe(waits);
+    expect(existsSync(join(root, ".context/recovered/work/.env"))).toBe(waits);
+    expect(existsSync(join(root, ".context/recovered/work/.context"))).toBe(false);
+  }
+  writeFileSync(join(created, ".env"), "SECRET=example");
+  expect(readFileSync(join(created, ".context/recovered/work/.env"), "utf8")).toBe("SECRET=main");
+});
