@@ -577,8 +577,9 @@ final class SessionTimelineTests: SessionCase {
 
     @MainActor func testSwitchesStandAsThinLines() {
         let app = launch("switched-44")
-        wait(text(app, "Now with Sonnet 5.6"), "The other model has no line")
-        for words in ["Switched to Plan", "Switched to Full access"] { XCTAssertTrue(text(app, words).exists, "\(words) is missing") }
+        wait(text(app, "Full access, Sonnet 5.6"), "The two changes should share a line")
+        XCTAssertTrue(text(app, "Switched to Plan").exists)
+        XCTAssertFalse(text(app, "Switched to Full access").exists)
         shoot(app, "session-44-switched")
     }
 
