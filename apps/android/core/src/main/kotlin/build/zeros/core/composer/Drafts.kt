@@ -313,6 +313,12 @@ public class Drafts(
         }
     }
 
+    public suspend fun persisted(chat: ChatAddress): Boolean {
+        settled()
+        val address = chat.lowercase()
+        return written[address] == get(address).lasting
+    }
+
     /** Waits until all is saved. */
     public suspend fun settled() {
         restored()
