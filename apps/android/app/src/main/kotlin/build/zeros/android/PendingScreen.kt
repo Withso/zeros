@@ -89,7 +89,7 @@ internal fun PendingScreen(
             organization.workspaceCapabilities.cloud && !organization.isViewOnly
     DisposableEffect(field, home, canStop, canMove, canSend) {
         field.onSend = {
-            if (canSend && editor.visible && menu == null && !field.state.isCovered) editor.send()
+            if (canSend && editor.visible && menu == null && !field.isCovered) editor.send()
         }
         field.onStop = editor::stop
         field.onReload = { reload++ }
@@ -141,7 +141,7 @@ internal fun PendingScreen(
                 } else {
                     null
                 },
-            isCovered = state.isCovered || menu != null,
+            isCovered = field.isCovered || menu != null,
             notice =
                 when {
                     editor.failed -> {
