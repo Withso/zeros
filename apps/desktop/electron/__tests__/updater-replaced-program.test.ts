@@ -126,7 +126,8 @@ it("still says so when an install fails with the running program on disk", async
   const updater = await offered();
   updater.installStagedUpdate();
   await flush();
-  mocks.handlers.get("error")!(new Error("Squirrel could not read the update"));
+  // The first failure is tried once more.
+  for (let failure = 0; failure < 2; failure++) mocks.handlers.get("error")!(new Error("Squirrel could not read the update"));
   expect(mocks.app.quit).not.toHaveBeenCalled();
   expect(updater.getUpdaterStatus()).toMatchObject({ kind: "error" });
   expect(waiting()).toEqual([]);
