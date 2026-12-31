@@ -170,7 +170,10 @@ class FieldFlowTest {
     fun aSessionGoesOnWithWhatItRanWith() {
         open()
         write("Use the same timing")
-        waitFor(hasText("Opus 5.6 High"))
+        waitFor(hasText("Opus 5.6"))
+        compose.onNodeWithText("Full access").assertDoesNotExist()
+        compose.onNodeWithText("Opus 5.6").performClick()
+        compose.onNodeWithText("Effort, High").assertIsDisplayed()
         compose.onNodeWithText("Full access").assertIsDisplayed()
     }
 
