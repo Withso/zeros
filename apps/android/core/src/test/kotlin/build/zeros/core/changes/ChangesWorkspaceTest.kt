@@ -271,6 +271,9 @@ class ChangesWorkspaceTest {
 
             assertEquals(listOf(Comparison.ThisTurn), changes.state.value.comparisons)
             assertFalse(changes.state.value.opensFiles)
+            changes.openFile(TURN.files.files.single())
+            runCurrent()
+            assertNull(changes.state.value.file)
             assertEquals(emptyList(), phone.asked)
             assertFalse(changes.state.value.offersPullRequest)
         }
@@ -492,7 +495,10 @@ class ChangesWorkspaceTest {
             val phone = phone()
             phone.answer("turns.diff turn.kt", ChangesPhone.patch("@@ -0,0 +1 @@", "+original"))
             val changes = phone.changes()
-            val file = TURN.files.files.single().copy(change = ServerValue.Known(FileChange.Untracked))
+            val file =
+                TURN.files.files
+                    .single()
+                    .copy(change = ServerValue.Known(FileChange.Untracked))
             changes.open(TURN.copy(files = ChangedFiles(listOf(file))))
             changes.openFile(file)
             runCurrent()

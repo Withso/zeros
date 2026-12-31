@@ -380,6 +380,7 @@ public class WorkspaceChanges(
 
     public fun openFile(file: ChangedFile): Unit =
         here {
+            if (!hasGit) return@here
             if (this.file == null) fileTurn = turn.takeIf { comparison == Comparison.ThisTurn }
             this.file = file
             fileFailure = null
