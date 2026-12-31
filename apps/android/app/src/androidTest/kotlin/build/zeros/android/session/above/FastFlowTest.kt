@@ -23,13 +23,13 @@ import java.time.Instant
 
 @RunWith(AndroidJUnit4::class)
 class FastFlowTest : AboveFlow() {
-    private val model get() = compose.onNodeWithText("Opus 5.6 High")
+    private val model get() = compose.onNodeWithText("Opus 5.6")
 
     private fun models() {
         open()
         field.performClick()
         app.keyboard = 281.dp
-        waitFor(hasText("Opus 5.6 High"))
+        waitFor(hasText("Opus 5.6"))
         model.performClick()
         waitFor(hasText("Sonnet 5.6"))
         compose.mainClock.advanceTimeBy(600)
@@ -65,7 +65,7 @@ class FastFlowTest : AboveFlow() {
         compose.onNodeWithContentDescription("Fast").assertIsDisplayed()
         model.performClick()
         press("Sonnet 5.6")
-        press("Sonnet 5.6 High")
+        press("Sonnet 5.6")
         compose.onNodeWithText("Fast").assertDoesNotExist()
         compose.onNodeWithContentDescription("Fast").assertDoesNotExist()
         compose.pressBack()

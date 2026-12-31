@@ -9,18 +9,22 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import build.zeros.android.Screenshots
+import build.zeros.android.pressBack
 import build.zeros.android.session.composer.FILM
 import build.zeros.android.session.composer.OtherApp
 import build.zeros.android.session.workspace.pictureWithDialogs
+import build.zeros.core.live.LiveState
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -86,9 +90,34 @@ class ShortMenuFlowTest : AboveFlow() {
     }
 
     @Test
+    fun planAndFastLeaveTheModelReadable() {
+        begin()
+        press("Opus 5.6")
+        compose.onNodeWithText("Full access").performScrollTo().performClick()
+        compose.onNodeWithText("Plan, Reads and plans, changes nothing").performScrollTo().performClick()
+        waitFor(hasText("Plan"))
+        press("Opus 5.6")
+        compose.onNodeWithText("Fast").performScrollTo().performClick()
+        compose.pressBack()
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Working) }
+        waitFor(hasContentDescription("Stop the agent"))
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("Fast")).assertIsDisplayed()
+        Screenshots.save(compose.pictureWithDialogs(), "short-plan-fast")
+        for (name in listOf("Opus 5.6", "Plan")) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose
+                .onNodeWithText(name, useUnmergedTree = true)
+                .assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+            assertTrue(name, layouts.single().getLineEnd(0, visibleEnd = true) >= 4)
+        }
+    }
+
+    @Test
     fun modelActionsScrollAboveTheKeyboard() {
         begin()
-        compose.onNodeWithText("Opus 5.6 High").performClick()
-        checkMenu("model", "Claude Code", "Effort")
+        compose.onNodeWithText("Opus 5.6").performClick()
+        checkMenu("model", "Claude Code", "Effort", "Full access")
     }
 }

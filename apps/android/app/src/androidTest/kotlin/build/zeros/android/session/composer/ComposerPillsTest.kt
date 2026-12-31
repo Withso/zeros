@@ -20,7 +20,6 @@ import build.zeros.android.session.composer.ComposerSamples.Companion.lettered
 import build.zeros.android.session.composer.ComposerSamples.Companion.words
 import build.zeros.composer.SendLook
 import build.zeros.core.composer.CommandAct
-import build.zeros.core.composer.CommandTab
 import build.zeros.core.composer.Lettered
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.Sign
@@ -53,10 +52,9 @@ class ComposerPillsTest {
         words: Words,
         sign: Sign,
         list: SuggestionList,
-        tab: CommandTab? = null,
     ) {
         val at = words.text.lastIndexOf(sign.letter)
-        val menu = SuggestionMenu(Typed(sign, words.text.substring(at + 1), at), list, tab)
+        val menu = SuggestionMenu(Typed(sign, words.text.substring(at + 1), at), list)
         screen.write(words, screen.look.copy(send = SendLook.On, list = menu))
     }
 
@@ -113,7 +111,7 @@ class ComposerPillsTest {
         rule.onNodeWithText("The workspace is asleep").assertIsDisplayed()
         rule.onNodeWithText("Start").performClick()
         assertEquals(listOf("load the list", "start the workspace"), screen.actions.done)
-        list(Words("/nothing"), Sign.Slash, SuggestionList.NothingFound, CommandTab.All)
+        list(Words("/nothing"), Sign.Slash, SuggestionList.NothingFound)
         rule.onNodeWithText("No commands match").assertIsDisplayed()
     }
 
@@ -143,12 +141,10 @@ class ComposerPillsTest {
                 command("context", "What fills the model’s memory"),
                 command("compact", "Make room in a long chat", act = CommandAct.Compact),
             ),
-            CommandTab.Commands,
         )
-        rule.onNodeWithText("Commands").assertIsSelected()
+        rule.onNodeWithText("/compact").assertIsSelected()
         screen.save(57)
-        rule.onNodeWithText("Skills").performClick()
-        assertEquals(listOf("show Skills"), screen.actions.done)
+        rule.onNodeWithText("Skills").assertDoesNotExist()
         list(
             Words("/zer"),
             Sign.Slash,
@@ -156,8 +152,8 @@ class ComposerPillsTest {
                 command("zeros-workspaces", "Local and Cloud workspaces", SlashCommand.Kind.Skill, "zer"),
                 command("zeros-ui", "Zeros design system", SlashCommand.Kind.Skill, "zer"),
             ),
-            CommandTab.Skills,
         )
+        rule.onNodeWithText("zeros-ui").assertIsSelected()
         screen.save(58)
     }
 

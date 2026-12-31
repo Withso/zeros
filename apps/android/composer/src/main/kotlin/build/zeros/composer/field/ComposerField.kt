@@ -50,6 +50,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -103,9 +104,11 @@ public fun ComposerField(
     modifier: Modifier = Modifier,
     /** What the names of files belong to: the repository, or the workspace when it has several. */
     home: String = "",
+    /** Replaces the model controls beside Add while keeping the editor and its cursor. */
+    content: (@Composable () -> Unit)? = null,
 ) {
     // Another chat has another cursor.
-    key(state) { Field(look, state, actions, dictation, modifier, home) }
+    key(state) { Field(look, state, actions, dictation, modifier, home, content) }
 }
 
 @Composable
@@ -116,6 +119,7 @@ private fun Field(
     dictation: Dictation,
     modifier: Modifier,
     home: String,
+    content: (@Composable () -> Unit)?,
 ) {
     val microphone = rememberMicrophone(dictation)
     val voice = look.dictation
@@ -155,6 +159,11 @@ private fun Field(
     val isSendAtRest =
         state.words.field.text
             .isNotBlank()
+    val view = LocalView.current
+    val taps = remember(view) { SendTaps(view) }
+    val hasDraft = isSendAtRest || look.tiles.isNotEmpty() || look.send == SendLook.Waits
+    val showMicrophone = look.stop == null || !hasDraft
+    val showSend = look.stop == null || hasDraft
     LaunchedEffect(isOpen) { if (!isOpen) state.isTall = false }
     BackHandler(isTall) { state.isTall = false }
     val shape = RoundedCornerShape(lerp(24.dp, 22.dp, open.value))
@@ -164,7 +173,8 @@ private fun Field(
         isWritten = isWritten,
         hasStop = look.stop != null,
         isSendAtRest = isSendAtRest,
-        onNarrow = { state.isModeInMenu = it },
+        showMicrophone = showMicrophone,
+        showSend = showSend,
         modifier =
             modifier
                 .fillMaxWidth()
@@ -173,6 +183,7 @@ private fun Field(
                 .background(ZerosColors.bg2)
                 .border(1.dp, ZerosColors.composerBorder, shape)
                 .usesWorkspace(LocalWorkspaceSleep.current)
+                .then(taps.observe)
                 .zerosMenuClears(state.plusMenu)
                 .zerosMenuClears(state.agentMenu)
                 .zerosMenuClears(state.modeMenu)
@@ -193,20 +204,33 @@ private fun Field(
                 size = 20.dp,
             )
         },
-        agent = { if (hasRow) AgentButton(look.agent, state) },
-        mode = { if (hasRow && look.agent.choice != null) ModeButton(look.agent, state) },
-        microphone = {
-            ZerosIconButton(
-                icon = R.drawable.ic_composer_mic,
-                label = stringResource(R.string.composer_dictate),
-                onClick = microphone::tap,
-                size = 20.dp,
-            )
+        controls = {
+            if (hasRow) {
+                if (content == null) AgentControls(look.agent, state) else content()
+            }
         },
-        stop = { look.stop?.let { StopButton(it, actions::stopAgent) } },
+        microphone = {
+            if (showMicrophone) {
+                ZerosIconButton(
+                    icon = R.drawable.ic_composer_mic,
+                    label = stringResource(R.string.composer_dictate),
+                    onClick = microphone::tap,
+                    size = 20.dp,
+                )
+            }
+        },
+        stop = {
+            look.stop?.let {
+                StopButton(it, actions::stopAgent, taps.stop)
+            }
+        },
         send = {
-            if (hasRow || isSendAtRest) {
-                SendButton(look.send, look.isChanging && !look.isSentAgain, actions::send)
+            if (showSend && (hasRow || isSendAtRest)) {
+                val saving = look.isChanging && !look.isSentAgain
+                SendButton(look.send, saving) {
+                    if (look.send == SendLook.On && !saving) taps.recordSend()
+                    actions.send()
+                }
             }
         },
     )

@@ -1,6 +1,7 @@
 package build.zeros.android.session.composer
 
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.Text
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -88,8 +89,8 @@ class ComposerFieldTest {
         screen.write()
         field().assertIsFocused()
         button("Send").assertIsNotEnabled()
-        rule.onNodeWithText("Opus 5.6 High").assertExists()
-        rule.onNodeWithText("Full access").assertExists()
+        rule.onNodeWithText("Opus 5.6").assertExists()
+        rule.onNodeWithText("Full access").assertDoesNotExist()
         screen.save(2)
     }
 
@@ -103,6 +104,21 @@ class ComposerFieldTest {
         button("Send").assertIsEnabled().performClick()
         assertEquals(listOf("send"), screen.actions.done)
         screen.save(3)
+    }
+
+    @Test
+    fun replacingTheModelControlsKeepsTheSameDraft() {
+        screen.write(MATCH, on)
+        screen.controls = { Text("Project") }
+        rule.onNodeWithText("Project").assertExists()
+        rule.onNodeWithText("Opus 5.6").assertDoesNotExist()
+        button("Add photos or files").assertExists()
+        field().assertIsFocused().performTextInput(" again")
+        screen.controls = null
+        rule.onNodeWithText("Opus 5.6").assertExists()
+        assertEquals("$MATCH again", screen.state.words.words.text)
+        button("Send").assertIsEnabled().performClick()
+        assertEquals(listOf("send"), screen.actions.done)
     }
 
     @Test
@@ -164,6 +180,7 @@ class ComposerFieldTest {
         assertEquals(listOf("stop", "send"), screen.actions.done)
         screen.look = screen.look.copy(stop = StopLook.Stopping)
         button("Stopping").assertExists()
+        button("Dictate").assertDoesNotExist()
         screen.save("composer-009-stopping")
     }
 
