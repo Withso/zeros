@@ -59,10 +59,14 @@ internal class PendingEditor(
         private set
     var stopping by mutableStateOf(false)
         private set
+    var sending by mutableStateOf(false)
+        private set
     val field =
         composers.localField(initial.field, scope) {
-            changed = it
-            save()
+            if (!sending) {
+                changed = it
+                save()
+            }
         }
 
     private suspend fun useOwner(action: suspend (OrganizationHome, WorkspaceCreates) -> Boolean): Boolean {
@@ -106,7 +110,7 @@ internal class PendingEditor(
     private var saving = false
 
     fun save() {
-        if (saving || field.locked) return
+        if (saving || sending) return
         saving = true
         scope.launch {
             try {
@@ -143,7 +147,7 @@ internal class PendingEditor(
     }
 
     suspend fun refused() {
-        if (field.copying || field.locked || !finish()) return
+        if (field.copying || sending || !finish()) return
         lane.withLock { home?.creates(saved, drafts)?.recoverDraft(id, explicit = false) }
     }
 
@@ -178,40 +182,47 @@ internal class PendingEditor(
         }
     }
 
-    fun send() {
-        val from = home ?: return
-        if (!field.ready) return
+    fun send(from: OrganizationHome) {
+        if (sending || !visible || home !== from || !field.ready) return
         field.flush()
         val frozen = field.current
         if (frozen.isEmpty) return
-        field.locked = true
+        // The writer still owns the tapped draft. The field and picker now belong to the next one.
+        sending = true
+        val empty = Draft(choice = frozen.choice)
+        field.reserve(frozen.tiles)
+        field.restore(empty)
         scope.launch {
+            var accepted = false
             try {
                 lane.withLock {
                     val owner = from.creates(saved, drafts)
-                    if (!flush() || home !== from || field.current != frozen) return@withLock
+                    if (!flush() || home !== from) return@withLock
                     val exact =
                         owner.state.value
                             ?.pending
                             ?.get(id)
                             ?.field
-                    val accepted =
+                    accepted =
                         (exact == frozen && owner.send(id, exact)) ||
-                            sendAfterTransfer(
-                                from,
-                                owner.state.value
-                                    ?.made
-                                    ?.get(id),
-                                frozen,
-                            )
-                    if (accepted) {
-                        committed = Draft(choice = frozen.choice)
-                        if (field.current == frozen) field.restore(committed)
-                    }
+                        sendAfterTransfer(
+                            from,
+                            owner.state.value
+                                ?.made
+                                ?.get(id),
+                            frozen,
+                        )
                     failed = !accepted && owner.storageFailed.value
                 }
             } finally {
-                field.locked = false
+                field.reserve(emptyList())
+                if (accepted) {
+                    committed = empty
+                } else {
+                    field.restore(frozen.withLaterEdits(field.current))
+                }
+                changed = field.current.takeUnless { !failed && it == committed }
+                sending = false
                 if (changed != null) save()
             }
         }
@@ -248,7 +259,7 @@ internal class PendingEditor(
     }
 
     suspend fun finish(): Boolean {
-        snapshotFlow { !field.copying && !field.locked }.first { it }
+        snapshotFlow { !field.copying && !sending }.first { it }
         field.flush()
         return lane.withLock {
             if (!flush()) return@withLock false
@@ -260,6 +271,16 @@ internal class PendingEditor(
     fun close() {
         if (scope.isActive) scope.cancel()
     }
+}
+
+internal fun Draft.withLaterEdits(later: Draft): Draft {
+    val combined =
+        when {
+            later.words.text.isEmpty() -> words
+            words.text.isEmpty() -> later.words
+            else -> EditedWords(words, words.text.length).insert("\n").insert(later.words).words
+        }
+    return copy(words = combined, tiles = tiles + later.tiles)
 }
 
 /** A picker can finish after the real chat has been edited or sent from another window. */

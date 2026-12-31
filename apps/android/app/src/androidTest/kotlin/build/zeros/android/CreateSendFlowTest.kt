@@ -568,6 +568,82 @@ class CreateSendFlowTest {
     }
 
     @Test
+    fun aFileChosenWhileSendingBelongsToTheNextMessage() = editWhileSending(false)
+
+    @Test
+    fun aFailedSendKeepsTheMessageAndTheNewFile() = editWhileSending(true)
+
+    private fun editWhileSending(reject: Boolean) {
+        val source = OtherApp(compose.activity.cacheDir)
+        app.resolver = source.resolver
+        val file = source.offer("Notes".toByteArray(), "notes.txt", "text/plain")
+        setup.windows = FakeWindows(compose.activity).apply { chosen = listOf(file.uri) }
+        open {
+            app.disk = null
+            app.queue = null
+        }
+        val store = app.store.creations
+
+        fun pending() =
+            runBlocking {
+                val row = store.creations(account).getValue(SampleAccount.ORGANIZATION)
+                WireJson
+                    .decodeFromString<CreateState>(row.text)
+                    .pending.values
+                    .single()
+            }
+        send().performClick()
+        await("New workspace")
+        field().performTextInput("Check the tests")
+        ready()
+        app.waitUntil {
+            pending().field.words.text == "Check the tests" && app.cloud.requests.any { it.route == create }
+        }
+        val writing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        store.beforeWrite = {
+            store.beforeWrite = {}
+            writing.complete(Unit)
+            release.await()
+            if (reject) throw IOException()
+        }
+        send().performClick()
+        app.waitUntil { writing.isCompleted }
+        try {
+            field().performTextInput("Read the notes")
+            compose.onNodeWithContentDescription("Add photos or files").performClick()
+            text("Files").performClick()
+            app.waitUntil {
+                compose
+                    .onAllNodes(
+                        hasContentDescription("notes.txt", substring = true),
+                    ).fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+        } finally {
+            release.complete(Unit)
+        }
+        app.waitUntil { pending().field.tiles.size == 1 }
+        ready()
+        val before = pending()
+        assertEquals(if (reject) 1 else 2, before.messages.size)
+        val next = if (reject) "Check the tests\nRead the notes" else "Read the notes"
+        assertEquals(next, before.field.words.text)
+        assertTrue(before.messages.all { it.field.tiles.isEmpty() })
+        send().performClick()
+        app.waitUntil { pending().messages.size > before.messages.size }
+        val sent = pending().messages
+        val expected = if (reject) listOf(words, next) else listOf(words, "Check the tests", next)
+        assertEquals(expected, sent.map { it.field.words.text })
+        assertEquals(
+            1,
+            sent
+                .last()
+                .field.tiles.size,
+        )
+    }
+
+    @Test
     fun followUpSentAsTheWorkspaceStartsGoesToTheSameChat() {
         val route = "GET /v1/cloud-v2/workspaces/{id}/agent-options"
         val read = app.cloud.routes.getValue(route)

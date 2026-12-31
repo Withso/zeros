@@ -85,11 +85,11 @@ internal fun PendingScreen(
     val canMove = item.nothingMade && draftFree
     var menu by remember(item.id, canStop, canMove) { mutableStateOf<Unit?>(null) }
     val canSend =
-        !item.stopped && item.stage != CreateStage.Failed && item.messages.size < SendQueue.LIMIT &&
+        !editor.sending && !item.stopped && item.stage != CreateStage.Failed && item.messages.size < SendQueue.LIMIT &&
             organization.workspaceCapabilities.cloud && !organization.isViewOnly
     DisposableEffect(field, home, canStop, canMove, canSend) {
         field.onSend = {
-            if (canSend && editor.visible && menu == null && !field.isCovered) editor.send()
+            if (canSend && menu == null && !field.isCovered) editor.send(home)
         }
         field.onStop = editor::stop
         field.onReload = { reload++ }
