@@ -20,7 +20,7 @@ final class SessionChangeCountTests: SessionCase {
             let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Planning session'")).firstMatch
             XCTAssertTrue(chat.waitForExistence(timeout: 5))
             chat.tap()
-            let turn = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '1 changed file'")).firstMatch
+            let turn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'work-' AND label BEGINSWITH 'Edited 1 file'")).firstMatch
             XCTAssertTrue(turn.waitForExistence(timeout: 10))
             let count = app.buttons.matching(NSPredicate(format: "identifier == 'session-pull-request' AND label == '3 changed files'")).firstMatch
             if launch == 3 {
