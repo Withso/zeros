@@ -111,10 +111,10 @@ class WholeScreenTest : AboveFlow() {
         val hint = "90% of the 5-hour limit used"
         compose.mainClock.advanceTimeBy(1000)
         compose.onNodeWithText(hint).assertIsDisplayed()
-        save("pill-limit")
+        save("above-007")
         val scale = app.fontScale
         compose.runOnIdle { app.fontScale = 2f }
-        save("pill-limit-large")
+        save("above-007-large")
         compose.runOnIdle { app.fontScale = scale }
         press(hint)
         waitFor(hasText("Claude Max"))

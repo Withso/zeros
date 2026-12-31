@@ -80,7 +80,7 @@ class SessionPillTest {
         open()
         val label = "#412 Checks running"
         app.waitUntil { text(label).isDisplayed() }
-        save("running")
+        save("pill-running")
         text(label).performClick()
         app.waitUntil { text("Workspace status").isDisplayed() }
         compose.pressBack()
@@ -89,11 +89,12 @@ class SessionPillTest {
 
     private val chat = running.chats.first()
 
-    private fun shot(name: String) {
+    private fun shot(vararg names: String) {
         compose.mainClock.advanceTimeBy(600)
         compose.waitForIdle()
         val root = compose.onAllNodes(isRoot())[0]
-        Screenshots.save(root.captureToImage().asAndroidBitmap(), "pill-$name")
+        val picture = root.captureToImage().asAndroidBitmap()
+        for (name in names) Screenshots.save(picture, name)
     }
 
     private fun save(name: String) {
@@ -145,40 +146,40 @@ class SessionPillTest {
     @Test
     fun draft() {
         pull.draft = true
-        review("Draft", "draft")
+        review("Draft", "session-161")
     }
 
     @Test
     fun conflicts() {
         pull.hasConflicts = true
         pull.failOnSimulator()
-        review("Merge conflicts", "conflicts")
+        review("Merge conflicts", "pill-conflicts")
     }
 
     @Test
     fun failedChecks() {
         pull.failOnSimulator()
-        review("Checks failed", "failed")
+        review("Checks failed", "pill-failed")
     }
 
     @Test
     fun ready() {
         pull.becomeReady()
         app.cloud.git.commit(running)
-        review("Ready to merge", "ready")
+        review("Ready to merge", "pill-ready")
     }
 
     @Test
     fun closed() {
         pull.closed = true
-        review("Closed", "closed")
+        review("Closed", "pill-closed")
     }
 
     @Test
     fun merged() {
         pull.merge()
         app.cloud.git.commit(running)
-        review("Merged", "merged")
+        review("Merged", "session-162")
     }
 
     @Test
@@ -198,7 +199,7 @@ class SessionPillTest {
         open()
         app.waitUntil { text("+15").isDisplayed() }
         text("#412 Merged").assertIsDisplayed()
-        expect("−6", "after-merge")
+        expect("−6", "pill-after-merge")
     }
 
     private fun details(
@@ -261,58 +262,58 @@ class SessionPillTest {
     @Test
     fun blocked() {
         details("blocked")
-        review("Blocked", "blocked")
+        review("Blocked", "pill-blocked")
     }
 
     @Test
     fun undecided() {
         details("unknown")
-        review("Open", "open")
+        review("Open", "pill-open")
     }
 
     @Test
     fun approval() {
         details("blocked", waiting = true)
-        review("Checks need approval", "approval")
+        review("Checks need approval", "pill-approval")
     }
 
     @Test
     fun behind() {
         details("behind")
-        review("Behind main", "behind")
+        review("Behind main", "pill-behind")
     }
 
     @Test
     fun longBranch() {
         pull.baseBranch = "release/" + "next-".repeat(25)
         details("behind")
-        review("Behind ${pull.baseBranch}", "long-branch")
+        review("Behind ${pull.baseBranch}", "pill-long-branch")
     }
 
     @Test
     fun cannotMerge() {
         details("unstable")
-        review("Can’t be merged yet", "unstable")
+        review("Can’t be merged yet", "pill-unstable")
     }
 
     @Test
     fun automaticMerge() {
         details("blocked", buildJsonObject { put("autoMerge", buildJsonObject { put("method", "squash") }) })
-        review("Auto-merge on", "automatic")
+        review("Auto-merge on", "pill-automatic")
     }
 
     @Test
     fun automaticMergeWithFailedChecksKeepsItsNameAndDropsCounts() {
         details("blocked", buildJsonObject { put("autoMerge", buildJsonObject { put("method", "squash") }) })
         pull.failOnSimulator()
-        review("Auto-merge on", "automatic-failed")
+        review("Auto-merge on", "pill-automatic-failed")
         text("+149").assertDoesNotExist()
     }
 
     @Test
     fun inQueue() {
         details("blocked", buildJsonObject { put("mergeQueue", buildJsonObject { put("position", 2) }) })
-        review("In merge queue", "merge-queue")
+        review("In merge queue", "pill-merge-queue")
     }
 
     private fun waitingForReview() {
@@ -334,7 +335,7 @@ class SessionPillTest {
         open()
         val label = text("#412 Waiting for review")
         app.waitUntil { label.isDisplayed() }
-        shot("review$suffix")
+        shot("pill-review$suffix")
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(6)
         val button = compose.onNodeWithContentDescription("Go to the newest message")
         button.assertIsDisplayed()
@@ -344,12 +345,12 @@ class SessionPillTest {
         assertTrue(review.right <= target.left)
         assertTrue(review.bottom - review.top >= 47.8.dp && target.bottom - target.top >= 47.8.dp)
         if (suffix.isNotEmpty()) text("+149").assertDoesNotExist()
-        shot("reading$suffix")
+        shot("pill-reading$suffix")
         app.cloud.say(chat, SampleMessages.person("Check the result"), SampleMessages.agent("Done."))
         val arrow = compose.onNodeWithContentDescription("New activity")
         app.waitUntil { arrow.isDisplayed() }
         text("New activity").assertDoesNotExist()
-        shot("news$suffix")
+        shot("pill-news$suffix")
         arrow.performClick()
         app.waitUntil { text("Done.").isDisplayed() }
         arrow.assertDoesNotExist()
@@ -362,7 +363,7 @@ class SessionPillTest {
         other.fail("Build", Duration.ofSeconds(72))
         app.cloud.github.open(running, other)
         open()
-        expect("#413 Checks failed", "several")
+        expect("#413 Checks failed", "pill-several")
         text("#413 Checks failed").performClick()
         app.waitUntil { text("Workspace status").isDisplayed() }
         compose.pressBack()
@@ -424,19 +425,19 @@ class SessionPillTest {
         val after = label.getUnclippedBoundsInRoot()
         assertTrue(after.right <= arrow.getUnclippedBoundsInRoot().left)
         if (suffix.isEmpty()) assertTrue(before.left == after.left)
-        shot("files-reading$suffix")
+        shot("session-160$suffix")
         app.cloud.status(chat, LiveState.Working)
         app.cloud.say(chat, SampleMessages.person("Check this too", turn = "running"))
         app.waitUntil { compose.onNodeWithContentDescription("New activity").isDisplayed() }
         label.assertDoesNotExist()
-        shot("working-news$suffix")
+        shot("clutter-008$suffix")
     }
 
     @Test
     fun unpublishedFilesAndDraftSurviveTheKeyboard() {
         files(4, 149, 105)
         open()
-        expect("4 files", "files")
+        expect("4 files", "session-159")
         text("+149").assertIsDisplayed()
         text("−105").assertIsDisplayed()
         text("4 files").performClick()
@@ -447,7 +448,7 @@ class SessionPillTest {
         field.performClick().performTextInput("Keep this draft")
         app.keyboard = 281.dp
         text("4 files").assertDoesNotExist()
-        save("writing")
+        save("session-164")
         app.keyboard = 0.dp
         app.closeKeyboard()
         app.waitUntil { text("4 files").isDisplayed() }
@@ -464,12 +465,12 @@ class SessionPillTest {
         app.waitUntil { text("Wake workspace").isDisplayed() }
         text("3 files").assertIsDisplayed()
         text("+54").assertIsDisplayed()
-        shot("files-asleep")
+        shot("pill-files-asleep")
         compose.runOnIdle { app.cloud.isOnline = false }
         compose.mainClock.advanceTimeBy(3000)
         text("3 files").assertIsDisplayed()
         text("−7").assertIsDisplayed()
-        shot("files-offline")
+        shot("pill-files-offline")
         assertTrue(app.cloud.requests.none { it.path.endsWith("/start") })
     }
 
@@ -477,14 +478,14 @@ class SessionPillTest {
     fun singleFile() {
         files(1, 6, 2)
         open()
-        expect("1 file", "single")
+        expect("1 file", "pill-single")
     }
 
     @Test
     fun onlyAdditions() {
         files(3, 240, 0)
         open()
-        expect("+240", "additions")
+        expect("+240", "pill-additions")
         text("−0").assertDoesNotExist()
     }
 
@@ -492,7 +493,7 @@ class SessionPillTest {
     fun largeCounts() {
         files(128, 12400, 3180)
         open()
-        expect("+12.4k", "large-counts")
+        expect("+12.4k", "pill-large-counts")
         text("−3,180").assertIsDisplayed()
     }
 
@@ -500,7 +501,7 @@ class SessionPillTest {
     fun unknownCounts() {
         files(10, 0, 0, binary = true)
         open()
-        expect("10 files", "unknown")
+        expect("10 files", "pill-unknown")
         text("+0").assertDoesNotExist()
         text("−0").assertDoesNotExist()
     }
@@ -543,7 +544,7 @@ class SessionPillTest {
             val tap = text("1 queued").fetchSemanticsNode().boundsInRoot.center
             compose.onNodeWithContentDescription("Search").performClick()
             app.waitUntil { photos.isWhole }
-            shot("photos-expanded")
+            shot("pill-photos-expanded")
             compose.onAllNodes(isRoot())[0].performTouchInput { click(tap) }
             text("Review these files").assertDoesNotExist()
             compose.pressBack()
@@ -556,7 +557,7 @@ class SessionPillTest {
         text("Review these files").assertIsDisplayed()
         assertTrue(photos.isOpen && !photos.isWhole)
         field.assertIsDisplayed().assertTextContains("Draft to keep")
-        shot(if (failed) "waiting-with-photos" else "queued-with-photos")
+        shot(if (failed) "pill-waiting-with-photos" else "pill-queued-with-photos")
         text("1 queued message").performClick()
         app.waitUntil { text(label).isDisplayed() }
         field.assertTextContains("Draft to keep")
@@ -568,7 +569,7 @@ class SessionPillTest {
         app.cloud.setup.begin(running)
         app.cloud.setup.print(running, "Preparing tools")
         open()
-        expect("Setup", "setup")
+        expect("Setup", "above-006")
         text("Setup").performClick()
         app.waitUntil { text("Preparing tools").isDisplayed() }
     }
@@ -579,9 +580,9 @@ class SessionPillTest {
         app.waitUntil { text("#412 Checks running").isDisplayed() }
         compose.runOnIdle { app.cloud.status(chat, LiveState.Working) }
         app.waitUntil { !text("#412 Checks running").isDisplayed() }
-        save("working")
+        save("session-163")
         app.cloud.background(chat, listOf(SampleTask("first", "build", ""), SampleTask("next", "verify", "")))
-        expect("2 tasks", "tasks")
+        expect("2 tasks", "above-005")
         text("#412 Checks running").assertDoesNotExist()
     }
 
@@ -597,7 +598,7 @@ class SessionPillTest {
         app.waitUntil { text("Wake workspace").isDisplayed() }
         val wake = text("Wake workspace").getUnclippedBoundsInRoot()
         assertTrue(wake.bottom - wake.top >= 47.8.dp)
-        expect("#412 Draft", "asleep")
+        expect("#412 Draft", "above-008")
         text("#412 Draft").performClick()
         app.waitUntil { text("Workspace status").isDisplayed() }
         assertTrue(app.cloud.requests.none { it.path.endsWith("/start") })
@@ -629,10 +630,10 @@ class SessionPillTest {
         app.waitUntil { text("4 files").isDisplayed() }
         text("2 agents").assertIsDisplayed()
         if (suffix.isNotEmpty()) text("+149").assertDoesNotExist()
-        shot("helpers-files$suffix")
+        shot("session-165$suffix", "above-001$suffix")
         text("2 agents").performClick()
         app.waitUntil { text("2 background agents").isDisplayed() }
-        shot("helpers-open$suffix")
+        shot("above-009$suffix")
         text("4 files").assertDoesNotExist()
         text("2 background agents").performClick()
         app.waitUntil { text("4 files").isDisplayed() }
@@ -644,7 +645,7 @@ class SessionPillTest {
         waitingForReview()
         open()
         app.waitUntil { text("2 agents").isDisplayed() }
-        expect("#412 Waiting for review", "helpers-review")
+        expect("#412 Waiting for review", "above-003")
         text("+149").assertDoesNotExist()
     }
 
@@ -665,11 +666,11 @@ class SessionPillTest {
         open()
         app.waitUntil { text("2 agents").isDisplayed() }
         text("#412 Draft").assertIsDisplayed()
-        shot("helpers-draft$suffix")
+        shot("above-002$suffix")
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
         compose.onNodeWithContentDescription("Go to the newest message").assertIsDisplayed()
         text("#412 Draft").assertIsDisplayed()
         text("+149").assertDoesNotExist()
-        shot("helpers-arrow$suffix")
+        shot("above-004$suffix")
     }
 }
