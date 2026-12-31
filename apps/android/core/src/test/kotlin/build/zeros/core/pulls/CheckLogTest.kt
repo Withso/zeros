@@ -3,6 +3,8 @@ package build.zeros.core.pulls
 import build.zeros.core.pulls.CheckLogLine.Tone
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class CheckLogTest {
     @Test
@@ -43,16 +45,32 @@ class CheckLogTest {
 
     @Test
     fun `only the last lines of a long one are shown`() {
-        val lines = checkLogLines((1..1000).joinToString("\n"))
-        assertEquals("701", lines.first().text)
-        assertEquals("1000", lines.last().text)
+        val output = checkLog((1..5000).joinToString("\n"), truncated = false)
+        val lines = output.lines
+        assertTrue(output.truncated)
+        assertEquals(4096, lines.size)
+        assertEquals("905", lines.first().text)
+        assertEquals("5000", lines.last().text)
         assertEquals(emptyList(), checkLogLines("\n \n"))
     }
 
     @Test
+    fun anOrdinaryLogKeepsEveryLine() {
+        val expected = (1..1000).map { "step $it" }
+        val output = checkLog(expected.joinToString("\n"), truncated = false)
+        assertFalse(output.truncated)
+        assertEquals(expected, output.lines.map { it.text })
+    }
+
+    private fun checkLogLines(raw: String) = checkLog(raw, truncated = false).lines
+
+    @Test
     fun `a line that is as long as a whole file loses its end`() {
         val whole = "x".repeat(2_000)
-        val lines = checkLogLines("$whole\n##[error]${"y".repeat(250_000)}\n${"x".repeat(1_999)}😀")
+        val raw = "$whole\n##[error]${"y".repeat(250_000)}\n${"x".repeat(1_999)}😀"
+        val output = checkLog(raw, truncated = false)
+        assertTrue(output.truncated)
+        val lines = output.lines
         assertEquals(CheckLogLine(whole), lines[0])
         assertEquals(CheckLogLine("Error: ${"y".repeat(1_993)}…", Tone.Error), lines[1])
         assertEquals(CheckLogLine("${"x".repeat(1_999)}…"), lines[2], "no half of an emoji")

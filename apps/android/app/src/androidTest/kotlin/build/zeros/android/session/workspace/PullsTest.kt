@@ -1,5 +1,6 @@
 package build.zeros.android.session.workspace
 
+import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -208,7 +209,7 @@ class PullsTest {
 
     @Test
     fun aFailedCheckOpensItsLastLines() {
-        val lines = CheckLog.Lines(List(300) { CheckLogLine("line ${it + 1}") } + PullsSamples.log.lines)
+        val lines = CheckLog.Lines(List(1000) { CheckLogLine("line ${it + 1}") } + PullsSamples.log.lines)
         val answer = CompletableDeferred<CheckLog>()
         pulls.onLog = { answer.await() }
         show(PullRequestPageState(PullsSamples.needsAttention))
@@ -225,7 +226,18 @@ class PullsTest {
         compose.waitForIdle()
         text("Error: Process completed with exit code 65.").assertIsDisplayed()
         button("Open on GitHub").assertIsDisplayed()
+        text("${lines.lines.size} lines").assertIsDisplayed()
+        isGone("Partial log")
         compose.onAllNodesWithText("line 1").assertCountEquals(0)
+        button("Copy").performClick()
+        val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+        assertEquals(
+            lines.lines.joinToString("\n") { it.text },
+            clipboard.primaryClip
+                ?.getItemAt(0)
+                ?.text
+                .toString(),
+        )
         compose.pressBack()
         isGone("2 of 51 tests failed.")
         text("Resolve").assertIsDisplayed()

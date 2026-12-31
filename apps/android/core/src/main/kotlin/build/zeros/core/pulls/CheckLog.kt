@@ -21,14 +21,28 @@ public sealed interface CheckLog {
 }
 
 /** A log of GitHub Actions without its times and colors, and with its marks as words. */
-internal fun checkLogLines(raw: String): List<CheckLogLine> =
-    raw
-        .removePrefix("\uFEFF")
-        .split('\n')
-        .mapNotNull(::checkLogLine)
-        .dropLastWhile { it.text.isBlank() }
-        .takeLast(MOST_LINES)
-        .map { if (it.text.length <= LONGEST_LINE) it else it.copy(text = it.text.shortened()) }
+internal fun checkLog(
+    raw: String,
+    truncated: Boolean,
+): CheckLog.Lines {
+    val tail = ArrayDeque<CheckLogLine>()
+    var partial = truncated
+    for (rawLine in raw.removePrefix("\uFEFF").trimEnd('\r', '\n').lineSequence()) {
+        val line = checkLogLine(rawLine) ?: continue
+        if (tail.size == MOST_LINES) {
+            tail.removeFirst()
+            partial = true
+        }
+        if (line.text.length > LONGEST_LINE) {
+            tail.addLast(line.copy(text = line.text.shortened()))
+            partial = true
+        } else {
+            tail.addLast(line)
+        }
+    }
+    while (tail.lastOrNull()?.text?.isBlank() == true) tail.removeLast()
+    return CheckLog.Lines(tail, partial)
+}
 
 private fun String.shortened(): String = take(LONGEST_LINE).dropLastWhile(Char::isHighSurrogate) + "…"
 
@@ -50,10 +64,10 @@ private fun checkLogLine(raw: String): CheckLogLine? {
     }
 }
 
-internal const val MOST_LINES = 300
+private const val MOST_LINES = 4_096
 
 /** An error can quote a whole file that has no line breaks. */
-internal const val LONGEST_LINE = 2_000
+private const val LONGEST_LINE = 2_000
 private val COLORS = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
 private val TIME = Regex("""^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?""")
 private val ERROR =

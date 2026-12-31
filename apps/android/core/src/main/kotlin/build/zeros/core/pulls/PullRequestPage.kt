@@ -51,7 +51,10 @@ private val PullRequestPageState.accessLost: Boolean
 private val PullRequestPageState.canAct: Boolean
     get() = !isViewOnly && !isMissed && !isLoading && failure == null
 
-private fun PullRequestPageState.offers(method: MergeMethod, saw: PullRequestRevision): Boolean {
+private fun PullRequestPageState.offers(
+    method: MergeMethod,
+    saw: PullRequestRevision,
+): Boolean {
     val ways = pull?.merge as? MergeOffer.Ways ?: return false
     return pull.gap == null && !pull.inMergeQueue && ways.revision == saw &&
         (method == ways.usual || method in ways.others)
@@ -220,10 +223,12 @@ public class PullRequestPage internal constructor(
                 writes++
                 receipt.failure?.let(::lostAccess)
                 if (receipt.value?.authorityCurrent == false) forget(PullRequestFailure.Missed)
-                receipt.value?.takeIf { it.authorityCurrent && it.authority == seen.authority && pull?.revision == saw }?.let {
-                    accept(it)
-                    publish(null, false)
-                }
+                receipt.value
+                    ?.takeIf { it.authorityCurrent && it.authority == seen.authority && pull?.revision == saw }
+                    ?.let {
+                        accept(it)
+                        publish(null, false)
+                    }
                 refresh()
                 mutableState.update {
                     it.copy(readyFailed = receipt.failure != null && it.pull?.standing == PullRequestStanding.Draft)
@@ -249,7 +254,11 @@ public class PullRequestPage internal constructor(
             return null
         }
         val files = withContext(Dispatchers.Default) { parseReviewFiles(answer.result.patch) }
-        if (pull?.revision != saw || pull?.authority != answer.authority || state.value.filesVersion != version) return null
+        if (pull?.revision != saw || pull?.authority != answer.authority ||
+            state.value.filesVersion != version
+        ) {
+            return null
+        }
         publishedFiles = files
         return files
     }
@@ -265,16 +274,17 @@ public class PullRequestPage internal constructor(
         val number = number ?: return CheckLog.Missed
         val id = check.logId ?: return CheckLog.Missed
         val seen = pull ?: return CheckLog.Missed
+        if (state.value.isViewOnly) return CheckLog.Missed
         val reply = ask { github.log(number, id) }
         if (reply.failure?.let(::lostAccess) == true) return CheckLog.Missed
         val answer = reply.value ?: return CheckLog.Missed
-        if (answer.authority != seen.authority || pull?.authority != seen.authority ||
-            pull?.revision != seen.revision || state.value.isViewOnly
-        ) return CheckLog.Missed
+        if (!answer.authorityCurrent || answer.authority != seen.authority) return CheckLog.Missed
         val raw = answer.result.log ?: return CheckLog.TooLong
-        val truncated = answer.result.truncated || raw.lineSequence().take(MOST_LINES + 1).count() > MOST_LINES ||
-            raw.lineSequence().any { it.length > LONGEST_LINE }
-        return CheckLog.Lines(checkLogLines(raw), truncated)
+        val lines = withContext(Dispatchers.Default) { checkLog(raw, answer.result.truncated) }
+        if (pull?.authority != seen.authority || pull?.revision != seen.revision || state.value.isViewOnly) {
+            return CheckLog.Missed
+        }
+        return lines
     }
 
     private suspend fun follow(): Nothing {
@@ -413,7 +423,9 @@ public class PullRequestPage internal constructor(
         if (pull == null || pull?.result?.number == number) {
             val current = pull
             if (current != null && round.pull.value?.revision == current.revision) {
-                round.checks.value?.takeIf { it.authority == current.authority }?.let { checks = it.result }
+                round.checks.value
+                    ?.takeIf { it.authority == current.authority }
+                    ?.let { checks = it.result }
                 round.commits
                     ?.value
                     ?.takeIf { it.authority == current.authority }
