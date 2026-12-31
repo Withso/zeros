@@ -31,11 +31,14 @@ import build.zeros.android.cloud.SampleChat
 import build.zeros.android.cloud.SampleContent
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleWorkspace
+import build.zeros.android.cloud.text
 import build.zeros.android.pressBack
 import build.zeros.android.session.OPTIONS
 import build.zeros.android.session.above.assertNoWordIsHuge
 import build.zeros.android.session.noAgents
 import build.zeros.core.WorkspaceState
+import build.zeros.core.changes.Wakefulness
+import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonNull
@@ -130,15 +133,7 @@ class ChangesAppTest {
 
     @Test
     fun joinedCheckoutAfterVerificationDoesNotSendTheOldJob() {
-        allowPullRequest(running)
-        val answer = CompletableDeferred<Unit>()
-        val github = app.cloud.routes.getValue(GITHUB)
-        app.cloud.routes[GITHUB] = { request -> github(request).also { answer.await() } }
-        open()
-        openChanges()
-        waitFor("Create PR")
-        tap("Create PR")
-        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/github") } }
+        val answer = holdPullRequestVerification()
         val refresh = CompletableDeferred<Unit>()
         val route = "GET /v1/cloud-v2/workspaces/{id}"
         val get = app.cloud.routes.getValue(route)
@@ -599,7 +594,7 @@ class ChangesAppTest {
     private fun allowPullRequest(workspace: SampleWorkspace) {
         val capabilities = workspace.document().getValue("capabilities").jsonObject
         workspace.fields["capabilities"] = JsonObject(capabilities + ("githubPullRequests" to JsonPrimitive(1)))
-        workspace.fields["github"] = JsonNull
+        app.cloud.github.remove(workspace)
     }
 
     @Test
@@ -631,23 +626,75 @@ class ChangesAppTest {
         assertTrue("--base 'release' --head 'next'" in sent.single().text)
     }
 
-    @Test
-    fun sleepingDuringGitHubVerificationDoesNotCreateAPullRequest() {
+    private fun holdPullRequestVerification(): CompletableDeferred<Unit> {
         allowPullRequest(running)
+        val verifying = CompletableDeferred<Unit>()
         val answer = CompletableDeferred<Unit>()
         val github = app.cloud.routes.getValue(GITHUB)
-        app.cloud.routes[GITHUB] = { request -> github(request).also { answer.await() } }
+        app.cloud.routes[GITHUB] = { request ->
+            github(request).also {
+                if (request.body.text("op") == "gh.repoAccess") {
+                    verifying.complete(Unit)
+                    answer.await()
+                }
+            }
+        }
         open()
         openChanges()
         waitFor("Create PR")
         tap("Create PR")
-        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/github") } }
-        app.cloud.sleep(running)
+        app.waitUntil { verifying.isCompleted }
+        return answer
+    }
+
+    private fun sleepWithChangesOpen() {
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val workspace = checkNotNull(home.currentWorkspace(running.id))
+        val changes = checkNotNull(home.workspaces.open(workspace)).changes
+        val row = text(LEAD).assertIsDisplayed().fetchSemanticsNode().id
+        compose.runOnIdle { app.cloud.sleep(running) }
+        app.waitUntil { changes.state.value.wakefulness == Wakefulness.Asleep }
+        assertEquals(row, text(LEAD).assertIsDisplayed().fetchSemanticsNode().id)
+    }
+
+    @Test
+    fun sleepingKeepsTheOpenListUntilTheReviewIsReopened() {
+        app.cloud.github.of(running).patch =
+            "diff --git a/App.kt b/App.kt\n--- a/App.kt\n+++ b/App.kt\n@@ -1 +1 @@\n-old\n+new"
+        open()
+        button("More").performClick()
+        tap("Pull request")
+        waitFor("Workspace status")
+        button("Show more").performSemanticsAction(SemanticsActions.Expand)
+        tap("Files changed")
+        waitFor(BRANCH)
+        sleepWithChangesOpen()
+        tap(LEAD)
+        waitFor("The workspace is asleep")
+        compose.pressBack()
+        text(LEAD).assertIsDisplayed()
+        text("App.kt").assertDoesNotExist()
+        compose.pressBack()
+        waitFor("Workspace status")
+        tap("Files changed")
+        app.waitUntil { text("App.kt").isDisplayed() }
+        text(LEAD).assertDoesNotExist()
+        tap("Show saved workspace changes")
+        text(LEAD).assertIsDisplayed()
+        text("App.kt").assertDoesNotExist()
+        assertFalse(isStartAsked())
+    }
+
+    @Test
+    fun sleepingDuringGitHubVerificationDoesNotCreateAPullRequest() {
+        val answer = holdPullRequestVerification()
+        sleepWithChangesOpen()
         tap(LEAD)
         waitFor("The workspace is asleep")
         compose.pressBack()
         waitFor(BRANCH)
         answer.complete(Unit)
+        waitFor("The repository or branch could not be verified. Try again.")
         waitWithout("Create PR")
         compose.waitForIdle()
         text(BRANCH).assertIsDisplayed()
@@ -710,15 +757,7 @@ class ChangesAppTest {
     @Test
     fun theMessageGoesToTheSessionThatAskedWhereverThePersonIsByThen() {
         val (asks, other) = running.chats
-        allowPullRequest(running)
-        val answer = CompletableDeferred<Unit>()
-        val github = app.cloud.routes.getValue(GITHUB)
-        app.cloud.routes[GITHUB] = { request -> github(request).also { answer.await() } }
-        open()
-        openChanges()
-        waitFor("Create PR")
-        tap("Create PR")
-        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/github") } }
+        val answer = holdPullRequestVerification()
         compose.pressBack()
         waitWithout(BRANCH)
         tapSession(other)
