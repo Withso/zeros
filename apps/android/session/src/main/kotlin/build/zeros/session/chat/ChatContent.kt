@@ -240,8 +240,9 @@ private fun BoxScope.Messages(
                 val layout = place.list.layoutInfo
                 work != null &&
                     layout.visibleItemsInfo.any {
-                        it.key == work.key && it.offset + it.size > layout.viewportStartOffset &&
-                            it.offset + above < layout.viewportEndOffset - layout.afterContentPadding
+                        val center = it.offset + (above + it.size) / 2
+                        it.key == work.key && center >= layout.viewportStartOffset &&
+                            center < layout.viewportEndOffset - layout.afterContentPadding
                     }
             }.collect { actions.showsWork = it }
         }
@@ -427,6 +428,10 @@ private fun Line(
 
         is TurnEnd -> {
             TurnFooter(item.answer, { actions.share(item.answer) })
+        }
+
+        is Working -> {
+            WorkLine(item, parts.clock, actions::openGroup, showMark = (actions as? OpenedChat)?.showsWork != false)
         }
 
         is Group -> {
@@ -659,15 +664,15 @@ internal fun ToEnd(place: ReadingPlace) {
     ) {
         Box(Modifier.floats().size(40.dp), Alignment.Center) {
             Icon(painterResource(R.drawable.ic_chat_to_end), null, Modifier.size(20.dp), ZerosColors.fg1)
-            if (place.hasNews) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(3.dp)
-                        .size(6.dp)
-                        .background(ZerosColors.fg1, CircleShape),
-                )
-            }
+        }
+        if (place.hasNews) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(7.dp)
+                    .size(6.dp)
+                    .background(ZerosColors.fg1, CircleShape),
+            )
         }
     }
 }

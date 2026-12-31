@@ -2,6 +2,7 @@ package build.zeros.android.session.chat
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -151,6 +153,32 @@ class LiveRowsTest {
         shown("Passed")
         shown("let seed = 2")
         compose.onNodeWithText("``", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun onlyTheTitleKeepsItsMarkWhenWritingSlidesUnderTheControls() {
+        cloud.say(chat, *SampleScenes.history(40))
+        begin()
+        cloud.stream(chat, agent("Still writing.", "answer"))
+        shown("Still writing.")
+        val title = compose.onNode(hasText("zeros · Working rows") and hasStateDescription("Working"))
+        val mark = compose.onNodeWithContentDescription("Writing", useUnmergedTree = true)
+        mark.assertIsDisplayed()
+        title.assertDoesNotExist()
+        // Just past following distance, the last line is still in the list behind the field.
+        compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { scroll ->
+            check(scroll(0f, -40 * compose.density.density))
+        }
+        val arrow = compose.onNodeWithContentDescription("Go to the newest message")
+        app.waitUntil { arrow.isDisplayed() }
+        compose.onNodeWithText("Still writing.", useUnmergedTree = true).assertIsDisplayed()
+        title.assertIsDisplayed()
+        save("writing-under-controls")
+        mark.assertDoesNotExist()
+        arrow.performClick()
+        app.waitUntil { mark.isDisplayed() }
+        title.assertDoesNotExist()
+        save("writing-at-end")
     }
 
     @Test

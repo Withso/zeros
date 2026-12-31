@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -97,6 +98,7 @@ internal fun WorkLine(
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
     files: ChangedFiles? = null,
+    showMark: Boolean = true,
 ) {
     AnimatedContent(
         targetState = item,
@@ -106,7 +108,7 @@ internal fun WorkLine(
         contentKey = { it::class },
     ) {
         when (it) {
-            is Working -> LiveLine(it, clock, onOpen)
+            is Working -> LiveLine(it, clock, onOpen, showMark)
             is Group -> GroupLine(it, onOpen, files)
             else -> Unit
         }
@@ -133,9 +135,15 @@ private fun LiveLine(
     working: Working,
     clock: () -> Long,
     onOpen: (String) -> Unit,
+    showMark: Boolean,
 ) {
     val words = LocalResources.current.words(working.now)
     if (words == null) {
+        if (!showMark) {
+            // Keep the line in place without running another animation behind the controls.
+            Spacer(Modifier.padding(horizontal = 16.dp).padding(top = 2.dp).size(16.dp))
+            return
+        }
         val writing = stringResource(R.string.chat_writing)
         ZerosWorkingMark(
             seed = working.id,
@@ -155,7 +163,15 @@ private fun LiveLine(
         Box(Modifier.width(if (isLarge) 20.dp else 18.dp), Alignment.Center) {
             val size = if (isLarge) 20.dp else 15.dp
             // At that moment no agent works.
-            if (working.now == Now.Reconnecting) ZerosLoader(size = size) else ZerosWorkingMark(working.id, size = size)
+            if (showMark) {
+                if (working.now ==
+                    Now.Reconnecting
+                ) {
+                    ZerosLoader(size = size)
+                } else {
+                    ZerosWorkingMark(working.id, size = size)
+                }
+            }
         }
         LineWords(words, ZerosColors.fg1, Modifier.padding(start = if (isLarge) 12.dp else 10.dp))
         working.since?.let {
