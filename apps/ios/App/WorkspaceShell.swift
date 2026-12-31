@@ -60,6 +60,12 @@ struct WorkspaceShell: View {
         places
         #if DEBUG
         .overlay(alignment: .topTrailing) { OpeningControl(online: scope.chats.online) }
+        .overlay(alignment: .top) {
+            if let probe = (scope.recovery as? CreationReplies)?.probe, !probe.report.isEmpty {
+                Text(verbatim: probe.report).font(.caption2).accessibilityIdentifier("new-session-transfer")
+                    .allowsHitTesting(false)
+            }
+        }
         #endif
         .sheet(item: $sheet) { item in
             switch item {

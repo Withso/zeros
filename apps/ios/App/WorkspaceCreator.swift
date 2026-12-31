@@ -421,6 +421,11 @@ final class WorkspaceDraft: AttachmentComposer {
                 do {
                     try await store.sender.send(SendContent(text: message.text, attachments: message.attachments),
                                                 options: options, id: message.id)
+                    #if DEBUG
+                    if let probe = (scope.recovery as? CreationReplies)?.probe {
+                        await probe.stopAfterTransfer(message.id, store: store)
+                    }
+                    #endif
                     transferring.removeAll { $0.id == message.id }
                     changed()
                     continue
