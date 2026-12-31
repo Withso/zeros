@@ -176,13 +176,13 @@ internal fun Modifier.queueArrival(
 @Composable
 internal fun QueuePill(
     count: Int,
-    arrival: Modifier,
+    modifier: Modifier = Modifier,
     onOpen: () -> Unit,
 ) {
     Pill(onOpen) {
         Icon(painterResource(R.drawable.ic_above_clock), null, Modifier.size(16.dp), ZerosColors.fg2)
         val label = pluralStringResource(R.plurals.session_queued, count, count)
-        Text(label, arrival, color = ZerosColors.fg1, style = ZerosType.text)
+        Text(label, modifier, color = ZerosColors.fg1, style = ZerosType.text)
     }
 }
 
