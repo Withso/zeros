@@ -57,7 +57,7 @@ class DecisionsTest {
             row("plan", "text", """"role":"agent","text":"# Run stream\n\n1. Look","codexPlanReady":true""")
 
         fun items(state: LiveState): List<ChatItem> =
-            reader.read(Transcript(1, messages.size, messages.toList(), opening = null, historyState = null), state).items
+            reader.read(Transcript(1, messages.size, messages.toList(), null, null), state).items
 
         fun sketch(state: LiveState = LiveState()): List<String> = items(state).map { it.sketch() }
     }

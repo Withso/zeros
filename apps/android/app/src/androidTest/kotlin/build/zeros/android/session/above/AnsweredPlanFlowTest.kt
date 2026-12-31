@@ -1,10 +1,13 @@
 package build.zeros.android.session.above
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
@@ -32,7 +35,10 @@ class AnsweredPlanFlowTest : AboveFlow() {
         compose.waitForIdle()
     }
 
-    private fun codex(denied: Boolean = false) =
+    private fun codex(
+        denied: Boolean = false,
+        text: String = PlanCardTest.PLAN.text,
+    ) =
         SampleMessage(
             "p",
             "text",
@@ -42,7 +48,7 @@ class AnsweredPlanFlowTest : AboveFlow() {
                 .parseToJsonElement(
                     """{"id":"p","kind":"text","role":"agent",
                 "phase":"commentary","messageId":"proposal","codexPlanReady":true,
-                "createdAt":$at,"text":${JsonPrimitive(PlanCardTest.PLAN.text)}}""",
+                "createdAt":$at,"text":${JsonPrimitive(text)}}""",
                 ).jsonObject
         }
 
@@ -96,14 +102,9 @@ class AnsweredPlanFlowTest : AboveFlow() {
         assertTrue(body.getUnclippedBoundsInRoot().bottom <= card.top)
     }
 
-    private fun pictures(name: String) {
-        val scale = app.fontScale
+    private fun picture(name: String) {
         compose.mainClock.advanceTimeBy(600)
         Screenshots.save(compose.pictureWithDialogs(), name)
-        compose.runOnIdle { app.fontScale = 2f }
-        compose.mainClock.advanceTimeBy(600)
-        Screenshots.save(compose.pictureWithDialogs(), "$name-large")
-        compose.runOnIdle { app.fontScale = scale }
     }
 
     @Test
@@ -115,8 +116,14 @@ class AnsweredPlanFlowTest : AboveFlow() {
         write(PlanCardTest.NOTE)
         app.keyboard = 281.dp
         waitFor(hasText("Approve with note"))
+        field.assertTextContains(PlanCardTest.NOTE)
         pending(words)
-        pictures("session-060")
+        picture("session-060")
+        val scale = app.fontScale
+        compose.runOnIdle { app.fontScale = 2f }
+        pending(words)
+        picture("session-060-large")
+        compose.runOnIdle { app.fontScale = scale }
         press("Approve with note")
         waitFor(hasText("Plan approved"))
         waitUntilGone(hasText("Plan ready for review"))
@@ -130,12 +137,41 @@ class AnsweredPlanFlowTest : AboveFlow() {
         repeat(2) { chat.takeOut(chat.lastQuestion.id) }
         app.cloud.say(chat, SampleMessages.person("Plan the change", turn = "completed"), codex())
         open()
-        pending("Match the easing")
+        choices("new-066")
+        compose.runOnIdle { app.fontScale = 2f }
         restart()
+        choices("new-066-large")
+    }
+
+    private fun choices(name: String) {
         pending("Match the easing")
         press("More choices")
         waitFor(hasText("Implement in new chat"))
-        pictures("new-066")
+        compose.onNodeWithText("Implement in new chat").assertIsDisplayed()
+        picture(name)
+    }
+
+    @Test
+    fun rejectingALongPlanKeepsAnEarlierAnswerInPlace() {
+        repeat(2) { chat.takeOut(chat.lastQuestion.id) }
+        repeat(20) {
+            app.cloud.say(chat, SampleMessages.person("Question $it"), SampleMessages.agent("Answer $it."))
+        }
+        val steps = (1..100).joinToString("\n") { "$it. Check row $it" }
+        app.cloud.say(chat, SampleMessages.person("Plan"), codex(text = steps))
+        open()
+        pending("Check row 100")
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        val earlier = compose.onNodeWithText("Answer 0.")
+        val before = earlier.assertIsDisplayed().getUnclippedBoundsInRoot().top
+        press("Reject")
+        waitUntilGone(hasText("Plan ready for review"))
+        assertEquals(before.value, earlier.assertIsDisplayed().getUnclippedBoundsInRoot().top.value, 1f)
+        press("New activity")
+        waitFor(hasText("Plan rejected"))
+        compose.onNodeWithText("Check row 100", substring = true).assertDoesNotExist()
+        press("Plan rejected")
+        waitFor(hasText("Check row 1", substring = true))
     }
 
     @Test
