@@ -191,10 +191,15 @@ public class PullRequestPage internal constructor(
         }
     }
 
-    private suspend fun readSummary(checkout: Checkout, requested: Int): Duration? {
+    private suspend fun readSummary(
+        checkout: Checkout,
+        requested: Int,
+    ): Duration? {
         val before = writes to rounds.value
-        fun stale(): Boolean = before != writes to rounds.value || reading?.isActive == true ||
-            number != requested || state.value.isViewOnly
+
+        fun stale(): Boolean =
+            before != writes to rounds.value || reading?.isActive == true ||
+                number != requested || state.value.isViewOnly
 
         var result = ask { github.pull(requested) }
         // Checks have no commit in their reply. Bracket them with the same revision, retrying a push once.
@@ -206,8 +211,9 @@ public class PullRequestPage internal constructor(
                 return if (result.failure?.let(::lostAccess) == true) null else EVERYTHING
             }
             if (!found.matches(checkout)) {
+                // The workspace will start a new reader when it reports the replacement checkout.
                 lastSummary.value = null
-                return EVERYTHING
+                return null
             }
             if (found.result.isOver) {
                 rememberSummary(checkout, found, null)
@@ -232,7 +238,11 @@ public class PullRequestPage internal constructor(
             if (after == null) {
                 return if (result.failure?.let(::lostAccess) == true) null else EVERYTHING
             }
-            if (after.matches(checkout) && after.authority == found.authority && after.revision == found.revision) {
+            if (!after.matches(checkout)) {
+                lastSummary.value = null
+                return null
+            }
+            if (after.authority == found.authority && after.revision == found.revision) {
                 rememberSummary(checkout, after, checks)
                 return when {
                     after.result.isOver -> null
@@ -250,7 +260,11 @@ public class PullRequestPage internal constructor(
         result.state.known != null && repositoryName.equals(checkout.repository, true) &&
             result.headBranch == checkout.branch && result.baseBranch == checkout.baseBranch
 
-    private fun rememberSummary(checkout: Checkout, found: GithubReply<GithubPull>, checks: GithubChecks?) {
+    private fun rememberSummary(
+        checkout: Checkout,
+        found: GithubReply<GithubPull>,
+        checks: GithubChecks?,
+    ) {
         val previous = lastSummary.value?.takeIf { it.checkout == checkout }?.details
         if (previous?.status == PullStatus.Merged) return
         val same = previous?.takeIf { it.revision == found.revision && it.status != PullStatus.Draft }
@@ -627,7 +641,8 @@ public class PullRequestPage internal constructor(
         if (checkout != null && checkout == summaryCheckout && details != null && failure == null) {
             val old = lastSummary.value?.takeIf { it.checkout == checkout }?.details
             if (old?.status != PullStatus.Merged || details.status == PullStatus.Merged) {
-                lastSummary.value = ReviewSnapshot(checkout, details.copy(comments = null, commits = null, reviews = null))
+                lastSummary.value =
+                    ReviewSnapshot(checkout, details.copy(comments = null, commits = null, reviews = null))
             }
         }
         mutableState.update {

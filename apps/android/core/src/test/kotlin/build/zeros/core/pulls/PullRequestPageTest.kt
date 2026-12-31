@@ -48,7 +48,12 @@ class PullRequestPageTest {
             runCurrent()
             assertNull(page.summary.value)
             page.refresh()
-            assertEquals(PullStatus.Draft, page.summary.value?.details?.status)
+            assertEquals(
+                PullStatus.Draft,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
             assertEquals(PullStatus.Draft, page.pull.status)
             github.news()
             github.pull = pull()
@@ -63,42 +68,55 @@ class PullRequestPageTest {
         }
 
     @Test
-    fun aPushDuringChecksRechecksOnlyTheNewHead() = runTest {
-        val page = github.page(backgroundScope)
-        val first = CompletableDeferred<Unit>()
-        github.holds["gh.prChecks"] = first
-        val session = launch { page.followSummary(place, checkout) }
-        runCurrent()
-        assertNull(page.summary.value)
-        github.pull = pull(""""headSha":"$NEW_HEAD","mergeableState":"blocked","isMergeable":false""")
-        github.checks = checks(check("Tests", "failure"), failed = 1)
-        first.complete(Unit)
-        runCurrent()
-        assertEquals(NEW_HEAD, page.summary.value?.details?.revision?.head)
-        assertEquals(PullStatus.Failed, page.summary.value?.details?.status)
-        assertEquals(listOf("gh.prGet", "gh.prChecks", "gh.prGet", "gh.prChecks", "gh.prGet"), github.asked)
-        session.cancel()
-    }
+    fun aPushDuringChecksRechecksOnlyTheNewHead() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val first = CompletableDeferred<Unit>()
+            github.holds["gh.prChecks"] = first
+            val session = launch { page.followSummary(place, checkout) }
+            runCurrent()
+            assertNull(page.summary.value)
+            github.pull = pull(""""headSha":"$NEW_HEAD","mergeableState":"blocked","isMergeable":false""")
+            github.checks = checks(check("Tests", "failure"), failed = 1)
+            first.complete(Unit)
+            runCurrent()
+            assertEquals(
+                NEW_HEAD,
+                page.summary.value
+                    ?.details
+                    ?.revision
+                    ?.head,
+            )
+            assertEquals(
+                PullStatus.Failed,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
+            assertEquals(listOf("gh.prGet", "gh.prChecks", "gh.prGet", "gh.prChecks", "gh.prGet"), github.asked)
+            session.cancel()
+        }
 
     @Test
-    fun successivePushesCannotSpinOrAttributeChecksToAnotherHead() = runTest {
-        val page = github.page(backgroundScope)
-        val first = CompletableDeferred<Unit>()
-        val second = CompletableDeferred<Unit>()
-        github.holds["gh.prChecks"] = first
-        val session = launch { page.followSummary(place, checkout) }
-        runCurrent()
-        github.pull = pull(""""headSha":"$NEW_HEAD"""")
-        github.holds["gh.prChecks"] = second
-        first.complete(Unit)
-        runCurrent()
-        github.pull = pull()
-        second.complete(Unit)
-        runCurrent()
-        assertNull(page.summary.value)
-        assertEquals(5, github.asked.size)
-        session.cancel()
-    }
+    fun successivePushesCannotSpinOrAttributeChecksToAnotherHead() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val first = CompletableDeferred<Unit>()
+            val second = CompletableDeferred<Unit>()
+            github.holds["gh.prChecks"] = first
+            val session = launch { page.followSummary(place, checkout) }
+            runCurrent()
+            github.pull = pull(""""headSha":"$NEW_HEAD"""")
+            github.holds["gh.prChecks"] = second
+            first.complete(Unit)
+            runCurrent()
+            github.pull = pull()
+            second.complete(Unit)
+            runCurrent()
+            assertNull(page.summary.value)
+            assertEquals(5, github.asked.size)
+            session.cancel()
+        }
 
     @Test
     fun noPassiveRequestsForViewersOrUnrelatedRepositories() =
@@ -108,7 +126,9 @@ class PullRequestPageTest {
             page.followSummary(place.copy(repository = "someone/else"), checkout)
             page.followSummary(place.copy(known = null), checkout)
             assertTrue(github.asked.isEmpty())
-            page.followSummary(place, checkout.copy(baseBranch = "release"))
+            val mismatch = backgroundScope.launch { page.followSummary(place, checkout.copy(baseBranch = "release")) }
+            runCurrent()
+            assertTrue(mismatch.isCompleted)
             assertNull(page.summary.value)
             assertEquals(listOf("gh.prGet"), github.asked)
         }
