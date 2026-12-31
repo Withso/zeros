@@ -210,10 +210,10 @@ class AskFlowTest : AboveFlow() {
         picture("form")
         val note =
             compose.onNode(
-                hasSetTextAction() and SemanticsMatcher.expectValue(SemanticsProperties.HintText, "Note, not needed"),
+                hasSetTextAction() and SemanticsMatcher.expectValue(SemanticsProperties.HintText, "Note"),
             )
         note.performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Not needed", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Optional", useUnmergedTree = true).assertIsDisplayed()
         val title = compose.onNode(hasText("Keep the last view") and hasSetTextAction())
         if (app.fontScale != 2f) checkTargets(row("Mobile"), title, note)
         title.performScrollTo().performClick()

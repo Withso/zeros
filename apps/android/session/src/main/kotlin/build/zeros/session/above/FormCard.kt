@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.hintText
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -236,7 +237,9 @@ private fun FormField(
     menu: AboveMenu,
     modifier: Modifier,
 ) {
-    val name = if (field.isRequired) field.label else stringResource(R.string.above_form_optional, field.label)
+    val name =
+        if (field.isRequired || field.input.namesItself) field.label
+        else stringResource(R.string.above_form_optional, field.label)
     val wrong = problem?.let { stringResource(it.words) }
     Column(modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
         val input = field.input
@@ -286,11 +289,20 @@ private fun FormValue(
     menu: AboveMenu,
 ) {
     val value = draft.value(field)
+    if (field.isSecret && (field.input is Form.Input.Text || field.input is Form.Input.Number)) {
+        SecretField(
+            draft.text(field),
+            name,
+            {},
+            wrong = wrong,
+            action = action,
+            requirement = formRequirement(field.isRequired),
+        )
+        return
+    }
     when (val input = field.input) {
         is Form.Input.Text -> {
-            if (field.isSecret) {
-                SecretField(draft.text(field), name, {}, wrong = wrong, action = action)
-            } else if (input.hasPicker) {
+            if (input.hasPicker) {
                 FormPicker(
                     draft.text(field),
                     input.format == "date",
@@ -304,11 +316,7 @@ private fun FormValue(
         }
 
         is Form.Input.Number -> {
-            if (field.isSecret) {
-                SecretField(draft.text(field), name, {}, wrong = wrong, action = action)
-            } else {
-                WordsField(draft.text(field), name, wrong, KeyboardType.Decimal, action, field.isRequired)
-            }
+            WordsField(draft.text(field), name, wrong, KeyboardType.Decimal, action, field.isRequired)
         }
 
         is Form.Input.OneOf -> {
@@ -353,6 +361,10 @@ private fun Beside(
 }
 
 @Composable
+internal fun formRequirement(required: Boolean): String =
+    stringResource(if (required) R.string.above_form_required_value else R.string.above_form_optional_value)
+
+@Composable
 private fun WordsField(
     state: TextFieldState,
     name: String,
@@ -361,10 +373,12 @@ private fun WordsField(
     action: ImeAction,
     required: Boolean,
 ) {
+    val requirement = formRequirement(required)
     BasicTextField(
         state,
         Modifier.semantics {
             hintText = name
+            stateDescription = requirement
             if (wrong != null) error(wrong)
         },
         textStyle = AboveType.value.copy(color = ZerosColors.fg1),
@@ -377,13 +391,7 @@ private fun WordsField(
             FieldGround {
                 Box(Modifier.weight(1f)) {
                     if (state.text.isEmpty()) {
-                        val hint = if (required) R.string.above_secret_hint else R.string.above_form_not_needed
-                        Text(
-                            stringResource(hint),
-                            Modifier,
-                            if (required) ZerosColors.fg3 else ZerosColors.border4,
-                            style = AboveType.value,
-                        )
+                        Text(requirement, color = ZerosColors.border4, style = AboveType.value)
                     }
                     field()
                 }
@@ -407,7 +415,8 @@ private fun MenuField(
         AboveChoice(stringResource(R.string.above_form_leave_empty), isChosen = chosen == null) { onChoose(null) }
     val page = rememberMenuPage(menu, name, if (isRequired) rows else rows + none)
     val value = options.find { it.id == chosen }?.label
-    val shown = value ?: stringResource(R.string.above_form_choose)
+    val requirement = formRequirement(isRequired)
+    val shown = value ?: requirement
     FieldGround(
         modifier =
             Modifier
@@ -415,14 +424,15 @@ private fun MenuField(
                 .opens(menu, page)
                 .clickable(role = Role.DropdownList) { menu.page = page }
                 .semantics {
-                    contentDescription = "$name, $shown"
+                    contentDescription = if (value == null) name else "$name, $shown"
+                    stateDescription = requirement
                     if (wrong != null) error(wrong)
                 },
     ) {
         Text(
             shown.withShortWords(),
             Modifier.weight(1f),
-            if (value == null) ZerosColors.fg3 else ZerosColors.fg1,
+            if (value == null) ZerosColors.border4 else ZerosColors.fg1,
             overflow = TextOverflow.Ellipsis,
             maxLines = LINES,
             style = AboveType.value,

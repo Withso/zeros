@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import build.zeros.design.ZerosColors
 import build.zeros.design.withShortWords
@@ -53,19 +54,20 @@ internal fun FormPicker(
 ) {
     var open by rememberSaveable(text) { mutableStateOf(false) }
     val value = text.text.toString()
-    val placeholder = if (date) R.string.above_form_date else R.string.above_form_choose
-    val shown = if (value.isEmpty()) stringResource(placeholder) else pickerLabel(value, date)
+    val requirement = formRequirement(required)
+    val shown = if (value.isEmpty()) requirement else pickerLabel(value, date)
     FieldGround(
         modifier =
             Modifier.offOnItsWay().clickable(role = Role.Button) { open = true }.semantics {
-                contentDescription = "$name, $shown"
+                contentDescription = if (value.isEmpty()) name else "$name, $shown"
+                stateDescription = requirement
                 if (wrong != null) error(wrong)
             },
     ) {
         Text(
             shown.withShortWords(),
             Modifier.weight(1f),
-            if (value.isEmpty()) ZerosColors.fg3 else ZerosColors.fg1,
+            if (value.isEmpty()) ZerosColors.border4 else ZerosColors.fg1,
             style = AboveType.value,
         )
         val icon = if (date) R.drawable.ic_above_calendar else R.drawable.ic_above_clock

@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.fillableData
 import androidx.compose.ui.semantics.hintText
 import androidx.compose.ui.semantics.inputText
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.sensitiveContent
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
@@ -60,6 +61,7 @@ internal fun SecretField(
     modifier: Modifier = Modifier,
     wrong: String? = null,
     action: ImeAction = ImeAction.Done,
+    requirement: String? = null,
 ) {
     var isShown by remember(state) { mutableStateOf(false) }
     val touches = remember { MutableInteractionSource() }
@@ -73,6 +75,7 @@ internal fun SecretField(
         modifier =
             modifier.sensitiveContent(isShown).keptFromAutofill().semantics {
                 hintText = label
+                if (requirement != null) stateDescription = requirement
                 if (wrong != null) error(wrong)
                 // Compose tells a screen reader the value itself, dots or not.
                 if (!isShown) editableText = AnnotatedString("•".repeat(state.text.length))
@@ -89,7 +92,17 @@ internal fun SecretField(
         decorator = { field ->
             FieldGround {
                 Box(Modifier.weight(1f)) {
-                    if (state.text.isEmpty()) FieldHint(stringResource(R.string.above_secret_hint))
+                    if (state.text.isEmpty()) {
+                        if (requirement == null) {
+                            FieldHint(stringResource(R.string.above_secret_hint))
+                        } else {
+                            Text(
+                                stringResource(R.string.above_form_secret),
+                                color = ZerosColors.border4,
+                                style = AboveType.choice,
+                            )
+                        }
+                    }
                     field()
                 }
                 PlainIconButton(
