@@ -58,6 +58,9 @@ struct SessionComposer: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             field.hasKeyboard = false
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            if field.picking?.list == .commands { field.picking?.close() }
+        }
         .onDisappear(perform: leave)
         .fullScreenCover(isPresented: $showsCamera) {
             ComposerCamera { composer.add(camera: $0) }.ignoresSafeArea()
@@ -391,6 +394,7 @@ struct SessionComposer: View {
     }
 
     private func leave() {
+        if field.picking?.list == .commands { field.picking?.close() }
         field.showsPhotos = false
         guard let last = voice.leave() else { return }
         let composer = composer

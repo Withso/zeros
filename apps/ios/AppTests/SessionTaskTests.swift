@@ -159,7 +159,7 @@ struct SessionTaskWatchTests {
             }
             chat.takeContext(news, store: store)
         }
-        store.context.opened("run")
+        // The first update can arrive in an otherwise idle chat without an adoption.
         try announce("cost")
         try announce("other", id: "another")
         try announce("other", agent: "codex")
@@ -168,15 +168,29 @@ struct SessionTaskWatchTests {
         #expect(store.context.commands(for: "codex").isEmpty)
         try announce("fast")
         #expect(store.context.commands(for: "claude").map(\.name) == ["fast"])
-        store.context.opened("next")
+        let calls = TaskScript([load: [.success(loaded(run: "next")), expired, .success(loaded(run: "third"))]])
+        _ = try await calls.adopt(chatID: "chat", agent: "claude", context: store.context)
+        chat.takeContext(.session(chatID: "chat", update: ["sessionUpdate": "turn_state", "state": "running"],
+                                  agentID: "claude", executionID: "run"), store: store)
         try announce("cost")
         #expect(store.context.commands(for: "claude").isEmpty)
         try announce("cost", run: "next")
         #expect(store.context.commands(for: "claude").map(\.name) == ["cost"])
+        do {
+            _ = try await calls.adopt(chatID: "chat", agent: "claude", context: store.context)
+            Issue.record("Expected the session to have expired")
+        } catch WorkspaceRequestFailure.refused(code: "session-expired", _) {}
+        try announce("cost", run: "next")
+        try announce("fast", run: "third")
+        #expect(store.context.commands(for: "claude").isEmpty)
+        _ = try await calls.adopt(chatID: "chat", agent: "claude", context: store.context)
+        try announce("fast", run: "third")
+        #expect(store.context.commands(for: "claude").map(\.name) == ["fast"])
         let (stream, news) = AsyncStream<WorkspaceNews>.makeStream()
         news.yield(.disconnected(asleep: true))
         news.finish()
         await chat.follow(stream, chatID: "chat", agent: "claude", calls: TaskScript([:]), store: store) { [] }
+        try announce("fast", run: "third")
         #expect(store.context.commands(for: "claude").isEmpty)
     }
 

@@ -9,6 +9,8 @@ final class SessionContextReadings {
     private var choice: AgentChoice?
     private var reading: SessionUsage?
     private var execution: String?
+    private var awaitingRun = false
+    private var retired: Set<String> = []
     private var commandAgent: String?
     private var advertised: [SlashCommand] = []
     private(set) var turnID: String?
@@ -26,13 +28,22 @@ final class SessionContextReadings {
         commandAgent == agent ? advertised : []
     }
 
-    func clearCommands() {
+    /// The bridge can still have updates buffered for a run that no longer exists.
+    func expired() {
+        if let execution { retired.insert(execution) }
+        awaitingRun = true
+        clearCommands()
+    }
+
+    private func clearCommands() {
         commandAgent = nil
         advertised = []
     }
 
     func opened(_ id: String) {
-        guard id != execution else { return }
+        guard !retired.contains(id), id != execution else { return }
+        if let execution { retired.insert(execution) }
+        awaitingRun = false
         clearCommands()
         execution = id
         turnID = nil
@@ -50,16 +61,19 @@ final class SessionContextReadings {
     }
 
     func take(_ news: WorkspaceNews, for choiceForTurn: @autoclosure () -> AgentChoice?) {
-        guard case let .session(id, update, source, run) = news, id == chat, let run else { return }
+        guard case let .session(id, update, source, run) = news, id == chat, let run, !run.isEmpty,
+              !retired.contains(run) else { return }
         let event = update["sessionUpdate"]?.text
-        if execution == nil || event == "turn_state" && update["state"] == .string("running") { opened(run) }
+        let started = event == "turn_state" && update["state"] == .string("running")
+        if awaitingRun && !started { return }
+        if execution == nil || started { opened(run) }
         guard execution == run else { return }
         switch event {
         case "turn_state":
             if update["state"] == .string("running") { turnID = update["turnId"]?.text }
             else if update["turnId"]?.text == turnID { turnID = nil }
         case "available_commands_update":
-            guard let source, !run.isEmpty, let commands = SlashCommand.live(.object(update)) else { return }
+            guard let source, let commands = SlashCommand.live(.object(update)) else { return }
             commandAgent = source
             advertised = commands
         case "usage_update":

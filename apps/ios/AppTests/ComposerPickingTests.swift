@@ -223,6 +223,29 @@ private actor Desk {
         #expect(picking.choose(row, in: ComposerText("/vi"))?.edit.text.sent == "/review ")
     }
 
+    @Test func listensBeforeReadingSkillsAndStopsWhenTheListCloses() async throws {
+        let picking = try picking()
+        await desk.answer("skills.list", Self.skills)
+        await desk.hold(true)
+        let (events, updates) = AsyncStream<Void>.makeStream()
+        var stopped = false
+        picking.listenForCommands = {
+            #expect(await self.desk.requests.isEmpty)
+            return Task {
+                for await _ in events {}
+                stopped = true
+            }
+        }
+        defer { updates.finish() }
+        type("/co", picking)
+        try await until("loading") { picking.isOpen }
+        await desk.hold(false)
+        try await until("commands") { picking.rows.count == 3 }
+        #expect(!stopped)
+        picking.close()
+        try await until("stopped listening") { stopped }
+    }
+
     @Test func liveCommandsRefreshAnOpenListWithoutLosingTheSelection() async throws {
         final class Run { var commands: [SlashCommand] = [] }
         let run = Run()

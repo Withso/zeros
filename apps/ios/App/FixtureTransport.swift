@@ -1028,6 +1028,15 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
                 return push(["type": "WORKSPACE_ERROR", "requestId": id, "op": "skills.list",
                              "code": "CLOUD_V2_INTERNAL", "message": "Unavailable"])
             }
+            // A provider update is independent of the request. Deliver it before the first skills reply.
+            if !retry && !answered.contains("commands") {
+                answered.insert("commands")
+                let commands = [["name": "cost", "kind": "command", "description": "What this chat has used"],
+                                ["name": "fast", "kind": "command", "description": "Toggle fast mode"]]
+                push(["type": "AGENT_SESSION_UPDATE", "chatId": "chat-5", "agentId": "claude", "executionId": "run",
+                      "notification": ["sessionId": "run", "update": ["sessionUpdate": "available_commands_update",
+                                                                      "availableCommands": commands]]])
+            }
             let skills = retry ? [["id": "review-timing", "name": "Review timing", "description": "Check timing"]] : []
             return push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": "skills.list", "result": ["skills": skills]])
         }
@@ -1042,6 +1051,14 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
                   "result": ["messages": Self.checks(finished: true), "messageFeed": ["epoch": "run", "sequence": 4]]])
             feed.finish()
+        case "AGENT_LOAD_SESSION" where chat == "chat-5" && arguments.contains("-fixture-commands"):
+            push(["type": "AGENT_SESSION_LOADED", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
+                  "executionId": "next", "sessionId": "next", "promptActive": false,
+                  "response": ["executionId": "next", "sessionId": "next"]])
+        case "WORKSPACE_REQUEST" where arguments.contains("-fixture-commands") &&
+                frame["op"] as? String == "tools.session.repositoryInventory":
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "tools.session.repositoryInventory",
+                  "result": ["state": "ready", "entries": [], "groups": [["kind": "mcp", "state": "ready", "entries": []]]]])
         case "AGENT_LOAD_SESSION" where FixtureTransport.toolsExample != nil:
             push(["type": "AGENT_ERROR", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
                   "code": "session-expired", "message": "No live execution for this conversation."])
@@ -1101,13 +1118,6 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
                 answered.insert("context")
                 Task {
                     try? await Task.sleep(for: .milliseconds(500))
-                    if arguments.contains("-fixture-commands") {
-                        let commands = [["name": "cost", "kind": "command", "description": "What this chat has used"],
-                                        ["name": "fast", "kind": "command", "description": "Toggle fast mode"]]
-                        push(["type": "AGENT_SESSION_UPDATE", "chatId": chat, "agentId": "claude", "executionId": "run",
-                              "notification": ["sessionId": "run", "update": ["sessionUpdate": "available_commands_update",
-                                                                              "availableCommands": commands]]])
-                    }
                     push(["type": "AGENT_SESSION_UPDATE", "chatId": chat, "agentId": "claude", "executionId": "run",
                           "notification": ["sessionId": "run", "update": ["sessionUpdate": "usage_update", "used": 124000, "size": 200000]]])
                 }

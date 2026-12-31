@@ -9,6 +9,20 @@ nonisolated protocol SessionTaskCalls: Sendable {
 
 extension WorkspaceBridge: SessionTaskCalls {}
 
+extension SessionTaskCalls {
+    /// Tools, Context and task reads can each discover a different execution of this chat.
+    @MainActor func adopt(chatID: String, agent: String, context: SessionContextReadings?) async throws -> SessionRun {
+        do {
+            let run = SessionRun(try await send(.adopt(chatID: chatID, agent: agent), timeout: .seconds(15)))
+            if let id = run.executionID { context?.opened(id) }
+            return run
+        } catch WorkspaceRequestFailure.refused(code: "session-expired", let message) {
+            context?.expired()
+            throw WorkspaceRequestFailure.refused(code: "session-expired", message: message)
+        }
+    }
+}
+
 /// What is known of a chat's background work beside its list of tasks.
 nonisolated struct SessionBackground: Equatable, Sendable {
     enum Run: Equatable, Sendable {
@@ -103,7 +117,7 @@ extension SessionChat {
         switch model.taskWatch {
         case .rest: return
         case .asleep:
-            model.store.context.clearCommands()
+            model.store.context.expired()
             loseTasks(.asleep)
         case .listen(let agent):
             let bridge = model.bridge, chatID = model.key.chatID
@@ -122,9 +136,7 @@ extension SessionChat {
             switch item {
             case .connected:
                 fading?.cancel()
-                await load(chatID: chatID, agent: agent, calls: calls, stored: stored)
-                if let executionID { store?.context.opened(executionID) }
-                else if background.run == .over { store?.context.clearCommands() }
+                await load(chatID: chatID, agent: agent, calls: calls, context: store?.context, stored: stored)
             case .session(let chat, let update, _, _):
                 guard chat == chatID else { continue }
                 if let store { takeContext(item, store: store) }
@@ -135,13 +147,13 @@ extension SessionChat {
                 }
                 // The run began after the connection: its id is needed to read and stop these.
                 if executionID == nil, !list.tasks.isEmpty {
-                    await load(chatID: chatID, agent: agent, calls: calls, stored: stored)
+                    await load(chatID: chatID, agent: agent, calls: calls, context: store?.context, stored: stored)
                 } else {
                     take(list, .live, stored: stored)
                 }
             case .disconnected(asleep: true):
                 fading?.cancel()
-                store?.context.clearCommands()
+                store?.context.expired()
                 loseTasks(.asleep)
             case .disconnected(asleep: false):
                 fading?.cancel()
@@ -157,10 +169,11 @@ extension SessionChat {
     }
 
     /// Reads what goes on now. `adoptOnly`: a chat without a run stays without one.
-    private func load(chatID: String, agent: String, calls: any SessionTaskCalls, stored: () -> Set<String>) async {
+    private func load(chatID: String, agent: String, calls: any SessionTaskCalls, context: SessionContextReadings?,
+                      stored: () -> Set<String>) async {
         for wait in [Duration.seconds(2), .seconds(4), nil] {
             do {
-                let run = SessionRun(try await calls.send(.adopt(chatID: chatID, agent: agent), timeout: .seconds(15)))
+                let run = try await calls.adopt(chatID: chatID, agent: agent, context: context)
                 executionID = run.executionID
                 return take(run.list, .live, stored: stored)
             } catch WorkspaceRequestFailure.refused(code: "session-expired", _) {

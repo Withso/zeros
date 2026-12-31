@@ -47,6 +47,9 @@ final class ComposerPicking {
     private var hasFailed = false
     @ObservationIgnored private var resetting: Task<Void, Never>?
     @ObservationIgnored private var reading: Task<Void, Never>?
+    /// Register on the shared connection before skills.list can cause a live update to pass us by.
+    @ObservationIgnored var listenForCommands: (@MainActor () async -> Task<Void, Never>?)?
+    @ObservationIgnored private var listening: Task<Void, Never>?
     /// The words as they were last, and where in them the sign of a list stands that you closed.
     @ObservationIgnored private var words = ""
     @ObservationIgnored private var closed: Int?
@@ -62,7 +65,10 @@ final class ComposerPicking {
         self.repository = repository
     }
 
-    deinit { reading?.cancel() }
+    deinit {
+        reading?.cancel()
+        listening?.cancel()
+    }
 
     var rows: [Row] { if case .rows(let rows) = state { rows } else { [] } }
 
@@ -167,6 +173,8 @@ final class ComposerPicking {
 
     private func end() {
         reading?.cancel()
+        listening?.cancel()
+        listening = nil
         mention = nil
         isOpen = false
     }
@@ -174,6 +182,8 @@ final class ComposerPicking {
     private func read(_ mention: ComposerText.Mention) {
         let before = reading
         before?.cancel()
+        listening?.cancel()
+        listening = nil
         if asleep {
             known = list == .files ? .paths([]) : .skills([])
             hasFailed = false
@@ -190,6 +200,12 @@ final class ComposerPicking {
             case .files:
                 for await answer in await loader.files(mention.query) { self?.take(answer, as: Known.paths) }
             case .commands:
+                let listener = await self?.listenForCommands?()
+                guard !Task.isCancelled, self != nil else {
+                    listener?.cancel()
+                    return
+                }
+                self?.listening = listener
                 for await answer in await loader.skills(agent: agent) { self?.take(answer, as: Known.skills) }
             case .pullRequests:
                 for await answer in await loader.pullRequests(repository: repository) {

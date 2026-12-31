@@ -315,24 +315,15 @@ final class SessionComposerTests: SessionUploadCase {
 
     @MainActor private func writableChat(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
-        let advertised = arguments.contains("-fixture-commands")
         app.launchArguments = ["-fixture-account", "-fixture-voice"] + arguments
-        if advertised { app.launchArguments.append("-fixture-context-kept") }
-        else if !arguments.contains("-fixture-skills-retry") { app.launchArguments.append("-fixture-pill-open") }
+        if !arguments.contains("-fixture-commands") && !arguments.contains("-fixture-skills-retry") {
+            app.launchArguments.append("-fixture-pill-open")
+        }
         app.launchForTest()
         let home = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         press(home)
         XCTAssertTrue(composer(app).waitForExistence(timeout: 15))
-        if advertised {
-            press(app.buttons["More"].firstMatch)
-            openDetailsMenu(app)
-            press(app.buttons["Context and limits"].firstMatch)
-            let usage = element(app, "context-chat")
-            waitFor("the run has sent its updates") { usage.exists && usage.label.contains("62%") }
-            press(app.buttons["Close"].firstMatch)
-            XCTAssertTrue(usage.waitForNonExistence(timeout: 5))
-        }
         if closed(app).exists { press(closed(app)) }
         XCTAssertTrue(text(app).waitForExistence(timeout: 5))
         return app
@@ -349,6 +340,7 @@ final class SessionComposerTests: SessionUploadCase {
         XCTAssertFalse(app.buttons["composer-list-tab-All"].exists)
         let all = rows(app).allElementsBoundByIndex
         XCTAssertTrue(all[0].label.hasPrefix("/pr-comments"))
+        XCTAssertTrue(all[1].label.contains("What this chat has used"))
         let visible = all.filter(\.isHittable)
         XCTAssertEqual(visible.count, 3)
         for (row, name) in zip(visible, ["/cost", "/context", "/compact"]) {
@@ -383,6 +375,31 @@ final class SessionComposerTests: SessionUploadCase {
         waitFor("Return on compact keeps the draft") { words(app) == "/cost /compact /fast /compact " && rows(app).count == 0 }
         XCTAssertTrue(send(app).isEnabled)
         shoot(app, "composer-provider-commands", settled: composer(app))
+    }
+
+    @MainActor func testToolsAdoptionDropsPreviousCommands() {
+        let app = writableChat("-fixture-commands")
+        type("/co", into: text(app))
+        waitFor("fresh commands during the skills request") { rows(app).count == 4 }
+        let cost = rows(app).element(boundBy: 1)
+        XCTAssertTrue(cost.label.hasPrefix("/cost"))
+        press(cost)
+        waitFor("cost inserted") { words(app) == "/cost " && rows(app).count == 0 }
+
+        press(app.buttons["More"].firstMatch)
+        openDetailsMenu(app)
+        press(app.buttons["Tools"].firstMatch)
+        XCTAssertTrue(self.words(app, "No tools yet. Add them in Zeros on your Mac.").waitForExistence(timeout: 10))
+        press(app.buttons["Close"].firstMatch)
+        XCTAssertTrue(app.navigationBars["Tools"].waitForNonExistence(timeout: 5))
+        if closed(app).exists { press(closed(app)) }
+        type(" /co", into: text(app))
+        waitFor("only built-ins for the newly adopted run") { rows(app).count == 3 }
+        let names = rows(app).allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(names[0].hasPrefix("/pr-comments"))
+        XCTAssertTrue(names[1].hasPrefix("/context"))
+        XCTAssertTrue(names[2].hasPrefix("/compact"))
+        shoot(app, "composer-after-tools-adoption", settled: rows(app).element(boundBy: 2))
     }
 
     @MainActor func testSkillsRetryBesideCommands() {

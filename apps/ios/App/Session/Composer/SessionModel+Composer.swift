@@ -21,9 +21,30 @@ extension SessionModel {
 
     func makePicking() -> ComposerPicking? {
         makeLoader().map { loader in
-            ComposerPicking(loader: loader, agent: { [weak self] in self?.agent ?? "" },
-                            live: { [weak self] in self?.liveCommands ?? [] }, repository: nil,
-                            asleep: { [weak self] in self?.listsAsleep == true })
+            let picking = ComposerPicking(loader: loader, agent: { [weak self] in self?.agent ?? "" },
+                                          live: { [weak self] in self?.liveCommands ?? [] }, repository: nil,
+                                          asleep: { [weak self] in self?.listsAsleep == true })
+            picking.listenForCommands = { [weak self] in
+                guard let self, canWrite, !listsAsleep, store.savedAgent == agent else { return nil }
+                let events = await bridge.news()
+                return Task { [weak self] in
+                    for await event in events {
+                        guard let self, !Task.isCancelled, !self.listsAsleep, self.canWrite else { return }
+                        switch event {
+                        case .session(_, let update, _, _):
+                            let kind = update["sessionUpdate"]?.text
+                            if kind == "available_commands_update" || kind == "turn_state" {
+                                self.chat.takeContext(event, store: self.store)
+                            }
+                        case .disconnected(asleep: true):
+                            self.store.context.expired()
+                            return
+                        default: break
+                        }
+                    }
+                }
+            }
+            return picking
         }
     }
 
@@ -150,14 +171,7 @@ extension SessionModel {
     /// The agent's run in the workspace; nil while none is open, since nothing here starts one.
     fileprivate func openRun() async -> String? {
         guard let agent = store.savedAgent else { return nil }
-        let call = WorkspaceCall("AGENT_LOAD_SESSION", ["agentId": .string(agent), "chatId": .string(key.chatID), "adoptOnly": true],
-                                 reads: true)
-        do {
-            return SessionRun(try await bridge.send(call, timeout: .seconds(15))).executionID
-        } catch WorkspaceRequestFailure.refused(code: "session-expired", _) {
-            store.context.clearCommands()
-            return nil
-        } catch { return nil }
+        return try? await bridge.adopt(chatID: key.chatID, agent: agent, context: store.context).executionID
     }
 }
 
@@ -298,7 +312,6 @@ private struct SessionContextSheet: View {
                 let events = await model.bridge.news()
                 run = await model.openRun()
                 guard !Task.isCancelled else { return }
-                if let run { store.context.opened(run) }
                 for await news in events { model.chat.takeContext(news, store: store) }
             }
     }
