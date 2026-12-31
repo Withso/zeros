@@ -177,7 +177,10 @@ class WorkspaceStartFramesTest {
         see("One-line empty state")
         app.waitUntil { button("Stop the agent").isDisplayed() && text(words).isDisplayed() }
         assertEquals(1, cloud.prompts.sent.size)
-        val chat = cloud.prompts.sent.single().chat
+        val chat =
+            cloud.prompts.sent
+                .single()
+                .chat
         cloud.say(
             chat,
             SampleMessages.reading("/workspace/Home.kt"),
