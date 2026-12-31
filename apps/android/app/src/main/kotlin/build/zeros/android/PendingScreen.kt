@@ -76,16 +76,6 @@ internal fun PendingScreen(
                 offered.copy(isLoading = false, hasFailed = true)
             }
     }
-    DisposableEffect(field, home) {
-        field.onSend = editor::send
-        field.onStop = editor::stop
-        field.onReload = { reload++ }
-        onDispose {
-            field.onSend = {}
-            field.onStop = null
-            field.onReload = {}
-        }
-    }
     LaunchedEffect(item.problem, item.stage) {
         if (item.canMoveToDraft && item.workspaceId == null) editor.refused()
     }
@@ -97,6 +87,18 @@ internal fun PendingScreen(
     val canSend =
         !item.stopped && item.stage != CreateStage.Failed && item.messages.size < SendQueue.LIMIT &&
             organization.workspaceCapabilities.cloud && !organization.isViewOnly
+    DisposableEffect(field, home, canStop, canMove, canSend) {
+        field.onSend = {
+            if (canSend && editor.visible && menu == null && !field.state.isCovered) editor.send()
+        }
+        field.onStop = editor::stop
+        field.onReload = { reload++ }
+        onDispose {
+            field.onSend = {}
+            field.onStop = null
+            field.onReload = {}
+        }
+    }
     val agent =
         AgentLook(
             offered,
@@ -243,8 +245,13 @@ private fun StartingCard(
                 Alignment.CenterVertically,
             ) {
                 ZerosLoader(size = 15.dp, color = ZerosColors.fg2)
-                Text(stringResource(R.string.creating_only), color = ZerosColors.fg1, style = ZerosType.text)
-                Text(time, color = ZerosColors.fg3, style = ZerosType.text)
+                Text(
+                    stringResource(R.string.creating_only),
+                    Modifier.weight(1f, fill = false),
+                    color = ZerosColors.fg1,
+                    style = ZerosType.text,
+                )
+                Text(time, color = ZerosColors.fg3, style = ZerosType.text, softWrap = false)
             }
         }
     } else {

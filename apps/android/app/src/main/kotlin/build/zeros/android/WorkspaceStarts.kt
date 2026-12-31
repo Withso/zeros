@@ -116,6 +116,36 @@ private class Starts(
     }
 
     @Composable
+    override fun Workspace(
+        home: OrganizationHome,
+        id: String,
+        content: @Composable () -> Unit,
+    ) {
+        val owner = remember(home) { home.creates(saved, composers.drafts) }
+        val state by owner.state.collectAsState()
+        val note =
+            remember(home, id, state?.made) {
+                val made =
+                    state?.made?.values?.firstOrNull {
+                        it.workspace.id.equals(id, ignoreCase = true) &&
+                            it.workspace.organizationId == home.organizationId &&
+                            it.workspace.creatorUserId == home.viewerId
+                    } ?: return@remember null
+                val count = made.unreadableSubmoduleCount?.takeIf { it > 0 } ?: return@remember null
+                OpeningNote(made.chat.chatId) {
+                    Text(
+                        pluralStringResource(R.plurals.creating_skipped, count, count),
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp),
+                        color = ZerosColors.fg3,
+                        style = ZerosType.small,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        CompositionLocalProvider(LocalOpeningNote provides note, content = content)
+    }
+
+    @Composable
     override fun Screen(
         home: OrganizationHome,
         organization: Organization,
@@ -156,20 +186,7 @@ private class Starts(
                     onClick = editor::save,
                 )
             } else if (ready) {
-                val count = made.unreadableSubmoduleCount
-                val note =
-                    count?.takeIf { it > 0 }?.let {
-                        OpeningNote(made.chat.chatId) {
-                            Text(
-                                pluralStringResource(R.plurals.creating_skipped, it, it),
-                                Modifier.fillMaxWidth().padding(top = 14.dp),
-                                color = ZerosColors.fg3,
-                                style = ZerosType.small,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                CompositionLocalProvider(LocalOpeningNote provides note) { open(workspace, back) }
+                open(workspace, back)
             }
         } else if (pending != null && editor != null) {
             DisposableEffect(editor) {

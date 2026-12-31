@@ -11,7 +11,14 @@ import build.zeros.core.create.CreateDraft
 import build.zeros.core.home.OrganizationHome
 import java.time.Instant
 
-public fun interface WorkspaceStarts {
+public interface WorkspaceStarts {
+    @Composable
+    public fun Workspace(
+        home: OrganizationHome,
+        id: String,
+        content: @Composable () -> Unit,
+    )
+
     @Composable
     public fun Screen(
         home: OrganizationHome,
