@@ -45,13 +45,13 @@ internal class FirstMessage(
     private val composer: Composer,
 ) : PageField,
     ComposerActions by composer {
-    val anchor = ZerosMenuAnchor((-8).dp, offsetX = (-4).dp)
+    val anchor = ZerosMenuAnchor((-8).dp)
     override val state get() = composer.state
     override val dictation get() = composer.dictation
     override val locked get() = false
 
     override fun send() {
-        if (composer.look.value.agent.offered.options != null) composer.send()
+        if (!state.isCovered && composer.look.value.agent.offered.options != null) composer.send()
     }
 }
 
