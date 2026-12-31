@@ -801,6 +801,20 @@ import ZerosCore
         #expect(post.sent.first?.names == ["one.png", "two.png"] && model.items.map(\.id) == ["later"])
     }
 
+    @Test func onlyAttachmentsThatCanTravelCountAsMessageContent() async {
+        let model = model()
+        await model.load()
+        let rejected = [item("large", .tooLarge), item("blocked", .notAllowed), item("missing", .notFound)]
+        model.show(ComposerText(), rejected)
+        #expect(!model.isEmpty && !model.hasMessageContent && !model.canSend)
+        model.show(ComposerText(), rejected + [item("one")])
+        #expect(model.hasMessageContent && model.canSend)
+        model.send { try self.post.take($0) }
+        await until("the picture went alone") { !model.isLeaving && self.post.sent.count == 1 }
+        #expect(post.sent.first?.names == ["one.png"])
+        #expect(model.items == rejected && !model.hasMessageContent)
+    }
+
     @Test func aMessageGoesAndLeavesTheFieldEmpty() async {
         let model = model()
         await model.load()

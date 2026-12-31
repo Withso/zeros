@@ -169,6 +169,22 @@ final class SessionAsksLabTests: SessionAsksCase {
 
     private let ask = "use the run stream loader for working rows, and match the timing of the Mac"
 
+    @MainActor func testWaitingTimer() {
+        for large in [false, true] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-asks-lab", "waiting-timer"]
+            if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+            app.launchForTest()
+            let card = app.buttons["waiting-card"]
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            XCTAssertTrue(card.isHittable)
+            XCTAssertTrue(card.label.contains("Check the notes") && card.label.contains("Waiting for the workspace"))
+            XCTAssertGreaterThanOrEqual(card.frame.height, 44)
+            shoot(app, large ? "waiting-timer-largest" : "waiting-timer", settled: card)
+            app.terminate()
+        }
+    }
+
     @MainActor func testSending() {
         _ = open("86", "lab-outgoing", picture: "sent")
         for (frame, name) in [("87", "workspace-starts"), ("88", "workspace-is-made"), ("89", "offline"), ("90", "one-waits"),

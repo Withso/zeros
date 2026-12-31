@@ -17,20 +17,20 @@ struct WorkspaceShell: View {
     @State private var place = HomePlace.home
     @State private var home = HomeState()
     @State private var sheet: Sheet?
-    @State private var creating = false
-    /// The sheet opens listening, from a composer's mic.
-    @State private var dictating = false
+    private enum Entry: Identifiable {
+        case typing, speaking
+        var id: Self { self }
+    }
+    @State private var entry: Entry?
     @Environment(\.scenePhase) private var scenePhase
     @State private var reads = WorkspaceReads()
 
     private func newWorkspace() {
-        dictating = false
-        creating = true
+        entry = .typing
     }
 
     private func dictateWorkspace() {
-        dictating = true
-        creating = true
+        entry = .speaking
     }
 
     /// Only in a build for development, with a real account.
@@ -67,10 +67,10 @@ struct WorkspaceShell: View {
             }
         }
         // As on the board: the composer rises over Home, and sending opens the new session underneath.
-        .sheet(isPresented: $creating, onDismiss: { dictating = false }) {
-            WorkspaceCreator(scope: scope, presentation: .sheet, listening: dictating) { next in
-                guard creating, scope.authorizes(next) else { return false }
-                creating = false
+        .sheet(item: $entry) { start in
+            WorkspaceCreator(scope: scope, presentation: .sheet, listening: start == .speaking) { next in
+                guard entry == start, scope.authorizes(next) else { return false }
+                entry = nil
                 path.append(next)
                 return true
             }

@@ -61,7 +61,7 @@ import { CloudGithubHttp, withGithubReadScope } from "./github-http.js";
 import { readOnlyToken, resolveWorkspaceSubmodules, lifecycleSubmoduleToken, withoutReadOnlyToken, workerSubmodules, workspaceRepositoryToken, workspaceSubmoduleSource, type WorkspaceSubmoduleRepositoryInput } from "./workspace-submodules.js";
 import { createCloudGithubServices } from "./github-composition.js";
 import { CLOUD_V2_READY_CHANNEL, CLOUD_V2_BOOT_CHANNEL, WorkerReadySignals, notifyCloudV2WorkerBoot } from "./worker-ready.js";
-import { hydrateCloudRepository, type CloudSourceProof, type CloudSourceTarget } from "./source-authority.js";
+import { hydrateCloudRepository, isRepositoryAccessDenied, type CloudSourceProof, type CloudSourceTarget } from "./source-authority.js";
 import { createDevGithubChooser } from "./dev-github-chooser.js";
 import { executeDevFixturePr } from "./dev-github-pr.js";
 import { assertCloudGithubPrContext } from "./github-pr-service.js";
@@ -464,10 +464,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
             async () => readSubmoduleLevel(await member(), repository, commit)),
           // The same read says whether GitHub reports it public: then it needs no access of the creator's own.
           resolve: async repository => {
+            const { api } = await memberGithub(organizationId, userId);
             try {
-              const identity = await resolveMemberRepository(organizationId, userId, repository);
+              const identity = await api.repository({ repository });
               return { repositoryId: identity.repositoryId, public: identity.private === false };
-            } catch (error) { if (error instanceof HttpError && [403, 404].includes(error.status)) return null; throw error; }
+            } catch (error) { if (isRepositoryAccessDenied(error)) return null; throw error; }
           },
           readable: target => source.targets(organizationId, userId, [target], false, { parallel: true }),
           // By id with the creator's own GitHub, on every create: a repository that turned private is private.

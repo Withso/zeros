@@ -235,7 +235,7 @@ class ConnectionFlowTest : AboveFlow() {
         compose.onNodeWithText("Workspace archived").assertIsDisplayed()
         compose.onNodeWithText("Try again").assertDoesNotExist()
         save("096-archived")
-        press("More for this message")
+        holdWaitingMessage()
         press("Delete")
         waitUntilGone(hasText("Workspace archived"))
         compose.runOnIdle {

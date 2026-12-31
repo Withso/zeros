@@ -164,13 +164,42 @@ final class SessionAsksTests: SessionAsksCase {
 
     // MARK: Messages that wait
 
-    @MainActor func testQueue() throws {
-        let second = "then open a pull request", third = "and write one line for the release notes"
+    @MainActor func testWaitingReasons() {
         for (sample, name) in [("89", "offline"), ("90", "one-waits"), ("98", "queue-is-full"), ("99", "zeros-is-updated"),
                                ("125", "workspace-did-not-start"), ("148", "creator-has-to-connect")] {
-            _ = open(sample, "queue-card", picture: "session-\(sample)-\(name)")
+            let app = open(sample, "queue-card", picture: "session-\(sample)-\(name)")
+            if name == "creator-has-to-connect" {
+                checkCreatorRefusal(app, large: false)
+                app.terminate()
+                let large = launch("asks-" + sample, ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+                checkCreatorRefusal(large, large: true)
+            }
         }
+    }
 
+    @MainActor private func checkCreatorRefusal(_ app: XCUIApplication, large: Bool) {
+        let card = app.buttons["queue-card"], choice = app.buttons["choose-agent"]
+        let reason = "The creator has to connect Claude Code"
+        XCTAssertTrue(eventually(10) { card.exists && card.label.contains(reason) && choice.isHittable })
+        XCTAssertEqual(app.buttons.matching(identifier: "choose-agent").count, 1)
+        XCTAssertEqual(choice.label, "Choose an agent")
+        if large {
+            XCTAssertLessThanOrEqual(card.frame.maxY, choice.frame.minY)
+            shoot(app, "waiting-creator-largest", settled: card)
+        } else {
+            // A single line of message and one of reason occupy 66 points. Only the reason wraps.
+            XCTAssertGreaterThan(card.frame.height, 74)
+            XCTAssertLessThan(card.frame.height, 92)
+            XCTAssertLessThanOrEqual(card.frame.maxX, choice.frame.minX)
+        }
+        press(card)
+        XCTAssertTrue(eventually { card.value as? String == "Expanded" && card.label.contains(reason) })
+        XCTAssertTrue(choice.isHittable)
+        shoot(app, large ? "waiting-creator-open-largest" : "waiting-creator-open", settled: card)
+    }
+
+    @MainActor func testQueue() throws {
+        let second = "then open a pull request", third = "and write one line for the release notes"
         var app = open("91", "queue-card")
         press(app.buttons["queue-card"])
         XCTAssertTrue(row(app, third).waitForExistence(timeout: 5))
@@ -184,6 +213,11 @@ final class SessionAsksTests: SessionAsksCase {
         shoot(app, "session-92-queue-menu")
 
         app = open("96", "retry-send", picture: "session-96-not-sent")
+        let refused = app.buttons["queue-card"]
+        XCTAssertTrue(refused.label.contains("Couldn’t be sent"))
+        XCTAssertFalse(refused.label.contains("queued message"))
+        XCTAssertEqual(app.buttons["retry-send"].label, "Try again")
+        XCTAssertTrue(refused.frame.maxX <= app.buttons["retry-send"].frame.minX)
         press(app.buttons["retry-send"])
         goes(app, "queue-card")
 

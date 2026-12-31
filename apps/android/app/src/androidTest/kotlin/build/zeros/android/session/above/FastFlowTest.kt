@@ -145,7 +145,7 @@ class FastFlowTest : AboveFlow() {
         compose.pressBack()
         send("Keep these words")
         waitFor(hasText("Fast isn’t available right now"))
-        press("More for this message")
+        holdWaitingMessage()
         press("Edit")
         waitFor(hasText("Editing queued message"))
         model.performClick()
@@ -169,6 +169,12 @@ class FastFlowTest : AboveFlow() {
         compose.pressBack()
         send("Standard")
         waitFor(hasText("Couldn’t be sent"))
+        app.closeKeyboard()
+        compose.runOnIdle { app.keyboard = 0.dp }
+        compose.mainClock.advanceTimeBy(600)
+        Screenshots.save(compose.pictureWithDialogs(), "waiting-refused")
+        compose.runOnIdle { app.fontScale = 2f }
+        Screenshots.save(compose.pictureWithDialogs(), "waiting-refused-large")
         assertEquals("off", attempts.single().body.text("speed"))
         press("Try again")
         app.waitUntil { attempts.size == 2 }
@@ -245,7 +251,7 @@ class FastFlowTest : AboveFlow() {
         compose.pressBack()
         send("Keep the draft")
         waitFor(hasText("Fast isn’t available right now"))
-        press("More for this message")
+        holdWaitingMessage()
         press("Edit")
         waitFor(hasText("Editing queued message"))
         model.performClick()
@@ -406,7 +412,7 @@ class FastFlowTest : AboveFlow() {
             compose.onAllNodes(hasText(workspace.name)).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
         }
         open()
-        press("More for this message")
+        holdWaitingMessage()
         press("Edit")
         waitFor(hasText("Editing queued message"))
         compose.onNodeWithContentDescription("Fast").assertIsDisplayed()

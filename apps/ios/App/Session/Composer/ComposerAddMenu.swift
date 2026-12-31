@@ -3,7 +3,7 @@ import SwiftUI
 /// Apple's menu on the field's +. The first three bring something from this iPhone; the others open what @, # and /
 /// open while you type, and your chats.
 struct ComposerAddMenu: View {
-    var side: CGFloat = ComposerSize.button
+    var side: CGFloat = ComposerSize.fieldButton
     let photos: () -> Void
     /// Nil without a camera.
     let camera: (() -> Void)?
@@ -24,7 +24,7 @@ struct ComposerAddMenu: View {
             row("Pull request", "lucide-git-pull-request", pullRequest)
             row("Commands and skills", "lucide-book", commands)
         } label: {
-            ComposerRoundFace(image: "lucide-plus", side: side)
+            ComposerPlus()
         }
         // Apple turns a menu around when it opens upwards.
         .menuOrder(.fixed)

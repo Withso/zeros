@@ -8,6 +8,7 @@ import { HttpError } from "../authz.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
 import { createProjectRoutes, type ProjectRouteDeps } from "./project-routes.js";
 import type { CloudProject, CloudProjectView } from "./projects.js";
+import { createCloudWorkspaceOperations } from "./workspace-create.js";
 import type { CloudV2BaseState } from "./computer.js";
 
 const org = "11111111-1111-4111-8111-111111111111";
@@ -28,7 +29,7 @@ const project = (id: string, name: string, level: "organization" | "personal", o
     setup: null, setupScript: null, position })), ...extra,
 });
 const onError = (hono: Hono) => hono.onError((error, c) =>
-  error instanceof HttpError ? c.json({ error: { code: error.code, message: error.message } }, error.status) : c.json({ error: { code: "internal" } }, 500));
+  error instanceof HttpError ? c.json({ error: { code: error.code, message: error.message, details: error.details } }, error.status) : c.json({ error: { code: "internal" } }, 500));
 
 describe("released desktops' Create and Cloud Computer, answered from one-repository projects", () => {
   // The organization's, alice's own, and a two-repository one that is never offered.
@@ -109,10 +110,10 @@ describe("released desktops' Create and Cloud Computer, answered from one-reposi
 describe("a create from a project", () => {
   const ZEROS = project(P1, "zeros", "organization", null, [["withso/zeros", "42"]]);
   const APP = project(P2, "Zeros App", "organization", null, [["withso/api", "43"], ["withso/web", "44"], ["acme/web", "45"]]);
-  function create(user: string, found: CloudProjectView | null, extra: Record<string, unknown> = {}) {
+  function create(user: string, found: CloudProjectView | null, extra: Record<string, unknown> = {}, clientKind?: string) {
     const createWorkspace = vi.fn(async (input: Record<string, unknown>) => ({ ...input, state: "creating", createdAt: "2026-11-21T00:00:00.000Z" }));
     const hono = new Hono();
-    hono.use("*", async (c, next) => { c.set("user", { id: user } as never); await next(); });
+    hono.use("*", async (c, next) => { c.set("user", { id: user, authentication: { clientKind } } as never); await next(); });
     onError(hono);
     const deps = {
       store: { activeComputer: async () => ({ buildId: "55555555-5555-4555-8555-555555555555", baseOnly: true, repositories: [] }), createWorkspace },
@@ -126,8 +127,8 @@ describe("a create from a project", () => {
       installedRepositories: async () => null, bridgeBaseUrl: "wss://dev.example.test", ...extra,
     };
     hono.route("/", createCloudV2Routes(deps as unknown as CloudV2RouteDeps));
-    const send = async (body: unknown) => {
-      const response = await hono.request("/v1/cloud-v2/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const send = async (body: unknown, marker?: string) => {
+      const response = await hono.request("/v1/cloud-v2/workspaces", { method: "POST", headers: { "content-type": "application/json", ...(marker && { "X-Zeros-Client": marker }) }, body: JSON.stringify(body) });
       return { status: response.status, body: await response.json() };
     };
     return { deps, createWorkspace, send };
@@ -137,7 +138,7 @@ describe("a create from a project", () => {
     const f = create(alice, ZEROS);
     expect((await f.send({ organizationId: org, repository: "Withso/Zeros" })).status).toBe(201);
     expect(f.deps.projects.forRepository).toHaveBeenCalledWith(org, alice, "Withso/Zeros");
-    expect(f.deps.projectAccess).toHaveBeenCalledWith(org, alice, [{ repository: "withso/zeros", repositoryId: "42", baseBranch: "main" }]);
+    expect(f.deps.projectAccess).toHaveBeenCalledWith(org, alice, [{ repository: "withso/zeros", repositoryId: "42", baseBranch: "main" }], false);
     expect(f.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ repository: "withso/zeros", baseBranch: "main", projectId: P1,
       sourceRepositoryId: "42", creatorUserId: alice, checkoutFolder: "zeros/zeros", name: "zeros",
       repositories: [expect.objectContaining({ repository: "withso/zeros", repositoryId: "42", folder: "zeros", baseCommit: "c".repeat(38) + "42" })] }));
@@ -150,7 +151,7 @@ describe("a create from a project", () => {
     // A plain branch: its own name, tracking it, targeting GitHub's default; its head is the start.
     const plain = create(alice, ZEROS, { githubDefaultBranch } as never);
     expect((await plain.send({ organizationId: org, repository: "withso/zeros", sourceBranch: "feature/topic" })).status).toBe(201);
-    expect(plain.deps.projectAccess).toHaveBeenCalledWith(org, alice, [{ repository: "withso/zeros", repositoryId: "42", baseBranch: "feature/topic" }]);
+    expect(plain.deps.projectAccess).toHaveBeenCalledWith(org, alice, [{ repository: "withso/zeros", repositoryId: "42", baseBranch: "feature/topic" }], false);
     expect(plain.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ branch: "feature/topic", baseBranch: "main", sourceExisting: true,
       repositories: [expect.objectContaining({ branch: "feature/topic", baseBranch: "main", baseCommit: "c".repeat(38) + "42" })] }));
     // A pull request head targets the pull request's base.
@@ -170,7 +171,7 @@ describe("a create from a project", () => {
     const f = create(alice, APP);
     expect((await f.send({ organizationId: org, projectId: P2, baseBranch: "release", repositories: [{ repository: "acme/web", baseBranch: "next" }] })).status).toBe(201);
     expect(f.deps.projectAccess).toHaveBeenCalledWith(org, alice, [{ repository: "withso/api", repositoryId: "43", baseBranch: "release" },
-      { repository: "withso/web", repositoryId: "44", baseBranch: null }, { repository: "acme/web", repositoryId: "45", baseBranch: "next" }]);
+      { repository: "withso/web", repositoryId: "44", baseBranch: null }, { repository: "acme/web", repositoryId: "45", baseBranch: "next" }], false);
     const input = f.createWorkspace.mock.calls[0]![0] as { branch: string; repositories: { folder: string; branch: string; baseBranch: string }[] };
     expect(input).toMatchObject({ name: "Zeros App", repository: "withso/api", baseBranch: "release", folder: "zeros-app", checkoutFolder: "zeros-app/api" });
     expect(input.repositories.map(entry => [entry.folder, entry.baseBranch])).toEqual([["api", "release"], ["web", "trunk"], ["web-acme", "next"]]);
@@ -199,15 +200,55 @@ describe("a create from a project", () => {
     expect(off.createWorkspace.mock.calls[0]![0]).not.toHaveProperty("submodules");
     // On for withso/web: every repository passes with its base commit and whether it is on.
     const on = create(alice, { ...APP, repositories: APP.repositories.map((entry, index) => ({ ...entry, fetchSubmodules: index === 1 })) }, { projectSubmodules });
-    expect((await on.send({ organizationId: org, projectId: P2 })).status).toBe(201);
+    const fetched = await on.send({ organizationId: org, projectId: P2 });
+    expect(fetched.status).toBe(201);
+    expect(fetched.body).not.toHaveProperty("unreadableSubmoduleCount");
     expect(projectSubmodules).toHaveBeenCalledWith(org, alice, P2, [
       { position: 0, repository: "withso/api", repositoryId: "43", baseCommit: "c".repeat(38) + "43", fetchSubmodules: false },
       { position: 1, repository: "withso/web", repositoryId: "44", baseCommit: "c".repeat(38) + "44", fetchSubmodules: true },
       { position: 2, repository: "acme/web", repositoryId: "45", baseCommit: "c".repeat(38) + "45", fetchSubmodules: false }]);
     expect(on.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ submodules: rows }));
     const skipping = create(alice, { ...APP, repositories: APP.repositories.map((entry, index) => ({ ...entry, fetchSubmodules: index === 1 })) },
-      { projectSubmodules: async () => [{ position: 1, path: "secret", status: "skipped", reason: "no access" }] });
-    expect((await skipping.send({ organizationId: org, projectId: P2 })).body).toMatchObject({ submoduleNotice: "Some submodules weren't fetched: secret (no access)." });
+      { projectSubmodules: async () => [{ position: 1, path: "secret", status: "skipped", reason: "no access" }] }, "ios");
+    expect((await skipping.send({ organizationId: org, projectId: P2 })).body).toMatchObject({
+      submoduleNotice: "Some submodules weren't fetched: secret (no access).", unreadableSubmoduleCount: 1 });
+  });
+
+  it("counts only no-access skips across the full plan, even beyond the displayed paths", async () => {
+    const skipped = (path: string, reason: string) => ({ position: 0, path, status: "skipped", reason });
+    const rows = [skipped(".gitmodules", "no access"), skipped("slow", "access could not be checked in time"),
+      skipped("bad", "invalid path"), { ...skipped("available", "no access"), status: "readable" }];
+    const f = create(alice, { ...ZEROS, repositories: ZEROS.repositories.map(entry => ({ ...entry, fetchSubmodules: true })) },
+      { projectSubmodules: async () => rows }, "android");
+    const send = () => f.send({ organizationId: org, projectId: P1 });
+    expect((await send()).body).not.toHaveProperty("unreadableSubmoduleCount");
+    rows.push(...Array.from({ length: 9 }, (_, i) => skipped(`lib${i}`, "no access")));
+    expect(await send()).toMatchObject({ status: 201, body: { unreadableSubmoduleCount: 9,
+      submoduleNotice: expect.stringMatching(/lib4 \(no access\), and 4 more\.$/) } });
+  });
+
+  it.each([
+    ["ios", undefined, true], ["android", "desktop/stable/1", true], ["desktop", "ios/stable/1", false],
+    ["web", "android/stable/1", false], ["legacy", "ios/stable/1", false], [undefined, "android/stable/1", false],
+    [undefined, undefined, false],
+  ] as const)("uses the authenticated client %s for unkeyed replies regardless of marker %s", async (kind, marker, phone) => {
+    const f = create(alice, { ...ZEROS, repositories: ZEROS.repositories.map(entry => ({ ...entry, fetchSubmodules: true })) },
+      { projectSubmodules: async () => [{ position: 0, path: "lib", status: "skipped", reason: "no access" }] }, kind);
+    const reply = await f.send({ organizationId: org, projectId: P1 }, marker);
+    expect(reply.status).toBe(201);
+    expect(reply.body).toEqual({ workspace: expect.any(Object), submoduleNotice: "Some submodules weren't fetched: lib (no access).",
+      ...(phone && { unreadableSubmoduleCount: 1 }) });
+    expect(f.deps.projectAccess).toHaveBeenCalledWith(org, alice, expect.any(Array), phone);
+  });
+
+  it("keeps the original notice alone for other create callers", async () => {
+    const { deps } = create(alice, { ...ZEROS, repositories: ZEROS.repositories.map(entry => ({ ...entry, fetchSubmodules: true })) },
+      { projectSubmodules: async () => [{ position: 0, path: "lib", status: "skipped", reason: "no access" }] });
+    const document = () => ({ workspace: { id: C1 } });
+    const result = await createCloudWorkspaceOperations(deps as unknown as CloudV2RouteDeps)
+      .create(alice, { organizationId: org, projectId: P1 }, { document, receiptDocument: document });
+    expect(result.response).toEqual({ ...document(), submoduleNotice: "Some submodules weren't fetched: lib (no access)." });
+    expect(deps.projectAccess).toHaveBeenCalledWith(org, alice, expect.any(Array), false);
   });
 
   it("refuses a repository in no project, one the creator can't read (named), and a project's repository given out of place", async () => {
@@ -234,7 +275,7 @@ describe("a create from a project", () => {
     // GitHub's casing of one of the project's own repositories is that repository.
     const f = create(alice, APP);
     expect((await f.send({ organizationId: org, projectId: P2, repositories: [{ repository: "Acme/Web", baseBranch: "next" }] })).status).toBe(201);
-    expect(f.deps.projectAccess).toHaveBeenCalledWith(org, alice, expect.arrayContaining([{ repository: "acme/web", repositoryId: "45", baseBranch: "next" }]));
+    expect(f.deps.projectAccess).toHaveBeenCalledWith(org, alice, expect.arrayContaining([{ repository: "acme/web", repositoryId: "45", baseBranch: "next" }]), false);
   });
 
   /** The organization's base, as ensureBase finds it, and a live pre-switch build that installs withso/zeros. */
@@ -246,6 +287,13 @@ describe("a create from a project", () => {
       authorizeBuildRepository: vi.fn(async (_o: string, _u: string, _b: string, repository: string) => ({ repository, repositoryId: "42" })),
       remoteHead: vi.fn(async () => "d".repeat(40)) } };
   };
+
+  it("keeps the legacy missing branch response without project details", async () => {
+    const { extra } = preSwitch({ state: "preparing", buildId: C1 });
+    const f = create(alice, ZEROS, { ...extra, remoteHead: async () => null });
+    expect(await f.send({ organizationId: org, repository: "withso/zeros", baseBranch: "gone" })).toEqual({
+      status: 404, body: { error: { code: "repository_branch_not_found", message: "Branch gone does not exist in withso/zeros." } } });
+  });
 
   it.each<CloudV2BaseState>([{ state: "preparing", buildId: "66666666-6666-4666-8666-666666666666" },
     { state: "failed", buildId: "66666666-6666-4666-8666-666666666666", errorCode: "computer_install_script_failed", failures: 1, nextAttemptAt: "2026-11-21T01:00:00.000Z" }])(
