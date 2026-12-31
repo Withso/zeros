@@ -301,6 +301,7 @@ class AnswerFlowTest : AboveFlow() {
         waitFor(hasText("Plan, ask, build…"))
         assertTrue(prompts.isEmpty())
         compose.onNodeWithText("Cycle:", substring = true).assertDoesNotExist()
+        compose.runOnIdle { app.cloud.say(source, SampleMessages.agent("An even later answer")) }
         send("How long?")
         app.waitUntil { prompts.isNotEmpty() }
         val first = prompts.single()
@@ -314,6 +315,7 @@ class AnswerFlowTest : AboveFlow() {
         assertTrue("how does the run stream loader work" in first.text)
         assertTrue("1,520 ms for a full pass" in first.text)
         assertFalse("match the desktop easing" in first.text)
+        assertFalse("An even later answer" in first.text)
         assertTrue(first.text.endsWith("</context_handoff>\n\nUser message:\nHow long?"))
         waitFor(hasText("How long?") and !hasSetTextAction())
         compose.onNodeWithText("context_handoff", substring = true).assertDoesNotExist()
