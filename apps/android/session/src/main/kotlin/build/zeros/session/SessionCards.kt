@@ -48,7 +48,7 @@ import build.zeros.core.trouble.Trouble.Action
 import build.zeros.core.turns.Asked
 import build.zeros.design.ZerosBack
 import build.zeros.session.above.AboveActions
-import build.zeros.session.above.AboveCards
+import build.zeros.session.above.AboveCard
 import build.zeros.session.above.AboveNames
 import build.zeros.session.above.AboveNotice
 import build.zeros.session.above.AboveState
@@ -56,6 +56,7 @@ import build.zeros.session.above.AskPage
 import build.zeros.session.above.NoticeActions
 import build.zeros.session.above.QueueActions
 import build.zeros.session.above.QueueNames
+import build.zeros.session.above.SelectedCard
 import build.zeros.session.above.TroubleNames
 import build.zeros.session.chat.AnswerActions
 import build.zeros.session.chat.AnswerText
@@ -133,7 +134,7 @@ internal class SessionCards(
     val words: String
         @Composable get() {
             val look by composer.look.collectAsState()
-            if (above.changing != null || look.isChanging || look.send == SendLook.Waits) return ""
+            if (above.isNotSaved || above.changing != null || look.isChanging || look.send == SendLook.Waits) return ""
             return composer.state.words.words.written
         }
 
@@ -405,14 +406,13 @@ internal fun SessionCards.Show(
     /** The model that isn't there. */
     model: String?,
     creator: String?,
-    /** The list of the message field takes their place. */
-    isHidden: Boolean,
-    hasWakeRow: Boolean,
+    card: AboveCard?,
+    active: Boolean,
 ) {
     KeepForm(state)
     val asked = state.trouble?.messageId?.let { id -> chat.page?.asked(id)?.text }
     val failure = startFailure()
-    AboveCards(
+    SelectedCard(
         state = state,
         above = above,
         actions = this,
@@ -424,8 +424,8 @@ internal fun SessionCards.Show(
                 queue = QueueNames(creator, failure),
                 root = workspace?.sharedCheckoutPath,
             ),
-        isHidden = isHidden,
-        hasWakeRow = hasWakeRow,
+        card = card,
+        active = active,
     )
 }
 

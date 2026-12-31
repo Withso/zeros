@@ -2,14 +2,13 @@ package build.zeros.session.above
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -26,6 +25,7 @@ import build.zeros.core.asks.Plan
 import build.zeros.core.asks.Question
 import build.zeros.core.asks.Unknown
 import build.zeros.core.asks.WaitingAsk
+import build.zeros.core.changes.Wakefulness
 import build.zeros.core.trouble.Trouble
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -72,7 +72,6 @@ public data class AboveNames(
     val root: String? = null,
 )
 
-/** What stands above the message field: what the agent asks, what went wrong and what waits. At most two cards. */
 @Composable
 public fun AboveCards(
     state: DeskState,
@@ -90,53 +89,100 @@ public fun AboveCards(
     hasWakeRow: Boolean = false,
     clock: () -> Instant = Instant::now,
 ) {
-    // Until the workspace has told all that waits, one that isn't there can still come back.
-    LaunchedEffect(state.asks.cards, state.asks.isComplete) {
-        if (state.asks.isComplete) above.drafts.keep(state.asks.cards)
+    val card =
+        state
+            .layoutAbove(
+                isNotSaved = above.isNotSaved,
+                wake = Wakefulness.Failed.takeIf { hasWakeRow },
+                queueOpen = above.isQueueOpen,
+            ).card
+            .takeUnless { isHidden }
+    SelectedCard(state, above, actions, isWriting, words, card, modifier, names, clock)
+}
+
+@Composable
+internal fun SelectedCard(
+    state: DeskState,
+    above: AboveState,
+    actions: AboveActions,
+    isWriting: Boolean,
+    words: String,
+    card: AboveCard?,
+    modifier: Modifier = Modifier,
+    names: AboveNames = AboveNames(),
+    clock: () -> Instant = Instant::now,
+    active: Boolean = true,
+) {
+    val waiting = state.asks.cards
+    LaunchedEffect(waiting, state.asks.isComplete) {
+        if (state.asks.isComplete) above.drafts.keep(waiting)
     }
     val front =
-        state.asks.cards
-            .firstOrNull()
-            ?.takeIf { it.mayAnswer }
-    LaunchedEffect(front?.ask?.id to front?.shownAt) {
-        delay(STILL)
-        above.seen = front?.ask?.id
-    }
-    val cards = if (isHidden) emptySet() else state.cards(above.isNotSaved, hasWakeRow)
-    // Two high cards would leave nothing of the chat and push the message field off the screen.
-    val isListOpen = above.isQueueOpen && state.send.rows.size > 1 && AboveCard.Queue in cards
-    val isShared = isListOpen && cards.size > 1
-    val share by animateFloatAsState(if (isShared) BESIDE_LIST else HALF, tween(IN))
-    val listShare by animateFloatAsState(if (isShared) LIST else HALF, tween(IN))
-    Column(modifier) {
-        val waiting = state.asks.cards
-        CompositionLocalProvider(LocalCardShare provides share) {
-            AbovePlace(waiting.firstOrNull()?.takeIf { AboveCard.Asks in cards }) { front ->
-                key(front.ask.id) {
-                    AskedCard(front, waiting.size, above, actions, isWriting, words, names.root, clock)
-                }
-            }
-            AbovePlace(Unit.takeIf { AboveCard.NotSaved in cards }) { NotSavedCard(actions::saveAgain) }
-            AbovePlace(Unit.takeIf { AboveCard.NotSureIfStopped in cards }) { NotSureIfStoppedCard(actions::checkStop) }
-            AbovePlace(state.trouble?.takeIf { AboveCard.Trouble in cards }) { trouble ->
-                OnItsWay(state.doing != null) { look ->
-                    TroubleCard(trouble, { actions.act(trouble, it) }, look, names.trouble)
-                }
-            }
+        waiting.firstOrNull()?.takeIf {
+            active && !above.isNotSaved && state.send.editing == null &&
+                it.mayAnswer &&
+                card == AboveCard.Asks
         }
-        CompositionLocalProvider(LocalCardShare provides listShare) {
-            QueueCard(
-                state = if (AboveCard.Queue in cards) state.send else state.send.copy(rows = emptyList()),
-                isTyping = isWriting,
-                isOpen = above.isQueueOpen,
-                onOpen = {
-                    above.isQueueOpen = it
-                    if (it) actions.stopWriting()
-                },
-                actions = actions,
-                names = names.queue,
-                menu = above.menu,
-            )
+    DisposableEffect(above, front?.ask?.id, front?.shownAt) {
+        onDispose { above.seen = null }
+    }
+    if (front != null) {
+        LaunchedEffect(above, front.ask.id, front.shownAt) {
+            delay(STILL)
+            above.seen = front.ask.id
+        }
+    }
+    Column(modifier) {
+        when (card) {
+            AboveCard.Asks -> {
+                val first = waiting.first()
+                key(first.ask.id) {
+                    AskedCard(first, waiting.size, above, actions, isWriting, words, names.root, clock)
+                }
+            }
+
+            AboveCard.NotSaved -> {
+                NotSavedCard(actions::saveAgain)
+            }
+
+            AboveCard.NotSureIfStopped -> {
+                NotSureIfStoppedCard(actions::checkStop)
+            }
+
+            AboveCard.Trouble -> {
+                state.trouble?.let { trouble ->
+                    OnItsWay(state.doing != null) { look ->
+                        TroubleCard(
+                            trouble,
+                            { actions.act(trouble, it) },
+                            look,
+                            names.trouble,
+                            waitingCount = state.send.rows.size,
+                            onWaiting = {
+                                actions.stopWriting()
+                                above.isQueueOpen = true
+                            },
+                        )
+                    }
+                }
+            }
+
+            AboveCard.Queue -> {
+                QueueCard(
+                    state = state.send,
+                    isTyping = isWriting,
+                    isOpen = above.isQueueOpen,
+                    onOpen = {
+                        above.isQueueOpen = it
+                        if (it) actions.stopWriting()
+                    },
+                    actions = actions,
+                    names = names.queue,
+                    menu = above.menu,
+                )
+            }
+
+            else -> {}
         }
     }
 }
@@ -253,10 +299,6 @@ private fun TellWriting(
         }
     }
 }
-
-/** How much of the screen the open list of the messages gets, and the card beside it. */
-private const val LIST = .4f
-private const val BESIDE_LIST = .3f
 
 // As the other cards.
 private const val IN = 120
