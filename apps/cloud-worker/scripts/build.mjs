@@ -110,7 +110,7 @@ async function workerCapabilities() {
 
 try {
   const { zeros, ...worker } = WORKER_ENTRY_POINTS;
-  const options = { absWorkingDir: root,
+  const options = { absWorkingDir: root, nodePaths: [join(root, "node_modules")],
     outdir: staging, outExtension: { ".js": ".mjs" }, bundle: true, platform: "node", target: "node24", format: "esm", external,
     banner: { js: 'import { createRequire as createRuntimeRequire } from "node:module"; const require = createRuntimeRequire(import.meta.url);' },
     legalComments: "linked", sourcemap: false, logLevel: "warning", plugins: [designEnginePlugin], metafile: true,

@@ -397,7 +397,7 @@ export type CloudV2Config = {
   /** Probe on stop, back up unpushed work on a fork and wake sleeping disks before expiry. */
   retention?: boolean;
   ageRemoval?: boolean;
-  /** CLOUD_V2_SMALL_BACKUP_ENABLED. Reserved for the isolated v2 writer. No lifecycle caller yet. */
+  /** An extra small save on stop, put back when the machine is lost. The existing checkpoint runs first both times. */
   smallBackup?: boolean;
   /** Shorter idle timeout and wake controls. */
   sleepRules?: boolean;
@@ -498,7 +498,6 @@ export type CloudV2Config = {
  * Outside Cloud, MCP both-run was never qualified in Alpha, and slow remote usage is undecided. */
 const cloudFeatures = {
   // Fixed off
-  smallBackup: false, // Saving on stop still needs qualification.
   // The 14-day rule isn't finished. The clocks keep running without showing dates.
   // Restart them before enabling removal so nobody is archived without notice.
   ageRemoval: false,
@@ -520,7 +519,7 @@ const cloudFeatures = {
   directTerminals: true, directDesign: true, directReads: true, directGrantLife: true, directGithub: true,
   environmentReloadQuiet: true, historyCadence: "conductor", historyTailRange: true, historyGzip: true,
   checkoutUpstream: true, messageAuthority: true, cleanMachines: true, failedHeal: true, wakeBreaker: true,
-  silentWorkerStop: true, workerWatchdog: true, retention: true, fastWake: true, installedRuntimes: true,
+  silentWorkerStop: true, workerWatchdog: true, retention: true, smallBackup: true, fastWake: true, installedRuntimes: true,
   weeklyBaseRefresh: true, repairMissingBases: true,
   sleepRules: true, asyncCreate: true, workerSessionCache: "on", authorityRevisionCache: "on",
   appAccessCache: "on", relayClientLease: true, botsEnabled: true,
