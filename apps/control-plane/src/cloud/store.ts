@@ -27,6 +27,7 @@ import { SECURITY_STREAM_AUTHORITY, securityStreamAuthority, securityStreamParam
 import { HttpError } from "../authz.js";
 import { type CloudPlanObservation, CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
 import { hashCloudV2Token, newCloudV2Token } from "./tokens.js";
+import { withoutActiveProgram } from "./machine-activity.js";
 import { freshAgentProgress } from "./agent-progress.js";
 import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
 import type { OrganizationLimits } from "../organization-limits.js";
@@ -150,10 +151,10 @@ const withoutProgress = sql` AND NOT (${CLOUD_V2_LIVE_ACCESS_SQL} AND EXISTS (
   SELECT 1 FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats c USING(workspace_id,chat_id)
   WHERE p.workspace_id=w.id AND p.worker_boot_id=w.worker_boot_id AND p.access_epoch=w.access_epoch
     AND p.epoch=c.epoch AND p.state IN ('dispatching','accepted') AND ${freshAgentProgress}))`;
-const idleRunning = (before: SqlFragment, progress = false) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL}${progress ? withoutProgress : sql``} OR
-  coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})`;
+const idleRunning = (before: SqlFragment, progress = false, programs = false) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL}${progress ? withoutProgress : sql``} OR
+  coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})${programs ? withoutActiveProgram(progress) : sql``}`;
 /** The idle-stop candidates (CloudV2Store.idleSince); the sweep probe (sweep-probe.ts) asks whether any exists. */
-export const cloudV2IdleWorkspaces = (before: SqlFragment, progress = false) => sql`FROM cloud_v2_workspaces w WHERE ${idleRunning(before, progress)}`;
+export const cloudV2IdleWorkspaces = (before: SqlFragment, progress = false, programs = false) => sql`FROM cloud_v2_workspaces w WHERE ${idleRunning(before, progress, programs)}`;
 /** Running machines whose lease was last renewed before `before` (CloudV2Store.leasesDue). */
 export const cloudV2LeasesDue = (before: SqlFragment) => sql`FROM cloud_v2_workspaces WHERE state='running' AND boat_sandbox_id IS NOT NULL
        AND (lease_renewed_at IS NULL OR lease_renewed_at<${before})`;
@@ -991,7 +992,7 @@ export class CloudV2Store {
   readonly chatEdits: CloudV2ChatEdits;
   constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys,
     private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">, private readonly organizationLimits?: OrganizationLimits,
-    private readonly agentProgress = false, previewBotHomes = false) {
+    private readonly agentProgress = false, previewBotHomes = false, private readonly programActivity = false) {
     this.planUsage = new CloudPlanUsage(environmentKeys);
     this.prompts = new CloudV2PromptOutbox(pool, undefined, organizationLimits, previewBotHomes);
     this.api = new CloudApiReads(pool);
@@ -2201,7 +2202,7 @@ export class CloudV2Store {
   /** Running workspaces due for either stop deadline. */
   async idleSince(before: Date, limit = 50): Promise<CloudV2Workspace[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<Row>(
-      `SELECT ${COLUMNS} ${cloudV2IdleWorkspaces(sql`$1`, this.agentProgress).text}
+      `SELECT ${COLUMNS} ${cloudV2IdleWorkspaces(sql`$1`, this.agentProgress, this.programActivity).text}
        ORDER BY (${MACHINE_PERSON_CAP_REACHED}) DESC, coalesce(active_at, updated_at) LIMIT $2`,
       [before, limit],
     ));
@@ -2245,7 +2246,7 @@ export class CloudV2Store {
       await tx.query(PROMPT_CANCEL_CAUSE, ["idle_stop"]);
       await tx.query(`UPDATE cloud_v2_workspaces w SET state='stopping',attempts=0,stop_generation=stop_generation+1,
       next_attempt_at=NULL,updated_at=clock_timestamp()
-      WHERE id=$1 AND ${idleRunning(sql`$2`, this.agentProgress).text}`, [id, before]);
+      WHERE id=$1 AND ${idleRunning(sql`$2`, this.agentProgress, this.programActivity).text}`, [id, before]);
     });
   }
 

@@ -77,7 +77,7 @@ it.each(["alpha", "production"])("ignores all retired settings in %s, including 
       retention: true, ageRemoval: false, smallBackup: true, fastWake: true, sleepRules: true, installedRuntimes: true,
       cleanMachines: true, largeMachines: "plan", botsEnabled: true, readyCopies: true, sharedBaseOverride: null,
       readyCopyVerifyFork: false, executionAuthCache: "off", providerStopRecovery: "observe", runtimeLiveUpdates: false,
-      teamOwnership: true, actingUserDefault: false, agentProgress: true, agentHandovers: true, agentHandoverResults: true,
+      teamOwnership: true, actingUserDefault: false, agentProgress: true, programActivity: true, agentHandovers: true, agentHandoverResults: true,
       accountStream: true, accountStreamDelta: false, accountStreamRenew: true, accountStreamWakes: "on", accountStreamLive: true,
       accountStreamTopics: true, accountStreamReauth: true, workerWatchdog: true, workerSessionCache: "on", wakeBreaker: true,
       authorityRevisionCache: "on", appAccessCache: "on", silentWorkerStop: true, failedHeal: true, freeStartsOnly: true,

@@ -5,7 +5,10 @@ import { cloudScopedId, cloudWorkspaceKey } from "../cloud-workspace-key";
 import { isDirectPty, onDirectPtyReconnected, resetDirectTerminalsForTests, watchCloudTerminalView } from "../direct-terminals";
 import { bridgePtyClear, bridgePtyCommand, bridgePtyCreate, bridgePtyKill, bridgePtyResize, bridgePtyStopCommand, bridgePtyWrite } from "../pty-bridge";
 import { onPtyData, onPtyExit } from "../../pty";
+import { recordCloudFileEdit } from "../../../state/cloud-file-edit-activity";
 import type { RuntimeClient } from "../ws-client";
+
+vi.mock("../../../state/cloud-file-edit-activity", () => ({ recordCloudFileEdit: vi.fn(async () => {}) }));
 
 const ORG = "11111111-1111-4111-8111-111111111111", WS = "22222222-2222-4222-8222-222222222222";
 const target = { organizationId: ORG, workspaceId: WS };
@@ -50,7 +53,7 @@ function bridge() {
 const create = (client: ReturnType<typeof bridge>, id: string, extra: Record<string, unknown> = {}) =>
   bridgePtyCreate(client as unknown as RuntimeClient, { sessionId: session(id), cwd: folder, cols: 80, rows: 24, ...extra });
 
-beforeEach(() => { resetDirectTerminalsForTests(); native(); });
+beforeEach(() => { resetDirectTerminalsForTests(); native(); vi.mocked(recordCloudFileEdit).mockClear(); });
 afterEach(() => { delete (window as unknown as { __ZEROS_NATIVE__?: unknown }).__ZEROS_NATIVE__; });
 
 describe("a cloud terminal's transport", () => {
@@ -82,6 +85,25 @@ describe("a cloud terminal's transport", () => {
     bridgePtyWrite(client as unknown as RuntimeClient, { sessionId: session("t1"), data: "x" });
     expect(client.send).toHaveBeenCalledWith(expect.objectContaining({ type: "PTY_WRITE", sessionId: session("t1") }));
     expect(calls("cloud_terminal_send")).toEqual([]);
+  });
+
+  // The relay marks a person from the keys it carries. A direct key never passes it, so the app says it.
+  it("tells the server about a person's keys on the direct socket only", async () => {
+    const client = bridge(), asClient = client as unknown as RuntimeClient;
+    const write = (sessionId: string, data: string, inputSource?: "user" | "auto") => bridgePtyWrite(asClient, { sessionId, data, inputSource });
+    await create(client, "t1");
+    openReply = { direct: false, reason: "rate_limited" };
+    await create(client, "t2");
+    write(session("t1"), "\u001b[1;1R", "auto");
+    write(session("t1"), "", "user");
+    bridgePtyClear(asClient, { sessionId: session("t1") });
+    bridgePtyResize(asClient, { sessionId: session("t1"), cols: 100, rows: 30 });
+    write(session("t2"), "ls\r", "user");
+    write("local-1", "ls\r", "user");
+    expect(recordCloudFileEdit).not.toHaveBeenCalled();
+    write(session("t1"), "l", "user");
+    write(session("t1"), "s");
+    expect(vi.mocked(recordCloudFileEdit).mock.calls).toEqual([[folder], [folder]]);
   });
 
   it("clears with an empty write on the direct socket, the relay and the Local engine, and hears a clear back", async () => {
@@ -257,6 +279,15 @@ describe("a cloud terminal that starts with a command", () => {
     expect(calls("cloud_terminal_send").at(-1)!.frame).toMatchObject({ type: "PTY_KILL", sessionId: "t1", stop: true });
     expect(client.send).not.toHaveBeenCalled();
     off();
+  });
+
+  it("tells the server a person started it, not that one was looked at again", async () => {
+    const client = bridge();
+    answer(() => ({ type: "PTY_CREATED", pid: 7, cwd: scope.root, cols: 80, rows: 18, command: { output: "" } }));
+    await command(client, "t1", { attach: true });
+    expect(recordCloudFileEdit).not.toHaveBeenCalled();
+    await command(client, "t1", { run: "pnpm test" });
+    expect(vi.mocked(recordCloudFileEdit).mock.calls).toEqual([[folder]]);
   });
 
   it("answers only the create that was refused, and ends no terminal", async () => {

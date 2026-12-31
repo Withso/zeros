@@ -17,6 +17,7 @@ vi.mock("node:fs/promises", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...fs,
+    stat: (path: string, ...args: []) => /^\/proc\/\d+$/.test(path) ? Promise.resolve({ uid: process.getuid?.() }) : fs.stat(path, ...args),
     readdir: (path: string, ...args: []) => {
       if (path !== "/proc") return fs.readdir(path, ...args);
       return Promise.resolve([...fixture.processes.keys(), "999"]);
@@ -66,11 +67,13 @@ afterEach(async () => {
 
 const foregroundShell = "100 (bash) S 1 100 100 34817 100";
 
-async function bootTerminal(sessionId = "terminal") {
+async function bootTerminal(sessionId = "terminal", programActivity = false) {
   const { scope, state, root } = await repositoryFixture();
   fixture.root = root;
   fixture.processes.set("100", foregroundShell);
   const relay = new FakeRelay();
+  const program = vi.fn();
+  if (programActivity) Object.assign(relay, { reportProgramActivity: program });
   const worker = new CloudWorker({ directory: state, transport: relay, prepareCheckout: async () => {} });
   workers.push(worker);
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -82,7 +85,7 @@ async function bootTerminal(sessionId = "terminal") {
   await relay.request(CLIENT_A, browserFrame("PTY_CREATE", { sessionId }));
   expect(relay.bridge("PTY_CREATED")).toHaveLength(1);
   const reports = () => relay.frames.filter(frame => frame.t === "idle").map(frame => frame.t === "idle" && frame.idle);
-  return { relay, reports, start, heartbeat };
+  return { relay, reports, start, heartbeat, worker, program };
 }
 
 it.each(["terminal", "pty-run-build"])("reports idle at 15 minutes with a running dev server in %s", async sessionId => {
@@ -115,6 +118,39 @@ it("delivers automatic, user, and legacy terminal writes in order", async () => 
   await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: user, inputSource: "user" }));
   await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: legacy }));
   expect(fixture.writes).toEqual([auto, user, legacy]);
+});
+
+const stat = (parent: number, ticks: number, start: number) =>
+  `100 (a name) with spaces) S ${parent} 0 0 0 0 0 0 0 0 0 ${ticks} 0 0 0 0 0 1 0 ${start}`;
+
+it.skipIf(process.platform !== "linux")("starts the sampler only by request and counts new terminal bytes once", async () => {
+  const off = await bootTerminal();
+  expect(off.worker["programs"]).toBeUndefined();
+  const { worker, program } = await bootTerminal("second", true);
+  fixture.processes.set("100", stat(process.pid, 0, 10));
+  fixture.processes.set("101", stat(100, 0, 11));
+  const monitor = worker["programs"]!;
+  await monitor.sample();
+  fixture.output("progress");
+  await monitor.sample();
+  await monitor.sample();
+  expect(program).toHaveBeenCalledTimes(1);
+  fixture.processes.set("101", stat(100, 301, 11));
+  await monitor.sample();
+  expect(program).toHaveBeenCalledTimes(2);
+});
+
+it.skipIf(process.platform !== "linux")("keeps counting a busy terminal job detached before the first sample", async () => {
+  const { worker, program, relay } = await bootTerminal("terminal", true);
+  await relay.request(CLIENT_A, browserFrame("PTY_KILL", { sessionId: "terminal" }));
+  fixture.processes.delete("100");
+  fixture.detached.add("101");
+  const monitor = worker["programs"]!;
+  fixture.processes.set("101", stat(1, 0, 101));
+  await monitor.sample();
+  fixture.processes.set("101", stat(1, 400, 101));
+  await monitor.sample();
+  expect(program).toHaveBeenCalledTimes(1);
 });
 
 /** A Mac's own terminal socket: the control plane never sees these frames, so the worker's report is all it learns. */

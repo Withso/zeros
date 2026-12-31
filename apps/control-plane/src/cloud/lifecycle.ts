@@ -565,10 +565,10 @@ export const cloudV2MaintenanceWakeDueTerm = (): SqlFragment =>
 
 /** Whether lifecycle admission has anything to do at `now`: an activation step, a runtime handoff, a wake, an idle
  * stop or a claim. The sweep probe's expression, from the same sources those statements use. */
-export function cloudV2LifecycleDue(now: Date, agentProgress = false, previewBotHomes = false): SqlFragment {
+export function cloudV2LifecycleDue(now: Date, agentProgress = false, previewBotHomes = false, programActivity = false): SqlFragment {
   return anyRow([CLOUD_EXECUTION_ACTIVATIONS_DUE, CLOUD_RUNTIME_HANDOFFS_PENDING,
     sql`FROM cloud_v2_workspaces w WHERE ${cloudV2PromptWakePending(previewBotHomes)}`,
-    cloudV2IdleWorkspaces(SqlFragment.timestamp(new Date(now.getTime() - CLOUD_V2_IDLE_STOP_MS)), agentProgress),
+    cloudV2IdleWorkspaces(SqlFragment.timestamp(new Date(now.getTime() - CLOUD_V2_IDLE_STOP_MS)), agentProgress, programActivity),
     cloudV2ClaimableWorkspaces(sql`ARRAY['creating','starting','stopping','deleting']::text[]`, sql`ARRAY[]::uuid[]`)]);
 }
 

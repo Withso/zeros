@@ -1864,3 +1864,33 @@ it("samples words, tool activity and command output at most once a minute", asyn
     expect(reportAgentProgress.mock.calls).toEqual(Array(4).fill([item.deliveryId]));
   } finally { clock.mockRestore(); driver.complete(); }
 });
+
+it("counts a silent job only for its own live delivery with a tool open, sharing the minute with words", async () => {
+  const relay = new PullRelay(), item = delivery(), reportAgentProgress = vi.fn();
+  Object.assign(relay, { reportAgentProgress });
+  relay.enqueue({ prompts: [item], stops: [] });
+  const { worker, driver } = await setup({ relay });
+  await until(() => driver.prompts.length).toBe(1);
+  const agents = (worker as unknown as { agents: Agents }).agents;
+  const chat = item.payload.chatId, at = performance.now(), clock = vi.spyOn(performance, "now").mockReturnValue(at);
+  try {
+    expect(agents.programTurn(chat)).toBe(item.deliveryId);
+    agents.busyCommand(chat, item.deliveryId);
+    expect(reportAgentProgress).not.toHaveBeenCalled();
+    driver.emit({ sessionUpdate: "tool_call", toolCallId: "build", title: "Build", status: "in_progress" });
+    expect(reportAgentProgress).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(at + 35 * 60_000);
+    agents.busyCommand("other", item.deliveryId);
+    agents.busyCommand(chat, "older");
+    expect(reportAgentProgress).toHaveBeenCalledTimes(1);
+    agents.busyCommand(chat, item.deliveryId);
+    driver.emit(chunk);
+    expect(reportAgentProgress.mock.calls).toEqual([[item.deliveryId], [item.deliveryId]]);
+    driver.emit({ sessionUpdate: "tool_call_update", toolCallId: "build", status: "completed" });
+    clock.mockReturnValue(at + 36 * 60_000);
+    agents.busyCommand(chat, item.deliveryId);
+    expect(reportAgentProgress).toHaveBeenCalledTimes(2);
+    driver.complete();
+    await until(() => agents.programTurn(chat)).toBeUndefined();
+  } finally { clock.mockRestore(); }
+});

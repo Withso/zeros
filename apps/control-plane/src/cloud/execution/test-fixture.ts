@@ -30,6 +30,7 @@ export async function executionFixture(pool: pg.Pool, options: { releaseDefaults
   /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED. */
   silentWorkerStop?: boolean;
   agentProgress?: boolean;
+  programActivity?: boolean;
   /** CLOUD_V2_FILE_LINKS, with connected computers. */
   fileLinks?: boolean;
   /** CLOUD_V2_FAST_WAKE_ENABLED. */
@@ -58,6 +59,7 @@ export async function executionFixture(pool: pg.Pool, options: { releaseDefaults
       ...(options.teamOwnership === undefined ? {} : { teamOwnership: options.teamOwnership }),
       ...(options.personal ? { personalCloud: true } : {}),
       ...(options.agentProgress ? { agentProgress: true } : {}),
+      ...(options.programActivity ? { programActivity: true } : {}),
       ...(options.live ? { accountStream: true, accountStreamLive: true } : {}),
       ...(options.readyCopies ? { readyCopies: true } : {}),
       ...(options.botsEnabled ? { botsEnabled: true } : {}),

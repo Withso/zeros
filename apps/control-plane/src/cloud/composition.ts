@@ -8,6 +8,7 @@ import { authorizeWorkspaceMcpServer, keptForSignIn, keptWorkspaceMcpServers, re
 import type { CloudWorkspaceEnvironment } from "./environment-contract.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { readyCopyRestoreSource } from "./retention-restore-source.js";
+import { recordProgramActivity } from "./machine-activity.js";
 import { recordAgentProgress } from "./agent-progress.js";
 import { startReleasedRuntime } from "./released-runtimes.js";
 import { withExecutionLifetimeRetry } from "./execution/lifetime.js";
@@ -229,7 +230,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
   const starts = new CloudStartRecords(pool);
   const organizationLimits = new OrganizationLimits(pool, console);
-  const store = new CloudV2Store(pool, keys, devChatWrites?.probe, organizationLimits, v2.agentProgress, previewBotHomes);
+  const store = new CloudV2Store(pool, keys, devChatWrites?.probe, organizationLimits, v2.agentProgress, previewBotHomes, v2.programActivity);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
   const installed = v2.installedRuntimes && !preview && (config.deploymentChannel === "alpha" || config.deploymentChannel === "production")
@@ -920,6 +921,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       await withSystemTx(pool, tx => notifyCloudV2WorkerBoot(tx, id, boot, "applied"));
     },
     ...(v2.fastWake === true ? { wakeSamples: starts } : {}),
+    ...(v2.programActivity ? { programActivity: (workspace, boot) =>
+      recordProgramActivity(pool, workspace, boot, v2.agentProgress) } : {}),
     ...(v2.agentProgress ? { agentProgress: (workspace, boot, delivery) =>
       recordAgentProgress(pool, workspace, boot, delivery) } : {}),
     recovery: recoveryStore,
@@ -1279,7 +1282,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(computers.options.repairMissingBases ? { waitForReplacement: computers.waitForReplacement.bind(computers) } : {}),
     ...(readyCopyBuilder ? { readyCopyBuilds: readyCopyBuilder } : {}),
     ...(config.workerEventScheduling ? { probeClaims: true } : {}),
-    sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: now => cloudV2LifecycleDue(now, v2.agentProgress, previewBotHomes), leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
+    sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: now => cloudV2LifecycleDue(now, v2.agentProgress, previewBotHomes, v2.programActivity), leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
       providerStop: cloudV2ProviderStopDueTerm, checkpointRetry: () => cloudV2CheckpointRetryDueTerm(v2.retention === true),
       maintenanceWake: cloudV2MaintenanceWakeDueTerm,
       ...(builder ? { computers: () => builder.due(), bases: () => builder.basesDue(), sharedBase: now => builder.sharedBaseDue(now) } : {}),
