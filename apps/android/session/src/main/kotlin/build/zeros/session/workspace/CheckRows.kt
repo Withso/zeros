@@ -113,8 +113,7 @@ internal fun CheckList(
                                     true
                                 }
                             }
-                        }
-                        .heightIn(min = 48.dp)
+                        }.heightIn(min = 48.dp)
                         .padding(horizontal = 16.dp),
                     Arrangement.spacedBy(8.dp),
                     Alignment.CenterVertically,
@@ -245,8 +244,7 @@ private fun Check(
                         }
                     }
                 }
-            }
-            .heightIn(min = 48.dp)
+            }.heightIn(min = 48.dp)
             .padding(horizontal = 16.dp),
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,

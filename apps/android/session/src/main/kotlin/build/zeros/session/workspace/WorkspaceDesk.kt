@@ -48,7 +48,6 @@ import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
 import build.zeros.core.pulls.PullRequestFix
 import build.zeros.core.pulls.PullRequestPageState
-import build.zeros.core.pulls.PullRequestPage as ReviewPage
 import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsLinks
 import build.zeros.core.rooms.Room
@@ -69,6 +68,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import build.zeros.core.pulls.PullRequestPage as ReviewPage
 
 /** What the [WorkspaceDesk] leaves to the rest of the session. What is null isn't offered. */
 public class WorkspaceDeskRequests(
@@ -482,10 +482,15 @@ public class WorkspaceDesk internal constructor(
                 requests.send != null && rights?.mayWrite == true
         }
 
-    internal fun fix(page: ReviewPage, fix: PullRequestFix) {
+    internal fun fix(
+        page: ReviewPage,
+        fix: PullRequestFix,
+    ) {
         val around = around ?: return
         val send = requests.send ?: return
-        val room = rooms.state.value.current?.takeUnless { it.isClosed } ?: return
+        val room =
+            rooms.state.value.current
+                ?.takeUnless { it.isClosed } ?: return
         val seen = page.state.value.pull ?: return
         if (seen.fix !== fix || !canFix || isAgentWorking || page.state.value.isLoading) return
         val repository = seen.repository
