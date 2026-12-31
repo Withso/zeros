@@ -319,11 +319,15 @@ class DraftTransferTest {
         tap(old.title)
         button("More").performClick()
         tap("New chat")
+        // The new chat inherits the workspace agent, independently of the saved draft.
+        switch()
+        assertEquals("cursor", app.fields.composers.lastChoice?.agent)
         tap("Auto")
         tap("Cursor")
         tap("Claude Code")
         compose.waitForIdle()
         restore()
+        assertEquals("claude", app.fields.composers.lastChoice?.agent)
         sendToCursor("Inspect the change")
     }
 
