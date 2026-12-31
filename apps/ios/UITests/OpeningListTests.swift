@@ -121,6 +121,8 @@ final class OpeningListTests: SessionAsksCase {
         XCTAssertFalse(prompt(app, "Quiet context").exists || prompt(app, "Retracted context").exists)
         shoot(app, "your-messages-" + example, settled: latest)
         let first = prompt(app, "My first note")
+        XCTAssertTrue(latest.label.contains("before the next release"))
+        XCTAssertEqual(latest.frame.height, first.frame.height, accuracy: 1)
         press(first)
         XCTAssertTrue(app.navigationBars["Your messages"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(eventually(10) { self.words(app, "You said: My first note").isHittable })

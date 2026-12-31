@@ -17,6 +17,7 @@ struct SessionChatsSheet: View {
                 SessionClosedChatsRow(count: model.closedChats.count) { showsClosed = true }
             }
             .listStyle(.plain)
+            .environment(\.defaultMinListRowHeight, 46)
             .scrollContentBackground(.hidden)
             .contentMargins(.top, 8, for: .scrollContent)
             .navigationSubtitle(Text(verbatim: SessionTitleMenu.title(model)))
@@ -35,6 +36,10 @@ struct SessionChatsSheet: View {
         .accessibilityIdentifier("chats-sheet")
     }
 
+    static func movingChat(in chats: [WorkspaceChat], visible: Set<String>, status: (String) -> WorkspaceChatStatus) -> String? {
+        chats.first { visible.contains($0.id) && status($0.id) == .working }?.id
+    }
+
     private func start() {
         model.sheet = nil
         model.newChat()
@@ -43,12 +48,13 @@ struct SessionChatsSheet: View {
 
 private struct SessionOpenChats: View {
     let model: SessionModel
+    @State private var visible = Set<String>()
 
     var body: some View {
         let chats = model.openChats
-        let moving = chats.first { model.status(of: $0.id) == .working }?.id
+        let moving = SessionChatsSheet.movingChat(in: chats, visible: visible, status: model.status(of:))
         ForEach(chats) { chat in
-            SessionOpenChat(model: model, chat: chat, moving: moving == chat.id)
+            SessionOpenChat(model: model, chat: chat, moving: moving == chat.id, visible: $visible)
                 .sessionSheetRow()
                 .swipeActions(edge: .trailing) { close(chat) }
         }
@@ -66,6 +72,7 @@ private struct SessionOpenChat: View {
     let model: SessionModel
     let chat: WorkspaceChat
     let moving: Bool
+    @Binding var visible: Set<String>
 
     var body: some View {
         let draft = model.workspaces.hasDraft(model.chatKey(chat))
@@ -77,7 +84,7 @@ private struct SessionOpenChat: View {
         Button {
             model.sheet = nil
             model.show(chat)
-        } label: { SessionChatRow(chat: chat, status: status, moving: moving, draft: draft) }
+        } label: { SessionChatRow(chat: chat, status: status, moving: moving, visible: $visible, draft: draft) }
             .buttonStyle(.plain)
             .accessibilityLabel(label)
             .accessibilityIdentifier(draft ? "chat-draft-\(chat.id)" : "chat-\(chat.id)")
@@ -105,6 +112,7 @@ private struct SessionChatRow: View {
     let chat: WorkspaceChat
     let status: WorkspaceChatStatus
     let moving: Bool
+    @Binding var visible: Set<String>
     let draft: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var lead = 20.0
@@ -112,7 +120,9 @@ private struct SessionChatRow: View {
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
-                if status != .idle { SessionChatMark(id: chat.id, status: status, moving: moving) }
+                if status != .idle {
+                    SessionChatMark(id: chat.id, status: status, moving: moving, visible: $visible)
+                }
             }
             .frame(width: lead)
             SessionTimedRow(date: status == .idle || status == .done ? chat.date : nil) {
@@ -129,7 +139,7 @@ private struct SessionChatRow: View {
             }
         }
         .padding(.vertical, 6)
-        .frame(minHeight: status == .needsYou || status == .done ? 54 : 44)
+        .frame(minHeight: status == .needsYou || status == .done ? 54 : 46)
         .contentShape(.rect)
     }
 }
@@ -138,6 +148,7 @@ private struct SessionChatMark: View {
     let id: String
     let status: WorkspaceChatStatus
     let moving: Bool
+    @Binding var visible: Set<String>
     @Environment(\.accessibilityDifferentiateWithoutColor) private var withoutColour
     @ScaledMetric(relativeTo: .body) private var mark = 20.0
     @ScaledMetric(relativeTo: .body) private var dot = 8.0
@@ -155,6 +166,10 @@ private struct SessionChatMark: View {
         Group {
             if state == .working {
                 PuzzleGlyph(seed: id, working: true, surfaceActive: moving, size: mark)
+                    .onScrollVisibilityChange(threshold: 0.01) { shown in
+                        if shown { visible.insert(id) } else { visible.remove(id) }
+                    }
+                    .onDisappear { visible.remove(id) }
             } else if withoutColour {
                 Image(state.shape).boardFont(15, relativeTo: .body).foregroundStyle(state.tone)
             } else {
@@ -181,7 +196,7 @@ private struct SessionClosedChatsRow: View {
                     Spacer(minLength: 0)
                     Text(count, format: .number).boardFont(14).monospacedDigit().foregroundStyle(ZerosColor.quiet)
                 }
-                .frame(minHeight: 48).contentShape(.rect)
+                .frame(minHeight: 46).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .sessionSheetRow()

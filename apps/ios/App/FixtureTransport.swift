@@ -1126,24 +1126,26 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
     private static let declineForm = ProcessInfo.processInfo.arguments.contains("-fixture-decline-form")
     private static let answerForm = declineForm || ProcessInfo.processInfo.arguments.contains("-fixture-answer-form")
 
-    private static var form: [String: Any] {
+    static var form: [String: Any] {
         var frame = question
         var request = frame["request"] as? [String: Any] ?? [:]
         request["mcpForm"] = ["server": "Tracker", "message": "Tracker needs the issue details"]
         request["allowDecline"] = true
         let fields: [[String: Any]] = [
-            ["id": "title", "prompt": "Title", "mcpField": ["label": "Title"], "allowOther": true, "options": []],
+            ["id": "title", "prompt": "Title", "mcpField": ["label": "Title"], "allowOther": true,
+             "preserveFreeText": true, "options": []],
             ["id": "team", "prompt": "Team", "mcpField": ["label": "Team"], "allowOther": false,
-             "options": [["id": "web", "label": "Web"], ["id": "mobile", "label": "Mobile"]], "defaultOptionIds": ["web"]],
+             "options": [["id": "value:0", "label": "Web"], ["id": "value:1", "label": "Mobile"]],
+             "defaultOptionIds": ["value:0"]],
             ["id": "note", "prompt": "Note", "mcpField": ["label": "Note"], "allowOther": true,
-             "options": [["id": "__zeros_omit__", "label": "Skip"]]],
+             "preserveFreeText": true, "options": [["id": "__zeros_omit__", "label": "Skip (optional)", "exclusive": true]]],
         ]
         request["questions"] = fields
         frame["request"] = request
         return frame
     }
 
-    private static func expectedAnswer(_ frame: [String: Any]) -> Bool {
+    static func expectedAnswer(_ frame: [String: Any]) -> Bool {
         guard frame["nativeRequestId"] as? String == "native-7", frame["executionId"] as? String == "exec-7",
               let response = frame["response"] as? [String: Any], let outcome = response["outcome"] as? [String: Any] else { return false }
         if declineForm { return outcome["outcome"] as? String == "declined" && outcome["answers"] == nil }
@@ -1152,10 +1154,12 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             return answers.count == 1 && answers[0]["questionId"] as? String == "runner"
                 && answers[0]["selectedOptionIds"] as? [String] == ["jest"]
         }
-        return answers.map { $0["questionId"] as? String } == ["title", "team", "note"]
-            && answers[0]["freeText"] as? String == "Improve search"
-            && answers[1]["selectedOptionIds"] as? [String] == ["mobile"]
-            && answers[2]["selectedOptionIds"] as? [String] == ["__zeros_omit__"]
+        let expected: [[String: Any]] = [
+            ["questionId": "title", "selectedOptionIds": [], "freeText": "Improve search"],
+            ["questionId": "team", "selectedOptionIds": ["value:1"]],
+            ["questionId": "note", "selectedOptionIds": ["__zeros_omit__"]],
+        ]
+        return NSArray(array: answers).isEqual(to: expected)
     }
 
     private static var question: [String: Any] {

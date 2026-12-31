@@ -622,8 +622,17 @@ final class SessionFlowTests: SessionUploadCase {
     }
 
     @MainActor func testDeclineToolFieldsAtLargestSize() throws {
-        let app = try open("Needs you", in: Self.own, "-fixture-decline-form",
+        let app = try open(nil, in: Self.own, "-fixture-decline-form",
                            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        press(title(app))
+        // At this size the menu loads the last chats only as they scroll into view.
+        let menu = app.collectionViews.firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        let chat = menu.buttons["chat-chat-7"].firstMatch
+        for _ in 0..<6 where !chat.exists || !chat.isHittable { menu.swipeUp(velocity: .slow) }
+        XCTAssertTrue(chat.label.hasPrefix("Needs you"))
+        press(chat)
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5), "The menu stayed open")
         let decline = app.buttons["ask-decline"]
         XCTAssertTrue(decline.waitForExistence(timeout: 10))
         XCTAssertGreaterThanOrEqual(decline.frame.height, 44)
@@ -636,6 +645,7 @@ final class SessionFlowTests: SessionUploadCase {
         let app = try open("Needs you", in: Self.own, "-fixture-answer-form")
         let menu = app.buttons["ask-menu"], send = app.buttons["ask-send"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        XCTAssertEqual(menu.value as? String, "Web")
         XCTAssertFalse(send.isEnabled)
         press(menu)
         press(app.buttons["Mobile"].firstMatch)

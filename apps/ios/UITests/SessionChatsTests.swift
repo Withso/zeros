@@ -73,6 +73,12 @@ final class SessionChatsTests: SessionCase {
         let working = item(app, "Working rows"), waiting = item(app, "Bottom bar")
         XCTAssertTrue(working.label.hasSuffix("Working") && waiting.label.contains("Needs you"))
         XCTAssertTrue(item(app, "Search field").label.contains("Done"))
+        for row in [working, item(app, "Release notes"), item(app, "Closed chats")] {
+            XCTAssertEqual(row.frame.height, 46, accuracy: 1, row.label)
+        }
+        let idle = item(app, "Release notes"), next = item(app, "First look at the code")
+        XCTAssertEqual(next.frame.midY - idle.frame.midY, 46, accuracy: 1)
+        XCTAssertEqual(item(app, "Closed chats").frame.midY - next.frame.midY, 46, accuracy: 1)
         XCTAssertLessThan(working.frame.height, waiting.frame.height)
         XCTAssertLessThan(item(app, "Release notes").frame.height, waiting.frame.height)
         shoot(app, "open-chats", settled: working)

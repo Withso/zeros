@@ -35,6 +35,35 @@ struct SessionQuestionTests {
         #expect(try #require(draft.answers(to: question)).first?.selectedOptionIds == ["Yes (Recommended)"])
     }
 
+    @Test func theToolFormSendsTheOptionIDAndOmitsTheEmptyNote() throws {
+        let data = try JSONSerialization.data(withJSONObject: FixtureBridge.form)
+        guard case .ask(.question(let question)) = try BridgeServerFrame.parse(data) else {
+            Issue.record("Expected a form")
+            return
+        }
+        try #require(question.isForm && question.items.count == 3)
+        let team = question.items[1]
+        var draft = LiveAskDraft(question)
+        #expect(team.options.map(\.id) == ["value:0", "value:1"])
+        #expect(draft.isPicked("value:0", of: team))
+        draft.write("Improve search", for: question.items[0])
+        let mobile = try #require(team.options.first { $0.label == "Mobile" })
+        draft.toggle(mobile.id, of: team)
+        let answers = try #require(draft.answers(to: question))
+        let text = BridgeClientFrame.answer(question, answers).encoded(id: "reply", at: .now)
+        let frame = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        #expect(frame["type"] as? String == "AGENT_QUESTION_RESPONSE")
+        #expect(frame["chatId"] as? String == "chat-7")
+        #expect(frame["questionId"] as? String == "runner-question")
+        #expect(FixtureBridge.expectedAnswer(frame))
+        let response = try #require(frame["response"] as? [String: Any])
+        let outcome = try #require(response["outcome"] as? [String: Any])
+        let sent = try #require(outcome["answers"] as? [[String: Any]])
+        try #require(sent.count == 3)
+        #expect(sent[1]["selectedOptionIds"] as? [String] == ["value:1"])
+        #expect(sent[2]["selectedOptionIds"] as? [String] == ["__zeros_omit__"])
+    }
+
     @Test func oneQuestionSendsItsAnswer() {
         let question = Self.question(Self.loader)
         var draft = LiveAskDraft(question)
