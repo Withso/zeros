@@ -524,7 +524,11 @@ class DetailsTest {
 
     @Test
     fun aHugeCommandInTheCardIsBroken() {
-        showCard(DetailsSamples.setupState(SetupRun.State.Failed, command = HUGE_WORD))
+        val failed = DetailsSamples.setupState(SetupRun.State.Failed, command = HUGE_WORD)
+        showCard(failed)
+        text("The setup failed").assert(hasStateDescription("$HUGE_WORD, exit 1"))
+        compose.assertNoWordIsHuge()
+        setup = readOnly(failed)
         compose.waitForIdle()
         compose.assertHugeWordIsBroken()
         setup = DetailsSamples.setupState(SetupRun.State.Running, command = HUGE_WORD)

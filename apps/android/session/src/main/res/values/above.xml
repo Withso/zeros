@@ -56,8 +56,8 @@
     <string name="above_trouble_verify_note">Complete it with the provider</string>
     <string name="above_trouble_work_backup">This workspace came back from an earlier backup. What was not pushed after it is gone. The chat is complete.</string>
     <string name="above_trouble_work_backup_after">This workspace came back from an earlier backup. What was not pushed after %1$s is gone. The chat is complete.</string>
-    <string name="above_trouble_work_gone">What was not pushed is gone. The chat is complete.</string>
-    <string name="above_trouble_work_gone_before">What was not pushed before %1$s is gone. The chat is complete.</string>
+    <string name="above_trouble_work_gone">The workspace was rebuilt. Work that was never pushed is gone. The chat is complete.</string>
+    <string name="above_trouble_work_gone_before">The workspace was rebuilt. Work that was not pushed before %1$s is gone. The chat is complete.</string>
     <string name="above_trouble_work_lost">Some work was lost</string>
 
     <string name="above_not_saved">Phone is full, not saved</string>
