@@ -143,6 +143,103 @@ class CreationRestoreTest :
         }
 
     @Test
+    fun anUnreadableOrMisdirectedRequestIsNeverRestoredForDelivery() =
+        runTest {
+            val project = CreateProject(org, "Site", listOf(CreateRepository("sample/site", "main")), "site")
+            val selection = CreateDraft(org).choose(project).start("sample/site", CreateStart("topic"))
+            val request = selection.request()
+            val item =
+                PendingCreate(
+                    "pending",
+                    0,
+                    selection,
+                    words,
+                    emptyList(),
+                    CreateStage.Waiting,
+                    body = WireJson.encodeToString(request),
+                    key = "first",
+                )
+            val account = HomePhone(this).account
+
+            fun store(pending: PendingCreate) {
+                val state = empty.copy(pending = mapOf(pending.id to pending))
+                row = SavedCreation("previous", WireJson.encodeToString(state))
+            }
+            for (bad in listOf(
+                item.copy(body = WireJson.encodeToString(request.copy(organizationId = "other"))),
+                item.copy(body = WireJson.encodeToString(request.copy(projectId = "other"))),
+                item.copy(body = WireJson.encodeToString(request.copy(repository = "sample/other"))),
+                item.copy(body = WireJson.encodeToString(request.copy(baseBranch = "other"))),
+                item.copy(body = "{"),
+                item.copy(key = ""),
+                item.copy(key = "not a header"),
+                item.copy(selection = CreateDraft(org)),
+                item.copy(selection = selection.copy(project = project.copy(repositories = emptyList()))),
+            )) {
+                store(bad)
+                assertNull(row.stateFor(account, org))
+                assertNull(retainedDrafts(account))
+            }
+            val owner = open()
+            assertEquals(empty, owner.state.value)
+            assertTrue(previousWrites.isEmpty())
+            assertTrue(owner.edit { it.copy(field = words) })
+            assertEquals(listOf<String?>("previous"), previousWrites)
+            assertEquals(
+                words,
+                open()
+                    .state.value
+                    ?.draft
+                    ?.field,
+            )
+            assertNull(row.stateFor(account.copy(accountId = "other"), org))
+            assertNull(row.stateFor(account.copy(environment = "other"), org))
+        }
+
+    @Test
+    fun olderRequestsKeepTheirExactContentAndKey() =
+        runTest {
+            val primary = CreateRepository("sample/site", "main")
+            val secondary = CreateRepository("sample/tests", "main")
+            val legacy = CreateDraft(org).choose(CreateProject(org, "Site", listOf(primary)))
+            val project = CreateProject(org, "Site", listOf(primary, secondary), "site")
+            val several = CreateDraft(org).choose(project).start(secondary.repository, CreateStart("stable"))
+            val account = HomePhone(this).account
+            for (selection in listOf(legacy, several)) {
+                val body = WireJson.encodeToString(selection.request()).dropLast(1) + """, "additional": true}"""
+                val item =
+                    PendingCreate(
+                        "pending",
+                        0,
+                        selection,
+                        words,
+                        emptyList(),
+                        CreateStage.Unknown,
+                        body = body,
+                        key = "original",
+                        dispatched = true,
+                    )
+                val state = empty.copy(pending = mapOf(item.id to item))
+                row = SavedCreation("previous", WireJson.encodeToString(state))
+                assertEquals(item, row.stateFor(account, org)?.pending?.get(item.id))
+                val owner = open()
+                assertTrue(owner.edit { it.copy(field = words) })
+                assertEquals(
+                    item,
+                    open()
+                        .state.value
+                        ?.pending
+                        ?.get(item.id),
+                )
+                if (selection == several) {
+                    val damaged = item.copy(body = body.replace("stable", "other"))
+                    row = SavedCreation("previous", WireJson.encodeToString(state.with(damaged)))
+                    assertNull(row.stateFor(account, org))
+                }
+            }
+        }
+
+    @Test
     fun temporaryReadFailureDoesNotReplaceAnExistingDraft() =
         runTest {
             val saved = CreateState(CreateDraft(org, field = words))

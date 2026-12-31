@@ -6,6 +6,8 @@ import build.zeros.cloud.AccountStore
 import build.zeros.core.WireJson
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.create.CreateDraft
+import build.zeros.core.create.CreateProject
+import build.zeros.core.create.CreateRepository
 import build.zeros.core.create.CreateStage
 import build.zeros.core.create.CreateState
 import build.zeros.core.create.PendingCreate
@@ -46,7 +48,10 @@ class CreationDeliveryTest {
             val store = AccountStore(InstrumentationRegistry.getInstrumentation().targetContext)
             store.eraseAll()
             store.open(account, me(account, "org"))
-            val draft = CreateDraft("org")
+            val draft =
+                CreateDraft(
+                    "org",
+                ).choose(CreateProject("org", "Site", listOf(CreateRepository("sample/site", "main"))))
             val item =
                 PendingCreate(
                     "pending",
@@ -55,7 +60,7 @@ class CreationDeliveryTest {
                     draft.field,
                     emptyList(),
                     CreateStage.Waiting,
-                    body = "request",
+                    body = """{"organizationId":"org","repository":"sample/site"}""",
                     key = "first",
                 )
             val state = CreateState(draft, mapOf(item.id to item))

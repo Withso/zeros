@@ -20,13 +20,25 @@ public fun SavedCreation.stateFor(
             return null
         }
 
-    fun owned(draft: CreateDraft): Boolean =
-        draft.organizationId == organizationId &&
-            (draft.project == null || draft.project.organizationId == organizationId)
-
-    if (!owned(state.draft)) return null
+    // Older rows have only the account store's ownership boundary.
+    if (state.owner != null && state.owner != account) return null
+    if (!state.draft.belongsTo(organizationId)) return null
+    if (state.refusedKey != null || state.refusedBody != null) {
+        if (state.refusedKey?.validKey() != true ||
+            state.refusedBody?.requestOrNull()?.organizationId != organizationId
+        ) {
+            return null
+        }
+    }
+    val active = mutableSetOf<String>()
     for ((id, item) in state.pending) {
-        if (item.id != id || !owned(item.selection)) return null
+        if (item.id != id || id.isBlank() || !item.key.validKey()) return null
+        if (item.active && !active.add(item.key)) return null
+        val selected = item.selection
+        if (selected.project == null || !selected.belongsTo(organizationId)) return null
+        val request = item.body.requestOrNull() ?: return null
+        // The selection has already given up its opening words. Check the target without rewriting the replay.
+        if (request.copy(name = null) != selected.request(withoutSending = true)) return null
     }
     for (made in state.made.values) {
         val workspace = made.workspace
@@ -38,3 +50,20 @@ public fun SavedCreation.stateFor(
     }
     return state
 }
+
+private fun CreateDraft.belongsTo(organization: String): Boolean {
+    if (organizationId != organization) return false
+    val selected = project ?: return true
+    if (selected.organizationId != organization || selected.repositories.isEmpty()) return false
+    if (selected.id == null && selected.repositories.size != 1) return false
+    return starts.keys.all { name -> selected.repositories.any { it.repository == name } }
+}
+
+private fun String.validKey(): Boolean = length in 1..200 && all { it in '!'..'~' }
+
+private fun String.requestOrNull(): CreateRequest? =
+    try {
+        WireJson.decodeFromString<CreateRequest>(this)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
