@@ -890,12 +890,10 @@ struct WorkspaceCreator: View {
         .navigationBarBackButtonHidden()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button { dismiss() } label: {
-                    Image("lucide-x").font(.system(size: 19)).frame(width: 44, height: 44)
-                }
-                .dynamicTypeSize(.large)
-                .accessibilityLabel("Close")
-                .accessibilityIdentifier("close-new-session")
+                Button(role: .close) { dismiss() }
+                    .dynamicTypeSize(.large)
+                    .accessibilityLabel("Close")
+                    .accessibilityIdentifier("close-new-session")
             }
             ToolbarItem(placement: .principal) {
                 Text("New session").font(.system(size: 17, weight: .semibold))

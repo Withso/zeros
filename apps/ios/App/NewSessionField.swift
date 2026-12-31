@@ -57,7 +57,7 @@ struct NewSessionField<Options: View, Add: View, Tiles: View>: View {
         .overlay(alignment: .topTrailing) {
             if overflows || expanded {
                 Button { expanded.toggle() } label: {
-                    Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.right.and.arrow.down.left")
+                    Image(expanded ? "lucide-minimize-2" : "lucide-maximize-2")
                         .font(.system(size: 15)).foregroundStyle(ZerosColor.secondary)
                         .frame(width: 44, height: 44).contentShape(.rect)
                 }
