@@ -63,9 +63,15 @@ public class Sharing(
         chat: ChatAddress,
         composers: Composers,
     ) {
-        received?.let { composers.share(it, chat) }
+        release()?.let { composers.share(it, chat) }
+    }
+
+    /** Transfer the held files to the chosen field, which closes them after copying. */
+    public fun release(): Received? {
+        val held = received
         received = null
         close()
+        return held
     }
 
     /** The person doesn't want to share it any more. */
