@@ -244,7 +244,10 @@ final class ComposerModel {
     private func save() async {
         // The queue saves the edit. Keep what was here before it and what was added after tapping Save.
         if let unfinishedEdit, pending == nil, !ended { keepEditing(unfinishedEdit) }
-        if let lastDraft { try? await files.save(lastDraft, for: key) }
+        guard let lastDraft, (try? await files.save(lastDraft, for: key)) != nil else { return }
+        #if DEBUG
+        await didSaveDraft?(lastDraft)
+        #endif
     }
 
     /// Finishes once everything written so far is saved.
@@ -905,6 +908,14 @@ final class ComposerModel {
         if let held = hold(attachment) { await fill(held) }
     }
 
+    // The waiting screen already gave this tile to the chat. Never reserve it again after removal.
+    func finishImport(_ attachment: PromptAttachment) async {
+        guard !ended, (items + (aside?.items ?? [])).contains(where: { $0.id == attachment.id && $0.state == .preparing }),
+              let held = inlineFile(attachment) else { return }
+        await fill(held, keepOnFailure: true)
+        if !ended { await save() }
+    }
+
     /// Its place in the field is there at once, so the message can't go without it.
     private func hold(_ attachment: PromptAttachment) -> (item: ComposerItem, bytes: Data)? {
         guard let held = inlineFile(attachment) else { return nil }
@@ -954,13 +965,17 @@ final class ComposerModel {
         return (item, bytes)
     }
 
-    private func fill(_ held: (item: ComposerItem, bytes: Data)) async {
+    private func fill(_ held: (item: ComposerItem, bytes: Data), keepOnFailure: Bool = false) async {
         var item = held.item
+        item.file = item.id
+        item.state = .waiting
         do {
             try await files.write(held.bytes, as: item.id, in: key)
-            item.file = item.id
-            item.state = .waiting
-        } catch { item.state = .notFound }
+        } catch {
+            if keepOnFailure { return keepBytes(item, held.bytes) }
+            item.file = nil
+            item.state = .notFound
+        }
         place(item)
     }
 

@@ -165,7 +165,6 @@ final class WorkspaceDraft: AttachmentComposer {
     @ObservationIgnored private var handedTo: [Int: ChatCacheKey] = [:]
     /// Photos and files still being read when they moved to that session's composer, where they land once read.
     @ObservationIgnored private var moved: [String: ComposerModel] = [:]
-    @ObservationIgnored private var arriving: [DraftAttachment] = []
     @ObservationIgnored private weak var handoffScope: OrganizationStores?
     private var intent = CloudCreateIntent()
     /// Whether `intent` holds what was saved for this organization yet.
@@ -444,7 +443,7 @@ final class WorkspaceDraft: AttachmentComposer {
 
     private var snapshot: NewSessionSnapshot {
         let content = parts()
-        return NewSessionSnapshot(text: content.tail, attachments: content.files + arriving, repository: repositoryID,
+        return NewSessionSnapshot(text: content.tail, attachments: content.files, repository: repositoryID,
                                   branch: branch, start: start, otherStarts: otherStarts, choice: picked,
                                   waiting: transferring + (pending?.messages ?? []) + content.messages,
                                   destination: destination, receipt: destination == nil ? nil : intent.key,
@@ -1316,11 +1315,7 @@ final class WorkspaceDraft: AttachmentComposer {
 
     private func verifyDraft(_ composer: ComposerModel, tiles: [DraftAttachment]) async throws {
         try await composer.keepAsDraft([])
-        guard let saved = try await composer.files.draft(composer.key) else { throw SendError.notSaved }
-        #if DEBUG
-        await composer.didSaveDraft?(saved)
-        #endif
-        guard saved.text == composer.text,
+        guard let saved = try await composer.files.draft(composer.key), saved.text == composer.text,
               tiles.allSatisfy({ tile in
                   saved.items.contains { $0.id == tile.id && (tile.prepared == nil || $0.file == tile.id) }
               }) else { throw SendError.notSaved }
@@ -1333,23 +1328,13 @@ final class WorkspaceDraft: AttachmentComposer {
     func imported(_ attachment: DraftAttachment) {
         guard valid else { return }
         guard let composer = moved.removeValue(forKey: attachment.id) else { return place(attachment) }
-        guard composer.items.contains(where: { $0.id == attachment.id }) else { return }
-        guard let file = attachment.prepared else { return composer.arrived(attachment) }
-        arriving.append(attachment)
-        changed()
+        guard let file = attachment.prepared else {
+            if composer.items.contains(where: { $0.id == attachment.id }) { composer.arrived(attachment) }
+            return
+        }
         let task = Task {
-            guard valid else { return }
-            do {
-                guard handoffScope?.mayWrite(in: composer.key.workspace) == true else { throw SendError.notSaved }
-                await composer.bring(file)
-                try await verifyDraft(composer, tiles: [attachment])
-            } catch {
-                guard valid else { return }
-                attachments.append(attachment)
-                refit()
-            }
-            arriving.removeAll { $0.id == attachment.id }
-            changed()
+            guard valid, handoffScope?.mayWrite(in: composer.key.workspace) == true else { return }
+            await composer.finishImport(file)
         }
         #if DEBUG
         importTask = task
@@ -1461,7 +1446,6 @@ final class WorkspaceDraft: AttachmentComposer {
         opening = nil
         handedTo = [:]
         moved = [:]
-        arriving = []
         pending = nil
         opened = nil
         pendingShown = false
@@ -1580,7 +1564,7 @@ final class WorkspaceDraft: AttachmentComposer {
     }
 
     func returnFailed(_ item: WorkspaceStart, code: String, rejected: NewSessionStart? = nil) -> Bool {
-        guard valid, item.progress.shared != true, pending == nil, interrupted == nil, text.isEmpty, attachments.isEmpty, arriving.isEmpty, returned.isEmpty,
+        guard valid, item.progress.shared != true, pending == nil, interrupted == nil, text.isEmpty, attachments.isEmpty, returned.isEmpty,
               starts.contains(where: { $0 === item }), picked == nil || picked == item.receipt.choice else { return false }
         if selections != item.receipt.starts {
             // On cold launch the repository directory may still be loading.
