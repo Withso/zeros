@@ -1,6 +1,6 @@
 // A GitHub release body may hold 125,000 characters, and one argument over 128 KiB
 // never reaches `gh` at all. A release that carries a thousand changes exceeds both,
-// so release-promote.yml fits its notes here and hands `gh` a file.
+// so release.yml fits its notes here and hands `gh` a file.
 
 /** Bytes, which never undercount characters, with room left under GitHub's limit. */
 export const RELEASE_NOTES_LIMIT = 120_000;

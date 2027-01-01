@@ -53,7 +53,7 @@ export async function localWrangler(roomId: string, roomKey: string) {
       durable_objects: { bindings: Object.entries(classes).map(([name, class_name]) => ({ name, class_name })) },
       migrations: [{ tag: "v1", new_sqlite_classes: Object.values(classes) }],
       ratelimits: [
-        { name: "ROOM_LIMIT", namespace_id: "1", simple: { limit: 30, period: 60 } },
+        { name: "ROOM_LIMIT", namespace_id: "1", simple: { limit: 120, period: 60 } },
         { name: "PASS_LIMIT", namespace_id: "2", simple: { limit: 10, period: 60 } },
       ],
     }));

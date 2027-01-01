@@ -1,4 +1,4 @@
-// release-promote.yml: reads the release body on stdin and writes it, fitted to
+// release.yml: reads the release body on stdin and writes it, fitted to
 // what a GitHub release accepts, to the file named by its one argument.
 import { readFileSync, writeFileSync } from "node:fs";
 import { fitReleaseNotes } from "./release-notes";

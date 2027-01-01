@@ -70,16 +70,32 @@ describe("runtime release workflow authority", () => {
     expect(release.env.ZEROS_RUNTIME_RETENTION).toBe("${{ vars.ZEROS_RUNTIME_RETENTION }}");
     expect(release.if).not.toContain("inputs.channel == 'beta'"); expect(text).not.toContain("beta-approval");
   });
-  it("waits for an approval of its own in Production, whoever calls it, and Alpha for none", () => {
-    const decide = (job: any, channel: string, ref: string, approve = "", action = "promote") => Function("github", "inputs", "needs", "startsWith", "cancelled", `return (${job.if});`)(
-      { event: { repository: { fork: false } }, ref }, { channel, action }, { approve: { result: approve }, build: { result: "skipped" } }, (value: string, start: string) => value.startsWith(start), () => false);
-    const { approve, release } = workflow.jobs, branch = "refs/heads/release/1.2.3";
-    expect([decide(approve, "production", branch), decide(approve, "alpha", "refs/heads/main")]).toEqual([true, false]);
-    expect(["success", "skipped", "failure", "cancelled"].map(result => decide(release, "production", branch, result))).toEqual([true, false, false, false]);
-    // No caller can say that an approval was given elsewhere.
-    const caller = (load(readFileSync(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8")) as any).jobs.runtime;
+  it("asks for an approval of its own unless release.yml, which asked at its start, calls it", () => {
+    const branch = "refs/heads/release/1.2.3", repository = "example/project";
+    const decide = (job: any, file: string, channel: string, approve = "", ref = channel === "alpha" ? "refs/heads/main" : branch, owner = repository) =>
+      Function("github", "inputs", "needs", "startsWith", "cancelled", "format", `return (${job.if});`)(
+        { event: { repository: { fork: false } }, ref, repository, workflow_ref: `${owner}/.github/workflows/${file}@${ref}` }, { channel, action: "promote" },
+        { approve: { result: approve }, build: { result: "skipped" } }, (value: string, start: string) => value.startsWith(start), () => false,
+        (text: string, value: string) => text.replace("{0}", value));
+    const { approve, release } = workflow.jobs, results = ["success", "skipped", "failure", "cancelled"];
+    expect(["runtime-release.yml", "release.yml", "other-release.yml", "release.yml.yml"].map(file => decide(approve, file, "production"))).toEqual([true, false, true, true]);
+    expect(decide(approve, "release-alpha.yml", "alpha")).toBe(false);
+    expect(results.map(result => decide(release, "runtime-release.yml", "production", result))).toEqual([true, false, false, false]);
+    expect(results.slice(1).map(result => decide(release, "release.yml", "production", result))).toEqual([true, false, false]);
+    // Only this repository's release.yml, on a release branch.
+    expect(decide(release, "release.yml", "production", "skipped", "refs/heads/main")).toBe(false);
+    expect(decide(release, "release.yml", "production", "skipped", branch, "foreign/project")).toBe(false);
+  });
+  it("takes that from the running workflow, never from what a caller says, and behind the release's approval", () => {
+    const jobs = (load(readFileSync(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8")) as any).jobs, caller = jobs.runtime;
     expect(caller).toMatchObject({ uses: "./.github/workflows/runtime-release-run.yml", needs: "runtime-resolve" });
     for (const name of Object.keys({ ...workflow.on.workflow_call.inputs, ...caller.with })) expect(name).not.toMatch(/approv/);
+    // A skipped or refused approval skips runtime-resolve, and with it the runtime.
+    expect(jobs["runtime-resolve"].needs).toContain("approve"); expect(jobs["runtime-resolve"].if).not.toContain("cancelled()");
+    expect(caller.if).not.toMatch(/always\(\)|cancelled\(\)/);
+    // The runner reads this job and this step before it changes anything.
+    expect(jobs.approve).toMatchObject({ name: "Approve Production release", environment: "production-approval" });
+    expect(jobs.approve.steps.map((entry: any) => entry.name)).toEqual(["Record the approved release"]);
   });
   it("keeps secrets in the controller and its immediate cleanup step, and binds evidence to the attempt", () => {
     const release = workflow.jobs.release, execute = step(release, "Qualify and pin runtime"), cleanup = step(release, "Retire runtime release authority");

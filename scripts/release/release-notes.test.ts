@@ -42,12 +42,12 @@ describe("release notes sized for a GitHub release", () => {
   });
 });
 
-describe("release-promote.yml hands the notes to gh as a fitted file", () => {
-  const text = readFileSync(".github/workflows/release-promote.yml", "utf8");
+describe("release.yml hands the notes over as a fitted file", () => {
+  const text = readFileSync(".github/workflows/release.yml", "utf8");
   it("never passes the release body as an argument", () => {
     expect(text).not.toContain('--notes "$BODY"');
     expect(text).toContain("scripts/release/release-notes-cli.ts");
-    expect(text).toContain('--notes-file "$NOTES_FILE"');
-    expect(text.indexOf("release-notes-cli.ts")).toBeLessThan(text.indexOf('gh release create "$TAG"'));
+    expect(text.indexOf('release-notes-cli.ts "$NOTES_FILE"')).toBeGreaterThan(-1);
+    expect(text.indexOf('release-notes-cli.ts "$NOTES_FILE"')).toBeLessThan(text.indexOf('production-release-cli.ts --publish "$NOTES_FILE"'));
   });
 });

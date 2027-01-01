@@ -810,7 +810,7 @@ it("refuses only the return attempt when a recovery pass needs two places, and a
 
 it("refuses a removed device even after the room forgets its revocation, while another stream keeps working", async () => {
   await mf.dispose();
-  await start("1", "dev", { MANY_PASSES: "1" });
+  await start();
   onTestFinished(() => { for (const wire of wires.splice(0)) wire.destroy(); });
   const earlier = await setup({ recovery: true }), room = await inspect(earlier.roomId);
   const { current, broker, admit, clock } = fixture(undefined, earlier.roomId);

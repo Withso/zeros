@@ -140,7 +140,11 @@ it("keeps stale and offline room evidence separate from a signed end of access",
   expect(h.controllers.grant(grant.controllerId)).toEqual(grant);
 });
 
-it("paces both ends at the split share, reads a used daily allowance as quota-daily, and keeps the host connected", async () => {
+it("paces both ends at the split share on an older Relay, reads a used daily allowance as quota-daily, and keeps the host connected", async () => {
+  const { mf, start } = await import("../../../../../apps/relay/test/harness");
+  await mf.dispose();
+  await start("1", "dev", { TEST_PREVIOUS_FEATURES: "1" });
+  onTestFinished(async () => { await mf.dispose(); await start(); });
   const shares = vi.spyOn(RelayPump.prototype, "setShare");
   const { authority, cert, open, h, device } = await fixture();
   // The host's connector reported the room's split rates to the engine before any device connected.
@@ -169,7 +173,7 @@ it("says in the app's log that it ended a line on which too much waited", async 
 it("keeps 32 authenticated devices working and tells the next app the computer is full", async () => {
   const { mf, start } = await import("../../../../../apps/relay/test/harness");
   await mf.dispose();
-  await start("1", "dev", { MANY_DEVICES: "1" });
+  await start();
   const shares = vi.spyOn(RelayPump.prototype, "setShare");
   onTestFinished(() => { shares.mockRestore(); });
   const { authority, open, h } = await fixture();
