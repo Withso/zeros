@@ -413,12 +413,8 @@ describe("ready copies at create", () => {
     expect(f.store.rotateWorkerToken).toHaveBeenCalled();
   });
 
-  it("waits a bounded time for a copy still building, then clones directly when none is ready", async () => {
-    const w = workspace("creating"), waiting = setup([w], { readyCopies: copies({ waitMs: 3_000 }) });
-    await waiting.lifecycle.tick();
-    expect(waiting.store.defer).toHaveBeenCalledWith(w.id, "creating", 3_000);
-    expect(waiting.compute.create).not.toHaveBeenCalled();
-    const direct = setup([w], { readyCopies: copies(null) });
+  it("clones directly at once when no copy is ready", async () => {
+    const w = workspace("creating"), direct = setup([w], { readyCopies: copies(null) });
     await direct.lifecycle.tick();
     expect(direct.compute.create).toHaveBeenCalledWith(expect.objectContaining({ key: w.id, from: "cv2-alpha-org-1" }));
     expect(direct.compute.fork).not.toHaveBeenCalled();

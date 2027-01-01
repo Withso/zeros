@@ -39,15 +39,11 @@ const DAY_MS = 24 * 60 * 60_000;
 export const READY_COPY_REFRESH_MS = 7 * DAY_MS;
 /** Past this a copy is never forked and is marked stale: Boat deletes its disk a day later. */
 export const READY_COPY_EXPIRY_MS = 13 * DAY_MS;
-/** An organization project's copy no workspace forked for this long is no longer refreshed; the row stays. */
-export const READY_COPY_UNUSED_MS = 60 * DAY_MS;
-/** A personal project's copy is no longer refreshed after this unforked. */
-export const READY_COPY_PRIVATE_UNUSED_MS = 14 * DAY_MS;
+/** A project that got no new workspace for this long is no longer refreshed, shared or personal; the row stays. Its
+ * next workspace counts as use, whether it forks or clones directly, and so starts the refreshes again. */
+export const READY_COPY_UNUSED_MS = 14 * DAY_MS;
 /** Refresh starts across the deployment; first copies are never held back. */
 export const READY_COPY_REFRESH_STARTS = { perMinute: 12, perHour: 60 } as const;
-/** A create waits this long for a copy that is building, then clones directly. */
-export const READY_COPY_FORK_WAIT_MS = 90_000;
-const FORK_WAIT_POLL_MS = 3_000;
 /** Boat keeps an idempotency key for 24 hours. */
 const KEY_WINDOW_MS = 23 * 60 * 60_000;
 /** A generation that failed is retried after 1 hour, then twice as long each
@@ -187,8 +183,7 @@ const refreshableCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies r
   JOIN cloud_projects p ON p.id=r.project_id AND p.org_id=r.org_id
   WHERE r.state='ready'
     AND (r.stale OR r.stopped_at <= ${now} - make_interval(secs => ${nonNegative(READY_COPY_REFRESH_MS)}::double precision / 1000))
-    AND coalesce(r.last_forked_at, r.created_at) > ${now} - make_interval(secs =>
-      (CASE WHEN p.level='organization' THEN ${nonNegative(READY_COPY_UNUSED_MS)} ELSE ${nonNegative(READY_COPY_PRIVATE_UNUSED_MS)} END)::double precision / 1000)
+    AND coalesce(r.last_forked_at, r.created_at) > ${now} - make_interval(secs => ${nonNegative(READY_COPY_UNUSED_MS)}::double precision / 1000)
     AND (p.level='organization' OR ${PERSONAL_BUILDABLE_SQL})
     AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies b WHERE b.project_id=r.project_id AND b.state='building')`;
 /** Projects whose latest generation failed, none building. Those rows are found first (OFFSET keeps the planner from
@@ -210,14 +205,9 @@ const REQUESTED_WITH_BASE = sql`FROM cloud_projects p JOIN organizations o ON o.
   JOIN cloud_v2_computers c ON c.org_id=p.org_id
   JOIN cloud_v2_computer_builds b ON b.id=c.active_build_id AND b.org_id=c.org_id AND b.state='succeeded' AND b.base_only
   WHERE p.copy_requested_at IS NOT NULL`;
-// Matches prepare(): a create waits only while it has no forkable copy and time left.
-const foregroundCopy = (now: SqlFragment) => sql`(c.manual_retry OR coalesce(c.trigger IN
-    ('manual','project_created','repositories_changed','setup_changed','branch_changed','secrets_changed'), NOT c.refresh)
-  OR (EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.org_id=c.org_id AND w.project_id=c.project_id
-    AND w.state='creating' AND w.boat_sandbox_id IS NULL AND w.waiting_for_base_at IS NULL
-    AND w.created_at > ${now} - make_interval(secs => ${nonNegative(READY_COPY_FORK_WAIT_MS)}::double precision / 1000))
-    AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies r WHERE r.project_id=c.project_id AND r.state='ready'
-      AND NOT r.stale AND r.machine_id IS NOT NULL AND r.stopped_at > ${now} - make_interval(secs => ${nonNegative(READY_COPY_EXPIRY_MS)}::double precision / 1000))))`;
+/** Started by a person or by their change of the project. No workspace waits for a build, so none makes one urgent. */
+const FOREGROUND_COPY = sql`(c.manual_retry OR coalesce(c.trigger IN
+    ('manual','project_created','repositories_changed','setup_changed','branch_changed','secrets_changed'), NOT c.refresh))`;
 const queuedCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies c
   JOIN organizations o ON o.id=c.org_id AND ${ORGANIZATION_AVAILABLE_SQL}
   WHERE c.state='building' AND c.started_at IS NULL AND (NOT c.refresh OR (
@@ -440,7 +430,7 @@ export class CloudV2ReadyCopies {
       const row = await this.tx(async tx => {
         await tx.query("/* lock_purpose='cloud-v2-ready-copy-claim' */ SELECT pg_advisory_xact_lock(hashtextextended('cloud-v2-ready-copy-claim',0))");
         const queued = queuedCopies(BOUND_NOW);
-        const filter = onlyForeground ? sql`AND ${foregroundCopy(BOUND_NOW)}` : sql``;
+        const filter = onlyForeground ? sql`AND ${FOREGROUND_COPY}` : sql``;
         const claimed = (await tx.query<Row>(
           `UPDATE cloud_v2_ready_copies SET started_at=$1, heartbeat_at=$1, updated_at=$1
            WHERE id=(SELECT c.id ${queued.text} ${filter.text} ORDER BY c.refresh, c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
@@ -460,9 +450,9 @@ export class CloudV2ReadyCopies {
       WHERE id=$1 AND state='building' AND started_at IS NULL AND NOT manual_retry`, [id, userId]));
   }
 
-  async foreground(id: string, now: Date): Promise<boolean> {
+  async foreground(id: string): Promise<boolean> {
     return this.tx(async tx => (await tx.query<{ requested: boolean }>(
-      `SELECT ${foregroundCopy(BOUND_NOW).text} AS requested FROM cloud_v2_ready_copies c WHERE c.id=$2`, [now, id])).rows[0]?.requested === true);
+      `SELECT ${FOREGROUND_COPY.text} AS requested FROM cloud_v2_ready_copies c WHERE c.id=$1`, [id])).rows[0]?.requested === true);
   }
 
   /** Keep the stopped machine and checkout list until its verification fork is free. */
@@ -545,9 +535,12 @@ export class CloudV2ReadyCopies {
       if (!row || row.state !== "building" || !row.machine_id) return false;
       await tx.query(`UPDATE cloud_v2_ready_copies SET state='retired', updated_at=clock_timestamp() WHERE project_id=$1 AND state='ready' AND id<>$2`,
         [row.project_id, id]);
+      // The project's last use goes on with it: counted anew from each weekly build, READY_COPY_UNUSED_MS would never pass.
+      const replaced = locked.find(candidate => candidate.id !== id);
       await tx.query(`UPDATE cloud_v2_ready_copies SET state='ready', stale=false, result=$2, stopped_at=$3, archive_snapshot=$4,
-        finished_at=clock_timestamp(), updated_at=clock_timestamp() WHERE id=$1`,
-        [id, JSON.stringify(result.repositories), result.stoppedAt, result.archive ? JSON.stringify(result.archive) : null]);
+        last_forked_at=$5, finished_at=clock_timestamp(), updated_at=clock_timestamp() WHERE id=$1`,
+        [id, JSON.stringify(result.repositories), result.stoppedAt, result.archive ? JSON.stringify(result.archive) : null,
+          replaced ? replaced.last_forked_at ?? replaced.created_at : null]);
       await this.pruneDetail(tx, id);
       return true;
     });
@@ -630,8 +623,8 @@ export class CloudV2ReadyCopies {
     return rowCount ?? 0;
   }
 
-  /** Ready copies due a new generation: stale, or stopped a week ago, and forked
-   * within the last 60 days (14 for a personal project), not while one builds.
+  /** Ready copies due a new generation: stale, or stopped a week ago, and with a
+   * new workspace within READY_COPY_UNUSED_MS, not while one builds.
    * The retry backoff is the caller's (retryState). */
   async refreshCandidates(now: Date, limit = 100): Promise<CloudV2ReadyCopy[]> {
     const { rows } = await this.tx(tx => tx.query<Row>(
@@ -774,6 +767,12 @@ export class CloudV2ReadyCopies {
       await tx.query("UPDATE cloud_v2_ready_copies SET last_forked_at=$2 WHERE id=$1", [copyId, now]);
       return { copyId, key, machineId: row.machine_id, sandboxId: null, requestedAt: inserted.rows[0].requested_at };
     });
+  }
+
+  /** A new workspace of this project that clones directly: use of the project all the same. Without it a copy that went
+   * stale in a long break would stay unused, and block a first one, for good; with it the next sweep refreshes it. */
+  async usedDirectly(organizationId: string, projectId: string, now: Date): Promise<void> {
+    await this.tx(tx => tx.query("UPDATE cloud_v2_ready_copies SET last_forked_at=$3 WHERE org_id=$1 AND project_id=$2 AND state='ready'", [organizationId, projectId, now]));
   }
 
   /** A workspace's repositories as [id, checkout folder] in position order, to match a copy's layout. */
@@ -1340,10 +1339,10 @@ export class CloudV2ReadyCopyBuilder {
     if (!await copies.promote(job.id, saved)) throw failure("ready_copy_superseded");
   }
 
-  /** Whether this build may start a machine once more: one somebody waits on as it is, another only when a start is free. */
+  /** Whether this build may start a machine once more: one a person started as it is, another only when a start is free. */
   private async mayStart(job: CloudV2ReadyCopy): Promise<boolean> {
     const { compute, copies } = this.deps;
-    return !compute.freeStarts || await copies.foreground(job.id, this.now()) || await compute.freeStarts.allow();
+    return !compute.freeStarts || await copies.foreground(job.id) || await compute.freeStarts.allow();
   }
 
   /** Stops the machine with everything the build wrote in its archive, or fails. Never on trust (boat-disk.ts): the
@@ -1551,10 +1550,10 @@ export class CloudV2ReadyCopyBuilder {
 
 // ── Workspace forks ───────────────────────────────────────
 
-export type ReadyCopyForkOutcome = { sandboxId: string } | { waitMs: number } | null;
+export type ReadyCopyForkOutcome = { sandboxId: string } | null;
 
-/** The create path's half: fork the project's ready generation, wait a
- * bounded time for one that is building, or return null for the direct clone path. */
+/** The create path's half: fork the project's ready generation, or return null for the direct clone path. It never
+ * waits for a build: that one goes on for the next workspaces. */
 export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorkspace> {
   constructor(private readonly deps: {
     copies: CloudV2ReadyCopies;
@@ -1591,13 +1590,26 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
     }
     // A workspace made before projects, or without one, clones directly.
     if (workspace.boatSandboxId || !workspace.projectId) return null;
-    const ready = await copies.forkable(workspace.organizationId, workspace.projectId, now);
+    const ready = await this.usable(workspace, workspace.projectId, now, missingBase);
+    const begun = ready && await copies.beginFork(workspace.id, workspace.organizationId, ready.id, now);
+    if (!begun) {
+      await copies.usedDirectly(workspace.organizationId, workspace.projectId, now).catch(error =>
+        this.deps.logger?.warn(`[cloud-v2] ready copy use was not recorded (${code(error, "database_error")})`));
+      return null;
+    }
+    forking?.();
+    return this.fork(workspace, begun);
+  }
+
+  /** The project's copy this workspace may fork, or null, logged, for a direct clone. With none, its first is queued. */
+  private async usable(workspace: ReadyCopyWorkspace, projectId: string, now: Date, missingBase: boolean): Promise<CloudV2ReadyCopy | null> {
+    const { copies } = this.deps;
+    const ready = await copies.forkable(workspace.organizationId, projectId, now);
     if (!ready) {
       // A copy cannot be made from a lost base. Let this create wait on its replacement directly.
       if (missingBase) return null;
-      const building = await copies.building(workspace.organizationId, workspace.projectId);
-      if (!building) await this.deps.queueFirst?.(workspace.organizationId, workspace.projectId).catch(() => undefined);
-      if (building && now.getTime() - Date.parse(workspace.createdAt) < READY_COPY_FORK_WAIT_MS) return { waitMs: FORK_WAIT_POLL_MS };
+      const building = await copies.building(workspace.organizationId, projectId);
+      if (!building) await this.deps.queueFirst?.(workspace.organizationId, projectId).catch(() => undefined);
       this.deps.logger?.warn(`[cloud-v2] ready copy unavailable; cloning directly (${building ? "still_building" : "none_ready"})`);
       return null;
     }
@@ -1614,10 +1626,7 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
       this.deps.logger?.warn("[cloud-v2] ready copy holds a submodule this workspace's creator can't read; cloning directly");
       return null;
     }
-    const begun = await copies.beginFork(workspace.id, workspace.organizationId, ready.id, now);
-    if (!begun) return null;
-    forking?.();
-    return this.fork(workspace, begun);
+    return ready;
   }
 
   private async fork(workspace: ReadyCopyWorkspace, fork: ReadyCopyFork): Promise<ReadyCopyForkOutcome> {
@@ -1780,7 +1789,7 @@ type ForkBase = { repository?: string; dir: string; branch: string };
 type ForkNeed = ForkBase & { token: string | null; newest: string | null };
 export type ReadyCopyForkNeeds = { copy: CloudV2ReadyCopy | null; recorded: readonly ReadyCopyRepositoryResult[]; bases: ForkNeed[]; tokens: Promise<void> };
 
-export type ReadyCopyWorkspace = { id: string; organizationId: string; repository: string; baseBranch: string; createdAt: string; boatSandboxId: string | null;
+export type ReadyCopyWorkspace = { id: string; organizationId: string; repository: string; baseBranch: string; boatSandboxId: string | null;
   /** workspace-layout.ts: the first checkout under /home/user. */
   checkoutFolder?: string | null;
   /** The project the workspace was created from; none for one made before projects. */
