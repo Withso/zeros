@@ -10,6 +10,7 @@ import { WorkspaceError, type WorkerConfig } from "./scope";
 import { ApplicationEnvironment } from "../credentials/application-environment";
 import { RepositorySetupError, RepositorySetupSource } from "./repository-setup";
 import { commandRunner } from "./commands";
+import { OwnGroup } from "../resources/own-process";
 import { operationEnvironment, type OperationEnvironment } from "../sharing/operation-environment";
 
 const MAX_LOG_BYTES = 256 * 1024;
@@ -22,17 +23,15 @@ const runSetup: SetupRunner = (file, args, options) => new Promise((resolve, rej
   if (options.signal.aborted) { resolve(null); return; }
   // A separate process group lets Stop or the deadline cancel descendants too.
   const child = spawn(file, [...args], { cwd: options.cwd, env: options.env, detached: true, stdio: ["ignore", "pipe", "pipe", ...(options.scriptFd !== undefined ? [options.scriptFd] : [])] });
+  const group = new OwnGroup(child);
   let escalation: ReturnType<typeof setTimeout> | undefined;
-  const kill = (signal: NodeJS.Signals) => {
-    if (child.pid) { try { process.kill(-child.pid, signal); } catch { /* The group already exited. */ } }
-  };
-  const abort = () => { kill("SIGTERM"); escalation ??= setTimeout(() => kill("SIGKILL"), 2000); escalation.unref(); };
+  const abort = () => { group.signal("SIGTERM"); escalation ??= setTimeout(() => group.signal("SIGKILL"), 2000); escalation.unref(); };
   const cleanup = () => { clearTimeout(escalation); options.signal.removeEventListener("abort", abort); };
   child.stdout!.on("data", options.output); child.stderr!.on("data", options.output);
   child.once("error", error => { cleanup(); reject(error); });
   child.once("close", code => {
     // A completed setup shell can leave redirected background children alive.
-    kill("SIGKILL");
+    group.signal("SIGKILL");
     cleanup(); resolve(code);
   });
   options.signal.addEventListener("abort", abort, { once: true });

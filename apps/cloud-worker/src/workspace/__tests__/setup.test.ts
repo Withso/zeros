@@ -9,6 +9,7 @@ import { WorkspaceScope } from "../scope";
 import { WorkspaceService } from "../service";
 import { operationEnvironment } from "../../sharing/operation-environment";
 import { config } from "../../__tests__/worker-fixtures";
+import { processStat } from "../../resources/process-stat";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -176,6 +177,19 @@ it("retires background descendants even when their shell already exited and clos
       return stat !== "" && !["Z", "X"].includes(stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3));
     }, { timeout: 1000 }).toBe(false);
   } finally { if (pid) { try { process.kill(pid, "SIGKILL"); } catch { /* Already exited. */ } } }
+});
+
+it("ends on Stop what a shell that has already ended left running with the setup's output", async () => {
+  const f = await fixture("sleep 60 &\nprintf '%s' $! > descendant\nprintf '%s' $$ > shell\n"), at = (pid: number) => processStat(pid)?.state ?? "gone";
+  const written = async (name: string) => Number(await readFile(join(f.directory, name), "utf8").catch(() => ""));
+  f.setup.start(true);
+  await expect.poll(() => written("shell")).toBeGreaterThan(0);
+  const shell = await written("shell"), left = await written("descendant");
+  await expect.poll(() => at(shell)).toBe("gone");
+  expect(at(left)).toBe("S"); expect(f.setup.busy).toBe(true);
+  await f.setup.dispose();
+  await expect.poll(() => at(left)).toMatch(/^(Z|X|gone)$/);
+  expect(JSON.parse(await readFile(f.statusPath, "utf8"))).toMatchObject({ state: "interrupted" });
 });
 
 it("treats an existing admission path as final without following or overwriting it", async () => {

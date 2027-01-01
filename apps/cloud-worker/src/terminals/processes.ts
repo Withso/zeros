@@ -1,23 +1,21 @@
-import { readdirSync, readFileSync } from "node:fs";
-
-/** The session a process belongs to. Its name, in parentheses, may hold spaces and parentheses itself. */
-const sessionOf = (pid: string): number => {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "latin1");
-    return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[3]);
-  } catch { return Number.NaN; }
-};
-const kill = (pid: number): void => { try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ } };
+import { readdirSync } from "node:fs";
+import type { OwnProcess } from "../resources/own-process";
+import { processStat } from "../resources/process-stat";
 
 /** Ends a terminal's shell and every process in its terminal, also jobs with a group of their own that ignore a hangup.
- * What left the terminal on purpose (`setsid`, a daemon) goes on, as after closing any terminal. */
-export function endTerminalProcesses(shell: number): void {
-  if (!Number.isSafeInteger(shell) || shell <= 1) return;
+ * What left the terminal on purpose (`setsid`, a daemon) goes on, as after closing any terminal.
+ *
+ * The terminal's session has the shell's number. It stays taken while anything of the session lives, so a number that
+ * somebody else has by now means that nothing is left. */
+export function endTerminalProcesses(shell: OwnProcess): void {
+  if (shell.replaced) return;
   // Halted first, so that it starts nothing more while the others end.
-  try { process.kill(shell, "SIGSTOP"); } catch { /* Already gone. */ }
-  let members: string[] = [];
-  try { members = readdirSync("/proc").filter(name => /^\d+$/.test(name) && Number(name) !== shell && sessionOf(name) === shell); }
+  shell.signal("SIGSTOP");
+  let names: string[] = [];
+  try { names = readdirSync("/proc").filter(name => /^\d+$/.test(name) && Number(name) !== shell.pid); }
   catch { /* The shell itself still ends. */ }
-  for (const member of members) kill(Number(member));
-  kill(shell);
+  for (const name of names) if (processStat(Number(name))?.session === shell.pid) {
+    try { process.kill(Number(name), "SIGKILL"); } catch { /* Already gone. */ }
+  }
+  shell.signal("SIGKILL");
 }

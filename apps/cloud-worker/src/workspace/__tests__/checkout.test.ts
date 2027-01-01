@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
-import { cloneMissingCheckout, prepareCheckout } from "../checkout";
+import { checkoutGit, cloneMissingCheckout, prepareCheckout } from "../checkout";
+import { processStat } from "../../resources/process-stat";
 import { config } from "../../__tests__/worker-fixtures";
 
 const run = promisify(execFile);
@@ -529,4 +530,20 @@ it("names a missing checkout folder as missing, never as an invalid branch name"
   await expect(prepareCheckout({ ...workspace, checkoutPath: join(root, "absent") })).rejects.toMatchObject({ code: "CHECKOUT_MISSING" });
   await writeFile(join(root, "a-file"), "not a folder\n");
   await expect(prepareCheckout({ ...workspace, checkoutPath: join(root, "a-file") })).rejects.toMatchObject({ code: "CHECKOUT_MISSING" });
+});
+
+it("ends on Stop all that Git started, also when Git itself has ended", async () => {
+  const { root } = await fixture(), at = (pid: number) => processStat(pid)?.state ?? "gone";
+  const written = async (name: string) => Number(await readFile(join(root, name), "utf8").catch(() => ""));
+  for (const [name, after] of [["with", "wait"], ["without", "kill -9 $PPID"]] as const) {
+    const stop = new AbortController();
+    const run = checkoutGit(root, {})(["-c", `alias.long=!cd '${root}' && { sleep 60 & echo $! > ${name}; echo $PPID > ${name}-git; ${after}; }`, "long"], stop.signal);
+    await Promise.all([expect(run).rejects.toThrow("Git command failed."), (async () => {
+      await expect.poll(() => written(`${name}-git`)).toBeGreaterThan(0);
+      if (name === "without") await expect.poll(async () => at(await written("without-git"))).toBe("gone");
+      expect(at(await written(name))).toBe("S");
+      stop.abort();
+    })()]);
+    await expect.poll(async () => at(await written(name))).toMatch(/^(Z|X|gone)$/);
+  }
 });

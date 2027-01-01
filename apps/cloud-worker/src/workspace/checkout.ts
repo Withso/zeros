@@ -5,6 +5,7 @@ import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/a
 import { WorkspaceError, type WorkerConfig } from "./scope";
 import { measureStartup, recordStartupTiming, type StartupTimingObserver } from "../startup-timings";
 import { operationEnvironment } from "../sharing/operation-environment";
+import { OwnGroup } from "../resources/own-process";
 import { CloudV2CheckoutFailureSchema, type CloudV2CheckoutFailure } from "@zeros/protocol/cloud-v2-relay";
 
 export interface CheckoutRefresh {
@@ -62,10 +63,10 @@ export function checkoutGit(cwd: string, environment: NodeJS.ProcessEnv, timeout
     const child = spawn("git", args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let failed: CheckoutReason | undefined, bytes = 0, stderr = "", escalation: ReturnType<typeof setTimeout> | undefined;
     const chunks: Buffer[] = [];
-    const kill = (value: NodeJS.Signals) => { if (child.pid) { try { process.kill(-child.pid, value); } catch { /* Already exited. */ } } };
+    const group = new OwnGroup(child);
     const cancel = (reason: CheckoutReason) => {
-      failed ??= reason; kill("SIGTERM");
-      escalation ??= setTimeout(() => kill("SIGKILL"), 2000); escalation.unref();
+      failed ??= reason; group.signal("SIGTERM");
+      escalation ??= setTimeout(() => group.signal("SIGKILL"), 2000); escalation.unref();
     };
     const timeout = setTimeout(() => cancel("timeout"), timeoutMs); timeout.unref();
     const aborted = () => cancel("cancelled");
@@ -80,7 +81,7 @@ export function checkoutGit(cwd: string, environment: NodeJS.ProcessEnv, timeout
     child.stderr.on("data", (chunk: Buffer) => { if (stderr.length < 8192) stderr += chunk.toString("utf8", 0, 8192 - stderr.length); });
     child.once("error", () => { failed ??= "spawn_failed"; });
     child.once("close", code => {
-      if (failed) kill("SIGKILL");
+      if (failed) group.signal("SIGKILL");
       clearTimeout(timeout); clearTimeout(escalation); signal?.removeEventListener("abort", aborted);
       if (failed || code !== 0) reject(failure(code ?? -1, failed ?? classify(stderr)));
       else resolve(Buffer.concat(chunks).toString("utf8"));
