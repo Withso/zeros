@@ -1,7 +1,14 @@
+import { readMark } from "@zeros/drive-machine/folder-io";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { SYNC_LIMITS, isSyncPath } from "@zeros/protocol/workspace-sync";
 import type { CommandRunner } from "./commands";
+
+// A stopped Drive still owns its directory. Leave an ordinary user's
+// unmarked folder with the same name in the mirror.
+export async function managedDrive(base: string, name: string) {
+  return (name === "drive" || name === "drive-private") && !!await readMark(join(base, name)).catch(() => undefined);
+}
 
 export interface ContextLimits { files: number; bytes: number; visits: number }
 const DEFAULT_LIMITS: ContextLimits = { files: SYNC_LIMITS.contextFiles, bytes: SYNC_LIMITS.contextBytes, visits: 200_000 };
@@ -29,7 +36,7 @@ export async function listContextFiles(root: string, run: CommandRunner, limits:
     for (const name of names) {
       if (++visits > bound.visits) { truncated = true; return; }
       const child = relative ? `${relative}/${name}` : name;
-      if (!relative && name === "attachments") continue;
+      if (!relative && (name === "attachments" || await managedDrive(base, name))) continue;
       if (!isSyncPath(`.context/${child}`)) continue;
       const info = await lstat(join(directory, name)).catch(() => null);
       if (!info || info.isSymbolicLink()) continue;

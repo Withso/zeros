@@ -554,6 +554,15 @@ export class HybridTransport implements Transport {
     }));
   }
 
+  readonly driveTicket: import("./drive").RequestTicket = async (binding, signal) => {
+    try {
+      return await this.request("drive/ticket", { projects: [{ project: binding.project, kind: binding.private ? "both" : "project" }] }, signal);
+    } catch (error) {
+      if (error instanceof HttpFailure && [401, 403, 404].includes(error.status)) return { refused: error.status };
+      throw error;
+    }
+  };
+
   async notifyUser(request: NotifyUserWorkerRequest, signal?: AbortSignal): Promise<NotifyUserDelivery> {
     const body = NotifyUserWorkerRequestSchema.parse(request);
     // The same id and body on every try: a replay is inert on the server.

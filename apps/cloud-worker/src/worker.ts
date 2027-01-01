@@ -1,3 +1,4 @@
+import { CloudDrive } from "./drive";
 import { DesignBoardStore } from "@zeros/design-runtime/board";
 import { ChromiumPreview, previewExecutable } from "./design-chromium";
 import { DesignPreviews } from "./design-preview";
@@ -219,6 +220,7 @@ export class CloudWorker {
   private turnsHeld = false;
   private runtimePublished = false;
   private configurations = 0;
+  private drive?: CloudDrive;
   private scope?: WorkspaceScope;
   private projectFiles?: FileService;
   private archiveConfirmation?: { keepBranch: true } | { keepBranch: false; expires: number; heads: Map<WorkspaceService, string> };
@@ -698,6 +700,7 @@ export class CloudWorker {
     await this.workspace?.dispose();
     await Promise.allSettled([...this.repositories.values()].map(entry => entry.dispose()));
     await agentsClosing;
+    await this.drive?.stop();
     await this.mcp?.dispose();
     await workspaceTools;
     this.reviews?.close();
@@ -1131,8 +1134,18 @@ export class CloudWorker {
       this.configurationRevision = revision;
       return;
     }
+    const driveBinding = config.botParent ? undefined : config.drive;
+    if (this.drive && (driveBinding?.project !== this.drive.binding.project || driveBinding.private !== this.drive.binding.private)) {
+      await this.drive.stop();
+      this.drive = undefined;
+    }
     await measureStartup("worker_reconfigure_ready", async () => { await this.options.transport.readyRuntime?.(); }, initial ? undefined : timing);
     if (this.disposed || this.stopping) return;
+    if (driveBinding && !this.drive && this.options.transport.driveTicket) {
+      this.drive = new CloudDrive(driveBinding, scope, this.options.directory, this.options.transport.driveTicket,
+        this.options.log, this.options.runtimeClock);
+      this.drive.start();
+    }
     this.pollEnvironment();
     this.options.runtimeResume?.ready?.();
     this.runtimePublished = true;
@@ -1360,7 +1373,12 @@ export class CloudWorker {
           }
         }, this.options.onTiming, this.options.modelDiscovery,
         (executionId, context) => context ? this.contextGateway(context, rootScope.root, agents!).then(gateway => gateway.providers(executionId)) : mcp!.providers(executionId),
-        async input => this.workspaceMcp.admit(input.executionId, new WorkspaceAgentTools({
+        async input => {
+          const drive = this.drive;
+          await drive?.waitForOpening();
+          return this.workspaceMcp.admit(input.executionId, new WorkspaceAgentTools({
+          ...(drive?.available && input.assertDriveWrite ? { drive: (args: string[], signal: AbortSignal) =>
+            drive.run(args, input.conversationId, signal, input.assertDriveWrite!) } : {}),
           coordination: input.coordination, promptDelivery: () => this.promptDeliveryEnabled,
           ...(this.options.transport.agentHandover ? { handovers: { call: this.options.transport.agentHandover, workspaceId: config.workspace.id, chatId: input.conversationId } } : {}), assertCurrent: () => input.assertExecutionCurrent(),
           terminalOutput: async ({ source, ...request }) => {
@@ -1385,7 +1403,8 @@ export class CloudWorker {
               return this.options.transport.localCommandTargets!({ chatId: input.conversationId, ...(contextId ? { contextId } : {}) }, signal);
             }, workspaces: this.workspaceCommandTargets } : {}) } } : {}),
           ...(this.notifyUserEnabled && this.notifyUserService ? { notifyUser: { notify: (request, signal) => this.notifyUserService!.notify(input.executionId, request, signal) } } : {}),
-          ...(reviews!.enabled ? { review: reviews!.tools(input) } : {}) })), application, !!this.options.runtimeResume, workspaceApi,
+          ...(reviews!.enabled ? { review: reviews!.tools(input) } : {}) }));
+        }, application, !!this.options.runtimeResume, workspaceApi,
         config.botParent ? { directory: parentDirectory, mcp: this.workspaceMcp,
           ...(projectless ? { source: this.options.transport.botSource!.bind(this.options.transport) } : { scope }),
           send: (body, signal) => this.options.transport.botReply!(body, signal) } : undefined);
@@ -1400,8 +1419,8 @@ export class CloudWorker {
       };
       agents.reportPlanUsage = reading => this.options.transport.reportPlanUsage?.(reading);
       if (!config.botParent) agents.setupNotice = (previous, first) => setupNotice(setups(), previous, scope.several, first);
-      agents.instructions = () => workspaceAgentInstructions(scope, entry => (entry.checkoutPath === scope.workspace.checkoutPath ? workspace
-        : repositories.get(entry.repository.toLowerCase())?.service)?.agentInstructionContext());
+      agents.instructions = async () => [await workspaceAgentInstructions(scope, entry => (entry.checkoutPath === scope.workspace.checkoutPath ? workspace
+        : repositories.get(entry.repository.toLowerCase())?.service)?.agentInstructionContext()), this.drive?.guide()].filter(Boolean).join("\n\n");
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),
         publish: (executionId, update) => agents!.attention(executionId, update),
         ...(this.options.transport.notifyUser ? { deliver: (request, signal) => this.options.transport.notifyUser!(request, signal) } : {}) });
@@ -2061,6 +2080,7 @@ export class CloudWorker {
     await this.workspace?.stopAttachmentTransfers();
     await this.promptInbox?.dispose();
     await agentsClosing;
+    await this.drive?.stop(true);
     await Promise.all([this.terminals?.dispose(), this.workspaceCommands?.dispose()]);
     if (archive && !this.parentBinding) {
       const approved = this.archiveConfirmation;
@@ -2105,7 +2125,7 @@ export class CloudWorker {
         this.acceptedConfigurationRevision !== this.configurationRevision,
       prompts: this.promptInbox?.runtimeBusy ?? false,
       attachments: this.workspace?.uploading ?? null,
-      storage: this.store && this.history ? this.store.runtimeBusy || this.history.runtimeBusy : null,
+      storage: this.store && this.history ? this.store.runtimeBusy || this.history.runtimeBusy || !!this.drive?.busy : null,
       tools: this.mcp ? this.mcp.runtimeBusy || this.workspaceMcp.runtimeBusy || !!this.workspaceCommands?.busy || (this.options.transport.localCommandsPending ?? 0) > 0 : null,
     };
   }

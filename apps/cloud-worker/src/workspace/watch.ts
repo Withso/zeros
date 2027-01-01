@@ -1,3 +1,4 @@
+import { managedDrive } from "./sync-context";
 import { watch, type FSWatcher } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -82,7 +83,7 @@ async function contextDirectories(base: string, limit = 512): Promise<string[]> 
     const names = await readdir(directory).catch(() => [] as string[]);
     if (!top && names.includes(".git")) return;
     found.push(directory);
-    for (const name of names.sort()) if (!(top && name === "attachments")) await visit(join(directory, name), false);
+    for (const name of names.sort()) if (!(top && (name === "attachments" || await managedDrive(base, name)))) await visit(join(directory, name), false);
   };
   await visit(base, true);
   return found;

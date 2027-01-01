@@ -1,3 +1,4 @@
+import { DriveError } from "@zeros/protocol/drive/names";
 import { cloudBrief, cloudToolDefinitions, workspaceToolReply } from "@zeros/protocol/workspace-tools";
 import { createApi } from "../cli/api";
 import { cloudWorkspaceTool } from "../cli/workspace-tools";
@@ -180,6 +181,7 @@ function formatLocalCommand(result: LocalCommandResult, kind: TargetKind = "mac"
 
 export type { TerminalSource } from "@zeros/protocol/workspace-read-tools";
 export interface WorkspaceAgentToolOptions extends WorkspaceReadToolPorts {
+  drive?(args: string[], signal: AbortSignal): Promise<unknown>;
   coordination?: () => WorkspaceToolAccess;
   promptDelivery?: () => boolean;
   /** Reaches the person's own computers, where `coordination` says that they have one. */
@@ -221,7 +223,9 @@ export class WorkspaceAgentTools implements AgentToolSet {
 
   listTools(): ToolDefinition[] {
     this.assertCurrent();
-    return [...WORKSPACE_READ_TOOL_DEFINITIONS, ...visualizeDefinitions, ...(this.includesCoordination ? cloudToolDefinitions(!!this.elsewhere) : []), ...(this.options.localCommands ? [localCommandDefinition(!!this.options.localCommands.reason, !!this.options.localCommands.targets, !!this.options.localCommands.workspaces)] : []),
+    const drive: ToolDefinition = { name: "zeros_local", description: 'Project Drive. Pass {"args":["drive","list"]}. Commands include list, search, get, save, add, history, restore, delete and status.',
+      inputSchema: { type: "object", properties: { args: { type: "array", items: { type: "string" } } }, required: ["args"], additionalProperties: false } };
+    return [...(this.options.drive ? [drive] : []), ...WORKSPACE_READ_TOOL_DEFINITIONS, ...visualizeDefinitions, ...(this.includesCoordination ? cloudToolDefinitions(!!this.elsewhere) : []), ...(this.options.localCommands ? [localCommandDefinition(!!this.options.localCommands.reason, !!this.options.localCommands.targets, !!this.options.localCommands.workspaces)] : []),
       ...(this.options.localCommands?.targets ? [listTargetsDefinition(!!this.options.localCommands.workspaces, !!this.elsewhere)] : []), ...(this.options.notifyUser ? [notifyUserDefinition] : []),
       ...(this.review?.listTools() ?? [])];
   }
@@ -244,6 +248,18 @@ export class WorkspaceAgentTools implements AgentToolSet {
     }
     const visualization = this.visualizations.call(name, raw);
     if (visualization) return visualization;
+    if (name === "zeros_local" && this.options.drive) {
+      const args = (raw as { args?: unknown } | null)?.args;
+      if (!Array.isArray(args) || args.some(a => typeof a !== "string")) return failure("INVALID_INPUT", "Pass Drive arguments as strings.");
+      try {
+        const result = await this.options.drive(args, signal);
+        this.assertCurrent();
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      } catch (error) {
+        this.assertCurrent();
+        return failure("DRIVE", error instanceof DriveError ? error.message : "Drive command unavailable.");
+      }
+    }
     if (name === "RunLocalCommand" && this.options.localCommands) return this.runLocalCommand(this.options.localCommands, raw, signal);
     if (name === "ListCommandTargets" && this.options.localCommands?.targets) return this.listTargets(this.options.localCommands.targets, !!this.options.localCommands.workspaces, raw, signal);
     if (name === "NotifyUser" && this.options.notifyUser) return this.notifyUser(this.options.notifyUser, raw, signal);

@@ -62,3 +62,19 @@ describe("what syncs from .context (contract 12.x / 12.y)", () => {
     expect(reply.skipped).toEqual([{ path: ".context", reason: "context_limit" }]);
   });
 });
+
+it("leaves managed Drive folders to the room, keeping ordinary folders with the same name", async () => {
+  const f = await fixture({ files: 2 });
+  for (const name of ["drive", "drive-private"]) {
+    await f.put(".context/" + name + "/.zeros-drive", "room");
+    await f.put(".context/" + name + "/note.md");
+  }
+  await f.put(".context/other/drive/note.md");
+  await f.put(".context/z.md");
+  const reply = await f.snapshot();
+  expect(f.paths(reply).filter((p) => p.startsWith(".context/"))).toEqual([
+    ".context/other/drive/note.md",
+    ".context/z.md",
+  ]);
+  expect(reply.skipped ?? []).not.toContainEqual(expect.objectContaining({ reason: "context_limit" }));
+});
