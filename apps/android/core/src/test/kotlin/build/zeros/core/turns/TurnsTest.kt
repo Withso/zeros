@@ -215,12 +215,24 @@ class TurnsTest {
                 warns("expired")
             }
 
-        fun answers() = story.page().items.filterIsInstance<TurnEnd>().map { it.answer }
+        fun answers() =
+            story
+                .page()
+                .items
+                .filterIsInstance<TurnEnd>()
+                .map { it.answer }
 
         assertTrue(answers().isEmpty())
         story.state = LiveState(recoveryTurn = "last", showsInBetween = false)
         assertEquals(listOf("Done."), answers())
-        assertEquals(listOf("Done."), story.page().items.filterIsInstance<Said>().map { it.text })
+        assertEquals(
+            listOf("Done."),
+            story
+                .page()
+                .items
+                .filterIsInstance<Said>()
+                .map { it.text },
+        )
         story.state = LiveState()
         assertTrue(answers().isEmpty())
     }
