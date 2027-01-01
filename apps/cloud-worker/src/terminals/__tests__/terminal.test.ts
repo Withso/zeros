@@ -1,4 +1,4 @@
-import { realpath, symlink } from "node:fs/promises";
+import { mkdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { runSessionId } from "@zeros/protocol/run-actions";
@@ -323,6 +323,52 @@ it.skipIf(process.platform !== "linux")("shows that name in a real shell's promp
   expect(rawOutput().slice(rawOutput().lastIndexOf("\x1b]133;C\x07"))).toContain("\x1b]133;A\x07");
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "exit 0\r" }));
   await vi.waitFor(() => expect(a.frames.some(message => message.type === "PTY_EXIT" && message.sessionId === "named")).toBe(true), { timeout: 10_000 });
+  await service.flush();
+}, 30_000);
+
+// A started machine puts its loaded home folder in the place of the one it showed first. A shell from before stands in
+// the old one until it changes folder.
+it.skipIf(process.platform !== "linux")("moves a real shell at its next prompt into the folder that took its place, silently", async () => {
+  const { scope, root } = await repositoryFixture(), inside = join(root, "my src");
+  await mkdir(inside);
+  const service = new Terminals(scope, { environment: { PATH: process.env.PATH, HOME: root }, shellArgs: ["--norc", "--noprofile", "-i"] }); services.push(service);
+  const a = client("a");
+  const raw = () => a.frames.map(message => message.type === "PTY_DATA" ? message.data : "").join("");
+  let turn = 0;
+  /** What one command prints, and everything the shell wrote until its next prompt. */
+  const run = async (command: string) => {
+    const mark = `turn${++turn}`, from = raw().length;
+    await service.handle(a.client, frame("PTY_WRITE", { sessionId: "moved", data: `${command}; echo ${mark}'='\r` }));
+    await vi.waitFor(() => expect(raw().slice(from)).toMatch(new RegExp(`${mark}=[^]*\\x1b\\]133;A\\x07`)), { timeout: 10_000 });
+    const text = raw().slice(from), start = text.indexOf("\x1b]133;C\x07") + "\x1b]133;C\x07".length;
+    return { printed: text.slice(start, text.indexOf(`${mark}=`)).trim(), after: text.slice(text.indexOf(`${mark}=`) + mark.length + 1) };
+  };
+  const replace = async (path: string) => { await rename(path, `${path}-old`); await mkdir(path); await writeFile(join(path, "here.txt"), ""); };
+  const silent = (after: string) => // eslint-disable-next-line no-control-regex -- intentional: nothing but the prompt may be left
+    after.replace(/\x1b\[[0-9;]*m|\x1b\[\?2004[hl]|\x1b\]133;[AC]\x07/g, "").trim();
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "moved", cwd: inside }));
+  await vi.waitFor(() => expect(raw()).toContain("\x1b]133;A\x07"), { timeout: 10_000 });
+
+  // The command that runs across the switch still sees the old folder; the next one the new one.
+  await replace(inside);
+  expect(await run("ls")).toMatchObject({ printed: "" });
+  expect((await run("ls")).printed).toBe("here.txt");
+  // Without a folder left before, `cd -` still has none.
+  expect((await run("echo \"[${OLDPWD-none}]\"")).printed).toBe("[none]");
+  // The last exit code and the folder left before are kept, and nothing is printed.
+  await run(`cd "${root}"; cd "${inside}"`);
+  await replace(root); await mkdir(inside); await writeFile(join(inside, "again.txt"), "");
+  const from = raw().length;
+  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "moved", data: "(exit 7)\r" }));
+  await vi.waitFor(() => expect(raw().slice(from)).toContain("\x1b]133;A\x07"), { timeout: 10_000 });
+  expect((await run("echo \"$? $OLDPWD $(ls) ${zeros_left-unset}\"")).printed).toBe(`7 ${root} again.txt unset`);
+  // A folder that is gone stays the shell's own matter.
+  await rm(inside, { recursive: true });
+  const gone = await run("true");
+  expect(silent(gone.after)).toMatch(/^zeros@2306-repo:\S*my src\$$/);
+  expect((await run("echo $?")).printed).toBe("0");
+  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "moved", data: "exit 0\r" }));
+  await vi.waitFor(() => expect(a.frames.some(message => message.type === "PTY_EXIT" && message.sessionId === "moved")).toBe(true), { timeout: 10_000 });
   await service.flush();
 }, 30_000);
 

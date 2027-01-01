@@ -125,11 +125,17 @@ export function terminalName(workspaceId: string, repositories: readonly string[
   return `zeros@${Number.isFinite(number) ? number : 1000}-${names.join("+") || "workspace"}`;
 }
 
-/** Keep the ready hook in its own array slot so assigning a custom
- * PROMPT_COMMAND updates slot zero without losing the prompt marker. */
+/** Keep the hooks in their own array slots so assigning a custom
+ * PROMPT_COMMAND updates slot zero without losing the prompt marker.
+ *
+ * `back`: a started machine puts its loaded home folder in the place of the one it showed first, and a shell from before
+ * keeps standing in the old one. When its path leads to another folder it goes there, as if it had always stood in it:
+ * nothing printed, the last exit code (Bash keeps it across hooks) and OLDPWD as they were. */
 const setupPrompt = (name: string): string => {
   const ready = "case \\$PS1 in *'133;A'*) ;; *) builtin printf '\\033]133;A\\007';; esac";
-  return `PS1='\\[\\e]133;A\\a\\]\\[\\e[32m\\]${name}\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ '; PS0+=$'\\e]133;C\\a'; PROMPT_COMMAND=("" "${ready}")`;
+  const back = "if [[ -d \\${PWD-} && ! . -ef \\$PWD ]]; then zeros_left=\\${OLDPWD-}; builtin cd -- \\\"\\$PWD\\\" 2>/dev/null && " +
+    "if [[ \\$zeros_left ]]; then OLDPWD=\\$zeros_left; else unset OLDPWD; export OLDPWD; fi; unset zeros_left; fi";
+  return `PS1='\\[\\e]133;A\\a\\]\\[\\e[32m\\]${name}\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ '; PS0+=$'\\e]133;C\\a'; PROMPT_COMMAND=("" "${back}" "${ready}")`;
 };
 
 const dim = (value: number | undefined, fallback: number): number => typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(500, Math.max(2, Math.floor(value))) : fallback;
