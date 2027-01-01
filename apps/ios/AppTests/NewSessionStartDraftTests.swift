@@ -213,6 +213,49 @@ extension NewSessionStartDraftTests {
         #expect(draft.selections.first?.start.branch == "develop")
     }
 
+    @Test func aRestoredTargetBelongsToTheReceiptWhileAnotherRepositoryIsSelected() async throws {
+        let server = FixtureTransport(), cache = GRDBChatCache.inMemory()
+        let first = try await launch(server, cache, scenario: "legacy")
+        let draft = first.newWorkspace
+        guard case .listing(let listing) = draft.projects.legacy else { throw ShellError.missingFixture }
+        let project = try #require(listing.repositories?.first { $0.repository == "example/project" })
+        draft.choose(project)
+        let key = project.startScope(first.key)
+        await first.workspaces.starts.load(key, pulls: false)
+        draft.pickStart(NewSessionStart(scope: key, selected: "release/2.0").merging(into: "develop"), in: first)
+        draft.text = "Keep the original"
+        await server.scenario("changedTarget")
+        try #require(draft.send(in: first))
+        let original = try #require(draft.pending)
+        #expect(await draft.attempt?.value == nil)
+        let issue = try #require(draft.targetIssue)
+        let stale = NewSessionStartRepair(issue, kind: .target, in: first)
+        await draft.settled()
+        first.invalidate()
+
+        let next = try await launch(server, cache, scenario: "legacy")
+        let page = next.newWorkspace
+        let other = try #require(listing.repositories?.first { $0.repository != project.repository })
+        page.choose(other)
+        page.text = "A separate draft"
+        let repair = NewSessionStartRepair(try #require(page.targetIssue), kind: .target, in: next)
+        let target = issue.start.merging(into: "develop")
+        stale.apply(target, in: next)
+        repair.apply(.init(scope: other.startScope(next.key), selected: nil), in: next)
+        #expect(page.targetIssue == issue && page.interrupted == original.request)
+        repair.apply(target, in: next)
+        #expect(page.targetIssue == nil && page.interrupted == original.request)
+        #expect(page.repository?.id == other.id && page.text == "A separate draft")
+        #expect(await server.sentAttachments.isEmpty)
+        try #require(page.send(in: next, checking: true))
+        #expect(page.pending?.messages == original.messages)
+        let chat = try #require(await page.attempt?.value)
+        let attempts = await server.startAttempts
+        #expect(attempts.count == 2 && attempts[0].1 == attempts[1].1 && attempts.allSatisfy { $0.0 == original.request })
+        #expect(await server.startCheckouts[chat.workspace.workspaceID]?[key.repository]?.base == "develop")
+        #expect(page.repository?.id == other.id && page.text == "A separate draft")
+    }
+
     @Test func aClosedPullBeforeCreateCanBeReplacedWithoutPosting() async throws {
         let server = FixtureTransport()
         let scope = try await launch(server, GRDBChatCache.inMemory(), scenario: "first")

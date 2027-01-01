@@ -259,6 +259,15 @@ final class NewSessionStartTests: SessionCase {
         return button
     }
 
+    @MainActor private func chooseNestedTarget(_ app: XCUIApplication) {
+        tap(app.buttons["start-target"])
+        tap(app.buttons["target-develop"])
+        let target = app.buttons["start-target"]
+        XCTAssertTrue(target.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(target.value as? String, "develop")
+        XCTAssertTrue(app.navigationBars["Start from"].exists)
+    }
+
     @MainActor func testClosedPullBeforeCreationPicksAnotherWithoutLosingPhoto() {
         let app = preparePull("first")
         tap(app.buttons["close-new-session"])
@@ -275,6 +284,7 @@ final class NewSessionStartTests: SessionCase {
         let main = app.buttons["branch-main"]
         XCTAssertTrue(main.wait(for: \.isHittable, toEqual: true, timeout: 5))
         shoot(app, "start-repair-picker", settled: main)
+        chooseNestedTarget(app)
         tap(app.buttons["branch-main"])
         XCTAssertEqual(field.value as? String, "Keep this review")
         checkPhoto(app)
@@ -411,7 +421,14 @@ final class NewSessionStartTests: SessionCase {
         XCTAssertTrue(error.waitForExistence(timeout: 10))
         shoot(app, "start-saved-gone", settled: error)
         tap(app.buttons["Pick another"])
+        chooseNestedTarget(app)
         tap(app.buttons["branch-trunk"])
+        XCTAssertTrue(error.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        picker(app)
+        XCTAssertTrue(app.buttons["branch-trunk"].wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertEqual(app.buttons["start-target"].value as? String, "develop")
+        closePicker(app)
         tap(send)
         XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
     }
