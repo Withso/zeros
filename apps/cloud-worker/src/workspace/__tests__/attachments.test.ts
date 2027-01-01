@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { operationEnvironment } from "../../sharing/operation-environment";
-import { mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ATTACHMENT_CHUNK_BYTES } from "@zeros/protocol/attachment-policy";
 import { AttachmentBudget } from "../attachments";
 import { WorkspaceService } from "../service";
@@ -285,4 +285,86 @@ it("charges a failed eviction, tries the next oldest and retries deletion on lat
   expect(await readdir(dir)).toEqual([]);
   expect(await send(b, "third", true)).toMatchObject({ bytes: 2 });
   expect(await send(b, "fourth", true)).toMatchObject({ bytes: 2 });
+});
+
+describe("when a started machine replaces its home folder", () => {
+  const whole = { base64: "AQID" }, bytes = Buffer.from([1, 2, 3]);
+  /** The same files in other folders at the same paths; what is open stays with the old ones. */
+  async function replaceHome({ directory, root, state }: Awaited<ReturnType<typeof fixture>>) {
+    await mkdir(join(directory, "retired"));
+    for (const path of [root, state]) {
+      const old = join(directory, "retired", path === root ? "checkout" : "state");
+      await rename(path, old);
+      await cp(old, path, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+    }
+  }
+  const saved = (root: string, id: string) => readFile(join(root, `.context/attachments/${id}/clip.mp4`));
+  const part = async (state: string) => join(state, "attachment-uploads", (await readdir(join(state, "attachment-uploads")))[0]!);
+
+  it("takes uploads before and after it", async () => {
+    const f = await fixture();
+    const send = (id: string) => f.service.handle("attachment.write", { ...f.args, ...whole, uploadId: id, attachmentId: id });
+    await send("before");
+    await replaceHome(f);
+    for (const id of ["after", "later"]) expect(await send(id)).toMatchObject({ bytes: 3 });
+    for (const id of ["before", "after", "later"]) expect(await saved(f.root, id)).toEqual(bytes);
+    expect(await readdir(join(f.state, "attachment-uploads"))).toEqual([]);
+  });
+
+  it.each(["with", "without"])("goes on with an upload that began before it, %s a checksum", async checksum => {
+    const f = await fixture();
+    const send = (offset: number, chunk: string) => f.service.handle("attachment.write", { ...f.args, offset,
+      ...(checksum === "with" ? { base64: undefined, resume: { sha256, chunk } } : { base64: chunk }) });
+    await send(0, "AQ==");
+    await replaceHome(f);
+    expect(await send(1, "Ag==")).toMatchObject({ pending: true, bytes: 2 });
+    expect(await send(2, "Aw==")).toMatchObject({ bytes: 3 });
+    expect(await saved(f.root, "a")).toEqual(bytes);
+    expect(await readdir(join(f.state, "attachment-uploads"))).toEqual([]);
+  });
+
+  it("removes the part of an upload that is given up after it", async () => {
+    const f = await fixture();
+    await f.service.handle("attachment.write", { ...f.args, base64: "AQI=" });
+    await replaceHome(f);
+    await f.service.handle("attachment.write", { ...f.args, abort: true });
+    expect(await readdir(join(f.state, "attachment-uploads"))).toEqual([]);
+  });
+
+  it.each([
+    ["of another size", async (path: string) => { await truncate(path, 1); }],
+    ["behind a link", async (path: string) => { await rename(path, `${path}-kept`); await symlink(`${path}-kept`, path); }],
+    ["gone", async (path: string) => { await rm(path); }],
+  ] as const)("refuses to go on with a part that is %s, and takes the upload from its start", async (_name, change) => {
+    const f = await fixture();
+    await f.service.handle("attachment.write", { ...f.args, base64: "AQI=" });
+    await replaceHome(f);
+    await change(await part(f.state));
+    await expect(f.service.handle("attachment.write", { ...f.args, offset: 2, base64: "Aw==" })).rejects.toThrow(/temporary file moved/);
+    expect(await f.service.handle("attachment.write", { ...f.args, ...whole })).toMatchObject({ bytes: 3 });
+    expect(await saved(f.root, "a")).toEqual(bytes);
+  });
+
+  it.each([
+    ["a link in its place", (f: Awaited<ReturnType<typeof fixture>>, target: string) => symlink(target, join(f.state, "attachment-uploads")), "outside"],
+    ["a link above it", async (f: Awaited<ReturnType<typeof fixture>>, target: string) => {
+      await mkdir(join(target, "attachment-uploads"));
+      await rm(f.state, { recursive: true }); await symlink(target, f.state);
+    }, "outside"],
+    ["a link above it into the checkout", async (f: Awaited<ReturnType<typeof fixture>>, target: string) => {
+      await mkdir(join(target, "attachment-uploads"));
+      await rm(f.state, { recursive: true }); await symlink(target, f.state);
+    }, "checkout/inside"],
+  ] as const)("still refuses %s, for a running upload and a new one", async (_name, redirect, to) => {
+    const f = await fixture(), target = join(f.directory, to);
+    await f.service.handle("attachment.write", { ...f.args, base64: "AQI=" });
+    await replaceHome(f);
+    await mkdir(target); await writeFile(join(target, "other"), "unchanged");
+    await rm(join(f.state, "attachment-uploads"), { recursive: true });
+    await redirect(f, target);
+    await expect(f.service.handle("attachment.write", { ...f.args, offset: 2, base64: "Aw==" })).rejects.toThrow(/temporary storage/);
+    await expect(f.service.handle("attachment.write", { ...f.args, ...whole, uploadId: "new", attachmentId: "new" })).rejects.toThrow(/temporary storage/);
+    expect((await readdir(target, { recursive: true })).filter(name => name !== "attachment-uploads")).toEqual(["other"]);
+    expect(await readdir(f.root)).not.toContain(".context");
+  });
 });
