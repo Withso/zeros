@@ -166,9 +166,6 @@ final class WorkspaceDraft: AttachmentComposer {
     /// Photos and files still being read when they moved to that session's composer, where they land once read.
     @ObservationIgnored private var moved: [String: ComposerModel] = [:]
     @ObservationIgnored private var arriving: [DraftAttachment] = []
-    #if DEBUG
-    var isFinishingImport: Bool { !arriving.isEmpty }
-    #endif
     @ObservationIgnored private weak var handoffScope: OrganizationStores?
     private var intent = CloudCreateIntent()
     /// Whether `intent` holds what was saved for this organization yet.

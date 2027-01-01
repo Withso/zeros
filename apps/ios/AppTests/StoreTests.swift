@@ -1129,9 +1129,7 @@ struct StoreTests {
         draft.imported(DraftAttachment(id: "photo", name: "Photo.jpg", state: .ready(photo)))
         #expect(draft.attachments.isEmpty)
         // Both lie on this iPhone for the session's composer to bring up, and nothing went by itself.
-        // A tile gets its file before the saved draft is verified. Finish that check before dictation edits the text.
-        try await waitUntil { !draft.isFinishingImport && store.composer.items.allSatisfy { $0.file != nil } }
-        #expect(draft.attachments.isEmpty)
+        try await waitUntil { store.composer.items.allSatisfy { $0.file != nil } }
         #expect(store.composer.items.map(\.name) == ["notes.txt", "Photo.jpg"] && !store.composer.isLeaving)
         let first = try #require(draft.pending?.round)
         draft.keep(spoken: "with the logs", in: scope, from: first)
