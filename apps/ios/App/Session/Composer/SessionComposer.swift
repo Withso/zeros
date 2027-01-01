@@ -40,6 +40,14 @@ struct SessionComposer: View {
             await SessionSample.fill(model)
             #endif
         }
+        #if DEBUG
+        // Replacing the loading view with the first timeline can dismiss an already focused editor.
+        .onChange(of: field.focusSampleWhenLoaded && SessionTimelineState.current(model) == .chat, initial: true) { _, ready in
+            guard ready else { return }
+            field.focusSampleWhenLoaded = false
+            model.fieldFocused = true
+        }
+        #endif
         .task(id: model.key) { _ = await model.store.sender.readStopCount() }
         .task(id: model.shared?.title) { if let chat = model.shared { await model.scope.shared?.use(chat) } }
         .onChange(of: model.listsAsleep) { field.picking?.retry(workspaceChanged: true) }

@@ -357,6 +357,7 @@ final class SessionComposerTests: SessionUploadCase {
 
     @MainActor func testTheWholeHeight() {
         let app = open(5)
+        XCTAssertTrue(element(app, "session-timeline").waitForExistence(timeout: 10))
         let size = app.buttons["composer-size"], editor = text(app)
         XCTAssertTrue(size.waitForExistence(timeout: 5))
         waitFor("The long draft opens with the keyboard") {

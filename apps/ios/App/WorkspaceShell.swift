@@ -301,7 +301,6 @@ extension WorkspaceShell {
         guard !Task.isCancelled, scope.authorizes(.chat(chat)) else { return }
         for live in sample.stream { scope.apply(.live([workspace.workspaceID: live]), visibleChat: nil) }
         if !sample.draft.isEmpty { scope.chats.store(for: chat)?.composer.adopt(sample.draft) }
-        if sample.focusesDraft { writing = chat }
         path = [.chat(chat)]
         for text in sample.queued {
             try? await scope.chats.store(for: chat)?.sender.send(text, options: SendOptions(continuing: scope.workspaces.session(chat)))
