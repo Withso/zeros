@@ -19,6 +19,7 @@ import build.zeros.composer.intake.Source
 import org.junit.Assert.assertEquals
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -61,6 +62,8 @@ internal class OtherApp(
         val sparse: Boolean = false,
     )
 
+    // Grants belong to the whole process. Separate providers must not name different files with the same URI.
+    private val root = Uri.parse("content://$OTHER_APP/${UUID.randomUUID()}")
     private val entries = mutableMapOf<String, Entry>()
 
     /** Two files are opened at the same time. */
@@ -71,6 +74,8 @@ internal class OtherApp(
 
     /** Whether it stops opening a file that nobody wants any more. Most apps don't. */
     var listens = false
+
+    @Volatile
     var isUnwilling = false
 
     /** What it gives even when it is unwilling, because this app holds it. */
@@ -92,7 +97,7 @@ internal class OtherApp(
     ): Source {
         val key = "${entries.size}"
         entries[key] = Entry(name, kind, size, bytes)
-        return Source(Uri.parse("content://$OTHER_APP/$key"))
+        return Source(Uri.withAppendedPath(root, key))
     }
 
     fun largeFile(
@@ -102,7 +107,7 @@ internal class OtherApp(
     ): Source {
         val key = "${entries.size}"
         entries[key] = Entry(name, kind, size, null, sparse = true)
-        return Source(Uri.parse("content://$OTHER_APP/$key"))
+        return Source(Uri.withAppendedPath(root, key))
     }
 
     private fun entry(uri: Uri): Entry {

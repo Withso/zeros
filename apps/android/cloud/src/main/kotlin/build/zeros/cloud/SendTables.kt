@@ -56,7 +56,7 @@ internal interface SendDao {
     @Query("SELECT * FROM workspace_create ORDER BY organization, part")
     suspend fun creations(): List<CreationRow>
 
-    @Query("SELECT revision FROM workspace_create WHERE organization = :org LIMIT 1")
+    @Query("SELECT revision FROM workspace_create WHERE organization = :org ORDER BY part LIMIT 1")
     suspend fun revision(org: String): String?
 
     @Query("DELETE FROM workspace_create WHERE organization = :org")

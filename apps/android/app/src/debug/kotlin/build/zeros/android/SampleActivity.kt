@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import build.zeros.android.cloud.SampleCloud
 import build.zeros.android.cloud.SamplePhone
 import build.zeros.android.cloud.SampleScenes
+import build.zeros.android.cloud.offerNewSessions
 import build.zeros.composer.field.fieldKeys
 import build.zeros.composer.intake.handOn
 import build.zeros.design.ZerosTheme
@@ -80,7 +81,10 @@ private class Sample(
     context: Context,
 ) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val cloud = SampleCloud { scope }
+    private val cloud =
+        SampleCloud { scope }.also {
+            if (BuildConfig.NEW_SESSION) it.offerNewSessions(scope)
+        }
     val scenes = SampleScenes(cloud, scope)
     val phone = SamplePhone(cloud, scope, Dispatchers.Main, context).also { it.start() }
 }

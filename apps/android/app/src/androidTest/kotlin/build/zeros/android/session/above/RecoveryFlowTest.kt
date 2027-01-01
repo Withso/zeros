@@ -348,6 +348,40 @@ class RecoveryFlowTest : AboveFlow() {
     }
 
     @Test
+    fun anExpiredChatStillOpensThePausedMessage() {
+        open()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        send("Keep paused")
+        app.closeKeyboard()
+        waitFor(hasText("1 queued"))
+        press("Stop the agent")
+        app.waitUntil { chat.state == LiveState.Idle }
+        waitFor(hasText("Paused after Stop"))
+
+        play("expired")
+        waitFor(hasText("This chat can’t go on"))
+        compose.onNodeWithText("New chat").assertIsDisplayed()
+        compose.onNodeWithText("1 message waits").assertIsDisplayed()
+        card("session-expired-with-queue")
+        press("1 message waits")
+        waitFor(hasText("1 queued message"))
+        waitFor(hasText("Keep paused"))
+        compose.onNodeWithText("Keep paused").assertIsDisplayed()
+        compose.onNodeWithText("Resume").assertIsDisplayed()
+        press("More for this message")
+        compose.onNodeWithText("Edit").assertIsDisplayed()
+        press("Delete")
+
+        waitFor(hasText("This chat can’t go on"))
+        compose.onNodeWithText("1 message waits").assertDoesNotExist()
+        compose.onNodeWithText("0 messages wait").assertDoesNotExist()
+        press("New chat")
+        waitFor(hasText("Plan, ask, build…"))
+        assertEquals(listOf("First"), prompts.map { it.text })
+    }
+
+    @Test
     fun aLimitDoesNotResumeAPausedMessage() {
         open()
         send("First")

@@ -263,7 +263,7 @@ class ChatFramesTest {
 
     @Test
     fun aNewChat() {
-        title = title.copy(place = "zeros · New chat")
+        title = title.copy(place = "zeros")
         keyboard = KEYBOARD
         words = ""
         show(ChatContentState.Empty)

@@ -8,7 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.unit.dp
-import build.zeros.composer.intake.DropArea
 import build.zeros.composer.intake.Intake
 import build.zeros.composer.intake.Received
 import build.zeros.composer.intake.Source
@@ -17,6 +16,7 @@ import build.zeros.composer.voice.DictationState
 import build.zeros.composer.voice.Ears
 import build.zeros.composer.voice.spokenBetween
 import build.zeros.core.composer.AgentChoice
+import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.composer.ConnectedTool
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Pill
@@ -36,25 +36,27 @@ public class LocalField internal constructor(
     scope: CoroutineScope,
     ears: Ears,
     private val onChange: (Draft) -> Unit,
-) : ComposerActions {
-    public val state: ComposerState = ComposerState(initial.words, ZerosMenuAnchor((-8).dp, offsetX = (-4).dp))
+) : PageField {
+    override val state: ComposerState = ComposerState(initial.words, ZerosMenuAnchor((-8).dp, offsetX = (-4).dp))
     public val modelAnchor: ZerosMenuAnchor get() = state.agentMenu
     private var saved by mutableStateOf(initial)
     public val current: Draft get() = saved.copy(words = state.words.words)
-    public var locked: Boolean by mutableStateOf(false)
+    override var locked: Boolean by mutableStateOf(false)
     private var verifying by mutableStateOf(initial.tiles.isNotEmpty())
+    public var onStop: (() -> Unit)? by mutableStateOf(null)
     public var onSend: () -> Unit = {}
     public var onReload: () -> Unit = {}
 
-    private val target =
-        object : TileDraft {
-            override val now get() = current
+    private val target = LocalTiles({ current }, ::update)
 
-            override fun change(change: (Draft) -> Draft) = update(change(current))
-        }
-    private val attachments = Attaching(target, intake, scope)
+    /** Leave room to put these back if the save fails. */
+    public fun reserve(tiles: List<Tile>) {
+        target.reserved = tiles
+    }
 
-    public val dictation: Dictation =
+    internal val attachments = Attaching(target, intake, scope)
+
+    override val dictation: Dictation =
         Dictation(ears, scope) { said ->
             val edited = state.words.edited
             val text = edited.words.text
@@ -105,11 +107,6 @@ public class LocalField internal constructor(
     }
 
     @Composable
-    public fun DropTarget(content: @Composable () -> Unit) {
-        DropArea(state.drop, MessageRules, ::take) { content() }
-    }
-
-    @Composable
     public fun look(
         agent: AgentLook,
         enabled: Boolean,
@@ -137,12 +134,11 @@ public class LocalField internal constructor(
         )
     }
 
-    public val isCovered: Boolean
-        get() = state.isCovered
+    public val copying: Boolean get() = attachments.importing
 
     public val ready: Boolean
         get() =
-            !locked && !verifying && !attachments.importing &&
+            !locked && !verifying && !attachments.importing && current.tiles.size <= AttachmentPolicy.MAX_COUNT &&
                 current.tiles.none {
                     it.state.isFaulty || it.state == TileState.Failed || (it.content as? TileContent.File)?.place == ""
                 }
@@ -197,7 +193,9 @@ public class LocalField internal constructor(
 
     override fun inserted(): Unit = Unit
 
-    override fun stopAgent(): Unit = Unit
+    override fun stopAgent() {
+        onStop?.invoke()
+    }
 
     override fun stopChanging(): Unit = Unit
 

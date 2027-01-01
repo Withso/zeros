@@ -242,6 +242,10 @@ internal class MergeQuestion private constructor(
         this(pull.title.orEmpty().trim(), method, revision, isNamed)
 
     companion object {
+        // Leave room for the rest of the activity state. An oversized question must be asked
+        // again after recreation because a shortened revision cannot identify what was shown.
+        private const val MAX_SAVED_CHARS = 8_192
+
         val Saver: Saver<MergeQuestion?, Any> =
             listSaver(
                 save = { asks ->
@@ -251,7 +255,9 @@ internal class MergeQuestion private constructor(
                         with(asks.revision) {
                             val choice = listOf(asks.title, asks.method.name, asks.isNamed)
                             val commits = listOf(number, head, baseBranch, base)
-                            choice + commits + listOf(connection, contextRevision, headBranch, repositoryId)
+                            val saved = choice + commits + listOf(connection, contextRevision, headBranch, repositoryId)
+                            val characters = saved.sumOf { (it as? String)?.length ?: 0 }
+                            if (characters <= MAX_SAVED_CHARS) saved else emptyList()
                         }
                     }
                 },

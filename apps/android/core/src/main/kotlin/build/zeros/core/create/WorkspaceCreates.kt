@@ -7,6 +7,7 @@ import build.zeros.core.auth.AccountKey
 import build.zeros.core.changes.WorkspaceComputer
 import build.zeros.core.changes.computer
 import build.zeros.core.changes.mainRepository
+import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Drafts
 import build.zeros.core.composer.TileState
@@ -59,6 +60,7 @@ public class WorkspaceCreates internal constructor(
         drafts: Drafts,
         links: WorkspaceLinks,
         clock: Clock = Clock.systemUTC(),
+        onCreated: (MadeWorkspace) -> Unit = {},
     ) : this(
         account,
         organizationId,
@@ -71,6 +73,7 @@ public class WorkspaceCreates internal constructor(
         { workspace -> links.open(workspace.id).computer { workspace.mainRepository } },
         Dispatchers.Default,
         { made ->
+            onCreated(made)
             senders.open(made.workspace.id, made.chat.chatId)
         },
     )
@@ -88,14 +91,8 @@ public class WorkspaceCreates internal constructor(
                 try {
                     val row = saved.creations(account)[organizationId.lowercase()]
                     val read =
-                        row?.let { withContext(encoding) { WireJson.decodeFromString<CreateState>(it.text) } }
+                        row?.let { withContext(encoding) { it.stateFor(account, organizationId) } }
                             ?: CreateState(CreateDraft(organizationId))
-                    require(read.draft.organizationId == organizationId)
-                    require(
-                        read.pending.all { (id, item) ->
-                            id == item.id && item.selection.organizationId == organizationId
-                        },
-                    )
                     revision = row?.revision
                     mutable.value = read
                     storage.value = false
@@ -105,9 +102,6 @@ public class WorkspaceCreates internal constructor(
                     break
                 } catch (_: IOException) {
                     storage.value = true
-                } catch (_: IllegalArgumentException) {
-                    storage.value = true
-                    break
                 }
                 delay(5000)
             }
@@ -146,7 +140,13 @@ public class WorkspaceCreates internal constructor(
                 }
                 val body = withContext(encoding) { WireJson.encodeToString(draft.request(withoutSending)) }
                 val now = clock.millis()
-                val cleared = draft.copy(field = Draft(choice = draft.field.choice), revision = draft.revision + 1)
+                val cleared =
+                    draft.copy(
+                        field = Draft(choice = draft.field.choice),
+                        revision = draft.revision + 1,
+                        origin = null,
+                        sharedTiles = emptyList(),
+                    )
                 val item =
                     PendingCreate(
                         id = newId(),
@@ -189,6 +189,11 @@ public class WorkspaceCreates internal constructor(
             val item = before.pending[id] ?: return@write null
             before.with(item.copy(visible = visible))
         }
+
+    public suspend fun recoverDraft(
+        id: String,
+        explicit: Boolean,
+    ): Boolean = write { it.recover(id, explicit) }
 
     /** False leaves the edit with the caller. If made[id] won the race, apply it once to that chat's draft. */
     public suspend fun editPending(
@@ -326,7 +331,7 @@ public class WorkspaceCreates internal constructor(
         transfer: CreateTransfer? = null,
         field: Draft = Draft(),
     ): Boolean {
-        val row = withContext(encoding) { SavedCreation(newId(), WireJson.encodeToString(next)) }
+        val row = withContext(encoding) { SavedCreation(newId(), WireJson.encodeToString(next.copy(owner = account))) }
         // Cancellation between SQLite commit and publication must never leave an old owner able to deliver again.
         return withContext(NonCancellable) {
             val ok =
@@ -372,5 +377,5 @@ internal fun CreateState.with(item: PendingCreate) = copy(pending = pending + (i
 internal fun newId(): String = UUID.randomUUID().toString()
 
 private val Draft.sendable: Boolean get() =
-    !isEmpty && choice?.options != null &&
+    !isEmpty && choice?.options != null && tiles.size <= AttachmentPolicy.MAX_COUNT &&
         tiles.none { it.state.isFaulty || it.state == TileState.Failed }

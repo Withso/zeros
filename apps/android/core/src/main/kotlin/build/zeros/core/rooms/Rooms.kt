@@ -14,6 +14,9 @@ import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
@@ -34,16 +37,29 @@ public class Rooms internal constructor(
     private val clock: Clock,
 ) {
     private val opened = HashMap<String, WorkspaceRooms>()
+    private val changes = MutableStateFlow(0L)
     private val unread = RoomUnread(account, organizationId, saved, scope, clock)
     private val saves = OrderedSaves(account, saved, scope, clock)
 
     /** Null before the first list. */
     private var active: Set<String>? = null
 
+    /** A shortcut may consult the current list or the saved one without starting a workspace reader. */
+    internal fun existing(id: String): Flow<WorkspaceRooms?> =
+        changes.map { synchronized(opened) { opened[id.lowercase()] } }.distinctUntilChanged()
+
+    internal suspend fun savedList(id: String): String? =
+        saved.read(account, SavedReadOwner.Workspace(address(id.lowercase())), RoomCopy.NAME)?.value
+
     /** Always the same one for a workspace. */
     public fun open(workspaceId: String): WorkspaceRooms {
         val id = workspaceId.lowercase()
-        return synchronized(opened) { opened.getOrPut(id) { rooms(id) } }
+        return synchronized(opened) {
+            opened[id] ?: rooms(id).also {
+                opened[id] = it
+                changes.value++
+            }
+        }
     }
 
     private fun rooms(id: String) =
@@ -72,7 +88,9 @@ public class Rooms internal constructor(
     /** It was deleted, or this account can't see it any more. */
     internal fun remove(workspaceId: String) {
         val id = workspaceId.lowercase()
-        synchronized(opened) { opened.remove(id) }?.end()
+        synchronized(opened) {
+            opened.remove(id)?.also { changes.value++ }
+        }?.end()
         unread.remove(id)
         erase(setOf(id))
     }

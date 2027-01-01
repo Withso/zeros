@@ -69,6 +69,8 @@ import build.zeros.core.send.StopState
 import build.zeros.core.send.named
 import build.zeros.core.transcripts.sideChat
 import build.zeros.core.trouble.Stopped
+import build.zeros.core.trouble.TroubleFacts
+import build.zeros.core.trouble.trouble
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Author
 import build.zeros.core.turns.Said
@@ -83,6 +85,10 @@ import build.zeros.session.chat.Opened
 import build.zeros.session.chat.OpenedChat
 import build.zeros.session.chat.noticeOf
 import build.zeros.session.chat.rememberLiveChat
+import build.zeros.session.newchat.LocalNewChats
+import build.zeros.session.newchat.NewChats
+import build.zeros.session.newchat.recovery
+import build.zeros.session.newchat.rememberNewChats
 import build.zeros.session.workspace.Over
 import build.zeros.session.workspace.WorkspaceDesk
 import build.zeros.session.workspace.WorkspaceDeskRequests
@@ -263,14 +269,15 @@ private fun WorkspaceSession(
         return
     }
     // Going back to a session shows it where it was left.
-    SessionContent(room.id, around.around?.sleep) {
+    val newChats = rememberNewChats(around, fields)
+    SessionContent(room, around.around?.sleep, newChats) {
         val chat = remember(home, workspaceId, room.id) { home.chats.open(workspaceId, room.id) }
         if (!room.isNew) StayCurrent(home, workspaceId, room.id, chat)
         val app = LocalContext.current.packageName
         val scope = rememberCoroutineScope()
         val requests =
             remember(app, onBack, rooms, fields, chat) {
-                Requests(app, onBack, chat.address, rooms, scope)
+                Requests(app, onBack, chat.address, rooms, scope, newChats)
             }
         val desk = remember(home, chat) { home.desk(workspaceId, room.id) }
         val sending by desk.sender.state.collectAsState()
@@ -281,19 +288,26 @@ private fun WorkspaceSession(
         val shared = workspace?.let { it.following != null } ?: true
         val unknown = if (shared) Author(stringResource(R.string.session_unknown_writer)) else null
         val reading = rights?.isViewOnly == true && !room.isClosed
-        val viewerAsk =
+        val viewer =
             if (reading) {
-                val asks =
-                    remember(chat, desk) {
+                val viewerWorkspace = workspace.takeIf { reading && !room.isAtWork }
+                val shown =
+                    remember(chat, desk, viewerWorkspace) {
                         val history = chat.state.map { it.transcript }.distinctUntilChanged()
                         combine(history, desk.hiddenPlans) { transcript, hidden ->
-                            transcript?.viewerAsk(hidden)
+                            // A viewer has no field to keep the desk following the transcript.
+                            val problem =
+                                viewerWorkspace?.let {
+                                    trouble(TroubleFacts(home.viewerId, transcript, workspace = it))
+                                }
+                            transcript?.viewerAsk(hidden) to problem.recovery?.turnId
                         }.flowOn(Dispatchers.Default)
                     }
-                asks.collectAsState(initial = null).value
+                shown.collectAsState(initial = null).value
             } else {
                 null
             }
+        val viewerAsk = viewer?.first
         val writers by remember(home, chat) { home.writers(chat) }.collectAsState(emptyMap())
         val live =
             rememberLiveChat(
@@ -322,6 +336,7 @@ private fun WorkspaceSession(
                         isStopping = sending.stop == StopState.Stopping,
                         reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
                         planResults = known.planResults,
+                        recoveryTurn = if (reading && viewer != null) viewer.second else known.trouble.recovery?.turnId,
                         viewerPlan = viewerAsk as? ViewerAsk.Review,
                         pendingPlan = if (reading) null else known.asks.cards.firstOrNull { it.ask is Plan },
                         inCards = setOfNotNull(viewerAsk?.takeUnless { it is ViewerAsk.Review }?.id),
@@ -363,6 +378,7 @@ private fun WorkspaceSession(
         }
         if (field != null) ShowOpened(field, live, around) { onChat(room.id, it, live) }
         front.Follow(live, field?.composer)
+        if (newChats.showPage(room, field, sending)) return@SessionContent
         val missing = live.state as? ChatContentState.Nothing
         val isMaking = workspace?.state?.known == WorkspaceState.Creating
         val deskNotice = around.notice()
@@ -456,12 +472,16 @@ private fun WorkspaceSession(
 
 @Composable
 private fun SessionContent(
-    id: String,
+    room: Room,
     sleep: WorkspaceSleep?,
+    newChats: NewChats,
     content: @Composable () -> Unit,
 ) {
-    CompositionLocalProvider(LocalWorkspaceSleep provides sleep) {
-        rememberSaveableStateHolder().SaveableStateProvider(id, content)
+    CompositionLocalProvider(
+        LocalWorkspaceSleep provides sleep.takeUnless { newChats.editing(room) },
+        LocalNewChats provides newChats,
+    ) {
+        rememberSaveableStateHolder().SaveableStateProvider(room.id, content)
     }
 }
 
@@ -719,6 +739,7 @@ private class Requests(
     private val source: ChatAddress,
     private val rooms: WorkspaceRooms,
     private val scope: CoroutineScope,
+    private val newChats: NewChats,
 ) : ChatRequests {
     var field: SessionField? = null
     lateinit var opened: OpenedChat
@@ -764,7 +785,7 @@ private class Requests(
                     ?: return@launch
             val now = rooms.state.value
             if (now.current?.id != source.chatId || !now.rights.canStart || this@Requests.field == null) return@launch
-            field.session.startSideChat(handoff)
+            newChats.begin(handoff)
         }
     }
 
@@ -831,12 +852,8 @@ private fun title(
 ): SessionTitle {
     if (workspace == null) return SessionTitle("", "")
     val isAsleep = workspace.state.known == WorkspaceState.Stopped && workspace.archivedAt == null
-    val session =
-        if (isAsleep) {
-            stringResource(R.string.session_asleep)
-        } else {
-            sessions.current?.let { it.title ?: stringResource(R.string.session_new_chat) }
-        }
+    val chat = sessions.current?.title?.takeUnless { it == workspace.displayName }
+    val session = if (isAsleep) stringResource(R.string.session_asleep) else chat
     return SessionTitle(
         name = workspace.displayName,
         place = listOfNotNull(workspace.repositoryName, session).joinToString(" · "),

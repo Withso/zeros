@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
         if (!isTaskRoot && intent.isFromIcon) {
             // A share or the answer of a browser gave the app its intent. Then Android starts it once more over itself
             // at each tap on the icon. What was there comes back, with the chat that was picked at the icon.
-            answer(intent)
+            if (savedInstanceState == null) answer(intent)
             finish()
             return
         }
@@ -50,6 +50,10 @@ class MainActivity : ComponentActivity() {
             savedInstanceState
                 ?.takeIf { !app.hasOpened }
                 ?.let { BundleCompat.getParcelable(it, SHARING, Intent::class.java) }
+        if (!app.hasOpened && savedInstanceState != null) {
+            val pending = BundleCompat.getParcelableArrayList(savedInstanceState, ARRIVALS, Intent::class.java)
+            app.share.restore(pending.orEmpty())
+        }
         app.hasOpened = true
         val browser = SignInBrowser(this, app.config, model::finishSignIn, model.signIn::failed)
         val update = PlayUpdate(this)
@@ -87,6 +91,7 @@ class MainActivity : ComponentActivity() {
                     val open = account?.takeIf { it.home.accountId == person.id } ?: return@ZerosRoot
                     ShareOver(
                         share = app.share,
+                        sessions = open.sessions,
                         home = open.home,
                         composers = { open.fields.composers },
                         onLeave = { moveTaskToBack(true) },
@@ -122,6 +127,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putParcelableArrayList(ARRIVALS, app.share.pending())
         outState.putParcelable(SHARING, app.share.waiting)
     }
 
@@ -132,7 +138,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun answer(intent: Intent) {
-        if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let(model::finishSignIn)
+        if (intent.isSignInAnswer(app.config)) {
+            intent.dataString?.let(model::finishSignIn)
+            return
+        }
         app.share.take(intent)
     }
 
@@ -150,6 +159,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        const val ARRIVALS = "sessionArrivals"
         const val SHARING = "sharing"
     }
 }

@@ -87,7 +87,16 @@ public fun AccountScreen(
         actions = actions,
         workspace =
             workspace?.let { open ->
-                { id, onBack -> (place as? AccountPlace.Inside)?.let { open(it.home, id, connection, onBack) } }
+                { id, onBack ->
+                    (place as? AccountPlace.Inside)?.home?.let { organization ->
+                        val starts = sessions?.starts
+                        if (starts == null) {
+                            open(organization, id, connection, onBack)
+                        } else {
+                            starts.Workspace(organization, id) { open(organization, id, connection, onBack) }
+                        }
+                    }
+                }
             },
         visits = visits,
     )

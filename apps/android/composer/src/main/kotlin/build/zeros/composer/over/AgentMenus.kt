@@ -15,6 +15,7 @@ import build.zeros.composer.AgentLook
 import build.zeros.composer.AgentPage
 import build.zeros.composer.ComposerActions
 import build.zeros.composer.ComposerState
+import build.zeros.composer.FirstMessage
 import build.zeros.composer.Over
 import build.zeros.composer.R
 import build.zeros.core.composer.AgentChoice
@@ -58,7 +59,7 @@ internal fun AgentMenu(
         name = { names.getValue(it) },
         onPage = onPage,
         parent = { if (it == AgentPage.Models) null else AgentPage.Models },
-        anchor = state.agentMenu,
+        anchor = (actions as? FirstMessage)?.anchor ?: state.agentMenu,
     ) { shown ->
         if (shown != AgentPage.Models) ZerosMenuBack(names.getValue(shown), back) { onPage(AgentPage.Models) }
         when (shown) {

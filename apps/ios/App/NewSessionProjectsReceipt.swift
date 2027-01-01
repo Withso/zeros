@@ -7,6 +7,13 @@ nonisolated struct NewSessionProjectReceipt: Codable, Sendable {
     let project: CloudProject?
     let branch: String?
     let agentName: String?
+    var workspace: ChatCacheKey.Workspace?
+    var sessionID: String?
+    var keepingDraft: Bool?
+    var starts: [NewSessionStartSelection]?
+    var targets: [String: NewSessionStartTarget]?
+    var replacements: [String: String]?
+    var targetIssue: NewSessionStartSelection?
     var correctionWorkspaceID: String?
     private let agent: String?
     private let model: String?
@@ -33,6 +40,13 @@ nonisolated struct NewSessionProjectReceipt: Codable, Sendable {
 
     func replacingAgent(with choice: AgentChoice, name: String) -> Self {
         var next = Self(intent, project: project, branch: branch, agentName: name, choice: choice)
+        next.workspace = workspace
+        next.sessionID = sessionID
+        next.keepingDraft = keepingDraft
+        next.starts = starts
+        next.targets = targets
+        next.replacements = replacements
+        next.targetIssue = targetIssue
         next.correctionWorkspaceID = correctionWorkspaceID
         return next
     }

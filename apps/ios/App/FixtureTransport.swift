@@ -235,28 +235,68 @@ actor FixtureTransport: ShellTransport {
 
     func accountPicture(_ account: String) -> RepositoryPicture? { nil }
 
-    func branches(_ owner: OrganizationKey, repository: String) throws -> [CloudSourceBranches.Branch] {
+    private var starts = NewSessionStartFixture()
+    var startCheckouts: [String: [String: StartFixtureCheckout]] = [:]
+    private(set) var startAttempts: [(CloudWorkspaceCreateRequest, String)] = []
+    private var branchAnswer: (@Sendable () async throws -> [CloudSourceBranches.Branch])?
+
+    func replyToBranches(_ read: @escaping @Sendable () async throws -> [CloudSourceBranches.Branch]) {
+        branchAnswer = read
+    }
+
+    func pullRequests(_ request: URLRequest, _ account: ChatCacheKey.Account) async throws -> Data {
+        if ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") { return try await pillPullRequests(request, account) }
+        let repository = request.url?.path.hasSuffix("/example/docs/pulls") == true ? "example/docs" : "example/project"
+        let expected = try RepositoryPullRequests.openRequest(api: api, organizationID: organizationID, repository: repository)
+        guard account == Self.account, request.httpMethod == "GET", request.url == expected.url else {
+            throw ShellError.mismatchedOwner
+        }
+        if (projectScenario == "unconfirmedPull" && !startAttempts.isEmpty)
+            || (projectScenario == "unconfirmedReplay" && startAttempts.count > 1) {
+            projectScenario = "first"
+            throw URLError(.networkConnectionLost)
+        }
+        if projectScenario == "closedPull"
+            || (["closedAfterCreate", "closedDenied"].contains(projectScenario ?? "") && !startAttempts.isEmpty) {
+            return Data(#"{"pullRequests":[]}"#.utf8)
+        }
+        return try starts.pulls(repository: repository)
+    }
+
+    func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
         guard owner.account == Self.account, owner.organizationID == organizationID else { throw ShellError.mismatchedOwner }
         if projectScenario != nil {
             return [.init(name: "main", isDefault: true), .init(name: "develop", isDefault: false),
                     .init(name: "release/2.0", isDefault: false)]
         }
         guard repository == "example/project" else { throw CloudRefusal(status: 404, code: "github_repository_unavailable") }
-        return [.init(name: "trunk", isDefault: true), .init(name: "release/2.0", isDefault: false)]
+        if let branchAnswer { return try await branchAnswer() }
+        return try starts.branches()
     }
 
     func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
         -> CloudWorkspaceCreateReply {
         guard owner.account == Self.account, owner.organizationID == organizationID,
               request.organizationId == organizationID else { throw ShellError.mismatchedOwner }
+        startAttempts.append((request, key))
+        if projectScenario == "retryMissing", startAttempts.count == 2 {
+            throw CloudRefusal(status: 404, code: "repository_branch_not_found",
+                               repository: request.repository, branch: request.baseBranch)
+        }
+        try starts.check(request)
+        if projectScenario == "many", request.repositories?.last?.baseBranch == "missing-api" {
+            throw CloudRefusal(status: 404, code: "repository_branch_not_found",
+                               repository: "example/mobile-api", branch: "missing-api")
+        }
         if projectScenario == "missingBranch", request.baseBranch == "removed" {
             throw CloudRefusal(status: 404, code: "repository_branch_not_found", repository: request.repository)
         }
         createTries += 1
         if Self.slowCreate { while true { try await Task.sleep(for: .seconds(3_600)) } }
         if Self.createUnreachable && createTries == 1 { throw URLError(.notConnectedToInternet) }
-        if let id = createKeys[key], let row = created.first(where: { $0["id"] as? String == id }) {
+        if let id = createKeys[key], var row = created.first(where: { $0["id"] as? String == id }) {
             try checkReceipt(request, key: key)
+            row["repositories"] = nil
             return try decode(["workspace": row])
         }
         // The notes repository is made, then its answer refused, as a replay can be after GitHub access changes: the
@@ -268,11 +308,31 @@ actor FixtureTransport: ShellTransport {
         row["name"] = "New workspace"
         row["repository"] = request.repository
         if let project = request.projectId { row["projectId"] = project }
-        row["branch"] = "zeros/new-workspace-" + String(id.prefix(8))
+        let branch = request.sourceBranch ?? ("zeros/new-workspace-" + String(id.prefix(8)))
+        row["branch"] = branch
+        row["baseBranch"] = request.baseBranch ?? request.repositories?.first?.baseBranch ?? "trunk"
+        row["github"] = nil
+        if request.sourceBranch != nil { row["sourceExisting"] = true }
+        if let repositories = request.repositories {
+            row["repositories"] = repositories.map { ["repository": $0.repository, "checkoutPath": "/home/user/" + $0.repository,
+                                                       "branch": branch, "baseBranch": $0.baseBranch] }
+            startCheckouts[id] = Dictionary(uniqueKeysWithValues: repositories.map {
+                ($0.repository, StartFixtureCheckout(branch: branch, base: $0.baseBranch))
+            })
+        } else {
+            startCheckouts[id] = [request.repository: StartFixtureCheckout(branch: branch, base: request.baseBranch ?? "trunk")]
+        }
+        if ["delayedMissing", "changedComputer", "sourceDenied", "sourceTimeout"].contains(projectScenario ?? "") {
+            row["sourcePending"] = true
+            row["state"] = "creating"
+        }
         row["createdAt"] = "2026-03-01T00:00:00.000Z"
         row["activeAt"] = "2026-03-01T00:00:00.000Z"
         created.insert(row, at: 0)
+        // Only the detail has the per-repository checkout documents.
+        row["repositories"] = nil
         createKeys[key] = id
+        if projectScenario == "loseCreate" || projectScenario == "retryMissing" { throw URLError(.networkConnectionLost) }
         try checkReceipt(request, key: key)
         if refuse { throw CloudRefusal(status: 409, code: "github_authorization_changed") }
         return try decode(["workspace": row])
@@ -349,6 +409,9 @@ actor FixtureTransport: ShellTransport {
     }
 
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        if projectScenario == "closedDenied", startCheckouts[key.workspaceID] != nil {
+            throw CloudRefusal(status: 403, code: "cloud_source_access_denied")
+        }
         if listScenario == "offline-list" { throw URLError(.notConnectedToInternet) }
         if key.workspaceID == Self.writableID { try await Self.openingRequest(list: false) }
         let owner = OrganizationKey(account: key.account, organizationID: key.organizationID)
@@ -363,8 +426,24 @@ actor FixtureTransport: ShellTransport {
                 return try decode(["workspace": team])
             }
         }
-        guard let row = list.first(where: { $0["id"] as? String == key.workspaceID }) else {
+        guard var row = list.first(where: { $0["id"] as? String == key.workspaceID }) else {
             throw ShellError.missingFixture
+        }
+        if ["delayedMissing", "changedComputer", "sourceDenied", "sourceTimeout"].contains(projectScenario ?? ""), row["sourcePending"] as? Bool == true {
+            row["state"] = "failed"
+            row["errorCode"] = ["changedComputer": "cloud_computer_changed", "sourceDenied": "cloud_source_access_denied",
+                                "sourceTimeout": "worker_boot_timeout"][projectScenario ?? ""] ?? "repository_branch_not_found"
+        }
+        if let checkouts = startCheckouts[key.workspaceID], let name = row["repository"] as? String {
+            row["github"] = checkouts[name]?.github
+            if var repositories = row["repositories"] as? [[String: Any]] {
+                for index in repositories.indices {
+                    if let slug = repositories[index]["repository"] as? String {
+                        repositories[index]["github"] = checkouts[slug]?.github
+                    }
+                }
+                row["repositories"] = repositories
+            }
         }
         return try decode(["workspace": row])
     }
@@ -827,10 +906,14 @@ actor FixtureTransport: ShellTransport {
         }
         guard let url = URL(string: "wss://relay.example.invalid") else { throw ShellError.missingFixture }
         let upgrade = WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake])
-        return FixtureBridge(answered: answeredAsks, uploads: uploads, upgrade: upgrade)
+        // A kept pull draft uploads its tiles through the session composer before any prompt is sent.
+        let pullWorkspace = created.contains { $0["id"] as? String == key.workspaceID && $0["sourceExisting"] as? Bool == true }
+        return FixtureBridge(answered: answeredAsks, uploads: uploads, pullWorkspace: pullWorkspace, upgrade: upgrade) { [weak self] frame in
+            await self?.startReply(frame, in: key)
+        }
     }
 
-    func pullRequests(_ request: URLRequest, _ account: ChatCacheKey.Account) async throws -> Data {
+    private func pillPullRequests(_ request: URLRequest, _ account: ChatCacheKey.Account) async throws -> Data {
         guard account == Self.account, ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") else {
             throw ShellError.missingFixture
         }
@@ -1035,9 +1118,15 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
 
     private let features: Set<String>
     private let uploads: FixtureAttachments
+    private let pullWorkspace: Bool
 
-    init(answered: Answered, uploads: FixtureAttachments, upgrade: URLRequest? = nil) {
+    private let startReply: (@Sendable (CloudJSONValue) async -> CloudJSONValue?)?
+
+    init(answered: Answered, uploads: FixtureAttachments, pullWorkspace: Bool, upgrade: URLRequest? = nil,
+         startReply: (@Sendable (CloudJSONValue) async -> CloudJSONValue?)? = nil) {
+        self.startReply = startReply
         self.uploads = uploads
+        self.pullWorkspace = pullWorkspace
         let names = upgrade?.value(forHTTPHeaderField: "X-Zeros-Client-Features") ?? ""
         features = Set(names.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
         let (stream, feed) = AsyncStream<Data>.makeStream()
@@ -1122,6 +1211,12 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             }
             let skills = retry ? [["id": "review-timing", "name": "Review timing", "description": "Check timing"]] : []
             return push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": "skills.list", "result": ["skills": skills]])
+        }
+        if type == "WORKSPACE_REQUEST", let op = frame["op"] as? String,
+           ["workspace.get", "git.repoBranchCatalog", "git.changeTarget"].contains(op),
+           let result = try await startReply?(JSONDecoder().decode(CloudJSONValue.self, from: Data(text.utf8))) {
+            let answer = try JSONSerialization.jsonObject(with: JSONEncoder().encode(result))
+            return push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": op, "result": answer])
         }
         if type == "WORKSPACE_REQUEST", let reply = Self.listAnswer(frame, answered, features) { return push(reply) }
         switch type {
@@ -1268,7 +1363,8 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             }
             if let answer = Self.changeAnswer(frame) { push(answer) }
         case "WORKSPACE_REQUEST" where frame["op"] as? String == "attachment.write"
-            && (FixtureTransport.uploadAfterNext || FixtureTransport.fullPhoto || FixtureTransport.reviews || FixtureTransport.quoteBack):
+            && (pullWorkspace || FixtureTransport.uploadAfterNext || FixtureTransport.fullPhoto
+                || FixtureTransport.reviews || FixtureTransport.quoteBack):
             if FixtureTransport.resumeFile { return try writePart(frame) }
             let request = try JSONDecoder().decode([String: CloudJSONValue].self, from: Data(text.utf8))
             feed.yield(try await uploads.reply(request))

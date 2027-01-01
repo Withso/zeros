@@ -562,6 +562,26 @@ class PullsTest {
     }
 
     @Test
+    fun anOversizedMergeQuestionNeedsAFreshTapAfterRotation() {
+        val restoration = StateRestorationTester(compose)
+        val ways = PullsSamples.ready.merge as MergeOffer.Ways
+        val revision = ways.revision.copy(baseBranch = HUGE_WORD)
+        pulls.show(
+            PullsSamples.ready.copy(title = HUGE_WORD, revision = revision, merge = ways.copy(revision = revision)),
+        )
+        restoration.setContent { ZerosTheme { pulls.Page() } }
+        text("Merge").performClick()
+        compose.onNode(isDialog()).assertIsDisplayed()
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onAllNodes(isDialog()).assertCountEquals(0)
+        assertEquals(emptyList<String>(), takeCalls())
+        text("Merge").performClick()
+        compose.onNode(isDialog()).assertIsDisplayed()
+        assertEquals(emptyList<String>(), takeCalls())
+    }
+
+    @Test
     fun aTurnedPhoneStillShowsTheLog() {
         val restoration = StateRestorationTester(compose)
         pulls.show(PullsSamples.needsAttention)

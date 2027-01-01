@@ -58,6 +58,51 @@ class LaunchTest {
     }
 
     @Test
+    fun createAndSignInHaveSeparateEntrances() {
+        val links =
+            listOf(
+                "zeros-alpha://create?repo=sample/book",
+                "zeros-alpha://create?repo=sample/book&other=read",
+                "zeros-alpha://create?repo=sample/book&branch=-x",
+                "zeros-alpha://create?repo=sample/book&prompt=" + "a".repeat(4001),
+            )
+
+        fun view(link: String) = Intent(Intent.ACTION_VIEW, link.toUri()).setPackage(app.packageName)
+
+        fun handlers(link: String) =
+            app.packageManager.queryIntentActivities(view(link), 0).map { it.activityInfo.name }
+        val callback = "https://app-alpha.zeros.build/auth/android/callback"
+        assertEquals(listOf(SignInAnswerActivity::class.java.name), handlers(callback))
+        assertTrue(view(callback).isSignInAnswer(app.config))
+        for (link in links) {
+            assertEquals(listOf(CreateLinkActivity::class.java.name), handlers(link))
+            assertFalse(view(link).isSignInAnswer(app.config))
+        }
+        for (other in listOf("zeros://create", "zeros-alpha://open", "zeros-alpha://invite", "zeros-alpha://auth")) {
+            assertTrue(handlers(other).isEmpty())
+            assertFalse(view(other).isSignInAnswer(app.config))
+        }
+    }
+
+    @Test
+    fun invalidLinksOnColdAndWarmLaunchDoNotAnswerSignIn() {
+        val invalid =
+            Intent(app, MainActivity::class.java)
+                .setAction(Intent.ACTION_VIEW)
+                .setData("zeros-alpha://create?repo=sample/book&branch=-x".toUri())
+        withAnApp(invalid) { screen ->
+            screen.onActivity {
+                getInstrumentation().callActivityOnNewIntent(
+                    it,
+                    Intent(invalid).setData("zeros-alpha://create?repo=sample/book&extra=read".toUri()),
+                )
+            }
+            screen.recreate()
+            assertTrue(app.share.pending().isEmpty())
+        }
+    }
+
+    @Test
     fun androidsOwnPartsAreDarkOnAPhoneInLightMode() {
         assertTrue(compose.activity.resources.configuration.isNightModeActive)
     }

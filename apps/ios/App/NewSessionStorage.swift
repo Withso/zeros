@@ -6,6 +6,8 @@ nonisolated struct NewSessionSnapshot: Sendable {
     var attachments: [DraftAttachment]
     var repository: String?
     var branch: String?
+    var start: NewSessionStart?
+    var otherStarts: [NewSessionStart]?
     var choice: AgentChoice?
     var waiting: [PendingMessage] = []
     var destination: ChatCacheKey?
@@ -44,6 +46,8 @@ nonisolated struct NewSessionStorage: Sendable {
         let tiles: [Tile]
         let repository: String?
         let branch: String?
+        let start: NewSessionStart?
+        let otherStarts: [NewSessionStart]?
         let agent: String?
         let model: String?
         let effort: String?
@@ -80,7 +84,8 @@ nonisolated struct NewSessionStorage: Sendable {
         }
         let completed = waiting.isEmpty && record.destination != nil ? record.receipt : record.completedReceipt
         return NewSessionSnapshot(text: record.text, attachments: attachments, repository: record.repository,
-                                  branch: record.branch, choice: choice, waiting: waiting, completedReceipt: completed,
+                                  branch: record.branch, start: record.start, otherStarts: record.otherStarts,
+                                  choice: choice, waiting: waiting, completedReceipt: completed,
                                   needsCleanup: record.destination != nil, legacyProjectID: record.legacyProjectID,
                                   attempt: completed == record.attempt?.intent.key ? nil : record.attempt)
     }
@@ -163,7 +168,8 @@ nonisolated struct NewSessionStorage: Sendable {
             }
             tiles.append(Tile(id: item.id, name: item.name, kind: kind, message: message))
         }
-        let record = Record(text: draft.text, tiles: tiles, repository: draft.repository, branch: draft.branch,
+        let record = Record(text: draft.text, tiles: tiles, repository: draft.repository, branch: draft.branch, start: draft.start,
+                            otherStarts: draft.otherStarts,
                             agent: draft.choice?.agent, model: draft.choice?.model, effort: draft.choice?.effort,
                             speed: draft.choice?.speed, waiting: draft.waiting.map { Message(id: $0.id, text: $0.text) },
                             destination: draft.destination, receipt: draft.receipt,

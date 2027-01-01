@@ -1,0 +1,6 @@
+<resources>
+    <string name="outside_new">New session in %1$s</string>
+    <string name="outside_missing">You don’t have the project %1$s.</string>
+    <string name="outside_kept">Your words are kept.</string>
+    <string name="outside_link">From a link. Read it before you send.</string>
+</resources>

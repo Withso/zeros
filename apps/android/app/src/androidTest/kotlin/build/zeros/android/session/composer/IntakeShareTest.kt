@@ -150,6 +150,23 @@ class IntakeShareTest {
     }
 
     @Test
+    fun theLauncherOffersANewSessionThenThreeWorkspaceTargets() {
+        val targets = ShareTargets(context)
+        targets.show(emptyList(), canCreate = true)
+        assertEquals(listOf("New session"), shown())
+        targets.show(List(5) { ShareTarget("$it", "Workspace $it") }, canCreate = true)
+        val rows = shortcuts.dynamicShortcuts.sortedBy { it.rank }
+        val ids = listOf(ShareTargets.NEW_SESSION, "0", "1", "2").take(shortcuts.maxShortcutCountPerActivity)
+        assertEquals(ids, rows.map { it.id })
+        assertEquals(ids, rows.map { it.intent?.getStringExtra(Intent.EXTRA_SHORTCUT_ID) })
+        assertEquals(ids.indices.toList(), rows.map { it.rank })
+        assertTrue(rows.first().categories.isNullOrEmpty())
+        assertTrue(rows.drop(1).all { it.categories == setOf("build.zeros.composer.CHAT") })
+        targets.show(emptyList())
+        assertTrue(shown().isEmpty())
+    }
+
+    @Test
     fun theNewestStandFirstAndTheRestIsLeftOut() {
         val targets = ShareTargets(context)
         targets.show(List(20) { ShareTarget("$it", "Chat $it") })

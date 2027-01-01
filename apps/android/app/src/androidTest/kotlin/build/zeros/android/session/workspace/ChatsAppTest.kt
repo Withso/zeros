@@ -88,12 +88,16 @@ class ChatsAppTest {
         chat: SampleChat = workspace.chats.first(),
     ) {
         tap(workspace.name)
-        waitForChat(chat.title)
+        val place = if (chat.title == workspace.name) "zeros" else "zeros · ${chat.title}"
+        app.waitUntil { compose.onNode(hasText(workspace.name) and hasText(place)).isDisplayed() }
         app.waitUntil { compose.onNodeWithContentDescription("More").isDisplayed() }
     }
 
     /** All of the bar's title is one element for a screen reader. */
     private fun waitForChat(name: String) = app.waitUntil { compose.onNodeWithText("zeros · $name").isDisplayed() }
+
+    private fun waitForUnnamedChat() =
+        app.waitUntil { compose.onNode(hasText(workspace.name) and hasText("zeros")).isDisplayed() }
 
     private fun text(text: String): SemanticsNodeInteraction = compose.onNodeWithText(text)
 
@@ -105,6 +109,11 @@ class ChatsAppTest {
 
     private fun tap(text: String) {
         text(text).performClick()
+    }
+
+    private fun waitForNewChat() {
+        app.waitUntil { compose.onNodeWithContentDescription("Close").isDisplayed() }
+        text("New chat").assertIsDisplayed()
     }
 
     private fun tapMore(row: String) {
@@ -261,14 +270,13 @@ class ChatsAppTest {
         val words = "Write a note about the change"
         open()
         tapMore("New chat")
-        waitForChat("New chat")
+        waitForNewChat()
         compose.onNode(hasSetTextAction()).performTextInput(words)
         app.waitUntil {
             app.drafts.unsent.value.values
                 .any { it.words == words }
         }
-        openMenu()
-        tap(rows.title)
+        compose.onNodeWithContentDescription("Close").performClick()
         waitForChat(rows.title)
         openChatsWithActivity()
         save("first-draft")
@@ -280,7 +288,7 @@ class ChatsAppTest {
         draft.assertIsDisplayed()
         save("first-draft-large")
         draft.performClick()
-        waitForChat("New chat")
+        waitForNewChat()
         compose.onNode(hasSetTextAction() and hasText(words)).assertIsDisplayed()
     }
 
@@ -321,26 +329,7 @@ class ChatsAppTest {
     private fun openChatsWithActivity() {
         openAllChats()
         waitFor(note.title)
-        val question =
-            SampleMessage("choice", "tool") { at ->
-                buildJsonObject {
-                    put("id", "choice")
-                    put("kind", "tool")
-                    put("toolCallId", "choice")
-                    put("toolKind", "question")
-                    put("title", "User input")
-                    put("status", "in_progress")
-                    put("createdAt", at)
-                    putJsonObject("rawInput") {
-                        putJsonArray("questions") {
-                            addJsonObject {
-                                put("prompt", "Which screen first?")
-                                put("question", "Which screen first?")
-                            }
-                        }
-                    }
-                }
-            }
+        val question = pendingQuestion("Which screen first?")
         app.cloud.say(snapshots, question)
         app.cloud.status(rows, LiveState.Working)
         app.cloud.status(snapshots, LiveState.Waiting)
@@ -421,7 +410,7 @@ class ChatsAppTest {
         }
         open()
         tapMore("New chat")
-        waitForChat("New chat")
+        waitForNewChat()
         send("Look at the loader")
         app.waitUntil { edits.isNotEmpty() }
         assertEquals("true", edits.single().body["onlyIfUntitled"].toString())
@@ -440,7 +429,7 @@ class ChatsAppTest {
         }
         open()
         tapMore("New chat")
-        waitForChat("New chat")
+        waitForNewChat()
         send("Look at the loader")
         waitForChat("Already named")
         assertEquals("true", edits.single().body["onlyIfUntitled"].toString())
@@ -451,7 +440,7 @@ class ChatsAppTest {
         app.cloud.chats.supportsTitleGuard = false
         open()
         tapMore("New chat")
-        waitForChat("New chat")
+        waitForNewChat()
         send("Look at the loader")
         app.waitUntil { edits.isNotEmpty() }
         assertEquals("true", edits.first().body["onlyIfUntitled"].toString())
@@ -598,7 +587,7 @@ class ChatsAppTest {
         listOf(snapshots, easing, note).forEach { it.isArchived = true }
         open()
         tapMore("Close chat")
-        waitForChat("New chat")
+        waitForUnnamedChat()
         app.waitUntil { rows.isArchived }
         undo().performClick()
         waitForChat(rows.title)
@@ -736,16 +725,18 @@ class ChatsAppTest {
     fun aNewChatIsGoneWithoutAWord() {
         open()
         tapMore("New chat")
-        waitForChat("New chat")
-        assertEquals(workspace.chats.map { it.title } + "New chat", menu())
+        waitForNewChat()
         save("new")
+        compose.onNodeWithContentDescription("Close").performClick()
+        waitForChat(rows.title)
+        assertEquals(workspace.chats.map { it.title }, menu())
         openAllChats()
         tap(easing.title)
         waitForChat(easing.title)
         assertEquals(workspace.chats.map { it.title }, menu())
         openAllChats()
         compose.onNodeWithContentDescription("New chat").performClick()
-        waitForChat("New chat")
+        waitForNewChat()
         waitWithout(SEARCH)
         assertEquals(emptyList<SampleRequest>(), edits)
     }
@@ -753,15 +744,16 @@ class ChatsAppTest {
     @Test
     fun aClosedNewChatTakesItsWordsAlong() {
         open()
-        tapMore("New chat")
-        waitForChat("New chat")
+        compose.onNode(hasSetTextAction()).performTextInput("/clear")
+        compose.onNodeWithContentDescription("Send").performClick()
+        waitForUnnamedChat()
         compose.onNode(hasSetTextAction()).performTextInput("Look at the loader")
         val unsent = app.drafts.unsent
         app.waitUntil { unsent.value.any() }
         tapMore("Close chat")
         waitForChat(rows.title)
         undo().performClick()
-        waitForChat("New chat")
+        waitForUnnamedChat()
         waitFor("Look at the loader")
         tapMore("Close chat")
         waitForChat(rows.title)
@@ -781,9 +773,8 @@ class ChatsAppTest {
     fun whatWaitsInANewChatIsDeletedOnlyWithAYes() {
         open()
         tapMore("New chat")
-        waitForChat("New chat")
+        waitForNewChat()
         app.cloud.isOnline = false
-        waitFor("Offline")
         send("Look at the loader")
         send("And at the rows")
         tapMore("Close chat")
@@ -792,6 +783,7 @@ class ChatsAppTest {
         tap("Cancel")
         waitWithout("Delete and close")
 
+        waitFor("Offline")
         // Neither another chat nor Home takes them away.
         openMenu()
         tap(rows.title)
@@ -802,7 +794,7 @@ class ChatsAppTest {
         enter()
         openMenu()
         compose.onNode(hasText("New chat") and isRow).performClick()
-        waitForChat("New chat")
+        waitForUnnamedChat()
         app.waitUntil { isSaid("Look at the loader") && isSaid("And at the rows") }
         compose.onNode(hasSetTextAction()).assertIsNotFocused()
 
@@ -825,10 +817,10 @@ class ChatsAppTest {
     fun whatWaitedStaysDeletedAfterHome() {
         open()
         tapMore("New chat")
-        waitForChat("New chat")
+        waitForNewChat()
         app.cloud.isOnline = false
-        waitFor("Offline")
         send("Look at the loader")
+        waitFor("Offline")
         closeUnsent()
         compose.pressBack()
         waitForHome()
@@ -843,13 +835,13 @@ class ChatsAppTest {
     fun aClosedNewChatNeverSendsWhatWaited() {
         open()
         tapMore("New chat")
-        waitForChat("New chat")
+        waitForNewChat()
         app.cloud.isOnline = false
-        waitFor("Offline")
         send("Look at the loader")
+        waitFor("Offline")
         closeUnsent()
         undo().performClick()
-        waitForChat("New chat")
+        waitForUnnamedChat()
         app.waitUntil { isSaid("Look at the loader") }
         closeUnsent()
         compose.mainClock.advanceTimeBy(A_WHILE)
@@ -875,7 +867,7 @@ class ChatsAppTest {
         open()
         val names = workspace.chats.map { it.title }
         tapMore("New chat")
-        waitForChat("New chat")
+        waitForNewChat()
         send("Look at the loader")
         app.waitUntil { isAsked.isCompleted }
         closeUnsent()
@@ -939,3 +931,24 @@ class ChatsAppTest {
         const val STOPPING = 25_000L
     }
 }
+
+internal fun pendingQuestion(words: String) =
+    SampleMessage("choice", "tool") { at ->
+        buildJsonObject {
+            put("id", "choice")
+            put("kind", "tool")
+            put("toolCallId", "choice")
+            put("toolKind", "question")
+            put("title", "User input")
+            put("status", "in_progress")
+            put("createdAt", at)
+            putJsonObject("rawInput") {
+                putJsonArray("questions") {
+                    addJsonObject {
+                        put("prompt", words)
+                        put("question", words)
+                    }
+                }
+            }
+        }
+    }

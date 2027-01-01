@@ -26,7 +26,7 @@ extension FixtureTransport: ProjectReads {
         if example == "offline" || (example == "retry" && projectReads == 1) { throw URLError(.notConnectedToInternet) }
         var names = ["Docs", "Mobile", "Design tokens", "Website", "Library", "Playground"]
         if example == "history" { names += ["Payments", "Events", "Animations", "Paper"] }
-        let multiple = ["many", "denied", "retry", "receipt", "history", "changed"].contains(example)
+        let multiple = ["many", "denied", "retry", "receipt", "history", "changed", "changedDefault"].contains(example)
         let count = example == "empty" ? 0 : multiple ? names.count : 1
         var rows: [[String: Any]] = []
         for (index, name) in names.prefix(count).enumerated() {
@@ -34,7 +34,7 @@ extension FixtureTransport: ProjectReads {
                 : [name.lowercased().replacingOccurrences(of: " ", with: "-")]
             let entries = repositories.enumerated().map { offset, slug in
                 ["repository": "example/" + slug, "repositoryId": example == "changed" && slug == "mobile-api" ? "202" : String(10 * (index + 1) + offset),
-                 "defaultBranch": offset == 1 ? "develop" : "main"]
+                 "defaultBranch": offset == 1 || example == "changedDefault" ? "develop" : "main"]
             }
             rows.append(["id": String(format: "77777777-0000-4000-8000-%012d", index + 1),
                          "organizationId": owner.organizationID, "name": name, "repositories": entries,

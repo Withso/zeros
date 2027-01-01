@@ -40,6 +40,9 @@ import build.zeros.core.composer.TileState
 import build.zeros.core.composer.Words
 import build.zeros.core.composer.written
 import build.zeros.design.ZerosTheme
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -190,6 +193,53 @@ class ComposerShareFlowTest {
         assertTrue(desk.session.sent.isEmpty())
     }
 
+    @Test
+    fun anAbandonedChooserReleasesOnlyItsOwnFiles() {
+        val other = desk.other
+        val app = HoldingApp(rule.activity, other)
+        val owner = MainScope()
+        val earlier = Sharing(app, owner, other.resolver)
+        val later = Sharing(app, desk.scope, other.resolver)
+        val first = other.offer(byteArrayOf(1), "one.txt", "text/plain")
+        val both = other.offer(byteArrayOf(2), "two.txt", "text/plain")
+        onMain {
+            earlier.take(received(first, both))
+            later.take(received(both))
+        }
+        try {
+            assertEquals(setOf(first.uri, both.uri), other.held.toSet())
+            onMain { owner.cancel() }
+            waitFor { owner.coroutineContext.job.isCompleted }
+            assertEquals(setOf(both.uri), other.held.toSet())
+        } finally {
+            onMain {
+                owner.cancel()
+                earlier.close()
+                later.close()
+            }
+        }
+        assertTrue(other.held.isEmpty())
+    }
+
+    @Test
+    fun aChosenFileOutlivesTheChooser() {
+        val other = desk.other
+        val owner = MainScope()
+        val sharing = Sharing(HoldingApp(rule.activity, other), owner, other.resolver)
+        val file = other.offer(byteArrayOf(1), "one.txt", "text/plain")
+        val chosen =
+            rule.runOnIdle {
+                sharing.take(received(file))
+                requireNotNull(sharing.release())
+            }
+        chosen.use {
+            onMain { owner.cancel() }
+            waitFor { owner.coroutineContext.job.isCompleted }
+            assertEquals(setOf(file.uri), other.held.toSet())
+        }
+        assertTrue(other.held.isEmpty())
+    }
+
     /** Android takes the files back from a screen that ends, and that may be right after the tap on the chat. */
     @Test
     fun whoGoesStraightBackLosesNoFile() {
@@ -210,11 +260,19 @@ class ComposerShareFlowTest {
             sharing.give(desk.chat, desk.composers)
             other.isUnwilling = true
         }
-        waitFor { other.opened.isNotEmpty() }
-        assertEquals(files.map { it.uri }.toSet(), other.held.toSet())
-        other.gate.countDown()
+        try {
+            waitFor { other.opened.isNotEmpty() }
+            assertEquals(files.map { it.uri }.toSet(), other.held.toSet())
+        } finally {
+            other.gate.countDown()
+        }
         waitFor { draft.tiles.size == files.size && coming.isEmpty() }
         assertTrue(draft.tiles.all { it.state == TileState.Waiting })
+        draft.tiles.forEachIndexed { index, tile ->
+            val file = tile.content as TileContent.File
+            assertEquals("$index.txt", file.name)
+            assertEquals("$index", File(file.place).readText())
+        }
         waitFor { other.held.isEmpty() }
     }
 

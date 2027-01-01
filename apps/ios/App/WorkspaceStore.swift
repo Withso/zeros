@@ -34,8 +34,8 @@ final class WorkspaceStore {
     private var sessionLists: [ChatCacheKey.Workspace: Resource<CloudChatListResult>] = [:]
     private var details: [ChatCacheKey.Workspace: Resource<WorkspaceDetail>] = [:]
     let repositories = Resource<RepositoryAvailability>()
+    let starts: NewSessionStartStore
     private(set) var repositoryAuthorizationExpired = false
-    private var branchLists: [String: Resource<[CloudSourceBranches.Branch]>] = [:]
     let isPersonal: Bool
     private var valid = true
     private var backgroundSince: Date?
@@ -158,6 +158,7 @@ final class WorkspaceStore {
         self.isPersonal = isPersonal
         self.owner = owner
         self.transport = transport
+        starts = NewSessionStartStore(owner: owner, transport: transport)
         self.now = now
         self.uuid = uuid
         self.views = views
@@ -690,29 +691,26 @@ final class WorkspaceStore {
         }
     }
 
-    /// A repository's branches for a new workspace's base, by repository name.
-    func branches(_ repository: String) -> Resource<[CloudSourceBranches.Branch]>? { branchLists[repository.lowercased()] }
-
-    func loadBranches(_ repository: String, again: Bool = false) async {
-        guard valid else { return }
-        let resource = branchLists[repository.lowercased()] ?? Resource()
-        branchLists[repository.lowercased()] = resource
-        guard again || resource.value == nil else { return }
-        await resource.load { [owner, transport] in try await transport.branches(owner, repository: repository) }
-    }
-
     /// Creates a cloud workspace and keeps its document, so it opens before Home's next read lists it.
-    func create(_ request: CloudWorkspaceCreateRequest, key: String) async throws -> ChatCacheKey.Workspace {
+    func create(_ request: CloudWorkspaceCreateRequest, key: String) async throws -> CloudWorkspaceDocument {
         guard valid, request.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
         let reply = try await transport.createWorkspace(owner, request, key: key)
         guard valid else { throw CancellationError() }
         let row = reply.workspace
-        guard row.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
+        guard row.organizationId == owner.organizationID, !row.id.isEmpty else { throw ShellError.mismatchedOwner }
+        if let expected = request.projectId, let actual = row.projectId, expected != actual {
+            throw ShellError.mismatchedOwner
+        }
+        if let head = request.sourceBranch {
+            guard row.repository.caseInsensitiveCompare(request.repository) == .orderedSame,
+                  row.creatorUserId == owner.account.accountID, row.branch == head, row.baseBranch == request.baseBranch,
+                  row.sourceExisting != false, (row.repositories?.count ?? 1) == 1 else { throw ShellError.mismatchedOwner }
+        }
         order += 1
         let creation = CloudWorkspaceDocument.instant(row.createdAt) ?? now()
         confirmed[row.id] = Record(order: order, document: row,
                                    activity: CloudWorkspaceDocument.instant(row.activeAt) ?? creation, creation: creation)
-        return owner.workspace(row.id)
+        return row
     }
 
     /// The agents a new workspace will offer, read from the most recently active workspace you created here that you can
@@ -904,6 +902,12 @@ final class WorkspaceStore {
     /// Reads a workspace's document again, as after a change made here.
     func refresh(_ key: ChatCacheKey.Workspace) async { _ = await reread(key.workspaceID.lowercased()) }
 
+    /// A retained row cannot authorize copying a prompt into a session after a denied read.
+    func creationDetail(_ key: ChatCacheKey.Workspace) async -> CloudWorkspaceDocument? {
+        guard owner.workspace(key.workspaceID) == key, await reread(key.workspaceID.lowercased()) else { return nil }
+        return document(key)
+    }
+
     /// Archives a workspace. Its row leaves the active list at once.
     func archive(_ key: ChatCacheKey.Workspace) async throws {
         order += 1
@@ -993,6 +997,16 @@ final class WorkspaceStore {
         return chat
     }
 
+    /// A continued pull keeps its own unlisted session across interrupted handoffs.
+    func pullSession(in workspace: ChatCacheKey.Workspace, reserved: String?) -> ChatCacheKey? {
+        guard let reserved else { return startSession(in: workspace, fresh: true) }
+        guard canStartSession(in: workspace), !reserved.isEmpty,
+              sessions(in: workspace)?.value?.chatDeletions.contains(reserved) != true else { return nil }
+        let chat = ChatCacheKey(workspace: workspace, chatID: reserved)
+        if started[chat] == nil { started[chat] = .empty }
+        return chat
+    }
+
     /// An opening draft can belong to a local chat that has never sent a message.
     func resumeOpening(_ chat: ChatCacheKey) {
         guard canStartSession(in: chat.workspace), !hasSavedSessions(in: chat.workspace),
@@ -1039,8 +1053,7 @@ final class WorkspaceStore {
         for page in pages.values { page.invalidate() }
         for list in sessionLists.values { list.invalidate() }
         repositories.invalidate()
-        for list in branchLists.values { list.invalidate() }
-        branchLists.removeAll()
+        starts.invalidate()
         for detail in details.values { detail.invalidate() }
         details.removeAll()
         for options in agentOptions.values { options.invalidate() }

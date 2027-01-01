@@ -391,6 +391,25 @@ class ChatPlacesTest {
     }
 
     @Test
+    fun earlierChangesHaveNormalSpacingAndOnlyTheLatestAnswerHasButtons() {
+        val first = said("Done.")
+        val latest = said("Checked.")
+        val changes = end(first).copy(hasChanges = true)
+        show(messages(asked("Change it"), first, changes, asked("Check it"), latest, end(latest)))
+        compose.onNodeWithText("files changed", substring = true).assertDoesNotExist()
+        val before = compose.onNodeWithText(first.text).getUnclippedBoundsInRoot()
+        val after = compose.onNodeWithText(latest.text).getUnclippedBoundsInRoot()
+        val question = compose.onNodeWithText("Check it").getUnclippedBoundsInRoot()
+        val gap = question.top - before.bottom
+        assertTrue(gap > 0.dp)
+        assertEquals((after.top - question.bottom).value, gap.value, 1f)
+        for (label in listOf("Copy", "Share")) {
+            val button = compose.onNodeWithContentDescription(label).assertIsDisplayed()
+            assertTrue(button.getUnclippedBoundsInRoot().top >= after.bottom)
+        }
+    }
+
+    @Test
     fun loadingFilesKeepsTheOriginalCountsAndOmitsUnknownTotals() {
         val group = ChatSamples.group(Activity.Ran to 3).copy(changedTurn = "turn")
         files = null

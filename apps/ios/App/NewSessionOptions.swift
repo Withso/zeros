@@ -8,6 +8,7 @@ struct NewSessionOptions: View {
     let project: String?
     let branch: String
     let suffix: String?
+    let missing: Bool
     let models: ComposerAgentMenu?
     let pickProject: () -> Void
     let pickBranch: () -> Void
@@ -22,8 +23,7 @@ struct NewSessionOptions: View {
         } else {
             // Keep the same button when a cold menu gains its first choices.
             let name = project.map { projects.legacy == nil ? $0 : $0.repositoryName }
-            let label = name.map { $0 + (suffix.map { " · " + $0 } ?? "") }
-            word(label ?? String(localized: "Choose project"))
+            word(name ?? String(localized: "Choose project"), detail: name == nil ? nil : suffix)
                 .foregroundStyle(project == nil ? ZerosColor.ink : ZerosColor.secondary)
                 .accessibilityHidden(true)
                 .overlay {
@@ -34,11 +34,18 @@ struct NewSessionOptions: View {
         }
     }
 
-    private func word(_ value: String) -> some View {
-        HStack(spacing: 11) {
+    private func word(_ value: String, detail: String? = nil) -> some View {
+        var text = AttributedString(value)
+        if let detail {
+            text += AttributedString(" · ")
+            var last = AttributedString(detail)
+            if missing { last.foregroundColor = ZerosColor.deletionText }
+            text += last
+        }
+        return HStack(spacing: 11) {
             Image("lucide-sliders-horizontal").font(.system(size: 20))
                 .rotationEffect(.degrees(90)).accessibilityHidden(true)
-            Text(verbatim: value).font(.body).lineLimit(1).minimumScaleFactor(0.5)
+            Text(text).font(.body).lineLimit(1).minimumScaleFactor(0.5)
         }
         .padding(.horizontal, 4).frame(minHeight: 44).contentShape(.rect)
     }
@@ -166,17 +173,12 @@ struct NewSessionMenu: UIViewRepresentable {
             return
         }
         button.accessibilityIdentifier = "session-options"
-        let projectRow: UIMenuElement
-        if let menu {
-            projectRow = menu
-        } else {
-            projectRow = UIAction(title: projectTitle, subtitle: project.repositoryName, image: UIImage(named: "lucide-folder"),
-                                   identifier: .init("session.project")) { _ in actions.latest?.pickProject() }
+        let projectRow = menu ?? destination(button, "project", projectTitle, project.repositoryName, "lucide-folder") {
+            actions.latest?.pickProject()
         }
         var rows: [UIMenuElement] = [
             projectRow,
-            UIAction(title: start, subtitle: branch, image: UIImage(named: "lucide-git-branch"),
-                     identifier: .init("session.branch")) { _ in actions.latest?.pickBranch() },
+            destination(button, "start", start, branch, "lucide-git-branch") { actions.latest?.pickBranch() },
         ]
         var spoken = [String(localized: "Session options"), projectTitle, project, start, branch]
         if let models {
@@ -188,6 +190,17 @@ struct NewSessionMenu: UIViewRepresentable {
         }
         button.accessibilityLabel = spoken.joined(separator: ", ")
         button.show(UIMenu(identifier: .init("session"), children: rows))
+    }
+
+    private func destination(_ button: StayingMenuButton, _ id: String, _ title: String, _ detail: String,
+                             _ image: String, _ open: @escaping @MainActor () -> Void) -> UIMenu {
+        // The submenu opens a searchable sheet directly. No intervening menu item is needed.
+        let sheet = UIDeferredMenuElement.uncached { [weak button] finish in
+            button?.dismissMenu(then: open)
+            finish([])
+        }
+        return UIMenu(title: title, subtitle: detail, image: UIImage(named: image),
+                      identifier: .init(id), children: [sheet])
     }
 
     private func modelRows(_ menu: ComposerAgentMenu, actions: Actions) -> [UIMenuElement] {

@@ -1,0 +1,18 @@
+<resources>
+    <string name="creating_workspace">Creating the workspace… %1$s</string>
+    <string name="creating_only">Creating the workspace</string>
+    <string name="creating_longer">It takes longer than usual… %1$s</string>
+    <string name="creating_preparing">Preparing the Cloud Computer… %1$s</string>
+    <string name="creating_wait">Waiting for connection</string>
+    <string name="creating_unknown">Not sure if it was made</string>
+    <string name="creating_again">Create again</string>
+    <string name="creating_check">Check again</string>
+    <string name="creating_stopped">Stopped, nothing was made</string>
+    <string name="creating_failure">The workspace couldn’t be made</string>
+    <plurals name="creating_skipped">
+        <item quantity="one">Skipped %1$d submodule it can’t read</item>
+        <item quantity="other">Skipped %1$d submodules it can’t read</item>
+    </plurals>
+    <string name="creating_restore">Move to draft</string>
+    <string name="creating_stop">Stop</string>
+</resources>

@@ -20,6 +20,9 @@ public data class CreateDraft(
     val starts: Map<String, CreateStart> = emptyMap(),
     val mergeInto: String? = null,
     internal val revision: Long = 0,
+    val origin: DraftOrigin? = null,
+    val deliveries: List<String> = emptyList(),
+    val sharedTiles: List<String> = emptyList(),
 ) {
     public fun choose(project: CreateProject): CreateDraft {
         require(project.organizationId == organizationId)

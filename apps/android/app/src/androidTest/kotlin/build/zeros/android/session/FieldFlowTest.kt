@@ -67,7 +67,7 @@ class FieldFlowTest {
 
     private fun open(workspace: SampleWorkspace = this.workspace) {
         compose.onNodeWithText(workspace.name).performClick()
-        waitFor(hasText(workspace.repository.substringAfter('/') + " · ", substring = true))
+        waitFor(hasText(workspace.name) and hasText(workspace.repository.substringAfter('/'), substring = true))
     }
 
     private fun write(words: String) {
@@ -197,7 +197,7 @@ class FieldFlowTest {
         val home = (app.home.place.value as AccountPlace.Inside).home
         home.rooms.open(workspace.id).start()
         waitFor(hasText("Plan, ask, build…"))
-        compose.onNodeWithText("New chat", substring = true).performClick()
+        compose.onNode(hasText(workspace.name) and hasText("zeros")).performClick()
         waitFor(hasText("All chats"))
         compose.onNodeWithText("All chats").performClick()
         val waits = hasStateDescription("Unsent draft")
@@ -238,7 +238,7 @@ class FieldFlowTest {
         val home = (app.home.place.value as AccountPlace.Inside).home
         val rooms = home.rooms.open(workspace.id)
         val first = rooms.start()
-        waitFor(hasText("zeros · New chat"))
+        waitFor(hasText(workspace.name) and hasText("zeros"))
         waitFor(hasText("Plan, ask, build…"))
         write("Try the new easing")
         app.waitUntil { rooms.state.value.room(first) != null }
