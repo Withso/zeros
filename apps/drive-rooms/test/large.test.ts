@@ -429,3 +429,17 @@ it("round trips non-UTF8 inline files without replacing bytes", async () => {
     c.close();
   }
 });
+
+it("binds a desktop upload to the signed account through publication", async () => {
+  const drive = "account",
+    account = randomUUID(),
+    machine = "desktop-session";
+  const c = await connect(h, drive, machine, { account });
+  const bytes = Buffer.alloc(70000, 65);
+  const grant = await save(c, { ...file("picture", bytes), person: true });
+  const path = "/account/upload/" + grant.upload;
+  expect((await request(path, ticket(drive, machine, { account: randomUUID() }), bytes)).ok).toBe(false);
+  const response = await request(path, c.token, bytes);
+  expect(await response.json()).toMatchObject({ newest: { person: account, who: "person" } });
+  c.close();
+});

@@ -48,6 +48,7 @@ type Row = {
   level: "organization" | "personal";
   owner_user_id: string | null;
   person_id: string | null;
+  user_id: string | null;
   role: string;
   plan: PlanId;
   revision: string;
@@ -221,6 +222,7 @@ export class DriveTickets {
         machine,
         expires,
         revision: Number(rows[0]!.revision),
+        account: rows[0]!.user_id,
         person: false,
         write: true,
       });

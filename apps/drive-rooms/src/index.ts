@@ -1,9 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { checkContent, checkPath, pathKey, Refusal } from "@zeros/protocol/drive/names";
 import type { Entry, Writer } from "@zeros/protocol/drive/decide";
-import type { Operation } from "@zeros/protocol/drive/rules";
-import { Storage, limits, content, type Sweep, type Start } from "./storage";
-import { maxTicket, removal, spaceChange, verify, verifyUpgrade, type Ticket } from "./ticket";
+import { isSaveId, type Operation } from "@zeros/protocol/drive/rules";
+import { MoveLimit, Storage, limits, content, type Sweep, type Start } from "./storage";
+import { canLabelPerson, maxTicket, removal, spaceChange, verify, verifyUpgrade, type Ticket } from "./ticket";
 
 import { deletePage, empty } from "./emptying";
 import { Cleaning } from "./cleaning";
@@ -168,6 +168,7 @@ export class Room extends DurableObject<Env> {
   private cleanupAt = Infinity;
   private objects = { at: Infinity, delay: 0, pressureAt: 0 };
   private page: Sweep | null | undefined;
+  private aliases?: [string, string];
   private receipts: string | null = "";
   private cleanupNext = Infinity;
   constructor(ctx: DurableObjectState, env: Env) {
@@ -188,12 +189,14 @@ export class Room extends DurableObject<Env> {
         at: number;
         page: Sweep | null | undefined;
         receipts: string | null;
+        aliases?: [string, string];
         next: number;
       }>("cleanup");
       if (state) {
         this.cleanupAt = state.at;
         this.page = state.page;
         this.receipts = state.receipts;
+        this.aliases = state.aliases;
         this.cleanupNext = state.next;
       }
     });
@@ -248,6 +251,7 @@ export class Room extends DurableObject<Env> {
     this.objects = { at: Infinity, delay: 0, pressureAt: 0 };
     this.ctx.storage.kv.delete("objects");
     this.page = undefined;
+    this.aliases = undefined;
     this.receipts = "";
     this.cleanupNext = Infinity;
     this.plan(Date.now() + 86400000);
@@ -323,7 +327,13 @@ export class Room extends DurableObject<Env> {
   }
   private plan(at: number) {
     this.cleanupAt = at;
-    this.ctx.storage.kv.put("cleanup", { at, page: this.page, receipts: this.receipts, next: this.cleanupNext });
+    this.ctx.storage.kv.put("cleanup", {
+      at,
+      page: this.page,
+      aliases: this.aliases,
+      receipts: this.receipts,
+      next: this.cleanupNext,
+    });
   }
   async alarm() {
     return this.runAlarm(Date.now());
@@ -364,6 +374,10 @@ export class Room extends DurableObject<Env> {
           this.cleanupNext = Math.min(this.cleanupNext, part.next);
         }
         if (this.page === null && this.receipts === null) {
+          const aliases = this.store.collectRenames(now, this.aliases);
+          this.aliases = aliases.cursor;
+          this.cleanupNext = Math.min(this.cleanupNext, aliases.next);
+          if (this.aliases) return this.plan(now + 100);
           this.page = undefined;
           this.receipts = "";
           const next = Math.max(now + 86400000, this.cleanupNext);
@@ -489,9 +503,18 @@ export class Room extends DurableObject<Env> {
     if (!s.write) return refused("rights");
     const saveId = str(input.saveId),
       operation = input.operation;
+    if (operation === "rename") {
+      if (this.uploads.has(saveId)) return refused("reused");
+      const path = checkPath(str(input.path, 1024)),
+        name = str(input.name, 255);
+      if (s.organization && !path.includes("/") && pathKey(name) === "agents.md") return refused("rights");
+      return this.store.rename(s.drive, saveId, path, name, input.folder === true ? null : str(input.fileId), now);
+    }
     const writer: Writer = {
-      who: s.person && input.person === true ? "person" : "agent",
-      author: optional(input.author),
+      who: canLabelPerson(s) && input.person === true ? "person" : "agent",
+      person: s.account ?? null,
+      author:
+        input.author === "Claude" || input.author === "Codex" || input.author === "Cursor" ? input.author : undefined,
       machineId: s.machine,
       chatId: optional(input.chatId),
       workspaceId: optional(input.workspaceId),
@@ -534,22 +557,43 @@ export class Room extends DurableObject<Env> {
             if (original.length > inline) return refused("base");
             if (upload) checkContent(original);
             const digest = content(original);
-            const current = this.store.fileAt(pathKey(path));
+            const [file, seq] = id.split(":");
+            const current = this.store.head(file);
+            const change = Number(seq);
             if (
               digest.sha256 !== start.sha256 ||
               !current ||
-              !id.startsWith(current.file_id + ":") ||
-              !id.endsWith(":" + start.sha256)
+              !Number.isSafeInteger(change) ||
+              change < 1 ||
+              id !== file + ":" + change + ":" + digest.sha256 ||
+              (pathKey(path) !== pathKey(current.path) && !this.store.renamed(file, pathKey(path), change))
             )
               return refused("base");
-            base = { version: { ...current, id, kind: "saved", ...digest }, data: original };
+            base = { version: { ...current, id, change, kind: "saved", ...digest }, data: original };
           }
         }
         if (upload) return this.uploads.ask(this.store, this.cleaning, op, s, now, base);
       }
-    } else if (operation === "delete") op = { ...common, operation, file: str(input.fileId), base: str(input.base) };
-    else if (operation === "restore") op = { ...common, operation, id: str(input.versionId) };
-    else return refused("invalid");
+    } else if (operation === "delete") {
+      const groupId = optional(input.groupId);
+      if ((groupId && !isSaveId(groupId)) || (!groupId && input.groupFolder != null)) return refused("invalid");
+      const groupFolder = input.groupFolder == null ? undefined : checkPath(str(input.groupFolder, 1024));
+      op = { ...common, operation, file: str(input.fileId), base: str(input.base), groupId, groupFolder };
+    } else if (operation === "restore") {
+      const id = str(input.versionId);
+      if (input.groupId != null) {
+        // Retry this check after any asynchronous quota reservation.
+        const current = this.store.head(id.split(":")[0]);
+        if (
+          !current ||
+          current.id !== id ||
+          current.deleted_at === null ||
+          (current.groupId ?? current.save_id) !== input.groupId
+        )
+          return { result: "kept" };
+      }
+      op = { ...common, operation, id };
+    } else return refused("invalid");
     if (s.organization && !s.person && !("path" in op)) {
       const path = this.store.head(
         op.operation === "delete" ? op.file : (this.store.version(op.id)?.file_id ?? ""),
@@ -636,7 +680,7 @@ export class Room extends DurableObject<Env> {
         s.count = 0;
         s.queries = 0;
       }
-      if (msg.type === "list" || msg.type === "history" || msg.type === "read") {
+      if (msg.type === "list" || msg.type === "history" || msg.type === "contributors" || msg.type === "read") {
         if (s.queries >= 1200) return send(ws, "slow", { retryMs: s.window + minute - now });
         s.queries++;
         ws.serializeAttachment(s);
@@ -657,6 +701,10 @@ export class Room extends DurableObject<Env> {
       if (msg.type === "history") {
         const versions = this.store.history(str(msg.fileId), number(msg.before ?? Number.MAX_SAFE_INTEGER));
         return send(ws, "history", { versions, next: versions.at(-1)?.number ?? null });
+      }
+      if (msg.type === "contributors") {
+        const pieces = this.store.contributors(str(msg.versionId), number(msg.before ?? Number.MAX_SAFE_INTEGER));
+        return send(ws, "contributors", { pieces, next: pieces.at(-1)?.change ?? null });
       }
       if (msg.type === "read") {
         const version = msg.path
@@ -681,22 +729,57 @@ export class Room extends DurableObject<Env> {
         this.deliver(ws, s);
         return;
       }
-      if (msg.type !== "save" && msg.type !== "start") return send(ws, "error", { code: "invalid" });
-      const entries = msg.entries;
-      if (!Array.isArray(entries) || !entries.length || entries.length > 256)
+      const undo = msg.type === "undoDelete";
+      if (!undo && msg.type !== "save" && msg.type !== "start") return send(ws, "error", { code: "invalid" });
+      let entries = msg.entries;
+      let deleted: Entry[] = [];
+      if (undo) {
+        if (!s.write) return send(ws, "error", { code: "rights" });
+        const groupId = str(msg.groupId);
+        if (!isSaveId(groupId)) return send(ws, "error", { code: "invalid" });
+        deleted = this.store.deleted(groupId, 129);
+        entries = deleted.slice(0, 128).map((file) => ({
+          operation: "restore",
+          versionId: file.id,
+          groupId,
+          saveId: crypto.randomUUID(),
+          person: msg.person,
+        }));
+      }
+      if (!Array.isArray(entries) || (!undo && !entries.length) || entries.length > 256)
         return send(ws, "error", { code: "size" });
       if (now - this.since >= minute) {
         this.since = now;
         this.total = 0;
       }
-      if (s.count + entries.length > 1200) return send(ws, "slow", { retryMs: s.window + minute - now });
-      s.count += entries.length;
+      const cost = Math.max(1, entries.length);
+      if (s.count + cost > 1200) return send(ws, "slow", { retryMs: s.window + minute - now });
+      s.count += cost;
       this.total += entries.length;
       ws.serializeAttachment(s);
-      const { answers } = await this.batch(s, entries, msg.type === "start", ws);
+      const { answers, retryMs } = await this.batch(s, entries, msg.type === "start", ws);
+      if (retryMs) return send(ws, "slow", { retryMs });
       const gatherMs = this.total > gatherAt ? 10000 : 1000;
-      if (ws.readyState === 1 && s.expires > Date.now() && !this.revoked(s))
-        send(ws, "answers", { answers, counter: this.store.counter, gatherMs });
+      if (ws.readyState !== 1 || s.expires <= Date.now() || this.revoked(s)) return;
+      if (undo) {
+        let count = 0,
+          code: string | undefined;
+        const beside: string[] = [];
+        for (const [i, a] of answers.entries()) {
+          if (a.result === "refused") code ??= a.code;
+          if (a.result !== "saved" || !a.newest) continue;
+          count++;
+          if (a.newest.path !== deleted[i].path) beside.push(a.newest.path);
+        }
+        return send(ws, "undoDelete", {
+          count,
+          beside,
+          code,
+          more: !code && deleted.length > entries.length,
+          counter: this.store.counter,
+        });
+      }
+      send(ws, "answers", { answers, counter: this.store.counter, gatherMs });
     } catch {
       send(ws, "error", { code: "invalid" });
     }
@@ -722,12 +805,13 @@ export class Room extends DurableObject<Env> {
   ) {
     let now = Date.now();
     const counter = this.store.counter;
-    const answers: unknown[] = [];
+    const answers: { result: string; code?: string; newest?: Entry | null }[] = [];
     const bulk = entries.filter((item) => item?.operation === "delete").length > 20;
     this.quota.start(this.store);
     const previousAlarm = Math.min(this.quota.next, this.uploads.next);
     let external: { index: number; objects: Objects } | undefined;
-    while (answers.length < entries.length) {
+    let retryMs: number | undefined;
+    while (!retryMs && answers.length < entries.length) {
       let more: NeedSpace | NeedObject | undefined;
       try {
         this.ctx.storage.transactionSync(() => {
@@ -748,6 +832,12 @@ export class Room extends DurableObject<Env> {
                     ),
               );
             } catch (e) {
+              if (e instanceof MoveLimit) {
+                // Commit earlier entries and their receipts together. Retrying
+                // the original batch can then safely replay that prefix.
+                retryMs = e.retryMs;
+                break;
+              }
               if (e instanceof NeedSpace || e instanceof NeedObject) {
                 more = e;
                 break;
@@ -819,6 +909,6 @@ export class Room extends DurableObject<Env> {
       this.plan(due);
       await this.schedule();
     }
-    return { answers };
+    return { answers, retryMs };
   }
 }

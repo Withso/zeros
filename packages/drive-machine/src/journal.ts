@@ -23,6 +23,7 @@ export type Save = {
   place: string;
   k: string;
   path: string;
+  target: string;
   uuid: string;
   hash: string | null;
   size: number;
@@ -64,10 +65,14 @@ export class Journal {
       PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS cursor(sign TEXT,counter INTEGER);
       CREATE TABLE IF NOT EXISTS heads(k TEXT PRIMARY KEY, change INTEGER, value TEXT) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS identity ON heads(json_extract(value,'$.file_id'));
       CREATE TABLE IF NOT EXISTS copies(place TEXT,k TEXT,path TEXT,id TEXT,file TEXT,hash TEXT,size INTEGER,original BLOB,PRIMARY KEY(place,k)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS saves(n INTEGER PRIMARY KEY,place TEXT,k TEXT,path TEXT,uuid TEXT,hash TEXT,size INTEGER,base TEXT,file TEXT,data BLOB);
       CREATE TABLE IF NOT EXISTS installing(place TEXT,k TEXT,device INTEGER,inode INTEGER,id TEXT,file TEXT,hash TEXT,PRIMARY KEY(place,k)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS sent(uuid TEXT PRIMARY KEY) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS routes(uuid TEXT PRIMARY KEY,path TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TRIGGER IF NOT EXISTS release_route AFTER DELETE ON sent
+        BEGIN DELETE FROM routes WHERE uuid=old.uuid; END;
       CREATE TABLE IF NOT EXISTS stamps(place TEXT,k TEXT,id TEXT,stamp TEXT,PRIMARY KEY(place,k)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS detached(uuid TEXT PRIMARY KEY) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS matching ON copies(k,id);
@@ -113,11 +118,18 @@ export class Journal {
     });
   }
   receive(files: Head[], cursor?: { sign: string; counter: number }) {
+    const moved: string[] = [];
     this.transaction(() => {
       for (const f of files) {
         const key = pathKey(checkPath(f.path));
         const bytes = payload(f);
         if (bytes) verify(f, bytes);
+        // The room coalesces changes. A sleeping machine may miss every
+        // intermediate name, including the one just before a deletion.
+        const old = this.sql(
+          "DELETE FROM heads WHERE json_extract(value,'$.file_id')=? AND k<>? AND change<? RETURNING k",
+        ).all(f.file_id, key, f.change) as { k: string }[];
+        for (const row of old) moved.push(row.k);
         if (f.deleted_at !== null) {
           this.sql("DELETE FROM heads WHERE k=? AND change<=? AND json_extract(value,'$.file_id')=?").run(
             key,
@@ -134,6 +146,13 @@ export class Journal {
         this.sql("INSERT INTO cursor VALUES(?,?)").run(cursor.sign, cursor.counter);
       }
     });
+    return moved;
+  }
+  location(file: string) {
+    const row = this.sql("SELECT k FROM heads WHERE json_extract(value,'$.file_id')=?").get(file) as
+      | { k: string }
+      | undefined;
+    return row?.k;
   }
   head(key: string) {
     const row = this.sql("SELECT value FROM heads WHERE k=?").get(key) as { value: string } | undefined;
@@ -256,7 +275,10 @@ export class Journal {
   // a crash before the reply must leave the same UUID bound to the same bytes.
   sending(saves: Save[]) {
     this.transaction(() => {
-      for (const s of saves) this.sql("INSERT OR IGNORE INTO sent VALUES(?)").run(s.uuid);
+      for (const s of saves) {
+        this.sql("INSERT OR IGNORE INTO sent VALUES(?)").run(s.uuid);
+        if (s.target !== s.path) this.sql("INSERT OR IGNORE INTO routes VALUES(?,?)").run(s.uuid, s.target);
+      }
     });
   }
   // A definite refusal leaves the base untouched. An edit made while
@@ -301,7 +323,14 @@ export class Journal {
     // Only the first edit has a known base. Its receipt supplies the
     // base of the next edit, even when the room merged the first one.
     return this.sql(
-      `SELECT n,place,k,path,uuid,hash,size,base,file FROM saves s
+      // The first reply may already postdate a rename. Send its successor
+      // to that file's current name while keeping the original disk path
+      // for intake. Once sent, even the path is part of the save receipt.
+      `SELECT n,place,k,path,uuid,hash,size,base,file,
+      CASE WHEN uuid IN sent THEN coalesce((SELECT path FROM routes r WHERE r.uuid=s.uuid),s.path)
+        WHEN file IS NULL THEN path
+        ELSE coalesce((SELECT json_extract(value,'$.path') FROM heads WHERE json_extract(value,'$.file_id')=s.file),s.path)
+      END AS target FROM saves s
       WHERE NOT EXISTS (SELECT 1 FROM saves p WHERE p.place=s.place AND p.k=s.k AND p.n<s.n) ORDER BY n`,
     ).all() as Save[];
   }

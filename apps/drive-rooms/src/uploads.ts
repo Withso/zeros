@@ -1,6 +1,6 @@
 import { prepare, type Operation } from "@zeros/protocol/drive/rules";
 import { Refusal } from "@zeros/protocol/drive/names";
-import type { Ticket } from "./ticket";
+import { canLabelPerson, type Ticket } from "./ticket";
 import { limits, type Storage, type Start } from "./storage";
 import type { Cleaning } from "./cleaning";
 import type { Quota } from "./quota";
@@ -94,8 +94,9 @@ export class Uploads {
       u.expires > Date.now() &&
       ticket.write &&
       ticket.machine === u.op.writer.machineId &&
+      (ticket.account ?? null) === (u.op.writer.person ?? null) &&
       ticket.revision >= u.revision &&
-      (ticket.person || u.op.writer.who !== "person")
+      (canLabelPerson(ticket) || u.op.writer.who !== "person")
     )
       return u;
   }

@@ -172,6 +172,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
     for (const d of result.drives) {
       expect(room.verify(publicKey, result.ticket, d.id, Date.now())).toMatchObject({
         person: false,
+        account: me,
         write: true,
         org,
         limit: 10e9,
@@ -440,6 +441,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
     expect(await pending()).toBe(1);
     await expect(issuer.cloud(w, ask(mine, "private"))).rejects.toMatchObject({ status: 403 });
     expect((await issuer.cloud(w, ask(mine, "both"))).drives.map((d) => d.kind)).toEqual(["project"]);
+  });
+  it("signs the acting account for a personal worker and no account for a shared worker", async () => {
+    for (const [w, account] of [[await workspace("legacy", me), me], [await workspace("active"), null]] as const) {
+      const result = await issuer.cloud(w, ask(w.projectId));
+      expect(room.verify(publicKey, result.ticket, result.drives[0]!.id, Date.now())).toMatchObject({ account });
+    }
   });
   it("never grants a private Drive to shared execution", async () => {
     await expect(issuer.cloud(await workspace("active"), ask(project, "private"))).rejects.toMatchObject({

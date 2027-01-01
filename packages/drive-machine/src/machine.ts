@@ -159,7 +159,8 @@ class Replica {
           socket.close();
           return;
         }
-        this.db.receive(msg.files, { sign: this.sign, counter: msg.counter });
+        const moved = this.db.receive(msg.files, { sign: this.sign, counter: msg.counter });
+        for (const key of moved) this.touch(key);
         for (const file of msg.files) this.touch(file.path);
         for (const [key, counter] of this.waiting)
           if (counter <= msg.counter) {
@@ -298,7 +299,10 @@ class Replica {
       const saves = this.db
         .batch()
         .filter(
-          (s) => !this.uploads.has(s.uuid) && (this.failures.get(JSON.stringify([s.place, s.k]))?.until ?? 0) <= now,
+          (s) =>
+            !this.waiting.has(s.k) &&
+            !this.uploads.has(s.uuid) &&
+            (this.failures.get(JSON.stringify([s.place, s.k]))?.until ?? 0) <= now,
         );
       const entries = batch(this.db, saves);
       if (!entries.length) return;

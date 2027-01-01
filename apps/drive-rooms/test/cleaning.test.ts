@@ -739,3 +739,17 @@ it("invalidates a shared bin page when an older tombstone expires behind the hig
   expect((await c.next("list")).files).toHaveLength(0);
   c.close();
 });
+
+it("packs a renamed log by its list cursor and keeps the original version and pieces", async () => {
+  const drive = "renamed",
+    c = await connect(h, drive, "mac");
+  const [a, b] = await save(c, ...["first", "second"].map((text) => ({ ...entry("old", text), operation: "add" })));
+  await save(c, { operation: "rename", path: "old", name: "new", fileId: a.newest.file_id, saveId: randomUUID() });
+  await h.inspect(drive).night(Date.now() + day + 1000);
+  c.send("list", { after: 2 });
+  expect((await c.next("list")).files).toMatchObject([{ id: b.saved, change: 3, path: "new", packed: true }]);
+  expect(await read(c, b.saved!)).toBe("first\nsecond\n");
+  c.send("contributors", { versionId: b.saved });
+  expect(await c.next("contributors")).toMatchObject({ pieces: [{ bytes: 7 }, { bytes: 6 }] });
+  c.close();
+});
