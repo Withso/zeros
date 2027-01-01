@@ -129,7 +129,7 @@ describeDirectHost("a host process makes no network attempt", () => {
   // and where ptrace is unavailable this is reported as skipped, not passed.
   it.skipIf(!STRACE)("shows no inet socket, connection or lookup in any process of the tree, Git included", async () => {
     const trace = path.join(tempDir("zh-strace-"), "trace.log");
-    const run = await serveOneTurn(["strace", "-f", "-qq", "-e", "trace=socket,connect,bind,listen,sendto,sendmsg,execve", "-o", trace]);
+    const run = await serveOneTurn(["strace", "-f", "-qq", "-e", "trace=socket,connect,bind,listen,sendto,sendmsg,execve,openat", "-o", trace]);
     const whole = fs.readFileSync(trace, "utf8");
     const layout = hostProfileLayout(run.world.profile);
     // The helper that keeps the computer awake asks logind over the system bus: a local request, and its only one.
@@ -145,6 +145,8 @@ describeDirectHost("a host process makes no network attempt", () => {
     expect(log).toMatch(/execve\("[^"]*\/git"/);
     // No IPv4, IPv6 or raw packet socket was created by any process, at any time.
     expect(log.match(/\b(?:AF|PF)_(?:INET6?|PACKET)\b.*/g) ?? []).toEqual([]);
+    // Nor did any look a name up in the computer's own list: one missing there would become a request.
+    expect(log.match(/"\/etc\/hosts".*/g) ?? []).toEqual([]);
     // Netlink only as the route-table read Node's diagnostic report makes (getifaddrs): a local kernel query, not traffic.
     expect((log.match(/socket\(AF_NETLINK[^)]*\)/g) ?? []).filter(call => !call.includes("NETLINK_ROUTE"))).toEqual([]);
     expect((log.match(/sendto\([^\n]*/g) ?? []).filter(call => !/sa_family=AF_NETLINK/.test(call))).toEqual([]);
