@@ -141,6 +141,9 @@ final class ComposerModel {
     @ObservationIgnored private var isPlainCopy = false
     @ObservationIgnored private var unsaved = false
     @ObservationIgnored private var saving: Task<Void, Never>?
+    #if DEBUG
+    @ObservationIgnored var didSaveDraft: (@MainActor (ComposerDraft) async -> Void)?
+    #endif
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var ended = false
     /// A sample's files are where the drawing has them.

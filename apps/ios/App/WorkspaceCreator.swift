@@ -1316,11 +1316,19 @@ final class WorkspaceDraft: AttachmentComposer {
 
     private func verifyDraft(_ composer: ComposerModel, tiles: [DraftAttachment]) async throws {
         try await composer.keepAsDraft([])
-        guard let saved = try await composer.files.draft(composer.key), saved.text == composer.text,
+        guard let saved = try await composer.files.draft(composer.key) else { throw SendError.notSaved }
+        #if DEBUG
+        await composer.didSaveDraft?(saved)
+        #endif
+        guard saved.text == composer.text,
               tiles.allSatisfy({ tile in
                   saved.items.contains { $0.id == tile.id && (tile.prepared == nil || $0.file == tile.id) }
               }) else { throw SendError.notSaved }
     }
+
+    #if DEBUG
+    @ObservationIgnored private(set) var importTask: Task<Void, Never>?
+    #endif
 
     func imported(_ attachment: DraftAttachment) {
         guard valid else { return }
@@ -1329,7 +1337,7 @@ final class WorkspaceDraft: AttachmentComposer {
         guard let file = attachment.prepared else { return composer.arrived(attachment) }
         arriving.append(attachment)
         changed()
-        Task {
+        let task = Task {
             guard valid else { return }
             do {
                 guard handoffScope?.mayWrite(in: composer.key.workspace) == true else { throw SendError.notSaved }
@@ -1343,6 +1351,9 @@ final class WorkspaceDraft: AttachmentComposer {
             arriving.removeAll { $0.id == attachment.id }
             changed()
         }
+        #if DEBUG
+        importTask = task
+        #endif
     }
 
     /// Whether the session made for this send took its waiting screen's place.
