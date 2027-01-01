@@ -275,6 +275,21 @@ class UploadsTest {
         }
 
     @Test
+    fun `a saved size smaller than the copy cannot send just the first bytes`() =
+        phone { phone ->
+            val unknown = phone.files.tile("notes", size = 0)
+            val short = phone.files.tile("short", size = 3)
+            phone.files.places["/files/notes"] = "Read this".encodeToByteArray()
+            phone.files.places["/files/short"] = "Read this".encodeToByteArray()
+            phone.uploads.resume("chat", listOf(unknown, short))
+            runCurrent()
+            phone.assertAsked()
+            assertEquals(TileState.Failed, phone.state("notes"))
+            assertEquals(TileState.Failed, phone.state("short"))
+            assertEquals(emptyMap(), phone.workspace.files)
+        }
+
+    @Test
     fun `small, empty and pasted ones take one request`() =
         phone { phone ->
             val small = phone.files.tile("small", size = 4)

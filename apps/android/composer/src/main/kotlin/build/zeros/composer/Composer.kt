@@ -71,7 +71,7 @@ import java.time.Clock
  */
 public class Composer internal constructor(
     internal val draft: OpenDraft,
-    private val attaching: Attaching,
+    internal val attaching: Attaching,
     private val desk: Desk,
     private val session: ComposerSession,
     /** The tiles that take long. */
@@ -233,7 +233,8 @@ public class Composer internal constructor(
     public suspend fun savedRevision(): DraftRevision? = draft.savedRevision()
 
     public fun returnRevision(revision: DraftRevision) {
-        draft.changeOwn { revision.message.followedBy(it.copy(revision = null)) }
+        val message = draft.latest(revision.id, revision.isInSession, revision.message)
+        draft.changeOwn { message.followedBy(it.copy(revision = null)) }
     }
 
     public fun edit(message: MessageToChange) {
@@ -244,7 +245,7 @@ public class Composer internal constructor(
         attaching.settle()
         draft.begin(message)
         desk.change(draft)
-        takeWords(message.message.words)
+        takeWords(draft.now.words)
         state.write()
     }
 

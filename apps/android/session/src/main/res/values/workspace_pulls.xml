@@ -2,12 +2,9 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <string name="workspace_pull">Pull request</string>
     <!-- The name of a repository and the number of a pull request. -->
-    <string name="workspace_pull_place">%1$s #%2$d</string>
     <!-- From one branch into another. -->
-    <string name="workspace_pull_branches">%1$s into %2$s</string>
 
     <string name="workspace_pull_draft">Draft</string>
-    <string name="workspace_pull_needs_attention">Needs attention</string>
     <string name="workspace_pull_ready">Ready to merge</string>
     <string name="workspace_pull_merged">Merged</string>
     <string name="workspace_pull_closed" tools:ignore="DuplicateStrings">Closed</string>
@@ -26,7 +23,6 @@
     </plurals>
 
     <string name="workspace_pull_checks">Checks</string>
-    <string name="workspace_pull_all_passed">All checks passed</string>
     <string name="workspace_pull_check_passed">Passed</string>
     <string name="workspace_pull_check_failed" tools:ignore="DuplicateStrings">failed</string>
     <string name="workspace_pull_check_failed_after">failed after %1$s</string>
@@ -46,14 +42,12 @@
     <!-- The names of two checks, and how many others there are. It is always more than one. -->
     <string name="workspace_pull_checks_required_more" tools:ignore="PluralsCandidate">Required but not shown: %1$s, and %2$d more.</string>
 
-    <string name="workspace_pull_log_show">Show why it failed</string>
     <string name="workspace_pull_log_loading">Loading the log</string>
     <string name="workspace_pull_log_empty">No output</string>
     <string name="workspace_pull_log_too_long">This log is too large to show here</string>
     <string name="workspace_pull_log_missed">Couldn’t load the log</string>
 
     <string name="workspace_pull_reviews">Reviews</string>
-    <string name="workspace_pull_comments">Comments</string>
     <string name="workspace_pull_added">Added to chat</string>
     <plurals name="workspace_pull_replies">
         <item quantity="one">%1$s reply</item>

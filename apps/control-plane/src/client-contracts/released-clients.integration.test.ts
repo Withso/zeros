@@ -133,16 +133,24 @@ function reviewAnswer(path: string, branch: string) {
   const pageInfo = { hasNextPage: false, endCursor: null };
   switch (path) {
     case "/repositories/42/pulls/7":
-      return { number: 7, node_id: "PR7", html_url: url, state: "open", title: "Example", body: null, user: null,
+      return { number: 7, node_id: "PR7", html_url: url, state: "open", draft: true, title: "Example", body: "Description", user: { login: "example" },
         base: { repo, ref: "main", sha: base }, head: { repo, ref: branch, sha: head }, created_at: at, updated_at: at };
     case "/repositories/42/pulls/7/reviews":
       return [{ id: 2, user: null, body: "All good.", html_url: url + "#pullrequestreview-2", state: "APPROVED", submitted_at: at }];
     case "/repositories/42/issues/7/comments":
       return [{ id: 3, user: null, body: "Thanks.", html_url: url + "#issuecomment-3", created_at: at }];
     case `/repositories/42/commits/${head}/check-runs`:
-      return { total_count: 0, check_runs: [] };
+      return { total_count: 1, check_runs: [{ id: 9, name: "Build", status: "completed", conclusion: "failure", app: { slug: "github-actions" } }] };
+    case `/repositories/42/commits/${head}/statuses`:
+      return [];
+    case "/repositories/42/check-runs/9/annotations":
+      return [{ annotation_level: "failure", message: "Build failed" }];
+    case "/repositories/42/branches/main":
+      return { name: "main", commit: { sha: head }, protection: { required_status_checks: { contexts: ["Build", "Test"] } } };
+    case "/repositories/42/pulls/7/commits":
+      return [{ sha: head, author: null, commit: { message: "Update", author: null, committer: { date: at } } }];
     case "/graphql":
-      return { data: { node: { id: "PR7", headRefOid: head, baseRefOid: base, reviewThreads: { pageInfo, nodes: [{
+      return { data: { markPullRequestReadyForReview: { pullRequest: { id: "PR7", isDraft: false } }, node: { id: "PR7", headRefOid: head, baseRefOid: base, reviewThreads: { pageInfo, nodes: [{
         id: "T1", path: "Sources/Example.swift", diffSide: "RIGHT", startLine: 1, line: 2, originalStartLine: 1, originalLine: 2,
         isResolved: false, isOutdated: false, viewerCanResolve: true, viewerCanUnresolve: false, comments: { pageInfo, nodes: [{
           id: "C1", databaseId: 1, author: null, originalCommit: null, body: "Keep this.", url: url + "#discussion_r1", createdAt: at, updatedAt: at,
@@ -162,6 +170,8 @@ for (const { name, contract } of clientContracts("ios")) {
       const github = f.fetcher.getMockImplementation()!;
       f.fetcher.mockImplementation(async (value, init) => {
         const { pathname } = new URL(String(value)), head = { name: "main", commit: { sha: "a".repeat(40) } };
+        if (pathname === "/repositories/42/actions/jobs/9/logs") return Response.redirect("https://storage.example.test/build-log");
+        if (String(value) === "https://storage.example.test/build-log") return new Response("Build failed");
         const review = reviewAnswer(pathname, f.workspace.branch);
         if (review) return Response.json(review);
         if (pathname.endsWith("/branches")) return Response.json([head]);
@@ -194,8 +204,15 @@ for (const { name, contract } of clientContracts("ios")) {
         "UPDATE cloud_v2_workspaces SET state='failed', error_code='provider_request_failed', running_at=now() WHERE id=$1", [f.workspace.id]);
       if (entry.id === "prompts.list" || entry.id === "prompts.stop") expect((await f.send(f.prompt(undefined, { chatId }))).status).toBe(201);
       const values = { organizationId: f.organizationId, workspaceId: f.workspace.id, chatId, repository, model, requestId: "77777777-7777-4777-8777-777777777777" };
-      const response = await f.call(fill(entry.path, values, entry.id, encodeURI), entry.method,
-        entry.body && fill(entry.body, values, entry.id), f.creator, fill(entry.headers, values, entry.id));
+      const route = fill(entry.path, values, entry.id, encodeURI);
+      const request = entry.body && fill(entry.body, values, entry.id);
+      if (entry.id === "gh.prMarkReady" && request) {
+        const read = await f.call(route, "POST", { op: "gh.prGet", repository, params: { prNumber: 7 } }, f.creator, entry.headers);
+        const { authority } = await read.json() as { authority: Record<string, string> };
+        expect(Object.keys(request.expected as object).sort()).toEqual(Object.keys(authority).sort());
+        request.expected = authority;
+      }
+      const response = await f.call(route, entry.method, request, f.creator, fill(entry.headers, values, entry.id));
       const body: unknown = await response.json().catch(() => null);
       expect(response.status, `${entry.id} answered ${JSON.stringify(body)}`).toBeLessThan(300);
       expect(rejected(entry.response, body), `${name} would reject ${entry.id}`).toEqual([]);

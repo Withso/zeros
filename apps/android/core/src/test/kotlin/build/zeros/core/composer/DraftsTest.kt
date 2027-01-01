@@ -10,6 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -287,6 +288,33 @@ class DraftsTest {
             phone.type(ChatAddress(WorkspaceAddress(Placement.Cloud, "ORG", "WORKSPACE-1"), "rows"), "words")
             assertEquals("words", phone.drafts[rows].words.text)
             assertEquals(Draft(), phone.drafts[address("ROWS")])
+        }
+
+    @Test
+    fun `a copy can finish while the draft with an unknown size is waiting to upload`() =
+        runTest {
+            val phone = Phone(this)
+            val workspace = FakeWorkspace(backgroundScope)
+            val files = FakeFiles()
+            val file = files.tile("notes", size = 26)
+            val pending = file.copy(content = (file.content as TileContent.File).copy(size = 0))
+            val coming = MutableStateFlow(setOf(file.id))
+            val immediate = UnconfinedTestDispatcher(testScheduler)
+            val uploads = Uploads(FakeWorkspace.WORKSPACE, workspace, files, backgroundScope + immediate, immediate)
+            backgroundScope.launch { phone.drafts.upload(rows.workspace, uploads, coming) }
+            runCurrent()
+
+            // The draft collector hears the provider's estimate before the copy reports its actual length.
+            phone.drafts.change(rows) { it.add(pending).draft }
+            backgroundScope.launch {
+                phone.drafts.change(rows) { it.replace(file.id, listOf(file)) }
+                coming.value = emptySet()
+            }
+            runCurrent()
+
+            assertEquals(listOf("notes 0+26"), workspace.asked)
+            assertContentEquals(files.places.getValue("/files/notes"), workspace.files.values.single())
+            assertEquals(SendState.Ready, phone.drafts[rows].sendState)
         }
 
     @Test

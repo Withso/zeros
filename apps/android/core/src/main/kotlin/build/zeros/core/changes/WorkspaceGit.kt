@@ -205,6 +205,21 @@ internal class WorkspaceGit(
         }.commits.isEmpty()
     }
 
+    /** The ordinary changes base can still include all the published work after a squash. */
+    suspend fun newWorkFiles(head: String): Pair<Comparison, ChangedFiles>? {
+        val tip = ask("git.log", Log.serializer()) { put("limit", 1) }.commits.firstOrNull()?.sha ?: return null
+        if (tip == head) return Comparison.NotSaved to files(Comparison.NotSaved, head) {}
+        // Only compare against the published head if it belongs to this history.
+        val missing =
+            ask("git.log", Log.serializer()) {
+                put("ref", head)
+                put("base", tip)
+                put("limit", 1)
+            }
+        if (missing.commits.isNotEmpty()) return null
+        return Comparison.WholeBranch to files(Comparison.WholeBranch, head) {}
+    }
+
     private suspend fun againstTarget(target: String): GitDiff =
         ask("git.diff", GitDiff.serializer()) {
             put("mode", "range")

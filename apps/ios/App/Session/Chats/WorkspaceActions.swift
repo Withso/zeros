@@ -58,7 +58,9 @@ extension LiveTransport {
     }
 
     func github<Answer: Decodable & Sendable>(_ key: ChatCacheKey.Workspace, _ call: CloudGithubCall) async throws -> CloudGithubReply<Answer> {
-        try await post(.github, workspace(key).appending(component: "github"), call, key.account)
+        let reply: CloudGithubReply<Answer> = try await post(.github, workspace(key).appending(component: "github"), call, key.account)
+        if let name = call.repository, reply.authority.fields["repository"] != .string(name) { throw ShellError.mismatchedOwner }
+        return reply
     }
 
     func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) async throws -> CloudChatEditReply.Chat {

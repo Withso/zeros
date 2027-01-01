@@ -65,10 +65,29 @@ internal class OpenDraft(
     fun all(changed: String?): Flow<Draft?> =
         combine(drafts.all, changing) { _, _ -> of(changed) }.distinctUntilChanged()
 
+    private var restoring: DraftRevision? = null
+
     suspend fun savedRevision(): DraftRevision? {
         restored()
         if (changing.value != null || moving.value != null) return null
-        return drafts[chat].revision
+        return drafts[chat].revision.also { restoring = it }
+    }
+
+    /** A queued edit waits for the queue after reading its revision. Only that same read can be stale. */
+    fun latest(
+        id: String,
+        inSession: Boolean,
+        message: Draft,
+    ): Draft {
+        val before = restoring
+        restoring = null
+        if (before == null || before.message !== message || before.id != id ||
+            before.isInSession != inSession
+        ) {
+            return message
+        }
+        val revision = drafts[chat].revision
+        return if (revision?.id == id && revision.isInSession == inSession) revision.message else message
     }
 
     fun submit(
@@ -94,7 +113,11 @@ internal class OpenDraft(
     fun begin(message: MessageToChange?) {
         retryMove = null
         val previous = changing.value?.asked
-        mutableChanging.value = message?.let(::Changing)
+        mutableChanging.value =
+            message?.let {
+                val next = if (it.restorable) latest(it.id, it.isInSession, it.message) else it.message
+                Changing(it, next)
+            }
         if (message?.restorable == true || previous?.restorable == true) saveRevision()
     }
 
@@ -135,7 +158,7 @@ internal class OpenDraft(
                     it.key.workspace == chat.workspace && it.value.find(id) != null
                 }?.key
         if (owner != null) drafts.change(owner) { it.replace(id, others) }
-        if (changing.value != null) change { it.replace(id, others) }
+        if (changing.value?.draft?.find(id) != null) change { it.replace(id, others) }
     }
 
     fun at(address: ChatAddress): OpenDraft = OpenDraft(address, drafts)

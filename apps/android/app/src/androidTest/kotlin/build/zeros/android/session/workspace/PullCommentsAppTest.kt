@@ -102,6 +102,7 @@ class PullCommentsAppTest {
         place: String = "Working rows",
         restoration: StateRestorationTester? = null,
         fontScale: Float? = null,
+        expectedCount: String? = null,
     ) {
         app.start(restoration, browser, fontScale)
         tap(workspace.name)
@@ -109,7 +110,14 @@ class PullCommentsAppTest {
         compose.onNodeWithContentDescription("More").performClick()
         tap("Workspace details")
         tap("#412 · Open")
-        waitFor("Changes requested")
+        activity(expectedCount)
+    }
+
+    private fun activity(expectedCount: String? = null) {
+        waitFor("Workspace status")
+        compose.onNodeWithContentDescription("Show more").performSemanticsAction(SemanticsActions.Expand)
+        if (expectedCount != null) waitFor(expectedCount)
+        tap("Activity")
     }
 
     private fun waitFor(text: String) = app.waitUntil { compose.onNodeWithText(text).isDisplayed() }
@@ -127,9 +135,9 @@ class PullCommentsAppTest {
     @Test
     fun holdReadAttachReopenAndSend() {
         comments()
-        open()
-        compose.onNodeWithText("Comments").assertIsDisplayed()
-        compose.onNodeWithText("3").assertIsDisplayed()
+        open(expectedCount = "3")
+        compose.onNodeWithText("Activity").assertIsDisplayed()
+
         compose.onNodeWithText(NOTE).assertIsDisplayed()
         compose.onNodeWithText("resolved").assertDoesNotExist()
         compose.onNodeWithText("outdated").assertDoesNotExist()
@@ -151,7 +159,8 @@ class PullCommentsAppTest {
         waitFor(LAST)
         save("session-157")
         tap("Add to chat")
-        waitFor("Comments")
+        waitFor("Activity")
+        compose.pressBack()
         compose.pressBack()
         val tile = compose.onNode(hasContentDescription(PLACE, substring = true))
         app.waitUntil { tile.isDisplayed() }
@@ -164,7 +173,8 @@ class PullCommentsAppTest {
         tile.performClick()
         waitFor(LAST)
         compose.pressBack()
-        waitFor("Comments")
+        waitFor("Activity")
+        compose.pressBack()
         compose.pressBack()
         app.waitUntil { tile.isDisplayed() }
         compose.onNodeWithContentDescription("Send").performClick()
@@ -222,7 +232,7 @@ class PullCommentsAppTest {
                 ?.text
                 ?.toString(),
         )
-        waitFor("2")
+        waitFor("PuzzleGlyph.swift, line 17")
         compose.onNodeWithText(PLACE).assertDoesNotExist()
         tap("PuzzleGlyph.swift, line 17")
         waitFor("Add to chat")
@@ -232,7 +242,8 @@ class PullCommentsAppTest {
         waitFor("Added to chat")
         tap(NOTE)
         tap("Add to chat")
-        waitFor("Comments")
+        waitFor("Activity")
+        compose.pressBack()
         compose.pressBack()
         compose.onNode(hasSetTextAction()).performTextInput("read both")
         compose.onNodeWithContentDescription("Send").performClick()
@@ -269,6 +280,7 @@ class PullCommentsAppTest {
         waitFor(LAST)
         tap("Add to chat")
         waitFor("Added to chat")
+        compose.pressBack()
         compose.pressBack()
         val tile = compose.onNode(hasContentDescription(PLACE, substring = true))
         app.waitUntil { tile.isDisplayed() }
@@ -307,7 +319,45 @@ class PullCommentsAppTest {
         pull.becomeReady()
         pull.thread("Old.swift", 4, "Ada" to "resolved", resolved = true)
         open()
-        compose.onNodeWithText("Comments").assertDoesNotExist()
+        compose.onNodeWithText("No activity yet").assertIsDisplayed()
+    }
+
+    @Test
+    fun addAllReportsHowManyCommentsFitInTheDraft() {
+        repeat(101) { pull.comment("Ada", "Comment $it") }
+        open()
+        compose.onNodeWithContentDescription("Add all comments to chat").performClick()
+        compose.onNodeWithText("Added 100 of 101 comments to chat").assertIsDisplayed()
+        compose.pressBack()
+        compose.pressBack()
+        assertTrue(
+            app.cloud.prompts.sent
+                .isEmpty(),
+        )
+    }
+
+    @Test
+    fun anotherWorkspaceOpensTheAddressedDraftAndBackReturnsHere() {
+        comments()
+        val restore = StateRestorationTester(compose)
+        open(restoration = restore)
+        workspace.chats.first().isArchived = true
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        tap(PLACE)
+        tap("Add to chat")
+        waitFor("Add to a chat")
+        val destination = app.cloud.asleep
+        val rows = compose.onAllNodes(hasText(destination.chats.first().title))
+        rows[rows.fetchSemanticsNodes().lastIndex].performClick()
+        val tile = compose.onNode(hasContentDescription(PLACE, substring = true))
+        app.waitUntil { tile.isDisplayed() }
+        restore.emulateSavedInstanceStateRestore()
+        app.waitUntil { tile.isDisplayed() }
+        compose.pressBack()
+        save("activity-return-to-source")
+        compose.onNodeWithText("Activity").assertIsDisplayed()
+        compose.onNodeWithText(PLACE).assertIsDisplayed()
     }
 
     @Test
@@ -324,8 +374,11 @@ class PullCommentsAppTest {
         val picked = workspace.chats[1]
         tap(picked.title)
         waitFor("Added to chat")
-        compose.pressBack()
-        waitFor("zeros · ${picked.title}")
+        save("activity-other-chat")
+        // The new session opens with the workspace overview above it.
+        compose.onNodeWithText("Workspace status").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Close").performClick()
+        compose.onNodeWithText("zeros · ${picked.title}").assertIsDisplayed()
         compose.onNode(hasContentDescription(PLACE, substring = true)).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextInput("read this")
         compose.onNodeWithContentDescription("Send").performClick()
@@ -355,8 +408,8 @@ class PullCommentsAppTest {
                 .getValue("threads")
                 .jsonArray.size
         assertTrue(shown < pull.threads.size)
-        open()
-        compose.onNodeWithText("$shown+").assertIsDisplayed()
+        open(expectedCount = "$shown+")
+        compose.onNodeWithText("Report.swift, line 1").assertIsDisplayed()
         val row = compose.onNodeWithText("Large.swift, line 1")
         row.assertIsDisplayed()
         row.performTouchInput { longClick() }
@@ -398,7 +451,7 @@ class PullCommentsAppTest {
         val name = compose.onNodeWithText(author, useUnmergedTree = true).fetchSemanticsNode()
         val place = compose.onNodeWithText(location, useUnmergedTree = true).fetchSemanticsNode()
         assertTrue(name.layoutInfo.isPlaced && place.layoutInfo.isPlaced)
-        assertTrue(name.boundsInRoot.right <= place.boundsInRoot.left)
+        assertTrue(name.boundsInRoot.bottom <= place.boundsInRoot.top)
         tap(location)
         waitFor("Add to chat")
         compose.onNodeWithText(location).assertIsDisplayed()
@@ -430,6 +483,7 @@ class PullCommentsAppTest {
         tap("Add to chat")
         waitFor("Added to chat")
         compose.pressBack()
+        compose.pressBack()
     }
 
     private val tile get() = compose.onNode(hasContentDescription(PLACE, substring = true))
@@ -444,6 +498,7 @@ class PullCommentsAppTest {
         compose.onNodeWithContentDescription("More").performClick()
         tap("Workspace details")
         tap("#412 · Open")
+        activity()
         waitFor(PLACE)
         addFromHold()
         compose.onNodeWithText("Undo", useUnmergedTree = true).performClick()
@@ -562,7 +617,8 @@ class PullCommentsAppTest {
         val edited = JsonObject(messages.first().jsonObject + ("body" to JsonPrimitive("the newer words")))
         pull.threads[0] = JsonObject(row + ("comments" to JsonArray(listOf(edited) + messages.drop(1))))
         tile.performClick()
-        waitFor(LAST)
+        save("activity-attached-thread")
+        compose.onNodeWithText(LAST).assertIsDisplayed()
         assertSavedWords()
     }
 
@@ -583,7 +639,8 @@ class PullCommentsAppTest {
         waitFor(LAST)
         assertSavedWords()
         compose.pressBack()
-        waitFor("Comments")
+        waitFor("Activity")
+        compose.pressBack()
         compose.pressBack()
         assertTrue(sendOne().contains(FIRST))
     }
@@ -602,7 +659,8 @@ class PullCommentsAppTest {
         compose.onNodeWithText("<!-- keep -->", substring = true).assertIsDisplayed()
         compose.onNodeWithText("<!-- reply -->", substring = true).assertIsDisplayed()
         compose.pressBack()
-        waitFor("Comments")
+        waitFor("Activity")
+        compose.pressBack()
         compose.pressBack()
         val document = sendOne()
         assertTrue("\n$example\n" in document)
@@ -628,6 +686,7 @@ class PullCommentsAppTest {
         tap("Add to chat")
         waitFor("Added to chat")
         compose.pressBack()
+        compose.pressBack()
         val sent = sendOne()
         assertTrue("<!-- keep -->\n<img src=\"example.png\">" in sent)
         assertFalse("private" in sent)
@@ -644,7 +703,7 @@ class PullCommentsAppTest {
         }
         compose.mainClock.advanceTimeBy(61_000)
         waitFor("Only people who can edit this workspace see its checks and reviews")
-        compose.onNodeWithText("Comments").assertDoesNotExist()
+        compose.onNodeWithText("Activity").assertDoesNotExist()
         compose.onNodeWithText("Try again").assertDoesNotExist()
     }
 
@@ -657,7 +716,7 @@ class PullCommentsAppTest {
         app.cloud.github.isConnected = false
         compose.mainClock.advanceTimeBy(61_000)
         app.waitUntil { !compose.onNodeWithText(LAST).isDisplayed() }
-        compose.onNodeWithText("Comments").assertDoesNotExist()
+        compose.onNodeWithText("Activity").assertDoesNotExist()
         compose.onNodeWithText(NOTE).assertDoesNotExist()
     }
 
@@ -702,6 +761,7 @@ class PullCommentsAppTest {
         compose.onNodeWithContentDescription("More").performClick()
         tap("Workspace details")
         tap("#412 · Open")
+        activity()
         waitFor(PLACE)
         compose.onNodeWithText(PLACE).performTouchInput { longClick() }
         tap("Add to chat")
@@ -722,6 +782,7 @@ class PullCommentsAppTest {
         )
         val payload = sent.body.getValue("prompt").jsonArray
         assertTrue("The later comment went with the file", payload.none { "resource" in it.jsonObject })
+        compose.pressBack()
         compose.pressBack()
         app.waitUntil { tile.isDisplayed() }
     }
@@ -760,6 +821,7 @@ class PullCommentsAppTest {
         compose.onNodeWithContentDescription("More").performClick()
         tap("Workspace details")
         tap("#599 · Open")
+        activity()
         waitFor("docs only")
         compose.onNodeWithText("From a check").assertDoesNotExist()
         assertTrue(links.isEmpty())
@@ -769,12 +831,14 @@ class PullCommentsAppTest {
         tap("Add to chat")
         waitFor("Added to chat")
         compose.pressBack()
+        compose.pressBack()
         app.waitUntil { tile.isDisplayed() }
         tile.performClick()
         waitFor("docs reply")
         assertTrue(links.isEmpty())
         compose.pressBack()
-        waitFor("Comments")
+        waitFor("Activity")
+        compose.pressBack()
         compose.pressBack()
         val document = sendOne()
         assertTrue(document.startsWith("# GitHub PR other/docs#599 thread comment by Reviewer (bot)"))

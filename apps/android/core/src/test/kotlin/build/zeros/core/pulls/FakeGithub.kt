@@ -35,10 +35,13 @@ internal class FakeGithub {
     )
 
     var isOnline = true
+    val oldAuthority = mutableSetOf<String>()
+    val replacedConnection = mutableSetOf<String>()
 
     /** What `gh.prGet` answers, or nothing where the branch has no pull request. */
     var pull: JsonObject? = pull()
     var checks = checks()
+    var commits = "[]"
     var reviews = "[]"
     var inline = """{"headSha":"$HEAD","baseSha":"$BASE","threads":[],"threadsTruncated":false}"""
     var log = """{"log":null,"truncated":false}"""
@@ -93,7 +96,9 @@ internal class FakeGithub {
         val result = refusals[body.op]?.removeFirstOrNull()?.let { refuse(it) } ?: answer(body)
         holds[body.op]?.await()
         if (body.op in lost || !isOnline) throw IOException()
-        val answer = """{"authority":${authority()},"result":$result}"""
+        val generation = if (body.op in replacedConnection) "other" else connection
+        val current = body.op !in oldAuthority
+        val answer = """{"authority":${authority(generation)},"authorityCurrent":$current,"result":$result}"""
         return HttpResponse(200, emptyMap(), answer.encodeToByteArray())
     }
 
@@ -105,14 +110,51 @@ internal class FakeGithub {
 
     private fun answer(body: JsonObject): JsonElement =
         when (body.op) {
-            "gh.prSync" -> pull ?: JsonNull
-            "gh.prGet" -> pull ?: refuse(Refusal(409, "github_pr_identity_changed"))
-            "gh.prChecks" -> WireJson.parseToJsonElement(checks)
-            "gh.prInlineReview" -> WireJson.parseToJsonElement(inline)
-            "gh.prReviews" -> WireJson.parseToJsonElement(reviews)
-            "gh.prCheckLog" -> WireJson.parseToJsonElement(log)
-            "gh.prMerge" -> merge(body)
-            else -> error("Nothing asks for ${body.op}")
+            "gh.prSync" -> {
+                pull ?: JsonNull
+            }
+
+            "gh.prGet" -> {
+                pull ?: refuse(Refusal(409, "github_pr_identity_changed"))
+            }
+
+            "gh.prChecks" -> {
+                WireJson.parseToJsonElement(checks)
+            }
+
+            "gh.prInlineReview" -> {
+                WireJson.parseToJsonElement(inline)
+            }
+
+            "gh.prCommits" -> {
+                WireJson.parseToJsonElement(commits)
+            }
+
+            "gh.prMarkReady" -> {
+                val current = checkNotNull(pull)
+                val params = body.getValue("params").jsonObject
+                if (body["expected"] != authority()) refuse(Refusal(409, "github_authorization_changed"))
+                if (params["headSha"] != current["headSha"] || params["baseSha"] != current["baseSha"]) {
+                    refuse(Refusal(409, "github_pr_changed"))
+                }
+                current.with(""""state":"ready"""").also { pull = it }
+            }
+
+            "gh.prReviews" -> {
+                WireJson.parseToJsonElement(reviews)
+            }
+
+            "gh.prCheckLog" -> {
+                WireJson.parseToJsonElement(log)
+            }
+
+            "gh.prMerge" -> {
+                merge(body)
+            }
+
+            else -> {
+                error("Nothing asks for ${body.op}")
+            }
         }
 
     private fun merge(body: JsonObject): JsonElement {
@@ -128,10 +170,10 @@ internal class FakeGithub {
         return WireJson.parseToJsonElement("""{"sha":"$MERGED"}""")
     }
 
-    private fun authority() =
+    private fun authority(generation: String = connection) =
         json(
             """
-            "connectionGeneration":"$connection","repositoryId":"42","repository":"withso/zeros",
+            "connectionGeneration":"$generation","repositoryId":"42","repository":"withso/zeros",
             "branch":"run-stream","baseBranch":"main","contextRevision":"boot-1:1","later":"kept"
             """,
         )
