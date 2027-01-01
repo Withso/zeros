@@ -165,7 +165,7 @@ async function checkDiscard(root: string, paths: string[], specs: string[]) {
       if (!other || info.nlink !== 1n || info.dev !== other.dev || info.ino !== other.ino) throw unsafe();
     }
   }
-  return { source, checkDisk, aliases, index: index.stdout };
+  return { source, checkDisk, aliases };
 }
 
 export async function discardFiles(opts: DiscardOptions, beforeSpawn?: () => void): Promise<void> {
@@ -181,31 +181,24 @@ export async function discardFiles(opts: DiscardOptions, beforeSpawn?: () => voi
     paths = filePaths([...new Set([...paths.filter(name => name !== design), ...files])], "discard");
   }
   let specs = paths.map(literal);
-  const { source, checkDisk, aliases, index } = await checkDiscard(ws.path, paths, specs);
+  const { source, checkDisk, aliases } = await checkDiscard(ws.path, paths, specs);
   const checked = () => { checkDisk(); beforeSpawn?.(); };
-  const restore = ["restore", `--source=${source}`, "--staged", "--no-recurse-submodules"];
-  const pairSpecs = [...aliases].flat().map(literal);
-  const destinations = new Set(aliases.values());
+  const restore = ["restore", `--source=${source}`, "--no-recurse-submodules"];
   if (aliases.size) {
-    // Git visits names in index order and can unlink the file it just wrote.
-    // Reset both spellings in the index first, leaving the file intact if interrupted.
-    await runGit(ws.path, [...restore, "--", ...pairSpecs], { beforeSpawn: checked });
-    specs = paths.filter(name => !destinations.has(name)).map(literal);
+    // Checking out both spellings can unlink the file Git just restored.
+    // Write only the original name, leaving staging intact until the index step succeeds.
+    const pairNames = new Set([...aliases].flat());
+    await runGit(ws.path, [
+      ...restore, "--worktree", "--", ...Array.from(aliases.keys(), literal),
+    ], { beforeSpawn: checked });
+    // Another writer may be staging a newer edit while holding the lock.
+    await runGit(ws.path, [
+      ...restore, "--staged", "--", ...Array.from(pairNames, literal),
+    ], { beforeSpawn: checked, retryLock: false });
+    specs = paths.filter(name => !pairNames.has(name)).map(literal);
   }
-  try {
-    await runGit(ws.path, [...restore, "--worktree", "--", ...specs], { beforeSpawn: checked });
-  } catch (error) {
-    if (!aliases.size) throw error;
-    // Undo only our index change. Leave newer staging at either spelling alone.
-    const changed = await runGitRead(ws.path, [
-      "diff", "--cached", "--ita-visible-in-index", "--name-only", "-z", source, "--", ...pairSpecs,
-    ]);
-    if (!changed.stdout) {
-      const remove = Array.from(aliases.keys(), name => `0 ${"0".repeat(source.length)}\t${name}`);
-      const saved = index.split("\0").filter(entry => destinations.has(entry.slice(entry.indexOf("\t") + 1)));
-      await runGit(ws.path, ["update-index", "-z", "--index-info"], { input: [...remove, ...saved, ""].join("\0") });
-    }
-    throw error;
+  if (specs.length) {
+    await runGit(ws.path, [...restore, "--staged", "--worktree", "--", ...specs], { beforeSpawn: checked });
   }
 }
 

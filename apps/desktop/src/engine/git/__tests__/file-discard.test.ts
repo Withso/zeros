@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,7 +12,7 @@ import { discardPath } from "../../../renderer/shell/workbench/tabs/discard-file
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return { ...fs, lstatSync: (path: string, options: Parameters<typeof fs.lstatSync>[1]) =>
-    fs.lstatSync(process.platform !== "darwin" && path === aliasPath ? file("file.ts") : path, options) };
+    fs.lstatSync(process.platform !== "darwin" && path === aliasPath ? file("File.ts") : path, options) };
 });
 let aliasPath: string | undefined;
 
@@ -231,6 +231,7 @@ it.runIf(process.platform === "darwin").each(
 )("discards a Mac alias rename from $old to $next (edited $edited)", async ({ old, next, edited }) => {
   git("config", "core.precomposeunicode", "false");
   write(old, "original");
+  const spelling = readdirSync(root);
   git("add", "--", old);
   git("commit", "-qm", "base");
   git("mv", old, "temp");
@@ -239,35 +240,60 @@ it.runIf(process.platform === "darwin").each(
   expect(git("ls-files", "-z")).toBe(next + "\0");
   if (edited) write(next, "later");
   await discard(old, next);
+  expect(readdirSync(root)).toEqual(spelling);
   expect(readFileSync(file(old), "utf8")).toBe("original");
   expect(git("ls-files", "-z")).toBe(old + "\0");
   expect(git("status", "--porcelain", "-uall")).toBe("");
 });
 
-it.each([false, true])("keeps staged and later edits if the second Mac alias rename discard call fails (restaged %s)", async restaged => {
+it.each(["refused", "locked", "restaged"])("retries a Mac alias rename after the index restore is %s", async failure => {
+  git("config", "core.ignorecase", "true");
   const original = "original\n".repeat(12);
   write("File.ts", original);
-  git("add", "File.ts");
+  write("other", "base");
+  git("add", "File.ts", "other");
   git("commit", "-qm", "base");
   git("mv", "File.ts", "temp");
   git("mv", "temp", "file.ts");
   write("file.ts", original + "staged\n");
-  git("add", "file.ts");
+  write("other", "changed");
+  git("add", "file.ts", "other");
   write("file.ts", "later");
-  let expected = git("ls-files", "--stage", "-z");
-  aliasPath = file("File.ts");
+  if (process.platform !== "darwin") {
+    // Give Git a single disk entry at the source spelling on a case-sensitive host.
+    renameSync(file("file.ts"), file("File.ts"));
+    aliasPath = file("file.ts");
+  }
+  const paths = ["File.ts", "file.ts", "other"];
+  const index = () => git("ls-files", "--stage", "-z");
+  let expected = index();
   let calls = 0;
-  await expect(discardFiles({ workspaceId: root, paths: ["File.ts", "file.ts"] }, () => {
+  await expect(discardFiles({ workspaceId: root, paths }, () => {
     if (++calls !== 2) return;
-    if (restaged) {
-      git("add", "file.ts");
-      expected = git("ls-files", "--stage", "-z");
+    expect.soft(index()).toBe(expected);
+    expect.soft(readFileSync(file("File.ts"), "utf8")).toBe(original);
+    if (failure === "locked") return write(".git/index.lock");
+    if (failure === "restaged") {
+      const before = index();
+      const newer = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+        cwd: root, input: original + "newer\n", encoding: "utf8",
+      }).trim();
+      // With core.ignorecase, adding the disk spelling can silently skip the indexed name.
+      git("update-index", "--cacheinfo", "100644", newer, "file.ts");
+      expected = index();
+      expect.soft(expected).not.toBe(before);
+      expect.soft(expected).toContain(newer);
     }
     throw new Error("Interrupted");
   })).rejects.toThrow();
+  if (failure === "locked") rmSync(file(".git/index.lock"));
   expect(calls).toBe(2);
-  expect(git("ls-files", "--stage", "-z")).toBe(expected);
-  expect(readFileSync(file("file.ts"), "utf8")).toBe("later");
+  expect(index()).toBe(expected);
+  expect(readFileSync(file("File.ts"), "utf8")).toBe(original);
+  await discard(...paths);
+  expect(git("status", "--porcelain", "-uall")).toBe("");
+  expect(readFileSync(file("File.ts"), "utf8")).toBe(original);
+  expect(readFileSync(file("other"), "utf8")).toBe("base");
 });
 
 it("limits ordinary discard reads to the selection among many staged changes", async () => {
