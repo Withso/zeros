@@ -56,6 +56,7 @@ nonisolated struct SessionSample: Sendable {
     var senders: [String: String] = [:]
     /// Words that already stand in the message field.
     var draft = ""
+    var focusesDraft = false
 
     /// The sample this launch asked for.
     static let chosen: SessionSample? = {

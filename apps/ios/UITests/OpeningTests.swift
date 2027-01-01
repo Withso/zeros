@@ -112,8 +112,18 @@ final class OpeningTests: SessionAsksCase {
         XCTAssertFalse(app.buttons["new-activity"].exists)
         shoot(app, "dock-news", settled: latest)
         XCTAssertEqual(message.frame.minY, top, accuracy: 1)
-        press(latest)
-        XCTAssertTrue(words(app, "You said: The tests passed.").waitForExistence(timeout: 10))
+        let reply = words(app, "You said: The tests passed.")
+        XCTAssertFalse(reply.isShown)
+        let screen = app.frame, target = latest.frame
+        XCTAssertTrue(latest.isEnabled)
+        XCTAssertTrue(screen.contains(target))
+        XCTAssertGreaterThanOrEqual(target.width, 44)
+        XCTAssertGreaterThanOrEqual(target.height, 44)
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: target.midX - screen.minX, dy: target.midY - screen.minY)).tap()
+        XCTAssertTrue(reply.waitForExistence(timeout: 10))
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(eventually { reply.isShown && reply.frame.maxY <= element(app, "composer").frame.minY })
     }
 
     @MainActor func testASavedZeroCountOpensAtTheNewestRowsBeforeTheListAnswers() {
