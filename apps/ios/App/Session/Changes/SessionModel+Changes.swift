@@ -202,7 +202,7 @@ private struct SessionFollowsWork: ViewModifier {
             .task(id: Follow(on: on, lastTurn: lastTurn, recorded: on ? model.work.pulls.map(\.recorded) : [])) {
                 guard on else { return }
                 await withTaskGroup(of: Void.self) { group in
-                    for pull in model.work.pulls { group.addTask { await pull.follow() } }
+                    for pull in model.work.pulls { group.addTask { [lastTurn] in await pull.follow(after: lastTurn) } }
                 }
             }
             .task(id: files) {

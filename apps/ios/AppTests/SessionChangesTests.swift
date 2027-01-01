@@ -550,6 +550,54 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(computer.asked.last(where: { $0.op == "git.diff" })?.params["mode"] == "worktree-vs-head")
     }
 
+    @Test(arguments: ["edits", "another pull", "join", "no turn", "cancel"])
+    func aTurnRefreshesTheMergedComparisonOnTheSameBranch(_ scenario: String) async throws {
+        let row = try await document(["repository": "example/api", "branch": "topic", "baseBranch": "main"])
+        let merged: CloudJSONValue = ["number": 7, "state": "merged", "headSha": "tip", "baseSha": "base"]
+        let next: CloudJSONValue = scenario == "another pull" ? ["number": 8, "state": "closed"] : merged
+        let server = GithubScript(["gh.prSync": [merged, next], "gh.prGet": [merged], "gh.prChecks": [["checks": []]]])
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        var diffs = 0
+        let work = WorkspaceWork(workspace: place, transport: server, now: Date.init, saved: nil, saves: SerialSaves(),
+                                 document: { row }, mayReadGit: { true }) { op, _ in
+            switch op {
+            case "git.changeCounts": return ["uncommitted": 1]
+            case "git.log": return ["commits": [["sha": "tip", "parents": []]]]
+            case "git.status": return ["untracked": []]
+            case "git.diff":
+                diffs += 1
+                if diffs == 1 {
+                    for await _ in gate.stream {}
+                    return ["hunks": [], "files": [["path": "Old.swift", "status": "modified", "additions": 1]]]
+                }
+                return ["hunks": [], "files": [["path": "New.swift", "status": "modified", "additions": 20, "deletions": 4]]]
+            default: throw ShellError.missingFixture
+            }
+        }
+        let pull = try #require(work.pull)
+        let before = ContinuousClock.now
+        let sheet = Task.immediate { await pull.read(details: true) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while diffs == 0, ContinuousClock.now < deadline { await Task.yield() }
+        try #require(diffs == 1)
+        let ended: ContinuousClock.Instant? = scenario == "no turn" ? nil : scenario == "join" ? before : .now
+        let follow = Task.immediate { await pull.follow(after: ended) }
+        if scenario == "cancel" { follow.cancel() }
+        gate.continuation.finish()
+        await sheet.value
+        await follow.value
+        #expect(await server.count("gh.prSync") == (scenario == "edits" || scenario == "another pull" ? 2 : 1))
+        #expect(diffs == (scenario == "edits" ? 2 : 1))
+        if scenario == "another pull" {
+            #expect(pull.number == 8 && pull.stage == .closed && pull.submission == nil)
+        } else {
+            let count = scenario == "edits" ? 20 : 1
+            #expect(work.statusTotals(for: pull, in: row, isViewOnly: false).added == count)
+            #expect(work.changes.files(for: pull)?.files.first?.path == (scenario == "edits" ? "New.swift" : "Old.swift"))
+        }
+    }
+
     @Test(arguments: [true, false])
     func mixedNewWorkUsesOneComparisonForTotalsAndFileContents(_ squashed: Bool) async throws {
         let row = try await document(["state": "running"])
