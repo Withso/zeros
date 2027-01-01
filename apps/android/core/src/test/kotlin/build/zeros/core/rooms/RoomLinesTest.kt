@@ -216,6 +216,18 @@ class RoomLinesTest {
         }
 
     @Test
+    fun `the last prompt is not a reason to ask for input`() =
+        phone { phone ->
+            phone.server.say("note", "Find a solution", role = "user")
+            phone.start()
+            phone.hear("note" to LiveState.Waiting)
+            phone.wait(5.seconds)
+            assertNull(phone.room("note").line)
+            phone.hear()
+            assertEquals("Find a solution", phone.room("note").line)
+        }
+
+    @Test
     fun `one that waits for the person has its question and its time without a row`() =
         phone { phone ->
             phone.server.say("note", "Which size first?", at = RoomPhone.ago(1.minutes))

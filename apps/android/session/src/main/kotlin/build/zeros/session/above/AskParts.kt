@@ -46,7 +46,7 @@ internal fun AskCard(
     waiting: WaitingAsk,
     /** How many wait with it. */
     count: Int,
-    @DrawableRes icon: Int,
+    @DrawableRes icon: Int?,
     title: String,
     modifier: Modifier = Modifier,
     note: String? = null,
@@ -79,7 +79,11 @@ internal fun AskCard(
             ) {
                 CardTitle(
                     title,
-                    if (isFlat) Modifier.padding(bottom = 2.dp) else Modifier,
+                    when {
+                        isFlat -> Modifier.padding(bottom = 2.dp)
+                        icon == null -> Modifier.padding(start = 2.dp)
+                        else -> Modifier
+                    },
                     icon,
                     note = note,
                     noteColor = noteColor,

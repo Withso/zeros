@@ -1,8 +1,11 @@
 package build.zeros.session.chat
 
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import build.zeros.core.asks.Answered
 import build.zeros.core.trouble.Stopped
 import build.zeros.core.turns.Decided
@@ -18,12 +21,11 @@ internal fun Decision(
 ) {
     when (val answered = decided.answered) {
         is Answered.Questions -> {
-            AnsweredCard(answered)
+            AnsweredCard(answered, Modifier.padding(horizontal = 16.dp))
         }
 
         is Answered.PlanReview -> {
-            val title = answered.title ?: stringResource(R.string.chat_mode_plan)
-            DecidedPlanCard(title, answered.outcome == Answered.Outcome.Yes, { onOpen(decided.id) })
+            DecidedPlanCard(answered.outcome == Answered.Outcome.Yes, { onOpen(decided.id) })
         }
 
         is Answered.Permission -> {}

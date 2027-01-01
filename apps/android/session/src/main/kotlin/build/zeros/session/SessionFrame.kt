@@ -3,6 +3,9 @@ package build.zeros.session
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +46,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -113,6 +120,8 @@ public fun SessionFrame(
     isWriting: Boolean = false,
     /** Menus and sheets, each over the whole screen. */
     over: @Composable () -> Unit = {},
+    underControls: Boolean = false,
+    chatScroll: ScrollableState? = null,
     /** The messages. They fill the room, and leave free what they are given. */
     messages: @Composable (PaddingValues) -> Unit,
 ) {
@@ -121,35 +130,54 @@ public fun SessionFrame(
         Column(
             veil
                 .fillMaxSize()
-                .windowInsetsPadding(bottom.only(WindowInsetsSides.Bottom))
                 .then(if (isCovered) Modifier.clearAndSetSemantics {} else Modifier),
         ) {
             TitleBar(title, onBack, onSessions, onMore)
-            Box(Modifier.weight(1f).readable()) {
-                var pixels by remember { mutableIntStateOf(0) }
-                val free = if (notice == null) 4.dp else LocalDensity.current.noticeHeight(pixels) + 4.dp
-                messages(PaddingValues(16.dp, free, 16.dp, 12.dp))
-                if (notice != null) {
-                    val measured = Modifier.fillMaxWidth().onSizeChanged { pixels = it.height }
-                    Box(measured, Alignment.TopCenter) { notice() }
-                }
-            }
-            // Where the keyboard goes, so everything moves with it and not after it.
             val keyboard = with(LocalDensity.current) { WindowInsets.imeAnimationTarget.getBottom(this).toDp() }
             val isTyping = isWriting || keyboard > NAVIGATION
             val typing = animateFloatAsState(if (isTyping) 1f else 0f, ZerosMotion.room)
-            Column(Modifier.readable().aroundField(typing::value, field != null)) {
-                // The field gets its room first, so it stays on the screen whatever the cards need.
-                Column(Modifier.weight(1f, fill = false), content = above)
-                if (field != null) CompositionLocalProvider(LocalFieldCovered provides isCovered, content = field)
+            SubcomposeLayout(Modifier.weight(1f).readable()) { room ->
+                val controls =
+                    subcompose("controls") {
+                        Box(propagateMinConstraints = true) {
+                            if (underControls) {
+                                Spacer(Modifier.matchParentSize().shade(if (isCovered) null else chatScroll))
+                            }
+                            Column(
+                                Modifier
+                                    .windowInsetsPadding(bottom.only(WindowInsetsSides.Bottom))
+                                    .aroundField(typing::value, field != null),
+                            ) {
+                                Column(Modifier.weight(1f, fill = false), content = above)
+                                if (field != null) Box(Modifier.pointerInput(Unit) {}) { field() }
+                            }
+                        }
+                    }.single().measure(room.copy(minHeight = 0))
+                val covered = if (underControls) controls.height else 0
+                val available = room.maxHeight - controls.height
+                val chat =
+                    subcompose("messages") {
+                        Box(Modifier.fillMaxSize()) {
+                            var pixels by remember { mutableIntStateOf(0) }
+                            val free = if (notice == null) 4.dp else LocalDensity.current.noticeHeight(pixels) + 4.dp
+                            CompositionLocalProvider(LocalUnderControls provides underControls) {
+                                messages(PaddingValues(16.dp, free, 16.dp, covered.toDp() + 12.dp))
+                            }
+                            if (notice != null) {
+                                val measured = Modifier.fillMaxWidth().onSizeChanged { pixels = it.height }
+                                Box(measured, Alignment.TopCenter) { notice() }
+                            }
+                        }
+                    }.single().measure(room.copy(minHeight = available + covered, maxHeight = available + covered))
+                layout(room.maxWidth, room.maxHeight) {
+                    chat.placeRelative(0, 0)
+                    controls.placeRelative(0, available)
+                }
             }
         }
         over()
     }
 }
-
-/** A menu or sheet can already be open when the first chat becomes writable. */
-internal val LocalFieldCovered = compositionLocalOf { false }
 
 @Composable
 private fun TitleBar(
@@ -294,3 +322,27 @@ private fun Density.noticeHeight(pixels: Int): Dp = if (pixels > NOTICE.roundToP
 
 /** No bar of the phone is higher, and every keyboard is. */
 private val NAVIGATION = 80.dp
+
+internal val LocalUnderControls = compositionLocalOf { false }
+
+// A sibling behind the controls gets only the gaps, keeping presses away from the messages below.
+private fun Modifier.shade(scroll: ScrollableState?): Modifier {
+    val input =
+        if (scroll == null) {
+            Modifier.pointerInput(Unit) {}
+        } else {
+            Modifier.clearAndSetSemantics {}.scrollable(scroll, Orientation.Vertical, reverseDirection = true)
+        }
+    return then(input)
+        .drawBehind {
+            val ground = ZerosColors.bg1
+            drawRect(
+                Brush.verticalGradient(
+                    0f to ground.copy(alpha = 0f),
+                    .42f to ground.copy(alpha = .65f),
+                    .72f to ground,
+                    1f to ground,
+                ),
+            )
+        }
+}

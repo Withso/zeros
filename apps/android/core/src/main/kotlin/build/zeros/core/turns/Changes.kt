@@ -8,7 +8,6 @@ internal fun Entry.Call.change(): Change? =
     when (kind) {
         HARNESS_SWITCH -> switched()
         "model_switch" -> input.words("toModel")?.takeIf { input["scope"].string == "session" }?.let(::toModel)
-        PLAN -> Change.PlanApproved(mode = null).takeIf { isApprovedPlan }
         else -> null
     }
 
@@ -32,11 +31,13 @@ private fun Entry.Call.switched(): Change? {
 
 private fun toModel(id: String) = Change.ToModel(Names.model(id))
 
-private val Entry.Call.isApprovedPlan: Boolean
-    get() =
-        status == Entry.Call.Status.Completed &&
-            input.words("plan") != null &&
-            rawOutput.fields?.get("zerosInputDismissal") == null
+/** Older plans sometimes have the tool result alone. */
+internal val Entry.Call.approvedPlan: String?
+    get() {
+        if (kind != PLAN || status != Entry.Call.Status.Completed) return null
+        if (rawOutput.fields?.get("zerosInputDismissal") != null) return null
+        return input.words("plan")
+    }
 
 /** The ids of all agents. The other modes are between these two, and no line names them. */
 private val String.mode: Mode?

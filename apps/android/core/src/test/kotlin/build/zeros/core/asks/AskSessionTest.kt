@@ -3,6 +3,8 @@ package build.zeros.core.asks
 import build.zeros.core.asks.AskPhone.Companion.MOMENT
 import build.zeros.core.asks.FakeLink.Fault
 import build.zeros.core.link.LinkState
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -842,6 +844,130 @@ class AskSessionTest {
             phone.retry()
             phone.pass(1.seconds)
             assertEquals(emptyList(), phone.link.taken)
+        }
+
+    @Test
+    fun aNewPublicIdReturnsOnlyTheOldOrdinaryWordsOnce() =
+        runTest {
+            val phone = phone(question)
+            phone.link.fault = Fault.Invalid
+            phone.answer(Answer.Picks(mapOf("env" to Pick(words = "Keep this"), "token" to Pick(words = "private"))))
+            phone.pass()
+            assertIs<Delivery.NotDelivered>(phone.front.delivery)
+            val again = Frames.question(RealRequests.codexQuestions.replace("7a11", "7b22"), "codex")
+            phone.link.asks(again)
+            phone.link.asks(again)
+            phone.pass()
+            assertEquals(listOf("Keep this"), phone.returned)
+            assertEquals(Delivery.Waiting, phone.front.delivery)
+            assertEquals(listOf("question:7b22"), phone.ids)
+        }
+
+    @Test
+    fun aChangedCommandCannotTakeAnEarlierApprovalOrRetry() =
+        runTest {
+            val replacement = Frames.permission(RealRequests.codexCommand.replace("pnpm test", "pnpm build"))
+            val phone = phone(command)
+            val tapped = phone.front
+            launch(start = CoroutineStart.UNDISPATCHED) { phone.link.asks(replacement) }
+            phone.session.answer(COMMAND, tapped.choice("accept"), tapped)
+            phone.pass()
+            assertTrue(phone.link.sent.isEmpty())
+
+            val retry = phone(command)
+            retry.link.fault = Fault.Invalid
+            retry.answer(retry.front.choice("accept"))
+            retry.pass()
+            val old = retry.front
+            retry.link.asks(replacement)
+            retry.pass()
+            retry.session.retry(COMMAND, old)
+            retry.pass()
+            assertEquals(1, retry.link.sent.size)
+            assertEquals(Delivery.Waiting, retry.front.delivery)
+        }
+
+    @Test
+    fun explainingTheSameCommandStillAllowsThePendingRetry() =
+        runTest {
+            val phone = phone(command)
+            phone.link.fault = Fault.Invalid
+            phone.answer(phone.front.choice("accept"))
+            phone.pass()
+            val old = phone.front
+            phone.link.asks(Frames.permission(RealRequests.codexCommand.replace("Run the tests", "Check the app")))
+            phone.pass()
+            phone.session.retry(COMMAND, old)
+            phone.pass()
+            assertEquals(2, phone.link.sent.size)
+            assertTrue(phone.waiting.isEmpty())
+        }
+
+    @Test
+    fun aReplacementAlreadyOnTheLinkCannotTakeTheOldAnswer() =
+        runTest {
+            val before = Frames.aside()
+            val phone = phone(before)
+            val next = Frames.question(before.getValue("request").toString().replace("exec-1", "exec-2"), "codex")
+            // The link collector will run just before the scheduled lookup of the tapped card.
+            launch(start = CoroutineStart.UNDISPATCHED) { phone.link.asks(next) }
+            phone.session.answer(phone.front.ask.id, Answer.Picks(mapOf("q0" to Pick(words = "Keep it"))))
+            phone.pass()
+            assertTrue(phone.link.sent.isEmpty())
+            assertEquals(listOf("Keep it"), phone.returned)
+            assertEquals("exec-2", phone.front.ask.executionId)
+        }
+
+    @Test
+    fun aLateAnswerUsesTheOriginalPrivacyRules() =
+        runTest {
+            val phone = phone(question)
+            val replacement = RealRequests.codexQuestions.replace(""""secret":true""", """"secret":false""")
+            launch(start = CoroutineStart.UNDISPATCHED) { phone.link.asks(Frames.question(replacement, "codex")) }
+            val picks = mapOf("env" to Pick(words = "Keep it"), "token" to Pick(words = "private"))
+            phone.session.answer(QUESTION, Answer.Picks(picks))
+            phone.pass()
+            assertTrue(phone.link.sent.isEmpty())
+            assertEquals(listOf("Keep it"), phone.returned)
+        }
+
+    @Test
+    fun anOldRetryDoesNotResendANewExecutionsAnswer() =
+        runTest {
+            val before = Frames.aside()
+            val phone = phone(before)
+            val answer = Answer.Picks(mapOf("q0" to Pick(words = "Keep it")))
+            phone.link.fault = Fault.Invalid
+            phone.answer(answer)
+            phone.pass()
+            val first = phone.front
+            assertIs<Delivery.NotDelivered>(first.delivery)
+            phone.link.asks(Frames.question(before.getValue("request").toString().replace("exec-1", "exec-2"), "codex"))
+            phone.pass()
+            assertEquals(listOf("Keep it"), phone.returned)
+            phone.link.fault = Fault.Invalid
+            phone.answer(answer)
+            phone.pass()
+            phone.session.retry(first.ask.id, first)
+            phone.pass()
+            assertEquals(2, phone.link.sent.size)
+            assertIs<Delivery.NotDelivered>(phone.front.delivery)
+            phone.retry()
+            phone.pass()
+            assertEquals(3, phone.link.sent.size)
+        }
+
+    @Test
+    fun aReplayWithAnotherDeadlineStillTakesTheAnswer() =
+        runTest {
+            val before = Frames.aside()
+            val phone = phone(before)
+            val request = before.getValue("request").toString().replace("1798315000000", "1798315100000")
+            launch(start = CoroutineStart.UNDISPATCHED) { phone.link.asks(Frames.question(request, "codex")) }
+            phone.session.answer(phone.front.ask.id, Answer.Picks(mapOf("q0" to Pick(words = "Keep it"))))
+            phone.pass()
+            assertEquals(1, phone.link.sent.size)
+            assertTrue(phone.returned.isEmpty())
         }
 
     @Test

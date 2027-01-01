@@ -3,6 +3,8 @@ package build.zeros.core.above
 import build.zeros.core.WireJson
 import build.zeros.core.asks.Answer
 import build.zeros.core.asks.Delivery
+import build.zeros.core.asks.Plan
+import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendState
@@ -23,7 +25,14 @@ internal data class Decision(
     val words: String? = null,
     /** Goes once the server took the message. */
     val note: Note? = null,
+    /** Older queues had just the plan id. No queued decision belongs to a live permission. */
+    val request: String? = null,
 ) {
+    fun matches(row: WaitingAsk): Boolean {
+        val plan = row.ask as? Plan ?: return false
+        return plan.source != Plan.Source.Live && plan.id == askId && (request == null || request == plan.identity())
+    }
+
     @Serializable
     data class Note(
         val id: String,

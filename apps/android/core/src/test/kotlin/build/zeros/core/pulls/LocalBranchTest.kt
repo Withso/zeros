@@ -2,6 +2,7 @@ package build.zeros.core.pulls
 
 import build.zeros.core.CloudFailure
 import build.zeros.core.WireJson
+import build.zeros.core.changes.Checkout
 import build.zeros.core.changes.Wakefulness
 import build.zeros.core.changes.WorkspaceComputer
 import build.zeros.core.pulls.FakeGithub.Companion.check
@@ -73,6 +74,41 @@ class LocalBranchTest {
         assertEquals(if (gap == null) PullRequestStanding.ReadyToMerge else PullRequestStanding.Open, pull.standing)
         assertNotNull(pull.merge)
     }
+
+    @Test
+    fun aKnownGapFollowsOnlyItsOwnCheckoutBackFromThePopup() =
+        runTest {
+            val page = page()
+            val place = PullRequestPlace(FakeGithub.WORKSPACE, "withso/zeros", known = FakeGithub.known)
+            val checkout = Checkout(place.repository, "src", "run-stream", "main")
+            val session = backgroundScope.launch { page.followSummary(place, checkout) }
+            runCurrent()
+            session.cancel()
+            uncommitted = 2
+            page.refresh()
+            page.assertIs(BranchGap.Uncommitted)
+            page.close()
+            val back = backgroundScope.launch { page.followSummary(place, checkout) }
+            runCurrent()
+            assertEquals(
+                PullStatus.Open,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
+            back.cancel()
+            wakefulness.value = Wakefulness.Asleep
+            val before = asked.size
+            backgroundScope.launch { page.followSummary(place, checkout.copy(path = "elsewhere")) }
+            runCurrent()
+            assertEquals(
+                PullStatus.Ready,
+                page.summary.value
+                    ?.details
+                    ?.status,
+            )
+            assertEquals(before, asked.size)
+        }
 
     @Test
     fun `it asks the computer for both, in its own words`() =

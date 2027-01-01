@@ -1049,11 +1049,15 @@ public class WorkspaceRooms internal constructor(
         val isUnread = !isClosed && chat.id in unread.rooms.value[address.workspaceId.lowercase()].orEmpty()
         val state = RoomState.of(live.value[chat.id], isUnread)
         val line = lines[chat.id]
-        val isAtWork = state == RoomState.Working || state == RoomState.NeedsYou
         return Room(
             id = chat.id,
             title = titleOf(chat),
-            line = if (isAtWork) line?.live else line?.settled,
+            line =
+                when (state) {
+                    RoomState.NeedsYou -> line?.takeUnless { it.isPrompt }?.live
+                    RoomState.Working -> line?.live
+                    else -> line?.settled
+                },
             // The server's own time stays the same when messages come.
             at = listOfNotNull(chat.updatedAt ?: chat.createdAt, line?.at).maxOrNull()?.let(Instant::ofEpochMilli),
             state = state,

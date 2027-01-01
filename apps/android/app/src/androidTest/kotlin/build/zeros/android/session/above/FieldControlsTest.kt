@@ -79,6 +79,7 @@ class FieldControlsTest : AboveFlow() {
         val stop = compose.onNodeWithContentDescription("Stop the agent").fetchSemanticsNode()
         compose.touch(stop.boundsInWindow.center, sent + 80)
         assertEquals(LiveState.Working, chat.state)
+        press("1 queued")
         waitFor(hasText("Next") and !hasSetTextAction())
     }
 
@@ -132,9 +133,11 @@ class FieldControlsTest : AboveFlow() {
             return
         }
         assertEquals(LiveState.Working, chat.state)
-        waitFor(hasText("Next") and !hasSetTextAction())
+        waitFor(hasText("1 queued"))
         compose.touch(point, released + 600)
         app.waitUntil { chat.state == LiveState.Idle }
+        waitFor(hasText("Paused after Stop"))
+        waitFor(hasText("Next") and !hasSetTextAction())
     }
 
     @Test

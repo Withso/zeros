@@ -33,7 +33,14 @@ public fun turnChanges(
             null
         }
     if (summary == null || summary.status?.known == TurnStatus.Running || summary.files.isNullOrEmpty()) return null
-    return TurnChanges(chatId, messageId, summary.files.map { it.changedFile() }.inOrder())
+    return TurnChanges(
+        chatId,
+        messageId,
+        summary.files
+            .map {
+                it.changedFile(inTurn = true)
+            }.inOrder(requireAllCounts = true),
+    )
 }
 
 @Serializable
