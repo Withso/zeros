@@ -573,7 +573,12 @@ export class WorkspaceSetup {
         await this.untilRealDisk();
         // A file that was open before stays in the folder that the real one replaced.
         await statusFile.close(); statusFile = undefined;
-        statusFile = await open(statusPath, constants.O_RDWR | constants.O_NOFOLLOW);
+        const path = `${statusPath}.${randomUUID()}`;
+        statusFile = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+        staging = path;
+        await this.persist(statusFile, status);
+        await rename(staging, statusPath);
+        staging = undefined;
       }
       // Keep descriptors throughout execution: a checkout cannot redirect an
       // already admitted status/log write by replacing its pathname.

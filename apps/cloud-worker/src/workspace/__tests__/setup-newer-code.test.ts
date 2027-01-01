@@ -1,6 +1,6 @@
 // A new workspace from a build whose code is newer than the build: the build's setup runs once more.
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -21,10 +21,10 @@ async function fixture(options: { built?: "older" | "same" | "unknown"; runner?:
   const head = commit("Newer");
   if (options.lfs) await writeFile(join(directory, ".gitattributes"), "*.bin filter=lfs\n");
   const builtCommit = options.built === "same" ? head : options.built === "unknown" ? "d".repeat(40) : older;
-  const runner = vi.fn<SetupRunner>(options.runner ?? (async () => 0)), started = vi.fn(async () => {}), reports: { state: string; startedAt: number }[] = [];
+  const runner = vi.fn<SetupRunner>(options.runner ?? (async () => 0)), started = vi.fn(async () => {}), storageError = vi.fn(), reports: { state: string; startedAt: number }[] = [];
   const open = () => {
     const setup = new WorkspaceSetup({ directory, workspace: { ...config.workspace, checkoutPath: directory, setup: "echo packages", builtCommit,
-      behavior: { auto_run_after_setup: true } }, gitEnvironment: {}, runner, activity: () => {}, homeOnRealDisk: options.homeOnRealDisk,
+      behavior: { auto_run_after_setup: true } }, gitEnvironment: {}, runner, activity: () => {}, homeOnRealDisk: options.homeOnRealDisk, onStorageError: storageError,
       startRun: started, startRunOnCreate: started, report: async status => { reports.push(status); } });
     cleanups.push(() => setup.dispose());
     return setup;
@@ -37,7 +37,7 @@ async function fixture(options: { built?: "older" | "same" | "unknown"; runner?:
     await setup.runForNewerCode();
   };
   const status = async () => JSON.parse(await readFile(join(directory, "workspace-setup", `${config.workspace.id}.json`), "utf8"));
-  return { directory, builtCommit, runner, started, reports, open, start, status, git, commit };
+  return { directory, builtCommit, runner, started, storageError, reports, open, start, status, git, commit };
 }
 
 describe("when it runs", () => {
@@ -135,6 +135,35 @@ describe("the run", () => {
     expect(f.runner).not.toHaveBeenCalled();
     real(); await running;
     expect(f.runner).toHaveBeenCalledTimes(1);
+    expect(setup.busy).toBe(false);
+  });
+
+  it("records how it ended in the folder that took the first one's place during the wait", async () => {
+    let real!: () => void;
+    const disk = new Promise<void>(resolve => { real = resolve; });
+    const f = await fixture({ homeOnRealDisk: () => disk, runner: async (_command, _args, options) => { options.output(Buffer.from("installed")); return 0; } }), setup = f.open();
+    const running = f.start(setup), first = `${f.directory}-first`, name = `${config.workspace.id}.json`;
+    await expect.poll(async () => (await setup.agentStatus())?.state).toBe("running");
+    const { startedAt } = await f.status();
+    await cp(f.directory, `${f.directory}-real`, { recursive: true });
+    await rename(f.directory, first); cleanups.push(() => rm(first, { recursive: true, force: true }));
+    await rename(`${f.directory}-real`, f.directory);
+    real(); await running;
+    expect(await f.status()).toMatchObject({ state: "succeeded", startedAt, builtCommit: f.builtCommit });
+    expect(await setup.info()).toMatchObject({ state: "passed", log: "installed" });
+    expect((await readdir(join(f.directory, "workspace-setup"))).sort()).toEqual([name, `${config.workspace.id}.log`]);
+    expect(JSON.parse(await readFile(join(first, "workspace-setup", name), "utf8"))).toMatchObject({ state: "running" });
+    expect(f.storageError).not.toHaveBeenCalled();
+  });
+
+  it("runs nothing and reports the storage when its status can't be written after the wait", async () => {
+    let real!: () => void;
+    const disk = new Promise<void>(resolve => { real = resolve; }), f = await fixture({ homeOnRealDisk: () => disk }), setup = f.open(), running = f.start(setup);
+    await expect.poll(async () => (await setup.agentStatus())?.state).toBe("running");
+    await rm(join(f.directory, "workspace-setup"), { recursive: true });
+    real(); await running;
+    expect(f.storageError).toHaveBeenCalledTimes(1);
+    expect(f.runner).not.toHaveBeenCalled();
     expect(setup.busy).toBe(false);
   });
 
