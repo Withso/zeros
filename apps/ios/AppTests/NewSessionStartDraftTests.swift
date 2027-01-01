@@ -180,6 +180,39 @@ extension NewSessionStartDraftTests {
         #expect(plan.baseBranch == "main" && plan.pendingTarget == "develop")
     }
 
+    @Test func repairPickerKeepsItsSourceAcrossRefreshAndRejectsLateChoices() async throws {
+        let server = FixtureTransport()
+        let scope = try await launch(server, GRDBChatCache.inMemory(), scenario: "first")
+        let draft = scope.newWorkspace
+        let docs = try #require(draft.projects.selected)
+        let original = try #require(draft.selections.first)
+        let sheet = NewSessionStartRepair(original, kind: .source, in: scope)
+
+        await server.scenario("many")
+        await draft.projects.refresh(in: scope)
+        let mobile = try #require(draft.projects.rows?.first { $0.name == "Mobile" })
+        draft.projects.choose(mobile)
+        let current = draft.selections
+        let picker = sheet.picker { sheet.apply($0, in: scope) }
+        #expect(picker.allowPullRequests && !picker.targetOnly)
+        #expect(sheet.selection == original)
+        let next = NewSessionStart(scope: original.scope, selected: "develop")
+        picker.pick(next)
+        #expect(draft.selections == current)
+        draft.projects.choose(docs)
+        #expect(draft.selections == [original])
+
+        draft.projects.openEntry(.heading(repository: original.scope.repository, projectID: docs.id))
+        picker.pick(next)
+        draft.projects.leaveEntry()
+        #expect(draft.selections == [original])
+        let reopened = NewSessionStartRepair(original, kind: .source, in: scope)
+        reopened.apply(next, in: scope)
+        #expect(draft.selections.first?.start.branch == "develop")
+        picker.pick(original.start)
+        #expect(draft.selections.first?.start.branch == "develop")
+    }
+
     @Test func aClosedPullBeforeCreateCanBeReplacedWithoutPosting() async throws {
         let server = FixtureTransport()
         let scope = try await launch(server, GRDBChatCache.inMemory(), scenario: "first")

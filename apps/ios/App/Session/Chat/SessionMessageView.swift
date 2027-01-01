@@ -12,6 +12,18 @@ struct SessionMessageView: View {
     private var sender: String? { model.chat.senders[message.id] }
 
     var body: some View {
+        VStack(spacing: 0) {
+            content
+            if let notice = model.store.startNotice, let line = notice.line,
+               (notice.firstID ?? firstMessage) == message.id {
+                Text(verbatim: line).boardFont(14).foregroundStyle(ZerosColor.secondary)
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 2)
+                    .accessibilityIdentifier("skipped-submodules")
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         if message.text == SessionPlan.attached {
             Group {
                 if let plan = model.store.newChatPlan, plan.id == message.id {
@@ -47,12 +59,6 @@ struct SessionMessageView: View {
         .animation(.easeOut(duration: 0.2), value: isOnItsWay)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(isOnItsWay ? "outgoing-message" : "message")
-        if let notice = model.store.startNotice, let line = notice.line,
-           (notice.firstID ?? firstMessage) == message.id {
-            Text(verbatim: line).boardFont(14).foregroundStyle(ZerosColor.secondary)
-                .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 2)
-                .accessibilityIdentifier("skipped-submodules")
-        }
     }
 
     private var firstMessage: String? {
