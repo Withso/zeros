@@ -357,9 +357,17 @@ final class SessionComposerTests: SessionUploadCase {
 
     @MainActor func testTheWholeHeight() {
         let app = open(5)
-        let size = app.buttons["composer-size"]
+        XCTAssertTrue(element(app, "session-timeline").waitForExistence(timeout: 10))
+        let size = app.buttons["composer-size"], editor = text(app)
         XCTAssertTrue(size.waitForExistence(timeout: 5))
+        waitFor("The long draft opens with the keyboard") {
+            editor.isShown && editor.value(forKey: "hasKeyboardFocus") as? Bool == true && app.showsKeyboard
+        }
         waitUntilStill(composer(app))
+        let draft = words(app)
+        XCTAssertTrue(draft.hasPrefix("Go through every place"))
+        XCTAssertTrue(draft.hasSuffix("the sheet with the steps"))
+        XCTAssertEqual(editor.frame.height, 144, accuracy: 1)
         let small = composer(app).frame
         size.tap()
         waitFor("the field is as high as the chat") { composer(app).frame.height > small.height + 80 }
@@ -370,6 +378,7 @@ final class SessionComposerTests: SessionUploadCase {
         // It stays there while you write, also with the list of "@" above it.
         let full = composer(app).frame
         app.typeText(" and ")
+        waitFor("the added words reach the end of the draft") { words(app) == draft + " and " }
         XCTAssertEqual(composer(app).frame, full)
         app.typeText("@act")
         XCTAssertTrue(app.descendants(matching: .any)["composer-list"].firstMatch.waitForExistence(timeout: 10))
@@ -378,6 +387,7 @@ final class SessionComposerTests: SessionUploadCase {
         XCTAssertEqual(composer(app).frame.maxY, full.maxY, accuracy: 1)
         for _ in 0..<9 { app.typeText(XCUIKeyboardKey.delete.rawValue) }
         waitFor("the field has the whole room again") { abs(composer(app).frame.minY - full.minY) < 1 }
+        waitFor("deleting the added words restores the draft") { words(app) == draft }
         size.tap()
         waitFor("and six lines again") { abs(composer(app).frame.height - small.height) < 1 }
     }

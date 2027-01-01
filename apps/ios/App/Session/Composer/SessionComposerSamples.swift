@@ -73,7 +73,8 @@ extension SessionSample {
         case 3, 4, 5, 12, 13, 14, 52, 56, 60, 61, 62, 63, 64:
             let words = ComposerWordsLab.sample("words-\(number)")
             composer.show(words.text, [])
-            model.fieldFocused = true
+            if number == 5 { model.field.focusSampleWhenLoaded = true }
+            else { model.fieldFocused = true }
             composer.selection = words.selection
         case 7: composer.show(ComposerText("use the run stream for working rows, and match the timing"), [])
         case 9:

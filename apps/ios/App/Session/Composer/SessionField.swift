@@ -7,6 +7,9 @@ import ZerosCore
 /// lives longer.
 @MainActor @Observable
 final class SessionField {
+    #if DEBUG
+    var focusSampleWhenLoaded = false
+    #endif
     /// Apple's photos panel is open below the field.
     var showsPhotos = false
     /// You tapped the field over the panel, and the keyboard isn't there yet.
