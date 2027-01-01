@@ -38,7 +38,16 @@ interface Upload {
   path: string; file?: FileHandle; busy: boolean; timer?: ReturnType<typeof setTimeout>;
   done?: Promise<AttachmentWriteResult>;
 }
+interface Storage { dev: number; ino: number; root: string }
 const invalid = (message: string) => new WorkspaceError("ATTACHMENT_INVALID", message);
+
+/** Whether an open part is still the file its path leads to. */
+async function inPlace(file: FileHandle, path: string): Promise<boolean> {
+  try {
+    const held = await file.stat(), named = await lstat(path);
+    return named.isFile() && held.dev === named.dev && held.ino === named.ino && await realpath(descriptorPath(file)) === path;
+  } catch { return false; }
+}
 
 function retention(upload: Upload): number {
   return upload.sha256 ? RESUME_MS : IDLE_MS;
@@ -128,7 +137,7 @@ export class AttachmentTransfers {
   private readonly uploads = new Map<string, Upload>();
   private readonly checked: CheckedFiles;
   private storage?: Promise<void>;
-  private storageIdentity?: { dev: number; ino: number; root: string };
+  private storageIdentity?: Storage;
   private disposed = false;
   constructor(private readonly scope: WorkspaceScope, private readonly directory: string, private readonly changed: () => void,
     private readonly budget = new AttachmentBudget()) {
@@ -142,12 +151,24 @@ export class AttachmentTransfers {
     if (await realpath(descriptorPath(file)) !== join(await realpath(this.scope.root), relativePath))
       throw invalid("Attachment storage cannot use symbolic links.");
   }
+  private async checkStorage(): Promise<Storage> {
+    const info = await lstat(this.directory), root = await realpath(this.scope.root), directory = await realpath(this.directory);
+    if (!info.isDirectory() || info.isSymbolicLink() || directory === root || directory.startsWith(root + sep) || (await stat(root)).dev !== info.dev) throw invalid("Attachment temporary storage is unavailable outside this checkout.");
+    return { dev: info.dev, ino: info.ino, root: directory };
+  }
+  /** The folder this path leads to now. A started machine puts its loaded home folder in the place of the one it showed
+   * first, with the same files: another folder is fine at the same real path, once it passes every check again. */
+  private async currentStorage(identity: Storage): Promise<Storage> {
+    const current = await lstat(this.directory);
+    if (current.isDirectory() && current.dev === identity.dev && current.ino === identity.ino && await realpath(this.directory) === identity.root) return identity;
+    const found = await this.checkStorage();
+    if (found.root !== identity.root) throw invalid("Attachment temporary storage changed.");
+    return found;
+  }
   private async prepareStorage(): Promise<void> {
     this.storage ??= (async () => {
       await mkdir(this.directory, { recursive: true, mode: 0o700 });
-      const info = await lstat(this.directory), root = await realpath(this.scope.root), directory = await realpath(this.directory);
-      if (!info.isDirectory() || info.isSymbolicLink() || directory === root || directory.startsWith(root + sep) || (await stat(root)).dev !== info.dev) throw invalid("Attachment temporary storage is unavailable outside this checkout.");
-      this.storageIdentity = { dev: info.dev, ino: info.ino, root: directory };
+      this.storageIdentity = await this.checkStorage();
     })();
     const preparing = this.storage;
     try { await preparing; }
@@ -156,8 +177,18 @@ export class AttachmentTransfers {
       if (this.storage === preparing) { this.storage = undefined; this.storageIdentity = undefined; }
       throw error;
     }
-    const identity = this.storageIdentity!, current = await lstat(this.directory);
-    if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino || await realpath(this.directory) !== identity.root) throw invalid("Attachment temporary storage changed.");
+    this.storageIdentity = await this.currentStorage(this.storageIdentity!);
+  }
+  /** A running upload's part after its folder was replaced: the file at its path, with exactly what was received so far. */
+  private async reopen(upload: Upload): Promise<FileHandle> {
+    const file = await open(upload.path, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
+    const info = await file?.stat();
+    if (!file || !info!.isFile() || info!.size !== upload.offset || !await inPlace(file, upload.path)) {
+      await file?.close();
+      throw invalid("Attachment temporary file moved.");
+    }
+    await upload.file?.close().catch(() => {});
+    return file;
   }
   private remove(id: string, upload: Upload): Promise<void> {
     return upload.removing ??= this.unlink(id, upload).finally(() => { delete upload.removing; });
@@ -166,13 +197,17 @@ export class AttachmentTransfers {
     if (this.uploads.get(id) === upload) this.uploads.delete(id);
     clearTimeout(upload.timer);
     await upload.file?.close().catch(() => {});
-    // The held fd may already be closed, but never traverse a replaced parent.
+    // The held fd may already be closed, but never traverse a folder that fails the checks.
     try {
-      const current = await lstat(this.directory);
-      if (current.dev === this.storageIdentity?.dev && current.ino === this.storageIdentity?.ino) {
-        await rm(upload.path, { force: true });
-        this.budget.release(upload);
+      const identity = this.storageIdentity;
+      if (!identity) return;
+      // In another folder only this very part is removed; one that isn't there stays charged.
+      if (await this.currentStorage(identity) !== identity) {
+        const part = await lstat(upload.path);
+        if (!part.isFile() || part.size !== upload.offset) return;
       }
+      await rm(upload.path, { force: true });
+      this.budget.release(upload);
     } catch { /* Startup cleanup covers an interrupted worker. */ }
   }
   async dispose(): Promise<void> {
@@ -294,7 +329,7 @@ export class AttachmentTransfers {
         const file = await this.budget.append(current, chunk.length, () => this.remove(id, current), async () => {
           keep = false;
           current.file ??= await open(current.path, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-          if (await realpath(descriptorPath(current.file)) !== current.path) throw invalid("Attachment temporary file moved.");
+          if (!await inPlace(current.file, current.path)) current.file = await this.reopen(current);
           while (current.offset < offset + chunk.length) {
             const written = current.offset - offset;
             const { bytesWritten } = await current.file.write(chunk, written, chunk.length - written, current.offset);
