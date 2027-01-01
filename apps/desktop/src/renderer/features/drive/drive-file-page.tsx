@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type Ref } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type Ref } from "react";
 import { CodeView, type CodeViewItem } from "@pierre/diffs/react";
-import { FileX2, CircleUser, RotateCcw, X } from "lucide-react";
+import { Download, FileX2, CircleUser, RotateCcw, X } from "lucide-react";
 
 import { AgentIcon } from "../agent/agent-icon";
 import { drive, type DriveFile, type DrivePreview, type DriveVersion } from "../../platform/drive";
@@ -24,7 +24,16 @@ import { DiffHoverPreview } from "../agent/renderers/diff-hover-preview";
 import { buildUnifiedDiffPatch } from "../agent/renderers/tool-edit";
 import { loadOlderDriveVersions, refreshDrive, useDriveHistory, useDrivePreview } from "./drive-data";
 import { driveFileName, driveSize } from "./drive-model";
-import { RetryRow, ItemMenu, PathHeader, itemActions, type Actions, type Item } from "./drive-list";
+import {
+  HereHeading,
+  RetryRow,
+  ItemMenu,
+  PathHeader,
+  download,
+  itemActions,
+  type Actions,
+  type Item,
+} from "./drive-list";
 import { useDriveEditor } from "./drive-editor";
 import { FileArriving, useWriters, type Writer } from "./drive-cloud-state";
 export function DriveHistory({
@@ -87,41 +96,48 @@ export function DriveHistory({
         {versions.map((version, index) => {
           const chosen = version.versionId === shown;
           return (
-            <div key={version.versionId} className="group/version relative">
-              <AgentOf label={writers.agentOf(version)}>
-                <Button
-                  variant="ghost"
-                  aria-current={chosen || undefined}
-                  onClick={() => onPick(version.versionId)}
-                  className={cn("h-8 w-full justify-start gap-2 px-2 font-normal", chosen && "bg-selected-bg")}
-                >
-                  <DriveWriterLabel writer={version} className="max-w-36 shrink-0" />
-                  <span className="text-fg3 min-w-0 truncate">{versionNote(version, titles)}</span>
-                  <span className="text-fg3 ml-auto shrink-0 tabular-nums">
-                    {index === 0 ? "Now" : formatCompactAge(version.when)}
+            <Fragment key={version.versionId}>
+              {version.here && !versions[index - 1]?.here ? <HereHeading /> : null}
+              <div className="group/version relative">
+                <AgentOf label={writers.agentOf(version)}>
+                  <Button
+                    variant="ghost"
+                    aria-current={chosen || undefined}
+                    onClick={() => onPick(version.versionId)}
+                    className={cn("h-8 w-full justify-start gap-2 px-2 font-normal", chosen && "bg-selected-bg")}
+                  >
+                    <DriveWriterLabel writer={version} className="max-w-36 shrink-0" />
+                    <span className="text-fg3 min-w-0 truncate">{versionNote(version, titles)}</span>
+                    <span className="text-fg3 ml-auto shrink-0 tabular-nums">
+                      {index === 0 ? "Now" : formatCompactAge(version.when)}
+                    </span>
+                  </Button>
+                </AgentOf>
+                {index > 0 && version.kind !== "deleted" ? (
+                  <span
+                    className={cn(
+                      "pointer-events-none absolute inset-y-0 right-1 flex items-center rounded-md pl-1 opacity-0 group-hover/version:opacity-100 focus-within:opacity-100",
+                      chosen ? "bg-selected-bg" : "bg-bg1-hover",
+                    )}
+                  >
+                    <Tooltip label={version.here ? "Download" : "Restore"}>
+                      <IconButton
+                        size="compact"
+                        className="pointer-events-auto"
+                        label={`${version.here ? "Download" : "Restore"} the version by ${writers.name(version)}`}
+                        onClick={() =>
+                          version.here
+                            ? void download(drive.export({ versionId: version.versionId }))
+                            : onRestore(version.versionId)
+                        }
+                      >
+                        {version.here ? <Download /> : <RotateCcw />}
+                      </IconButton>
+                    </Tooltip>
                   </span>
-                </Button>
-              </AgentOf>
-              {index > 0 && version.kind !== "deleted" ? (
-                <span
-                  className={cn(
-                    "pointer-events-none absolute inset-y-0 right-1 flex items-center rounded-md pl-1 opacity-0 group-hover/version:opacity-100 focus-within:opacity-100",
-                    chosen ? "bg-selected-bg" : "bg-bg1-hover",
-                  )}
-                >
-                  <Tooltip label="Restore">
-                    <IconButton
-                      size="compact"
-                      className="pointer-events-auto"
-                      label={`Restore the version by ${writers.name(version)}`}
-                      onClick={() => onRestore(version.versionId)}
-                    >
-                      <RotateCcw />
-                    </IconButton>
-                  </Tooltip>
-                </span>
-              ) : null}
-            </div>
+                ) : null}
+              </div>
+            </Fragment>
           );
         })}
         {more ? (
@@ -353,9 +369,16 @@ export function FilePanel({
                 ]}
               />
             ) : null}
-            <Button size="compact" onClick={() => void restore(versionId)}>
-              Restore
-            </Button>
+            {version?.here ? (
+              // Restoring it would show everybody what this person kept.
+              <Button size="compact" onClick={() => void download(drive.export({ versionId }))}>
+                Download
+              </Button>
+            ) : (
+              <Button size="compact" onClick={() => void restore(versionId)}>
+                Restore
+              </Button>
+            )}
           </>
         ) : (
           <>

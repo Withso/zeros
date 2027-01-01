@@ -50,6 +50,8 @@ export interface DriveFile extends Change {
   groupCount?: number;
   groupFolder?: string;
   until?: number;
+  /** Deleted before this Mac's drive was shared. Only this person sees it. */
+  here?: true;
   line?: number;
   text?: string;
 }
@@ -57,6 +59,8 @@ export interface DriveVersion extends Change {
   number: number;
   kind: "added" | "saved" | "merged" | "beside" | "deleted" | "restored";
   contributors?: { who: string; person?: string; chatId: string | null; bytes: number }[];
+  /** From before this Mac's drive was shared. Only this person sees it. */
+  here?: true;
 }
 export interface DriveStream {
   path: string;
@@ -126,7 +130,8 @@ export interface DriveOperations {
     { file: DriveFile; beside?: string },
   ];
   deleteFolder: [Location, { count: number; groupId: string | null; skipped: number; kept: boolean }];
-  downloadFolder: [Location, { saved: string }];
+  /** With `groupId` the folder as it was when it was deleted. */
+  downloadFolder: [Location & { groupId?: string }, { saved: string }];
   chatChanges: [{ chatId: string; turnId?: string }, { changes: (DriveChatChange & { turnId: string })[] }];
   undoChange: [Pick<DriveChatChange, "fileId" | "before" | "after">, { change: DriveChatChange }];
   get: [Project, DriveInfo];

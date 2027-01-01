@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { Fragment, memo, useState } from "react";
 import { Folder, HardDrive, Upload } from "lucide-react";
 import { drive, type DriveFile } from "../../platform/drive";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
@@ -15,7 +15,17 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { FileTypeIcon } from "../agent/composer-editor/file-type-icon";
 import { formatCompactAge } from "../agent/format-age";
 import { folderKey, loadMoreDriveBin, moreFiles, refreshDrive, useDriveBin, useFolder, warmFolder } from "./drive-data";
-import { RetryRow, ROW, ItemMenu, itemActions, belongsTo, type DriveEntry, type Actions } from "./drive-list";
+import {
+  HereHeading,
+  RetryRow,
+  ROW,
+  ItemMenu,
+  download,
+  itemActions,
+  belongsTo,
+  type DriveEntry,
+  type Actions,
+} from "./drive-list";
 import { deletionTitle, driveFileName, driveFileFolder, driveSize, fileCount, groupDriveBin } from "./drive-model";
 import { DriveRows } from "./drive-rows";
 import { FileDetail } from "./drive-cloud-state";
@@ -173,6 +183,8 @@ export async function undo(groupId: string) {
 export function DriveBin({ entry, onClose }: { entry: DriveEntry; onClose: () => void }) {
   const { data, error, refresh } = useDriveBin(entry.id);
   const [busy, setBusy] = useState<string | null>(null);
+  const all = groupDriveBin(data?.files ?? []);
+  const groups = [...all.filter(({ files }) => !files[0]!.here), ...all.filter(({ files }) => files[0]!.here)];
   return (
     <Dialog
       open
@@ -189,39 +201,56 @@ export function DriveBin({ entry, onClose }: { entry: DriveEntry; onClose: () =>
           <div className="-mx-2 flex flex-col">
             {error && !data ? <RetryRow retry={refresh}>Couldn’t load deleted files.</RetryRow> : null}
             {data && !data.files.length ? <span className="text-fg3 px-2 text-xs">No deleted files</span> : null}
-            {groupDriveBin(data?.files ?? []).map((group) => {
+            {groups.map((group, index) => {
               const file = group.files[0]!;
               return (
-                <div key={group.groupId} className="flex h-9 min-w-0 items-center gap-3 px-2">
-                  {file.groupFolder ? (
-                    <Folder className="text-fg2 size-3.5 shrink-0" aria-hidden />
-                  ) : (
-                    <FileTypeIcon name={file.path} size={14} />
-                  )}
-                  <span className="flex min-w-0 items-baseline gap-3">
-                    <span className="text-fg1 min-w-0 truncate text-xs">{deletionTitle(group)}</span>
-                    <span className="text-fg3 min-w-0 shrink-2 truncate text-xs">
-                      {file.groupFolder
-                        ? fileCount(group.count)
-                        : group.count === 1
-                          ? driveFileFolder(file.path)
-                          : null}
+                <Fragment key={group.groupId}>
+                  {file.here && !groups[index - 1]?.files[0]!.here ? <HereHeading /> : null}
+                  <div className="flex h-9 min-w-0 items-center gap-3 px-2">
+                    {file.groupFolder ? (
+                      <Folder className="text-fg2 size-3.5 shrink-0" aria-hidden />
+                    ) : (
+                      <FileTypeIcon name={file.path} size={14} />
+                    )}
+                    <span className="flex min-w-0 items-baseline gap-3">
+                      <span className="text-fg1 min-w-0 truncate text-xs">{deletionTitle(group)}</span>
+                      <span className="text-fg3 min-w-0 shrink-2 truncate text-xs">
+                        {file.groupFolder
+                          ? fileCount(group.count)
+                          : group.count === 1
+                            ? driveFileFolder(file.path)
+                            : null}
+                      </span>
                     </span>
-                  </span>
-                  <span className="text-fg3 ml-auto shrink-0 text-xs tabular-nums">{formatCompactAge(file.when)}</span>
-                  <Button
-                    variant="secondary"
-                    size="compact"
-                    loading={busy === group.groupId}
-                    disabled={!!busy}
-                    onClick={() => {
-                      setBusy(group.groupId);
-                      void undo(group.groupId).finally(() => setBusy(null));
-                    }}
-                  >
-                    Restore
-                  </Button>
-                </div>
+                    <span className="text-fg3 ml-auto shrink-0 text-xs tabular-nums">
+                      {formatCompactAge(file.when)}
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="compact"
+                      loading={busy === group.groupId}
+                      disabled={!!busy}
+                      onClick={() => {
+                        setBusy(group.groupId);
+                        void (
+                          file.here
+                            ? download(
+                                file.groupFolder
+                                  ? drive.downloadFolder({
+                                      id: entry.id,
+                                      folder: file.groupFolder,
+                                      groupId: group.groupId,
+                                    })
+                                  : drive.export({ versionId: file.versionId }),
+                              )
+                            : undo(group.groupId)
+                        ).finally(() => setBusy(null));
+                      }}
+                    >
+                      {file.here ? "Download" : "Restore"}
+                    </Button>
+                  </div>
+                </Fragment>
               );
             })}
             {data?.more ? (

@@ -10,7 +10,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { useInternalFeatureActive } from "../settings/internal-features";
 
-import { RetryRow, DriveList, PathHeader, type Actions } from "./drive-list";
+import { RetryRow, DriveList, PathHeader, download, type Actions } from "./drive-list";
 import { folderKey, refreshDrive, useDrives } from "./drive-data";
 import {
   answeredUploads,
@@ -198,13 +198,8 @@ function LocalDrives({
   handlers.current = {
     open: ({ id, path, file }, history) => go({ id, folder: file ? driveFileFolder(path) : path, file, history }),
     rename: ({ id, path, file }) => begin({ id, path, kind: file ? "file" : "folder", fileId: file?.fileId }),
-    download: async ({ id, path, file }) => {
-      const result = file
-        ? await drive.export({ fileId: file.fileId })
-        : await drive.downloadFolder({ id, folder: path });
-      if (!result.available) toast.error("Couldn’t download", { description: result.message });
-      else if (result.saved) toast("Downloaded " + driveFileName(result.saved));
-    },
+    download: ({ id, path, file }) =>
+      void download(file ? drive.export({ fileId: file.fileId }) : drive.downloadFolder({ id, folder: path })),
     remove: async ({ id, path, file }) => {
       const result = file ? await drive.delete({ files: [file] }) : await drive.deleteFolder({ id, folder: path });
       if (!result.available) {

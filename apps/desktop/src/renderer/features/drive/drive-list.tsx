@@ -10,12 +10,12 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
-import type { DriveEntry as Entry, DriveFile } from "../../platform/drive";
+import { drive, type DriveEntry as Entry, type DriveFile } from "../../platform/drive";
 import { Button, IconButton, ListRow } from "../../shared/ui/primitives";
 import { warmFolder } from "./drive-data";
 import { useDriveScroll } from "./drive-navigation";
 import { formatCompactAge } from "../agent/format-age";
-import { driveSize, fileCount } from "./drive-model";
+import { driveFileName, driveSize, fileCount } from "./drive-model";
 import { OfflineMark } from "./drive-cloud-state";
 import { BotAvatar } from "../bots/avatar/bot-avatar";
 import { RepositoryIcon } from "../repositories/repository-icon";
@@ -27,6 +27,7 @@ import {
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
+import { toast } from "../../shared/ui/primitives/elements";
 import { PanelHeader } from "../../shared/ui/primitives/panel-header";
 import { ProgressBar } from "../../shared/ui/primitives/progress-bar";
 import type { Project } from "../../state/projects-store";
@@ -87,6 +88,15 @@ export function DriveIcon({ entry }: { entry: DriveEntry }) {
   );
 }
 
+/** Over what was there before this Mac's drive was shared. */
+export function HereHeading() {
+  return <h3 className="text-fg3 text-3xxs m-0 flex h-7 items-center px-2 font-medium">Only on this Mac</h3>;
+}
+export async function download(request: ReturnType<typeof drive.export | typeof drive.downloadFolder>) {
+  const result = await request;
+  if (!result.available) toast.error("Couldn’t download", { description: result.message });
+  else if (result.saved) toast("Downloaded " + driveFileName(result.saved));
+}
 export function itemActions(item: Item, actions: Actions) {
   const fixed = item.file && /^(memory|agents)\.md$/i.test(item.path);
   return [
