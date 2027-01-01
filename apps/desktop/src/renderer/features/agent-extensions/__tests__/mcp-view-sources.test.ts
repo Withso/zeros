@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { cloudRequestTarget } from "../../../platform/bridge/cloud-runtime-wire";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
@@ -142,6 +142,8 @@ describe("row builders", () => {
   });
 
   it("name who added each server and when, from the control plane and zeros.db", () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 4, 12) });
+    onTestFinished(() => { vi.useRealTimers(); });
     const added = new Date(2026, 11, 2, 9).toISOString(), shared = new Date(2026, 11, 3, 9).toISOString();
     const rows = cloudRows([
       extension("a", "user", "mine", { createdAt: added, createdBy: { you: true, name: "Ada" } }),
