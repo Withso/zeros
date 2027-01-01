@@ -269,8 +269,9 @@ final class NewSessionProjectsTests: SessionCase {
         row(app, "Docs").tap()
         field.tap()
         field.typeText("a later edit")
-        let later = field.value as? String
-        XCTAssertEqual(later, "a later edit")
+        let complete = NSPredicate(format: "identifier == 'workspace-draft' AND value == %@", "a later edit")
+        XCTAssertTrue(app.descendants(matching: .any).matching(complete).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "a later edit")
         app.buttons["close-new-session"].tap()
         let start = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'")).firstMatch
         XCTAssertTrue(start.waitForExistence(timeout: 5))
@@ -291,7 +292,7 @@ final class NewSessionProjectsTests: SessionCase {
             format: "identifier == 'message-text' AND label == %@", "You said: Keep these words")).firstMatch
         XCTAssertTrue(sent.waitForExistence(timeout: 15))
         app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
-        XCTAssertEqual(write(app, words: "").value as? String, later)
+        XCTAssertEqual(write(app, words: "").value as? String, "a later edit")
         XCTAssertTrue(app.buttons["session-options"].label.contains("Docs"))
     }
 
