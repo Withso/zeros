@@ -1,5 +1,5 @@
 import { usageRoutes } from "./drive/usage.js";
-import { DriveRequest, DriveTickets } from "./drive/tickets.js";
+import { DriveRequest, DriveTickets, MacRequest } from "./drive/tickets.js";
 
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -502,8 +502,9 @@ export function createApp(
 
   if (tickets) app.post("/v1/drive/ticket", async c => {
     c.header("Cache-Control", "no-store");
-    const input = DriveRequest.safeParse(await c.req.json().catch(() => null));
+    const input = DriveRequest.or(MacRequest).safeParse(await c.req.json().catch(() => null));
     if (!input.success) throw new HttpError(400, "invalid_request", "Invalid Drive request");
+    if ("repositories" in input.data) return c.json(await tickets.repositories(c.get("user"), input.data));
     return c.json(await tickets.desktop(c.get("user"), input.data));
   });
 
