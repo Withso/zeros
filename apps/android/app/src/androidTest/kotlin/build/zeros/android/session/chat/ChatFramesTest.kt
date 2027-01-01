@@ -433,8 +433,8 @@ class ChatFramesTest {
 
     @Test
     fun theMenuOfAMessage() {
-        show(messages(*ChatSamples.FINISHED.dropLast(1).toTypedArray()).copy(canChange = true))
-        hold(300.dp, 431.dp)
+        show(messages(*ChatSamples.FINISHED.toTypedArray()).copy(canChange = true))
+        hold(300.dp, 378.dp)
         save("025", "Copy", "Select text", "Share", "Edit and send again")
         assertNarrow("Menu of the message")
     }
@@ -443,7 +443,7 @@ class ChatFramesTest {
     fun aMessageInTheFieldAgain() {
         keyboard = KEYBOARD
         words = ChatSamples.Q2.text
-        show(messages(*ChatSamples.FINISHED.dropLast(1).toTypedArray()).copy(changing = ChatSamples.Q2.id))
+        show(messages(*ChatSamples.FINISHED.toTypedArray()).copy(changing = ChatSamples.Q2.id))
         save("027", "Cycle:", "Editing your message", "All 51 tests pass.")
     }
 
