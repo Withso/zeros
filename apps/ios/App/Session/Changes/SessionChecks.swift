@@ -157,7 +157,7 @@ nonisolated struct CheckOutput: Sendable {
                         lower.contains("::error") || lower.contains(" failed") ||
                         lower.contains("process completed with exit code") && !lower.hasSuffix(" 0."))
         }
-        longest = lines.max { $0.text.utf8.count < $1.text.utf8.count }?.text ?? ""
+        longest = lines.lazy.map { (text: $0.text, count: $0.text.count) }.max { $0.count < $1.count }?.text ?? ""
     }
 }
 
@@ -218,6 +218,7 @@ private struct CheckLogView: View {
 private struct CheckLogLines: View {
     let output: CheckOutput
     @State private var position: ScrollPosition
+    @State private var overflow: CGFloat = 0
 
     init(output: CheckOutput, failed: Bool) {
         self.output = output
@@ -232,15 +233,15 @@ private struct CheckLogLines: View {
                 Text(verbatim: output.longest)
                     .fixedSize().hidden()
                     .padding(.horizontal, 16)
-                    .frame(minWidth: viewport.size.width, minHeight: viewport.size.height)
-                    .overlay { lines }
+                    .frame(minWidth: max(viewport.size.width, overflow), minHeight: viewport.size.height)
+                    .overlay { GeometryReader { area in lines(width: area.size.width) } }
             }
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }
         .boardFont(12.5, design: .monospaced, relativeTo: .footnote)
     }
 
-    private var lines: some View {
+    private func lines(width: CGFloat) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(output.lines.indices, id: \.self) { index in
@@ -248,10 +249,15 @@ private struct CheckLogLines: View {
                     Text(verbatim: row.text.isEmpty ? " " : row.text)
                         .lineLimit(1).fixedSize()
                         .foregroundStyle(row.error ? ZerosColor.deletionText : ZerosColor.ink)
+                        .padding(.horizontal, 16)
+                        // Tabs and fallback glyphs can make a shorter line wider. Only grow
+                        // for an overflowing fixed-size row, whose width is independent of ours.
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured in
+                            if measured > width, measured > overflow { overflow = measured }
+                        }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.topLeading, for: .alignment)

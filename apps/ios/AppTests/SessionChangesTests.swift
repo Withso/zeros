@@ -292,6 +292,13 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(ActivityDate.label(6_100_000, now: now, comment: true) == "1h ago")
     }
 
+    @Test func checkLogWidthIncludesTheLongerMonospacedLine() {
+        let accented = String(repeating: "é", count: 100)
+        let wider = String(repeating: "x", count: 150)
+        let output = CheckOutput(accented + "\n" + wider)
+        #expect(output.longest == wider)
+    }
+
     @Test func logsOnlyOpenForActionsAndDropTheTimestamp() throws {
         let checks: CloudPullRequestChecks = try value(["checks": [
             ["name": "External", "checkRunId": 8], ["name": "Missing", "rerunnable": true],
