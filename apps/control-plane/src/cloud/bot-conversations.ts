@@ -503,7 +503,8 @@ export class CloudBotConversations {
           throw new HttpError(409, "bot_recovery_unavailable", "This machine cannot be recovered in its current state.");
         if (parent.recovery === "replace" && !initial) return { replace: true };
       }
-      if (action === "recover" && wake && parent) {
+      const retrying = action === "recover" && wake && parent;
+      if (retrying) {
         await this.retryDelivery(tx, bot, user, parent, wake.id, retryChoice, parent.recovery === "replace" ? initial : undefined);
       } else if (parent && parent.state !== "deleted" && parent.state !== "deleting") {
         if (turn?.epoch && busy(turn) && ["stop", "archive", "delete", "recover"].includes(action))
@@ -539,8 +540,11 @@ export class CloudBotConversations {
         WHERE bot_id=$1 AND editing AND message IS NOT NULL`, [id]);
       const next = action === "archive" ? "archived" : action === "pause" || action === "restore" && state.restore_paused ? "paused"
         : action === "stop" ? life : "active";
-      await tx.query(`UPDATE cloud_v2_bots SET lifecycle=$2,restore_paused=$3,advance_after=NULL,
-        revision=revision+1,updated_at=clock_timestamp() WHERE id=$1`, [id, next, action === "archive" && life === "paused"]);
+      // A retried message arms the waiting queue for its own completed answer.
+      // Every other action leaves the queue to the owner.
+      await tx.query(`UPDATE cloud_v2_bots SET lifecycle=$2,restore_paused=$3,advance_after=CASE WHEN EXISTS
+        (SELECT 1 FROM cloud_v2_bot_queue WHERE bot_id=$1 AND message IS NOT NULL) THEN $4::uuid END,
+        revision=revision+1,updated_at=clock_timestamp() WHERE id=$1`, [id, next, action === "archive" && life === "paused", retrying ? wake.id : null]);
       return { ok: true };
     });
     if ((await commit()).replace) {
