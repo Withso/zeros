@@ -3,8 +3,9 @@ import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
+  mkdtempSync, realpathSync,
   readFileSync,
+  readdirSync,
   writeFileSync,
   renameSync,
   rmSync,
@@ -34,7 +35,7 @@ const write = (path: string, value: string) => {
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
 const open = (path: string) => driveFolders()!.open(null, path);
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "drive-folders-"));
+  root = realpathSync(mkdtempSync(join(tmpdir(), "drive-folders-")));
   setStateRootForTesting(join(root, "data"));
   mkdirSync(join(root, "data/.appdata"), { recursive: true });
   setDrivePlatform("darwin");
@@ -600,4 +601,88 @@ it.each(["same", "different", "interleaved", "unterminated", "terminated"])("kee
   expect(one).toMatchObject([{ before, after: first.id }]);
   expect(await handleDrive("drive.undoChange", { ...one[0] }, true)).toMatchObject({ available: true });
   expect(String(await store.read(store.byPath(drive, "log.md")!.id))).toBe(start ? "start\nsecond\n" : "second\n");
+});
+
+it("opens and excludes the Drive when a parent of the checkout is a link", async () => {
+  const parent = join(root, "real");
+  mkdirSync(parent);
+  symlinkSync(parent, join(root, "alias"), "dir");
+  const repoRoot = join(root, "alias", "checkout");
+  mkdirSync(repoRoot);
+  git(repoRoot, "init", "-q");
+  upsertRepoByRoot({ repoRoot, originUrl: "https://github.com/org/one" });
+  write(note(folder(repoRoot)), "from alias");
+  await open(repoRoot);
+  expect(existsSync(join(folder(repoRoot), ".zeros-drive"))).toBe(true);
+  await open(b);
+  expect(text(note(folder(b)))).toBe("from alias");
+  expect(git(repoRoot, "check-ignore", ".context/drive/note").trim()).toBe(".context/drive/note");
+});
+
+it("does not follow a linked .context", async () => {
+  symlinkSync(b, join(a, ".context"), "dir");
+  await open(a);
+  expect(existsSync(join(b, "drive"))).toBe(false);
+});
+
+it.each(["Finder", "agent"])("keeps a case-only rename from %s and the same history everywhere", async (source) => {
+  const old = "readme.md",
+    next = "README.md";
+  write(join(folder(a), old), "first");
+  await open(a);
+  write(join(folder(a), old), "second");
+  await open(a);
+  await open(b);
+  const id = text(join(folder(a), ".zeros-drive")).trim(),
+    store = openDriveStore()!;
+  const file = store.byPath(id, old)!;
+  const history = store.history(file.file_id);
+  expect(history).toHaveLength(2);
+  const dir = source === "Finder" ? finder : folder(b);
+  renameSync(join(dir, old), join(dir, next));
+  if (source === "Finder") await driveFolders()!.poll();
+  else await driveFolders()!.open(null, b, { end: true });
+  for (let i = 0; i < 2; i++) {
+    await open(a);
+    await open(b);
+    await driveFolders()!.poll();
+  }
+  expect(store.byPath(id, next)).toMatchObject({ file_id: file.file_id, path: next });
+  expect(store.history(file.file_id)).toEqual(history);
+  for (const place of [finder, folder(a), folder(b)]) {
+    expect(readdirSync(place)).toContain(next);
+    expect(readdirSync(place)).not.toContain(old);
+    expect(text(join(place, next))).toBe("second");
+  }
+});
+
+it("leaves both spellings untouched on a case-sensitive disk", async ({ skip }) => {
+  const first = join(folder(a), "readme.md"),
+    other = join(folder(a), "README.md");
+  write(first, "first");
+  if (existsSync(other)) return skip();
+  await open(a);
+  write(other, "different");
+  await open(a);
+  await open(a);
+  expect(text(first)).toBe("first");
+  expect(text(other)).toBe("different");
+  expect(text(join(finder, "readme.md"))).toBe("first");
+});
+
+it("keeps the edit that accompanies a case-only rename", async () => {
+  write(join(folder(a), "notes/plan.md"), "before");
+  await open(a);
+  await open(b);
+  const store = openDriveStore()!,
+    id = text(join(folder(a), ".zeros-drive")).trim();
+  const original = store.byPath(id, "notes/plan.md")!;
+  renameSync(join(folder(b), "notes/plan.md"), join(folder(b), "notes/Plan.md"));
+  write(join(folder(b), "notes/Plan.md"), "after");
+  await driveFolders()!.open(null, b, { end: true });
+  await open(a);
+  expect(store.byPath(id, "notes/Plan.md")).toMatchObject({ file_id: original.file_id, path: "notes/Plan.md" });
+  expect(store.history(original.file_id)).toHaveLength(2);
+  expect(text(join(folder(a), "notes/Plan.md"))).toBe("after");
+  expect(text(join(finder, "notes/Plan.md"))).toBe("after");
 });
