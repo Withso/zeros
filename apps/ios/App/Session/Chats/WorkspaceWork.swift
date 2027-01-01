@@ -78,7 +78,7 @@ final class WorkspaceWork {
         closed = chat
         AccessibilityNotification.Announcement(SessionNotices.closed(chat) {}.spoken).post()
         forgetting = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            do { try await Task.sleep(for: SessionNotice.duration(.seconds(6))) } catch { return }
             if self?.closed == chat { self?.closed = nil }
         }
     }

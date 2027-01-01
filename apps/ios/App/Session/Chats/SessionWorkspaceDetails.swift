@@ -183,7 +183,7 @@ private struct SessionBranchRow: View {
         .accessibilityHint("Copies the branch’s name")
         .task(id: copied) {
             guard copied > 0 else { return }
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            do { try await Task.sleep(for: SessionNotice.duration(.seconds(2))) } catch { return }
             copied = 0
         }
     }

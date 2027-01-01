@@ -487,9 +487,11 @@ final class SessionComposerTests: SessionUploadCase {
         let before = tiles(app).count
         app.buttons["Remove Screenshot"].tap()
         waitFor("it is gone") { tiles(app).count == before - 1 }
-        XCTAssertTrue(app.staticTexts["Removed"].waitForExistence(timeout: 3) || app.buttons["Undo"].exists)
+        let undo = app.buttons["Undo"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Removed"].exists)
         shoot(app, "composer-42-taken-away")
-        app.buttons["Undo"].tap()
+        undo.tap()
         waitFor("it is back") { tiles(app).count == before && tile(app, "Screenshot").exists }
         shoot(app, "composer-42-back")
     }

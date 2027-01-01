@@ -3,12 +3,21 @@ import XCTest
 /// What every test of the session screens starts from: the app opened in a `SessionSample`, and pictures named after
 /// the approved frame they should match, such as `session-45-question` or `composer-34-photo`.
 class SessionCase: XCTestCase {
-    @MainActor func launch(_ sample: String = "finished", _ arguments: [String] = []) -> XCUIApplication {
+    @MainActor func launch(_ sample: String = "finished", _ arguments: [String] = [], realNoticeTiming: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-session-sample", sample] + arguments
-        app.launchForTest()
+        app.launchForTest(realNoticeTiming: realNoticeTiming)
         XCTAssertTrue(app.buttons["More"].firstMatch.waitForExistence(timeout: 15), "The sample’s chat didn’t open")
         return app
+    }
+
+    /// Observe the two-second tick during the tap, before XCTest finishes waiting for the app to idle.
+    @MainActor func checkCopy(_ button: XCUIElement, label: String, line: UInt = #line) {
+        XCTAssertEqual(button.label, label, line: line)
+        expectation(for: NSPredicate(format: "label == %@", "Copied"), evaluatedWith: button)
+        DispatchQueue.main.async { button.tap() }
+        waitForExpectations(timeout: 10)
+        XCTAssertTrue(button.wait(for: \.label, toEqual: label, timeout: 5), "The tick stayed", line: line)
     }
 
     @MainActor func openDetailsMenu(_ app: XCUIApplication) {

@@ -301,5 +301,6 @@ final class SessionChatsTests: SessionCase {
         undo.tap()
         expectation(for: NSPredicate(format: "value CONTAINS %@", "Snapshots on both"), evaluatedWith: title(app))
         waitForExpectations(timeout: 5)
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 5))
     }
 }

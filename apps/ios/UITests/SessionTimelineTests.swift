@@ -502,16 +502,14 @@ final class SessionTimelineTests: SessionCase {
     }
 
     @MainActor func testAnAnswerIsCopiedAndItsButtonsAreLargeEnough() {
-        let app = launch("answer-24")
+        let app = launch("answer-24", realNoticeTiming: true)
         let copy = app.buttons["copy-answer"], share = app.buttons["share-answer"]
         wait(copy, "The answer can’t be copied")
         for button in [copy, share] {
             XCTAssertGreaterThanOrEqual(button.frame.width, 43.9)
             XCTAssertGreaterThanOrEqual(button.frame.height, 43.9)
         }
-        copy.tap()
-        XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 2), "Nothing says that it was copied")
-        XCTAssertTrue(app.buttons["Copy answer"].waitForExistence(timeout: 5), "The tick stayed")
+        checkCopy(copy, label: "Copy answer")
     }
 
     @MainActor private func answerMenu() -> XCUIApplication {

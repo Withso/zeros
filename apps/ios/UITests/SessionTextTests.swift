@@ -48,13 +48,11 @@ final class SessionTextTests: SessionCase {
     }
 
     @MainActor func testCodeIsCopied() {
-        let app = launch("code-16")
-        let copy = app.buttons["Copy code"].firstMatch
+        let app = launch("code-16", realNoticeTiming: true)
+        let copy = app.buttons["copy-code"].firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 10))
         shoot(app, "session-16-code-and-table")
-        copy.tap()
-        XCTAssertTrue(app.buttons["Copied"].firstMatch.waitForExistence(timeout: 2))
-        XCTAssertTrue(app.buttons["Copy code"].firstMatch.waitForExistence(timeout: 5))
+        checkCopy(copy, label: "Copy code")
     }
 
     @MainActor func testWideTableOpens() {

@@ -17,6 +17,16 @@ struct SessionNotice: Identifiable {
     var action: Action?
 
     var spoken: String { words + name + after }
+
+    static func duration(_ usual: Duration) -> Duration {
+        #if DEBUG
+        // A test can keep short notices on screen without shortening an explicit Undo or retry window.
+        if let seconds = ProcessInfo.processInfo.environment["UI_TEST_NOTICE_SECONDS"].flatMap(Int.init) {
+            return max(usual, .seconds(seconds))
+        }
+        #endif
+        return usual
+    }
 }
 
 /// The place under the title. It takes no room while there is nothing to say.

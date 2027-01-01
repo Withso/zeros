@@ -16,6 +16,8 @@ final class SessionChangeCountTests: SessionCase {
             workspace.tap()
             let title = app.buttons["session-title"].firstMatch
             XCTAssertTrue(title.waitForExistence(timeout: 10))
+            XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            waitUntilStill(title)
             title.tap()
             let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Planning session'")).firstMatch
             XCTAssertTrue(chat.waitForExistence(timeout: 5))
