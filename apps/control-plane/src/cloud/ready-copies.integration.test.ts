@@ -2521,7 +2521,7 @@ d("cloud v2 ready copies", () => {
     expect(await setupForCurrentSandbox(restoring.id)).toEqual({ setup: "pnpm install" });
 
     await stageCheckpoint(shared.id, sandboxes[0]!);
-    expect(await setupForCurrentSandbox()).toEqual({});
+    expect(await setupForCurrentSandbox()).toEqual({ setup: "pnpm install", builtCommit: "c".repeat(40) });
     const attempt = randomUUID();
     const restore = await store.beginRestore(shared.id, sandboxes[0]!, { attempt, name: "fixture-restore", env: {} });
     expect(restore).toMatchObject({ attempt });
@@ -2539,7 +2539,7 @@ d("cloud v2 ready copies", () => {
     for (const sandbox of sandboxes) expect(boat.machine(sandbox)!.state).toBe("running");
   });
 
-  it("runs the setup in a workspace made while the build is running, and not in one made from the finished build", async () => {
+  it("runs the setup in a workspace made while the build is running, and sends the build's commit to one made from the finished build", async () => {
     await liveBase();
     const store = new CloudV2Store(pool), base = (await copies.base(org))!;
     const make = async () => {
@@ -2560,7 +2560,7 @@ d("cloud v2 ready copies", () => {
     await pool.query("UPDATE cloud_v2_ready_copies SET started_at=NULL WHERE project_id=$1", [zeros]);
     await copyBuilder().tick();
     const after = await make();
-    expect(await firstSetup(after.made.id, (after.outcome as { sandboxId: string }).sandboxId)).toEqual({});
+    expect(await firstSetup(after.made.id, (after.outcome as { sandboxId: string }).sandboxId)).toEqual({ setup: "pnpm install", builtCommit: "c".repeat(40) });
   });
 
   it("stores a workspace of several repositories: each in its folder, every source bound, and only the project's set", async () => {
@@ -2647,7 +2647,7 @@ d("cloud v2 ready copies", () => {
     expect(await withSystemTx(pool, tx => workerRepositories(tx, { ...single, projectId: undefined, checkoutFolder: undefined }, { forked: false }))).toEqual({});
   });
 
-  it("keeps setup for empty repositories of a ready-copy fork and skips setup already run by the build", async () => {
+  it("keeps setup for empty repositories of a ready-copy fork and names the build of those it already ran for", async () => {
     const repositories = [
       { repository: "withso/api", setup: "make api" },
       { repository: "withso/web", setup: "make web" },
@@ -2684,7 +2684,9 @@ d("cloud v2 ready copies", () => {
     expect(await copies.isForkSandbox(current)).toBe(true);
     const config = await withSystemTx(pool, tx => workerRepositories(tx, current, { forked: true }));
     expect(config.firstSetup).toEqual({ setup: "make api" });
-    expect(config.repositories?.map(repository => repository.setup)).toEqual(["make api", undefined, "make docs"]);
+    // What the build ran already comes only with the build's commit, for code that is newer.
+    expect(config.repositories?.map(({ setup, builtCommit }) => [setup, builtCommit]))
+      .toEqual([["make api", undefined], ["make web", "c".repeat(40)], ["make docs", undefined]]);
     const prs = new CloudGithubPrStore(pool), token = await store.rotateWorkerToken(made.id), boot = randomUUID();
     await store.acceptWorkerHello(token, boot);
     await prs.checkout(token, boot, { sequence: 1, branch, baseBranch: "main", headSha: null });

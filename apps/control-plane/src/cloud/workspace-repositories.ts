@@ -1,4 +1,4 @@
-import { RepositoryBehaviorSchema, type RepositoryBehavior } from "./contract.js";
+import { RepositoryBehaviorSchema, type CloudV2ControlFrame, type RepositoryBehavior } from "./contract.js";
 // A project workspace's repositories as its worker is configured with them.
 import type pg from "pg";
 import { withSystemTx, type Tx } from "../db.js";
@@ -8,7 +8,7 @@ import { CLOUD_V2_HOME_PATH, workspaceCheckoutPath } from "./workspace-layout.js
 export type WorkerRepositoryConfig = {
   repository: string; checkoutPath: string; branch: string; baseBranch: string; baseCommit?: string;
   github?: { repositoryId: string; repository: string; previousRepositories: string[] };
-  setup?: string; setupScript?: string; behavior?: RepositoryBehavior;
+  setup?: string; setupScript?: string; builtCommit?: string; behavior?: RepositoryBehavior;
 };
 type Row = { position: number; repository: string; repository_id: string | null; folder: string | null; branch: string; base_branch: string;
   base_commit: string | null; setup: string | null; setup_script: string | null;
@@ -17,20 +17,22 @@ type Row = { position: number; repository: string; repository_id: string | null;
 /** One planned submodule as the worker gets it (workspace-submodules-v1). */
 export type WorkerSubmodule = { position: number; path: string; repository: string; commit: string; gitDir: string; public?: true };
 
-/** Each repository's checkout, branch, GitHub identity and setup. A ready-copy
- * fork needs setup only for repositories the build found empty. */
+/** Each repository's checkout, branch, GitHub identity and setup. In a ready-copy fork the build already ran it, but for
+ * repositories it found empty: there it comes with the build's commit, for code that is newer. */
 export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, options: { forked: boolean }):
-  Promise<{ root?: string; repositories?: WorkerRepositoryConfig[]; firstSetup?: { setup?: string; setupScript?: string }; submodules?: WorkerSubmodule[] }> {
+  Promise<{ root?: string; repositories?: WorkerRepositoryConfig[]; firstSetup?: Pick<WorkerRepositoryConfig, "setup" | "setupScript" | "builtCommit">; submodules?: WorkerSubmodule[] }> {
   if (!workspace.checkoutFolder) return {};
   // The submodules ride in this same statement: a workspace's hello costs no more for them (and a workspace with
   // none costs nothing at all). Removed projects leave their setup on the workspace checkout rows.
-  type SetupRow = Row & { empty_in_copy: boolean; behavior?: unknown };
+  type SetupRow = Row & { empty_in_copy: boolean; built_commit: string | null; behavior?: unknown };
   const { rows } = await tx.query<SetupRow>(`SELECT r.position, r.repository, coalesce(r.repository_id, s.repository_id)::text AS repository_id, r.folder,
       (b.settings - 'run') AS behavior, r.branch, r.base_branch, r.base_commit, coalesce(p.setup, r.setup) AS setup, coalesce(p.setup_script, r.setup_script) AS setup_script,
       coalesce(coalesce(r.repository_id, s.repository_id)::text=ANY(restored.ready_copy_restore_empty_repository_ids), false)
       OR EXISTS (SELECT 1 FROM jsonb_array_elements(c.result) AS built(entry)
         WHERE built.entry->>'repositoryId'=coalesce(r.repository_id, s.repository_id)::text
           AND built.entry->'commit'='null'::jsonb) AS empty_in_copy,
+      (SELECT built.entry->>'commit' FROM jsonb_array_elements(c.result) AS built(entry)
+        WHERE built.entry->>'repositoryId'=coalesce(r.repository_id, s.repository_id)::text LIMIT 1) AS built_commit,
       (SELECT jsonb_agg(jsonb_build_object('path', m.path, 'repository', m.repository, 'commit', m.commit, 'gitDir', m.git_dir, 'public', m.public)
           ORDER BY char_length(m.git_dir), m.path)
         FROM cloud_v2_workspace_submodules m WHERE m.workspace_id=r.workspace_id AND m.position=r.position AND m.status='fetch') AS submodules
@@ -42,8 +44,11 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
     LEFT JOIN cloud_v2_ready_copies c ON c.id=f.copy_id
     LEFT JOIN cloud_v2_workspaces restored ON restored.id=r.workspace_id AND restored.ready_copy_restore_sandbox_id=$3
     WHERE r.workspace_id=$1 ORDER BY r.position`, [workspace.id, workspace.projectId ?? null, options.forked ? workspace.boatSandboxId ?? null : null, workspace.organizationId]);
-  const setupOf = (row: SetupRow) => options.forked && !row.empty_in_copy ? {}
-    : { ...(row.setup ? { setup: row.setup } : {}), ...(row.setup_script ? { setupScript: row.setup_script } : {}) };
+  const setupOf = (row: SetupRow) => {
+    const setup = { ...(row.setup ? { setup: row.setup } : {}), ...(row.setup_script ? { setupScript: row.setup_script } : {}) };
+    if (!options.forked || row.empty_in_copy) return setup;
+    return (row.setup || row.setup_script) && /^[0-9a-f]{40}$/.test(row.built_commit ?? "") ? { ...setup, builtCommit: row.built_commit! } : {};
+  };
   const planned: WorkerSubmodule[] = rows.flatMap(row => (row.submodules ?? []).slice(0, 32).map(({ public: isPublic, ...entry }) =>
     ({ position: row.position, ...entry, ...(isPublic ? { public: true as const } : {}) })));
   const submodules = planned.length ? { submodules: planned } : {};
@@ -62,6 +67,16 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
       ...setupOf(row), ...(row.behavior ? { behavior: RepositoryBehaviorSchema.parse(row.behavior) } : {}),
     })),
   };
+}
+
+type WorkerWorkspace = Extract<CloudV2ControlFrame, { t: "config" }>["workspace"];
+/** For a worker without setup-newer-code-v1: it would run a build's setup at once, and refuse the commit beside it. */
+export function withoutNewerCodeSetup(workspace: WorkerWorkspace): WorkerWorkspace {
+  const plain = <T extends { setup?: string | undefined; setupScript?: string | undefined; builtCommit?: string | undefined }>(entry: T): T => {
+    const { setup: _setup, setupScript: _setupScript, builtCommit, ...rest } = entry;
+    return builtCommit === undefined ? entry : rest as T;
+  };
+  return { ...plain(workspace), ...(workspace.repositories ? { repositories: workspace.repositories.map(plain) } : {}) };
 }
 
 /** The repositories after the first, as the direct clone path prepares them:

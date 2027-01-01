@@ -42,6 +42,7 @@ import { checkoutFailureOf, cloneMissingCheckout, fixtureGitEnvironment, prepare
 import { fetchPlannedSubmodules } from "./workspace/submodules";
 import { setupNotice, setupOutput, setupDetails } from "./workspace/setup-notices";
 import { WorkspaceSetup, type SetupRunner } from "./workspace/setup";
+import { untilRealDisk } from "./resources/real-disk";
 import { NotifyUserService } from "./notify-user/service";
 import { SyncService } from "./workspace/sync-service";
 import { SyncBudget } from "./workspace/sync-budget";
@@ -129,6 +130,8 @@ interface WorkerOptions {
   /** A repository after the first that is not on disk: cloned before its branch is prepared. */
   cloneCheckout?: (workspace: WorkerConfig["workspace"], repository: string, gitEnvironment: NodeJS.ProcessEnv) => Promise<boolean>;
   setupRunner?: SetupRunner;
+  /** Waits for the machine's real disk before the setup for newer code (tests replace it). */
+  realDisk?: typeof untilRealDisk;
   gitAskpassPath?: string;
   githubFetch?: typeof fetch;
   /** Waits before each retry of a created PR's report (tests shorten them). */
@@ -336,6 +339,10 @@ export class CloudWorker {
   private planReviewAvailable = false;
   private environmentVersion?: string;
   private readonly environmentLifetime = new AbortController();
+  private realDisk?: Promise<void>;
+  /** One wait for the whole workspace, so that several repositories together never wait longer. */
+  private readonly homeOnRealDisk = (): Promise<void> => this.realDisk ??= (this.options.realDisk ?? untilRealDisk)(this.options.homeDirectory ?? homedir(),
+    { signal: this.environmentLifetime.signal, log: line => this.options.log?.(line) });
   private readonly environmentUpdates = new Map<string, string>();
   private readonly environmentFileRetries = new Map<string, string>();
   private environmentReloadEnabled = false;
@@ -1010,8 +1017,8 @@ export class CloudWorker {
         throw new Error("Bot parent requires private delivery.");
       received = { ...received, api: undefined, mcpServers: [], codeReview: undefined, localCommands: undefined,
         notifyUser: undefined, environment: undefined, environmentReload: undefined,
-        workspace: { ...received.workspace, setup: undefined, setupScript: undefined, behavior: undefined,
-          repositories: received.workspace.repositories?.map(repo => ({ ...repo, setup: undefined, setupScript: undefined, behavior: undefined, environment: undefined })) } };
+        workspace: { ...received.workspace, setup: undefined, setupScript: undefined, builtCommit: undefined, behavior: undefined,
+          repositories: received.workspace.repositories?.map(repo => ({ ...repo, setup: undefined, setupScript: undefined, builtCommit: undefined, behavior: undefined, environment: undefined })) } };
     }
     // Activated: a global personal environment never applies (each lease brings its person's); one is ignored, not seeded.
     const config: WorkerConfig = received.actingUser === 1 && received.environment ? (({ environment: _ignored, ...rest }) => rest)(received) : received;
@@ -1483,6 +1490,7 @@ export class CloudWorker {
         ...(!this.acting ? { startRun: async () => { await this.startRepositoryRun(workspace!); },
           startRunOnCreate: () => this.startRunOnCreate(workspace!) } : {}),
         runner: this.options.setupRunner, activity: () => { void this.reportIdle(); }, onStorageError: () => this.options.onError?.("storage"),
+        homeOnRealDisk: this.homeOnRealDisk,
         ...(this.options.transport.reportSetup ? { report: (status: CloudV2SetupStatus) => this.options.transport.reportSetup!(status) } : {}),
         beforeRun: async () => {
           if (refresh?.mayFastForward) await refreshing;
@@ -1527,18 +1535,27 @@ export class CloudWorker {
       void setup?.reportCurrent();
       for (const entry of repositories.values()) void entry.setup?.reportCurrent();
       if (!config.botParent && !this.options.runtimeResume) {
-        for (const entry of repositories.values()) entry.setup?.planStart(entry.createdBranch || restored);
+        if (!restored) setup!.planForNewerCode(this.initialSetupNeeded, refresh?.mayFastForward ? refreshing : undefined);
+        for (const entry of repositories.values()) {
+          entry.setup?.planStart(entry.createdBranch || restored);
+          if (!restored) entry.setup?.planForNewerCode(entry.createdBranch, entry.refresh?.mayFastForward ? entry.refresh.start() : undefined);
+        }
         asStarter(() => setup!.start(this.initialSetupNeeded || restored));
       }
       // Each other repository's setup runs in its own folder after the first's, one at a time.
       for (const entry of repositories.values()) entry.refresh?.start().catch(() => {});
       const startupSetup = config.botParent || this.options.runtimeResume ? undefined : asStarter(async () => {
-        await this.resumeRepositorySetup(setup);
-        await setup!.startupDone();
-        for (const entry of repositories.values()) {
-          entry.setup?.start(entry.createdBranch || restored);
-          await this.resumeRepositorySetup(entry.setup);
-          await entry.setup?.startupDone();
+        try {
+          await this.resumeRepositorySetup(setup);
+          await setup!.startupDone();
+          for (const entry of repositories.values()) {
+            entry.setup?.start(entry.createdBranch || restored);
+            await this.resumeRepositorySetup(entry.setup);
+            await entry.setup?.startupDone();
+          }
+        } finally {
+          // After everything that starts at once: these wait for the real disk, and each can take long.
+          for (const each of setups()) await each.runForNewerCode();
         }
       });
       if (holdTurns && config.botParent) await releaseRecoveryTurnHold(this.options.directory);
@@ -1847,6 +1864,7 @@ export class CloudWorker {
           // Its own status, under its name; the first repository's stays the workspace's.
           ...(reportRepositorySetup ? { report: (status: CloudV2SetupStatus) => reportRepositorySetup(entry.repository, status) } : {}),
           runner: this.options.setupRunner, activity: () => { void this.reportIdle(); }, onStorageError: () => this.options.onError?.("storage"),
+          homeOnRealDisk: this.homeOnRealDisk,
           beforeRun: async () => { await runtime.refresh?.touch(); } });
       } catch {
         // Unavailable on its own; the workspace and the other repositories keep working. A closed line, never a path.

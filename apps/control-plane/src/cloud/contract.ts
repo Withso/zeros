@@ -74,6 +74,9 @@ export const WORKSPACE_REPOSITORIES_FEATURE = "workspace-repositories-v1";
 /** "Fetch submodules" on a project repository: config.workspace.submodules, each fetched into its checkout read-only, and
  * a submodule's repository on GitHub token requests. */
 export const WORKSPACE_SUBMODULES_FEATURE = "workspace-submodules-v1";
+/** config.workspace's (and each repository's) builtCommit: the setup beside it already ran in the build of that commit, and
+ * runs once more in a new workspace whose code is newer. A worker without it gets neither. */
+export const SETUP_NEWER_CODE_FEATURE = "setup-newer-code-v1";
 /** config.workspace.sourceExisting: the worker checks out an existing GitHub branch under its own name, tracking it. */
 export const CHECKOUT_SOURCE_FEATURE = "checkout-source-v1";
 export const DEV_FIXTURE_GIT_FEATURE = "dev-fixture-git-v1";
@@ -379,6 +382,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       /** Delivered only with workspace-setup-v1; runs once after a new checkout. */
       setup: z.string().max(8000).optional(),
       setupScript: RepositorySetupPathSchema.optional(),
+      /** Delivered only with setup-newer-code-v1. */
+      builtCommit: z.string().regex(/^[0-9a-f]{40}$/).optional(),
       behavior: RepositoryBehaviorSchema.optional(),
       /** workspace-repositories-v1, a workspace of several repositories: the project folder, where agents and
        * terminals start and every workspace path is relative to. Absent: the checkout is the root. */
@@ -396,6 +401,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
         baseCommit: z.string().regex(/^[0-9a-f]{40}$/).optional(),
         setup: z.string().max(8000).optional(),
         setupScript: RepositorySetupPathSchema.optional(),
+        builtCommit: z.string().regex(/^[0-9a-f]{40}$/).optional(),
       behavior: RepositoryBehaviorSchema.optional(),
         /** Creator path: this repository's own pinned environment, seeded into its checkout. */
         environment: CloudWorkspaceEnvironmentSchema.optional(),

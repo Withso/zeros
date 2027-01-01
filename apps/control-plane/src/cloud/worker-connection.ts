@@ -1,7 +1,7 @@
 import { DRIVE_FEATURE } from "./drive-config.js";
 import { ENVIRONMENT_RELOAD_FEATURE } from "./environment-contract.js";
 import WebSocket from "ws";
-import { AGENT_HANDOVERS_WORKER_FEATURE, CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL, CHECKOUT_SOURCE_FEATURE, DEV_FIXTURE_GIT_FEATURE, DIRECT_GITHUB_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE, MCP_TOOL_ACCOUNT_WORKER_FEATURE } from "./contract.js";
+import { AGENT_HANDOVERS_WORKER_FEATURE, CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL, CHECKOUT_SOURCE_FEATURE, SETUP_NEWER_CODE_FEATURE, DEV_FIXTURE_GIT_FEATURE, DIRECT_GITHUB_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE, MCP_TOOL_ACCOUNT_WORKER_FEATURE } from "./contract.js";
 import { QUIET_REPORT_FEATURE } from "./machine-activity.js";
 import type { CloudV2Workspace } from "./store.js";
 
@@ -50,6 +50,7 @@ export const workerSupportsHistoryDigests = (socket: WebSocket): boolean => peer
 export const workerSupportsHistoryBatch = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("history-batch-v1") ?? false;
 export const workerSupportsCutRevision = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("cut-revision-v1") ?? false;
 export const workerSupportsMergePreview = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("merge-preview-v1") ?? false;
+export const workerSupportsSetupNewerCode = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(SETUP_NEWER_CODE_FEATURE) ?? false;
 export const workerSupportsSetupRerun = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("setup-rerun-v1") ?? false;
 export const workerSupportsLiveWaiting = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("live-waiting-v1") ?? false;
 export const workerSupportsContextCompact = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("context-compact-v1") ?? false;
