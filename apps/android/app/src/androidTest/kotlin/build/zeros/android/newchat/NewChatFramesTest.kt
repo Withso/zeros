@@ -236,6 +236,11 @@ class NewChatFramesTest : AboveFlow() {
         openLoaderChat(expired = true)
         waitFor(hasText("This chat can’t go on"))
         compose.onNodeWithText("New chat").assertIsDisplayed()
+        for (label in listOf("Copy", "Share")) {
+            val button = hasContentDescription(label)
+            waitFor(button)
+            compose.onNode(button).assertIsDisplayed()
+        }
     }
 
     @Test

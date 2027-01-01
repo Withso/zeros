@@ -12,6 +12,8 @@ final class SessionField {
     /// You tapped the field over the panel, and the keyboard isn't there yet.
     private(set) var waitsForKeyboard = false
     @ObservationIgnored var hasKeyboard = false { didSet { if hasKeyboard { waitsForKeyboard = false } } }
+    /// The editor that took this chat's keyboard. The compact field may remove it as focus changes.
+    @ObservationIgnored weak var editor: UITextView?
     /// The field reaches from the title to the keyboard.
     var isFull = false
     /// The words fill the field as high as it gets by itself.

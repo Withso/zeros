@@ -87,6 +87,9 @@ class ChatsAppTest {
     /** All of the bar's title is one element for a screen reader. */
     private fun waitForChat(name: String) = app.waitUntil { compose.onNodeWithText("zeros · $name").isDisplayed() }
 
+    private fun waitForUnnamedChat() =
+        app.waitUntil { compose.onNode(hasText(workspace.name) and hasText("zeros")).isDisplayed() }
+
     private fun text(text: String): SemanticsNodeInteraction = compose.onNodeWithText(text)
 
     private fun isThere(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
@@ -472,7 +475,7 @@ class ChatsAppTest {
         listOf(snapshots, easing, note).forEach { it.isArchived = true }
         open()
         tapMore("Close chat")
-        waitForChat("New chat")
+        waitForUnnamedChat()
         app.waitUntil { rows.isArchived }
         undo().performClick()
         waitForChat(rows.title)
@@ -620,14 +623,14 @@ class ChatsAppTest {
         open()
         compose.onNode(hasSetTextAction()).performTextInput("/clear")
         compose.onNodeWithContentDescription("Send").performClick()
-        waitForChat("New chat")
+        waitForUnnamedChat()
         compose.onNode(hasSetTextAction()).performTextInput("Look at the loader")
         val unsent = app.drafts.unsent
         app.waitUntil { unsent.value.any() }
         tapMore("Close chat")
         waitForChat(rows.title)
         undo().performClick()
-        waitForChat("New chat")
+        waitForUnnamedChat()
         waitFor("Look at the loader")
         tapMore("Close chat")
         waitForChat(rows.title)
@@ -668,7 +671,7 @@ class ChatsAppTest {
         enter()
         openMenu()
         compose.onNode(hasText("New chat") and isRow).performClick()
-        waitForChat("New chat")
+        waitForUnnamedChat()
         app.waitUntil { isSaid("Look at the loader") && isSaid("And at the rows") }
         compose.onNode(hasSetTextAction()).assertIsNotFocused()
 
@@ -709,7 +712,7 @@ class ChatsAppTest {
         waitFor("Offline")
         closeUnsent()
         undo().performClick()
-        waitForChat("New chat")
+        waitForUnnamedChat()
         app.waitUntil { isSaid("Look at the loader") }
         closeUnsent()
         compose.mainClock.advanceTimeBy(A_WHILE)

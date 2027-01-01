@@ -1,8 +1,14 @@
 package build.zeros.android
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
@@ -13,6 +19,7 @@ import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleCreation
 import build.zeros.android.cloud.SampleProject
 import build.zeros.android.cloud.SampleRefusal
+import build.zeros.design.ZerosColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -306,8 +313,35 @@ class CreationBlockerFramesTest {
                 )
             }
             see(cloud.running.name)
-            see("Cloud workspaces are off")
+            val message = "Cloud workspaces are off"
+            see(message)
             screenshot("new-053", keyboard = false)
+            val label = text(message)
+            val bar = label.onParent()
+            bar.assertIsNotEnabled()
+            bar.assertHasNoClickAction()
+            label.assertHasNoClickAction()
+            field().assertDoesNotExist()
+            button("Add photos or files").assertDoesNotExist()
+            button("Dictate").assertDoesNotExist()
+            button("New session").assertDoesNotExist()
+            button("Send").assertDoesNotExist()
+
+            val pixels = bar.captureToImage().toPixelMap()
+            val left = bar.fetchSemanticsNode().boundsInRoot.left
+            val split = (label.fetchSemanticsNode().boundsInRoot.left - left).toInt()
+
+            fun brightest(columns: IntRange) =
+                columns.maxOf { x -> (0 until pixels.height).maxOf { y -> pixels[x, y].red } }
+
+            fun dimmed(color: Color): Float {
+                val faded = color.copy(alpha = .55f)
+                return faded.compositeOver(ZerosColors.bg1).red
+            }
+
+            assertEquals(dimmed(ZerosColors.fg3), brightest(split until pixels.width), .02f)
+            assertEquals(dimmed(ZerosColors.fg1), brightest(0 until split), .02f)
+            assertEquals(dimmed(ZerosColors.bg2), pixels[split / 4, pixels.height / 2].red, .01f)
         }
 
     @Test

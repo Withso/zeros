@@ -329,6 +329,22 @@ class ChatPlacesTest {
     }
 
     @Test
+    fun earlierChangesHaveNormalSpacingAndOnlyTheLatestAnswerHasButtons() {
+        val first = said("Done.")
+        val latest = said("Checked.")
+        val changes = end(first).copy(hasChanges = true)
+        show(messages(asked("Change it"), first, changes, asked("Check it"), latest, end(latest)))
+        val box = compose.onNodeWithText("2 files changed").getUnclippedBoundsInRoot()
+        val gap = top("Check it") - box.bottom.value
+        val before = compose.onNodeWithText(first.text).getUnclippedBoundsInRoot()
+        assertEquals(box.top.value - before.bottom.value, gap, 1f)
+        for (label in listOf("Copy", "Share")) {
+            val button = compose.onNodeWithContentDescription(label).assertIsDisplayed()
+            assertTrue(button.getUnclippedBoundsInRoot().top.value > top(latest.text))
+        }
+    }
+
+    @Test
     fun whatATurnChangedStandsBetweenItsAnswerAndTheButtons() {
         val answer = said("Done.")
         val changed = end(answer).copy(hasChanges = true)

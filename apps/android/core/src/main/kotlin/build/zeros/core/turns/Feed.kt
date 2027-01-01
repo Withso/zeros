@@ -25,6 +25,7 @@ internal class FeedReader(
     /** 0 for the agent of the chat, 1 for its helpers, and so on. */
     private val depth: Int = 0,
     private val opening: Entry.Person? = null,
+    private val turn: Turn? = null,
 ) {
     /** What still grows at the end of [items]. */
     private sealed interface Run {
@@ -47,11 +48,13 @@ internal class FeedReader(
 
     /** The last thing that the agent did. */
     private val newest = rows.lastOrNull { it.isWork }
+    private val isRecovery = page.state.recoveryTurn != null && page.state.recoveryTurn == turn?.id
     private val ending = if (isRunning) emptySet() else ending()
 
     private val items = mutableListOf<ChatItem>()
     private val helpers = mutableListOf<Helper>()
     private var growing: Run? = null
+    private var hasFinishedAnswer = false
 
     /** [begunAt] is when the turn or the task began. */
     fun read(begunAt: Long?): Feed {
@@ -72,7 +75,8 @@ internal class FeedReader(
                 addLiveLine(isAfterSteps = steps != null, begunAt)
             }
         }
-        val answer = if (isRunning) emptyList() else items.filterIsInstance<Said>().filter { it.isAnswer }
+        val unfinished = !hasFinishedAnswer && (isRecovery || turn?.summary?.status == "failed")
+        val answer = if (isRunning || unfinished) emptyList() else items.filterIsInstance<Said>().filter { it.isAnswer }
         return Feed(items, helpers, answer.joinToString("\n\n") { it.text.trim() })
     }
 
@@ -176,6 +180,7 @@ internal class FeedReader(
         if (entry.isNote || !stands) {
             grow { Run.Steps() }.steps += row.saidStep
         } else {
+            if (isAnswer && entry.phase != "partial_answer") hasFinishedAnswer = true
             val isBeingWritten = isNewest && awaited == null && !isAsking
             val blocks = if (isBeingWritten) row.growingBlocks else row.blocks
             put(Said(row.id, entry.text, blocks, entry.at, isAnswer, isBeingWritten))
@@ -333,7 +338,9 @@ internal class FeedReader(
 
     /** The answer of an agent that doesn't name it: its last words, and what may stand between and behind them. */
     private fun ending(): Set<Row> {
-        val ending = rows.takeLastWhile { it.mayFollowAnswer }
+        // Losing the chat doesn't undo an answer before the terminal notice. Earlier warnings still count.
+        val notice = if (isRecovery) rows.lastOrNull { it.entry is Entry.Notice } else null
+        val ending = rows.takeLastWhile { it === notice || it.mayFollowAnswer }
         return ending.dropWhile { it.entry !is Entry.Words || !it.entry.isShown || it.entry.isNote }.toSet()
     }
 }

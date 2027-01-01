@@ -120,31 +120,29 @@ public class ShownChat internal constructor(
         fun lines(items: List<ChatItem>): List<ShownLine> {
             // How often each key is there already.
             val times = HashMap<String, Int>(items.size * 2)
-            var last: ChatItem? = null
-            return items.flatMap { item ->
+            val latest = items.indexOfLast { it is TurnEnd && it.answer.isNotBlank() }
+            var nextGap = Gap.None
+            return items.flatMapIndexed { index, item ->
                 // The line of the group that works now becomes the line of that group, so it stays the same one.
                 val name = (item as? Working)?.opens ?: item.id
-                val lines = item.lines(name, gap(last, item))
-                last = item
+                // Keep older ends for Details, without making space for missing buttons.
+                val hidden = item is TurnEnd && !item.hasChanges && index != latest
+                val gap =
+                    when {
+                        hidden || nextGap == Gap.None -> Gap.None
+                        item is TurnEnd && !item.hasChanges -> Gap.BeforeEnd
+                        else -> nextGap
+                    }
+                val lines = item.lines(name, gap)
+                if (!hidden) nextGap = if (index == latest) Gap.AfterEnd else Gap.Normal
                 lines.map { line ->
                     // A list with the same key twice would crash.
                     var key = line.key
                     while (key in times) key = "${line.key} ${times.merge(line.key, 1, Int::plus)}"
                     times[key] = 1
-                    line.copy(key = key)
+                    line.copy(key = key, showsAnswerActions = index == latest)
                 }
             }
         }
-
-        fun gap(
-            last: ChatItem?,
-            item: ChatItem,
-        ): Gap =
-            when {
-                last == null -> Gap.None
-                item is TurnEnd -> if (item.hasChanges) Gap.Normal else Gap.BeforeEnd
-                last is TurnEnd -> Gap.AfterEnd
-                else -> Gap.Normal
-            }
     }
 }

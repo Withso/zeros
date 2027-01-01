@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -64,8 +65,14 @@ internal fun PendingRow(
 
 @Composable
 internal fun DisabledComposer() {
-    ZerosFieldBox(Modifier.readableWidth().padding(horizontal = 12.dp, vertical = 4.dp).semantics { disabled() }) {
-        Icon(painterResource(R.drawable.ic_plus), null, Modifier.size(48.dp).padding(14.dp), ZerosColors.fg3)
+    ZerosFieldBox(
+        Modifier
+            .readableWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .alpha(.55f)
+            .semantics { disabled() },
+    ) {
+        Icon(painterResource(R.drawable.ic_plus), null, Modifier.size(48.dp).padding(14.dp), ZerosColors.fg1)
         Text(stringResource(R.string.home_cloud_off), color = ZerosColors.fg3, style = ZerosType.body)
     }
 }
