@@ -971,18 +971,20 @@ internal class SampleCloud(
         val key = if (isQuestion) "questionId" else "permissionId"
         val request = ask["request"]?.jsonObject
         val visible = publicOutcome(request, outcome.jsonObject)
-        request?.let { SampleMessages.settled(it, visible) }?.let { say(chat, it) }
+        val result =
+            winning?.let {
+                buildJsonObject {
+                    put("reason", "answered")
+                    put("replyId", it)
+                }
+            }
+        request?.let { SampleMessages.settled(it, visible, result) }?.let { say(chat, it) }
         links(workspace(chat)).forEach { link ->
             link.tell(if (isQuestion) "AGENT_QUESTION_SETTLED" else "AGENT_PERMISSION_SETTLED") {
                 put("agentId", chat.agentId)
                 put("chatId", chat.id)
                 put(key, ask.getValue(key))
-                if (winning != null) {
-                    putJsonObject("result") {
-                        put("reason", "answered")
-                        put("replyId", winning)
-                    }
-                }
+                result?.let { put("result", it) }
                 if (isQuestion) {
                     put("outcome", visible)
                 } else {

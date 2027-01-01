@@ -202,12 +202,14 @@ internal object SampleMessages {
     fun settled(
         request: JsonObject,
         outcome: JsonObject,
+        result: JsonObject? = null,
     ): SampleMessage? {
         val questions = (request["questions"] as? JsonArray)?.map { it.jsonObject }
         val call = request["toolCall"]?.jsonObject
         return when {
             questions != null -> {
-                tool("ask-${request.text("questionId")}", "question", "Question") {
+                val callId = request.text("toolCallId") ?: request.requiredString("questionId")
+                tool("tool-$callId", "question", "Question", callId = callId, result = result) {
                     putJsonObject("rawInput") { put("questions", JsonArray(questions)) }
                     putJsonObject("rawOutput") {
                         putJsonObject("zerosQuestion") {
@@ -230,7 +232,7 @@ internal object SampleMessages {
                 val isApproved = outcome.text("optionId").orEmpty().startsWith("allow")
                 val status = if (isApproved) "completed" else "failed"
                 val callId = call.requiredString("toolCallId")
-                tool("tool-$callId", "switch_mode", "ExitPlanMode", status, callId) {
+                tool("tool-$callId", "switch_mode", "ExitPlanMode", status, callId, result) {
                     put("rawInput", call.getValue("rawInput"))
                     putJsonObject("rawOutput") { put("message", if (isApproved) "Approved" else "Denied") }
                 }
@@ -321,8 +323,9 @@ internal object SampleMessages {
         title: String,
         status: String = "completed",
         callId: String = "call-$id",
+        result: JsonObject? = null,
         fields: JsonObjectBuilder.() -> Unit,
-    ) = SampleMessage(id, "tool") { createdAt ->
+    ) = SampleMessage(id, "tool", result = result) { createdAt ->
         buildJsonObject {
             put("id", id)
             put("kind", "tool")
