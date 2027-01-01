@@ -183,10 +183,10 @@ export function githubClient(config: Pick<PromotionConfig, "repository" | "sourc
       requireCheck(/^[\w.-]+\/[\w.-]+$/.test(config.repository), "Publication repository is invalid");
       const event = channel === "production" ? "workflow_dispatch" : "push";
       const label = channel === "production" ? "Production" : "Alpha";
-      // Production is published by release-promote.yml; release.yml published it
-      // before release candidates and now publishes only the `rc` candidate, whose
-      // step has another name, so its new runs never count.
-      const workflows = channel === "production" ? ["release-promote.yml", "release.yml"] : [`release-${channel}.yml`];
+      // release.yml publishes Production. For 0.1.30 to 0.1.35 it published only a
+      // release candidate, in a step with another name that never counts, and
+      // release-promote.yml published the version. GitHub keeps that workflow's runs.
+      const workflows = channel === "production" ? ["release.yml", "release-promote.yml"] : [`release-${channel}.yml`];
       const jobNames = [channel === "production" ? "Notarize + verify + publish (macOS arm64)"
         : `Build + publish ${label} (macOS arm64 · signed · NOT notarized)`, `Publish ${label} feed`];
       if (channel === "alpha") jobNames.push("Alpha publication / Publish Alpha feed");

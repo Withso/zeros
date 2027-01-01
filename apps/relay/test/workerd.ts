@@ -38,7 +38,7 @@ export function localRuntime(
             ROOM_LIMIT: {
               type: "rate-limit",
               namespace: "1",
-              simple: { limit: 30, period: 60 },
+              simple: { limit: 120, period: 60 },
             },
             PASS_LIMIT: {
               type: "rate-limit",
