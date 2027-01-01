@@ -40,7 +40,8 @@ final class ComposerModel {
     @ObservationIgnored var record: @MainActor (WaitingUpload?) async throws -> Void = { _ in }
     @ObservationIgnored private var recording: Task<Void, Never>?
     @ObservationIgnored weak var sender: ChatSender?
-    @ObservationIgnored var diskFull: () -> Void = {}
+    @ObservationIgnored var diskFull: (String?) -> Void = { _ in }
+    @ObservationIgnored private var pendingImports: [String: PromptAttachment] = [:]
     @ObservationIgnored private var unwritten: [String: @MainActor (ComposerModel) async throws -> Void] = [:]
     var note: Note?
     /// The ones of Apple's picker, by their tile.
@@ -127,7 +128,7 @@ final class ComposerModel {
             do { try await record(upload) } catch {
                 guard let upload, waiting?.id == upload.id || unfinishedEdit?.id == upload.id else { return }
                 if waiting?.id == upload.id { pending = nil }
-                if error as? SendError == .diskFull { return diskFull() }
+                if error as? SendError == .diskFull { return diskFull(nil) }
                 note = .words(String(localized: "Couldn’t save this message. Try again."))
             }
         }
@@ -141,6 +142,9 @@ final class ComposerModel {
     @ObservationIgnored private var isPlainCopy = false
     @ObservationIgnored private var unsaved = false
     @ObservationIgnored private var saving: Task<Void, Never>?
+    #if DEBUG
+    @ObservationIgnored var didSaveDraft: (@MainActor (ComposerDraft) async -> Void)?
+    #endif
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var ended = false
     /// A sample's files are where the drawing has them.
@@ -241,7 +245,10 @@ final class ComposerModel {
     private func save() async {
         // The queue saves the edit. Keep what was here before it and what was added after tapping Save.
         if let unfinishedEdit, pending == nil, !ended { keepEditing(unfinishedEdit) }
-        if let lastDraft { try? await files.save(lastDraft, for: key) }
+        guard let lastDraft, (try? await files.save(lastDraft, for: key)) != nil else { return }
+        #if DEBUG
+        await didSaveDraft?(lastDraft)
+        #endif
     }
 
     /// Finishes once everything written so far is saved.
@@ -260,6 +267,7 @@ final class ComposerModel {
         if keepingDraft, let waiting { removedSend = (waiting, lastDraft) }
         ended = true
         unwritten.removeAll()
+        pendingImports.removeAll()
         listening?.cancel()
         pending = nil
         // A delayed save still reads these words and files after the chat disappears.
@@ -318,8 +326,10 @@ final class ComposerModel {
     func keepForRetry(_ id: String, _ retry: @escaping @MainActor (ComposerModel) async throws -> Void) {
         guard !ended, (items + (aside?.items ?? [])).contains(where: { $0.id == id }) else { return }
         unwritten[id] = retry
+        let handedOver = pendingImports[id]?.id
+        if handedOver != nil && isChanging { return }
         stopWaiting()
-        diskFull()
+        diskFull(handedOver)
     }
 
     func keepBytes(_ ready: ComposerItem, _ bytes: Data) {
@@ -397,6 +407,7 @@ final class ComposerModel {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
         let item = items.remove(at: index)
         unwritten[id] = nil
+        pendingImports[id] = nil
         waits[id] = nil
         flying.remove(id)
         Task { await uploads.cancel(id) }
@@ -601,7 +612,7 @@ final class ComposerModel {
                     }
                     clearSent(message.text, selected, changing: false)
                 } catch SendError.diskFull {
-                    diskFull()
+                    diskFull(nil)
                 } catch {
                     note = .words(String(localized: "Couldn’t save this message. Try again."))
                 }
@@ -637,7 +648,7 @@ final class ComposerModel {
             try await deliver(SendContent(text: message.text, prompt: message.prompt, bubble: message.bubble,
                                           names: message.attachments.map(\.name)))
         } catch SendError.diskFull {
-            diskFull()
+            diskFull(nil)
             return
         } catch SendError.empty, SendError.inProgress {
             return
@@ -790,10 +801,16 @@ final class ComposerModel {
     func takeOver(_ other: ComposerModel) async {
         await load()
         guard !ended else { return }
-        let words = other.text, brought = other.items.filter { $0.state != .preparing }
+        let imports = other.pendingImports
+        let words = other.text, brought = other.items.filter { $0.state != .preparing || imports[$0.id] != nil }
         other.clear()
         restore(words)
         for var item in brought {
+            if let attachment = imports[item.id] {
+                items.append(item)
+                await finishImport(attachment)
+                continue
+            }
             if let url = other.url(of: item) {
                 do { try await files.copy(url, as: item.id, in: key) } catch { item.file = nil }
             }
@@ -801,7 +818,8 @@ final class ComposerModel {
             if item.state == .waiting, item.file == nil { item.state = .notFound }
             items.append(item)
         }
-        await uploads.add(brought.isEmpty ? [] : items, fromDraft: true)
+        let copies = items.filter { imports[$0.id] == nil && pendingImports[$0.id] == nil }
+        await uploads.add(brought.isEmpty ? [] : copies, fromDraft: true)
     }
 
     /// Another message for this chat, with a field of its own that nobody sees and nothing saves.
@@ -900,6 +918,30 @@ final class ComposerModel {
     /// A photo or text that stands in the message itself still has to go to the workspace.
     func bring(_ attachment: PromptAttachment) async {
         if let held = hold(attachment) { await fill(held) }
+    }
+
+    // The waiting screen already gave this tile to the chat. Never reserve it again after removal.
+    func isPreparing(_ id: String) -> Bool {
+        !ended && (items + (aside?.items ?? [])).contains { $0.id == id && $0.state == .preparing }
+    }
+
+    func finishImport(_ attachment: PromptAttachment) async {
+        guard isPreparing(attachment.id), let held = inlineFile(attachment) else { return }
+        var item = held.item
+        item.file = item.id
+        item.state = .waiting
+        pendingImports[item.id] = attachment
+        do {
+            // Publish the metadata before the atomic byte write so a failed draft save is recoverable.
+            try await files.saveSource(item, in: key)
+            guard pendingImports[item.id] != nil else { return }
+            try await files.write(held.bytes, as: item.id, in: key)
+        } catch {
+            return keepForRetry(item.id) { await $0.finishImport(attachment) }
+        }
+        pendingImports[item.id] = nil
+        place(item)
+        if !ended { await save() }
     }
 
     /// Its place in the field is there at once, so the message can't go without it.

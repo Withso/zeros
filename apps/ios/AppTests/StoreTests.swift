@@ -1153,6 +1153,121 @@ struct StoreTests {
         #expect(draft.text == "Caption later" && nextStore.draft.isEmpty)
     }
 
+    @Test func dictationDuringThePhotoSaveKeepsItOnlyInChat() async throws {
+        try await replayPhotoArrival(.dictation)
+    }
+
+    @Test func aFailedChatDraftSaveKeepsThePhotoOnlyInChat() async throws {
+        try await replayPhotoArrival(.draftFailure)
+    }
+
+    @Test func aFailedPhotoWriteRetriesTheOriginalBytesInChat() async throws {
+        try await replayPhotoArrival(.fileFailure)
+    }
+
+    @Test func losingWriteAccessEndsTheHandedOverPhotoAndItsPendingSend() async throws {
+        try await replayPhotoArrival(.accessDenied)
+    }
+
+    private enum PhotoArrival { case dictation, draftFailure, fileFailure, accessDenied }
+
+    private func replayPhotoArrival(_ arrival: PhotoArrival) async throws {
+        let (app, scope, project) = try await creator(sending: FixtureTransport())
+        defer { withExtendedLifetime(app) {} }
+        let draft = scope.newWorkspace
+        await draft.settled()
+        draft.choose(project)
+        draft.pendingShown = true
+        draft.text = "Run the tests"
+        try #require(draft.send(in: scope))
+        let round = try #require(draft.pending?.round)
+        draft.text = "And the README"
+        draft.attachments = [DraftAttachment(id: "photo", name: "Photo", state: .preparing)]
+        let chat = try #require(await draft.attempt?.value)
+        let composer = try #require(scope.chats.store(for: chat)?.composer)
+        try #require(composer.items.map(\.id) == ["photo"] && draft.attachments.isEmpty)
+        await composer.settled()
+        draft.leftPending()
+        draft.text = "Next session"
+        let disk = NewSessionStorage(cache: scope.cache, owner: scope.key)
+        let url = try #require(composer.files.url("photo", in: chat))
+        let record = url.deletingLastPathComponent().appending(path: "draft.json")
+        let previous = record.appendingPathExtension("previous")
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFUlEQVR42mP4XxW5YfJTBiB26fwPADcvB+9mZ8Q6AAAAAElFTkSuQmCC"
+        let image = try #require(Data(base64Encoded: png))
+        let (photo, _) = try #require(AttachmentImport.image(image, name: "Photo", id: "photo"))
+        guard case .image(let bytes, _) = photo.content else { throw ShellError.missingFixture }
+
+        switch arrival {
+        case .dictation:
+            composer.didSaveDraft = { saved in
+                guard saved.items.first?.file == "photo" else { return }
+                composer.didSaveDraft = nil
+                #expect(saved.text.string == "And the README")
+                draft.keep(spoken: "with the logs", in: scope, from: round)
+                await draft.settled()
+                let duringSave = try? await disk.load()
+                #expect(duringSave?.attachments.isEmpty == true)
+            }
+        case .draftFailure:
+            try FileManager.default.moveItem(at: record, to: previous)
+            try FileManager.default.createDirectory(at: record, withIntermediateDirectories: false)
+        case .fileFailure:
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        case .accessDenied:
+            composer.send { _ in Issue.record("The message must not go without its photo") }
+            try #require(composer.isLeaving)
+            scope.organization = { nil }
+        }
+
+        draft.imported(DraftAttachment(id: photo.id, name: photo.name, state: .ready(photo)))
+        await draft.importTask?.value
+        await composer.settled()
+        await draft.settled()
+        #expect(draft.text == "Next session" && draft.attachments.isEmpty)
+        let next = try #require(try await disk.load())
+        #expect(next.text == "Next session" && next.attachments.isEmpty)
+        #expect(composer.items.map(\.id) == ["photo"])
+        if arrival == .accessDenied {
+            let tile = try #require(composer.items.first)
+            #expect(tile.state == .notFound && tile.file == nil)
+            #expect(!composer.isLeaving && composer.waits.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+            #expect(!FileManager.default.fileExists(atPath: url.appendingPathExtension("source").path))
+            composer.remove(tile.id)
+            #expect(composer.items.isEmpty && composer.text.string == "And the README")
+            return
+        }
+        if arrival == .draftFailure {
+            #expect(composer.items.first?.file == "photo")
+            try FileManager.default.removeItem(at: record)
+            try FileManager.default.moveItem(at: previous, to: record)
+            // Relaunch with the last successful draft, before a keystroke can repair it.
+            try await composer.files.sweep(chat.workspace.account, before: .distantFuture)
+            let restored = try #require(try await composer.files.draft(chat))
+            #expect(restored.text.string == "And the README")
+            let tile = try #require(restored.items.first)
+            #expect(tile.state == .waiting && tile.file == photo.id && tile.kind == .photo)
+            #expect(tile.name == photo.name && tile.mimeType == photo.mimeType && tile.size == bytes.count)
+            #expect(try Data(contentsOf: url) == bytes)
+        }
+        if arrival != .dictation { composer.add(spoken: "with the logs") }
+        if arrival == .fileFailure {
+            try FileManager.default.removeItem(at: url)
+            try #require(composer.items.first?.state == .preparing)
+            composer.send { _ in Issue.record("Send was cancelled") }
+            composer.stopWaiting()
+            try await waitUntil { composer.items.first?.file == photo.id }
+        }
+        await composer.settled()
+        #expect(composer.text.string == "And the README with the logs")
+        #expect(composer.items.compactMap(\.file) == ["photo"])
+        let saved = try #require(try await composer.files.draft(chat))
+        #expect(saved.text == composer.text && saved.items.map(\.id) == ["photo"])
+        #expect(saved.items.first?.file == "photo")
+        #expect(try Data(contentsOf: url) == bytes)
+    }
+
     /// The server takes no photo inside a message, only small ones fit. It goes up from the session's composer, and then
     /// the message goes by itself, once, with what was queued behind it.
     @Test func aNewWorkspacesPhotoGoesUpFirstAndItsMessageGoesOnce() async throws {

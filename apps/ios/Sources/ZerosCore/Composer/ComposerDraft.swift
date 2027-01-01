@@ -152,6 +152,20 @@ extension AttachmentFiles: ComposerDraftJournal {
         } catch AttachmentFilesError.notFound {
             return nil
         }
-        return try JSONDecoder().decode(SavedDraft.self, from: file.read(at: 0, count: file.size))
+        var saved = try JSONDecoder().decode(SavedDraft.self, from: file.read(at: 0, count: file.size))
+        // The chat can have both the source and its bytes while the last successful draft
+        // still holds the preparing tile. Sweep reads this same record before pruning.
+        for index in saved.draft.items.indices {
+            let tile = saved.draft.items[index]
+            guard tile.state == .preparing, tile.file == nil, Self.isID(tile.id) else { continue }
+            let url = folder.appending(path: tile.id)
+            guard let source = try? AttachmentFile(url.appendingPathExtension("source")),
+                  let ready = try? JSONDecoder().decode(ComposerItem.self, from: source.read(at: 0, count: source.size)),
+                  ready.id == tile.id, ready.file == tile.id, ready.state == .waiting,
+                  ready.kind == .photo || ready.kind == .file,
+                  (try? AttachmentFile(url).size) == ready.size else { continue }
+            saved.draft.items[index] = ready
+        }
+        return saved
     }
 }

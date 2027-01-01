@@ -164,8 +164,11 @@ final class ChatStore {
         composer.record = { [weak sender] in try await sender?.keepUpload($0) }
         sender.resumeUpload = { [weak self] in await self?.resume($0) }
         composer.wake = { _ = try await transport.startWorkspace(key.workspace) }
-        composer.diskFull = { [weak self] in
-            self?.screen?.desk.couldNotSave { [weak self] in self?.screen?.send() }
+        composer.diskFull = { [weak self] handedOver in
+            self?.screen?.desk.couldNotSave { [weak self] in
+                if let handedOver, self?.composer.items.contains(where: { $0.id == handedOver }) != true { return }
+                self?.screen?.send()
+            }
         }
     }
 
