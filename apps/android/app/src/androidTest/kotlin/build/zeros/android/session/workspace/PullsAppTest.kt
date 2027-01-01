@@ -200,6 +200,7 @@ class PullsAppTest {
         pull.merge()
         compose.pressBack()
         waitForSession()
+        waitFor(LINE)
         compose.mainClock.advanceTimeBy(5_000)
         text(LINE).assertIsDisplayed()
         text(TURN).assertIsDisplayed()
@@ -533,8 +534,10 @@ class PullsAppTest {
         }
         open()
         waitFor(TURN)
+        val merged = "Pull request #411 merged, $LINE"
+        waitFor(merged)
         letTimePass()
-        text("Pull request #411 merged, $LINE").assertIsDisplayed()
+        text(merged).assertIsDisplayed()
     }
 
     // Looking.

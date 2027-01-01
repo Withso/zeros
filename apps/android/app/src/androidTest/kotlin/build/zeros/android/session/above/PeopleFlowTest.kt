@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.util.Base64
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
@@ -413,6 +414,48 @@ class PeopleFlowTest : AboveFlow() {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun loadingOlderMessagesDoesNotRetryASenderLookup() {
+        shared()
+        val history = "POST /v1/cloud-v2/workspaces/{id}/history"
+        val original = app.cloud.routes.getValue(history)
+        val release = CompletableDeferred<Unit>()
+        val lookups = mutableListOf<Long>()
+        compose.runOnIdle {
+            app.cloud.routes[history] = {
+                if (it.body.text("op") == "messages.senders") {
+                    lookups += compose.mainClock.currentTime
+                    release.await()
+                    throw SampleRefusal(503, "offline")
+                }
+                original(it)
+            }
+            app.cloud.say(chat, person("Who wrote this?"))
+        }
+        app.waitUntil { lookups.isNotEmpty() }
+        menu("Your messages")
+        // A known row means the sheet has read the chat and is following sender receipts.
+        waitFor(hasText("Just the rows"))
+        compose.onNodeWithText("Your messages").assertIsDisplayed()
+        val failedAt = compose.mainClock.currentTime
+        compose.runOnUiThread {
+            // Let the next automatic page load run after the failure arrives but before the sheet redraws.
+            Snapshot.withMutableSnapshot {
+                release.complete(Unit)
+                compose.mainClock.scheduler.advanceTimeBy(1_000)
+            }
+        }
+        waitFor(hasText("Couldn’t load earlier ones"))
+        compose.runOnIdle { assertEquals(1, lookups.size) }
+        press("Try again")
+        app.waitUntil { lookups.size >= 2 }
+        compose.runOnIdle {
+            assertEquals(2, lookups.size)
+            assertTrue(lookups.last() - failedAt < 30_000)
+        }
+    }
+
+    @Test
     fun yourMessagesOpensWhenReceiptsAreUnavailable() {
         val history = "POST /v1/cloud-v2/workspaces/{id}/history"
         val original = app.cloud.routes.getValue(history)
@@ -433,6 +476,7 @@ class PeopleFlowTest : AboveFlow() {
         // Cover the automatic retry that can already have happened on a slow phone.
         compose.mainClock.advanceTimeBy(30_000)
         menu("Your messages")
+        waitFor(hasText("Couldn’t load your messages"))
         compose.onNodeWithText("Your messages").assertIsDisplayed()
         compose.onNodeWithText("From Mac").assertDoesNotExist()
         compose.onNodeWithText("Couldn’t load your messages").assertIsDisplayed()

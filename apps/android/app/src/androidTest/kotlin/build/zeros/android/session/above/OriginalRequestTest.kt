@@ -2,6 +2,7 @@ package build.zeros.android.session.above
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
@@ -195,6 +196,7 @@ class OriginalRequestTest : AboveFlow() {
         }
         press("Send")
         app.waitUntil { prompts.isNotEmpty() }
+        waitFor(hasText("Review both") and !hasSetTextAction())
         compose.mainClock.advanceTimeBy(2000)
         compose.onNodeWithText("Review both").assertExists()
         compose.onNodeWithText("Include the tests").assertDoesNotExist()
