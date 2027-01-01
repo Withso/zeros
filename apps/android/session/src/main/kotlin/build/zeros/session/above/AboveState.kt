@@ -164,7 +164,7 @@ internal fun DeskState.layoutAbove(
 
             asks.cards.isNotEmpty() -> AboveCard.Asks
 
-            isNotSaved || (send.isPhoneFull && (trouble as? Trouble.UsageLimit)?.planned == true) -> AboveCard.NotSaved
+            isNotSaved -> AboveCard.NotSaved
 
             send.stop == StopState.Unsure -> AboveCard.NotSureIfStopped
 

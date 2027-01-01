@@ -69,12 +69,15 @@ class RecoveryFlowTest : AboveFlow() {
         waitFor(hasText("Continue then") and isSelected())
         app.sends.isFull = true
         press("Continue then")
-        compose.onNodeWithText("Continue then").assertIsSelected()
         waitFor(hasText("Phone is full, not saved"))
+        compose.onNodeWithText("Continue then").assertIsDisplayed().assertIsSelected()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        save("limit-cancellation-failed")
         app.sends.isFull = false
         press("Continue then")
         compose.onNodeWithText("Continue then").assertIsNotSelected()
         waitUntilGone(hasText("Phone is full, not saved"))
+        assertEquals(0, prompts.size)
     }
 
     @Test
