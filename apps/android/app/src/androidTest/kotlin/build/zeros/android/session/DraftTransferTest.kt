@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -56,6 +57,7 @@ class DraftTransferTest {
     private val workspace = app.cloud.running
     private val old = workspace.chats.first()
     private val field = compose.onNode(hasSetTextAction())
+    private val unnamed = compose.onNode(hasText(workspace.name) and hasText("zeros"))
 
     private fun button(name: String) = compose.onNodeWithContentDescription(name)
 
@@ -141,7 +143,7 @@ class DraftTransferTest {
     private fun restore() {
         app.resetPhone()
         enter()
-        if (!compose.onNodeWithText("zeros · New chat").isDisplayed()) {
+        if (!unnamed.isDisplayed()) {
             tap(workspace.name)
             tap("New chat")
         }
@@ -197,7 +199,7 @@ class DraftTransferTest {
         button("Save").assertIsNotEnabled().performClick()
         allow.complete(Unit)
         publish.complete(Unit)
-        app.waitUntil { compose.onNodeWithText("zeros · New chat").isDisplayed() }
+        app.waitUntil { unnamed.isDisplayed() }
         compose.waitForIdle()
         assertEquals(1, app.drafts.all.value.size)
         assertEquals(1, stored.size)

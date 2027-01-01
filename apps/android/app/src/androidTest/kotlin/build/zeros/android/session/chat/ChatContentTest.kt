@@ -475,6 +475,25 @@ class ChatContentTest {
     }
 
     @Test
+    fun onlyTheLatestFinishedAnswerHasButtonsEvenAfterAnUnansweredRequest() {
+        val first = said("First reply")
+        val latest = said("Latest reply")
+        val unanswered = asked("Try once more")
+        val finished = listOf(asked("Start"), first, end(first), asked("Go on"), latest, end(latest))
+        val changed = end(said("", id = "changes")).copy(hasChanges = true)
+        show(finished + unanswered + changed)
+        for (label in listOf("Copy", "Share")) {
+            val button = compose.onNodeWithContentDescription(label).assertIsDisplayed()
+            val bounds = button.getUnclippedBoundsInRoot()
+            assertTrue(bounds.top.value > top(latest.text) && bounds.bottom.value <= top(unanswered.text))
+            button.performClick()
+        }
+        compose.waitForIdle()
+        assertEquals(latest.text, clipboard.text)
+        assertEquals(listOf("share ${latest.text}"), chat.calls)
+    }
+
+    @Test
     fun somethingUnknownLeadsToThePlayStore() {
         show(listOf(asked("question"), Unreadable("new"), said("The rest reads as always")))
         tap("Update Zeros to see this message")

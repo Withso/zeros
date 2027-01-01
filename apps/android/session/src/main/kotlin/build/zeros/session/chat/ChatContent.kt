@@ -406,11 +406,10 @@ private fun Line(
         is TurnEnd -> {
             Column {
                 if (item.hasChanges) {
-                    Box(
-                        Modifier.padding(start = 16.dp, end = 16.dp, bottom = gap(Gap.BeforeEnd)),
-                    ) { parts.changes(item) }
+                    val bottom = if (line.showsAnswerActions) gap(Gap.BeforeEnd) else 0.dp
+                    Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = bottom)) { parts.changes(item) }
                 }
-                if (item.answer.isNotBlank()) TurnFooter(item.answer, { actions.share(item.answer) })
+                if (line.showsAnswerActions) TurnFooter(item.answer, { actions.share(item.answer) })
             }
         }
 

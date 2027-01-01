@@ -262,7 +262,7 @@ class SampleActivityTest {
         waitFor(hasContentDescription("More"))
         compose.onNode(hasSetTextAction()).performTextInput("/clear")
         compose.onNodeWithContentDescription("Send").performClick()
-        waitFor(hasText("zeros · New chat"))
+        waitFor(hasText(WORKSPACE) and hasText("zeros"))
         compose.onNode(hasSetTextAction()).performTextInput("Try the new easing")
         waitFor(hasText("Try the new easing"))
         pickMore("Close chat")
@@ -272,7 +272,7 @@ class SampleActivityTest {
         compose.onNodeWithText("Try the new easing").assertDoesNotExist()
         compose.onNodeWithText("Undo").performClick()
         waitFor(hasText("Try the new easing"))
-        compose.onNodeWithText("zeros · New chat").assertExists()
+        compose.onNode(hasText(WORKSPACE) and hasText("zeros")).assertExists()
     }
 
     private companion object {
