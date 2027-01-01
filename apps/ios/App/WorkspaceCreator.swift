@@ -171,6 +171,7 @@ final class WorkspaceDraft: AttachmentComposer {
     /// Whether `intent` holds what was saved for this organization yet.
     private var restored = false
     private var receipt: NewSessionProjectReceipt?
+    fileprivate var receiptKey: String? { receipt?.intent.key }
     private var originals: [PendingMessage] = []
     private(set) var pullUnconfirmed = false
     var confirmedWorkspace: Bool { receipt?.workspace != nil }
@@ -223,6 +224,8 @@ final class WorkspaceDraft: AttachmentComposer {
 
     func replaceTarget(_ pick: NewSessionStart, in scope: OrganizationStores) {
         guard valid, scope.newWorkspace === self, scope.canStartWorkspace, pending == nil,
+              let workspace = receipt?.workspace, scope.authorizes(.workspace(workspace)),
+              scope.workspaces.document(workspace) == nil || scope.mayWrite(in: workspace),
               pick.scope == targetIssue?.scope, let next = pick.destination, pick.scope.accepts(next),
               next != receipt?.intent.request?.sourceBranch else { return }
         if let old = receipt?.targets?[pick.scope.repository] {
@@ -1632,6 +1635,9 @@ final class WorkspaceDraft: AttachmentComposer {
     func retire(_ item: WorkspaceStart, store: ChatStore) {
         guard valid else { return }
         if finished.count >= 16, let first = finished.keys.first { finished[first] = nil }
+        // Only a visible start continues straight into the chat. A later visit
+        // from Home should still offer a picture copied while the user was away.
+        if item.presented, item.progress.admitted == true { store.openingAfterSend = true }
         finished[item.id] = (store.key, item.focused)
         starts.removeAll { $0 === item }
         changed()
@@ -1681,22 +1687,87 @@ extension OrganizationStores {
     var canStartWorkspace: Bool { cloudMembership?.viewOnly == false }
 }
 
+/// A refresh can change the page between the tap and sheet presentation.
+/// Render the tapped selection, then check its owner again before applying a choice.
+@MainActor struct NewSessionStartRepair: Identifiable {
+    enum Kind { case source, target, shared }
+    let id = UUID()
+    let selection: NewSessionStartSelection
+    let kind: Kind
+    let project: CloudProject?
+    private let store: WorkspaceStore
+    private let entryID: UUID?
+    private let receiptKey: String?
+    private let pending: WorkspaceStart?
+
+    init(_ selection: NewSessionStartSelection, kind: Kind, in scope: OrganizationStores, pending: WorkspaceStart? = nil) {
+        self.selection = selection
+        self.kind = kind
+        self.pending = pending
+        store = scope.workspaces
+        project = pending.map { $0.receipt.project } ?? scope.newWorkspace.projects.selected
+        entryID = scope.newWorkspace.projects.entryID
+        receiptKey = scope.newWorkspace.receiptKey
+    }
+
+    func picker(_ pick: @escaping (NewSessionStart) -> Void) -> NewSessionStartPicker {
+        let key = selection.scope
+        return NewSessionStartPicker(store: store, repository: key.repository, projectID: key.projectID,
+                                     defaultBranch: kind == .shared ? nil : selection.defaultBranch, selected: selection.start.branch,
+                                     repositoryID: key.repositoryID, current: selection.start,
+                                     allowPullRequests: kind == .source && (project?.repositories.count ?? 1) == 1,
+                                     allowTarget: kind != .shared, targetOnly: kind == .target,
+                                     requiresSource: kind == .source, pick: pick)
+    }
+
+    func apply(_ next: NewSessionStart, in scope: OrganizationStores) {
+        let draft = scope.newWorkspace
+        guard pending == nil, store === scope.workspaces, scope.authorizes(.createWorkspace(scope.key)),
+              scope.canEditWorkspaceDraft, draft.pending == nil, next.scope == selection.scope,
+              draft.projects.entryID == entryID, draft.receiptKey == receiptKey else { return }
+        if kind == .target {
+            // A saved receipt can outlive the repository selected for the next draft.
+            guard receiptKey != nil, draft.confirmedWorkspace, draft.targetIssue == selection,
+                  case .target = draft.startNotice(in: store), let target = next.destination,
+                  next == selection.start.merging(into: target) else { return }
+            draft.replaceTarget(next, in: scope)
+            return
+        }
+        guard kind == .source, !draft.projects.awaitingChoice, draft.interrupted == nil,
+              draft.selections.contains(selection) else { return }
+        if let project { draft.projects.pickStart(next, in: project) }
+        else { draft.pickStart(next, in: scope) }
+    }
+
+    func matches(_ item: WorkspaceStart, in scope: OrganizationStores) -> Bool {
+        guard pending === item, store === scope.workspaces, scope.startsActive,
+              scope.authorizes(.starting(scope.key, item.id)), scope.newWorkspace.starts.contains(where: { $0 === item }) else { return false }
+        return kind == .target ? item.targetIssue == selection : item.receipt.starts?.contains(selection) == true
+    }
+}
+
 struct WorkspaceCreator: View {
     let scope: OrganizationStores
     var listening = false
     let opened: (Route) -> Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var repair: NewSessionStartSelection?
     @State private var sheet: Sheet?
     @State private var screen = UUID()
     @State private var voice = VoiceInput()
     @State private var started = false
     @State private var focused = false
 
-    private enum Sheet: Int, Identifiable {
-        case repositories, branches, target, repair
-        var id: Self { self }
+    private enum Sheet: Identifiable {
+        case repositories, branches, repair(NewSessionStartRepair)
+
+        var id: String {
+            switch self {
+            case .repositories: "repositories"
+            case .branches: "branches"
+            case .repair(let repair): repair.id.uuidString
+            }
+        }
     }
 
     private var draft: WorkspaceDraft { scope.newWorkspace }
@@ -1934,24 +2005,11 @@ struct WorkspaceCreator: View {
             } else {
                 NewSessionProjectsPicker(scope: scope)
             }
-        case .repair:
-            if let item = repair, let project {
-                NewSessionStartPicker(store: store, repository: item.scope.repository, projectID: project.id,
-                                      defaultBranch: item.defaultBranch, selected: item.start.branch,
-                                      repositoryID: item.scope.repositoryID, current: item.start,
-                                      allowPullRequests: project.repositories.count == 1) { next in
-                    projects.pickStart(next, in: project)
-                    sheet = nil
-                }
-                .id(item.scope)
-            }
-        case .target:
-            if let item = draft.targetIssue {
-                NewSessionStartPicker(store: store, repository: item.scope.repository, projectID: item.scope.projectID,
-                                      defaultBranch: item.defaultBranch, selected: nil, repositoryID: item.scope.repositoryID,
-                                      current: item.start, allowPullRequests: false, targetOnly: true) { next in
-                    draft.replaceTarget(next, in: scope)
-                }
+        case .repair(let repair):
+            repair.picker { next in
+                guard sheet?.id == item.id, draft.presenting == screen else { return }
+                repair.apply(next, in: scope)
+                if repair.kind == .source, repair.project != nil { sheet = nil }
             }
         case .branches:
             if let project {
@@ -2019,8 +2077,7 @@ struct WorkspaceCreator: View {
         guard draft.presenting == screen, draft.startNotice(in: store) == notice else { return }
         switch notice {
         case .closed:
-            repair = singleStart
-            sheet = project == nil ? .branches : .repair
+            if let singleStart { sheet = .repair(.init(singleStart, kind: .source, in: scope)) }
         case .kept:
             Task {
                 guard let chat = await draft.openKeptPull(in: scope), draft.presenting == screen else { return }
@@ -2033,7 +2090,7 @@ struct WorkspaceCreator: View {
                 Task { await draft.recheckStarts(in: store) }
             }
         case .target:
-            sheet = .target
+            if let issue = draft.targetIssue { sheet = .repair(.init(issue, kind: .target, in: scope)) }
         }
     }
 
@@ -2115,10 +2172,7 @@ struct WorkspaceCreator: View {
                 Button("Try again") { Task { await projects.refresh(in: scope) } }.frame(minHeight: 44)
             }
         } else if let item = problem, draft.interrupted == nil {
-            let retry = {
-                repair = item
-                sheet = project == nil ? .branches : .repair
-            }
+            let retry = { sheet = .repair(.init(item, kind: .source, in: scope)) }
             if let missing = item.start.missingBranch {
                 Text("Branch \(missing) is gone.").font(.subheadline).foregroundStyle(ZerosColor.secondary)
                 Button("Pick another") { retry() }.buttonStyle(.glass).frame(minHeight: 44)

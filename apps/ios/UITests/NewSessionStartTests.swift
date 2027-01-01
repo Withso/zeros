@@ -84,6 +84,11 @@ final class NewSessionStartTests: SessionCase {
         let field = open(app)
         field.tap()
         field.typeText("Review the changes")
+        if flags.contains("-fixture-new-attachments") {
+            tap(app.buttons["add-attachment"])
+            tap(app.buttons["Photos"])
+            checkPhoto(app)
+        }
         tap(app.buttons["repository-chip"])
         tap(app.buttons["repo-example/project"])
         picker(app, capture: flags.isEmpty)
@@ -254,6 +259,15 @@ final class NewSessionStartTests: SessionCase {
         return button
     }
 
+    @MainActor private func chooseNestedTarget(_ app: XCUIApplication) {
+        tap(app.buttons["start-target"])
+        tap(app.buttons["target-develop"])
+        let target = app.buttons["start-target"]
+        XCTAssertTrue(target.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(target.value as? String, "develop")
+        XCTAssertTrue(app.navigationBars["Start from"].exists)
+    }
+
     @MainActor func testClosedPullBeforeCreationPicksAnotherWithoutLosingPhoto() {
         let app = preparePull("first")
         tap(app.buttons["close-new-session"])
@@ -264,8 +278,13 @@ final class NewSessionStartTests: SessionCase {
         let pick = recovery(app, "#214 isn’t open any more.", "Pick another", shot: "start-pull-closed")
         checkPhoto(app)
         pick.tap()
+        XCTAssertTrue(app.navigationBars["Start from"].waitForExistence(timeout: 5))
         _ = searchField(app)
         tap(app.buttons["Branches"])
+        let main = app.buttons["branch-main"]
+        XCTAssertTrue(main.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        shoot(app, "start-repair-picker", settled: main)
+        chooseNestedTarget(app)
         tap(app.buttons["branch-main"])
         XCTAssertEqual(field.value as? String, "Keep this review")
         checkPhoto(app)
@@ -291,8 +310,12 @@ final class NewSessionStartTests: SessionCase {
         XCTAssertTrue(app.staticTexts["Keep this review"].exists)
         checkPhoto(app)
         pick.tap()
+        XCTAssertTrue(app.navigationBars["Start from"].waitForExistence(timeout: 5))
         _ = searchField(app)
         tap(app.buttons["Branches"])
+        let main = app.buttons["branch-main"]
+        XCTAssertTrue(main.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        shoot(app, "after-repair-picker", settled: main)
         tap(app.buttons["branch-main"])
         XCTAssertFalse(app.buttons["session-title"].exists)
         tap(app.buttons["retry-create"])
@@ -398,7 +421,14 @@ final class NewSessionStartTests: SessionCase {
         XCTAssertTrue(error.waitForExistence(timeout: 10))
         shoot(app, "start-saved-gone", settled: error)
         tap(app.buttons["Pick another"])
+        chooseNestedTarget(app)
         tap(app.buttons["branch-trunk"])
+        XCTAssertTrue(error.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        picker(app)
+        XCTAssertTrue(app.buttons["branch-trunk"].wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertEqual(app.buttons["start-target"].value as? String, "develop")
+        closePicker(app)
         tap(send)
         XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
     }
@@ -425,7 +455,7 @@ final class NewSessionStartTests: SessionCase {
     }
 
     @MainActor func testUnverifiedTargetRequiresANewDestinationForTheSameCreate() {
-        let app = launchPicker(["-fixture-start-full"])
+        let app = launchPicker(["-fixture-start-full", "-fixture-new-attachments"])
         tap(app.buttons["start-target"])
         search(app, for: "unlisted-target", rows: "target-", expected: ["unlisted-target"])
         tap(app.buttons["target-unlisted-target"])
@@ -433,8 +463,14 @@ final class NewSessionStartTests: SessionCase {
         tap(app.buttons["create-workspace"])
         let pick = recovery(app, "Couldn’t check the branch to merge into.", "Pick another", shot: "start-target-unconfirmed")
         XCTAssertFalse(app.buttons["session-title"].exists)
+        XCTAssertTrue(app.staticTexts["Review the changes"].exists)
+        checkPhoto(app)
         pick.tap()
         XCTAssertTrue(app.navigationBars["Merge into"].waitForExistence(timeout: 5))
+        _ = searchField(app, target: true)
+        let branch = app.buttons["target-develop"]
+        XCTAssertTrue(branch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        shoot(app, "start-target-repair-picker", settled: branch)
         search(app, for: "dev", rows: "target-", expected: ["develop"])
         tap(app.buttons["target-develop"])
         tap(app.buttons["Check again"])

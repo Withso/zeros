@@ -180,6 +180,98 @@ extension NewSessionStartDraftTests {
         #expect(plan.baseBranch == "main" && plan.pendingTarget == "develop")
     }
 
+    @Test func repairPickerKeepsItsSourceAcrossRefreshAndRejectsLateChoices() async throws {
+        let server = FixtureTransport()
+        let scope = try await launch(server, GRDBChatCache.inMemory(), scenario: "first")
+        let draft = scope.newWorkspace
+        let docs = try #require(draft.projects.selected)
+        let original = try #require(draft.selections.first)
+        let sheet = NewSessionStartRepair(original, kind: .source, in: scope)
+
+        await server.scenario("many")
+        await draft.projects.refresh(in: scope)
+        let mobile = try #require(draft.projects.rows?.first { $0.name == "Mobile" })
+        draft.projects.choose(mobile)
+        let current = draft.selections
+        let picker = sheet.picker { sheet.apply($0, in: scope) }
+        #expect(picker.allowPullRequests && !picker.targetOnly)
+        #expect(sheet.selection == original)
+        let next = NewSessionStart(scope: original.scope, selected: "develop")
+        picker.pick(next)
+        #expect(draft.selections == current)
+        draft.projects.choose(docs)
+        #expect(draft.selections == [original])
+
+        draft.projects.openEntry(.heading(repository: original.scope.repository, projectID: docs.id))
+        picker.pick(next)
+        draft.projects.leaveEntry()
+        #expect(draft.selections == [original])
+        let reopened = NewSessionStartRepair(original, kind: .source, in: scope)
+        reopened.apply(next, in: scope)
+        #expect(draft.selections.first?.start.branch == "develop")
+        picker.pick(original.start)
+        #expect(draft.selections.first?.start.branch == "develop")
+    }
+
+    @Test func aRestoredTargetBelongsToTheReceiptWhileAnotherRepositoryIsSelected() async throws {
+        let server = FixtureTransport(), cache = GRDBChatCache.inMemory()
+        let first = try await launch(server, cache, scenario: "legacy")
+        let draft = first.newWorkspace
+        guard case .listing(let listing) = draft.projects.legacy else { throw ShellError.missingFixture }
+        let project = try #require(listing.repositories?.first { $0.repository == "example/project" })
+        draft.choose(project)
+        let key = project.startScope(first.key)
+        await first.workspaces.starts.load(key, pulls: false)
+        draft.pickStart(NewSessionStart(scope: key, selected: "release/2.0").merging(into: "develop"), in: first)
+        draft.text = "Keep the original"
+        await server.scenario("changedTarget")
+        try #require(draft.send(in: first))
+        let original = try #require(draft.pending)
+        #expect(await draft.attempt?.value == nil)
+        let issue = try #require(draft.targetIssue)
+        let stale = NewSessionStartRepair(issue, kind: .target, in: first)
+        let target = issue.start.merging(into: "develop")
+        let id = try #require(await server.startCheckouts.keys.first)
+        let workspace = first.key.workspace(id)
+        await first.workspaces.openWorkspace(workspace)
+        let row = try #require(first.workspaces.document(workspace))
+        let data = try JSONEncoder().encode(row)
+        var archived = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        archived["archivedAt"] = row.updatedAt
+        let closed = try JSONDecoder().decode(CloudWorkspaceDocument.self, from: JSONSerialization.data(withJSONObject: archived))
+        first.workspaces.detail(workspace)?.retain(.available(closed))
+        try #require(first.canStartWorkspace && !first.mayWrite(in: workspace))
+        stale.apply(target, in: first)
+        #expect(draft.targetIssue == issue && draft.interrupted == original.request)
+        first.workspaces.revoke(id)
+        try #require(first.canStartWorkspace && first.workspaces.document(workspace) == nil)
+        stale.apply(target, in: first)
+        #expect(draft.targetIssue == issue && draft.interrupted == original.request)
+        await draft.settled()
+        first.invalidate()
+
+        let next = try await launch(server, cache, scenario: "legacy")
+        let page = next.newWorkspace
+        let other = try #require(listing.repositories?.first { $0.repository != project.repository })
+        page.choose(other)
+        page.text = "A separate draft"
+        let repair = NewSessionStartRepair(try #require(page.targetIssue), kind: .target, in: next)
+        stale.apply(target, in: next)
+        repair.apply(.init(scope: other.startScope(next.key), selected: nil), in: next)
+        #expect(page.targetIssue == issue && page.interrupted == original.request)
+        repair.apply(target, in: next)
+        #expect(page.targetIssue == nil && page.interrupted == original.request)
+        #expect(page.repository?.id == other.id && page.text == "A separate draft")
+        #expect(await server.sentAttachments.isEmpty)
+        try #require(page.send(in: next, checking: true))
+        #expect(page.pending?.messages == original.messages)
+        let chat = try #require(await page.attempt?.value)
+        let attempts = await server.startAttempts
+        #expect(attempts.count == 2 && attempts[0].1 == attempts[1].1 && attempts.allSatisfy { $0.0 == original.request })
+        #expect(await server.startCheckouts[chat.workspace.workspaceID]?[key.repository]?.base == "develop")
+        #expect(page.repository?.id == other.id && page.text == "A separate draft")
+    }
+
     @Test func aClosedPullBeforeCreateCanBeReplacedWithoutPosting() async throws {
         let server = FixtureTransport()
         let scope = try await launch(server, GRDBChatCache.inMemory(), scenario: "first")

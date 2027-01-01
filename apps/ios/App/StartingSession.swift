@@ -5,11 +5,11 @@ struct StartingSession: View {
     let item: WorkspaceStart
     let scope: OrganizationStores
     let replaced: (WorkspaceStart) -> Void
-    @State private var editingSource: NewSessionStart?
+    @State private var editingSource: NewSessionStartRepair?
     @State private var proposedSource: NewSessionStart?
     @State private var confirmSource = false
     @State private var focused = false
-    @State private var picking = false
+    @State private var picking: NewSessionStartRepair?
     @State private var safeBottom: CGFloat = 0
     @State private var voice = VoiceInput()
     @State private var visible = false
@@ -74,7 +74,11 @@ struct StartingSession: View {
         }
         .onChange(of: item.composedText) { if !item.attachments.isEmpty { item.refit() } }
         .onChange(of: focused) { item.focused = focused }
-        .onAppear { visible = true; item.presented = true }
+        .onAppear {
+            visible = true
+            item.presented = true
+            if progress.firstID != nil { ComposerPasteOffer.shared.enteringWaitingSession() }
+        }
         .onChange(of: voice.active) {
             if !voice.active, visible, allowed { focused = true }
         }
@@ -89,17 +93,14 @@ struct StartingSession: View {
             finishVoice()
             item.focused = false
         }
-        .sheet(isPresented: Binding(get: { editingSource != nil }, set: { if !$0 { editingSource = nil } }),
-               onDismiss: { confirmSource = proposedSource != nil }) {
-            if let source = editingSource {
-                let key = source.scope
-                NewSessionStartPicker(store: scope.workspaces, repository: key.repository, projectID: key.projectID,
-                                      defaultBranch: nil, selected: source.branch, repositoryID: key.repositoryID,
-                                      current: source, allowPullRequests: false, allowTarget: false) { pick in
-                    guard allowed, let name = pick.branch ?? scope.workspaces.starts[key]?.branches.value?.reportedDefault,
-                          name != source.branch, key.accepts(name) else { return }
-                    proposedSource = source.choosing(name)
-                }
+        .sheet(item: $editingSource, onDismiss: { confirmSource = proposedSource != nil }) { repair in
+            let source = repair.selection.start
+            let key = source.scope
+            repair.picker { pick in
+                guard allowed, editingSource?.id == repair.id, repair.matches(item, in: scope), pick.scope == key,
+                      let name = pick.branch ?? scope.workspaces.starts[key]?.branches.value?.reportedDefault,
+                      name != source.branch, key.accepts(name) else { return }
+                proposedSource = source.choosing(name)
             }
         }
         .confirmationDialog("Send with this branch?", isPresented: $confirmSource, titleVisibility: .visible) {
@@ -111,19 +112,11 @@ struct StartingSession: View {
         } message: {
             if let pick = proposedSource { Text(verbatim: pick.scope.repository + " · " + (pick.branch ?? "")) }
         }
-        .sheet(isPresented: $picking) {
-            if case .closed = item.startNotice, let source = item.receipt.starts?.first {
-                NewSessionStartPicker(store: scope.workspaces, repository: source.scope.repository, projectID: source.scope.projectID,
-                                      defaultBranch: source.defaultBranch, selected: nil, repositoryID: source.scope.repositoryID,
-                                      current: source.start, allowPullRequests: true) { pick in
-                    if allowed { item.replaceSource(pick, in: scope) }
-                }
-            } else if let issue = item.targetIssue {
-                NewSessionStartPicker(store: scope.workspaces, repository: issue.scope.repository, projectID: issue.scope.projectID,
-                                      defaultBranch: issue.defaultBranch, selected: nil, repositoryID: issue.scope.repositoryID,
-                                      current: issue.start, allowPullRequests: false, targetOnly: true) { pick in
-                    if allowed { item.replaceTarget(pick) }
-                }
+        .sheet(item: $picking) { repair in
+            repair.picker { pick in
+                guard allowed, picking?.id == repair.id, repair.matches(item, in: scope) else { return }
+                if repair.kind == .target { item.replaceTarget(pick) }
+                else { item.replaceSource(pick, in: scope) }
             }
         }
     }
@@ -169,7 +162,14 @@ struct StartingSession: View {
             Button(notice.button) {
                 guard allowed, item.startNotice == notice else { return }
                 switch notice {
-                case .closed, .target: picking = true
+                case .closed:
+                    if let source = item.receipt.starts?.first {
+                        picking = .init(source, kind: .source, in: scope, pending: item)
+                    }
+                case .target:
+                    if let issue = item.targetIssue {
+                        picking = .init(issue, kind: .target, in: scope, pending: item)
+                    }
                 case .kept: item.keepAsDraft(in: scope)
                 case .unchecked: item.retry(in: scope)
                 }
@@ -189,7 +189,7 @@ struct StartingSession: View {
             ForEach(item.receipt.starts ?? [], id: \.scope) { row in
                 Button(row.scope.repository) {
                     proposedSource = nil
-                    editingSource = row.start
+                    editingSource = .init(row, kind: .shared, in: scope, pending: item)
                 }
             }
         }
@@ -238,7 +238,11 @@ struct StartingSession: View {
             }
             return String(localized: "Stopping")
         }
-        if let issue = progress.accessIssue, let project = item.receipt.project { return issue.message(for: project) }
+        if let issue = progress.accessIssue, let project = item.receipt.project {
+            // Access can be denied after the server has saved the workspace.
+            if progress.submitted, progress.phase == .uncertain, item.destination == nil { return progress.reason(at: date) }
+            return issue.message(for: project)
+        }
         if progress.refusal != nil || progress.confirmingAgent == true { return String(localized: "Not sent") }
         if progress.phase == .uncertain {
             if progress.sharedIssue == .source { return String(localized: "Check the starting branch.") }

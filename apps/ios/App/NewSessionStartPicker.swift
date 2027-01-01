@@ -9,6 +9,7 @@ struct NewSessionStartPicker: View {
     let allowPullRequests: Bool
     let allowTarget: Bool
     let targetOnly: Bool
+    private let requiresSource: Bool
     let pick: (NewSessionStart) -> Void
     @State private var selection: NewSessionStart
     @State private var pulls: Bool
@@ -20,7 +21,7 @@ struct NewSessionStartPicker: View {
 
     init(store: WorkspaceStore, repository: String, projectID: String?, defaultBranch: String?,
          selected: String?, repositoryID: String? = nil, current: NewSessionStart? = nil, allowPullRequests: Bool,
-         allowTarget: Bool = true, targetOnly: Bool = false,
+         allowTarget: Bool = true, targetOnly: Bool = false, requiresSource: Bool = false,
          pick: @escaping (NewSessionStart) -> Void) {
         let key = NewSessionStart.Scope(organizationID: store.owner.organizationID, projectID: projectID, repository: repository,
                                         repositoryID: repositoryID)
@@ -30,6 +31,7 @@ struct NewSessionStartPicker: View {
         self.allowPullRequests = allowPullRequests
         self.allowTarget = allowTarget
         self.targetOnly = targetOnly
+        self.requiresSource = requiresSource
         self.pick = pick
         _selection = State(initialValue: start)
         _pulls = State(initialValue: allowPullRequests && start.pullNumber != nil && start.missingBranch == nil)
@@ -103,7 +105,8 @@ struct NewSessionStartPicker: View {
         return Button {
             if target {
                 selection = selection.merging(into: name)
-                pick(selection)
+                // Repair commits the target together with the replacement source.
+                if !requiresSource { pick(selection) }
                 if targetOnly { dismiss() } else { targetShown = false }
             } else {
                 pick(selection.choosing(name).inheriting(defaultBranch))

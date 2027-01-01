@@ -85,6 +85,62 @@ import Testing
         #expect(offer.isShown)
     }
 
+    @Test(arguments: [true, false])
+    func secondVisitOnlyOffersAPictureCopiedBeforeTheWaitingCard(_ copiedWhileAway: Bool) async {
+        let first = offer()
+        first.sentFromWorkspace()
+        await first.checkForReplacement().value
+
+        if copiedWhileAway { clipboard.copy(picture: true) }
+        let restored = offer()
+        await restored.enteringWaitingSession()?.value
+        if !copiedWhileAway { clipboard.copies += 1 }
+        await restored.look(afterSend: true).value
+        #expect(!restored.isShown)
+        await restored.checkForReplacement().value
+        await restored.look().value
+        #expect(restored.isShown == copiedWhileAway)
+        restored.close()
+        await restored.look().value
+        #expect(!restored.isShown)
+    }
+
+    @Test(arguments: ["original", "sent", "another visit"])
+    func lateWaitingPictureBelongsOnlyToTheOriginalHandoff(_ action: String) async {
+        let first = offer()
+        first.sentFromWorkspace()
+        await first.checkForReplacement().value
+        clipboard.copy(picture: true)
+
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        clipboard.wait = Task { for await _ in gate {} }
+        let restored = offer()
+        let waiting = restored.enteringWaitingSession()
+        let arrival = restored.look(afterSend: true)
+        if action == "sent" { restored.sentFromWorkspace() }
+        if action == "another visit" { restored.look(afterSend: true) }
+        #expect(!restored.isShown)
+        open.finish()
+        await waiting?.value
+        await arrival.value
+        #expect(!restored.isShown)
+        await restored.checkForReplacement().value
+        await restored.look().value
+        #expect(restored.isShown == (action == "original"))
+    }
+
+    @Test func anotherSendWhileWaitingClosesTheNewOffer() async {
+        let first = offer()
+        await first.look().value
+        clipboard.copy(picture: true)
+        let restored = offer()
+        await restored.enteringWaitingSession()?.value
+        restored.sentFromWorkspace()
+        await restored.look(afterSend: true).value
+        await restored.look().value
+        #expect(!restored.isShown)
+    }
+
     @Test func aSlowNewChatAppearanceCannotConsumeTheNextVisitsPicture() async {
         let offer = offer()
         await offer.look().value

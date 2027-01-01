@@ -870,6 +870,16 @@ extension NewSessionTests {
         shoot(app, "after-photo-restored")
     }
 
+    @MainActor private func checkFirstMessageNotice(_ app: XCUIApplication) {
+        let notice = app.staticTexts.matching(identifier: "skipped-submodules")
+        XCTAssertTrue(notice.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(notice.count, 1)
+        XCTAssertEqual(notice.firstMatch.label, "Skipped 2 submodules it can’t read")
+        let first = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'message-text' AND label == 'You said: Read this project'")).firstMatch
+        XCTAssertGreaterThanOrEqual(notice.firstMatch.frame.minY, first.frame.maxY)
+    }
+
     @MainActor func testEmptyStartReopenedBeforeFirstSendKeepsNotice() {
         let app = home(["-fixture-create-notice"])
         begin(app, words: "", hold: true)
@@ -889,7 +899,8 @@ extension NewSessionTests {
         let lines = app.staticTexts.matching(identifier: "skipped-submodules")
         XCTAssertTrue(lines.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(lines.count, 1)
-        shoot(app, "after-reopened-notice")
+        checkFirstMessageNotice(app)
+        shoot(app, "after-reopened-notice", settled: lines.firstMatch)
     }
 
     @MainActor func testEmptyAndDraftOnlyStartsDoNotQueue() {
@@ -944,6 +955,35 @@ extension NewSessionTests {
         expectSent("Wait for my check", in: app)
     }
 
+    @MainActor func testNewPictureBeforeReconnectingIsOfferedOnSecondVisit() {
+        let app = home(["-fixture-opening-reconnect"])
+        begin(app, words: "One")
+        let card = app.buttons["pending-card"]
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "One, Waiting for connection", timeout: 5))
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        let start = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        app.terminate()
+        // Put a new picture on the clipboard before reopening the waiting session.
+        app.launchArguments.append("-fixture-new-paste")
+        app.launchForTest()
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "One, Waiting for connection", timeout: 5))
+        app.buttons["opening-event"].tap()
+        expectSent("One", in: app)
+        let paste = app.descendants(matching: .any)["Paste"].firstMatch
+        XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 5))
+        XCTAssertFalse(paste.exists)
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        let row = app.buttons["workspace-99999999-aaaa-4999-8999-000000000001"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        expectSent("One", in: app)
+        XCTAssertTrue(paste.waitForExistence(timeout: 10))
+        XCTAssertTrue(paste.isHittable)
+    }
+
     @MainActor func testOfflineStartsAndOrderedFollowUpsSurviveRelaunch() {
         let app = home(["-fixture-opening-reconnect", "-fixture-new-paste"])
         begin(app, words: "One")
@@ -979,6 +1019,10 @@ extension NewSessionTests {
         app.buttons["opening-event"].tap()
         XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 20))
         expectSent("One", in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["Paste"].firstMatch.exists)
+        let composer = app.buttons["composer-field"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        shoot(app, "after-offline-delivered", settled: composer)
         XCTAssertFalse(app.descendants(matching: .any)["Paste"].firstMatch.exists)
         app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
         for number in 1...2 {
@@ -1029,7 +1073,7 @@ extension NewSessionTests {
 
     @MainActor func testPreparingSlowAndUnreadableSubmodules() {
         for option in ["-fixture-create-preparing", "-fixture-create-notice", "-fixture-slow-create"] {
-            let app = home([option])
+            let app = home(option == "-fixture-create-notice" ? [option, "-fixture-complete-first-turn"] : [option])
             begin(app, words: "Read this project")
             let card = app.buttons["pending-card"]
             switch option {
@@ -1041,7 +1085,20 @@ extension NewSessionTests {
                 XCTAssertEqual(lines.firstMatch.label, "Skipped 2 submodules it can’t read")
                 XCTAssertFalse(app.staticTexts["legacy notice"].exists)
                 XCTAssertFalse(card.exists)
-                shoot(app, "after-skipped-submodules")
+                checkFirstMessageNotice(app)
+                shoot(app, "after-skipped-submodules", settled: lines.firstMatch)
+                if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+                let field = app.textViews["composer-text"]
+                XCTAssertTrue(field.waitForExistence(timeout: 5))
+                field.tap()
+                field.typeText("Check the build")
+                app.buttons["composer-send"].tap()
+                expectSent("Check the build", in: app)
+                checkFirstMessageNotice(app)
+                let second = app.descendants(matching: .any).matching(NSPredicate(
+                    format: "identifier == 'message-text' AND label == 'You said: Check the build'")).firstMatch
+                XCTAssertLessThanOrEqual(lines.firstMatch.frame.maxY, second.frame.minY)
+                shoot(app, "after-notice-follow-up", settled: second)
             case "-fixture-create-preparing":
                 XCTAssertTrue(card.wait(for: \.label, toEqual: "Read this project, Preparing the Cloud Computer…", timeout: 10))
                 shoot(app, "after-preparing")
@@ -1278,7 +1335,7 @@ extension NewSessionTests {
         XCTAssertTrue(app.buttons["pending-card"].wait(for: \.label, toEqual: "Read this file, Preparing the Cloud Computer…", timeout: 10))
         app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
         app.terminate()
-        app.launchArguments = ["-fixture-account", "-fixture-resume-failed"]
+        app.launchArguments = ["-fixture-account", "-fixture-resume-failed", "-fixture-new-attachments"]
         app.launchForTest()
         XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 10))
         let starts = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'"))
@@ -1288,7 +1345,22 @@ extension NewSessionTests {
         XCTAssertEqual(field.value as? String, "Read this file")
         XCTAssertTrue(app.buttons["remove-attachment"].exists)
         XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
-        shoot(app, "after-failure-returned")
+        let send = app.buttons["create-workspace"]
+        let tile = app.descendants(matching: .any)["attachment"].firstMatch
+        XCTAssertEqual(tile.value as? String, "Photo")
+        XCTAssertTrue(send.isHittable)
+        shoot(app, "after-failure-returned", settled: send)
+        send.tap()
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
+        expectSent("Read this file", in: app)
+        let photos = app.buttons.matching(identifier: "session-photo")
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(photos.count, 1)
+        shoot(app, "after-failure-sent", settled: photos.firstMatch)
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["workspace-99999999-aaaa-4999-8999-000000000002"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["workspace-99999999-aaaa-4999-8999-000000000001"].exists)
+        XCTAssertEqual(starts.count, 0)
     }
 
     @MainActor func testFailureInChatKeepsItsOwnCard() {

@@ -363,17 +363,53 @@ final class NewChatTests: SessionUploadCase {
         XCTAssertTrue(eventually { (self.title(app).value as? String)?.hasSuffix("Working") == true })
         shoot(app, "chat-sent")
         press(title(app))
-        let selected = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Look at the bottom bar'")).firstMatch
-        let previous = app.buttons["chat-chat-1"]
-        XCTAssertTrue(eventually { selected.exists && previous.exists && selected.isHittable && previous.isHittable })
-        XCTAssertTrue(previous.label.hasPrefix("Planning session"))
-        XCTAssertTrue(selected.isSelected && selected.frame.minY < previous.frame.minY)
-        let listed = app.collectionViews.firstMatch.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat-'"))
-        XCTAssertEqual(listed.firstMatch.identifier, selected.identifier)
-        let idle = app.buttons["chat-chat-3"]
-        XCTAssertTrue(idle.exists && previous.frame.minY < idle.frame.minY)
-        XCTAssertGreaterThan(selected.frame.height, idle.frame.height, "The selected chat should have a second line")
+        let chats = app.collectionViews.containing(.button, identifier: "All chats").firstMatch
+        let opened = chats.waitForExistence(timeout: 5)
+        let tree = XCTAttachment(string: opened ? chats.debugDescription : app.collectionViews.debugDescription)
+        tree.name = "Working chat menu accessibility"
+        add(tree)
+        XCTAssertTrue(opened, "The title menu did not expose All chats")
+        func row(_ name: String) -> XCUIElement {
+            let items = chats.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name))
+            XCTAssertTrue(items.firstMatch.waitForExistence(timeout: 5), "Missing menu button for " + name)
+            XCTAssertEqual(items.count, 1, "Ambiguous menu button for " + name)
+            let item = items.firstMatch
+            XCTAssertTrue(item.label.hasPrefix(name), item.label)
+            XCTAssertTrue(item.wait(for: \.isHittable, toEqual: true, timeout: 5), "Cannot tap " + name)
+            return item
+        }
+        let selected = row("Look at the bottom bar")
+        let previous = row("Planning session")
+        let idle = row("Empty session")
+        XCTAssertTrue(selected.isSelected, "The new chat should be checked")
+        XCTAssertFalse(previous.isSelected)
+        XCTAssertLessThan(selected.frame.minY, previous.frame.minY)
+        XCTAssertLessThan(previous.frame.minY, idle.frame.minY)
+        XCTAssertEqual(chats.buttons.firstMatch.label, selected.label)
+        XCTAssertEqual(chats.buttons.firstMatch.identifier, selected.identifier)
+        for working in [selected, previous] {
+            XCTAssertGreaterThan(working.frame.height, idle.frame.height, working.label + " should have a second line")
+            // Older menus expose only the title. Newer ones may expose the subtitle separately.
+            if #available(iOS 27, *) {
+                let subtitles = chats.staticTexts.matching(identifier: "Working").allElementsBoundByIndex
+                XCTAssertTrue(working.label.contains("Working") || subtitles.contains { working.frame.intersects($0.frame) },
+                              "Missing Working subtitle for " + working.label)
+            }
+        }
         shoot(app, "chat-sent-menu", settled: selected)
+        press(previous)
+        XCTAssertTrue(message(app, "What changed in the notebook?").waitForExistence(timeout: 10))
+        XCTAssertTrue(eventually { (self.title(app).value as? String)?.contains("Planning session") == true })
+        press(title(app))
+        XCTAssertTrue(previous.waitForExistence(timeout: 5))
+        XCTAssertTrue(previous.isSelected)
+        XCTAssertFalse(selected.isSelected)
+        press(selected)
+        XCTAssertTrue(message(app, "Look at the bottom bar").waitForExistence(timeout: 10))
+        XCTAssertTrue(eventually { (self.title(app).value as? String)?.contains("Look at the bottom bar") == true })
+        press(title(app))
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        XCTAssertTrue(selected.isSelected)
         press(app.buttons["All chats"])
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat-'"))
         let original = rows.matching(NSPredicate(format: "label BEGINSWITH 'Planning session'")).firstMatch
