@@ -149,10 +149,20 @@ class ChatsAppTest {
             .getOrNull(StateDescription) == words
     }
 
-    private fun send(words: String) {
+    private fun submit(words: String) {
         compose.onNode(hasSetTextAction()).performTextInput(words)
         compose.onNodeWithContentDescription("Send").performClick()
+    }
+
+    private fun send(words: String) {
+        submit(words)
         app.waitUntil { isSaid(words) }
+    }
+
+    private fun checkQueued(words: String) {
+        app.waitUntil { text("1 queued").isDisplayed() }
+        tap("1 queued")
+        compose.onNode(hasText(words) and hasStateDescription("1 of 1")).assertIsDisplayed()
     }
 
     private fun isSaid(words: String) =
@@ -623,14 +633,20 @@ class ChatsAppTest {
         open()
         send("First")
         app.waitUntil { rows.state == LiveState.Working }
-        send("Second")
+        submit("Second")
+        checkQueued("Second")
+        text("1 queued message").performSemanticsAction(SemanticsActions.OnClick)
+        text("1 queued").assertIsDisplayed()
+        text("Second").assertDoesNotExist()
         tapMore("Close chat")
         tap("Stop and close")
         waitForChat(snapshots.title)
         app.waitUntil { rows.isArchived }
         compose.mainClock.advanceTimeBy(A_WHILE)
         assertEquals(LiveState.Idle, rows.state)
+        assertTrue(isStopAsked())
         assertEquals(1, app.cloud.prompts.sent.size)
+        assertEquals("First", app.cloud.prompts.sent.single().text)
     }
 
     @Test
@@ -791,7 +807,8 @@ class ChatsAppTest {
                 .isNotEmpty()
         }
         compose.mainClock.advanceTimeBy(A_WHILE)
-        waitFor("And at the rows")
+        assertEquals("Look at the loader", app.cloud.prompts.sent.single().text)
+        checkQueued("And at the rows")
     }
 
     @Test

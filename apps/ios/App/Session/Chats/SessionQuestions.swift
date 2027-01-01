@@ -97,16 +97,17 @@ private struct SessionMerging: ViewModifier {
     let inSheet: Bool
 
     private var merging: PullRequestWork? {
-        guard case .merge(let repository)? = model.work.question else { return nil }
-        return model.work.pulls.first { $0.repository == repository } ?? model.work.pull
+        guard case .merge(let repository, _)? = model.work.question else { return nil }
+        return model.work.pulls.first { $0.repository == repository }
     }
 
     func body(content: Content) -> some View {
         let pull = merging
+        let revision: ReviewRevision? = if case .merge(_, let expected)? = model.work.question { expected } else { nil }
         // The title stays while the alert goes, when nothing is asked any more.
         content.alert((pull ?? model.work.pull).map(Self.title) ?? "", isPresented: model.asks(.merge, inSheet: inSheet), presenting: pull) { pull in
             Button("Cancel", role: .cancel) {}
-            Button("Merge") { Task { await merge(pull) } }.keyboardShortcut(.defaultAction)
+            Button("Merge") { Task { await merge(pull, revision: revision) } }.keyboardShortcut(.defaultAction)
         } message: { Text(verbatim: Self.message($0)) }
     }
 
@@ -123,9 +124,16 @@ private struct SessionMerging: ViewModifier {
         return name + (".!?…".contains(last) ? " " : ". ") + warning
     }
 
-    private func merge(_ pull: PullRequestWork) async {
+    private func merge(_ pull: PullRequestWork, revision: ReviewRevision?) async {
         let work = model.work
-        if await !pull.merge() { work.problem = pull.refusal }
+        guard let revision, revision == pull.reviewRevision else {
+            work.problem = String(localized: "The pull request has changed. Look at it again first.")
+            return
+        }
+        let merged = await pull.merge {
+            revision == pull.reviewRevision && model.allows(.merge) && work.pulls.contains { $0 === pull }
+        }
+        if !merged { work.problem = pull.refusal }
     }
 }
 
@@ -136,7 +144,7 @@ private struct SessionArchiving: ViewModifier {
     func body(content: Content) -> some View {
         content.alert("Archive this workspace?", isPresented: model.asks(.archive, inSheet: inSheet)) {
             Button("Cancel", role: .cancel) {}
-            Button("Archive") { Task { await model.archive() } }.keyboardShortcut(.defaultAction)
+            Button("Archive") { Task { if model.allows(.archive) { await model.archive() } } }.keyboardShortcut(.defaultAction)
         } message: {
             model.hasAgentAtWork
                 ? Text("The agent is still working. Archiving stops it. You find the workspace again under Archived.")

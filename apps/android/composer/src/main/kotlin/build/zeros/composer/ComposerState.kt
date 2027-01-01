@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 @Stable
 public class ComposerState(
     words: Words = Words(),
+    internal val agentMenu: ZerosMenuAnchor = ZerosMenuAnchor(MENU_GAP, offsetX = (-4).dp),
 ) {
     public val words: WrittenWords = WrittenWords(words)
 
@@ -34,9 +35,14 @@ public class ComposerState(
 
     /** A menu, a sheet or an opened picture is there, so nothing below it can be reached. */
     public val isCovered: Boolean
-        get() = over != null && over !is Over.Photos
+        get() =
+            when (val shown = over) {
+                null -> false
+                is Over.Photos -> shown.isWhole
+                else -> true
+            }
 
-    /** The photos of the phone stand where the keyboard was, and the field stays in reach above them. */
+    /** The photo picker is open, either docked above the keyboard inset or expanded. */
     public val hasPhotos: Boolean
         get() = over is Over.Photos
 
@@ -56,7 +62,6 @@ public class ComposerState(
 
     internal val focus = FocusRequester()
     internal val plusMenu = ZerosMenuAnchor()
-    internal val agentMenu = ZerosMenuAnchor(MENU_GAP, offsetX = (-4).dp)
     internal val modeMenu = ZerosMenuAnchor(MENU_GAP, offsetX = (-4).dp)
     internal val tileMenu = ZerosMenuAnchor(20.dp, canCoverButton = true)
     internal val pillMenu = ZerosMenuAnchor(MENU_GAP)

@@ -1,6 +1,9 @@
 package build.zeros.composer
 
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import build.zeros.composer.intake.Found
 import build.zeros.composer.intake.Intake
 import build.zeros.composer.intake.Received
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -38,20 +42,24 @@ import kotlin.time.Duration.Companion.seconds
 
 /** Brings things into the tiles of a draft and takes them out. A copy goes on in [work] when the chat is left. */
 internal class Attaching(
-    private var draft: OpenDraft,
+    private var draft: TileDraft,
     private val intake: Intake,
     private val work: CoroutineScope,
     /** For each chat, because something can be shared with it before its field opens. */
-    private val allLeftOut: MutableStateFlow<Map<ChatAddress, Int>>,
-    private val imports: MutableMap<Job, ChatAddress>,
+    private val allLeftOut: MutableStateFlow<Map<ChatAddress?, Int>> = MutableStateFlow(emptyMap()),
+    private val imports: MutableMap<Job, ChatAddress> = mutableMapOf(),
 ) {
     var onInsert: () -> Unit = {}
+    var onReserve: () -> (Tile) -> Unit = { ::arrive }
 
     private val mutableNotice = MutableStateFlow<ComposerNotice?>(null)
     private val mutablePhotos = MutableStateFlow<Map<String, Uri>>(emptyMap())
 
     /** How many didn't fit into the message the last time. */
     val leftOut: Int get() = allLeftOut.value[draft.chat] ?: 0
+    val missed: Flow<Int> = allLeftOut.map { leftOut }
+    private var inProgress by mutableIntStateOf(0)
+    val importing get() = inProgress > 0
     val notice: StateFlow<ComposerNotice?> = mutableNotice.asStateFlow()
 
     /** The photo of the panel behind a tile. The tile may be gone by now. */
@@ -74,11 +82,16 @@ internal class Attaching(
 
     /** The other app may still be looking up a source before its tile has an id. */
     fun moved(next: ChatAddress) {
-        draft = draft.at(next)
+        draft = (draft as OpenDraft).at(next)
     }
 
     private fun Job.importing(): Job {
-        imports[this] = draft.chat
+        if (draft.chat == null) {
+            inProgress++
+            invokeOnCompletion { inProgress-- }
+            return this
+        }
+        draft.chat?.let { imports[this] = it }
         invokeOnCompletion { imports.remove(this) }
         return this
     }
@@ -141,33 +154,37 @@ internal class Attaching(
     }
 
     private suspend fun bring(sources: List<Source>) {
-        val fitting =
+        val (fitting, receive) =
             order.withLock {
+                val receive = onReserve()
                 val found = sources.map(intake::reserve)
                 val leftOut = attach(found.map { it.tile }).toSet()
                 found.filter { it.tile.id in leftOut }.forEach { intake.leaveOut(it) }
                 mutablePhotos.value += found.filter { it.source.isInPanel }.associate { it.tile.id to it.source.uri }
-                found.filter { it.tile.id !in leftOut }
+                found.filter { it.tile.id !in leftOut } to receive
             }
         coroutineScope {
-            for (one in fitting) launch { load(one) }
+            for (one in fitting) launch { load(one, receive) }
         }
     }
 
     // The provider may ignore cancellation. Its worker must not keep the field waiting for a reply.
-    private suspend fun load(pending: Found) {
+    private suspend fun load(
+        pending: Found,
+        receive: (Tile) -> Unit,
+    ) {
         var tile = pending.tile
         val worker =
             work.async {
                 val found = intake.inspect(pending)
                 tile = found.tile
-                arrive(tile)
-                intake.bring(found, ::arrive)
+                receive(tile)
+                intake.bring(found, receive)
             }
         if (withTimeoutOrNull(IMPORT_LIMIT) { worker.await() } != null) return
         worker.cancel()
         if (tile.id in intake.coming.value) {
-            arrive(tile.copy(state = TileState.NotFound, retryImport = true))
+            receive(tile.copy(state = TileState.NotFound, retryImport = true))
             intake.interrupt(pending)
             work.launch { intake.cancelCopy(tile.id) }
         }
@@ -176,18 +193,19 @@ internal class Attaching(
     fun retry(id: String) {
         val source = intake.retry(id) ?: return
         val held = intake.hold(listOf(source))
+        val receive = onReserve()
         val pending = intake.reserve(source)
         draft.replace(id, listOf(pending.tile))
         work
             .launch {
                 intake.forget(id)
-                load(pending)
+                load(pending, receive)
             }.importing()
             .invokeOnCompletion { held.close() }
     }
 
     /** One that was taken away in the meantime can still come back, and then as it is now. */
-    private fun arrive(tile: Tile) {
+    fun arrive(tile: Tile) {
         removed = removed?.let { if (it.tile.id == tile.id) it.copy(tile = tile) else it }
         draft.replace(tile.id, listOf(tile))
     }
@@ -222,7 +240,9 @@ internal class Attaching(
     }
 
     private fun letGo(id: String) {
-        if (draft.changing.value == null) work.launch { intake.forget(id) } else takenOut += id
+        // A local draft can still be on disk until its replacement is committed.
+        val open = draft as? OpenDraft ?: return
+        if (open.changing.value == null) work.launch { intake.forget(id) } else takenOut += id
     }
 
     /** Another message comes into the field, so nothing that was taken out can come back. */

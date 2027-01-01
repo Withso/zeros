@@ -119,17 +119,17 @@ private fun ModelPage(
         )
     }
     val effort = choice?.effort
-    if (choice != null) ZerosMenuLine()
+    if (choice != null && (look.showsMode || effort != null || look.isFast != null)) ZerosMenuLine()
     if (effort != null) {
         ZerosMenuItem(
             stringResource(R.string.composer_effort),
             { onPage(AgentPage.Efforts) },
             icon = R.drawable.ic_composer_effort,
             role = ZerosMenuRole.Opens,
-            value = AgentNames.effort(effort, choice.agent),
+            value = if (look.showsEffortValue) AgentNames.effort(effort, choice.agent) else null,
         )
     }
-    if (choice != null) {
+    if (choice != null && look.showsMode) {
         ZerosMenuItem(
             stringResource(if (choice.isPlan) R.string.composer_plan else R.string.composer_full_access),
             { onPage(AgentPage.Mode) },

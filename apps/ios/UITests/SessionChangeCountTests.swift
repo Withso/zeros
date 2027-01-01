@@ -20,7 +20,7 @@ final class SessionChangeCountTests: SessionCase {
             let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Planning session'")).firstMatch
             XCTAssertTrue(chat.waitForExistence(timeout: 5))
             chat.tap()
-            let turn = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '1 changed file'")).firstMatch
+            let turn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'work-' AND label BEGINSWITH 'Edited 1 file'")).firstMatch
             XCTAssertTrue(turn.waitForExistence(timeout: 10))
             let count = app.buttons.matching(NSPredicate(format: "identifier == 'session-pull-request' AND label == '3 changed files'")).firstMatch
             if launch == 3 {
@@ -33,6 +33,8 @@ final class SessionChangeCountTests: SessionCase {
             if launch == 1 {
                 // The fixture holds the count save until this read and answers only once the write completes.
                 count.tap()
+                XCTAssertTrue(app.navigationBars["Workspace status"].waitForExistence(timeout: 5))
+                app.buttons["status-files"].firstMatch.tap()
                 let file = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'notes.md,'")).firstMatch
                 XCTAssertTrue(file.waitForExistence(timeout: 10))
                 file.tap()
@@ -42,6 +44,8 @@ final class SessionChangeCountTests: SessionCase {
                 XCTAssertTrue((title.value as? String)?.contains("Asleep") == true)
                 shoot(app, "session-133-saved-count", settled: count)
                 count.tap()
+                XCTAssertTrue(app.navigationBars["Workspace status"].waitForExistence(timeout: 5))
+                app.buttons["status-files"].firstMatch.tap()
                 XCTAssertTrue(app.staticTexts["The workspace is asleep"].waitForExistence(timeout: 5))
                 XCTAssertTrue(app.buttons["Start"].exists)
             }

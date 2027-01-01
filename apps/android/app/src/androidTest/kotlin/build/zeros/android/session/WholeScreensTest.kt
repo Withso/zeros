@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
@@ -133,9 +134,16 @@ class WholeScreensTest {
         check("058", hasText("Plan ready for review"))
     }
 
+    private fun openPill(label: String) {
+        val pill = hasText(label) and hasClickAction()
+        waitFor(pill)
+        compose.onNode(pill).assertIsDisplayed().performClick()
+    }
+
     @Test
     fun agentsInTheBackground() {
         play("background")
+        openPill("1 task")
         check("040", hasText("pnpm dev", substring = true) and hasClickAction())
     }
 
@@ -145,7 +153,13 @@ class WholeScreensTest {
         app.waitUntil { chat.state == LiveState.Working }
         send("And compare both phones")
         app.closeKeyboard()
+        check("queued", hasText("1 queued") and hasClickAction())
+        openPill("1 queued")
         check("090", hasText("And compare both phones") and !hasSetTextAction())
+        compose.onNodeWithText("1 queued message").performClick()
+        waitFor(hasText("1 queued") and hasClickAction())
+        compose.onNodeWithText("And compare both phones").assertDoesNotExist()
+        assertEquals(listOf("Make the loader faster"), app.cloud.prompts.sent.map { it.text })
     }
 
     @Test
@@ -176,9 +190,15 @@ class WholeScreensTest {
         app.waitUntil { chat.state == LiveState.Working }
         send("And compare both phones")
         app.closeKeyboard()
+        waitFor(hasText("1 queued") and hasClickAction())
         play("question")
-        waitFor(hasText("Which loader should a working row show?"))
-        check("two-cards", hasText("And compare both phones") and !hasSetTextAction())
+        check("two-cards", hasText("Which loader should a working row show?"))
+        compose.onNodeWithText("1 queued").assertDoesNotExist()
+        compose.onNodeWithText("And compare both phones").assertDoesNotExist()
+        compose.runOnIdle { app.cloud.answerElsewhere(chat) }
+        openPill("1 queued")
+        check("after-question", hasText("And compare both phones") and !hasSetTextAction())
+        assertEquals(listOf("Make the loader faster"), app.cloud.prompts.sent.map { it.text })
     }
 
     @Test

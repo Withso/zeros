@@ -263,7 +263,8 @@ private fun BoxScope.Messages(
     BackHandler(held.selecting != null) { held.stopSelecting() }
 
     val bottom = remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
-    val covered = with(LocalDensity.current) { padding.calculateBottomPadding().toPx() }
+    val below = with(LocalDensity.current) { maxOf(padding.calculateBottomPadding(), place.quotePadding.toDp()) }
+    val covered = with(LocalDensity.current) { below.toPx() }
     val news = animateFloatAsState(if (state.isGettingNews) 1f else 0f, tween(MOVE))
     val hasLoader by remember(news) { derivedStateOf { news.value > 0f } }
     Layout(
@@ -286,7 +287,7 @@ private fun BoxScope.Messages(
                     contentPadding =
                         PaddingValues(
                             top = padding.calculateTopPadding(),
-                            bottom = padding.calculateBottomPadding(),
+                            bottom = below,
                         ),
                 ) { lines(state, start, place, actions, held, parts) }
             }
@@ -296,7 +297,7 @@ private fun BoxScope.Messages(
             val above = (row.height * news.value).roundToInt()
             val size = IntSize(constraints.maxWidth, maxOf(0, constraints.maxHeight - above))
             place.resize(
-                IntSize(size.width, (size.height - padding.calculateBottomPadding().roundToPx()).coerceAtLeast(0)),
+                IntSize(size.width, (size.height - below.roundToPx()).coerceAtLeast(0)),
                 above + padding.calculateTopPadding().roundToPx(),
             )
             val messages = list.measure(Constraints.fixed(size.width, size.height))
@@ -424,7 +425,7 @@ private fun Line(
                             onQuote =
                                 if (parts.canChange) {
                                     { words ->
-                                        place.stay()
+                                        place.stayForQuote()
                                         held.stopSelecting()
                                         actions.quote(item.id, words)
                                     }

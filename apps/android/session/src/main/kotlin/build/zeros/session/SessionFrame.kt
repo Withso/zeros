@@ -142,11 +142,7 @@ public fun SessionFrame(
                                 .aroundField(typing::value, field != null),
                         ) {
                             Column(Modifier.weight(1f, fill = false), content = above)
-                            if (field !=
-                                null
-                            ) {
-                                CompositionLocalProvider(LocalFieldCovered provides isCovered, content = field)
-                            }
+                            field?.invoke()
                         }
                     }.single().measure(room.copy(minHeight = 0))
                 val covered = if (underControls) controls.height else 0
@@ -174,9 +170,6 @@ public fun SessionFrame(
         over()
     }
 }
-
-/** A menu or sheet can already be open when the first chat becomes writable. */
-internal val LocalFieldCovered = compositionLocalOf { false }
 
 @Composable
 private fun TitleBar(

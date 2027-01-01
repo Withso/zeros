@@ -101,12 +101,15 @@ class RecoveryFlowTest : AboveFlow() {
         waitFor(hasText("Continue then") and isSelected())
         app.sends.isFull = true
         press("Continue then")
-        compose.onNodeWithText("Continue then").assertIsSelected()
         waitFor(hasText("Phone is full, not saved"))
+        compose.onNodeWithText("Continue then").assertIsDisplayed().assertIsSelected()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        save("limit-cancellation-failed")
         app.sends.isFull = false
         press("Continue then")
         compose.onNodeWithText("Continue then").assertIsNotSelected()
         waitUntilGone(hasText("Phone is full, not saved"))
+        assertEquals(0, prompts.size)
     }
 
     @Test
@@ -350,19 +353,34 @@ class RecoveryFlowTest : AboveFlow() {
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
         send("Keep paused")
-        waitFor(hasText("Keep paused") and !hasSetTextAction())
+        app.closeKeyboard()
+        val queued = hasText("Keep paused") and !hasSetTextAction()
+        press("1 queued")
+        waitFor(queued)
+        press("1 queued message")
+        waitFor(hasText("1 queued"))
         press("Stop the agent")
         app.waitUntil { chat.state == LiveState.Idle }
         waitFor(hasText("Paused after Stop"))
+        compose.onNode(queued).assertIsDisplayed()
         limit(openChat = false)
         compose.onNodeWithText("Continue then").assertDoesNotExist()
+        press("1 message waits")
+        waitFor(queued)
+        compose.onNodeWithText("Paused after Stop").assertIsDisplayed()
+        compose.onNodeWithText("Resume").assertIsDisplayed()
+        press("1 queued message")
+        waitFor(hasText("Usage limit reached"))
         compose.mainClock.advanceTimeBy(65_000)
         compose.waitForIdle()
         assertEquals(listOf("First"), prompts.map { it.text })
         press("Continue")
-        app.waitUntil { prompts.size >= 2 }
-        assertEquals(listOf("First", "Resume later"), prompts.map { it.text })
+        app.waitUntil { prompts.size >= 2 && chat.state == LiveState.Working }
         waitFor(hasText("Paused after Stop"))
+        compose.onNode(queued).assertIsDisplayed()
+        compose.onNodeWithText("Resume").assertIsDisplayed()
+        assertEquals(listOf("First", "Resume later"), prompts.map { it.text })
+        save("limit-still-paused")
     }
 
     @Test

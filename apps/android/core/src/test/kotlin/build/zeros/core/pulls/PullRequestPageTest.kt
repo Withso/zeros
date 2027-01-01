@@ -1,6 +1,7 @@
 package build.zeros.core.pulls
 
 import build.zeros.core.FakeSavedReads
+import build.zeros.core.Placement
 import build.zeros.core.changes.Checkout
 import build.zeros.core.pulls.FakeGithub.Companion.NEW_HEAD
 import build.zeros.core.pulls.FakeGithub.Companion.check
@@ -32,6 +33,46 @@ class PullRequestPageTest {
 
     private val place = PullRequestPlace(FakeGithub.WORKSPACE, "withso/zeros", known = FakeGithub.known)
     private val checkout = Checkout(place.repository, "src", "run-stream", "main")
+
+    @Test
+    fun aVisibleSummaryChecksEveryHalfMinuteUntilChecksArePartialOrFinished() =
+        runTest {
+            val page = github.page(backgroundScope)
+            github.checks = checks(check("tests", null))
+            val summary = mapOf("gh.prGet" to 2, "gh.prChecks" to 1)
+            val visible = backgroundScope.launch { page.followSummary(place, checkout) }
+            runCurrent()
+            assertEquals(summary, github.news())
+            repeat(6) {
+                assertEquals(nothing, wait(29.seconds))
+                assertEquals(summary, wait(1.seconds))
+            }
+            github.checks = checks(check("tests", null), fields = partial())
+            assertEquals(summary, wait(30.seconds))
+            assertEquals(nothing, wait(59.seconds))
+            github.checks = checks(check("tests"))
+            assertEquals(summary, wait(1.seconds))
+            assertEquals(PullStatus.Ready, checkNotNull(page.summary.value).details.status)
+            assertEquals(nothing, wait(59.seconds))
+            assertEquals(summary, wait(1.seconds))
+            visible.cancel()
+            assertEquals(nothing, wait(3.minutes))
+        }
+
+    @Test
+    fun aBackgroundedPopupDoesNotStartMoreQueriesAfterTheHeadArrives() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val head = CompletableDeferred<Unit>()
+            github.holds["gh.prGet"] = head
+            val screen = open(page)
+            assertEquals(firstReads - "gh.prChecks" - "gh.prCommits", github.news())
+            screen.cancel()
+            head.complete(Unit)
+            assertEquals(nothing, wait(3.minutes))
+            open(page)
+            assertEquals(everything, github.news())
+        }
 
     @Test
     fun aHiddenSummaryCannotPublishChecksOrChangeTheReview() =
@@ -123,6 +164,8 @@ class PullRequestPageTest {
         runTest {
             github.page(backgroundScope, isViewOnly = true).followSummary(place, checkout)
             val page = github.page(backgroundScope)
+            page.followSummary(place.copy(workspace = place.workspace.copy(placement = Placement.Local)), checkout)
+            page.followSummary(place.copy(workspace = place.workspace.copy(organizationId = "other")), checkout)
             page.followSummary(place.copy(repository = "someone/else"), checkout)
             page.followSummary(place.copy(known = null), checkout)
             assertTrue(github.asked.isEmpty())
@@ -1009,6 +1052,46 @@ class PullRequestPageTest {
             assertEquals(MergeFailure.NoPermission, page.state.value.mergeFailure)
             assertTrue(page.state.value.isViewOnly)
             assertNull(page.pull.merge)
+        }
+
+    @Test
+    fun survivingCallersShareOneReplacementWhenTheRefreshOwnerStops() =
+        runTest {
+            for (survivors in 0..2) {
+                github.pull = pull()
+                val page = github.page(backgroundScope)
+                val first = CompletableDeferred<Unit>()
+                github.holds["gh.prChecks"] = first
+                val earlier = launch { page.refresh() }
+                runCurrent()
+                val owner = launch { page.refresh() }
+                val others = List(maxOf(1, survivors)) { launch { page.refresh() } }
+                runCurrent()
+                assertEquals(firstReads, github.news())
+
+                val next = CompletableDeferred<Unit>()
+                github.holds["gh.prChecks"] = next
+                first.complete(Unit)
+                runCurrent()
+                assertTrue(earlier.isCompleted)
+                assertEquals(everything, github.news())
+                assertTrue(owner.isActive && others.all { it.isActive })
+
+                github.pull = pull(""""headSha":"$NEW_HEAD"""")
+                if (survivors == 0) others.single().cancel()
+                owner.cancel()
+                runCurrent()
+                assertTrue(owner.isCancelled)
+                if (survivors > 0) {
+                    assertTrue(others.all { it.isActive })
+                    assertEquals(firstReads, github.news())
+                }
+                next.complete(Unit)
+                runCurrent()
+                assertEquals(if (survivors == 0) nothing else mapOf("gh.prGet" to 1), github.news())
+                assertTrue(others.all { it.isCompleted && it.isCancelled == (survivors == 0) })
+                if (survivors > 0) assertEquals(NEW_HEAD, page.pull.revision?.head)
+            }
         }
 
     @Test

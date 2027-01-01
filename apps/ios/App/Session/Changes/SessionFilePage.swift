@@ -7,9 +7,10 @@ import ZerosCore
 struct SessionFilePage: View {
     let model: SessionModel
     @State var path: String
+    var pull: PullRequestWork? = nil
 
     var body: some View {
-        SessionFileContent(model: model, path: $path)
+        SessionFileContent(model: model, path: $path, pull: pull)
             .navigationTitle(Text(verbatim: SessionFilePath(path, in: model.row).name))
             .navigationBarTitleDisplayMode(.inline)
     }
@@ -58,19 +59,23 @@ nonisolated struct SessionFilePath: Equatable {
 private struct SessionFileContent: View {
     let model: SessionModel
     @Binding var path: String
+    var pull: PullRequestWork? = nil
 
     /// What to read, and again once the list of changes is a newer one.
     private struct Read: Equatable {
         let path: String?
         let round: Int
+        let comparison: [String: CloudJSONValue]?
+        let awake: Bool
     }
 
     var body: some View {
         let changes = model.work.changes, place = SessionFilePath(path, in: model.row)
-        let file = changes.list.value.flatMap(place.file)
-        SessionChangesContent(model: model, failed: "Couldn’t load the file") { list in
-            if let file {
-                SessionFileLoaded(model: model, file: file)
+        let list = changes.files(for: pull)
+        let file = list.flatMap(place.file)
+        SessionChangesContent(model: model, failed: "Couldn’t load the file", pull: pull) { _ in
+            if let file, let list {
+                SessionFileLoaded(model: model, file: file, comparison: pull?.submission?.comparison)
                     .id(file.path)
                     .safeAreaInset(edge: .bottom) { SessionFileSteps(files: list.files, path: file.path) { path = $0 } }
             } else {
@@ -79,12 +84,14 @@ private struct SessionFileContent: View {
         }
         .navigationSubtitle(Text(verbatim: place.folder))
         .toolbar {
-            if let file, let change = changes.page(file)?.value, SessionShareChange.can(change) {
+            if !model.isArchived, !model.isViewOnly, !model.isAsleep, let file, let change = changes.page(file, comparison: pull?.submission?.comparison)?.value, SessionShareChange.can(change) {
                 ToolbarItem(placement: .topBarTrailing) { SessionShareChange(file: file, change: change) }
             }
         }
-        .task(id: Read(path: file?.path, round: changes.round)) {
-            if let file { await changes.load(file) }
+        .task(id: Read(path: file?.path, round: changes.round, comparison: pull?.submission?.comparison, awake: !model.isAsleep && model.scope.chats.online)) {
+            if let file, !model.isViewOnly, !model.isArchived, !model.isAsleep, model.scope.chats.online {
+                await changes.load(file, comparison: pull?.submission?.comparison)
+            }
         }
     }
 }
@@ -125,18 +132,21 @@ nonisolated struct SessionSharedChange: Transferable {
 private struct SessionFileLoaded: View {
     let model: SessionModel
     let file: ChangedFile
+    let comparison: [String: CloudJSONValue]?
 
     var body: some View {
-        let changes = model.work.changes, page = changes.page(file)
+        let changes = model.work.changes, page = changes.page(file, comparison: comparison)
         if let change = page?.value {
             SessionFileChangeView(change: change, name: file.name)
                 // As dark as the chat, for the colours of the lines.
                 .background(ZerosColor.canvas.ignoresSafeArea())
                 .overlay(alignment: .top) { SessionHairline() }
         } else if model.isAsleep || changes.asleep && page?.loading != true {
-            SessionAsleep(model: model) { await changes.load(file, again: true) }
+            SessionAsleep(model: model) { await changes.load(file, again: true, comparison: comparison) }
+        } else if !model.scope.chats.online {
+            QuietScreen(line: "You’re offline")
         } else if page?.failed == true {
-            QuietScreen(line: "Couldn’t load the file", button: "Try again") { Task { await changes.load(file, again: true) } }
+            QuietScreen(line: "Couldn’t load the file", button: "Try again") { Task { await changes.load(file, again: true, comparison: comparison) } }
         } else {
             SessionSheetLoader()
         }
