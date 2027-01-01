@@ -2,7 +2,7 @@ import { readdirSync, lstatSync, renameSync, watch, type Stats, type FSWatcher }
 import { dirname, join } from "node:path";
 import { checkPath, pathKey, DriveError } from "@zeros/protocol/drive/names";
 import { digest, readSource } from "./blobs";
-import { openBoundedDirectorySync } from "./directory";
+import { openBoundedDirectorySync, resolveSystemPath } from "./directory";
 import {
   absent,
   checkFolders,
@@ -84,9 +84,12 @@ export class Folder {
     if (prefix) this.spelling.set(pathKey(prefix), prefix);
     if (this.watchers.has(prefix)) return;
     // On Linux a recursive Node watcher would hold watches for every file.
-    const held = openBoundedDirectorySync(join(this.root, prefix));
+    const folder = join(this.root, prefix);
+    const held = openBoundedDirectorySync(folder);
     try {
-      const watcher = watch(held.path, { persistent: false }, (_, name) => {
+      // Node on a Mac reports nothing below the no-follow path. An event is only a hint, so the plain path is safe here.
+      const target = process.platform === "darwin" ? resolveSystemPath(folder) : held.path;
+      const watcher = watch(target, { persistent: false }, (_, name) => {
         if (!this.host.active()) return;
         if (!name || (!prefix && name === mark)) {
           this.rebuild();
@@ -94,21 +97,22 @@ export class Folder {
         }
         if (ignored(name)) return;
         const path = prefix + name;
+        let parent: ReturnType<typeof openBoundedDirectorySync> | undefined;
         try {
+          parent = openBoundedDirectorySync(folder);
           checkPath(path);
-          const parent = openBoundedDirectorySync(join(this.root, prefix));
-          try {
-            const stat = lstatSync(join(parent.path, name), { throwIfNoEntry: false });
-            if (stat?.isDirectory() || this.watchers.has(path + "/")) {
-              this.dirs.add(path);
-              this.host.changed();
-            } else this.touch(pathKey(path), path);
-          } finally {
-            parent.close();
-          }
+          const stat = lstatSync(join(parent.path, name), { throwIfNoEntry: false });
+          if (stat?.isDirectory() || this.watchers.has(path + "/")) {
+            this.dirs.add(path);
+            this.host.changed();
+          } else this.touch(pathKey(path), path);
         } catch (e) {
           if (absent(e)) this.rebuild();
-          else this.refused.set(path, reason(e));
+          else if (parent) this.refused.set(path, reason(e));
+          // A link may have taken the folder's place. Never list the name of a file behind it.
+          else if (prefix) this.refused.set(prefix.slice(0, -1), reason(e));
+        } finally {
+          parent?.close();
         }
       });
       watcher.on("error", () => {
