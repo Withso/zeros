@@ -400,7 +400,7 @@ class TurnsTest {
         val story = Story()
         val mine = story.asks("Same words", id = "local")
         val theirs = story.asks("Same words", id = "remote")
-        val pending = Author("Unknown sender")
+        val pending = Author(null)
         story.state = LiveState(sentIds = setOf(mine), unknownWriter = pending)
         val asked =
             story
@@ -412,6 +412,11 @@ class TurnsTest {
         assertTrue(asked.getValue(mine).canChange)
         assertEquals(pending, asked.getValue(theirs).author)
         assertFalse(asked.getValue(theirs).canChange)
+
+        val unknown = Author("Unknown sender", withoutReceipt = true)
+        story.state = story.state.copy(authors = mapOf(mine to unknown, theirs to unknown))
+        assertTrue(story.page().asked(mine)!!.canChange)
+        assertFalse(story.page().asked(theirs)!!.canChange)
 
         val colleague = Author("Maya")
         story.state = story.state.copy(authors = mapOf(theirs to colleague))

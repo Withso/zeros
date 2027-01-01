@@ -84,7 +84,9 @@ internal class FeedReader(
         val state = page.state
         val author =
             from?.ifBlank { null }?.let { Author(it) }
-                ?: state.authors.senderOf(id, state.sentIds, null, state.unknownWriter)
+                ?: state.authors
+                    .senderOf(id, state.sentIds, null, state.unknownWriter)
+                    ?.takeUnless { it.withoutReceipt && id in state.sentIds }
         val asked =
             Asked(
                 id = id,

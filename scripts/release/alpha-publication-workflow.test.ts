@@ -89,8 +89,10 @@ describe("concurrent Alpha preparation and serialized publication", () => {
       expect(steps[download].with["merge-multiple"]).toBe(true);
       expect(steps[download].with.name).toBeUndefined();
       const producer = workflow("release-alpha").jobs.build;
-      const upload = producer.steps.find((step: any) => step.uses?.startsWith("actions/upload-artifact@"));
-      expect(upload.with.name).toBe(`${artifact}-\${{ github.sha }}`);
+      const uploads = producer.steps.filter((step: any) => step.uses?.startsWith("actions/upload-artifact@"));
+      expect(uploads.filter((step: any) => step.with.name === `${artifact}-\${{ github.sha }}`)).toHaveLength(1);
+      // The source maps beside it must never match the name the publisher looks up.
+      expect(uploads.filter((step: any) => step.with.name.startsWith(artifact))).toHaveLength(1);
       expect(publisher.environment).toBe("alpha");
       expect(publisher.permissions.actions).toBe("read");
     });
