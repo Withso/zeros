@@ -543,26 +543,19 @@ final class SessionComposerTests: SessionUploadCase {
         XCTAssertEqual(tiles(app).count, 1)
     }
 
-    @MainActor func testTheAddMenuAndThePhotos() {
+    @MainActor func testTheAddMenuAndThePhotos() throws {
         let app = open(1)
-        app.buttons["composer-add"].tap()
-        XCTAssertTrue(item(app, "Photos").waitForExistence(timeout: 5))
+        press(app.buttons["composer-add"])
+        let photos = item(app, "Photos")
+        XCTAssertTrue(photos.waitForExistence(timeout: 5))
         for row in ["Files", "Another chat", "File from the repository", "Pull request", "Commands and skills"] {
             XCTAssertTrue(item(app, row).exists, row)
         }
-        shoot(app, "composer-15-add-menu")
-        item(app, "Photos").tap()
-        XCTAssertTrue(app.buttons["photos-close"].waitForExistence(timeout: 10))
-        // Apple says once on every iPhone that the app sees only what you pick.
-        if app.buttons["OK"].waitForExistence(timeout: 4) { app.buttons["OK"].tap() }
-        // The chat behind the panel has images too, such as a step's arrow.
-        let field = composer(app).frame
-        var pictures: [CGRect] = []
-        waitFor("the pictures are there", seconds: 20) {
-            pictures = images(app).filter { $0.minY > field.maxY && (60...200).contains($0.width) }
-            return pictures.count > 3
-        }
-        guard pictures.count > 3 else { return }
+        shoot(app, "composer-15-add-menu", settled: photos)
+        waitUntilStill(photos)
+        press(photos)
+        XCTAssertTrue(item(app, "Commands and skills").waitForNonExistence(timeout: 10), "The Add menu stayed open")
+        let pictures = try XCTUnwrap(pickerPhotos(app, below: composer(app)), "The photo grid didn't settle")
         shoot(app, "composer-16-photos", settled: composer(app))
         // The × stands in the panel's corner, also once the pictures are there.
         let close = app.buttons["photos-close"].frame
@@ -570,29 +563,19 @@ final class SessionComposerTests: SessionUploadCase {
         XCTAssertGreaterThan(close.minX, 14)
 
         // Dragged up into the chat.
-        let first = pictures[1], origin = app.coordinate(withNormalizedOffset: .zero)
-        origin.withOffset(CGVector(dx: first.midX, dy: first.midY)).press(
-            forDuration: 1, thenDragTo: origin.withOffset(CGVector(dx: 200, dy: 300)), withVelocity: 250, thenHoldForDuration: 1)
+        dragPhoto(pictures[1], in: app, to: 300)
         waitFor("the picture became a tile") { tiles(app).count == 1 }
         shoot(app, "composer-26-dropped", settled: composer(app))
         // Tapped: they come in the order of the taps.
+        let origin = app.coordinate(withNormalizedOffset: .zero)
         for index in [2, 3] {
             origin.withOffset(CGVector(dx: pictures[index].midX, dy: pictures[index].midY)).tap()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            waitFor("photo \(index) became a tile") { tiles(app).count == index }
         }
-        waitFor("two more tiles") { tiles(app).count == 3 }
         shoot(app, "composer-17-several-photos", settled: composer(app))
         app.buttons["photos-close"].tap()
         waitFor("the panel is closed") { !app.buttons["photos-close"].exists }
         XCTAssertEqual(tiles(app).count, 3)
-    }
-
-    /// Where all pictures on the screen are. Read at once, since while the photos load one can go before its turn.
-    @MainActor private func images(_ app: XCUIApplication) -> [CGRect] {
-        func frames(in part: any XCUIElementSnapshot) -> [CGRect] {
-            (part.elementType == .image ? [part.frame] : []) + part.children.flatMap { frames(in: $0) }
-        }
-        return (try? app.snapshot()).map { frames(in: $0) } ?? []
     }
 
     @MainActor func testFilesAndAnotherChat() {
@@ -1037,5 +1020,46 @@ final class SessionComposerTests: SessionUploadCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'iOS native redesign'")).firstMatch.tap()
         waitFor("both are there again") { tile(app, "Bottom bar").exists && words(app).contains("keep this") }
         shoot(app, "composer-07-kept", settled: composer(app))
+    }
+}
+
+extension XCTestCase {
+    /// The panel buttons belong to the app. Photos loads its grid separately, sometimes behind a first-use alert.
+    @MainActor func pickerPhotos(_ app: XCUIApplication, below field: XCUIElement) -> [CGRect]? {
+        let close = app.buttons["photos-close"], ok = app.buttons["OK"]
+        guard close.waitForExistence(timeout: 20) else { return nil }
+        var previous: [CGRect] = []
+        let end = Date().addingTimeInterval(20)
+        repeat {
+            if ok.exists {
+                ok.tap()
+                guard ok.waitForNonExistence(timeout: 10) else { return nil }
+                previous = []
+            } else if close.isShown, field.exists {
+                let top = field.frame.maxY
+                let pictures = images(app).filter { $0.minY > top && (60...200).contains($0.width) }
+                if pictures.count >= 4, pictures == previous { return pictures }
+                previous = pictures
+            } else {
+                previous = []
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < end
+        return nil
+    }
+
+    /// Give Photos time to lift the thumbnail before moving, then hold over the drop target before releasing.
+    @MainActor func dragPhoto(_ photo: CGRect, in app: XCUIApplication, to y: CGFloat) {
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: photo.midX, dy: photo.midY)).press(
+            forDuration: 2, thenDragTo: origin.withOffset(CGVector(dx: 200, dy: y)), withVelocity: 160, thenHoldForDuration: 2)
+    }
+
+    /// Where all pictures on the screen are. Read at once, since while the photos load one can go before its turn.
+    @MainActor fileprivate func images(_ app: XCUIApplication) -> [CGRect] {
+        func frames(in part: any XCUIElementSnapshot) -> [CGRect] {
+            (part.elementType == .image ? [part.frame] : []) + part.children.flatMap { frames(in: $0) }
+        }
+        return (try? app.snapshot()).map { frames(in: $0) } ?? []
     }
 }
