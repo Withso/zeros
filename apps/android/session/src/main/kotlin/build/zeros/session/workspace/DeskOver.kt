@@ -579,14 +579,16 @@ private fun WorkspaceDesk.Messages(
     val chat = chat
     var written by remember(home, chat, isOpen) { mutableStateOf(WrittenMessages()) }
     if (isOpen && chat != null) LaunchedEffect(home, chat) { home.yourMessages(chat).collect { written = it } }
+    val shown = written.takeIf { isOpen && chat != null }
     YourMessagesSheet(
-        written = written.takeIf { isOpen && chat != null },
+        written = shown,
         onMessage = { message ->
             onClose()
             if (chat != null) requests.goTo?.invoke(chat.address.chatId, message.id)
         },
         onLoadOlder = {
-            if (written.failure != null && chat != null) home.retrySenders(chat)
+            // An automatic page load can race a new failure. Only the sheet showing “Try again” can retry it.
+            if (shown?.failure != null && chat != null) home.retrySenders(chat)
             chat?.loadOlder()
         },
         onClose = onClose,
