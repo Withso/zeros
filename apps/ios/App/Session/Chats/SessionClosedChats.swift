@@ -16,7 +16,8 @@ struct SessionClosedChats: View {
                     .contextMenu { reopen(chat) }
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .contentMargins(.top, 8, for: .scrollContent)
         .overlay { if found.isEmpty, !query.isEmpty { SessionNothingFound(words: query) } }
         .searchable(text: $words, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
@@ -51,24 +52,26 @@ private struct SessionClosedChatRow: View {
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: chat.name).font(.body).foregroundStyle(ZerosColor.ink)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                    if let date = chat.closedAt {
-                        Text("Closed \(SessionDay.words(date, inside: true))").font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                    } else if let date = chat.date {
-                        Text(verbatim: SessionDay.words(date)).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                    }
-                }
-                Spacer(minLength: 8)
-                RowChevron()
+            SessionTimedRow(date: chat.closedAt ?? chat.date) {
+                Text(verbatim: chat.name).font(.body).foregroundStyle(ZerosColor.ink)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
-            .padding(.vertical, 9).frame(minHeight: 60)
+            .padding(.vertical, 6).frame(minHeight: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .sessionSheetRow()
+        .accessibilityLabel(spoken)
+    }
+
+    private var spoken: Text {
+        let name = Text(verbatim: chat.name)
+        if let date = chat.closedAt {
+            let when = String(localized: "Closed \(SessionDay.words(date, inside: true))")
+            return Text(verbatim: chat.name + ", " + when)
+        }
+        guard let date = chat.date else { return name }
+        return Text(verbatim: chat.name + ", " + SessionDay.words(date))
     }
 }
 

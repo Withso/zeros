@@ -36,4 +36,6 @@ kotlin {
 dependencies {
     api(project(":core"))
     implementation(project(":design"))
+    implementation(project(":composer"))
+    implementation(libs.activity.compose)
 }

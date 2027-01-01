@@ -231,10 +231,13 @@ final class ChatSender {
     private(set) var stopGeneration = 0
     private(set) var sendTaps = 0
     private(set) var receiptChanges = 0
+    @ObservationIgnored var mayDispatch: @MainActor () -> Bool = { true }
+    @ObservationIgnored var finishFirstUpload: @MainActor (WaitingUpload) async -> Bool = { _ in false }
+    @ObservationIgnored private var awaitingAccess = false
     @ObservationIgnored weak var retryScope: OrganizationStores?
     @ObservationIgnored private(set) var loginWatch: Task<Void, Never>?
     var keepsStore: Bool {
-        loginWatch?.isCancelled == false || queue.entries.contains(where: \.needsFiles) ||
+        awaitingAccess || loginWatch?.isCancelled == false || queue.entries.contains(where: \.needsFiles) ||
             queue.entries.contains { $0.scheduledTurn != nil && ($0.state == .waiting || $0.state == .sending) }
     }
 
@@ -591,6 +594,15 @@ final class ChatSender {
         return options
     }
 
+    func writeAccessReturned() {
+        if awaitingAccess, mayDispatch() { posting = Task { await drain() } }
+    }
+
+    private func canDispatch(_ head: QueuedSend) -> Bool {
+        awaitingAccess = head.scheduledTurn == nil && head.notBefore == nil && !mayDispatch()
+        return !awaitingAccess
+    }
+
     /// Sends what can go now, one message at a time.
     func drain(afterLogin retry: CreatorLoginRetry? = nil) async {
         guard loaded, valid, pathOnline, !closing, composer?.uploadsPaused != true else { return }
@@ -611,10 +623,11 @@ final class ChatSender {
         // A creator retry already has its saved request. Preparing later files can suspend or fail after
         // the refusal was cleared, leaving a normal drain free to post without checking the creator again.
         if retry == nil {
+            if let head = queue.next(busy: busy, at: now()), !canDispatch(head) { return }
             guard await prepareWaiting() else { return }
         }
         while valid, pathOnline, !closing, !holdsQueue, editing == nil, let head = queue.next(busy: busy, at: now()) {
-            guard head.id != savingID, head.needsStopCount != true else { return }
+            guard head.id != savingID, head.needsStopCount != true, canDispatch(head) else { return }
             let stopped = stopGeneration, sent = sends, taps = sendTaps
             let reconnect = retry?.message.id == head.id
             if let turn = head.scheduledTurn {
@@ -634,9 +647,14 @@ final class ChatSender {
                     continue
                 }
             }
+            if let upload = head.upload, upload.fromNewSession == true {
+                guard await finishFirstUpload(upload), valid, canDispatch(head) else { return }
+                guard queue.next(busy: busy, at: now()) == head else { continue }
+            }
             let missing = reconnect ? nil : await missingChoice(head)
             guard valid, !closing, !holdsQueue, editing == nil else { return }
             guard queue.next(busy: busy, at: now()) == head else { continue }
+            guard canDispatch(head) else { return }
             let rights = loginRights
             if let missing {
                 queue.settle(head.id, .refused(missing), at: now())
@@ -668,8 +686,8 @@ final class ChatSender {
                 try? await persist()
                 return
             }
-            // You began to change it while that was saved: it hasn't left, so it waits for you.
-            if editing != nil || closing || queue.needsResume == true || composer?.uploadsPaused == true {
+            // The queue write suspended. An edit, a pause or lost access keeps the original waiting.
+            if editing != nil || closing || queue.needsResume == true || composer?.uploadsPaused == true || !canDispatch(head) {
                 queue.settle(head.id, .neverLeft, at: now())
                 if closing || queue.needsResume == true { queue.workspaceStopped() }
                 try? await persist()

@@ -22,6 +22,7 @@ android {
         buildConfigField("String", "AUTH_CLIENT_ID", "\"client_01MAM3GV9C0SVCZDT4TXZ3MGJ8\"")
         // "false" keeps every message on the phone, should sending have to stop.
         buildConfigField("boolean", "SENDS", "true")
+        buildConfigField("boolean", "NEW_SESSION", "false")
         buildConfigField("boolean", "TARGETED_STOP", "true")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testInstrumentationRunnerArguments["listener"] = "build.zeros.android.SystemStalls"

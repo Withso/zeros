@@ -26,7 +26,13 @@ final class SessionAsksTests: SessionAsksCase {
         goes(app, "ask-question")
 
         app = open("49", "ask-secret")
-        type("test-key", into: element(app, "ask-secret"))
+        let input = app.secureTextFields["ask-secret"].firstMatch
+        XCTAssertEqual(input.placeholderValue, "Key or password")
+        shoot(app, "secret-empty", settled: input)
+        press(input)
+        XCTAssertTrue(eventually { app.showsKeyboard })
+        shoot(app, "secret-focused", settled: input)
+        type(String(UUID().uuidString.prefix(6)), into: input)
         shoot(app, "session-49-secret", settled: element(app, "ask-secret"))
         XCTAssertTrue(app.buttons["ask-send"].isHittable, "The card stands above the keyboard")
         press(app.buttons["ask-send"])

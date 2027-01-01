@@ -248,7 +248,7 @@ export class PostgresGithubVerificationStore implements GithubVerificationStore 
             AND EXISTS (SELECT 1 FROM cloud_v2_github_sources s WHERE s.workspace_id=w.id AND s.repository_id=$3)`,
           [scope.organizationId, scope.userId, scope.repositoryId]);
         await tx.query("SELECT pg_notify('zeros_cloud_github_access',$1)", [JSON.stringify({
-          organizationId: scope.organizationId, ownerUserId: scope.userId,
+          organizationId: scope.organizationId, ownerUserId: scope.userId, claimId,
         })]);
       }
       return result;
