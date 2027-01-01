@@ -14,8 +14,13 @@ final class ChangesWork {
     @ObservationIgnored private var listed: SavedChangeCounts.Comparison?
     private(set) var list = Resource<WorkspaceChanges>()
     private var last: SavedChangeCounts?
-    private var countedLines = SessionPillLines.none
-    var pillLines: SessionPillLines { current == nil ? .none : countedLines }
+    private var counted: [String?: SessionChangeTotals] = [:]
+    var pillLines: SessionPillLines { totals(for: nil)?.lines ?? .none }
+
+    func totals(for repository: String?) -> SessionChangeTotals? {
+        guard current != nil, !asleep, !list.missed, listed?.checkout(of: repository) != nil else { return nil }
+        return counted[repository] ?? .empty
+    }
 
     var comparison: SavedChangeCounts.Comparison? { document().map(SavedChangeCounts.Comparison.init) }
 
@@ -68,7 +73,7 @@ final class ChangesWork {
         guard let row = document() else { return }
         let key = SavedChangeCounts.Comparison(row)
         if let listed, key != listed {
-            countedLines = .none
+            counted = [:]
             list.invalidate()
             list = Resource()
             pages.removeAll()
@@ -104,10 +109,10 @@ final class ChangesWork {
                     let status = try await ask("git.status", common)
                     files += try WorkspaceChangeAnswers.files(diff: diff, status: status, repository: repository, prefix: folder)
                 }
-                let (changes, counts, lines) = await SavedChangeCounts.count(files, for: key)
+                let (changes, counts, totals) = await SavedChangeCounts.count(files, for: key)
                 try Task.checkCancellation()
                 guard comparison == key else { throw CancellationError() }
-                countedLines = lines
+                counted = totals
                 last = counts
                 fresh = []
                 round += 1
@@ -195,6 +200,7 @@ final class ChangesWork {
     struct Submission {
         let checkout: AgentTask.Checkout
         let changes: WorkspaceChanges
+        let totals: SessionChangeTotals
         let comparison: [String: CloudJSONValue]
     }
 
@@ -237,7 +243,8 @@ final class ChangesWork {
         }
         guard let files = try? WorkspaceChangeAnswers.files(diff: answer, status: status, repository: repository, prefix: folder),
               !files.isEmpty else { return nil }
-        return Submission(checkout: checkout, changes: WorkspaceChanges(files), comparison: diff)
+        let changes = WorkspaceChanges(files)
+        return Submission(checkout: checkout, changes: changes, totals: SessionChangeTotals(changes), comparison: diff)
     }
 
     private func submissionBase(head: String, tip: String, target: CloudJSONValue, outgoing: [CloudJSONValue],

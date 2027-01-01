@@ -699,7 +699,7 @@ final class SessionFlowTests: SessionLaunchCase {
         let app = try open("Long session", in: Self.own, "-fixture-pull", "draft", "-fixture-opening-long")
         let pill = app.buttons["session-pull-request"], jump = app.buttons["jump-latest"]
         XCTAssertTrue(pill.waitForExistence(timeout: 15))
-        XCTAssertTrue(eventually(10) { pill.value as? String == "149 lines added, 105 lines removed" })
+        XCTAssertTrue(eventually(10) { pill.value as? String == "20 lines added, 4 lines removed" })
         XCTAssertTrue(words(app, "You said: Notebook entry 503").waitForExistence(timeout: 15))
         waitUntilStill(pill)
         XCTAssertFalse(app.buttons["session-pull-request-step"].exists)
@@ -884,7 +884,7 @@ final class SessionFlowTests: SessionLaunchCase {
             if name == "standard" {
                 // With the row to itself the same review can show the counts again.
                 XCTAssertTrue(eventually { status.exists && status.frame.width > squeezed + 30 })
-                XCTAssertEqual(status.value as? String, "180 lines added, 3 lines removed")
+                XCTAssertTrue(eventually { status.value as? String == "20 lines added, 4 lines removed" })
                 shoot(app, "dock-review-counts", settled: status)
             }
             app.terminate()

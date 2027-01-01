@@ -69,6 +69,7 @@ final class SessionPullStateTests: SessionAsksCase {
         XCTAssertTrue(archive.waitForExistence(timeout: 5))
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         captureStatusPair(app, "merged-new-work")
+        checkStatusTotals(app, files: "1", lines: "20 lines added, 4 lines removed")
         XCTAssertTrue(app.buttons["pull-request-github"].firstMatch.exists)
         XCTAssertGreaterThan(archive.frame.minY, create.frame.maxY)
         XCTAssertTrue(state(app).label.contains("new changes") || (state(app).value as? String)?.contains("new changes") == true)
@@ -121,7 +122,13 @@ final class SessionPullStateTests: SessionAsksCase {
     }
 
     @MainActor func testDraftDescriptionAndReady() {
-        let app = status("draft")
+        let app = open("draft")
+        let pill = app.buttons["session-pull-request"].firstMatch
+        XCTAssertTrue(eventually(12) { pill.exists && pill.label.contains("Draft") && pill.value as? String == "20 lines added, 4 lines removed" })
+        XCTAssertFalse(app.buttons["session-pull-request-step"].exists)
+        shoot(app, "status-draft-pill", settled: pill)
+        pill.tap()
+        XCTAssertTrue(state(app).waitForExistence(timeout: 8))
         let ready = app.buttons["session-pull-request-step"].firstMatch
         XCTAssertTrue(ready.waitForExistence(timeout: 8))
         XCTAssertEqual(ready.label, "Ready for review")
@@ -129,6 +136,7 @@ final class SessionPullStateTests: SessionAsksCase {
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         XCTAssertLessThan(link.frame.maxY, ready.frame.minY)
         captureStatusPair(app, "draft")
+        checkStatusTotals(app, files: "1", lines: "20 lines added, 4 lines removed")
         app.buttons["status-description"].tap()
         let title = app.navigationBars["Description"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
@@ -254,6 +262,7 @@ final class SessionPullStateTests: SessionAsksCase {
         XCTAssertFalse(app.buttons["session-pull-request-step"].exists)
         XCTAssertFalse(state(app).label.contains("new changes") || (state(app).value as? String)?.contains("new changes") == true)
         XCTAssertFalse(app.staticTexts["Lines changed"].exists)
+        XCTAssertFalse(element(app, "status-lines").exists)
         app.buttons["status-files"].tap()
         XCTAssertTrue(app.staticTexts["Only people who can write here see the changes"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["changed-file"].exists)
@@ -326,6 +335,7 @@ final class SessionPullStateTests: SessionAsksCase {
         let web = app.buttons["status-files"].firstMatch
         XCTAssertTrue(web.waitForExistence(timeout: 5))
         XCTAssertTrue(web.label.contains("1") || (web.value as? String)?.contains("1") == true)
+        checkStatusTotals(app, files: "1", lines: "3 lines added, 1 line removed")
         web.tap()
         let file = app.buttons["changed-file"].firstMatch
         XCTAssertTrue(file.waitForExistence(timeout: 5))
@@ -346,6 +356,15 @@ final class SessionPullStateTests: SessionAsksCase {
         shoot(app, "status-file-list", settled: files)
         files.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Workspace status"].waitForExistence(timeout: 5))
+    }
+}
+
+extension SessionAsksCase {
+    @MainActor func checkStatusTotals(_ app: XCUIApplication, files: String, lines: String) {
+        let count = app.buttons["status-files"].firstMatch
+        let totals = element(app, "status-lines")
+        XCTAssertTrue(eventually { count.exists && count.value as? String == files })
+        XCTAssertTrue(eventually { totals.exists && totals.label == "Lines changed" && totals.value as? String == lines })
     }
 }
 

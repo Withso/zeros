@@ -926,6 +926,77 @@ private extension SessionSampleTransport {
         if step == .merge { #expect(face.words.hasPrefix("Ready to merge")) }
     }
 
+    @Test(arguments: ["awake", "asleep", "empty", "zero", "partial", "uncounted", "unknown", "remoteSide", "missed", "otherRepository"])
+    func statusUsesOneComparison(_ state: String) async throws {
+        var sample = try #require(SessionSample.changes("pull-ready"))
+        var file: [String: CloudJSONValue] = ["path": "List.swift", "status": "modified", "additions": 20, "deletions": 4]
+        if state == "zero" { file["additions"] = 0; file["deletions"] = nil }
+        if state == "partial" { file["additions"] = 1; file["deletions"] = nil }
+        if ["uncounted", "unknown", "remoteSide", "otherRepository"].contains(state) {
+            file["additions"] = nil
+            file["deletions"] = nil
+        }
+        if state == "otherRepository" {
+            sample.workspace["github"] = ["repositoryId": "2", "baseBranch": "main", "prNumber": 1598, "prState": "ready"]
+        }
+        if state == "asleep" { sample.workspace["state"] = "stopped" }
+        if state == "unknown" || state == "remoteSide" {
+            var remote = try #require(sample.answers["gh.prGet"]?.objectValue)
+            remote["changedFiles"] = nil
+            remote["additions"] = nil
+            if state == "unknown" { remote["deletions"] = nil }
+            sample.answers["gh.prGet"] = .object(remote)
+        }
+        sample.answers["git.diff"] = ["hunks": [], "files": .array(state == "empty" ? [] : [.object(file)])]
+        let model = try await opened(sample)
+        if state == "asleep" {
+            model.workspaces.ask = { _, _, _ in
+                Issue.record("Status contacted a sleeping computer")
+                throw WorkspaceRequestFailure.asleep
+            }
+        }
+        await read(model)
+        if state == "missed" {
+            model.workspaces.ask = { _, _, _ in throw ShellError.missingFixture }
+            await model.work.changes.load(again: true)
+        }
+        let expected: SessionChangeTotals = switch state {
+        case "awake": .init(files: 1, added: 20, removed: 4)
+        case "empty": .init(files: 0, added: 0, removed: 0)
+        case "zero": .init(files: 1, added: 0, removed: nil)
+        case "partial": .init(files: 1, added: 1, removed: nil)
+        case "remoteSide": .init(files: nil, added: nil, removed: 105)
+        case "unknown", "otherRepository": .init(files: 1, added: nil, removed: nil)
+        default: .init(files: 4, added: 149, removed: 105)
+        }
+        let pull = try #require(model.work.pull)
+        #expect(model.statusTotals(for: pull) == expected)
+        let pill = try #require(SessionPullRequestPill(model: model).status)
+        #expect(pill.lines == expected.lines)
+        if state == "partial" { #expect(pill.lines.spoken == "1 line added") }
+        if state == "asleep" { #expect(model.isAsleep) }
+    }
+
+    @Test func eachRepositoryUsesItsOwnCheckoutTotals() async throws {
+        var sample = try #require(SessionSample.changes("pull-ready"))
+        sample.workspace["repositories"] = [
+            ["repository": "example/app", "checkoutPath": "/workspace/app", "branch": "topic", "baseBranch": "main"],
+            ["repository": "example/api", "checkoutPath": "/workspace/api", "branch": "topic", "baseBranch": "main"],
+        ]
+        let model = try await opened(sample)
+        model.workspaces.ask = { _, op, params in
+            if op == "git.status" { return ["untracked": []] }
+            let api = params["repository"] == "example/api"
+            return ["hunks": [], "files": [["path": "List.swift", "status": "modified", "additions": api ? 3 : 20, "deletions": api ? 1 : 4]]]
+        }
+        await read(model)
+        let app = SessionChangeTotals(files: 1, added: 20, removed: 4)
+        let api = SessionChangeTotals(files: 1, added: 3, removed: 1)
+        #expect(model.work.pulls.map { model.statusTotals(for: $0) } == [app, api])
+        #expect(SessionPullRequestPill(model: model).status?.lines == app.lines)
+        #expect(model.work.changes.pillLines == SessionPillLines(added: 23, removed: 5))
+    }
+
     @Test(arguments: ["squash", "later", "uncommitted", "rewritten", "asleep", "unknown"])
     func onlyNewWorkOffersAnotherPullRequest(_ state: String) async throws {
         var sample = try #require(SessionSample.changes("pull-merged"))
@@ -1171,6 +1242,8 @@ private extension SessionSampleTransport {
         #expect(asleep.work.changes.list.value == nil && restored.count == 1)
         #expect(asleep.changedFiles == 3 && asleep.pullRequestFace?.words == "3 changed files")
         #expect(SessionPullRequestPill(model: asleep).status?.lines == SessionPillLines.none)
+        let pull = try #require(asleep.work.pull)
+        #expect(asleep.statusTotals(for: pull) == SessionChangeTotals(files: 3, added: nil, removed: nil))
         asleep.scope.invalidate()
 
         try await cache.purge(place.account)
@@ -1366,6 +1439,7 @@ private extension SessionSampleTransport {
         await read(model)
         if moment == "after" {
             #expect(pull.newWork && model.changedFiles == 1)
+            #expect(model.statusTotals(for: pull) == SessionChangeTotals(files: 1, added: 1, removed: nil))
             #expect(SessionPullRequestPill(model: model).status?.lines == SessionPillLines(added: 1, removed: nil))
             model.scope.organization = { free }
             calls.removeAll()
@@ -1375,6 +1449,7 @@ private extension SessionSampleTransport {
         await model.work.changes.load(again: true)
         #expect(pull.pull?.title != nil && !pull.missed)
         #expect(!pull.newWork && pull.submission == nil)
+        #expect(model.statusTotals(for: pull) == .unknown)
         #expect(model.work.changes.pillLines == .none)
         #expect(SessionPullRequestPill(model: model).status?.lines == SessionPillLines.none)
         #expect(model.work.changes.counts == nil && model.work.changes.current == nil)

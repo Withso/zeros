@@ -29,6 +29,30 @@ extension SessionModel {
     /// The full workspace comparison. A turn's edits belong only to that turn.
     var changedFiles: Int? { isViewOnly ? nil : work.changes.counts?.total }
 
+    func statusTotals(for pull: PullRequestWork) -> SessionChangeTotals {
+        guard let row, work.pulls.contains(where: { $0 === pull }),
+              (pull.repository != nil) == ((row.repositories?.count ?? 0) > 1),
+              let checkout = SavedChangeCounts.Comparison(row).checkout(of: pull.repository) else { return .unknown }
+        if let submission = pull.submission { return submission.totals }
+        if isViewOnly && pull.stage == .merged { return .unknown }
+
+        let remote: SessionChangeTotals
+        if !pull.missed, let request = pull.pull, let authority = pull.authority?.fields,
+           checkout.id == nil || authority["repositoryId"] == checkout.id.map(CloudJSONValue.string),
+           authority["repository"] == nil || authority["repository"] == .string(checkout.repository),
+           authority["branch"] == nil || authority["branch"] == checkout.branch.map(CloudJSONValue.string),
+           authority["baseBranch"] == nil || authority["baseBranch"] == .string(checkout.baseBranch) {
+            remote = SessionChangeTotals(files: request.changedFiles, added: request.additions, removed: request.deletions)
+        } else { remote = .unknown }
+
+        if let local = work.changes.totals(for: pull.repository) {
+            return local.preferringCheckout(over: remote)
+        }
+        guard remote == .unknown, isAsleep, !isViewOnly, let saved = work.changes.counts else { return remote }
+        let count = pull.repository.map { saved.files[$0, default: 0] } ?? saved.total
+        return SessionChangeTotals(files: count, added: nil, removed: nil)
+    }
+
     func allows(_ step: SessionPullRequestFace.Step) -> Bool {
         guard let row, row.archivedAt == nil, scope.chats.online else { return false }
         // The agent's own work comes first: a task would only wait behind it, and a merge could take half of it.
