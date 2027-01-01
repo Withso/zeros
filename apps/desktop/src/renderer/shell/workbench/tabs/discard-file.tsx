@@ -108,7 +108,11 @@ async function performDiscard(
       `${baseName(path)} changed since the confirmation opened; review its current Changes state and try again`,
     );
   }
-  switch (plan.operation) {
+  // Restore confirmed additions in one operation. Even without a dialog hint,
+  // a missing staged file can be a folder now. Never unstage it before checking.
+  const singleRestore = plan.operation === "unstage-clean" &&
+    (expectedNew || status.unstaged.some(file => file.path === path && file.status === "deleted"));
+  switch (singleRestore ? "discard" : plan.operation) {
     case "clean":
       await gitClean({ workspaceId, paths: [path] });
       break;

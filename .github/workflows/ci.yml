@@ -807,6 +807,10 @@ jobs:
         # Only a real window system minimises a window or puts one in front of it.
         run: pnpm exec vitest run apps/desktop/electron/__tests__/menu-real-window.test.ts
 
+      - name: Discard case and Unicode renames on macOS
+        if: runner.os == 'macOS'
+        run: pnpm exec vitest run --maxWorkers=2 apps/desktop/src/engine/git/__tests__/file-discard.test.ts -t "Mac alias rename"
+
       - name: Copy files whose names differ only in case
         run: pnpm exec vitest run apps/desktop/src/engine/git/__tests__/snapshot-reuse.test.ts -t "names that differ only in case"
 

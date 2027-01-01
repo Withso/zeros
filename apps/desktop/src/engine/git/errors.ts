@@ -27,6 +27,7 @@ export type GitErrorCode =
   | "STASH_FAILED"
   | "DETACH_LOCKED"
   | "DETACH_NOT_ACTIVE"
+  | "GIT_STATE_CHANGED"
   | "GIT_COMMAND_FAILED"
   | "GITHUB_API_ERROR"
   /** A pull request write was fenced on a head that GitHub no longer has. Cloud uses the same code. */
