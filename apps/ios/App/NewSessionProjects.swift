@@ -26,6 +26,9 @@ nonisolated struct ProjectPreferences: Codable, Sendable {
     var connected = false
     var legacyExpired: Bool?
     var migrated: Bool?
+    var needsChoice: Bool?
+    var linkedSource: NewSessionStart.Scope?
+    var linkedName: String?
 }
 
 @MainActor @Observable
@@ -41,9 +44,119 @@ final class NewSessionProjects {
     private var reconnecting = false
     private var chosen: String?
     private weak var starts: NewSessionStartStore?
-    private var transport: (any ProjectReads)?
+    @ObservationIgnored private weak var scope: OrganizationStores?
     @ObservationIgnored private var checks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var revisions: [String: UUID] = [:]
+
+    enum EntryNotice: Equatable {
+        case kept, review, missing(String)
+
+        var line: String {
+            switch self {
+            case .kept: String(localized: "Your words are kept.")
+            case .review: String(localized: "From a link. Read it before you send.")
+            case .missing(let name): String(localized: "You don’t have the project \(name).")
+            }
+        }
+    }
+
+    private struct PendingEntry {
+        let id = UUID()
+        let target: SessionEntry
+        enum Lookup { case waiting, started, answered }
+        var lookup = Lookup.waiting
+        var edited = false
+    }
+    private var entry: PendingEntry?
+    private var message: EntryNotice?
+    var entryNotice: EntryNotice? {
+        if entry == nil, preferences.needsChoice == true, let name = preferences.linkedName { return .missing(name) }
+        return message
+    }
+    var entryID: UUID? { entry?.id }
+    var awaitingChoice: Bool { entry != nil || preferences.needsChoice == true || sourceChanged }
+
+    // Never let a newly published directory briefly expose a different repository under the old id.
+    private var sourceChanged: Bool {
+        guard let source = preferences.linkedSource, let owner, let snapshot = directory.value else { return false }
+        switch snapshot {
+        case .projects(let rows):
+            guard let project = rows.first(where: { $0.id == source.projectID }),
+                  project.repositories.count == 1, let row = project.repositories.first else { return true }
+            return project.startScope(row) != source
+        case .legacy(.listing(let list)):
+            return list.repositories?.contains { $0.startScope(owner) == source } != true
+        case .legacy:
+            return source.repositoryID != nil
+        }
+    }
+
+    func openEntry(_ target: SessionEntry) {
+        message = nil
+        entry = PendingEntry(target: target)
+    }
+
+    func editedWords() {
+        if entry != nil { entry?.edited = true }
+        message = nil
+    }
+
+    func leaveEntry() {
+        entry = nil
+        message = nil
+    }
+
+    func explicitChoice() {
+        leaveEntry()
+        if preferences.needsChoice == true || preferences.linkedSource != nil {
+            preferences.needsChoice = nil
+            preferences.linkedSource = nil
+            preferences.linkedName = nil
+            save()
+        }
+    }
+
+    private func resolveEntry(in scope: OrganizationStores) {
+        let draft = scope.newWorkspace
+        guard let entry, draft.loadedDraft else { return }
+        guard scope.canEditWorkspaceDraft else { return }
+        guard draft.pending == nil, draft.interrupted == nil else { leaveEntry(); return }
+        // A cached directory may predate a move or removal. Only a completed lookup can select a source.
+        guard entry.lookup == .answered, !directory.loading, !directory.missed else { return }
+        let target = entry.target
+        let project = rows.flatMap { target.project(in: $0) }
+        var repository: RepositoryChoice?
+        if let legacy {
+            guard case .listing(let listing) = legacy, let choices = listing.repositories else { return }
+            repository = choices.first { $0.repository.lowercased() == target.lookupName }
+        }
+        self.entry = nil
+        chosen = nil
+        preferences.needsChoice = nil
+        preferences.linkedSource = nil
+        preferences.linkedName = nil
+        if let project {
+            if case .link(let link) = target, let row = project.repositories.first {
+                preferences.starts?.removeAll { $0.scope.projectID == project.id }
+                preferences.bases[project.id] = link.branch.map { [row.repository: $0] }
+            }
+            select(project)
+        }
+        message = draft.applyEntry(target, repository: repository, edited: entry.edited)
+        if project == nil && repository == nil {
+            preferences.needsChoice = true
+            preferences.linkedName = target.repository.repositoryName
+            message = nil
+        } else if case .link = target {
+            preferences.linkedName = target.repository.repositoryName
+            if let project, let row = project.repositories.first {
+                preferences.linkedSource = project.startScope(row)
+            } else {
+                preferences.linkedSource = repository?.startScope(scope.key)
+            }
+        }
+        save()
+    }
 
     init(owner: OrganizationKey?, journal: (any SavedReadJournal)?, saves: SerialSaves) {
         self.owner = owner
@@ -60,9 +173,9 @@ final class NewSessionProjects {
                 preferences = saved
                 if let snapshot = saved.directory {
                     directory.retain(snapshot)
-                    if let rows {
-                        chosen = preferences.recent.first { id in
-                            preferences.access[id] == nil && rows.contains { $0.id == id }
+                    if let rows, !awaitingChoice {
+                        chosen = preferences.linkedSource?.projectID ?? preferences.recent.first { id in
+                            self.preferences.access[id] == nil && rows.contains { $0.id == id }
                         } ?? (rows.count == 1 ? rows.first?.id : nil)
                         if let selected { warm(selected) }
                     }
@@ -90,9 +203,12 @@ final class NewSessionProjects {
         return nil
     }
 
-    var failed: Bool { directory.failed && directory.value == nil }
+    var failed: Bool {
+        if entry?.lookup == .started && !directory.loading { return true }
+        return directory.failed && (entry != nil || directory.value == nil)
+    }
     var cold: Bool { directory.value == nil && !failed }
-    var selected: CloudProject? { rows?.first { $0.id == chosen } }
+    var selected: CloudProject? { awaitingChoice ? nil : rows?.first { $0.id == chosen } }
 
     func recent(in store: WorkspaceStore) -> [CloudProject] {
         guard let rows else { return [] }
@@ -119,7 +235,7 @@ final class NewSessionProjects {
         reconnecting = true
         defer { reconnecting = false }
         await directory.waitForLoad()
-        guard valid, scope.canStartWorkspace else { return }
+        guard valid, scope.canEditWorkspaceDraft || entry != nil else { return }
         await refresh(in: scope, reconnected: true)
     }
 
@@ -128,9 +244,12 @@ final class NewSessionProjects {
         let store = scope.workspaces
         starts = store.starts
         let reader = scope.recovery as? any ProjectReads
-        transport = reader
+        self.scope = scope
+        if !scope.canStartWorkspace {
+            for id in Array(checks.keys) { cancel(id) }
+        }
         let key = scope.key
-        if let reader {
+        if scope.canEditWorkspaceDraft, let reader {
             if reconnected && agents.loading {
                 Task { await agents.reload { try await reader.connections(key) } }
             } else {
@@ -140,17 +259,40 @@ final class NewSessionProjects {
         if reconnected, let selected { cancel(selected.id) }
         reconcile(in: scope)
         if let selected { warm(selected) }
-        guard !directory.loading else { await directory.waitForLoad(); return }
+        if directory.loading {
+            await directory.waitForLoad()
+            // Only a delivery that arrived after the previous read started needs another read.
+            guard valid, !directory.loading, entry?.lookup == .waiting else { return }
+        }
+        guard !Task.isCancelled else { return }
+        let lookup = entryID
+        entry?.lookup = .started
         await directory.load { [saves] in
+            if let lookup {
+                let confirmed = await scope.confirmEntryMembership()
+                guard self.valid, self.entryID == lookup else { throw CancellationError() }
+                guard confirmed else { throw CloudReadFailure.transient }
+                guard scope.canEditWorkspaceDraft else {
+                    self.leaveEntry()
+                    throw CancellationError()
+                }
+            }
+            let result: ProjectDirectory
             if let list = try await reader?.projects(key) {
                 guard list.valid(for: key.organizationID) else { throw ShellError.mismatchedOwner }
-                await saves.settled()
-                return .projects(list.projects)
+                result = .projects(list.projects)
+            } else {
+                if lookup != nil { await store.repositories.waitForLoad() }
+                await store.loadRepositories(forEntry: lookup != nil)
+                guard let legacy = store.repositories.value, !store.repositories.missed else { throw CloudReadFailure.transient }
+                result = .legacy(legacy)
             }
-            await store.loadRepositories()
-            guard let legacy = store.repositories.value, !store.repositories.failed else { throw CloudReadFailure.transient }
             await saves.settled()
-            return .legacy(legacy)
+            if let lookup, self.entryID == lookup {
+                if !scope.canEditWorkspaceDraft { self.leaveEntry() }
+                else { self.entry?.lookup = .answered }
+            }
+            return result
         }
         guard valid else { return }
         if directory.failed {
@@ -181,6 +323,9 @@ final class NewSessionProjects {
             for id in Array(checks.keys) { cancel(id) }
             var next = ProjectPreferences()
             next.legacyExpired = preferences.legacyExpired
+            next.needsChoice = preferences.needsChoice
+            next.linkedSource = preferences.linkedSource
+            next.linkedName = preferences.linkedName
             if case .listing = result { next.legacyExpired = nil }
             preferences = next
         }
@@ -208,17 +353,37 @@ final class NewSessionProjects {
     }
 
     func reconcile(in scope: OrganizationStores) {
-        guard valid, scope.key == owner else { return }
+        guard valid, scope.key == owner, scope.newWorkspace.projects === self else { return }
+        if entry != nil {
+            resolveEntry(in: scope)
+            if entry != nil { return }
+        }
+        if sourceChanged, preferences.needsChoice != true {
+            chosen = nil
+            message = nil
+            preferences.needsChoice = true
+            save()
+        }
+        guard !awaitingChoice else { return }
         if let legacy {
             if case .listing(let listing) = legacy {
                 scope.workspaces.repositories.retain(legacy)
-                scope.newWorkspace.reconcile(listing.repositories ?? [])
+                let choices = listing.repositories ?? []
+                if let linked = preferences.linkedSource {
+                    scope.newWorkspace.reconcile(choices.filter { $0.startScope(scope.key) == linked })
+                } else {
+                    scope.newWorkspace.reconcile(choices)
+                }
             }
             chosen = nil
             return
         }
         let draft = scope.newWorkspace
         guard let rows, draft.loadedDraft else { return }
+        if let source = preferences.linkedSource {
+            chosen = source.projectID
+            return
+        }
         if preferences.migrated != true, let name = draft.legacyName {
             let matches = rows.filter { row in
                 if let id = draft.legacyProjectID {
@@ -245,12 +410,17 @@ final class NewSessionProjects {
 
     func choose(_ project: CloudProject) {
         guard valid, rows?.contains(where: { $0.sameSources(as: project) }) == true else { return }
+        explicitChoice()
+        select(project)
+        save()
+    }
+
+    private func select(_ project: CloudProject) {
         if chosen != project.id { cancel(project.id) }
         chosen = project.id
         preferences.recent.removeAll { $0 == project.id }
         preferences.recent.insert(project.id, at: 0)
         preferences.recent = Array(preferences.recent.prefix(8))
-        save()
         warm(project)
     }
 
@@ -323,7 +493,9 @@ final class NewSessionProjects {
     }
 
     func warm(_ project: CloudProject) {
-        guard valid, let owner, let transport, checks[project.id] == nil else { return }
+        // Warming is a POST. Recheck the current seat even for a restored or manually selected project.
+        guard valid, let owner, scope?.canStartWorkspace == true,
+              let transport = scope?.recovery as? any ProjectReads, checks[project.id] == nil else { return }
         let revision = UUID()
         revisions[project.id] = revision
         checks[project.id] = Task {
@@ -334,13 +506,14 @@ final class NewSessionProjects {
                 }
             }
             do {
+                guard scope?.canStartWorkspace == true, !Task.isCancelled else { return }
                 try await transport.warm(owner, projectID: project.id)
-                guard valid, revisions[project.id] == revision else { return }
+                guard valid, scope?.canStartWorkspace == true, revisions[project.id] == revision else { return }
                 preferences.connected = true
                 preferences.access[project.id] = nil
                 save()
             } catch let refusal as CloudRefusal {
-                guard revisions[project.id] == revision else { return }
+                guard scope?.canStartWorkspace == true, revisions[project.id] == revision else { return }
                 refused(refusal, for: project)
             } catch {}
         }
@@ -357,6 +530,7 @@ final class NewSessionProjects {
 
     func invalidate() {
         valid = false
+        leaveEntry()
         agents.invalidate()
         directory.invalidate()
         for id in Array(checks.keys) { cancel(id) }

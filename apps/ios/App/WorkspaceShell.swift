@@ -20,7 +20,6 @@ extension OrganizationStores {
 
 struct WorkspaceShell: View {
     let session: SessionStore
-    @Binding var link: WorkspaceLink?
     let scope: OrganizationStores
     @State private var path: [Route] = []
     /// A link put the workspace in the place of a screen that was open.
@@ -42,6 +41,34 @@ struct WorkspaceShell: View {
         entry = .typing
     }
 
+    private func openSession(_ target: SessionEntry?) {
+        guard session.scope === scope, scope.organization() != nil else { return }
+        scope.newWorkspace.openEntry(target, in: scope)
+        sheet = nil
+        if entry == nil && path.last != .createWorkspace(scope.key) { entry = .typing }
+    }
+
+    private func handleEntry() {
+        guard let action = session.entries.take(in: session, scope: scope) else { return }
+        if case .newSession(let target) = action {
+            openSession(target)
+            return
+        }
+        scope.newWorkspace.projects.leaveEntry()
+        entry = nil
+        sheet = nil
+        writing = nil
+        home.settingsOpen = false
+        home.arranging = false
+        if case .workspace(let key) = action {
+            replaces = !path.isEmpty
+            path = [.workspace(key)]
+        } else {
+            path = []
+            place = .home
+        }
+    }
+
     private func dictateWorkspace() {
         entry = .speaking
     }
@@ -60,7 +87,7 @@ struct WorkspaceShell: View {
             Tab(value: HomePlace.home) {
                 stack(.home) {
                     WorkspaceHome(session: session, scope: scope, state: home, place: $place,
-                                  newWorkspace: newWorkspace, dictate: dictateWorkspace)
+                                  newWorkspace: newWorkspace, dictate: dictateWorkspace, startIn: { openSession($0) })
                 }
             } label: { Text(HomePlace.home.title) }
             Tab(value: HomePlace.search) {
@@ -117,14 +144,7 @@ struct WorkspaceShell: View {
                 }
             }
         }
-        .onChange(of: link, initial: true) { _, destination in
-            guard let destination, destination.organizationID == scope.key.organizationID else { return }
-            entry = nil
-            sheet = nil
-            replaces = !path.isEmpty
-            path = [.workspace(scope.key.workspace(destination.workspaceID))]
-            link = nil
-        }
+        .onChange(of: session.entries.delivery, initial: true) { handleEntry() }
         .onChange(of: scope.newWorkspace.returnToField) {
             guard path.last == .creating(scope.key), scope.organization() != nil else { return }
             path[path.count - 1] = .createWorkspace(scope.key)

@@ -102,8 +102,8 @@ extension WorkspaceStore {
     nonisolated static let mostRecent = 5
 
     /// The workspaces opened last on this iPhone, the latest first; where none was opened yet, those worked in last.
-    func recent(in repository: String?) -> [CloudWorkspaceDocument] {
-        let rows = searched(repository)
+    func recent(in repository: String?, liveOnly: Bool = false) -> [CloudWorkspaceDocument] {
+        let rows = searched(repository).filter { !liveOnly || $0.archivedAt == nil }
         let named = Dictionary(rows.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         let opened = view.opened.compactMap { named[$0] }
         return Array((opened.isEmpty ? rows : opened).prefix(Self.mostRecent))

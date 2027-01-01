@@ -578,6 +578,11 @@ final class WorkspaceStore {
         }
     }
 
+    var shortcutRows: [CloudWorkspaceDocument] {
+        guard valid, !savedPages.contains(readFilter(shownFilter)), page(shownFilter)?.missed == false else { return [] }
+        return Array(recent(in: nil, liveOnly: true).prefix(3))
+    }
+
     var usedProjectIDs: [String] {
         confirmed.values.filter { $0.document.creatorUserId == owner.account.accountID && $0.document.archivedAt == nil }
             .sorted { $0.activity > $1.activity }.compactMap(\.document.projectId)
@@ -727,13 +732,16 @@ final class WorkspaceStore {
         }
     }
 
-    func loadRepositories() async {
+    func loadRepositories(forEntry: Bool = false) async {
         guard valid else { return }
         await repositories.load { [owner, transport] in
             do {
                 let listing = try await transport.repositories(owner)
                 self.repositoryAuthorizationExpired = false
                 return .listing(listing)
+            } catch is CancellationError where forEntry {
+                // A cancelled read leaves the prior list visible. It cannot settle a new link.
+                throw CloudReadFailure.transient
             } catch let refusal as CloudRefusal where refusal.status == 409 {
                 switch refusal.code {
                 case "github_authorization_expired":

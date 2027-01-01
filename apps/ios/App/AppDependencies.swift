@@ -143,6 +143,7 @@ struct AppDependencies {
 
 @MainActor @Observable
 final class SessionStore {
+    let entries = AppEntries()
     private enum Credentials {
         case fixture(any ShellTransport, () -> ChatCacheKey.Account)
         case native(NativeAccount)
@@ -339,7 +340,8 @@ final class SessionStore {
         // After an organization's access ended, the next one waits for you to pick it.
         guard identity === request, account == current, scope == nil, removed == nil,
               let id = organizations.first?.id else { return }
-        select(id)
+        let preferred = entries.initialOrganization(for: current)
+        select(organizations.first { $0.id == preferred }?.id ?? id)
     }
 
     /// The saved sign-in was checked after the app opened on the saved copy: Home goes by who the check found the
@@ -350,6 +352,7 @@ final class SessionStore {
         await open(fresh: true, checked: checked)
         // The saved copy can be of an organization you have left since: it goes as a refused read would take it.
         if let shown { await leaveIfGone(shown, name: name) }
+        entries.verified()
         await scope?.workspaces.refreshSaved()
         await scope?.icons.reconnected()
     }
@@ -358,7 +361,10 @@ final class SessionStore {
     func identitySaved() async { await identitySaves.settled() }
 
     private func resetScope() {
-        if let account { SessionCardHints.clear(account) }
+        if let account {
+            entries.discard()
+            SessionCardHints.clear(account)
+        }
         choices.removeAll()
         sessionDraftWrites = NewSessionWrites()
         scope?.invalidate()
@@ -403,6 +409,15 @@ final class SessionStore {
         }
         if let saved = choices.removeValue(forKey: key) { next.chats.allowances.choices = saved }
         next.recheckMembership = { [weak self] in await self?.accessMayHaveEnded(key) }
+        // A queued refusal check can return before it reads membership. An external entry needs
+        // an answer requested after delivery, for this exact instance of the organization.
+        next.confirmEntryMembership = { [weak self, weak next] in
+            guard let self, let next, self.scope === next else { return false }
+            let name = next.organization()?.name
+            await self.open(fresh: true)
+            await self.leaveIfGone(next, name: name)
+            return self.scope === next && !self.identity.missed && self.native?.unverified != true
+        }
         next.workspaces.accessRefused = { [weak self] in
             Task { await self?.accessMayHaveEnded(key) }
         }
@@ -440,6 +455,7 @@ final class OrganizationStores {
         for item in newWorkspace.starts { item.check(in: self, automatic: true) }
     }
     var recheckMembership: @MainActor () async -> Void = {}
+    var confirmEntryMembership: @MainActor () async -> Bool = { true }
     /// The account's own store: what lies in it goes at sign-out, and with an organization or workspace you lose.
     let cache: any AppCache
     /// Purges and reactivations of saved workspace data, one at a time in the order access changed.

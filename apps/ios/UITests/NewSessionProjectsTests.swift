@@ -125,11 +125,8 @@ final class NewSessionProjectsTests: SessionCase {
         XCTAssertEqual(field.value as? String, "Keep these words")
         XCTAssertTrue(options.waitForExistence(timeout: 5))
         XCTAssertTrue(options.label.contains("Docs"))
-        let tutorial = app.staticTexts["Speed up your typing by sliding your finger across the letters to compose a word."]
-        if tutorial.exists {
-            app.buttons["Continue"].tap()
-            XCTAssertTrue(tutorial.waitForNonExistence(timeout: 5))
-        }
+        let tutorial = app.typingTutorial
+        dismissTypingTutorial(in: app)
         checkRecentProjects(app, denied: false)
         XCTAssertFalse(tutorial.exists)
         shoot(app, "projects-several-recent")
@@ -343,7 +340,19 @@ final class NewSessionProjectsTests: SessionCase {
             XCTAssertTrue(start.waitForExistence(timeout: 10))
             start.tap()
             XCTAssertTrue(app.staticTexts[line].waitForExistence(timeout: 5))
-            XCTAssertFalse(app.descendants(matching: .any)["workspace-draft"].firstMatch.exists)
+            let field = app.descendants(matching: .any)["workspace-draft"].firstMatch
+            if scenario == "off" {
+                XCTAssertFalse(field.exists)
+            } else {
+                XCTAssertTrue(field.waitForExistence(timeout: 5))
+                XCTAssertTrue(app.buttons["session-options"].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.buttons["session-options"].label.contains("Docs"))
+                field.tap()
+                field.typeText("Keep these words")
+                XCTAssertEqual(field.value as? String, "Keep these words")
+                XCTAssertTrue(app.buttons["create-workspace"].exists)
+                XCTAssertFalse(app.buttons["create-workspace"].isEnabled)
+            }
             shoot(app, "projects-" + scenario)
             app.buttons["close-new-session"].tap()
             XCTAssertTrue(app.navigationBars["New session"].waitForNonExistence(timeout: 5))

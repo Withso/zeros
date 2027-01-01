@@ -93,7 +93,7 @@ final class WorkspaceDraft: AttachmentComposer {
     private var otherStarts: [NewSessionStart] = []
 
     func pickStart(_ next: NewSessionStart, in scope: OrganizationStores) {
-        guard valid, pending == nil, scope.newWorkspace === self, scope.canStartWorkspace,
+        guard valid, pending == nil, scope.newWorkspace === self, scope.canEditWorkspaceDraft,
               projects.rows == nil, let repository, next.scope == repository.startScope(scope.key) else { return }
         if start?.missingBranch != nil { failure = nil }
         start = next
@@ -113,6 +113,7 @@ final class WorkspaceDraft: AttachmentComposer {
         didSet {
             guard fieldText != oldValue else { return }
             editorRevision += 1
+            if !applying { projects.editedWords() }
             editedText = true
             changed()
         }
@@ -255,6 +256,43 @@ final class WorkspaceDraft: AttachmentComposer {
             persistence = nil
             loadedDraft = true
         }
+    }
+
+    func openEntry(_ target: SessionEntry?, in scope: OrganizationStores) {
+        guard valid, scope.newWorkspace === self, scope.key == owner else { return }
+        projects.leaveEntry()
+        guard pending == nil, interrupted == nil else { return }
+        persistence?.preserveWordsOnRestore()
+        if let target { projects.openEntry(target) }
+        loadDraft()
+    }
+
+    func applyEntry(_ entry: SessionEntry, repository choice: RepositoryChoice?, edited: Bool) -> NewSessionProjects.EntryNotice? {
+        applying = true
+        defer {
+            applying = false
+            changed()
+        }
+        failure = nil
+        if let choice {
+            choose(choice)
+        } else {
+            repository = nil
+            repositoryID = nil
+            legacyProjectID = nil
+            start = nil
+            branch = nil
+        }
+        guard case .link(let link) = entry else { return nil }
+        if let choice, let owner {
+            start = NewSessionStart(scope: choice.startScope(owner), selected: link.branch)
+            branch = link.branch
+        }
+        guard text.isEmpty else { return .kept }
+        guard !edited, let prompt = link.prompt else { return nil }
+        text = prompt
+        selection = NSRange(location: prompt.utf16.count, length: 0)
+        return .review
     }
 
     func loadDraft() {
@@ -450,11 +488,12 @@ final class WorkspaceDraft: AttachmentComposer {
 
     var canBegin: Bool {
         let chosen = projects.rows == nil ? repository != nil : projects.selected != nil
-        return chosen && !projects.blocked && projects.permits(picked) && pending == nil
+        return chosen && !projects.awaitingChoice && !projects.blocked && projects.permits(picked) && pending == nil
     }
 
     func choose(_ choice: RepositoryChoice) {
         guard valid else { return }
+        projects.explicitChoice()
         if let owner, repositoryID != choice.id || (start != nil && start?.scope != choice.startScope(owner)) {
             if let start {
                 otherStarts.removeAll { $0.scope == start.scope }
@@ -1440,6 +1479,7 @@ final class WorkspaceDraft: AttachmentComposer {
         attachments = []
         selection = NSRange()
         failure = nil
+        projects.leaveEntry()
         starts.insert(item, at: 0)
         if sending && (returnedFailure == nil || content.messages.isEmpty) { item.enqueue() }
         returnedFailure = nil
@@ -1552,8 +1592,8 @@ final class WorkspaceDraft: AttachmentComposer {
         let round = rounds, target = destination
         return { [self] words in
             let unchanged = ownsEditor && editorRevision == revision
-            guard !words.isEmpty, valid, scope.newWorkspace === self, scope.canStartWorkspace,
-                  scope.authorizes(.createWorkspace(scope.key)), rounds == round, destination == target else { return }
+            guard !words.isEmpty, valid, scope.newWorkspace === self, scope.canEditWorkspaceDraft,
+                  rounds == round, destination == target else { return }
 
             // A reopened editor may already have closed again. Append without replacing its selection.
             let range = unchanged ? insertion : NSRange(location: text.utf16.count, length: 0)
@@ -1566,10 +1606,15 @@ final class WorkspaceDraft: AttachmentComposer {
 }
 
 extension OrganizationStores {
-    var canStartWorkspace: Bool {
-        guard let organization = organization(), organization.id == key.organizationID else { return false }
-        return organization.workspaceCapabilities.cloud && !organization.viewOnly
+    private var cloudMembership: CloudOrganizationSummary? {
+        guard authorizes(.createWorkspace(key)), let organization = organization(), organization.id == key.organizationID,
+              organization.workspaceCapabilities.cloud, ["owner", "admin", "member"].contains(organization.role) else { return nil }
+        return organization
     }
+
+    /// A member can keep working on a private draft even when their seat prevents a new workspace.
+    var canEditWorkspaceDraft: Bool { cloudMembership != nil }
+    var canStartWorkspace: Bool { cloudMembership?.viewOnly == false }
 }
 
 struct WorkspaceCreator: View {
@@ -1592,11 +1637,21 @@ struct WorkspaceCreator: View {
 
     private var draft: WorkspaceDraft { scope.newWorkspace }
     private var store: WorkspaceStore { scope.workspaces }
-    private var allowed: Bool { scope.canStartWorkspace }
+    private func focusOnOpen() {
+        guard !started, editable, draft.presenting == screen else { return }
+        started = true
+        if projects.entryID == nil && projects.entryNotice == nil {
+            draft.selection = NSRange(location: draft.text.utf16.count, length: 0)
+        }
+        if listening { dictate() } else { focused = true }
+    }
+
+    private var editable: Bool { scope.canEditWorkspaceDraft }
     private var projects: NewSessionProjects { draft.projects }
     private var project: CloudProject? { projects.selected }
     private var projectName: String? {
-        projects.rows == nil ? draft.repository?.repository : project?.name
+        if projects.awaitingChoice { return nil }
+        return projects.rows == nil ? draft.repository?.repository : project?.name
     }
 
     private var singleStart: NewSessionStartSelection? {
@@ -1646,7 +1701,7 @@ struct WorkspaceCreator: View {
 
     private var ready: Bool { eligible && draft.canQueue }
     private var eligible: Bool {
-        guard allowed, draft.loadedDraft, draft.canBegin, !draft.storageProblem, missingChoice == nil else { return false }
+        guard scope.canStartWorkspace, draft.loadedDraft, draft.canBegin, !draft.storageProblem, missingChoice == nil else { return false }
         if draft.interrupted != nil { return draft.canResumeCorrection(in: store) }
         guard draft.startRequest(in: store, verify: true)?.isValid == true else { return false }
         if project != nil { return true }
@@ -1663,22 +1718,22 @@ struct WorkspaceCreator: View {
         return true
     }
 
-    var body: some View {
+    private var content: some View {
         VStack(spacing: 8) {
             if let organization = scope.organization() {
-                if !allowed {
+                if !organization.workspaceCapabilities.cloud || (editable && organization.viewOnly) {
                     blocked(organization)
-                } else {
+                } else if editable {
                     recoveries
                     notices
                 }
-                if allowed && voice.active {
+                if editable && voice.active {
                     ScrollView {
                         NewSessionVoice(voice: voice, draft: draft, finish: finishDictation)
                     }
                     .defaultScrollAnchor(.bottom)
                     .scrollBounceBehavior(.basedOnSize)
-                } else if allowed {
+                } else if editable {
                     field
                 }
             }
@@ -1691,112 +1746,157 @@ struct WorkspaceCreator: View {
             if let probe = NewSessionTyping.shared { NewSessionTypingControls(probe: probe, scope: scope) }
         }
         #endif
-        .navigationTitle("New session")
-        .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden()
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button(role: .close) { dismiss() }
-                    .dynamicTypeSize(.large)
-                    .accessibilityLabel("Close")
-                    .accessibilityIdentifier("close-new-session")
+    }
+
+    private var page: some View {
+        content
+            .navigationTitle("New session")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden()
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close) { projects.leaveEntry(); dismiss() }
+                        .dynamicTypeSize(.large)
+                        .accessibilityLabel("Close")
+                        .accessibilityIdentifier("close-new-session")
+                }
+                ToolbarItem(placement: .principal) {
+                    Text("New session").font(.system(size: 17, weight: .semibold))
+                        .dynamicTypeSize(.large).accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("new-session-title")
+                }
             }
-            ToolbarItem(placement: .principal) {
-                Text("New session").font(.system(size: 17, weight: .semibold))
-                    .dynamicTypeSize(.large).accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("new-session-title")
+    }
+
+    private var editor: some View {
+        page
+            .onAppear {
+                draft.presenting = screen
+                draft.settleUnsent()
+                focusOnOpen()
             }
-        }
-        .onAppear {
-            draft.presenting = screen
-            draft.settleUnsent()
-            guard !started, allowed else { return }
-            started = true
-            draft.selection = NSRange(location: draft.text.utf16.count, length: 0)
-            if listening { dictate() } else { focused = true }
-        }
-        .onDisappear {
-            finishDictation()
-            if draft.presenting == screen { draft.presenting = nil }
-        }
-        .onChange(of: allowed) {
-            if !allowed {
-                voice.cancel()
-                focused = false
-                sheet = nil
-                if scope.organization() == nil { dismiss() }
+            .onDisappear {
+                finishDictation()
+                if draft.presenting == screen { draft.presenting = nil }
             }
-        }
-        .onChange(of: voice.active) {
-            if !voice.active, allowed, draft.presenting == screen { focused = true }
-        }
-        .onChange(of: draft.opened) { _, chat in
-            guard let chat, draft.presenting == screen, !draft.pendingShown else { return }
-            draft.opened = nil
-            if !opened(.chat(chat)) { draft.settleUnsent() }
-        }
-        .onChange(of: store.repositories.ended) { projects.legacyUpdated(in: scope) }
-        .onChange(of: draft.loadedDraft) { projects.reconcile(in: scope) }
-        .onChange(of: project == nil && projects.rows != nil ? store.usedProjectIDs : []) { projects.reconcile(in: scope) }
-        .onChange(of: scope.chats.online) {
-            if scope.chats.online {
-                Task { await scope.recheckMembership() }
-                if allowed { Task { await projects.reconnect(in: scope); await draft.recheckStarts(in: store) } }
-            }
-        }
-        .onChange(of: scenePhase) {
-            if scenePhase == .active {
-                Task { await scope.recheckMembership() }
-                if allowed { Task { await projects.refresh(in: scope) } }
-            }
-        }
-        .task { await scope.recheckMembership() }
-        .task(id: scope.organization()) {
-            draft.loadDraft()
-            if allowed { await projects.refresh(in: scope) }
-        }
-        .task(id: source) {
-            if let source, allowed { await store.loadAgentOptions(source, again: true) }
-        }
-        .task(id: draft.selections) {
-            if allowed { await draft.recheckStarts(in: store) }
-        }
-        .sheet(item: $sheet, onDismiss: { focused = !voice.active }) { item in
-            switch item {
-            case .repositories:
-                if projects.legacy != nil {
-                    RepositoryPicker(store: store, selection: draft.repository) { draft.choose($0) }
+            .onChange(of: editable) {
+                if editable {
+                    focusOnOpen()
                 } else {
-                    NewSessionProjectsPicker(scope: scope)
+                    started = false
+                    projects.leaveEntry()
+                    voice.cancel()
+                    focused = false
+                    sheet = nil
+                    if scope.organization() == nil { dismiss() }
                 }
-            case .repair:
-                if let item = repair, let project {
-                    NewSessionStartPicker(store: store, repository: item.scope.repository, projectID: project.id,
-                                          defaultBranch: item.defaultBranch, selected: item.start.branch,
-                                          repositoryID: item.scope.repositoryID, current: item.start,
-                                          allowPullRequests: project.repositories.count == 1) { next in
-                        projects.pickStart(next, in: project)
-                        sheet = nil
-                    }
-                    .id(item.scope)
+            }
+            .onChange(of: voice.active) {
+                if !voice.active, editable, draft.presenting == screen { focused = true }
+            }
+            .onChange(of: draft.opened) { _, chat in
+                guard let chat, draft.presenting == screen, !draft.pendingShown else { return }
+                draft.opened = nil
+                if !opened(.chat(chat)) { draft.settleUnsent() }
+            }
+    }
+
+    private var recentProjectIDs: [String] {
+        project == nil && projects.rows != nil ? store.usedProjectIDs : []
+    }
+
+    private var shouldLoadProjects: Bool { editable || projects.entryID != nil }
+    private var optionsSource: ChatCacheKey.Workspace? { editable ? source : nil }
+
+    private func entryChanged() {
+        guard projects.entryID != nil else { return }
+        sheet = nil
+        if editable && !voice.active { focused = true }
+        Task<Void, Never> { await projects.refresh(in: scope) }
+    }
+
+    private func refresh(reconnected: Bool) {
+        if projects.entryID == nil {
+            Task<Void, Never> { await scope.recheckMembership() }
+        }
+        guard shouldLoadProjects else { return }
+        Task<Void, Never> {
+            if reconnected {
+                await projects.reconnect(in: scope)
+                await draft.recheckStarts(in: store)
+            } else {
+                await projects.refresh(in: scope)
+            }
+        }
+    }
+
+    private var projectUpdates: some View {
+        editor
+            .onChange(of: store.repositories.ended) { projects.legacyUpdated(in: scope) }
+            .onChange(of: projects.entryID) { entryChanged() }
+            .onChange(of: draft.loadedDraft) { projects.reconcile(in: scope) }
+            .onChange(of: recentProjectIDs) { projects.reconcile(in: scope) }
+            .onChange(of: scope.chats.online) {
+                if scope.chats.online { refresh(reconnected: true) }
+            }
+            .onChange(of: scenePhase) {
+                if scenePhase == .active { refresh(reconnected: false) }
+            }
+    }
+
+    var body: some View {
+        projectUpdates
+            .task { if projects.entryID == nil { await scope.recheckMembership() } }
+            .task(id: scope.organization()) {
+                draft.loadDraft()
+                if shouldLoadProjects { await projects.refresh(in: scope) }
+            }
+            .task(id: optionsSource) {
+                if let optionsSource { await store.loadAgentOptions(optionsSource, again: true) }
+            }
+            .task(id: draft.selections) {
+                if editable { await draft.recheckStarts(in: store) }
+            }
+            .sheet(item: $sheet, onDismiss: { focused = editable && !voice.active }) { item in
+                picker(item)
+            }
+    }
+
+    @ViewBuilder private func picker(_ item: Sheet) -> some View {
+        switch item {
+        case .repositories:
+            if projects.legacy != nil {
+                RepositoryPicker(store: store, selection: draft.repository) { draft.choose($0) }
+            } else {
+                NewSessionProjectsPicker(scope: scope)
+            }
+        case .repair:
+            if let item = repair, let project {
+                NewSessionStartPicker(store: store, repository: item.scope.repository, projectID: project.id,
+                                      defaultBranch: item.defaultBranch, selected: item.start.branch,
+                                      repositoryID: item.scope.repositoryID, current: item.start,
+                                      allowPullRequests: project.repositories.count == 1) { next in
+                    projects.pickStart(next, in: project)
+                    sheet = nil
                 }
-            case .target:
-                if let item = draft.targetIssue {
-                    NewSessionStartPicker(store: store, repository: item.scope.repository, projectID: item.scope.projectID,
-                                          defaultBranch: item.defaultBranch, selected: nil, repositoryID: item.scope.repositoryID,
-                                          current: item.start, allowPullRequests: false, targetOnly: true) { next in
-                        draft.replaceTarget(next, in: scope)
-                    }
+                .id(item.scope)
+            }
+        case .target:
+            if let item = draft.targetIssue {
+                NewSessionStartPicker(store: store, repository: item.scope.repository, projectID: item.scope.projectID,
+                                      defaultBranch: item.defaultBranch, selected: nil, repositoryID: item.scope.repositoryID,
+                                      current: item.start, allowPullRequests: false, targetOnly: true) { next in
+                    draft.replaceTarget(next, in: scope)
                 }
-            case .branches:
-                if let project {
-                    NewSessionProjectsBranches(project: project, projects: projects, store: store).id(project.id)
-                } else if let repository = draft.repository {
-                    NewSessionStartPicker(store: store, repository: repository.repository, projectID: repository.projectId,
-                                          defaultBranch: repository.defaultBranch, selected: draft.branch, current: draft.start,
-                                          allowPullRequests: true) { draft.pickStart($0, in: scope) }
-                        .id(repository.startScope(scope.key))
-                }
+            }
+        case .branches:
+            if let project {
+                NewSessionProjectsBranches(project: project, projects: projects, store: store).id(project.id)
+            } else if let repository = draft.repository {
+                NewSessionStartPicker(store: store, repository: repository.repository, projectID: repository.projectId,
+                                      defaultBranch: repository.defaultBranch, selected: draft.branch, current: draft.start,
+                                      allowPullRequests: true) { draft.pickStart($0, in: scope) }
+                    .id(repository.startScope(scope.key))
             }
         }
     }
@@ -1893,7 +1993,8 @@ struct WorkspaceCreator: View {
                 .buttonStyle(.glass).frame(minHeight: 44).disabled(draft.storageProblem)
             }
         }
-        let notice = scope.organization().flatMap { projects.notice(in: $0) }
+        let missing = projects.awaitingChoice ? projects.entryNotice?.line : nil
+        let notice = missing ?? scope.organization().flatMap { projects.notice(in: $0) }
         if let notice {
             Text(verbatim: notice).font(.subheadline).foregroundStyle(ZerosColor.secondary)
                 .multilineTextAlignment(.center).padding(.horizontal, 16)
@@ -1945,6 +2046,10 @@ struct WorkspaceCreator: View {
         if draft.storageProblem {
             Button("Couldn’t save draft. Try again") { draft.retrySaving() }
                 .frame(minHeight: 44)
+        } else if projects.entryID != nil {
+            if projects.failed {
+                Button("Try again") { Task { await projects.refresh(in: scope) } }.frame(minHeight: 44)
+            }
         } else if let item = problem, draft.interrupted == nil {
             let retry = {
                 repair = item
@@ -1967,6 +2072,9 @@ struct WorkspaceCreator: View {
             } else {
                 Text(failure.message).font(.subheadline).multilineTextAlignment(.center)
             }
+        } else if let notice = projects.entryNotice {
+            Text(verbatim: notice.line).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                .multilineTextAlignment(.center)
         } else if let project, project.readyCopy == "building" {
             Text("\(project.name) is still being built. This takes a little longer.")
                 .font(.subheadline).foregroundStyle(ZerosColor.secondary).multilineTextAlignment(.center)
@@ -1987,7 +2095,7 @@ struct WorkspaceCreator: View {
             NewSessionOptions(projects: projects, store: store, project: projectName,
                               branch: startTitle, suffix: suffix, missing: problem?.start.missingBranch != nil,
                               models: models, pickProject: { sheet = .repositories }, pickBranch: { sheet = .branches }) { choice in
-                guard let models, let agentChoice, models.now == agentChoice.choice, allowed else { return }
+                guard let models, let agentChoice, models.now == agentChoice.choice, editable else { return }
                 let next = models.pick(choice)
                 guard agentChoice.options.missing(agent: next.agent, model: next.model) == nil else { return }
                 draft.picked = agentChoice.options.requested(next, keeping: nil)
@@ -2005,7 +2113,7 @@ struct WorkspaceCreator: View {
     private func dictate() {
         focused = false
         Task {
-            guard draft.presenting == screen, allowed else { return }
+            guard draft.presenting == screen, editable else { return }
             await voice.start()
         }
     }

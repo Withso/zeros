@@ -7,6 +7,9 @@ extension FixtureTransport: ProjectReads {
 
     func projectMembership(after reads: Int) -> [String: Any]? {
         if projectScenario == "member" { return ["role": "member"] }
+        if projectScenario == "legacyRestored", reads == 1 {
+            return ["workspaceCapabilities": ["cloud": false, "local": true]]
+        }
         guard reads > 1 else { return nil }
         switch projectScenario {
         case "free", "hold": return ["seat": projectScenario ?? "free"]
@@ -16,24 +19,27 @@ extension FixtureTransport: ProjectReads {
     }
 
     func projects(_ owner: OrganizationKey) async throws -> CloudProjectList? {
-        guard let example = projectScenario, !["admin", "member", "legacy", "legacyExpired", "legacySheet", "legacyOffline"].contains(example) else { return nil }
+        guard let example = projectScenario, !["admin", "member", "legacy", "legacyRestored", "legacyExpired", "legacySheet", "legacyOffline"].contains(example) else { return nil }
         projectReads += 1
-        if example == "stall", let gate = projectGate {
+        if example == "cancelled" { throw CancellationError() }
+        if ["stall", "delayedEmpty"].contains(example), let gate = projectGate {
             for await _ in gate { break }
+            if example == "delayedEmpty" { return CloudProjectList(projects: []) }
             throw URLError(.notConnectedToInternet)
         }
         if example == "loading" { try await Task.sleep(for: .seconds(3600)) }
         if example == "offline" || (example == "retry" && projectReads == 1) { throw URLError(.notConnectedToInternet) }
         var names = ["Docs", "Mobile", "Design tokens", "Website", "Library", "Playground"]
         if example == "history" { names += ["Payments", "Events", "Animations", "Paper"] }
-        let multiple = ["many", "denied", "retry", "receipt", "history", "changed", "changedDefault"].contains(example)
+        let multiple = ["many", "linkedUpload", "denied", "retry", "receipt", "history", "changed", "changedDefault"].contains(example)
         let count = example == "empty" ? 0 : multiple ? names.count : 1
         var rows: [[String: Any]] = []
         for (index, name) in names.prefix(count).enumerated() {
             let repositories = name == "Mobile" ? ["mobile-ios", "mobile-android", "mobile-api"]
                 : [name.lowercased().replacingOccurrences(of: " ", with: "-")]
             let entries = repositories.enumerated().map { offset, slug in
-                ["repository": "example/" + slug, "repositoryId": example == "changed" && slug == "mobile-api" ? "202" : String(10 * (index + 1) + offset),
+                let replaced = (example == "changed" && slug == "mobile-api") || (example == "replaced" && slug == "docs")
+                return ["repository": "example/" + slug, "repositoryId": replaced ? "202" : String(10 * (index + 1) + offset),
                  "defaultBranch": offset == 1 || example == "changedDefault" ? "develop" : "main"]
             }
             rows.append(["id": String(format: "77777777-0000-4000-8000-%012d", index + 1),
@@ -45,6 +51,7 @@ extension FixtureTransport: ProjectReads {
     }
 
     func warm(_ owner: OrganizationKey, projectID: String) async throws {
+        projectWarms += 1
         let scenario = projectScenario
         if let gate = projectGate { for await _ in gate { break } }
         if scenario == "offline" { throw URLError(.notConnectedToInternet) }
