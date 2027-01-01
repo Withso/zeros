@@ -36,6 +36,7 @@ const sessionsGroup = {
 const sessionKinds = {
   web: { label: "Web", Icon: Globe2 },
   desktop: { label: "Mac", Icon: Laptop },
+  computer: { label: "Computer", Icon: Monitor },
   ios: { label: "iOS", Icon: Smartphone },
   android: { label: "Android", Icon: Smartphone },
   windows: { label: "Windows", Icon: Monitor },
@@ -136,7 +137,7 @@ export function AccountSessionsGroup({
     <SettingsGroup groupRef={group} {...sessionsGroup}>
       {read.data?.sessions.map((session) => {
         const { label, Icon } =
-          sessionKinds[session.kind] ?? sessionKinds.unknown;
+          sessionKinds[session.computer ? "computer" : session.kind] ?? sessionKinds.unknown;
         return (
           <SettingsRow
             key={session.id}

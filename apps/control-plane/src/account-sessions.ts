@@ -84,14 +84,19 @@ async function listSessions(pool: pg.Pool, user: AuthedUser) {
     AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>now())
   ORDER BY is_current DESC,s.last_seen_at DESC,s.id`);
   if (!rows.length) throw inactive();
-  return rows.map((row) => ({
-    id: row.id,
-    kind: row.kind,
-    name: row.name ?? (computerName(row.notice_name) || genericNames[row.kind]),
-    signedInAt: row.signed_in_at.toISOString(),
-    lastSeenAt: row.last_seen_at.toISOString(),
-    isCurrent: row.is_current,
-  }));
+  return rows.map((row) => {
+    const computer = row.name === null ? computerName(row.notice_name) : "";
+    return {
+      id: row.id,
+      kind: row.kind,
+      name: row.name ?? (computer || genericNames[row.kind]),
+      // It may not be a Mac. Older apps ignore this and read the kind.
+      ...(computer && { computer: true }),
+      signedInAt: row.signed_in_at.toISOString(),
+      lastSeenAt: row.last_seen_at.toISOString(),
+      isCurrent: row.is_current,
+    };
+  });
 }
 
 async function revokeSessions(

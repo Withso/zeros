@@ -254,3 +254,32 @@ it("opens a sign-in notification at the sessions list and refreshes the same acc
     host.remove();
   }
 });
+
+it("calls a computer that may not be a Mac a computer, and leaves every other row as it was", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const desktop = (id: string, name: string, more = {}): AccountSession => ({ ...row(id, name), kind: "desktop", ...more });
+  const sessions = [
+    row("here", "Studio Mac", true),
+    desktop("linux", "devinbox", { computer: true }),
+    desktop("windows", "devin-box", { computer: true }),
+    desktop("mac", "Apple Virtual Machine 1", { computer: true }),
+    desktop("older-server", "Desk Mac"),
+    desktop("nameless", "Mac app"),
+    row("browser", "Safari on macOS"),
+    { ...row("phone", "iPhone or iPad"), kind: "ios" as const },
+  ];
+  vi.mocked(controlPlane.listAccountSessions).mockResolvedValueOnce({ sessions });
+  try {
+    await act(() => root.render(createElement(AccountSessionsGroup, {
+      active: true, sessionKey: "computers", signOut: vi.fn(), signOutEverywhere: vi.fn(),
+    })));
+    const words = Array.from(host.querySelectorAll("span.block"), (line) => line.textContent!)
+      .filter((line) => line.includes("Signed in")).map((line) => line.split(" · ")[0]);
+    expect(words).toEqual(["Mac", "Computer", "Computer", "Computer", "Mac", "Mac", "Web", "iOS"]);
+    for (const { name } of sessions) expect(host.textContent).toContain(name);
+    expect(host.querySelector('[aria-label="Sign out devin-box"]')).toBeTruthy();
+  } finally {
+    act(() => root.unmount());
+  }
+});
