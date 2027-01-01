@@ -6,7 +6,7 @@ struct SessionChecks: View {
     let model: SessionModel
     let pull: PullRequestWork
     @State private var folded: Set<GroupName> = [.skipped]
-    @State private var opened: Int?
+    @State private var opened: (job: Int, id: UUID)?
     @State private var viewport: CGFloat = 0
     @State private var since = Date()
     @Environment(\.dynamicTypeSize) private var size
@@ -55,11 +55,11 @@ struct SessionChecks: View {
                             if !folded.contains(group) {
                                 ForEach(rows) { line in
                                     row(line, moving: running == line.id)
-                                    if let job = line.job, opened == job, let revision = pull.reviewRevision {
+                                    if let job = line.job, let opened, opened.job == job, let revision = pull.reviewRevision {
                                         if model.canReadLog(for: pull) && pull.hasLog(job, at: revision) {
                                             CheckLogView(model: model, pull: pull, line: line, revision: revision, job: job,
                                                          height: min(288, max(120, viewport - 190)))
-                                                .id(job)
+                                                .id(opened.id)
                                         } else {
                                             Text("Log unavailable").foregroundStyle(ZerosColor.secondary).padding()
                                         }
@@ -100,7 +100,7 @@ struct SessionChecks: View {
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(spacing: 10))
         return Button {
-            if let job = line.job { opened = opened == job ? nil : job }
+            if let job = line.job { opened = opened?.job == job ? nil : (job: job, id: UUID()) }
             else if let url = line.page { openURL(url) }
         } label: {
             HStack(spacing: 10) {
@@ -112,7 +112,7 @@ struct SessionChecks: View {
                     if let time = line.time { Text(verbatim: time).font(.subheadline).monospacedDigit() }
                 }
                 if let job = line.job {
-                    Image(systemName: opened == job ? "chevron.down" : "chevron.right").font(.caption)
+                    Image(systemName: opened?.job == job ? "chevron.down" : "chevron.right").font(.caption)
                 } else if line.page != nil { Image(systemName: "arrow.up.right").font(.footnote) }
             }
             .foregroundStyle(ZerosColor.secondary)
