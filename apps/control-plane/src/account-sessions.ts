@@ -7,6 +7,7 @@ import { HttpError } from "./authz.js";
 import { withSystemStatement, withSystemTx } from "./db.js";
 import { rateLimit } from "./ratelimit.js";
 import { securityStreamAuthoritySql } from "./security-events.js";
+import { computerName } from "./sign-in-notice.js";
 import { sql, SqlFragment } from "./sql-fragment.js";
 import {
   revocableWorkOSSessions,
@@ -28,6 +29,7 @@ type SessionRow = {
   id: string;
   kind: keyof typeof genericNames;
   name: string | null;
+  notice_name: string | null;
   signed_in_at: Date;
   last_seen_at: Date;
   is_current: boolean;
@@ -60,6 +62,7 @@ async function listSessions(pool: pg.Pool, user: AuthedUser) {
   WITH caller AS (${liveCaller(user, caller)})
   SELECT s.id, s.client_kind AS kind,
     COALESCE(device.name, CASE WHEN s.client_kind='web' THEN created.client_label END) AS name,
+    notice.payload->>'name' AS notice_name,
     COALESCE(created.event_created_at,s.created_at) AS signed_in_at, s.last_seen_at,
     s.provider_session_id=caller.session_id AS is_current
   FROM caller JOIN auth_sessions s
@@ -75,6 +78,8 @@ async function listSessions(pool: pg.Pool, user: AuthedUser) {
       AND e.workos_user_id=s.provider_sub AND e.state='applied'
     ORDER BY e.event_created_at DESC LIMIT 1
   ) created ON true
+  LEFT JOIN security_notification_outbox notice
+    ON notice.id=s.id AND notice.user_id=s.user_id AND notice.template='signed_in' AND s.client_kind='desktop'
   WHERE s.status='active'
     AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>now())
   ORDER BY is_current DESC,s.last_seen_at DESC,s.id`);
@@ -82,7 +87,7 @@ async function listSessions(pool: pg.Pool, user: AuthedUser) {
   return rows.map((row) => ({
     id: row.id,
     kind: row.kind,
-    name: row.name ?? genericNames[row.kind],
+    name: row.name ?? (computerName(row.notice_name) || genericNames[row.kind]),
     signedInAt: row.signed_in_at.toISOString(),
     lastSeenAt: row.last_seen_at.toISOString(),
     isCurrent: row.is_current,
