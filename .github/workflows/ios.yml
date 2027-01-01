@@ -1,7 +1,7 @@
 name: iOS Simulator
 
-# Not a pull request check: six runners for the whole suite. The author runs these steps on a Mac, or this
-# workflow by hand on the branch, before merging. `main` and every TestFlight build still run it.
+# The full suite runs on seven simulators on `main` and before every TestFlight build.
+# Before merging, run these steps on a Mac or dispatch this workflow on the branch.
 on:
   workflow_call:
   workflow_dispatch:
@@ -28,9 +28,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # On one runner everything takes over two hours. "rest" runs what the other five don't name, so a new test is
-        # never left out, and builds the releases.
-        part: ${{ fromJSON(inputs.tests && '["chosen"]' || '["rest", "composer", "chat", "questions", "flows", "chat-flows"]') }}
+        # "rest" picks up every suite the other parts omit and builds the releases.
+        part: ${{ fromJSON(inputs.tests && '["chosen"]' || '["rest", "composer", "chat", "questions", "flows", "chat-flows", "new-session"]') }}
     env:
       COMPOSER: >-
         ComposerAddTests ComposerFieldTests ComposerLabTests ComposerListTests ComposerMenuTests ComposerShareTests
@@ -40,6 +39,8 @@ jobs:
         SessionChatsTests SessionChangesTests SessionNoticesTests
       QUESTIONS: SessionAsksTests SessionAsksLabTests
       CHAT_FLOWS: SessionFlowTests
+      NEW_SESSION: >-
+        NewSessionTests NewSessionProjectsTests NewSessionStartTests NewSessionEntryTests NewChatTests
       FLOWS: >-
         SessionPullStateTests SessionReviewCommentsTests ScreenTourTests
         ContextKeptTests FieldChoicesTests OpeningListTests PillOpenTests SessionTroubleCardTests
@@ -75,7 +76,8 @@ jobs:
             questions) for test in $QUESTIONS; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
             chat-flows) for test in $CHAT_FLOWS; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
             flows) for test in $FLOWS; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
-            rest) for test in $COMPOSER $CHAT $QUESTIONS $CHAT_FLOWS $FLOWS; do tests+=("-skip-testing:ZerosUITests/$test"); done ;;
+            new-session) for test in $NEW_SESSION; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
+            rest) for test in $COMPOSER $CHAT $QUESTIONS $CHAT_FLOWS $FLOWS $NEW_SESSION; do tests+=("-skip-testing:ZerosUITests/$test"); done ;;
           esac
           device=$(xcrun simctl list devices available -j | jq -er '
             [.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][]? | select(.name == "iPhone 17")]
