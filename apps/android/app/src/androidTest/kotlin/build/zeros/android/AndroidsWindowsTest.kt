@@ -56,7 +56,7 @@ class AndroidsWindowsTest {
     fun open() {
         assumeTrue("needs the whole Android", Build.FINGERPRINT != "robolectric")
         context.startActivity(Intent(context, SampleActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        phone.tapToLeave("Filter workspaces", ".*iOS native redesign.*")
+        phone.tapToLeave("Filter workspaces", ".*$WORKSPACE.*")
         phone.waitFor(HINT)
     }
 
@@ -290,26 +290,29 @@ class AndroidsWindowsTest {
 
     @Test
     fun aScreenshotIsSharedWithAChat() {
-        val chats = context.getSystemService(ShortcutManager::class.java)
-        phone.waitUntil({ "Android knows no chat" }) { chats.dynamicShortcuts.any { "${it.shortLabel}" == CHAT } }
+        val shortcuts = context.getSystemService(ShortcutManager::class.java)
+        phone.waitUntil({ "Android has no shortcut for $WORKSPACE" }) {
+            shortcuts.dynamicShortcuts.any { it.shortLabel.toString() == WORKSPACE }
+        }
         phone.press("KEYCODE_HOME")
         phone.waitWithout(HINT)
         phone.press("KEYCODE_SYSRQ")
         phone.waitFor("Share.*")
         phone.save("windows-024")
         phone.tap("Share.*")
-        shareAgainUntilTheChatIsThere()
+        shareAgainUntilTheWorkspaceIsThere()
         phone.save("windows-031")
-        phone.tap(CHAT)
+        phone.tap(WORKSPACE)
+        phone.waitFor("(?s).*$CHAT.*")
         phone.waitFor("Remove .*")
         phone.save("windows-031-shared")
     }
 
-    /** On a slow phone Android doesn't wait for the chats, and shows its window without them. */
-    private fun shareAgainUntilTheChatIsThere() {
+    /** On a slow phone Android can show its window before the shortcuts arrive. */
+    private fun shareAgainUntilTheWorkspaceIsThere() {
         val picture = lazy { keepPicture("shared.png", samples.photo(0)) }
-        phone.waitUntil({ "“$CHAT” never stood in the share window" }) {
-            if (phone.isThere(CHAT)) return@waitUntil true
+        phone.waitUntil({ "“$WORKSPACE” never stood in the share window" }) {
+            if (phone.isThere(WORKSPACE)) return@waitUntil true
             if (phone.isThere(NO_CHATS)) {
                 phone.press("KEYCODE_BACK")
                 phone.waitWithout(NO_CHATS)
@@ -365,6 +368,7 @@ class AndroidsWindowsTest {
     private companion object {
         val DOWNLOADS: Uri = MediaStore.Downloads.EXTERNAL_CONTENT_URI
         const val HINT = "Send follow up"
+        const val WORKSPACE = "iOS native redesign"
         const val CHAT = "Working rows"
         const val NO_CHATS = "No recommended people to share with"
         const val NEWEST = 37

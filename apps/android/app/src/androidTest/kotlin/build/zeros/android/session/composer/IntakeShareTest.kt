@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ShortcutManager
+import android.graphics.Color
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.net.Uri
 import android.os.Build
@@ -164,6 +165,32 @@ class IntakeShareTest {
         assertTrue(rows.drop(1).all { it.categories == setOf("build.zeros.composer.CHAT") })
         targets.show(emptyList())
         assertTrue(shown().isEmpty())
+    }
+
+    @Test
+    fun newSessionHasAVisiblePlusOnTheSameGroundAsAWorkspace() {
+        val plus = checkNotNull(context.getDrawable(ComposerR.drawable.ic_composer_new_session))
+        val workspace = checkNotNull(context.getDrawable(ComposerR.drawable.ic_composer_share))
+        assertTrue(plus is AdaptiveIconDrawable)
+        val picture = plus.toBitmap(216, 216)
+        val ground = workspace.toBitmap(216, 216).getPixel(108, 108)
+        assertEquals(ground, picture.getPixel(80, 80))
+        assertEquals(Color.WHITE, picture.getPixel(108, 108))
+        Screenshots.save(picture, "new-072-icon")
+    }
+
+    @Test
+    fun aPinnedNewSessionStillOpensANewSessionAfterSigningInAgain() {
+        assumeTrue(Build.FINGERPRINT == "robolectric")
+        val targets = ShareTargets(context)
+        targets.show(emptyList(), canCreate = true)
+        assertTrue(shortcuts.requestPinShortcut(shortcuts.dynamicShortcuts.single(), null))
+        targets.show(emptyList())
+        targets.show(emptyList(), canCreate = true)
+        val pin = shortcuts.pinnedShortcuts.single()
+        assertEquals("New session", pin.shortLabel)
+        assertEquals(ShareTargets.NEW_SESSION, pin.intent?.getStringExtra(Intent.EXTRA_SHORTCUT_ID))
+        targets.show(emptyList())
     }
 
     @Test
