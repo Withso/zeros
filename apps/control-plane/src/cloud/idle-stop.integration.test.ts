@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { withSystemTx } from "../db.js";
@@ -11,8 +11,12 @@ import { hashCloudV2Token } from "./tokens.js";
 const features = (file: string) => (JSON.parse(readFileSync(new URL(`../client-contracts/${file}.json`, import.meta.url), "utf8")) as
   { headers: Record<string, string> }).headers["X-Zeros-Worker-Features"]!;
 const NOW = features("worker-next"), QUIET = "quiet-report-v1";
-const OLDER = { "0.1.33": features("released/worker-0.1.33"), "0.1.34": features("released/worker-0.1.34"),
-  "0.1.35": NOW.split(",").filter(feature => feature !== QUIET).join(",") };
+/** Every kept release whose worker doesn't say that yet, and today's worker without it, for when none of them is left. */
+const OLDER = [...readdirSync(new URL("../client-contracts/released/", import.meta.url)).flatMap(name => {
+  const version = /^worker-(.+)\.json$/.exec(name)?.[1];
+  return version ? [[version, features(`released/worker-${version}`)] as const] : [];
+}), [`today without ${QUIET}`, NOW.split(",").filter(feature => feature !== QUIET).join(",")] as const]
+  .filter(([, offered]) => !offered.split(",").includes(QUIET));
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 database("when a cloud machine goes to sleep", () => {
@@ -102,7 +106,7 @@ database("when a cloud machine goes to sleep", () => {
       expect(await stopsAt("15:01")).toBe(true);
     });
 
-    it.each(Object.entries(OLDER))("keeps today's fifteen minutes for a worker of %s, which reports less exactly", async (_version, features) => {
+    it.each(OLDER)("keeps today's fifteen minutes for a worker of %s, which reports less exactly", async (_version, features) => {
       await running({ way, features });
       await says("busy"); await says("nothing");
       for (const clock of ["4:59", "5:01", "14:59"]) expect(await stopsAt(clock)).toBe(false);
