@@ -224,6 +224,8 @@ final class WorkspaceDraft: AttachmentComposer {
 
     func replaceTarget(_ pick: NewSessionStart, in scope: OrganizationStores) {
         guard valid, scope.newWorkspace === self, scope.canStartWorkspace, pending == nil,
+              let workspace = receipt?.workspace, scope.authorizes(.workspace(workspace)),
+              scope.workspaces.document(workspace) == nil || scope.mayWrite(in: workspace),
               pick.scope == targetIssue?.scope, let next = pick.destination, pick.scope.accepts(next),
               next != receipt?.intent.request?.sourceBranch else { return }
         if let old = receipt?.targets?[pick.scope.repository] {

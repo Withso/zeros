@@ -21,8 +21,10 @@ import Observation
     @ObservationIgnored private var closes = 0
     /// An unfinished count from the way out must not consume a new picture on the way back.
     @ObservationIgnored private var visit = 0
-    /// A different picture was already present when the waiting session reopened.
-    @ObservationIgnored private var beforeWaiting: Int?
+    /// The handoff can take this check before its answer arrives. Clipboard
+    /// reads run in order, so the count is ready by the time we compare it.
+    private final class WaitingPicture { var count: Int? }
+    @ObservationIgnored private var beforeWaiting: WaitingPicture?
     private static let key = "composer-copies-seen"
     private static let pendingKey = "composer-picture-offered"
 
@@ -50,9 +52,10 @@ import Observation
     /// from a count change while the waiting card is already on screen.
     @discardableResult func enteringWaitingSession() -> Task<Void, Never>? {
         guard asking == nil, closes == 0, let seen else { return nil }
-        return ask { offer, now in
-            guard offer.visit == 0, offer.closes == 0, now.isPicture, now.count != seen else { return }
-            offer.beforeWaiting = now.count
+        let picture = WaitingPicture()
+        beforeWaiting = picture
+        return ask { _, now in
+            if now.isPicture, now.count != seen { picture.count = now.count }
         }
     }
 
@@ -77,10 +80,14 @@ import Observation
     }
 
     /// A copy in Zeros, or one last check on the way out. The count can go up by itself while you write.
-    @discardableResult func checkForReplacement(keeping earlier: Int? = nil) -> Task<Void, Never> {
+    @discardableResult func checkForReplacement() -> Task<Void, Never> {
+        checkForReplacement(keeping: nil)
+    }
+
+    private func checkForReplacement(keeping earlier: WaitingPicture?) -> Task<Void, Never> {
         ask { [visit, closes] offer, now in
             guard visit == offer.visit else { return }
-            if now.isPicture, now.count == earlier, closes == offer.closes {
+            if now.isPicture, now.count == earlier?.count, closes == offer.closes {
                 // Keep the count for the next visit, leaving the just-sent field clear.
                 offer.pending = now.count
                 offer.isShown = false
