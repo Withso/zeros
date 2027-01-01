@@ -392,6 +392,7 @@ final class SessionStore {
             return next.workspaces.document(workspace) == nil || next.mayWrite(in: workspace)
         }
         if let saved = choices.removeValue(forKey: key) { next.chats.allowances.choices = saved }
+        next.recheckMembership = { [weak self] in await self?.accessMayHaveEnded(key) }
         next.workspaces.accessRefused = { [weak self] in
             Task { await self?.accessMayHaveEnded(key) }
         }
@@ -419,6 +420,7 @@ final class OrganizationStores {
     let recovery: any SessionTroubleRequests
     /// The new workspace being written on Home, for this organization only.
     let newWorkspace: WorkspaceDraft
+    var recheckMembership: @MainActor () async -> Void = {}
     /// The account's own store: what lies in it goes at sign-out, and with an organization or workspace you lose.
     let cache: any AppCache
     /// Purges and reactivations of saved workspace data, one at a time in the order access changed.

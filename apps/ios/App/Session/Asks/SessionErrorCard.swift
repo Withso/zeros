@@ -10,12 +10,16 @@ extension SessionDesk {
 /// What went wrong in the last turn, with the one step that helps. A Stop without an answer comes before it.
 struct SessionErrorCard: SessionDockCard {
     let desk: SessionDesk
+    private let focused: Bool
     @State private var opened: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    init(model: SessionModel) { self.init(desk: model.desk) }
+    init(model: SessionModel) { self.init(desk: model.desk, focused: model.fieldFocused) }
 
-    init(desk: SessionDesk) { self.desk = desk }
+    init(desk: SessionDesk, focused: Bool = false) {
+        self.desk = desk
+        self.focused = focused
+    }
 
     static func isShown(_ model: SessionModel) -> Bool { model.desk.shown.contains(.error) }
 
@@ -26,6 +30,7 @@ struct SessionErrorCard: SessionDockCard {
             let waiting = desk.waitingBehindError
             if opened == trouble.id, waiting != nil {
                 SessionQueueCard(desk: desk, onFold: { opened = nil })
+                    .onChange(of: focused) { if focused { opened = nil } }
                     .transition(.sessionCard)
             } else {
                 SessionTroubleCard(trouble: trouble, working: desk.acting, act: { desk.act($0, on: trouble) }, close: close(trouble),

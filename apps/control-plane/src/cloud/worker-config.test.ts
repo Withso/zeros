@@ -107,6 +107,18 @@ it.each([["production", 30], ["alpha", 9], ["development", 9]] as const)(
     expect(loadConfig({ ...base, CLOUD_V2_RETENTION_MAINTENANCE_PER_DAY: "13" }).cloudV2?.maintenancePerDay).toBe(13);
   });
 
+// Ready copies' automatic bases have their own budget beside maintenance.
+it.each([["production", 4, 30], ["alpha", 1, 1], ["development", 4, 30]] as const)(
+  "builds automatic bases within %s's own limits unless explicitly set", (channel, perHour, perDay) => {
+    const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+    const base = { ...env, RAILWAY_ENVIRONMENT_NAME: channel, CLOUD_V2_WORKER_SIGNING_KEY: key,
+      ...(channel === "development" ? { REMOTE_RELAY_SECRET: undefined, REMOTE_DIRECTORY_SECRETS: undefined } : {}) };
+    expect(loadConfig(base).cloudV2).toMatchObject({ automaticBasePerHour: perHour, automaticBasePerDay: perDay });
+    expect(loadConfig({ ...base, CLOUD_V2_AUTOMATIC_BASE_PER_HOUR: "6" }).cloudV2).toMatchObject({ automaticBasePerHour: 6, automaticBasePerDay: perDay });
+    expect(loadConfig({ ...base, CLOUD_V2_AUTOMATIC_BASE_PER_HOUR: "6", CLOUD_V2_AUTOMATIC_BASE_PER_DAY: "48" }).cloudV2)
+      .toMatchObject({ automaticBasePerHour: 6, automaticBasePerDay: 48 });
+  });
+
 it("keeps maintenance limits bounded and configurable", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
@@ -121,10 +133,6 @@ it("keeps maintenance limits bounded and configurable", () => {
   for (const [name, values] of [["CLOUD_V2_RETENTION_MAINTENANCE_PER_HOUR", ["0", "721", "2.5", "-1", "many"]],
     ["CLOUD_V2_RETENTION_MAINTENANCE_PER_DAY", ["0", "10000", "1e3", "many"]]] as const)
     for (const value of values) expect(() => loadConfig({ ...base, [name]: value })).toThrow(name);
-  // Ready copies' automatic bases: their own budget beside maintenance, the code's 4/hour and 30/day unless set.
-  expect(loadConfig(base).cloudV2).toMatchObject({ automaticBasePerHour: 4, automaticBasePerDay: 30 });
-  expect(loadConfig({ ...base, CLOUD_V2_AUTOMATIC_BASE_PER_HOUR: "6", CLOUD_V2_AUTOMATIC_BASE_PER_DAY: "48" }).cloudV2)
-    .toMatchObject({ automaticBasePerHour: 6, automaticBasePerDay: 48 });
   for (const value of ["0", "721", "many"]) expect(() => loadConfig({ ...base, CLOUD_V2_AUTOMATIC_BASE_PER_HOUR: value })).toThrow("CLOUD_V2_AUTOMATIC_BASE_PER_HOUR");
 });
 

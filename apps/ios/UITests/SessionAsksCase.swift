@@ -19,6 +19,25 @@ class SessionAsksCase: SessionCase {
             .matching(NSPredicate(format: "identifier BEGINSWITH 'queued-' AND label == %@", text)).firstMatch
     }
 
+    @MainActor func closeDockKeyboard(_ app: XCUIApplication) {
+        let tip = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Speed up your typing")).firstMatch
+        if tip.exists { press(app.buttons["Continue"].firstMatch) }
+        if app.showsKeyboard || app.textViews["composer-text"].exists {
+            // The middle of the screen can be covered by the error or its actions.
+            let chat = element(app, "session-timeline")
+            XCTAssertTrue(chat.waitForExistence(timeout: 5))
+            let top = max(chat.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+            let start = chat.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: chat.frame.width / 2, dy: top - chat.frame.minY + 32))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 85)))
+        }
+        XCTAssertTrue(eventually { !app.showsKeyboard && !tip.exists })
+        XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 5))
+        let field = element(app, "composer")
+        XCTAssertTrue(eventually { field.exists && app.frame.maxY - field.frame.maxY < 60 })
+        waitUntilStill(field)
+    }
+
     @MainActor func press(_ element: XCUIElement, line: UInt = #line) {
         guard element.waitForExistence(timeout: 5), (eventually { element.isHittable && element.isEnabled }) else {
             let why = element.exists ? "\(element.frame), in reach \(element.isHittable), on \(element.isEnabled)" : "it isn't there"

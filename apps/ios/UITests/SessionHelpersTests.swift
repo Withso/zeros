@@ -40,6 +40,8 @@ final class SessionHelpersTests: SessionCase {
     @MainActor func testBackgroundAgentsFoldAndOpenTheirPage() {
         let app = launch("background-agents-40")
         let head = button(app, "background-head", "The card of background agents is missing")
+        head.tap()
+        XCTAssertTrue(app.buttons["background-agent-mac"].waitForExistence(timeout: 5))
         XCTAssertEqual(head.label, "3 background agents")
         let row = button(app, "background-agent-mac", "The card has no rows")
         shoot(app, "session-40-background-agents", settled: row)
@@ -58,6 +60,8 @@ final class SessionHelpersTests: SessionCase {
     @MainActor func testBackgroundTasksStandAboveTheField() {
         let app = launch("background-tasks-41")
         let head = button(app, "background-head", "The card of background tasks is missing")
+        head.tap()
+        XCTAssertTrue(app.buttons["background-task-tests"].waitForExistence(timeout: 5))
         XCTAssertEqual(head.label, "2 background tasks")
         XCTAssertEqual(app.buttons["background-task-tests"].label, "pnpm test:all")
         shoot(app, "session-41-background-tasks", settled: head)
@@ -66,6 +70,8 @@ final class SessionHelpersTests: SessionCase {
     @MainActor func testBothKindsShareOneCard() {
         let app = launch("background-both")
         let head = button(app, "background-head", "The card is missing")
+        head.tap()
+        XCTAssertTrue(app.buttons["background-agent-mac"].waitForExistence(timeout: 5))
         XCTAssertEqual(head.label, "3 background agents")
         shoot(app, "session-40-both", settled: head)
         head.tap()
@@ -75,6 +81,7 @@ final class SessionHelpersTests: SessionCase {
 
     @MainActor func testATaskShowsItsOutputAndStops() {
         let app = launch("task-42")
+        button(app, "background-head", "The tasks didn’t show").tap()
         button(app, "background-task-tests", "The task has no row").tap()
         let output = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '1,002 passed'")).firstMatch
         XCTAssertTrue(output.waitForExistence(timeout: 10), "The task’s output isn’t there")
@@ -93,6 +100,7 @@ final class SessionHelpersTests: SessionCase {
 
     @MainActor func testATaskWithoutOutputSaysSo() {
         let app = launch("task-42")
+        button(app, "background-head", "The tasks didn’t show").tap()
         button(app, "background-task-server", "The server has no row").tap()
         XCTAssertTrue(app.staticTexts["task-words"].firstMatch.waitForExistence(timeout: 10), "An empty output needs a word")
         XCTAssertEqual(app.staticTexts["task-words"].firstMatch.label, "No output yet")
