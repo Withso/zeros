@@ -18,7 +18,8 @@ struct IdentityTests {
         let info = Bundle.main.infoDictionary
         #expect((info?["ZerosWorkOSClientID"] as? String)?.hasPrefix("client_") == true)
         let schemes = (info?["CFBundleURLTypes"] as? [[String: Any]])?.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
-        #expect(schemes == [AppChannel.alpha.rawValue])
+        #expect(AppChannel.alpha.createScheme == "zeros-alpha")
+        #expect(schemes == [AppChannel.alpha.rawValue, AppChannel.alpha.createScheme])
     }
 
     @Test func installedAppIncludesGRDBAcknowledgement() throws {

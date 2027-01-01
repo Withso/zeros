@@ -19,7 +19,11 @@ struct SessionTimeline: View {
             case .offline: QuietScreen(line: "You’re offline", button: "Try again", busy: isReading) { retry() }
             case .gone: SessionGone { dismiss() }
             case .empty: Color.clear
-            case .chat: SessionTimelineScroll(model: model)
+            case .chat:
+                // Only the presenting chat can linger behind New chat. Keep the
+                // retry buttons outside the presenting view’s accessibility modifier.
+                SessionTimelineScroll(model: model)
+                    .accessibilityHidden(model.showsNewChat)
             }
         }
         // The first message may still be in the waiting card, leaving the timeline empty.

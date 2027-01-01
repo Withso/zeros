@@ -702,6 +702,35 @@ import ZerosCore
         #expect(SessionTitleMenu.listed(first.model).map(\.id) == (0..<8).map { "c\($0)" })
     }
 
+    @Test func aNewChatKeepsTheModelButOnlyItsOwnFastChoice() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        await model.workspaces.loadAgentOptions(model.workspace)
+        let list = try #require(model.workspaces.agentOptions(model.workspace))
+        let options = try FixtureTransport.fieldOptions(model.workspace.workspaceID, scenario: "side")
+        list.retain(.options(options))
+        model.store.picked = AgentChoice(agent: "claude", model: "claude-opus-5-5", effort: "high", permissionMode: "bypass")
+        model.choose(.fast(true))
+        let draft = model.newDraft
+        await draft.load()
+        await draft.settled()
+        #expect(model.sendOptions?.speed == .fast)
+        let menu = try #require(model.newChatMenu)
+        #expect(menu.name == "Opus 5.5" && menu.now.effort == "high")
+        #expect(menu.fast == false && menu.now.speed == .off)
+        let fresh = NewChatDraft(workspace: model.workspace, cache: place.scope.cache)
+        await fresh.load()
+        #expect(fresh.choice == model.store.nextChatChoice)
+
+        draft.remember(menu.pick(.fast(true)))
+        draft.text = ComposerText("Only this draft")
+        await draft.settled()
+        let restored = NewChatDraft(workspace: model.workspace, cache: place.scope.cache)
+        await restored.load()
+        #expect(restored.choice?.speed == .fast && restored.text == draft.text)
+        draft.discard()
+        #expect(model.newChatMenu?.fast == false && model.sendOptions?.speed == .fast)
+    }
+
     @Test func aMissedRefreshSendsTheSpeedShownInTheSavedMenu() async throws {
         let model = try await Place("chats-idle", chat: "brand-new").model
         await model.workspaces.loadAgentOptions(model.workspace)

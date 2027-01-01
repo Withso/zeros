@@ -44,19 +44,35 @@ final class SessionTimelineTests: SessionCase {
         shoot(app, "session-02-loading")
     }
 
+    /// These samples fail every read, including the one requested by the button.
+    @MainActor private func retry(_ app: XCUIApplication, line: String, shot: String) {
+        let button = app.buttons["Try again"]
+        wait(button, "The chat has no retry button")
+        XCTAssertTrue(button.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(app.frame.contains(button.frame))
+        XCTAssertEqual(button.label, "Try again")
+        shoot(app, shot, settled: button)
+        button.tap()
+        let reason = app.staticTexts[line]
+        wait(reason, "Retry lost the reason the chat is unavailable")
+        XCTAssertEqual(reason.label, line)
+        XCTAssertTrue(button.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
     @MainActor func testAChatThatDidntLoadTriesAgain() {
         let app = launch("failed-4")
         wait(app.staticTexts["Couldn’t load this chat"], "The failure has no words")
-        XCTAssertTrue(app.buttons["Try again"].isHittable)
-        shoot(app, "session-04-failed")
+        retry(app, line: "Couldn’t load this chat", shot: "session-04-failed")
     }
 
     @MainActor func testOfflineWithoutASavedChat() {
         let app = launch("offline-5")
         wait(app.staticTexts["You’re offline"], "Being offline has no words")
-        XCTAssertTrue(app.buttons["Try again"].isHittable)
         XCTAssertFalse(app.descendants(matching: .any)["session-notice"].exists, "Offline is said twice")
-        shoot(app, "session-05-offline")
+        retry(app, line: "You’re offline", shot: "session-05-offline")
+        XCTAssertFalse(app.descendants(matching: .any)["session-notice"].exists, "Offline is said twice after retry")
     }
 
     @MainActor func testADeletedChatLeadsHome() {
