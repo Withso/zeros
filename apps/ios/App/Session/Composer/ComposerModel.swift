@@ -40,7 +40,8 @@ final class ComposerModel {
     @ObservationIgnored var record: @MainActor (WaitingUpload?) async throws -> Void = { _ in }
     @ObservationIgnored private var recording: Task<Void, Never>?
     @ObservationIgnored weak var sender: ChatSender?
-    @ObservationIgnored var diskFull: () -> Void = {}
+    @ObservationIgnored var diskFull: (String?) -> Void = { _ in }
+    @ObservationIgnored private var pendingImports: [String: PromptAttachment] = [:]
     @ObservationIgnored private var unwritten: [String: @MainActor (ComposerModel) async throws -> Void] = [:]
     var note: Note?
     /// The ones of Apple's picker, by their tile.
@@ -127,7 +128,7 @@ final class ComposerModel {
             do { try await record(upload) } catch {
                 guard let upload, waiting?.id == upload.id || unfinishedEdit?.id == upload.id else { return }
                 if waiting?.id == upload.id { pending = nil }
-                if error as? SendError == .diskFull { return diskFull() }
+                if error as? SendError == .diskFull { return diskFull(nil) }
                 note = .words(String(localized: "Couldn’t save this message. Try again."))
             }
         }
@@ -266,6 +267,7 @@ final class ComposerModel {
         if keepingDraft, let waiting { removedSend = (waiting, lastDraft) }
         ended = true
         unwritten.removeAll()
+        pendingImports.removeAll()
         listening?.cancel()
         pending = nil
         // A delayed save still reads these words and files after the chat disappears.
@@ -324,8 +326,10 @@ final class ComposerModel {
     func keepForRetry(_ id: String, _ retry: @escaping @MainActor (ComposerModel) async throws -> Void) {
         guard !ended, (items + (aside?.items ?? [])).contains(where: { $0.id == id }) else { return }
         unwritten[id] = retry
+        let handedOver = pendingImports[id]?.id
+        if handedOver != nil && isChanging { return }
         stopWaiting()
-        diskFull()
+        diskFull(handedOver)
     }
 
     func keepBytes(_ ready: ComposerItem, _ bytes: Data) {
@@ -403,6 +407,7 @@ final class ComposerModel {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
         let item = items.remove(at: index)
         unwritten[id] = nil
+        pendingImports[id] = nil
         waits[id] = nil
         flying.remove(id)
         Task { await uploads.cancel(id) }
@@ -607,7 +612,7 @@ final class ComposerModel {
                     }
                     clearSent(message.text, selected, changing: false)
                 } catch SendError.diskFull {
-                    diskFull()
+                    diskFull(nil)
                 } catch {
                     note = .words(String(localized: "Couldn’t save this message. Try again."))
                 }
@@ -643,7 +648,7 @@ final class ComposerModel {
             try await deliver(SendContent(text: message.text, prompt: message.prompt, bubble: message.bubble,
                                           names: message.attachments.map(\.name)))
         } catch SendError.diskFull {
-            diskFull()
+            diskFull(nil)
             return
         } catch SendError.empty, SendError.inProgress {
             return
@@ -796,10 +801,16 @@ final class ComposerModel {
     func takeOver(_ other: ComposerModel) async {
         await load()
         guard !ended else { return }
-        let words = other.text, brought = other.items.filter { $0.state != .preparing }
+        let imports = other.pendingImports
+        let words = other.text, brought = other.items.filter { $0.state != .preparing || imports[$0.id] != nil }
         other.clear()
         restore(words)
         for var item in brought {
+            if let attachment = imports[item.id] {
+                items.append(item)
+                await finishImport(attachment)
+                continue
+            }
             if let url = other.url(of: item) {
                 do { try await files.copy(url, as: item.id, in: key) } catch { item.file = nil }
             }
@@ -807,7 +818,8 @@ final class ComposerModel {
             if item.state == .waiting, item.file == nil { item.state = .notFound }
             items.append(item)
         }
-        await uploads.add(brought.isEmpty ? [] : items, fromDraft: true)
+        let copies = items.filter { imports[$0.id] == nil && pendingImports[$0.id] == nil }
+        await uploads.add(brought.isEmpty ? [] : copies, fromDraft: true)
     }
 
     /// Another message for this chat, with a field of its own that nobody sees and nothing saves.
@@ -912,7 +924,20 @@ final class ComposerModel {
     func finishImport(_ attachment: PromptAttachment) async {
         guard !ended, (items + (aside?.items ?? [])).contains(where: { $0.id == attachment.id && $0.state == .preparing }),
               let held = inlineFile(attachment) else { return }
-        await fill(held, keepOnFailure: true)
+        var item = held.item
+        item.file = item.id
+        item.state = .waiting
+        pendingImports[item.id] = attachment
+        do {
+            // Publish the metadata before the atomic byte write so a failed draft save is recoverable.
+            try await files.saveSource(item, in: key)
+            guard pendingImports[item.id] != nil else { return }
+            try await files.write(held.bytes, as: item.id, in: key)
+        } catch {
+            return keepForRetry(item.id) { await $0.finishImport(attachment) }
+        }
+        pendingImports[item.id] = nil
+        place(item)
         if !ended { await save() }
     }
 
@@ -965,17 +990,13 @@ final class ComposerModel {
         return (item, bytes)
     }
 
-    private func fill(_ held: (item: ComposerItem, bytes: Data), keepOnFailure: Bool = false) async {
+    private func fill(_ held: (item: ComposerItem, bytes: Data)) async {
         var item = held.item
-        item.file = item.id
-        item.state = .waiting
         do {
             try await files.write(held.bytes, as: item.id, in: key)
-        } catch {
-            if keepOnFailure { return keepBytes(item, held.bytes) }
-            item.file = nil
-            item.state = .notFound
-        }
+            item.file = item.id
+            item.state = .waiting
+        } catch { item.state = .notFound }
         place(item)
     }
 
