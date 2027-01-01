@@ -4,6 +4,7 @@ import ZerosCore
 /// A failed write stays with this sign-in until its organization returns or loses access.
 @MainActor final class NewSessionWrites {
     let stream = SerialSaves()
+    let projectWrites = SerialSaves()
     private(set) var unsaved: [OrganizationKey: NewSessionSnapshot] = [:]
     struct Edit {
         let source: UUID
@@ -66,6 +67,18 @@ import ZerosCore
             let unsaved = writes.unsaved[disk.owner]
             var saved = stored
             if let unsaved { saved = try await disk.recover(unsaved) }
+            // Older drafts saved only the separate create journal. A checked receipt always wins
+            // over the field being edited while this read is on its way.
+            if saved?.attempt == nil {
+                let key = disk.owner
+                let intent = try await disk.cache.createIntent(key.account, organizationID: key.organizationID)
+                if let id = intent.key, id != saved?.completedReceipt, intent.request?.organizationId == key.organizationID {
+                    if saved == nil { saved = NewSessionSnapshot(text: "", attachments: []) }
+                    let receipt = NewSessionProjectReceipt(intent, project: nil, branch: intent.request?.baseBranch,
+                                                           agentName: nil, choice: saved?.choice)
+                    saved?.attempt = receipt
+                }
+            }
             let edits = writes.unread[disk.owner] ?? []
             for edit in edits where edit.source != source {
                 saved = edit.snapshot.merging(saved, typed: edit.editedText, preserveWords: true)
@@ -125,6 +138,7 @@ private extension NewSessionSnapshot {
         guard let saved else { return self }
         var current = self
         current.completedReceipt = saved.completedReceipt
+        current.attempt = saved.attempt
         current.needsCleanup = saved.needsCleanup
         if current.waiting.isEmpty { current.waiting = saved.waiting }
         if !typed { current.text = saved.text }
@@ -134,6 +148,7 @@ private extension NewSessionSnapshot {
         }
         if current.repository == nil {
             current.repository = saved.repository
+            current.legacyProjectID = saved.legacyProjectID
             current.branch = saved.branch
         }
         if current.choice == nil { current.choice = saved.choice }

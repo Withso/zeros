@@ -1,6 +1,6 @@
 import XCTest
 
-final class SessionPullStateTests: SessionCase {
+final class SessionPullStateTests: SessionAsksCase {
     override func setUp() { continueAfterFailure = false }
 
     @MainActor private func open(_ scenario: String, arguments: [String] = []) -> XCUIApplication {
@@ -61,6 +61,8 @@ final class SessionPullStateTests: SessionCase {
         let pill = app.buttons.matching(NSPredicate(format: "identifier == 'session-pull-request' AND label CONTAINS 'Merged'")).firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
         XCTAssertTrue(pill.label.contains("Merged"))
+        XCTAssertTrue(eventually { pill.value as? String == "20 lines added, 4 lines removed" })
+        XCTAssertFalse(create.exists)
         shoot(app, "session-115-new-commit", settled: pill)
         pill.tap()
         let archive = app.buttons["status-archive"].firstMatch
@@ -98,6 +100,24 @@ final class SessionPullStateTests: SessionCase {
         pill.tap()
         XCTAssertTrue(state(app).waitForExistence(timeout: 8))
         return app
+    }
+
+    @MainActor func testConflictedDraftOffersResolveInsteadOfReadyForReview() {
+        let app = open("draft-conflicts")
+        let pill = app.buttons["session-pull-request"].firstMatch
+        XCTAssertTrue(eventually(12) { pill.exists && pill.label == "Merge conflicts, number 12" })
+        XCTAssertFalse(app.buttons["session-pull-request-step"].exists)
+        pill.tap()
+        let summary = state(app)
+        XCTAssertTrue(summary.waitForExistence(timeout: 8))
+        XCTAssertTrue((summary.label + (summary.value as? String ?? "")).contains("Merge conflicts"))
+        let resolve = app.buttons["session-pull-request-step"].firstMatch
+        XCTAssertTrue(eventually { resolve.isShown && resolve.isEnabled && resolve.label == "Resolve" })
+        XCTAssertFalse(app.buttons["Ready for review"].exists)
+        resolve.tap()
+        let sent = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'message-text' AND label CONTAINS 'Resolve'"))
+        XCTAssertTrue(sent.firstMatch.waitForExistence(timeout: 12))
+        XCTAssertEqual(sent.count, 1)
     }
 
     @MainActor func testDraftDescriptionAndReady() {
@@ -199,6 +219,9 @@ final class SessionPullStateTests: SessionCase {
         let app = open("later", arguments: ["-fixture-view-only"])
         let pill = app.buttons["session-pull-request"].firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
+        XCTAssertTrue(eventually { pill.label == "Merged, number 12" })
+        XCTAssertEqual(pill.value as? String ?? "", "")
+        XCTAssertFalse(app.buttons["composer-field"].exists || app.textViews["composer-text"].exists)
         pill.tap()
         XCTAssertTrue(state(app).waitForExistence(timeout: 5))
         expand(app)
@@ -210,6 +233,29 @@ final class SessionPullStateTests: SessionCase {
         XCTAssertTrue(app.staticTexts["Only people who can write here see the changes"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["changed-file"].exists)
         shoot(app, "status-view-only-files")
+    }
+
+    @MainActor func testFilesPillAndPullRequestMenuOpenTheSameSummary() {
+        let app = open("files")
+        let pill = app.buttons["session-pull-request"].firstMatch
+        XCTAssertTrue(eventually(12) { pill.exists && pill.label == "1 changed file" && pill.value as? String == "20 lines added, 4 lines removed" })
+        let summary = app.navigationBars["Workspace status"]
+        for fromMenu in [false, true] {
+            XCTAssertFalse(app.buttons["session-pull-request-step"].exists)
+            if fromMenu {
+                app.buttons["More"].firstMatch.tap()
+                app.buttons["Pull request"].firstMatch.tap()
+            } else {
+                pill.tap()
+            }
+            XCTAssertTrue(summary.waitForExistence(timeout: 5))
+            XCTAssertTrue(state(app).waitForExistence(timeout: 5))
+            XCTAssertFalse(app.navigationBars["Changes"].exists)
+            XCTAssertTrue(app.buttons["status-files"].firstMatch.exists)
+            app.buttons["Close"].firstMatch.tap()
+            XCTAssertTrue(summary.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(pill.isHittable)
+        }
     }
 
     @MainActor func testChangesMenuOpensTheFilesWithBackToStatus() {

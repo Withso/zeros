@@ -205,6 +205,7 @@ struct NewSessionTypingControls: View {
 actor CreationReplies: ShellTransport {
     let server: FixtureTransport
     private(set) var posts: [Data] = []
+    private(set) var creates: [(CloudWorkspaceCreateRequest, String)] = []
     private var uploadGate: AsyncStream<Void>?
     func holdUploads(until gate: AsyncStream<Void>) { uploadGate = gate }
     func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
@@ -237,6 +238,7 @@ actor CreationReplies: ShellTransport {
 
     func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
         -> CloudWorkspaceCreateReply {
+        creates.append((request, key))
         let response = try await server.createWorkspace(owner, request, key: key)
         if removeOnCreate { disconnected = .codex }
         if atCreate { await action?() }

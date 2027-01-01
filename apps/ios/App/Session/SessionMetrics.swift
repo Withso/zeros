@@ -7,6 +7,5 @@ enum SessionMetrics {
     /// The message field and the cards above it, from the screen's sides, and while you write.
     static let dockMargin: CGFloat = 14
     static let dockMarginWriting: CGFloat = 10
-    /// Between two cards, and between the last card and the message field.
     static let dockGap: CGFloat = 8
 }

@@ -132,6 +132,52 @@ import ZerosCore
         #expect(SessionChatWords.word(.working) == "Working")
     }
 
+    @Test func aWaitingQueueYieldsToTheVisibleLineAndThenTheWorkingTitle() async throws {
+        let model = try await Place("chats-idle").model
+        let sender = model.store.sender
+        model.scope.apply(.live([model.workspace.workspaceID: [model.key.chatID: .working]]), visibleChat: model.store)
+        try await sender.send("Read the results", options: SendOptions())
+        model.scope.chats.connectivity(online: false)
+        model.scope.apply(.live([:]), visibleChat: model.store)
+        #expect(sender.live == nil && sender.shownLive == .working)
+        let face = try #require(model.desk.queue)
+        #expect(face.wait == .connection && face.loads && face.action == nil)
+        let id = UUID()
+        model.liveLine(id, visible: true)
+        for focused in [false, true] {
+            model.fieldFocused = focused
+            let plan = SessionDockPlan(shown: model.desk.shown, writing: focused, desk: model.desk, focused: focused)
+            #expect(plan.card == .queue && plan.items.first?.form == (focused ? .small : .full))
+            #expect(!model.movesQueueLoader && !model.movesChatLoader)
+        }
+        model.liveLine(id, visible: false)
+        #expect(model.status(of: model.key.chatID) == .working)
+        #expect(!model.movesQueueLoader && !model.movesChatLoader)
+        model.scope.apply(.live([model.workspace.workspaceID: [model.key.chatID: .idle]]), visibleChat: model.store)
+        #expect(model.movesQueueLoader && model.desk.queue?.wait == .connection)
+    }
+
+    @Test func aRefreshKeepsItsPlaceWhileTheRunningMarkTakesOver() async throws {
+        let model = try await Place("chats-idle").model
+        let transcript = model.store.transcript
+        await model.store.open()
+        let saved = try #require(transcript.value)
+        let read = try #require(transcript.start { saved })
+        #expect(transcript.loading && transcript.value != nil)
+        #expect(model.movesChatLoader && !model.movesQueueLoader)
+        let id = UUID()
+        model.liveLine(id, visible: true)
+        #expect(!model.movesChatLoader && !model.movesQueueLoader)
+        model.store.sender.live = .working
+        model.liveLine(id, visible: false)
+        #expect(!model.movesChatLoader && !model.movesQueueLoader)
+        model.store.sender.live = .waiting
+        #expect(model.status(of: model.key.chatID) == .needsYou)
+        #expect(model.movesChatLoader && !model.movesQueueLoader)
+        await read.value
+        #expect(!transcript.loading && model.movesQueueLoader)
+    }
+
     @Test func aCompactionMarkCanTakeOverBeforeThePreviousMarkLeaves() async throws {
         let model = try await Place("chats").model
         let old = UUID(), compact = UUID()

@@ -64,7 +64,9 @@ final class SessionNoticesTests: SessionCase {
         message.tap()
         XCTAssertTrue(app.textViews["composer-text"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["session-title"].firstMatch.value as? String, "zeros, Asleep")
-        XCTAssertTrue(button.isHittable)
+        XCTAssertTrue(button.waitForNonExistence(timeout: 5))
+        app.swipeDown()
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
         button.tap()
         expectAwake(app, button)
     }
@@ -76,7 +78,7 @@ final class SessionNoticesTests: SessionCase {
         app.buttons["composer-field"].firstMatch.tap()
         let words = app.textViews["composer-text"].firstMatch
         XCTAssertTrue(words.waitForExistence(timeout: 5))
-        XCTAssertTrue(button.isHittable)
+        XCTAssertTrue(button.waitForNonExistence(timeout: 5))
         words.typeText("H")
         expectAwake(app, button)
         XCTAssertEqual(words.value as? String, "H")

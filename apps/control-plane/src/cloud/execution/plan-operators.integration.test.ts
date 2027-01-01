@@ -1,4 +1,9 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { configureCloudTeamOwnership, configuredDatabaseContext, SYSTEM_DATABASE_CONTEXT } from "../../db-context.js";
@@ -92,6 +97,47 @@ database("organization access during account changes", () => {
         }
       });
   }
+
+  // The real commands, with only the variables they are documented to need. Their own pool has to carry the server's rights.
+  async function command(staff: boolean, subject: ExecutionFixture["creator"], switches: Record<string, string>) {
+    const run = async (file: string, values: Record<string, string>, args: string[] = []) =>
+      (await promisify(execFile)(process.execPath, ["--import", "tsx", `src/${file}.ts`, ...args],
+        { env: { PATH: process.env.PATH, DATABASE_URL: databaseUrl, ...values, ...switches } })).stdout;
+    const reason = "Local fixture ending a personal benefit";
+    if (staff) {
+      const values = { CONTROL_PLANE_STAFF_CHANNEL: "development", CONTROL_PLANE_STAFF_SUBJECT_USER_ID: subject.id,
+        CONTROL_PLANE_STAFF_EXPECTED_EMAIL: subject.email, CONTROL_PLANE_STAFF_ACTOR_USER_ID: f.outsider.id,
+        CONTROL_PLANE_STAFF_ROLE: "none", CONTROL_PLANE_STAFF_REASON: reason };
+      const approval = /approval=(\S+)/.exec(await run("manage-staff", values))![1]!;
+      expect(await run("manage-staff", { ...values, CONTROL_PLANE_STAFF_APPROVAL: approval }, ["--execute"])).toContain("state=changed");
+      return;
+    }
+    const directory = await mkdtemp(join(tmpdir(), "account-pro-"));
+    try {
+      const file = join(directory, "change.json");
+      await writeFile(file, JSON.stringify({ operationId: randomUUID(), channel: "development", subjectUserId: subject.id,
+        expectedEmail: subject.email, actorUserId: f.outsider.id, enabled: false, reason,
+        validFrom: new Date(Date.now() - 60_000).toISOString(), validUntil: null }), { mode: 0o600 });
+      const values = { ACCOUNT_PRO_CHANGE_FILE: file, CONTROL_PLANE_ACCOUNT_PRO_CHANNEL: "development" };
+      const { planSha256 } = JSON.parse(await run("manage-account-pro", values));
+      expect(JSON.parse(await run("manage-account-pro", { ...values, ACCOUNT_PRO_PLAN_SHA256: planSha256 }, ["--execute"])).state).toBe("changed");
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  }
+
+  const old = { ZEROS_CLOUD_TEAM_OWNERSHIP: "0", CLOUD_V2_PERSONAL_CLOUD_ENABLED: "false" };
+  const broken = { ZEROS_CLOUD_TEAM_OWNERSHIP: "obsolete", CLOUD_V2_PERSONAL_CLOUD_ENABLED: "obsolete" };
+  it.each([["account", "no switch", {}], ["account", "old switches", old], ["account", "broken switches", broken],
+    ["staff", "no switch", {}], ["staff", "old switches", old], ["staff", "broken switches", broken]] as const)(
+    "the %s command with %s takes a held creator off the workspace, as the server does", async (kind, _name, switches) => {
+      const read = await setup(kind === "staff", true);
+      // Without a plan the sixth free member is on hold, and only Pro kept this creator's seat.
+      await withPlanOperator(pool, f.outsider.id, client => client.query("DELETE FROM organization_plans WHERE org_id=$1", [f.organizationId]));
+      expect((await read()).creator).toBe(f.creator.id);
+      await command(kind === "staff", f.creator, switches);
+      const { rows } = await pool.query(`SELECT creator_user_id AS creator,creator_absent_reason AS reason
+        FROM cloud_v2_workspaces WHERE id=$1`, [f.workspace.id]);
+      expect(rows).toEqual([{ creator: null, reason: "hold" }]);
+    }, 30_000);
 
   it("keeps the creator, turn and queued prompt when the server ends only the account benefit", async () => {
     const read = await setup(false, true);

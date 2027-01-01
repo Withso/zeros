@@ -30,7 +30,8 @@ extension FixtureTransport {
         if scenario == "several" && call.repository != "example/web" { return nil }
         func ago(_ minutes: Int64) -> CloudJSONValue { .integer(Self.pullTime - minutes * 60_000) }
         let merged = scenario == "later" || scenario == "merged"
-        let draft = scenario == "draft" && !markedReady
+        let draft = (scenario == "draft" || scenario == "draft-conflicts") && !markedReady
+        let conflict = scenario == "conflicts" || scenario == "draft-conflicts"
         let clean = ["draft", "ready", "pending", "closed", "merged", "later"].contains(scenario)
         switch call.op {
         case .markReady:
@@ -38,15 +39,22 @@ extension FixtureTransport {
             markedReady = true
             return pullAnswer(key, .get(12))
         case .get, .sync:
+            if scenario == "review" {
+                return ["number": 12, "state": "ready", "baseBranch": "main", "headSha": Self.head,
+                        "baseSha": "2222222222222222222222222222222222222222", "title": "Update the list",
+                        "url": "https://example.invalid/project/pull/12", "additions": 180, "deletions": 3,
+                        "mergeableState": "blocked", "reviewDecision": "REVIEW_REQUIRED", "isMergeable": true]
+            }
             let state: CloudJSONValue = merged ? "merged" : draft ? "draft" : scenario == "closed" ? "closed" : "ready"
-            let merge: CloudJSONValue = scenario == "conflicts" ? "dirty" : clean ? "clean" : "unstable"
+            let merge: CloudJSONValue = conflict ? "dirty" : clean ? "clean" : "unstable"
             return ["number": 12, "state": state, "baseBranch": "main", "headSha": Self.head,
                     "baseSha": "2222222222222222222222222222222222222222", "title": "Update the list and its loading indicator",
                     "url": .string("https://github.com/\(call.repository ?? "example/project")/pull/12"), "canMerge": true, "allowedMergeMethods": ["squash"],
                     "authorLogin": "example", "authorAvatarUrl": nil, "changedFiles": 4, "additions": 149, "deletions": 105,
                     "body": "## What changes\n\nShow a progress indicator while [List.swift](List.swift) loads.\n\n- Keep the previous rows\n- Support larger text\n\n## Tests\n\nThe [checks](https://github.com/example/project) cover both sizes.",
-                    "mergeableState": merge, "isMergeable": .bool(scenario != "conflicts")]
+                    "mergeableState": merge, "isMergeable": .bool(!conflict)]
         case .checks:
+            if scenario == "review" { return ["checks": [], "total": 0, "failed": 0, "pending": 0] }
             var check: [String: CloudJSONValue] = ["name": "Tests", "conclusion": clean ? "success" : "failure", "status": "completed",
                                                  "rerunnable": true, "checkRunId": 9, "detailsUrl": "https://github.com/example/project/actions",
                                                  "startedAt": ago(13), "completedAt": ago(2)]

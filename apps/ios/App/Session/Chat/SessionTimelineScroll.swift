@@ -22,8 +22,6 @@ struct SessionTimelineScroll: View {
     /// showed the end of a long one first, as the row it opens at wasn't laid out yet.
     @State private var isShown: Bool
     @State private var track = SessionScrollTrack()
-    /// Something came while you read further up.
-    @State private var unseen = false
     /// The chat is longer than its screen, or was. Only then its top says when it began: a chat that fits begins with
     /// your words. Nil until it was laid out once.
     @State private var isLong: Bool?
@@ -81,9 +79,8 @@ struct SessionTimelineScroll: View {
                 if new.contains(where: { !old.contains($0) }) { jumpToLatest() }
             }
             .modifier(SessionTimelineReads(model: model, extras: extras, outgoing: ids))
-            // Before the button comes over it: one name for both would take the button's own away.
             .accessibilityIdentifier("session-timeline")
-            .overlay(alignment: .bottom) { jumpButton }
+            .onChange(of: model.jumpToEnd) { jumpToLatest() }
     }
 
     private func chat(_ page: SessionPage, _ rows: [SessionTimelineRow]) -> some View {
@@ -152,14 +149,6 @@ struct SessionTimelineScroll: View {
             .onChange(of: page.items.first?.id) { seek() }
             .onChange(of: page.startsHere) { seek() }
             .task(id: store.transcript.loading && !store.requestedOlder) { await waitForNews() }
-    }
-
-    private var jumpButton: some View {
-        let shown = placed && !model.atEnd
-        return ZStack {
-            if shown { SessionJumpButton(isNews: unseen, jump: jumpToLatest).transition(.opacity) }
-        }
-        .animation(.easeOut(duration: 0.2), value: shown)
     }
 
     @ViewBuilder private func stack<Content: View>(_ page: SessionPage, @ViewBuilder _ content: () -> Content) -> some View {
@@ -408,7 +397,7 @@ struct SessionTimelineScroll: View {
 
     private func stand(_ isAtEnd: Bool) {
         if model.atEnd != isAtEnd { model.atEnd = isAtEnd }
-        if isAtEnd, unseen { unseen = false }
+        if isAtEnd, model.unseen { model.unseen = false }
     }
 
     /// The chat stands still, so its newest place says whether that is its end.
@@ -439,7 +428,7 @@ struct SessionTimelineScroll: View {
         guard placed, let old, let new else { return }
         if !model.atEnd, !track.toLatest {
             // What you sent yourself is no news, neither on its way nor when it arrives.
-            if !new.isOnItsWay, !(old.id == new.id && old.isOnItsWay) { unseen = true }
+            if !new.isOnItsWay, !(old.id == new.id && old.isOnItsWay) { model.unseen = true }
         } else if old.id != new.id, editing == nil, !track.isLeaving {
             follow()
         }
