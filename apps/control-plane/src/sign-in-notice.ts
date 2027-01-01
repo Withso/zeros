@@ -3,7 +3,7 @@ import type { Tx } from "./db.js";
 
 const announced = new Set<AuthClientKind>(["desktop"]);
 
-function computerName(value: unknown): string {
+export function computerName(value: unknown): string {
   if (typeof value !== "string") return "";
   return [...value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, " ").replace(/\s+/gu, " ").trim()].slice(0, 100).join("").trim();
 }

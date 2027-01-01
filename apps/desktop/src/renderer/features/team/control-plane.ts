@@ -146,6 +146,8 @@ export type AccountSession = {
   id: string;
   kind: "web" | "desktop" | "ios" | "android" | "windows" | "linux" | "unknown";
   name: string;
+  /** A computer that may not be a Mac (absent from an older control plane). */
+  computer?: boolean;
   signedInAt: string;
   lastSeenAt: string;
   isCurrent: boolean;

@@ -12,7 +12,8 @@ import {
   vi,
 } from "vitest";
 import { createAccountSessionRoutes, takeOtherDevicesOff } from "./account-sessions.js";
-import type { AuthedUser } from "./auth.js";
+import { resolveAuthenticatedUser, type AuthedUser } from "./auth.js";
+import type { AuthClientKind } from "./auth-token-contract.js";
 import { HttpError } from "./authz.js";
 import {
   localCommandsFixture,
@@ -210,6 +211,86 @@ describe.skipIf(!url)("Account sessions", () => {
       "userId",
     ]);
     expect(provider.listSessions).not.toHaveBeenCalled();
+  });
+
+  describe("the names of computers", () => {
+    async function signIn(user: AuthedUser, computer?: string, clientKind: AuthClientKind = "desktop") {
+      const providerId = randomUUID();
+      await resolveAuthenticatedUser(pool, {
+        provider: "workos", providerSubject: user.identity.subject, email: user.email!, displayName: user.displayName,
+        session: { id: providerId, clientKind, authTime: null, tokenExpiresAt: Math.floor(Date.now() / 1000) + 600 },
+      }, { signInNotices: true, computerName: computer && Buffer.from(computer).toString("base64url") });
+      const { rows } = await pool.query<{ id: string }>("SELECT id FROM auth_sessions WHERE provider_session_id=$1", [providerId]);
+      return { id: rows[0]!.id, providerId };
+    }
+    type Row = { id: string; kind: string; name: string; computer?: boolean };
+    async function rows(user: AuthedUser) {
+      const { sessions } = await (await routes(user, new Set()).call()).json();
+      return new Map<string, Row>(sessions.map((s: Row) => [s.id, s]));
+    }
+    const names = async (user: AuthedUser) => new Map([...(await rows(user)).values()].map((row) => [row.id, row.name]));
+    const rename = (id: string, name: unknown) => pool.query(
+      "UPDATE security_notification_outbox SET payload=jsonb_set(payload,'{name}',$2::jsonb) WHERE id=$1", [id, JSON.stringify(name)]);
+
+    it("names three computers as their sign-in messages do", async () => {
+      const computers = ["devinbox", "devin-box", "Apple Virtual Machine 1"], signedIn = [];
+      for (const computer of computers) signedIn.push(await signIn(f.owner, computer));
+      const listed = await rows(f.owner);
+      // An older app reads the kind, so it stays. A newer one reads `computer`.
+      expect(signedIn.map(({ id }) => listed.get(id))).toMatchObject(computers.map((name) => ({ kind: "desktop", name, computer: true })));
+    });
+
+    it("prefers the name a device registered", async () => {
+      const mac = await signIn(f.owner, "devinbox");
+      await pool.query(`INSERT INTO local_command_devices
+        (user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name)
+        VALUES ($1,gen_random_uuid(),$2,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),$3,'Studio Mac')`,
+        [f.owner.id, mac.providerId, Buffer.alloc(32, 7)]);
+      const row = (await rows(f.owner)).get(mac.id);
+      expect(row).toMatchObject({ kind: "desktop", name: "Studio Mac" });
+      expect(row).not.toHaveProperty("computer");
+    });
+
+    it("never shows a name from somebody else's message", async () => {
+      const mine = await signIn(f.owner, "My computer"), theirs = await signIn(f.other, "Their computer");
+      expect([...(await names(f.owner)).keys()]).not.toContain(theirs.id);
+      await pool.query("UPDATE security_notification_outbox SET user_id=$2 WHERE id=$1", [mine.id, f.other.id]);
+      expect((await names(f.owner)).get(mine.id)).toBe("Mac app");
+      await pool.query("UPDATE security_notification_outbox SET user_id=NULL WHERE id=$1", [mine.id]);
+      const row = (await rows(f.owner)).get(mine.id);
+      expect(row).toMatchObject({ kind: "desktop", name: "Mac app" });
+      expect(row).not.toHaveProperty("computer");
+    });
+
+    it("cleans a name as the message does and keeps the general word without one", async () => {
+      const old = await addSession(f.owner, "desktop"), nameless = await signIn(f.owner), odd = await signIn(f.owner, "Studio");
+      for (const [stored, shown] of [
+        ["  Studio\u202e\n West ", "Studio West"], ["a".repeat(200), "a".repeat(100)],
+        ["\u200b \t", "Mac app"], ["", "Mac app"], [null, "Mac app"],
+      ]) {
+        await rename(odd.id, stored);
+        const listed = await rows(f.owner);
+        expect.soft(listed.get(odd.id)?.name).toBe(shown);
+        expect.soft(listed.get(odd.id)?.computer).toBe(shown === "Mac app" ? undefined : true);
+        for (const { id } of [old, nameless]) {
+          expect.soft(listed.get(id)).toMatchObject({ kind: "desktop", name: "Mac app" });
+          expect.soft(listed.get(id)).not.toHaveProperty("computer");
+        }
+      }
+    });
+
+    it("leaves browsers and phones as they are", async () => {
+      const shown = { web: "Web browser", ios: "iPhone or iPad", android: "Android device" };
+      for (const [kind, name] of Object.entries(shown)) {
+        const session = await signIn(f.owner, "Studio", kind as AuthClientKind);
+        // None of them gets a message today. One that did keeps its own word.
+        await pool.query(`INSERT INTO security_notification_outbox (id,user_id,destination_email,template,payload)
+          VALUES ($1,$2,'person@example.test','signed_in','{"name":"Studio"}')`, [session.id, f.owner.id]);
+        const row = (await rows(f.owner)).get(session.id);
+        expect.soft(row).toMatchObject({ kind, name });
+        expect.soft(row).not.toHaveProperty("computer");
+      }
+    });
   });
 
   it("revokes a remote Mac session at WorkOS, closes its channel and ends every install on it", async () => {
