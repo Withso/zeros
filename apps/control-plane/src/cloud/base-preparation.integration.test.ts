@@ -14,7 +14,7 @@ import { CloudV2ComputerBuilder, CloudV2Computers, type CloudV2BaseState, type C
 import { claimSharedBaseBuild, CloudV2SharedBaseSweeper, CloudV2SharedBaseResolver, CloudV2SharedBases, sharedBaseBuilds, type SharedBaseState } from "./shared-base.js";
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
 import { CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle } from "./lifecycle.js";
-import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks, READY_COPY_FORK_WAIT_MS } from "./ready-copies.js";
+import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks } from "./ready-copies.js";
 import { CloudV2Store } from "./store.js";
 import { CloudProjects, migrateProjects } from "./projects.js";
 import { createCloudWorkspaceOperations } from "./workspace-create.js";
@@ -910,8 +910,7 @@ d("ready copies: a safe switch-on", () => {
       expect(workspaceMachines()).toEqual([]);
       await builder(computers).tick();
       expect(creates()).toHaveLength(before + 1);
-      // Its first copy is still being prepared. At the usual fork deadline it can now clone directly.
-      clock += READY_COPY_FORK_WAIT_MS + 1_000;
+      // Its first copy is still being prepared: it clones directly at once.
       await due(id);
       await lifecycle(undefined, undefined, computers).tick();
       expect(workspaceMachines().at(-1)?.from).toBe((await computers.overview(org)).snapshotName);

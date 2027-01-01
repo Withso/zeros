@@ -632,14 +632,17 @@ d("cloud v2 ready copies", () => {
     expect(await row(2)).toMatchObject({ id: job!.id, state: "ready" });
   });
 
-  it("free starts lets a creating workspace waiting for its first copy go first", async () => {
+  it("free starts lets a new project's first build go first, and no workspace makes another build urgent", async () => {
     await liveBase();
-    await workspace();
-    const allow = vi.fn(async () => false);
-    boat.freeStarts = { allow };
+    const created = await project([{ repository: "withso/notes" }]);
+    await copyBuilder().reconcile(org, created, "project_created");
+    boat.freeStarts = { allow: async () => false };
+    expect(await forks().prepare(await workspace())).toBeNull();
     await copyBuilder().tick();
-    expect(await row(1)).toMatchObject({ state: "ready" });
-    expect(allow).not.toHaveBeenCalled();
+    await copyBuilder().tick();
+    expect(await row(1, created)).toMatchObject({ state: "ready", trigger: "project_created" });
+    // A new Cloud Computer's build of a project: its workspace is made already, so nobody waits for it.
+    expect(await row(1)).toMatchObject({ state: "building", trigger: "computer_build", startedAt: null });
   });
 
   it("free starts asks again for the verification fork and resumes it without rebuilding", async () => {
@@ -695,6 +698,7 @@ d("cloud v2 ready copies", () => {
     await copyBuilder().tick({ ifDue: true });
     expect(await row(2)).toMatchObject({ state: "ready", refresh: true });
     // A read that fails runs the statements anyway.
+    await forks().prepare(await workspace());
     clock += 7 * DAY + 60_000;
     vi.spyOn(copies, "anyDue").mockRejectedValueOnce(Object.assign(new Error("unavailable"), { code: "read_failed" }));
     await copyBuilder().tick({ ifDue: true });
@@ -794,21 +798,130 @@ d("cloud v2 ready copies", () => {
     expect([...boat.machines.values()].filter(machine => machine.source === copy.machineId)).toHaveLength(2);
   });
 
-  it("falls back to the direct clone, logged, and waits a bounded time for a first copy still building", async () => {
+  it("falls back to the direct clone, logged, and never waits for a first copy still building", async () => {
     const none = await forks().prepare(await workspace());
     expect(none).toBeNull();
     // A workspace from before projects never forks.
     expect(await forks().prepare(await workspace({ projectId: null }))).toBeNull();
     expect(warnings.some(line => line.includes("cloning directly"))).toBe(true);
     await liveBase();
-    const fresh = await workspace();
-    expect(await forks().prepare(fresh)).toEqual({ waitMs: 3_000 });
-    clock += 91_000;
-    expect(await forks().prepare(fresh)).toBeNull();
+    expect(await row(1)).toMatchObject({ state: "building" });
+    expect(await forks().prepare(await workspace())).toBeNull();
     expect(boat.calls.some(call => call.op === "fork")).toBe(false);
+    // The build goes on for the next ones.
+    await copyBuilder().tick();
+    expect(await copies.list(org, zeros)).toMatchObject([{ state: "ready" }]);
+    expect(await forks().prepare(await workspace())).toHaveProperty("sandboxId");
   });
 
-  it("never leaves a ready copy forkable past 13 days, and stops refreshing one unused for 60 days while keeping it", async () => {
+  it("takes the older good copy while a build of the changed setup runs", async () => {
+    await liveBase();
+    await copyBuilder().tick();
+    await pool.query("UPDATE cloud_project_repositories SET setup='pnpm install --prod' WHERE project_id=$1", [zeros]);
+    await copyBuilder().reconcile(org, zeros, "setup_changed");
+    const running = (await copies.claim(new Date(clock)))!;
+    expect(running).toMatchObject({ generation: 2, trigger: "setup_changed" });
+    const { sandboxId } = await forks().prepare(await workspace()) as { sandboxId: string };
+    expect(boat.machine(sandboxId)!.source).toBe((await row(1)).machineId);
+  });
+
+  describe("after 14 days without a new workspace", () => {
+    /** A project with a good build, then a break in which the base changed and the build went stale. */
+    async function afterBreak(level: "organization" | "personal" = "organization", days = 70) {
+      await liveBase();
+      const id = level === "organization" ? zeros
+        : await project([{ repository: "withso/zeros", setup: "pnpm install" }], { name: "zeros", level, owner: member });
+      if (level === "personal") await copyBuilder().queueFirst(org, id);
+      while ((await copies.list(org)).some(copy => copy.state === "building")) await copyBuilder().tick();
+      await forks().prepare(await workspace({ projectId: id, ...(level === "personal" ? { privateOwnerUserId: member } : {}) }));
+      clock += days * DAY;
+      await copyBuilder().tick();
+      expect(await copies.list(org, id)).toMatchObject([{ state: "ready", stale: true }]);
+      return id;
+    }
+
+    for (const level of ["organization", "personal"] as const)
+      it(`starts the first workspace of ${level === "personal" ? "a personal" : "a shared"} project directly and builds again for the next ones`, async () => {
+        const id = await afterBreak(level), mine = level === "personal" ? { privateOwnerUserId: member } : {};
+        expect(await forks().prepare(await workspace({ projectId: id, ...mine }))).toBeNull();
+        await copyBuilder().tick();
+        expect(await copies.list(org, id)).toEqual(expect.arrayContaining([expect.objectContaining({ generation: 2, state: "ready", stale: false, trigger: "weekly_update" })]));
+        const { sandboxId } = await forks().prepare(await workspace({ projectId: id, ...mine })) as { sandboxId: string };
+        expect(boat.machine(sandboxId)!.source).toBe((await row(2, id)).machineId);
+      });
+
+    it("counts from the last new workspace, not from the last weekly build", async () => {
+      await liveBase();
+      await copyBuilder().tick();
+      await forks().prepare(await workspace());
+      const start = clock, generations = async () => (await copies.list(org, zeros)).length;
+      for (let day = 1; day <= 30; day++) {
+        clock = start + day * DAY;
+        await copyBuilder().tick();
+        // The database's own clock stands still here; a build is as old as its start.
+        await pool.query("UPDATE cloud_v2_ready_copies SET created_at=started_at WHERE started_at IS NOT NULL");
+        expect({ day, generations: await generations() }).toEqual({ day, generations: day < 7 ? 1 : 2 });
+      }
+      expect(await copies.list(org, zeros)).toEqual(expect.arrayContaining([expect.objectContaining({ generation: 2, state: "ready", stale: true })]));
+    });
+
+    it("keeps the last use when a build replaces the older one, also of a workspace made while it ran", async () => {
+      await liveBase();
+      await copyBuilder().tick();
+      clock += 8 * DAY;
+      await copyBuilder().maintain();
+      expect(await copies.claim(new Date(clock))).toMatchObject({ generation: 2 });
+      const used = clock;
+      expect(await forks().prepare(await workspace())).toHaveProperty("sandboxId");
+      await pool.query("UPDATE cloud_v2_ready_copies SET started_at=NULL WHERE project_id=$1 AND state='building'", [zeros]);
+      clock += 60_000;
+      await copyBuilder().tick();
+      expect(await row(2)).toMatchObject({ state: "ready", lastForkedAt: new Date(used) });
+    });
+
+    it("gives one build for ten creates at once, and that one waits for a free start", async () => {
+      await afterBreak();
+      const allow = vi.fn(async () => false);
+      boat.freeStarts = { allow };
+      const made = await Promise.all(Array.from({ length: 10 }, () => workspace()));
+      expect(await Promise.all(made.map(item => forks().prepare(item)))).toEqual(Array(10).fill(null));
+      await Promise.all([copyBuilder().maintain(), copyBuilder().maintain()]);
+      await copyBuilder().tick();
+      expect(await row(2)).toMatchObject({ state: "building", refresh: true, startedAt: null });
+      expect(allow).toHaveBeenCalled();
+      // One more create while it is queued: nothing else, and it has not become urgent.
+      expect(await forks().prepare(await workspace())).toBeNull();
+      await copyBuilder().tick();
+      expect(await copies.list(org, zeros)).toHaveLength(2);
+      expect((await row(2)).startedAt).toBeNull();
+      boat.freeStarts = { allow: async () => true };
+      await copyBuilder().tick();
+      expect(await row(2)).toMatchObject({ state: "ready" });
+      expect((await copies.list(org, zeros)).filter(copy => copy.state !== "retired")).toHaveLength(1);
+    });
+
+    it("starts none while the retry times say no", async () => {
+      await afterBreak();
+      boat.script = (_machine, command) => command.includes("pnpm install") ? { exitCode: 1, stdout: "", timedOut: false } : undefined;
+      for (let failed = 0; failed < 5; failed++) {
+        expect(await forks().prepare(await workspace())).toBeNull();
+        await copyBuilder().tick();
+        expect(await row(failed + 2)).toMatchObject({ state: "failed" });
+        // Another create right after it: not before its time.
+        expect(await forks().prepare(await workspace())).toBeNull();
+        await copyBuilder().tick();
+        expect(await copies.list(org, zeros)).toHaveLength(failed + 2);
+        clock += 9 * 60 * 60_000;
+      }
+      // Five in a row failed: none until somebody changes something or starts it by hand.
+      clock += 20 * DAY;
+      expect(await forks().prepare(await workspace())).toBeNull();
+      await copyBuilder().tick();
+      expect(await copies.list(org, zeros)).toHaveLength(6);
+    });
+  });
+
+  it("never leaves a ready copy forkable past 13 days, and stops refreshing one without a new workspace for 14 days while keeping it", async () => {
     await liveBase();
     await copyBuilder().tick();
     boat.script = (_machine, command) => command.includes("pnpm install") ? { exitCode: 1, stdout: "", timedOut: false } : undefined;
@@ -822,14 +935,17 @@ d("cloud v2 ready copies", () => {
     }
     expect(await copies.forkable(org, zeros, new Date(clock))).toBeNull();
 
-    // A healthy copy nobody forks for 60 days is kept, stale, and not rebuilt.
+    // A shared project's healthy copy is kept, stale, and not rebuilt after 14 days without a new workspace.
     boat.script = null;
     await pool.query("DELETE FROM cloud_v2_ready_copies WHERE state<>'ready'");
     await pool.query("UPDATE cloud_v2_ready_copies SET stopped_at=$1, stale=false, last_forked_at=$2, created_at=$2",
-      [new Date(clock), new Date(clock - 61 * DAY)]);
-    clock += 8 * DAY;
+      [new Date(clock), new Date(clock - 7 * DAY)]);
+    clock += 7 * DAY;
     await copyBuilder().tick();
     expect(await copies.list(org)).toMatchObject([{ state: "ready" }]);
+    await pool.query("UPDATE cloud_v2_ready_copies SET last_forked_at=$1", [new Date(clock - 14 * DAY + 60_000)]);
+    await copyBuilder().maintain();
+    expect(await copies.list(org)).toMatchObject([{ state: "ready" }, { state: "building" }]);
   });
 
   it("refreshes every copy after a new Cloud Computer build, within the deployment's start limits", async () => {
@@ -1302,12 +1418,11 @@ d("cloud v2 ready copies", () => {
     expect((await copies.status(org, member)).get(zeros)).toBeNull();
     const summaries = await copies.failureSummaries(org, new Date(clock));
     expect(summaries).toEqual([expect.objectContaining({ projectId: zeros, repository: "withso/zeros", step: "setup", reason: "ready_copy_setup_failed", failures: 1 })]);
-    // Only while a generation is actually building does a create wait, bounded.
+    // Nor does one wait while the next try is building.
     clock += 61 * 60_000;
     await copyBuilder().maintain();
-    expect(await forks().prepare(await workspace())).toEqual({ waitMs: 3_000 });
-    const older = await workspace({ createdAt: new Date(clock - 91_000).toISOString() });
-    expect(await forks().prepare(older)).toBeNull();
+    expect(await row(2)).toMatchObject({ state: "building" });
+    expect(await forks().prepare(await workspace())).toBeNull();
   });
 
   describe("submodules (C4)", () => {
@@ -2007,6 +2122,30 @@ d("cloud v2 ready copies", () => {
     await copyBuilder().tick();
     for (const id of [zeros, mine]) expect((await copies.list(org, id)).map(row => row.state)).toEqual(["retired"]);
     for (const sandbox of sandboxes) expect(boat.machine(sandbox)!.state).toBe("running");
+  });
+
+  it("runs the setup in a workspace made while the build is running, and not in one made from the finished build", async () => {
+    await liveBase();
+    const store = new CloudV2Store(pool), base = (await copies.base(org))!;
+    const make = async () => {
+      const branch = `zeros/${randomUUID().slice(0, 8)}`;
+      const made = await store.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: member, name: "w", repository: "withso/zeros", branch,
+        baseBranch: "main", computerBuildId: base.buildId, projectId: zeros, ...one("withso/zeros", branch) });
+      return { made, outcome: await forks().prepare({ ...made, boatSandboxId: null }) };
+    };
+    const firstSetup = async (id: string, sandboxId: string) => {
+      await pool.query("UPDATE cloud_v2_workspaces SET state='starting', boat_sandbox_id=$2 WHERE id=$1", [id, sandboxId]);
+      const workspace = await store.get(id, member), forked = await copies.isForkSandbox(workspace);
+      return (await withSystemTx(pool, tx => workerRepositories(tx, workspace, { forked }))).firstSetup;
+    };
+    expect(await copies.claim(new Date(clock))).toMatchObject({ generation: 1, projectId: zeros });
+    const during = await make();
+    expect(during.outcome).toBeNull();
+    expect(await firstSetup(during.made.id, "bx_made_directly")).toEqual({ setup: "pnpm install" });
+    await pool.query("UPDATE cloud_v2_ready_copies SET started_at=NULL WHERE project_id=$1", [zeros]);
+    await copyBuilder().tick();
+    const after = await make();
+    expect(await firstSetup(after.made.id, (after.outcome as { sandboxId: string }).sandboxId)).toEqual({});
   });
 
   it("stores a workspace of several repositories: each in its folder, every source bound, and only the project's set", async () => {

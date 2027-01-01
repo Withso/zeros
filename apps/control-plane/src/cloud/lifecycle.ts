@@ -1090,7 +1090,6 @@ export class CloudV2Lifecycle {
         const onFork = brings ? () => { needs = brings.needs!(workspace, workspace.sourceExisting ? undefined : baseCommit ?? undefined); } : undefined;
         const forked = copies ? await this.measure(workspace, "boat_create", () => missing ? copies.prepare(workspace, onFork, true)
           : onFork ? copies.prepare(workspace, onFork) : copies.prepare(workspace), undefined, true) : null;
-        if (forked && "waitMs" in forked) { await store.defer(workspace.id, "creating", forked.waitMs); return; }
         if (forked) {
           this.placed(workspace);
           this.deps.starts?.kind(workspace, "ready_copy");
