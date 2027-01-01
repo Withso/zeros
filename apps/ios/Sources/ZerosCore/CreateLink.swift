@@ -29,11 +29,20 @@ public struct CreateLink: Equatable, Sendable {
               !repo.hasSuffix("/."), !repo.hasSuffix("/..") else { return nil }
         if let branch = fields["branch"], !Self.validBranch(branch) { return nil }
         if let words = fields["prompt"] {
-            guard words.utf16.count <= 4000, !words.utf8.contains(0) else { return nil }
+            guard words.utf16.count <= 4000, words.unicodeScalars.allSatisfy(Self.readable) else { return nil }
         }
         repository = repo
         branch = fields["branch"]
         prompt = fields["prompt"]
+    }
+
+    // Keep emoji joiners. Reject bidi controls and invisible tags even inside a grapheme.
+    private static func readable(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x09, 0x0A: true
+        case 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069, 0xE0000...0xE007F: false
+        default: scalar.properties.generalCategory != .control
+        }
     }
 
     private static func validBranch(_ name: String) -> Bool {
@@ -44,7 +53,7 @@ public struct CreateLink: Equatable, Sendable {
               !["..", "//", "@{", "/.", ".lock/"].contains(where: { name.range(of: $0, options: .literal) != nil })
         else { return false }
         return name.unicodeScalars.allSatisfy {
-            !$0.properties.isWhitespace && $0.properties.generalCategory != .control && $0.value != 0xFEFF
+            !$0.properties.isWhitespace && readable($0) && $0.value != 0xFEFF
                 && !"~^:?*[\\".unicodeScalars.contains($0)
         }
     }

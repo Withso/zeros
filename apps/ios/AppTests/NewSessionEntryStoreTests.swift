@@ -34,8 +34,10 @@ import UIKit
             #expect(app.entries.take(in: app, scope: scope) == action)
             let invalid = try #require(URL(string: channel.createScheme + "://invite?other=one"))
             #expect(AppDestination(invalid, bundle: channel.rawValue) == .home)
-            for host in ["auth/callback", "invite"] {
-                let address = try #require(URL(string: channel.createScheme + "://" + host + "?repo=example/docs&prompt=Discard"))
+            for path in ["auth/callback?repo=example/docs&prompt=Discard", "invite?repo=example/docs&prompt=Discard",
+                         "create?repo=example/docs&prompt=Review%E2%80%AEthis",
+                         "create?repo=example/docs&branch=ma%F3%A0%81%A1in&prompt=Discard"] {
+                let address = try #require(URL(string: channel.createScheme + "://" + path))
                 app.entries.receive(route, in: app)
                 app.entries.receive(try #require(AppDestination(address, bundle: channel.rawValue)), in: app)
                 #expect(app.entries.take(in: app, scope: scope) == .home)
