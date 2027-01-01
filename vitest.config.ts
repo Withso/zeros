@@ -110,6 +110,8 @@ export default defineConfig({
     // at import time and crashes on Node 20 (CI) where it is undefined. See
     // vitest.setup.ts for the full rationale.
     setupFiles: ["./vitest.setup.ts"],
+    // Bun cannot load zod as an external module of the test runner.
+    ...(process.versions.bun && { server: { deps: { inline: [/zod/] } } }),
     // Use `forks` (a child process per worker), NOT `threads` (worker_threads).
     // Two reasons: (1) worktree tests create temp git repos and shell out —
     // not expensive individually, but running ~20 in parallel exhausts file
