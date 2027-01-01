@@ -1,6 +1,7 @@
 import { setDrivePlatform } from "./drive-platform";
 import { execFileSync } from "node:child_process";
 import {
+  type Stats,
   existsSync,
   mkdirSync,
   mkdtempSync, realpathSync,
@@ -338,9 +339,13 @@ it("ignores operating system metadata and removes only expired staging files", a
   expect(existsSync(join(folder(a), fresh))).toBe(true);
   expect(existsSync(join(finder, "a.swp"))).toBe(false);
 });
-it("publishes without hard links, exclusively", async () => {
-  fault.link = "EOPNOTSUPP";
-  await publish(b, "note", Buffer.from("first"), undefined, () => true);
+it.each(["", "EOPNOTSUPP"])("publishes a new file exclusively (hard links: %s)", async (error) => {
+  fault.link = error;
+  const staged: Stats[] = [];
+  const put = await publish(b, "note", Buffer.from("first"), undefined, () => true, (stat) => staged.push(stat));
+  // What is recorded for a crash is the file that's really there.
+  expect(staged.at(-1)!.ino).toBe(put!.ino);
+  expect(put).toMatchObject({ nlink: 1, size: 5 });
   await expect(publish(b, "note", Buffer.from("second"), undefined, () => true)).rejects.toThrow();
   expect(text(note(b))).toBe("first");
 });

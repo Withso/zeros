@@ -320,7 +320,9 @@ it("recognizes room expiry even with a slow local clock", async () => {
   expect(existsSync(join(root(d, "a"), ".zeros-drive"))).toBe(true);
 });
 
-it("bounds the quiet period for each deletion even when other files keep disappearing", async () => {
+// Node can't clone a file on a Mac, so nothing tells there of its deletion. The app runs on Bun.
+const told = process.platform !== "darwin" || !!process.versions.bun;
+it.runIf(told)("bounds the quiet period for each deletion even when other files keep disappearing", async () => {
   const d = "locks",
     a = await open(d, "a"),
     f = root(d, "a");
