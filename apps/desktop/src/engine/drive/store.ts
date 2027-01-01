@@ -384,7 +384,8 @@ export class DriveStore {
               (folder ? "path_key>=? AND path_key<?" : "path_key=?"),
           )
           .all(drive, ...(folder ? [key + "/", key + "0"] : [key])) as { id: string; path: string }[];
-        if (fileId && (folder || members[0]?.id !== fileId)) throw new Refusal("gone", "The file has moved.");
+        if (fileId && (folder || members[0]?.id !== fileId || members[0].path !== path))
+          throw new Refusal("gone", "The file has moved.");
         const plan = planRename(names(this.db, drive), path, name, folder, members, this.details(drive)!.counter);
         const move = this.db.prepare("UPDATE drive_files SET path=@path,path_key=@key,change=@change WHERE id=@file");
         const remember = this.db.prepare("INSERT OR REPLACE INTO drive_renames VALUES(@file,@oldKey,@change)");

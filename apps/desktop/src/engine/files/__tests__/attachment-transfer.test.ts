@@ -565,3 +565,14 @@ describe("attachment chunk transfer", () => {
     expect(await fs.readFile(excludeFile, "utf8")).toBe("# preserved\n");
   });
 });
+
+it("excludes a handoff in a nested workspace under a linked parent", async () => {
+  const repo = path.join(root, "repo");
+  const alias = path.join(root, "alias");
+  await fs.mkdir(path.join(repo, "sub"), { recursive: true });
+  await fs.symlink(repo, alias, "dir");
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  const file = ".context/attachments/managed/note.handoff.txt";
+  excludeLocalGitPath(path.join(alias, "sub"), file);
+  expect(await fs.readFile(path.join(repo, ".git/info/exclude"), "utf8")).toContain("/sub/" + file);
+});

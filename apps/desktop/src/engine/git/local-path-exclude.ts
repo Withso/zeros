@@ -6,6 +6,7 @@ import {
   mkdirSync,
   lstatSync,
   openSync,
+  realpathSync,
 } from "node:fs";
 import path from "node:path";
 
@@ -119,7 +120,11 @@ export function excludeLocalGitPath(workspaceRoot: string, workspacePath: string
     throw error;
   }
 
-  const relative = path.relative(repositoryRoot, target).split(path.sep).join("/");
+  // Git resolves aliases such as /tmp on macOS. Resolve the two roots
+  // only. The excluded path may not exist and must not follow links.
+  repositoryRoot = realpathSync.native(repositoryRoot);
+  const physical = path.join(realpathSync.native(root), path.relative(root, target));
+  const relative = path.relative(repositoryRoot, physical).split(path.sep).join("/");
   if (!relative || /[\0\r\n]/.test(relative) || relative === ".." || relative.startsWith("../") || path.isAbsolute(relative)) return;
   if (runGitProbeSync(repositoryRoot, "ls_files", ["--literal-pathspecs", "ls-files", "--", relative], {
     timeoutMs: 5_000,

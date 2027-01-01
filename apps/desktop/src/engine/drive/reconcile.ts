@@ -20,6 +20,18 @@ interface Copy {
   ctime_ms: number;
   sha256: string;
 }
+// Trust a changed filename only if this copy still has the spelling
+// it started from in the store. A stale peer must accept a newer rename.
+function changedSpelling(copy: Copy, path: string, key: string) {
+  if (copy.path === path || key === "memory.md" || key === "agents.md") return false;
+  const previous = basename(copy.path).normalize("NFC");
+  return (
+    previous !== basename(path).normalize("NFC") &&
+    previous === basename(copy.target) &&
+    pathKey(copy.target) === key
+  );
+}
+
 export interface Options {
   writer: Writer;
   busy: () => boolean;
@@ -114,11 +126,14 @@ export class Reconciler {
     const record = (id: string, path: string, stat: Seen["stat"]) =>
       this.store.recordCopy(key, id, stat.mtimeMs, path, stat.ctimeMs);
     const accepted = new Map<string, string>();
-    const protectedPaths = new Set<string>();
+    // A case-sensitive disk can have both spellings. Neither is a
+    // rename while both exist, regardless of directory listing order.
+    const protectedPaths = new Set(Array.from(refused.keys(), pathKey));
     for (const [name, item] of files) {
       const { path, stat } = item;
       const copy = copies.get(name);
       missing.delete(name);
+      if (protectedPaths.has(name)) continue;
       try {
         const match =
           copy && copy.bytes === stat.size && copy.mtime_ms === stat.mtimeMs && copy.ctime_ms === stat.ctimeMs;
@@ -184,6 +199,17 @@ export class Reconciler {
               result.stored.set(path, await archiveDigest(data, hash));
           }
         }
+        if (
+          copy &&
+          !opts.restore &&
+          !redirect &&
+          !place.retiring &&
+          changedSpelling(copy, path, name) &&
+          this.store.lookup(version)?.file_id === copy.file_id
+        ) {
+          await this.store.rename(drive, copy.target, basename(path), false, copy.file_id);
+          result.changed = true;
+        }
         if (!marked && (!match || copy?.path !== path || version !== copy.version_id)) record(version, path, stat);
         accepted.set(name, version);
       } catch (error) {
@@ -217,7 +243,6 @@ export class Reconciler {
       result.stored.set(mark, await archiveDigest(bytes, await digest(bytes)));
     }
     if (opts.restore || redirect) copies = this.copies(place);
-    for (const path of refused.keys()) protectedPaths.add(pathKey(path));
     const removed: { file: string; base: string }[] = [];
     for (const [name, copy] of copies) {
       if (files.has(name)) continue;
